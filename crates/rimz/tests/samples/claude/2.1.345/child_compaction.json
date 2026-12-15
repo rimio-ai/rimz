@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #full-event-catalog, #schema, #field-reference, #transcript-jsonl, #auto-compaction-window); captured 2026-12-11 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default, --autocompact 100000 (the smallest window the flag takes); the prompt asked for one general-purpose Agent call that reads six 20 KB files, one Read call each. The Agent call launched in the background and the turn ended parked on the running child; the child crossed the window twice, after its fourth and its sixth Read. Each time Claude Code sent a child-addressed PreCompact (trigger auto), then a child-addressed SessionStart (source compact) and PostCompact, and the child's transcript gained a compact_boundary row. A SubagentStop hook with an empty agent_type follows each Stop: it names an agent transcript file that never reached the disk, so no step stages that file. Captured with the RimZ mod 1.2.0 that `rimz hooks install claude` writes (docs/internals/agents/adapter_claude.md#rimz-mod-reports), loaded through CLAUDE_CODE_PLUGIN_DIRS. Holds every installed hook event, statusline frame and RimZ mod report of the capture in receive order; a mod report is the envelope the mod sent to `rimz mod feed`. Statusline frames leave out the rate_limits key and mod reports the usage.rateLimits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows of the session and of the child kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk; the child's rows are staged under the session's subagents directory, beside each version of its .meta.json sidecar. Paths, session, message, request and agent ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-11T21:43:44Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "4ae22e272850753f",
+  "trim_stamp": "42733a7cdfdcb4cb",
   "steps": [
     {
       "kind": "input",
@@ -188,9 +188,7 @@
               "output_tokens": 6,
               "cache_creation_input_tokens": 12611,
               "cache_read_input_tokens": 19136
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -238,8 +236,7 @@
           "usage": {
             "context": {
               "tokens": 31749,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.0030657600000000007
@@ -333,8 +330,7 @@
           "usage": {
             "context": {
               "tokens": 31749,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.0030657600000000007
@@ -366,8 +362,7 @@
           "usage": {
             "context": {
               "tokens": 31749,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.0030657600000000007
@@ -471,9 +466,7 @@
               "output_tokens": 430,
               "cache_creation_input_tokens": 12611,
               "cache_read_input_tokens": 19136
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -509,8 +502,7 @@
           "usage": {
             "context": {
               "tokens": 32587,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.0035675300000000006
@@ -582,8 +574,7 @@
           "usage": {
             "context": {
               "tokens": 32587,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.0035675300000000006
@@ -672,9 +663,7 @@
               "output_tokens": 33,
               "cache_creation_input_tokens": 838,
               "cache_read_input_tokens": 31747
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -796,8 +785,7 @@
           "usage": {
             "context": {
               "tokens": 32587,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.004523930000000001
@@ -905,8 +893,7 @@
           "usage": {
             "context": {
               "tokens": 32587,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.007223515
@@ -1030,8 +1017,7 @@
           "usage": {
             "context": {
               "tokens": 32587,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.007223515
@@ -1155,8 +1141,7 @@
           "usage": {
             "context": {
               "tokens": 32587,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.00925819
@@ -1346,8 +1331,7 @@
           "usage": {
             "context": {
               "tokens": 32587,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.016626165
@@ -1470,8 +1454,7 @@
           "usage": {
             "context": {
               "tokens": 32587,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.018785669999999997
@@ -1755,8 +1738,7 @@
           "usage": {
             "context": {
               "tokens": 32587,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.023405815
@@ -1809,8 +1791,7 @@
           "usage": {
             "context": {
               "tokens": 33154,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.023840795
@@ -1881,8 +1862,7 @@
           "usage": {
             "context": {
               "tokens": 33154,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.023840795
@@ -1971,9 +1951,7 @@
               "output_tokens": 4,
               "cache_creation_input_tokens": 532,
               "cache_read_input_tokens": 32618
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,

@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; shell with background=true returns immediately, parent emits session_idle while background shell runs, then wakes on synthetic <background-result source=shell> and settles on a second session_idle; plugin omits background shell metadata so background_shells stays untested).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "8ba336cd0decc4b1",
+  "trim_stamp": "871c804881fd5ac1",
   "steps": [
     {
       "kind": "input",
@@ -119,7 +119,6 @@
           "output_tokens": 6,
           "cache_read_input_tokens": 4864,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5255,
           "is_error": false
         }
       }
@@ -146,7 +145,6 @@
           "output_tokens": 14,
           "cache_read_input_tokens": 5248,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5325,
           "is_error": false
         }
       }

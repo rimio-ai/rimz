@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; Turn 1 in /workspace/sample and Turn 2 via opencode run in /workspace/sample-home/other under the same provider home; opencode.db records both session directories while RimZ spend reader does not partition per-session workspace attribution yet).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "752a276ef818e24f",
+  "trim_stamp": "8e28602810b34f64",
   "steps": [
     {
       "kind": "input",
@@ -70,7 +70,6 @@
           "output_tokens": 5,
           "cache_read_input_tokens": 1152,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4906,
           "is_error": false
         }
       }
@@ -113,8 +112,7 @@
           "input_tokens": 3749,
           "output_tokens": 5,
           "cache_read_input_tokens": 1152,
-          "cache_write_input_tokens": 0,
-          "total_tokens": 4906
+          "cache_write_input_tokens": 0
         }
       }
     },

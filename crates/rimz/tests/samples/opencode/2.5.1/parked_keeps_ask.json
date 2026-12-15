@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low with OPENCODE_FLAGS=full_codemode; background execute script opened shell permission_ask before parent session_idle, and the ask remained visibly open in pane after session_idle; index.ts emits session_idle without parked_on_background).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "2d4a755d0f59d915",
+  "trim_stamp": "8e06ae8f526693ac",
   "steps": [
     {
       "kind": "input",
@@ -88,7 +88,6 @@
           "output_tokens": 162,
           "cache_read_input_tokens": 0,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4742,
           "request_id": "per_sample_1",
           "tool_name": "shell",
           "title": "shell"
@@ -126,7 +125,6 @@
           "output_tokens": 47,
           "cache_read_input_tokens": 4480,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4844,
           "is_error": false
         }
       }

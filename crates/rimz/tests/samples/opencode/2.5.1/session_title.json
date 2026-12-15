@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; single turn followed by /rename Custom Audit Session emitting session_updated).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "5eed338e13c44eca",
+  "trim_stamp": "4979e8b9ad51a064",
   "steps": [
     {
       "kind": "input",
@@ -70,7 +70,6 @@
           "output_tokens": 3,
           "cache_read_input_tokens": 768,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4898,
           "is_error": false
         }
       }

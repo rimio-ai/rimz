@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/pi-reference.md (#extension-events, #events-the-adapter-wires, #cli-and-environment); Pi 1.9.1 live capture dated 2026-12-12 (startup on anthropic/claude-haiku-4-5 followed by live /model anthropic/claude-sonnet-4-6 emitting model_select).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "6d51fb7a8ac479ff",
+  "trim_stamp": "01499bd4bc8d69cb",
   "steps": [
     {
       "kind": "input",
@@ -15,7 +15,6 @@
         "type": "hook",
         "event": "session_start",
         "payload": {
-          "context_pct": 0,
           "context_window": 200000,
           "cwd": "/workspace/sample",
           "effort": "off",
@@ -41,7 +40,6 @@
         "type": "hook",
         "event": "model_select",
         "payload": {
-          "context_pct": 0,
           "context_window": 1000000,
           "cwd": "/workspace/sample",
           "effort": "off",

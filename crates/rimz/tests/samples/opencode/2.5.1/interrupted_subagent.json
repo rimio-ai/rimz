@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; worker subagent interrupted mid-sleep via subagent picker ctrl+d writing child idle outcome=interrupted in opencode.db while index.ts emits SubagentStop is_error=false; post-interrupt child status is omitted to avoid asserting success misread).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "f1f8ac6916636cef",
+  "trim_stamp": "6e1f6322dbff8fd4",
   "steps": [
     {
       "kind": "input",
@@ -148,7 +148,6 @@
           "output_tokens": 61,
           "cache_read_input_tokens": 4864,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5223,
           "is_error": false
         }
       }
@@ -172,7 +171,6 @@
           "output_tokens": 153,
           "cache_read_input_tokens": 1408,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5078,
           "parent_session_id": "ses_sample_1",
           "is_error": false
         }

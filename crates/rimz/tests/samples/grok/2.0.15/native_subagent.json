@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#event-catalog, #unified-session-storage, #transcripts-agent-transcripts); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, auto mode; foreground general-purpose subagent runs grep distinct from parent and finishes via SubagentStop).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "a2d644f094891997",
+  "trim_stamp": "a5e7ee285a6653b4",
   "steps": [
     {
       "kind": "input",
@@ -253,9 +253,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 16841,
-            "context_window_size": 256000,
-            "remaining_percentage": 93,
-            "used_percentage": 7
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -346,9 +344,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 17014,
-            "context_window_size": 256000,
-            "remaining_percentage": 93,
-            "used_percentage": 7
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -405,9 +401,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 17014,
-            "context_window_size": 256000,
-            "remaining_percentage": 93,
-            "used_percentage": 7
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"

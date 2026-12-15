@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #observed-event-sequences, #subagents-and-background-work, #schema, #field-reference, #transcript-jsonl); captured 2026-12-12 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default, launched with CLAUDE_CODE_FORK_SUBAGENT=1; the prompt asked for one Agent call with subagent_type fork whose task is one AskUserQuestion call. The Agent call launched in the background; the parent's turn ended parked on the running child, and the child's AskUserQuestion opened its dialog in the pane (PreToolUse and PermissionRequest carrying the child's agent_id and permission_mode bubble). The question was held, then answered in the pane with its first option (Red); the child's end came back as SubagentStop, then a <task-notification> UserPromptSubmit, then the next Stop. A SubagentStop hook with an empty agent_type follows each Stop: it names an agent transcript file that never reached the disk, so no step stages that file. Captured with the RimZ mod 1.2.0 that `rimz hooks install claude` writes (docs/internals/agents/adapter_claude.md#rimz-mod-reports), loaded through CLAUDE_CODE_PLUGIN_DIRS. Holds every installed hook event, statusline frame and RimZ mod report of the capture in receive order; a mod report is the envelope the mod sent to `rimz mod feed`. Statusline frames leave out the rate_limits key and mod reports the usage.rateLimits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows of the session and of the child kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk; the child's rows are staged under the session's subagents directory, beside each version of its .meta.json sidecar. Paths, session, message, request and agent ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-12T02:01:35Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "892973e2c4e0665f",
+  "trim_stamp": "555e11f7a7be9e92",
   "steps": [
     {
       "kind": "input",
@@ -191,8 +191,7 @@
           "usage": {
             "context": {
               "tokens": 31725,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.00278446
@@ -286,8 +285,7 @@
           "usage": {
             "context": {
               "tokens": 31725,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.00278446
@@ -319,8 +317,7 @@
           "usage": {
             "context": {
               "tokens": 31725,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.00300596
@@ -471,9 +468,7 @@
               "output_tokens": 151,
               "cache_creation_input_tokens": 12587,
               "cache_read_input_tokens": 19136
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -509,8 +504,7 @@
           "usage": {
             "context": {
               "tokens": 32268,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.0034574899999999997
@@ -588,8 +582,7 @@
           "usage": {
             "context": {
               "tokens": 32268,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.0034574899999999997
@@ -966,9 +959,7 @@
               "output_tokens": 51,
               "cache_creation_input_tokens": 543,
               "cache_read_input_tokens": 31723
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -1005,8 +996,7 @@
           "usage": {
             "context": {
               "tokens": 32268,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.00435408
@@ -1152,8 +1142,7 @@
           "usage": {
             "context": {
               "tokens": 32268,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.004706155
@@ -1206,8 +1195,7 @@
           "usage": {
             "context": {
               "tokens": 32844,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.005136325
@@ -1279,8 +1267,7 @@
           "usage": {
             "context": {
               "tokens": 32844,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.005136325
@@ -1369,9 +1356,7 @@
               "output_tokens": 4,
               "cache_creation_input_tokens": 523,
               "cache_read_input_tokens": 32317
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -1439,9 +1424,7 @@
               "output_tokens": 4,
               "cache_creation_input_tokens": 523,
               "cache_read_input_tokens": 32317
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,

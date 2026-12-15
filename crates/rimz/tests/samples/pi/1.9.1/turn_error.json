@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/pi-reference.md (#extension-events, #events-the-adapter-wires, #session-jsonl); Pi 1.9.1 live capture dated 2026-12-12 (real non-rate-limit HTTP 400 invalid_request_error from Anthropic API on claude-haiku-4-5: credit balance too low; agent_end and agent_settled carry stop_reason=error and error_message while Pi adapter leaves turn_error_label unread).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "7867c52b2a4408b4",
+  "trim_stamp": "7042abd1d8473089",
   "steps": [
     {
       "kind": "input",
@@ -15,7 +15,6 @@
         "type": "hook",
         "event": "session_start",
         "payload": {
-          "context_pct": 0,
           "context_window": 200000,
           "cwd": "/workspace/sample",
           "effort": "off",
@@ -51,7 +50,6 @@
         "type": "hook",
         "event": "before_agent_start",
         "payload": {
-          "context_pct": 0,
           "context_window": 200000,
           "cwd": "/workspace/sample",
           "effort": "off",
@@ -77,7 +75,6 @@
         "type": "hook",
         "event": "after_provider_response",
         "payload": {
-          "context_pct": 1,
           "context_window": 200000,
           "cwd": "/workspace/sample",
           "effort": "off",
@@ -97,7 +94,6 @@
         "type": "hook",
         "event": "turn_end",
         "payload": {
-          "context_pct": 1,
           "context_window": 200000,
           "cwd": "/workspace/sample",
           "effort": "off",
@@ -117,7 +113,6 @@
         "type": "hook",
         "event": "agent_end",
         "payload": {
-          "context_pct": 1,
           "context_window": 200000,
           "cwd": "/workspace/sample",
           "effort": "off",
@@ -139,19 +134,14 @@
         "type": "hook",
         "event": "agent_settled",
         "payload": {
-          "cache_read_input_tokens": 0,
-          "cache_write_input_tokens": 0,
-          "context_pct": 1,
           "context_window": 200000,
           "cwd": "/workspace/sample",
           "effort": "off",
           "error_message": "4",
           "fast": false,
           "hook_event_name": "agent_settled",
-          "input_tokens": 0,
           "model": "claude-haiku-4-5",
           "model_provider": "anthropic",
-          "output_tokens": 0,
           "provider": "anthropic",
           "session_id": "00000000-0000-4000-8000-000000000007",
           "stop_reason": "error",

@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#unified-session-storage, #usagejson-and-grok-usage-session-id, #sidecar-files-and-sessionsqlite, #event-catalog); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, default mode, Turn 1 then /fork --no-worktree writing grok-fork and copying usage.json and transcript, followed by Turn 2 in the fork; grok/spend.rs strips the inherited turn via grok-fork inside parse_spend so history_stats proves 30,568 deduplicated tokens across 2 sessions while collector history_spend_dedup sees raw == counted == 2/30,568).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "3060857e139808b1",
+  "trim_stamp": "13900f5e2411c3ed",
   "steps": [
     {
       "kind": "input",
@@ -131,9 +131,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15207,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -186,9 +184,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15207,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -211,9 +207,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15207,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -327,9 +321,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15207,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -381,9 +373,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15207,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -416,9 +406,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15361,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -463,9 +451,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15361,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"

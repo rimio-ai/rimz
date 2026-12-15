@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#common-input-envelope, #event-catalog, #turn-end-reports-and-notifications, #stdin-json-payload, #sidecar-files-and-sessionsqlite); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, default mode; statusline deduplicated to state transitions).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "1e7e7f92f00180aa",
+  "trim_stamp": "b74460e198a2d204",
   "steps": [
     {
       "kind": "input",
@@ -117,9 +117,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15168,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -172,9 +170,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15168,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -197,9 +193,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15168,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"

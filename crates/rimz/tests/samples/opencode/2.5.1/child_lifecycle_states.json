@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low with experimental.subagent_depth=2 and compaction.buffer=192000; worker subagent read 450-line file, auto-compacted in SQLite, waited at shell permission prompt in pane, spawned grandchild leaf subagent running sleep 6 and went idle parked while leaf ran, then woke on leaf completion and finished; index.ts emits SubagentStart and SubagentStop only, dropping child working, waiting, compacting, and parked transitions).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "6beabeba842f7d14",
+  "trim_stamp": "71b1d051bf5eab07",
   "steps": [
     {
       "kind": "input",
@@ -148,7 +148,6 @@
           "output_tokens": 51,
           "cache_read_input_tokens": 4992,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5616,
           "is_error": false
         }
       }
@@ -192,7 +191,6 @@
           "output_tokens": 9,
           "cache_read_input_tokens": 5504,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5869,
           "parent_session_id": "ses_sample_1",
           "is_error": false
         }
@@ -220,7 +218,6 @@
           "output_tokens": 125,
           "cache_read_input_tokens": 5504,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5834,
           "is_error": false
         }
       }
@@ -244,7 +241,6 @@
           "output_tokens": 6,
           "cache_read_input_tokens": 4864,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5017,
           "parent_session_id": "ses_sample_2",
           "is_error": false
         }
@@ -269,7 +265,6 @@
           "output_tokens": 6,
           "cache_read_input_tokens": 5760,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5924,
           "parent_session_id": "ses_sample_1",
           "is_error": false
         }
@@ -297,7 +292,6 @@
           "output_tokens": 67,
           "cache_read_input_tokens": 5632,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5957,
           "is_error": false
         }
       }

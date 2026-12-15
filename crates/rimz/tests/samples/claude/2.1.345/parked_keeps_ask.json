@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl); captured 2026-12-11 from Claude Code 2.1.345, an interactive code-mode session (CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1, --tools Bash,Read,Grep,Glob,LS,Edit,Write,Skill,REPL,Poll,ToolSearch,AskUserQuestion) on model claude-haiku-5-5 (--model haiku), --permission-mode auto. One reply made two REPL calls, a quick one and a script that waits 1 s and then calls AskUserQuestion; the script's call returned a dispatch receipt, the question dialog opened while the model's reply was arriving, and the turn ended (Stop, with the script listed in background_tasks as a running shell task) with the dialog still open. The question was then answered in the pane with its first option (Red), which ended the script and woke the session through PostToolUse AskUserQuestion, PostToolUse REPL and the next Stop. A SubagentStop hook with an empty agent_type follows a Stop: it names an agent transcript file that never reached the disk, so no step stages that file. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-11T19:37:21Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "67b48a134b7494ce",
+  "trim_stamp": "9eeaef5e6d033eab",
   "steps": [
     {
       "kind": "input",
@@ -185,9 +185,7 @@
               "output_tokens": 2,
               "cache_creation_input_tokens": 8135,
               "cache_read_input_tokens": 9452
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -231,9 +229,7 @@
               "output_tokens": 2,
               "cache_creation_input_tokens": 8135,
               "cache_read_input_tokens": 9452
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -373,9 +369,7 @@
               "output_tokens": 340,
               "cache_creation_input_tokens": 8135,
               "cache_read_input_tokens": 9452
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -635,9 +629,7 @@
               "output_tokens": 440,
               "cache_creation_input_tokens": 1718,
               "cache_read_input_tokens": 17587
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -724,9 +716,7 @@
               "output_tokens": 440,
               "cache_creation_input_tokens": 1718,
               "cache_read_input_tokens": 17587
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -867,9 +857,7 @@
               "output_tokens": 64,
               "cache_creation_input_tokens": 328,
               "cache_read_input_tokens": 19745
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -937,9 +925,7 @@
               "output_tokens": 64,
               "cache_creation_input_tokens": 328,
               "cache_read_input_tokens": 19745
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,

@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; two consecutive identical read calls on /workspace/sample/notes.txt; plugin tool_after omits tool input payload so tool_repeat is not populated).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "4d3f20356c744f07",
+  "trim_stamp": "f25708cdeb49fa20",
   "steps": [
     {
       "kind": "input",
@@ -111,7 +111,6 @@
           "output_tokens": 52,
           "cache_read_input_tokens": 768,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5001,
           "tool_name": "read",
           "is_error": false,
           "reads_reply": true
@@ -148,7 +147,6 @@
           "output_tokens": 4,
           "cache_read_input_tokens": 4992,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5153,
           "is_error": false
         }
       }

@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; Turn 1 followed by /undo writing session_v2.revert with zero hook frames, then replacement Turn 2 on the same session_id pruning Turn 1 and updating the card prompt in place).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "982a90783917b09a",
+  "trim_stamp": "286be546dec8485e",
   "steps": [
     {
       "kind": "input",
@@ -70,7 +70,6 @@
           "output_tokens": 3,
           "cache_read_input_tokens": 768,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4896,
           "is_error": false
         }
       }
@@ -156,7 +155,6 @@
           "output_tokens": 3,
           "cache_read_input_tokens": 768,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4896,
           "prompt": "Reply with only the word TWO."
         }
       }
@@ -183,7 +181,6 @@
           "output_tokens": 4,
           "cache_read_input_tokens": 4864,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4897,
           "is_error": false
         }
       }

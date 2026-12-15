@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#common-input-envelope, #event-catalog, #sidecar-files-and-sessionsqlite, #key-slash-commands); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, default mode; Turn 1 followed by /btw side question creating ephemeral fork session with grok-side-question sentinel and SessionStart source=load; statusline deduplicated to state transitions).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "c7e37c655fc0a01e",
+  "trim_stamp": "91c4469ed9dcdc42",
   "steps": [
     {
       "kind": "input",
@@ -145,9 +145,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15195,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -201,9 +199,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15195,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"

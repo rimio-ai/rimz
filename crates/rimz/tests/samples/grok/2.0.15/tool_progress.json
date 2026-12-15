@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#common-input-envelope, #event-catalog, #matchers-and-tool-names, #transcripts-agent-transcripts); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, bypassPermissions mode; read_file followed by search_replace on seeded file; statusline deduplicated to state transitions).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "cb3b09b5b24b299c",
+  "trim_stamp": "359a86c17261c05f",
   "steps": [
     {
       "kind": "input",
@@ -222,9 +222,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15361,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -290,9 +288,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15361,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"

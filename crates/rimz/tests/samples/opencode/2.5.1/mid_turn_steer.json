@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; second chat_message submitted mid-turn while shell tool runs, followed by tool_after(shell) and session_idle).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "300f248cdabbdf28",
+  "trim_stamp": "c3945e986ad35661",
   "steps": [
     {
       "kind": "input",
@@ -140,7 +140,6 @@
           "output_tokens": 47,
           "cache_read_input_tokens": 4864,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5041,
           "is_error": false
         }
       }

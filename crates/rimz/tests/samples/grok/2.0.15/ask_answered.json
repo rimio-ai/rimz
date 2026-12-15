@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#common-input-envelope, #event-catalog, #turn-end-reports-and-notifications); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, default mode; shell permission prompt approved, tool runs, turn completes).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "3bc3a5162e2d05a8",
+  "trim_stamp": "4e0fd63fddb19e1d",
   "steps": [
     {
       "kind": "input",
@@ -179,9 +179,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15323,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -229,9 +227,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15323,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"

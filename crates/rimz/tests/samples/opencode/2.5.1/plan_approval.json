@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; Plan agent turn ending with session_idle plan_proposed=true).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "2b07b1f7d018e356",
+  "trim_stamp": "fb195ceed8ce7ac0",
   "steps": [
     {
       "kind": "input",
@@ -153,7 +153,6 @@
           "output_tokens": 197,
           "cache_read_input_tokens": 4992,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5357,
           "is_error": false,
           "plan_proposed": true
         }

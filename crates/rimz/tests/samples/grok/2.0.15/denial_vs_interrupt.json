@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#common-input-envelope, #event-catalog, #turn-end-reports-and-notifications, #terminal-control-keys); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, default mode; Turn 1 Ctrl+C user_interrupt, Turn 2 declined shell tool permission permission_rejected; statusline deduplicated to state transitions).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "0ea06bd8e1f1a9e0",
+  "trim_stamp": "daa8d89798d29a39",
   "steps": [
     {
       "kind": "input",
@@ -295,9 +295,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15374,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"

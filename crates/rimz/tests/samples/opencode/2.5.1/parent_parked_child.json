@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; parent emits session_idle is_error=false while async worker subagent runs, then wakes on <background-result> after SubagentStop and settles on a second session_idle; parent status/phase at the parked idle are omitted so subagents.parent_parked_on_child stays untested).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "a0ae14c247e8326a",
+  "trim_stamp": "419e5418c8a3fc0e",
   "steps": [
     {
       "kind": "input",
@@ -131,7 +131,6 @@
           "output_tokens": 26,
           "cache_read_input_tokens": 4864,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5201,
           "is_error": false
         }
       }
@@ -170,7 +169,6 @@
           "output_tokens": 10,
           "cache_read_input_tokens": 4864,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4999,
           "parent_session_id": "ses_sample_1",
           "is_error": false
         }
@@ -198,7 +196,6 @@
           "output_tokens": 22,
           "cache_read_input_tokens": 5120,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5277,
           "is_error": false
         }
       }

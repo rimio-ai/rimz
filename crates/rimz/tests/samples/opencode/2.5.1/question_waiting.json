@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; turn 1 assistant reply staged at session_idle followed by turn 2 question_ask with described options).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "8cce3e56df22b629",
+  "trim_stamp": "af23fea59162d8dc",
   "steps": [
     {
       "kind": "input",
@@ -105,7 +105,6 @@
           "output_tokens": 9,
           "cache_read_input_tokens": 1152,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4915,
           "is_error": false
         }
       }
@@ -153,7 +152,6 @@
           "output_tokens": 9,
           "cache_read_input_tokens": 1152,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4915,
           "prompt": "Now use the question tool to ask me one single-choice question 'Which database should we use?' with header 'Database' and two options: label 'Postgres' (description 'Relational SQL database') and label 'SQLite' (description 'Embedded local database')."
         }
       }
@@ -180,7 +178,6 @@
           "output_tokens": 9,
           "cache_read_input_tokens": 1152,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4915,
           "request_id": "frm_sample_1",
           "questions": [
             {

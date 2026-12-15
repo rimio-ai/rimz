@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#unified-session-storage, #event-catalog, #key-slash-commands); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, default mode, Turn 1 then /clear starting fresh session in same pane).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "290f9d48733fa9cd",
+  "trim_stamp": "6da9fd4b7e3d1331",
   "steps": [
     {
       "kind": "input",
@@ -122,9 +122,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15180,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -177,9 +175,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15180,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -202,9 +198,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15180,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"

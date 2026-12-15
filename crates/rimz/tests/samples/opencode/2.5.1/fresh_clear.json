@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; Turn 1 then /clear and Turn 2 creating a second root session id in the same pane).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "02e43e9cd36935b7",
+  "trim_stamp": "003de158d15cb04a",
   "steps": [
     {
       "kind": "input",
@@ -88,7 +88,6 @@
           "output_tokens": 3,
           "cache_read_input_tokens": 768,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4902,
           "is_error": false
         }
       }
@@ -161,7 +160,6 @@
           "output_tokens": 3,
           "cache_read_input_tokens": 1408,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4902,
           "is_error": false
         }
       }

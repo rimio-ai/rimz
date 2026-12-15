@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/pi-reference.md (#extension-events, #events-the-adapter-wires, #session-jsonl); Pi 1.9.1 live capture dated 2026-12-12 (frames truncated after before_agent_start from the claude-haiku-4-5 run whose provider reply later failed with HTTP 400 invalid_request_error).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "b28caad7e6570a3d",
+  "trim_stamp": "9c95f8e6c2adc2b4",
   "steps": [
     {
       "kind": "input",
@@ -15,7 +15,6 @@
         "type": "hook",
         "event": "session_start",
         "payload": {
-          "context_pct": 0,
           "context_window": 200000,
           "cwd": "/workspace/sample",
           "effort": "off",
@@ -51,7 +50,6 @@
         "type": "hook",
         "event": "before_agent_start",
         "payload": {
-          "context_pct": 0,
           "context_window": 200000,
           "cwd": "/workspace/sample",
           "effort": "off",

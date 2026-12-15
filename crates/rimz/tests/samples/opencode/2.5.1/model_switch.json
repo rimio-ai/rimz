@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low switched live via /models to hy4-flash-free before Turn 2).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "a2f99a261b05f5a8",
+  "trim_stamp": "52f7fa9eda06dfef",
   "steps": [
     {
       "kind": "input",
@@ -70,7 +70,6 @@
           "output_tokens": 3,
           "cache_read_input_tokens": 1408,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4900,
           "is_error": false
         }
       }
@@ -118,7 +117,6 @@
           "output_tokens": 3,
           "cache_read_input_tokens": 1408,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4900,
           "prompt": "Reply with the single word two."
         }
       }
@@ -150,7 +148,6 @@
           "output_tokens": 16,
           "cache_read_input_tokens": 512,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4767,
           "is_error": false
         }
       }

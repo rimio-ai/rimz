@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#unified-session-storage, #event-catalog, #turn-end-reports-and-notifications); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, default mode; held at permission_prompt, process SIGKILLed without StopCancelled/SessionEnd, then resumed via --resume emitting SessionStart source=load).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "2a39e2b7295e1885",
+  "trim_stamp": "3396b828ab968540",
   "steps": [
     {
       "kind": "input",
@@ -210,9 +210,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15270,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"

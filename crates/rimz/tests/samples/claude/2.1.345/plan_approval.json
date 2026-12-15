@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #per-launch-permissions-and-auto-mode, #schema, #field-reference, #transcript-jsonl); captured 2026-12-11 from Claude Code 2.1.345, an interactive session launched with --model haiku and --permission-mode plan, whose requests ran on model claude-sonnet-5-5: SessionStart names claude-haiku-5-5, and every later hook that names a model, every statusline frame and every assistant row of the transcript name claude-sonnet-5-5 (plan mode moves a Haiku session to Sonnet, https://code.claude.com/docs/en/model-config#opusplan-model-setting); the workspace held a three-line notes.txt; the Write of the plan file asked permission first, because this login keeps its plans directory behind a symlink that leaves the workspace, and was approved in the pane; the ExitPlanMode plan approval dialog was held, then dismissed with Escape. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-11T18:09:09Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "6176e09f51364585",
+  "trim_stamp": "41177a05eb7c2b18",
   "steps": [
     {
       "kind": "input",
@@ -223,9 +223,7 @@
               "output_tokens": 16,
               "cache_creation_input_tokens": 9771,
               "cache_read_input_tokens": 25608
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -404,9 +402,7 @@
               "output_tokens": 211,
               "cache_creation_input_tokens": 9771,
               "cache_read_input_tokens": 25608
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -575,9 +571,7 @@
               "output_tokens": 505,
               "cache_creation_input_tokens": 11166,
               "cache_read_input_tokens": 35379
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -751,9 +745,7 @@
               "output_tokens": 505,
               "cache_creation_input_tokens": 11166,
               "cache_read_input_tokens": 35379
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -823,9 +815,7 @@
               "output_tokens": 505,
               "cache_creation_input_tokens": 11166,
               "cache_read_input_tokens": 35379
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
