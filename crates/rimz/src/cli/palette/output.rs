@@ -17,6 +17,7 @@ use crate::cli::spinner::{SPINNER_FRAMES, SPINNER_TICK, format_elapsed};
 use super::actions::CardActionsState;
 use super::command_form::is_session_name_arg;
 use super::model::{Notice, NoticeTone, PaletteState, extract_error_line};
+use super::mouse::{BreadcrumbHit, BreadcrumbTarget, FrameHits};
 use super::ui::{
     PaletteTheme, ScrollState, put_char, put_scrolled_text, put_str, put_truncated,
     render_query_breadcrumb, render_scroll_gutter,
@@ -1032,6 +1033,7 @@ pub(super) fn render_output_input(
     area: Rect,
     view: &OutputViewState,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     if area.width < 4 || area.height == 0 {
         return;
@@ -1059,19 +1061,20 @@ pub(super) fn render_output_input(
     } else {
         right_edge
     };
-    let (sigil, parent_label) = match &view.origin {
-        OutputOrigin::Commands { .. } => (">", view.command_path.clone()),
-        OutputOrigin::Keys => ("?", view.command_path.clone()),
-        OutputOrigin::CardActions(actions) => (
-            "",
-            format!("{} › {}", actions.input_label(), view.command_path),
-        ),
+    let (sigil, parent_label, actions_seg0) = match &view.origin {
+        OutputOrigin::Commands { .. } => (">", view.command_path.clone(), None),
+        OutputOrigin::Keys => ("?", view.command_path.clone(), None),
+        OutputOrigin::CardActions(actions) => {
+            let seg0 = actions.input_label();
+            let label = format!("{seg0} › {}", view.command_path);
+            ("", label, Some(seg0))
+        }
     };
     let x = area.x + 1;
-    if view.find_active {
+    let parent_span = if view.find_active {
         let avail = usize::from(left_limit.saturating_sub(x));
         let min_input = if avail >= 32 { 12 } else { 6 }.min(avail);
-        let after_crumb = render_query_breadcrumb(
+        let (after_crumb, parent_span) = render_query_breadcrumb(
             buf,
             x,
             y,
@@ -1097,8 +1100,9 @@ pub(super) fn render_output_input(
         if end_x < left_limit {
             put_char(buf, end_x, y, '█', theme.body());
         }
+        parent_span
     } else {
-        let _ = render_query_breadcrumb(
+        let (_, parent_span) = render_query_breadcrumb(
             buf,
             x,
             y,
@@ -1109,6 +1113,49 @@ pub(super) fn render_output_input(
             0,
             theme,
         );
+        parent_span
+    };
+
+    if !view.status.is_running()
+        && let Some(cols) = parent_span
+    {
+        let step_target = if view.find_active {
+            BreadcrumbTarget::OutputClearFind
+        } else {
+            BreadcrumbTarget::OutputClose
+        };
+        if let Some(seg0) = actions_seg0 {
+            let seg0_w = UnicodeWidthStr::width(seg0.as_str()) as u16;
+            let span_len = cols.end.saturating_sub(cols.start);
+            if span_len <= seg0_w {
+                hits.breadcrumbs.push(BreadcrumbHit {
+                    y,
+                    columns: cols,
+                    target: BreadcrumbTarget::OutputCloseToAgents,
+                });
+            } else {
+                let seg0_end = cols.start + seg0_w;
+                hits.breadcrumbs.push(BreadcrumbHit {
+                    y,
+                    columns: cols.start..seg0_end,
+                    target: BreadcrumbTarget::OutputCloseToAgents,
+                });
+                let seg1_start = seg0_end + 3;
+                if cols.end > seg1_start {
+                    hits.breadcrumbs.push(BreadcrumbHit {
+                        y,
+                        columns: seg1_start..cols.end,
+                        target: step_target,
+                    });
+                }
+            }
+        } else {
+            hits.breadcrumbs.push(BreadcrumbHit {
+                y,
+                columns: cols,
+                target: step_target,
+            });
+        }
     }
 }
 

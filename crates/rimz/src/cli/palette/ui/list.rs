@@ -23,10 +23,11 @@ use crate::cli::palette::launch::{
     ContinueHeadingTone, Profile, RecentDisplay, RecentRow, SeatOutcomeKind, Team, split_new_query,
 };
 use crate::cli::palette::model::{
-    Candidate, ClosedRow, ClosedState, CommandGroup, ContinueOutcomeState, Entry, LaunchAskState,
-    LaunchRefusedState, ListMessageTone, MatchField, MatchHighlight, NewRowRef, NewSection,
-    PaletteState, RoomGroup, format_closed_age, format_row_age,
+    AskChoice, Candidate, ClosedRow, ClosedState, CommandGroup, ContinueOutcomeState, Entry,
+    LaunchAskState, LaunchRefusedState, ListMessageTone, MatchField, MatchHighlight, NewRowRef,
+    NewSection, PaletteState, RoomGroup, format_closed_age, format_row_age,
 };
+use crate::cli::palette::mouse::{FrameHits, ListRowHit, RowHitId};
 use crate::cli::palette::picker::{ModelTag, PickerDisplayRow, PickerView};
 use crate::cli::palette::score::{
     CardField, ClosedField, ProfileField, RecentField, TeamField, description_excerpt,
@@ -113,7 +114,7 @@ impl ListRow<'_> {
         )
     }
 
-    fn is_selected(&self, selected: usize) -> bool {
+    fn entry_idx(&self) -> Option<usize> {
         match self {
             Self::Agent { entry_idx, .. }
             | Self::Closed { entry_idx, .. }
@@ -122,15 +123,19 @@ impl ListRow<'_> {
             | Self::Recent { entry_idx, .. }
             | Self::Profile { entry_idx, .. }
             | Self::Team { entry_idx, .. }
-            | Self::Key { entry_idx, .. } => *entry_idx == selected,
+            | Self::Key { entry_idx, .. } => Some(*entry_idx),
             Self::Header { .. }
             | Self::CommandTargetHeader(_)
             | Self::WorktreeHeader { .. }
             | Self::ClosedNote { .. }
             | Self::Blank
             | Self::KeyHeader { .. }
-            | Self::KeyNote { .. } => false,
+            | Self::KeyNote { .. } => None,
         }
+    }
+
+    fn is_selected(&self, selected: usize) -> bool {
+        self.entry_idx() == Some(selected)
     }
 }
 
@@ -141,6 +146,7 @@ pub(super) fn render_list(
     view: &FrameView<'_>,
     compact_headers: bool,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     let viewport_h = usize::from(area.height);
     if viewport_h == 0 || area.width < 4 {
@@ -148,7 +154,7 @@ pub(super) fn render_list(
     }
 
     if let Some(setting_picker) = view.setting_picker {
-        render_setting_picker_list(buf, area, state, setting_picker, theme);
+        render_setting_picker_list(buf, area, state, setting_picker, theme, hits);
         return;
     }
 
@@ -177,12 +183,12 @@ pub(super) fn render_list(
     }
 
     if let Some(cmd_picker) = view.command_picker {
-        render_command_picker_list(buf, area, state, cmd_picker, theme);
+        render_command_picker_list(buf, area, state, cmd_picker, theme, hits);
         return;
     }
 
     if let Some(picker) = view.picker_view {
-        render_picker_list(buf, area, state, picker, theme);
+        render_picker_list(buf, area, state, picker, theme, hits);
         return;
     }
 
@@ -228,7 +234,16 @@ pub(super) fn render_list(
         theme,
         |row| row.is_selected(selected),
         |buf, area, y, row, is_selected| {
-            render_row(buf, area, y, row, is_selected, now, compact_headers, theme)
+            render_row(buf, area, y, row, is_selected, now, compact_headers, theme);
+            if let Some(entry_idx) = row.entry_idx()
+                && let Some(entry) = view.entries.get(entry_idx)
+            {
+                hits.list_rows.push(ListRowHit {
+                    y,
+                    columns: area.x..area.right(),
+                    id: RowHitId::Entry(entry.id.clone()),
+                });
+            }
         },
     );
     drop(rows);
@@ -1005,6 +1020,7 @@ fn render_command_picker_list(
     state: &mut PaletteState,
     picker: &CommandPickerView,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     let viewport_h = usize::from(area.height);
     if viewport_h == 0 || area.width < 4 {
@@ -1108,6 +1124,7 @@ fn render_command_picker_list(
         .unwrap_or(0)
         .min(18);
 
+    let field_id = state.command_field().map(|f| f.field_id.clone());
     render_viewport_rows(
         buf,
         area,
@@ -1127,6 +1144,13 @@ fn render_command_picker_list(
                 );
             }
             CmdPickerRow::Option(_, opt) => {
+                if let Some(field_id) = field_id.as_ref() {
+                    hits.list_rows.push(ListRowHit {
+                        y,
+                        columns: area.x..area.right(),
+                        id: RowHitId::CommandPicker(field_id.clone(), opt.id()),
+                    });
+                }
                 if is_selected {
                     paint_selection_band(buf, area, y, theme);
                 }
@@ -1228,6 +1252,7 @@ fn render_setting_picker_list(
     state: &mut PaletteState,
     picker: &SettingPickerView,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     let viewport_h = usize::from(area.height);
     if viewport_h == 0 || area.width < 4 {
@@ -1292,6 +1317,11 @@ fn render_setting_picker_list(
                 );
             }
             SettingPickerDisplayRow::Option(_, opt) => {
+                hits.list_rows.push(ListRowHit {
+                    y,
+                    columns: area.x..area.right(),
+                    id: RowHitId::SettingPicker(picker.setting.key, opt.value.clone()),
+                });
                 if is_selected {
                     paint_selection_band(buf, area, y, theme);
                 }
@@ -2638,6 +2668,7 @@ fn render_picker_list(
     state: &mut PaletteState,
     picker: &PickerView,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     let viewport_h = usize::from(area.height);
     let new_content_w = usize::from(area.width).saturating_sub(4);
@@ -2674,6 +2705,7 @@ fn render_picker_list(
         scroll = 0;
     }
 
+    let field_kind = state.field.as_ref().map(|f| f.kind);
     render_viewport_rows(
         buf,
         area,
@@ -2683,6 +2715,16 @@ fn render_picker_list(
         |row| selected_idx.is_some() && row.selectable_idx() == selected_idx,
         |buf, area, y, row, is_selected| {
             render_picker_row(buf, area, y, row, is_selected, header_count >= 2, theme);
+            if let Some(kind) = field_kind
+                && let Some(sel_idx) = row.selectable_idx()
+                && let Some(choice) = picker.choices.get(sel_idx)
+            {
+                hits.list_rows.push(ListRowHit {
+                    y,
+                    columns: area.x..area.right(),
+                    id: RowHitId::NewPicker(kind, choice.clone()),
+                });
+            }
         },
     );
 
@@ -3042,6 +3084,7 @@ enum LaunchTakeoverRow {
         idx: usize,
         label: String,
         right_tag: Option<&'static str>,
+        hit_id: RowHitId,
     },
 }
 
@@ -3050,6 +3093,7 @@ pub(super) fn render_card_actions(
     area: Rect,
     actions: &CardActionsState,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     if area.height == 0 || area.width < 4 {
         return;
@@ -3075,6 +3119,11 @@ pub(super) fn render_card_actions(
         if y >= area.bottom() {
             break;
         }
+        hits.list_rows.push(ListRowHit {
+            y,
+            columns: area.x..area.right(),
+            id: RowHitId::CardAction(row.kind),
+        });
         let selected = offset == actions.selected;
         if selected {
             paint_selection_band(buf, area, y, theme);
@@ -3124,6 +3173,7 @@ pub(super) fn render_launch_ask(
     area: Rect,
     ask: &mut LaunchAskState,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     let viewport_h = usize::from(area.height);
     if viewport_h == 0 || area.width < 4 {
@@ -3140,11 +3190,13 @@ pub(super) fn render_launch_ask(
         idx: 0,
         label: ask.decline_label(),
         right_tag: None,
+        hit_id: RowHitId::LaunchAsk(AskChoice::Decline),
     });
     rows.push(LaunchTakeoverRow::Option {
         idx: 1,
         label: ask.yes_label(),
         right_tag: None,
+        hit_id: RowHitId::LaunchAsk(AskChoice::Accept),
     });
     render_launch_takeover_rows(
         buf,
@@ -3153,6 +3205,7 @@ pub(super) fn render_launch_ask(
         ask.selected.index(),
         &mut ask.scroll,
         theme,
+        hits,
     );
 }
 
@@ -3161,6 +3214,7 @@ pub(super) fn render_launch_refused(
     area: Rect,
     refused: &mut LaunchRefusedState,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     let viewport_h = usize::from(area.height);
     if viewport_h == 0 || area.width < 4 {
@@ -3182,6 +3236,7 @@ pub(super) fn render_launch_refused(
             idx,
             label: option.label(refused.in_agents_mode),
             right_tag: option.right_tag(),
+            hit_id: RowHitId::LaunchRefused(option.clone()),
         });
     }
     render_launch_takeover_rows(
@@ -3191,6 +3246,7 @@ pub(super) fn render_launch_refused(
         refused.selected_index(),
         &mut refused.scroll,
         theme,
+        hits,
     );
 }
 
@@ -3204,6 +3260,7 @@ pub(super) fn render_continue_outcome(
     area: Rect,
     outcome: &mut ContinueOutcomeState,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     let viewport_h = usize::from(area.height);
     if viewport_h == 0 || area.width < 4 {
@@ -3262,6 +3319,11 @@ pub(super) fn render_continue_outcome(
             }
             ContinueOutcomeRow::Seat(idx) => {
                 let seat = &report.seats[*idx];
+                hits.list_rows.push(ListRowHit {
+                    y,
+                    columns: area.x..area.right(),
+                    id: RowHitId::ContinueOutcome(seat.id()),
+                });
                 if is_selected {
                     paint_selection_band(buf, area, y, theme);
                 }
@@ -3338,6 +3400,7 @@ fn render_launch_takeover_rows(
     selected: usize,
     scroll_slot: &mut usize,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     let viewport_h = usize::from(area.height);
     let selected_row = rows
@@ -3352,7 +3415,14 @@ fn render_launch_takeover_rows(
         theme,
         |row| matches!(row, LaunchTakeoverRow::Option { idx, .. } if *idx == selected),
         |buf, area, y, row, is_selected| {
-            paint_launch_takeover_row(buf, area, y, row, is_selected, theme)
+            paint_launch_takeover_row(buf, area, y, row, is_selected, theme);
+            if let LaunchTakeoverRow::Option { hit_id, .. } = row {
+                hits.list_rows.push(ListRowHit {
+                    y,
+                    columns: area.x..area.right(),
+                    id: hit_id.clone(),
+                });
+            }
         },
     );
     *scroll_slot = scroll;

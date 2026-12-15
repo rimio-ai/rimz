@@ -1,8 +1,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::Instant;
 
-use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+use ratatui::Terminal;
+use ratatui::backend::{Backend, ClearType as BackendClearType, WindowSize};
+use ratatui::buffer::{Buffer, Cell};
+use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
+use ratatui::layout::{Position, Size};
 use rimz::agents::AgentStatus;
+use rimz::config::ThemeConfig;
 use rimz::ids::{Lane, MuxName, PaneId, WorkspaceId};
 use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
 use rimz::prompt_history::PromptEntry;
@@ -10,7 +16,6 @@ use rimz::store::snapshot::{
     AgentCard, RowCard, SidebarRow, SidebarSnapshot, SidebarWorktreeGroup,
 };
 
-use super::super::Mode;
 use super::super::actions::TargetActionKind;
 use super::super::keys::{KeysData, build_key_entries};
 use super::super::launch::{
@@ -18,8 +23,11 @@ use super::super::launch::{
     FoldedHistory, SeatOutcomeKind,
 };
 use super::super::model::{AskChoice, PaletteState, RefusalOption, room_roster_with_root_at};
+use super::super::mouse::{BreadcrumbTarget, FormRowTarget, HitTarget, RowHitId, WheelZoneKind};
 use super::super::picker::{FormField, PickerChoice};
 use super::super::prompt_editor::PromptHistoryId;
+use super::super::ui::PaletteTheme;
+use super::super::{LoopDriver, Mode};
 use super::fixtures;
 
 fn pane(id: u32) -> PaneId {
@@ -511,4 +519,420 @@ fn sub_picker_and_takeover_identities_select_by_semantic_value() {
         Some("forge.scout")
     );
     assert!(!outcome.select_seat(&absent_id));
+}
+
+fn find_text_cell_on_row(buf: &Buffer, y: u16, needle: &str) -> Option<(u16, u16)> {
+    let mut x_for_byte: Vec<(usize, u16)> = Vec::new();
+    let mut line = String::new();
+    for x in 0..buf.area.width {
+        let sym = buf[(x, y)].symbol();
+        x_for_byte.push((line.len(), x));
+        line.push_str(sym);
+    }
+    let byte_idx = line.find(needle)?;
+    let &(_, col) = x_for_byte.iter().find(|&&(b, _)| b == byte_idx)?;
+    Some((col, y))
+}
+
+fn find_text_cell(buf: &Buffer, needle: &str) -> Option<(u16, u16)> {
+    (0..buf.area.height).find_map(|y| find_text_cell_on_row(buf, y, needle))
+}
+
+struct FailingBackend {
+    size: Size,
+    fail_draw: bool,
+}
+
+impl Backend for FailingBackend {
+    type Error = std::io::Error;
+
+    fn draw<'a, I>(&mut self, _content: I) -> Result<(), Self::Error>
+    where
+        I: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        if self.fail_draw {
+            Err(std::io::Error::other("injected draw failure"))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn hide_cursor(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn show_cursor(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn get_cursor_position(&mut self) -> Result<Position, Self::Error> {
+        Ok(Position::ORIGIN)
+    }
+
+    fn set_cursor_position<P: Into<Position>>(&mut self, _position: P) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn clear(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn clear_region(&mut self, _clear_type: BackendClearType) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn size(&self) -> Result<Size, Self::Error> {
+        Ok(self.size)
+    }
+
+    fn window_size(&mut self) -> Result<WindowSize, Self::Error> {
+        Ok(WindowSize {
+            columns_rows: self.size,
+            pixels: Size::ZERO,
+        })
+    }
+
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+#[test]
+fn frame_hits_records_painted_tabs_and_skips_gaps_room_and_clipped_tabs() {
+    let mut state = (fixtures::FIXTURES
+        .iter()
+        .find(|f| f.name == "agents.populated")
+        .expect("agents.populated")
+        .build)();
+    let buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let hits = state.frame_hits();
+    assert_eq!(hits.tabs.len(), 4);
+    let (ax, ay) = find_text_cell(&buf, "[Agents]").expect("Agents tab");
+    assert_eq!(hits.hit_at(ax, ay), Some(HitTarget::Tab(Mode::Cards)));
+    assert_eq!(
+        hits.hit_at(ax + 8, ay),
+        None,
+        "gap between tabs must be inert"
+    );
+    let (nx, ny) = find_text_cell(&buf, "+ New").expect("New tab");
+    assert_eq!(hits.hit_at(nx, ny), Some(HitTarget::Tab(Mode::New)));
+    let (cx, cy) = find_text_cell(&buf, "> Commands").expect("Commands tab");
+    assert_eq!(hits.hit_at(cx, cy), Some(HitTarget::Tab(Mode::Commands)));
+    let (kx, ky) = find_text_cell(&buf, "? Keys").expect("Keys tab");
+    assert_eq!(hits.hit_at(kx, ky), Some(HitTarget::Tab(Mode::Keys)));
+    let (rx, ry) = find_text_cell(&buf, "rimz-7552").expect("room name");
+    assert_eq!(hits.hit_at(rx, ry), None, "room name must be inert");
+
+    let _buf_m = fixtures::render_state_buffer(&mut state, 32, 8, true);
+    let hits_m = state.frame_hits();
+    assert_eq!(
+        hits_m.tabs.len(),
+        3,
+        "at 32 columns ? Keys is clipped off-screen and must not register a hit"
+    );
+    assert_eq!(hits_m.hit_at(31, 0), None);
+}
+
+#[test]
+fn frame_hits_is_empty_below_minimum_size() {
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    for (w, h) in [(30, 6), (31, 7), (31, 8), (32, 7)] {
+        let _ = fixtures::render_state_buffer(&mut state, w, h, true);
+        assert!(
+            state.frame_hits().is_empty(),
+            "frame {w}x{h} below 32x8 must be mouse-inert"
+        );
+        assert_eq!(state.frame_hits().hit_at(2, 0), None);
+        assert_eq!(state.frame_hits().wheel_zone_at(2, 3), None);
+    }
+}
+
+#[test]
+fn frame_hits_records_selectable_rows_only_and_skips_headers_and_prose() {
+    let mut state = (fixtures::FIXTURES
+        .iter()
+        .find(|f| f.name == "agents.inbox")
+        .expect("agents.inbox")
+        .build)();
+    let buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let hits = state.frame_hits();
+    assert!(!hits.list_rows.is_empty());
+    let (hx, hy) = find_text_cell(&buf, "NEEDS YOU").expect("NEEDS YOU header");
+    assert_eq!(hits.hit_at(hx, hy), None, "header row must be inert");
+    assert_eq!(
+        hits.wheel_zone_at(hx, hy),
+        Some(WheelZoneKind::List),
+        "header row is still inside the list wheel zone"
+    );
+    let first_entry_id = state.entries()[0].id.clone();
+    assert_eq!(
+        hits.list_rows[0].id,
+        RowHitId::Entry(first_entry_id),
+        "first selectable row hit must carry Entry id"
+    );
+    assert!(
+        hits.wheel_zone_at(80, 10) == Some(WheelZoneKind::List),
+        "details pane must register a List wheel zone"
+    );
+    assert_eq!(
+        hits.wheel_zone_at(10, 29),
+        None,
+        "footer must not be a wheel zone"
+    );
+}
+
+#[test]
+fn frame_hits_records_structured_breadcrumbs_and_omits_running_output() {
+    let mut picker_state = (fixtures::FIXTURES
+        .iter()
+        .find(|f| f.name == "new.picker-model")
+        .expect("new.picker-model")
+        .build)();
+    let buf = fixtures::render_state_buffer(&mut picker_state, 100, 30, true);
+    let hits = picker_state.frame_hits();
+    let (bx, by) = find_text_cell_on_row(&buf, 1, "+").expect("plus sigil on breadcrumb line");
+    assert_eq!(
+        hits.hit_at(bx, by),
+        Some(HitTarget::Breadcrumb(BreadcrumbTarget::CloseNewField))
+    );
+    assert_eq!(
+        hits.breadcrumbs.len(),
+        1,
+        "New picker has one parent breadcrumb segment"
+    );
+
+    let mut hist_state = (fixtures::FIXTURES
+        .iter()
+        .find(|f| f.name == "new.profiles")
+        .expect("new.profiles")
+        .build)();
+    let _ = hist_state.handle_key_at(KeyCode::BackTab, KeyModifiers::SHIFT, 10, None);
+    let _ = hist_state.handle_key_at(KeyCode::Char('r'), KeyModifiers::CONTROL, 10, None);
+    let hist_buf = fixtures::render_state_buffer(&mut hist_state, 100, 30, true);
+    let hist_hits = hist_state.frame_hits();
+    assert_eq!(
+        hist_hits.breadcrumbs.len(),
+        2,
+        "prompt history must emit structured segments for both list and editor"
+    );
+    let (px, py) = find_text_cell_on_row(&hist_buf, 1, "prompt").expect("prompt segment");
+    assert_eq!(
+        hist_hits.hit_at(px, py),
+        Some(HitTarget::Breadcrumb(
+            BreadcrumbTarget::ClosePromptHistoryToEditor
+        ))
+    );
+    assert_eq!(
+        hist_hits.breadcrumbs[0].target,
+        BreadcrumbTarget::ClosePromptHistoryToList
+    );
+
+    let mut running_out = (fixtures::FIXTURES
+        .iter()
+        .find(|f| f.name == "output.running")
+        .expect("output.running")
+        .build)();
+    let _ = fixtures::render_state_buffer(&mut running_out, 100, 30, true);
+    assert!(
+        running_out.frame_hits().breadcrumbs.is_empty(),
+        "running output view must emit no clickable breadcrumb hits"
+    );
+    assert_eq!(
+        running_out.frame_hits().wheel_zone_at(10, 5),
+        Some(WheelZoneKind::OutputView),
+        "running output view still registers OutputView wheel zone for T4"
+    );
+}
+
+#[test]
+fn frame_hits_records_form_rows_strip_wheel_zones_and_prompt_rect() {
+    let mut new_state = (fixtures::FIXTURES
+        .iter()
+        .find(|f| f.name == "new.profiles")
+        .expect("new.profiles")
+        .build)();
+    let buf_l = fixtures::render_state_buffer(&mut new_state, 100, 30, true);
+    let hits_l = new_state.frame_hits();
+    assert!(
+        hits_l
+            .form_rows
+            .iter()
+            .any(|row| row.target == FormRowTarget::NewField(FormField::Model)),
+        "New details form must record Model form row hit"
+    );
+    let (mx, my) = find_text_cell(&buf_l, "model").expect("model form row");
+    assert_eq!(
+        hits_l.hit_at(mx, my),
+        Some(HitTarget::FormRow(FormRowTarget::NewField(
+            FormField::Model
+        )))
+    );
+
+    let buf_s = fixtures::render_state_buffer(&mut new_state, 60, 16, true);
+    let hits_s = new_state.frame_hits();
+    let strip = hits_s.strip.expect("60x16 New frame renders strip");
+    assert!(strip.opens_tab, "New strip starting with ⇥ opens tab");
+    let (sx, sy) = find_text_cell(&buf_s, "⇥").expect("tab strip glyph");
+    assert_eq!(hits_s.hit_at(sx, sy), Some(HitTarget::Strip));
+    assert_eq!(hits_s.wheel_zone_at(sx, sy), Some(WheelZoneKind::List));
+
+    let mut prompt_state = (fixtures::FIXTURES
+        .iter()
+        .find(|f| f.name == "new.prompt")
+        .expect("new.prompt")
+        .build)();
+    let _ = fixtures::render_state_buffer(&mut prompt_state, 100, 30, true);
+    let prompt_hits = prompt_state.frame_hits();
+    let rect = prompt_hits
+        .prompt_text_rect
+        .expect("prompt editor must record prompt_text_rect for T4");
+    assert_eq!(
+        prompt_hits.hit_at(rect.x, rect.y),
+        Some(HitTarget::PromptEditor { col: 0, row: 0 })
+    );
+    assert_eq!(
+        prompt_hits.wheel_zone_at(rect.x, rect.y),
+        Some(WheelZoneKind::PromptEditor)
+    );
+}
+
+#[test]
+fn ignored_key_while_launching_does_not_mark_dirty_from_input() {
+    let t0 = Instant::now();
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.begin_launch(super::super::new_draft::LaunchingSummary::for_resume(
+        "brainstormer".to_owned(),
+        "#main".to_owned(),
+    ));
+    let mut driver = LoopDriver::new(false, t0);
+    driver.dirty = false;
+    driver.dirty_from_input = false;
+
+    let ignored = Event::Key(ratatui::crossterm::event::KeyEvent::new(
+        KeyCode::Char('x'),
+        KeyModifiers::NONE,
+    ));
+    assert_eq!(
+        driver.apply_event_at(Some(ignored), &mut state, Some(t0)),
+        None,
+        "ignored key while launching must return None"
+    );
+    assert!(!driver.dirty, "ignored key while launching must not dirty");
+    assert!(
+        !driver.dirty_from_input,
+        "ignored key while launching must not mark dirty_from_input"
+    );
+
+    assert_eq!(
+        driver.apply_event_at(
+            Some(Event::Paste("ignored".to_owned())),
+            &mut state,
+            Some(t0)
+        ),
+        None
+    );
+    assert!(
+        !driver.dirty_from_input,
+        "ignored paste while launching must not mark dirty_from_input"
+    );
+
+    let ctrl_c = Event::Key(ratatui::crossterm::event::KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    ));
+    assert_eq!(
+        driver.apply_event_at(Some(ctrl_c), &mut state, Some(t0)),
+        Some(super::super::model::KeyOutcome::Close),
+        "Ctrl+c while launching still closes"
+    );
+    assert!(driver.dirty_from_input);
+
+    state.open_launch_ask_at(
+        LaunchAsk::UnmanagedCheckout {
+            name: "scratch".to_owned(),
+            path: "/tmp/scratch".to_owned(),
+            text: "Create a worktree for scratch?".to_owned(),
+        },
+        &["agents".to_owned(), "launch".to_owned()],
+        Some(t0),
+    );
+    driver.dirty = false;
+    driver.dirty_from_input = false;
+    let ask_ignored = Event::Key(ratatui::crossterm::event::KeyEvent::new(
+        KeyCode::Char('x'),
+        KeyModifiers::NONE,
+    ));
+    assert_eq!(
+        driver.apply_event_at(
+            Some(ask_ignored),
+            &mut state,
+            Some(t0 + std::time::Duration::from_millis(50))
+        ),
+        None,
+        "ignored key on LaunchAsk must return None"
+    );
+    assert!(
+        !driver.dirty_from_input,
+        "ignored key on LaunchAsk must not clear the click guard via dirty_from_input"
+    );
+    let ask_down = Event::Key(ratatui::crossterm::event::KeyEvent::new(
+        KeyCode::Down,
+        KeyModifiers::NONE,
+    ));
+    assert_eq!(
+        driver.apply_event_at(
+            Some(ask_down),
+            &mut state,
+            Some(t0 + std::time::Duration::from_millis(60))
+        ),
+        Some(super::super::model::KeyOutcome::Continue),
+        "selection change on LaunchAsk still repaints"
+    );
+    assert!(driver.dirty_from_input);
+}
+
+#[test]
+fn loop_driver_commits_hits_only_after_draw_ok_and_resize_clears_hits() {
+    let mut state = (fixtures::FIXTURES
+        .iter()
+        .find(|f| f.name == "agents.populated")
+        .expect("agents.populated")
+        .build)();
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), false, true);
+    let mut driver = LoopDriver::new(false, Instant::now());
+    let mut terminal = Terminal::new(FailingBackend {
+        size: Size::new(100, 30),
+        fail_draw: true,
+    })
+    .expect("terminal");
+    assert!(
+        driver
+            .draw_if_dirty_at(&mut terminal, &mut state, &theme, Some(Instant::now()))
+            .is_err()
+    );
+    assert_eq!(
+        state.frame_hits().size,
+        (0, 0),
+        "failed draw must not commit frame hits"
+    );
+    assert!(state.frame_hits().is_empty());
+
+    terminal.backend_mut().fail_draw = false;
+    let (drew, _) = driver
+        .draw_if_dirty_at(&mut terminal, &mut state, &theme, Some(Instant::now()))
+        .expect("successful draw");
+    assert!(drew);
+    assert_eq!(state.frame_hits().size, (100, 30));
+    assert!(!state.frame_hits().is_empty());
+
+    assert_eq!(
+        driver.apply_event_at(Some(Event::Resize(80, 24)), &mut state, None),
+        None
+    );
+    assert!(
+        state.frame_hits().is_empty(),
+        "Resize must clear stale frame hits until the next committed draw"
+    );
+    assert!(driver.dirty);
+    assert!(!driver.dirty_from_input, "Resize is not user input");
 }

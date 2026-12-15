@@ -33,6 +33,7 @@ use crate::cli::palette::model::{
     RoomGroup, RowAgeClock, RowStatusHead, SelectedNewRow, format_closed_age,
     format_closed_details_ago, format_details_ago, format_row_age,
 };
+use crate::cli::palette::mouse::{FormRowHit, FormRowTarget, FrameHits, StripHit};
 use crate::cli::palette::new_draft::{
     FormRow, FormSegment, FormTone, NewDraftView, PreviewWarningsView,
 };
@@ -420,6 +421,7 @@ pub(super) fn render_details_pane(
     state: &PaletteState,
     view: &FrameView<'_>,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     let Some(mut cur) = PaneCursor::new(area) else {
         return;
@@ -458,6 +460,7 @@ pub(super) fn render_details_pane(
             view.command_parsed,
             view.command_form,
             theme,
+            hits,
         ),
         Mode::New => render_new_details(
             buf,
@@ -467,6 +470,7 @@ pub(super) fn render_details_pane(
             view.new_draft,
             view.picker_view,
             theme,
+            hits,
         ),
         Mode::Keys => render_keys_details(buf, &mut cur, state, view.entries, theme),
     }
@@ -1705,6 +1709,10 @@ fn setting_strip_effect(setting: &QuickSetting) -> &'static str {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "renders command details with parsed line, form view, theme, and frame hit map"
+)]
 fn render_command_details(
     buf: &mut Buffer,
     cur: &mut PaneCursor,
@@ -1713,6 +1721,7 @@ fn render_command_details(
     command_parsed: Option<&ParsedCommandLine>,
     command_form: Option<&CommandFormView>,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     let Some(entry) = entries.get(state.selected) else {
         return;
@@ -1749,6 +1758,7 @@ fn render_command_details(
         .flatten();
     let mut merged_target = false;
 
+    let allow_form_hits = !state.has_launch_takeover();
     if let Some(form) = command_form
         && !form.rows.is_empty()
     {
@@ -1756,6 +1766,7 @@ fn render_command_details(
         let active_id = state.command_field().map(|field| &field.field_id);
         for form_row in &form.rows {
             let active = active_id == Some(&form_row.id);
+            let start_y = cur.y;
             if !merged_target
                 && let Some(target) = command_target.as_ref()
                 && form_row_holds_target(row.entry, form_row, target)
@@ -1772,6 +1783,13 @@ fn render_command_details(
                 merged_target = true;
             } else {
                 cur.kv_command_form_row(buf, form_row, active, theme);
+            }
+            if allow_form_hits && cur.y > start_y {
+                hits.form_rows.push(FormRowHit {
+                    rows: start_y..cur.y,
+                    columns: cur.x..cur.x + cur.inner_w as u16,
+                    target: FormRowTarget::CommandField(form_row.id.clone()),
+                });
             }
         }
         cur.rule(buf, theme);
@@ -1897,6 +1915,10 @@ fn render_command_details(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "renders New details pane with draft, picker, theme, and frame hit map"
+)]
 fn render_new_details(
     buf: &mut Buffer,
     cur: &mut PaneCursor,
@@ -1905,6 +1927,7 @@ fn render_new_details(
     new_draft: Option<&NewDraftView>,
     picker_view: Option<&PickerView>,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     let Some(setup) = state.launch_setup() else {
         return;
@@ -1943,10 +1966,23 @@ fn render_new_details(
     cur.rule(buf, theme);
 
     let active_field = state.active_form_field();
+    let allow_form_hits = !state.has_launch_takeover();
     if let Some(draft) = new_draft {
         for row in &draft.form.rows {
             let active = row.field.is_some() && row.field == active_field;
+            let start_y = cur.y;
             cur.kv_form_row(buf, row, active, theme);
+            if allow_form_hits
+                && cur.y > start_y
+                && let Some(field) = row.field
+                && field.is_available(&draft.summary)
+            {
+                hits.form_rows.push(FormRowHit {
+                    rows: start_y..cur.y,
+                    columns: cur.x..cur.x + cur.inner_w as u16,
+                    target: FormRowTarget::NewField(field),
+                });
+            }
         }
     }
 
@@ -2318,6 +2354,7 @@ pub(super) fn render_strip(
     state: &PaletteState,
     view: &FrameView<'_>,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     if let Some(actions) = state.card_actions() {
         let Some(selected) = actions.selected_action() else {
@@ -2485,6 +2522,10 @@ pub(super) fn render_strip(
         &text,
         theme.muted(),
     );
+    hits.strip = Some(StripHit {
+        rect: area,
+        opens_tab: text.starts_with('⇥'),
+    });
 }
 
 fn rowless_group_strip(group: &RoomGroup) -> String {

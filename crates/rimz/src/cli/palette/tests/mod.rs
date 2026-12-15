@@ -7322,7 +7322,7 @@ fn render_returns_needed_preview_request_from_single_frame_resolve() {
     let mut returned = Vec::new();
     terminal
         .draw(|frame| {
-            returned = render(frame, &mut state, &theme);
+            returned = render(frame, &mut state, &theme).preview_needed;
         })
         .unwrap();
     assert_eq!(returned, expected);
