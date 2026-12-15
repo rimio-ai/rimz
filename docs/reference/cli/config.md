@@ -158,7 +158,7 @@ These keys follow the general rule, and `set` checks their format:
 | `gc.tmp_floor_percent` | an integer from `0` to `100`; default `10` |
 | `keys.keymap` | `rimz` (default), `tmux`, `zellij`, or `vim` |
 | `keys.prefix` | a modified chord such as `Alt+p`; a terminal key alias is refused |
-| `middleware.launch` | an ordered TOML list of non-empty file stems containing no `/` or `\`; default `[]` |
+| `middleware.launch` | an ordered TOML list of non-empty file stems containing no `/`, `\`, or NUL byte and not `.` or `..`; default `[]` |
 
 ### What set refuses
 

@@ -5256,11 +5256,30 @@ fn middleware_launch_set_get_unset_and_validation_round_trip() {
         toml::Value::Array(Vec::new())
     );
 
-    let err = editor
-        .set("middleware.launch", r#"["bad/name"]"#)
-        .expect_err("path separator must refuse");
-    let msg = err.to_string();
-    assert!(msg.contains("middleware.launch"), "{msg}");
+    let invalid_stems = [
+        ("path separator", r#"["bad/name"]"#),
+        ("dot", r#"["."]"#),
+        ("dot-dot", r#"[".."]"#),
+        ("nul byte", r#"["bad\u0000name"]"#),
+    ];
+    let invalid_actual: Vec<_> = invalid_stems
+        .iter()
+        .map(|(label, raw)| {
+            let err = editor
+                .set("middleware.launch", raw)
+                .err()
+                .map(|err| err.to_string());
+            let ok = err
+                .as_deref()
+                .is_some_and(|msg| msg.contains("middleware.launch"));
+            (*label, ok, err)
+        })
+        .collect();
+    let failed: Vec<_> = invalid_actual.iter().filter(|(_, ok, _)| !ok).collect();
+    assert!(
+        failed.is_empty(),
+        "expected every invalid stem to refuse naming middleware.launch:\nfailed: {failed:#?}\nall: {invalid_actual:#?}"
+    );
 
     for (verb, result) in [
         ("get", editor.get(Some("middleware.bogus")).map(|_| ())),

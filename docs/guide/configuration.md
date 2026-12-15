@@ -774,11 +774,11 @@ launch = ["prefer-work"]
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `launch` | `[]` | Ordered list of non-empty file stems (`~/.rimz/middleware/<stem>.js`) containing no `/` or `\`. Absent table, absent key, or `[]` leaves the chain empty and loads no files. |
+| `launch` | `[]` | Ordered list of non-empty file stems (`~/.rimz/middleware/<stem>.js`) containing no `/`, `\`, or NUL byte and not `.` or `..`. Absent table, absent key, or `[]` leaves the chain empty and loads no files. |
 
 Set or clear the list with `rimz config set middleware.launch '["prefer-work"]'` and `rimz config set middleware.launch '[]'`, and inspect it with `rimz config get middleware.launch`. `rimz doctor` runs the same loader on every listed stem under `MACHINE CONFIG` and warns on any missing or broken file before a launch hits it. To disable middleware again, clear `middleware.launch` to `[]` (or remove the stem from the list); leaving the `.js` file on disk does nothing once unlisted.
 
-A non-list value, a non-string, empty, or separator-containing entry, or any unknown key under `[middleware]` makes `config.toml` unreadable and refuses launches and strict config reads with the key and file. A project `[middleware]` table in `.rimz/config.toml` warns as a machine-only key and is ignored.
+A non-list value, a non-string, empty, separator- or NUL-containing, or `.`/`..` entry, or any unknown key under `[middleware]` makes `config.toml` unreadable and refuses launches and strict config reads with the key and file. A project `[middleware]` table in `.rimz/config.toml` warns as a machine-only key and is ignored.
 
 The [launch middleware reference](../reference/middleware.md) specifies the full contract: module imports, globals (`attempt`, `reject`, `hold`, `note`, `log`), request, plan, and context fields, composition, purity, limits, and output formats.
 

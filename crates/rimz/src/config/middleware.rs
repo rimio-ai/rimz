@@ -5,6 +5,32 @@ pub struct MiddlewareConfig {
     pub launch: Vec<String>,
 }
 
+impl MiddlewareConfig {
+    pub(crate) fn is_valid_stem(stem: &str) -> bool {
+        validate_stem(stem).is_ok()
+    }
+}
+
+fn validate_stem(stem: &str) -> Result<(), String> {
+    if stem.trim().is_empty() {
+        return Err("middleware.launch entries cannot be empty".to_owned());
+    }
+    if stem.contains('/') || stem.contains('\\') {
+        return Err(format!(
+            "middleware.launch entry `{stem}` cannot contain a path separator"
+        ));
+    }
+    if stem.contains('\0') {
+        return Err("middleware.launch entries cannot contain a NUL byte".to_owned());
+    }
+    if stem == "." || stem == ".." {
+        return Err(format!(
+            "middleware.launch entry `{stem}` cannot be `.` or `..`"
+        ));
+    }
+    Ok(())
+}
+
 impl<'de> Deserialize<'de> for MiddlewareConfig {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let toml::Value::Table(mut fields) = toml::Value::deserialize(deserializer)? else {
@@ -38,16 +64,7 @@ fn parse_launch_list<E: de::Error>(value: toml::Value) -> Result<Vec<String>, E>
                     "middleware.launch entries must be strings",
                 ));
             };
-            if stem.trim().is_empty() {
-                return Err(de::Error::custom(
-                    "middleware.launch entries cannot be empty",
-                ));
-            }
-            if stem.contains('/') || stem.contains('\\') {
-                return Err(de::Error::custom(format!(
-                    "middleware.launch entry `{stem}` cannot contain a path separator"
-                )));
-            }
+            validate_stem(&stem).map_err(de::Error::custom)?;
             Ok(stem)
         })
         .collect()
