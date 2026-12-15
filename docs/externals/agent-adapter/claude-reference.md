@@ -1071,6 +1071,7 @@ One row per catalog observation element that applies to Claude Code, in catalog 
 | `state.turn_limit_outcome` | `StopFailure` with `error` `max_output_tokens` ([Hooks RimZ wires](#hooks-rimz-wires)) | `turn_limit` |
 | `state.denial_vs_interrupt` | the interrupt line ([Transcript JSONL](#transcript-jsonl), [Observed event sequences](#observed-event-sequences)), the `Interrupt` event ([Full event catalog](#full-event-catalog)), and the denial flag ([Turn-ending tool denial](#turn-ending-tool-denial)) | untested: not captured |
 | `state.pre_tool_activity` | `PreToolUse` ([Hooks RimZ wires](#hooks-rimz-wires)) | `pre_tool_progress` |
+| `state.current_tool` | `PreToolUse` ([Hooks RimZ wires](#hooks-rimz-wires)) | `pre_tool_progress` |
 | `state.tool_call_counted` | `PostToolUse` `tool_name` ([Hooks RimZ wires](#hooks-rimz-wires)) | `tool_progress` |
 | `state.tool_loop_warning` | `PostToolUse` `tool_name` and `tool_input` ([Hooks RimZ wires](#hooks-rimz-wires)) | `tool_loop` |
 | `state.tool_effect_phase` | `PreToolUse` `tool_name` ([Hooks RimZ wires](#hooks-rimz-wires)) | `tool_progress` |

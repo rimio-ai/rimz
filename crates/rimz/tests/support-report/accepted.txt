@@ -155,6 +155,7 @@ claude 2.1.345 element live_figures.session_token_totals
 claude 2.1.345 element state.card_before_first_prompt
 claude 2.1.345 element state.clean_session_exit
 claude 2.1.345 element state.compaction_finishes
+claude 2.1.345 element state.current_tool
 claude 2.1.345 element state.editing_phase
 claude 2.1.345 element state.fast_mode_live
 claude 2.1.345 element state.follows_fresh_clear
@@ -304,6 +305,7 @@ deepseek 0.20.2 element live_figures.session_token_totals
 deepseek 0.20.2 element state.card_before_first_prompt
 deepseek 0.20.2 element state.clean_session_exit
 deepseek 0.20.2 element state.compaction_finishes
+deepseek 0.20.2 element state.current_tool
 deepseek 0.20.2 element state.editing_phase
 deepseek 0.20.2 element state.follows_fresh_clear
 deepseek 0.20.2 element state.follows_same_pane_fork

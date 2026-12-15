@@ -1389,8 +1389,8 @@ fn progress_excludes_not_applicable_and_treats_unverified_fallback_as_untested()
     let amp = find_adapter(&report, "amp");
 
     // Excepted observations shrink the applicable denominator.
-    assert_eq!(codex.summary.progress.state.applicable, 39);
-    assert_eq!(antigravity.summary.progress.state.applicable, 38);
+    assert_eq!(codex.summary.progress.state.applicable, 40);
+    assert_eq!(antigravity.summary.progress.state.applicable, 39);
     assert_eq!(codex.summary.progress.asks.applicable, 27);
     assert_eq!(claude.summary.progress.asks.applicable, 25);
     assert_eq!(antigravity.summary.progress.asks.applicable, 25);
@@ -1558,7 +1558,7 @@ fn sampleless_adapter_resolves_typed_unsupported_and_not_applicable() {
     let antigravity = find_adapter(&empty_report, "antigravity");
     assert_eq!(antigravity.summary.tested_version, None);
     assert_eq!(antigravity.summary.level, SupportLevel::NotYetUsable);
-    assert_eq!(antigravity.summary.progress.state.applicable, 38);
+    assert_eq!(antigravity.summary.progress.state.applicable, 39);
     assert_eq!(antigravity.summary.progress.asks.applicable, 25);
     assert_eq!(
         antigravity.summary.missing,

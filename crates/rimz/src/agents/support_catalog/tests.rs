@@ -314,6 +314,24 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             &["state.pre_tool_activity"],
         ),
         (
+            ObservationUnsupportedReason::NoCurrentTool,
+            "no_current_tool",
+            &[
+                "amp",
+                "copilot",
+                "opencode",
+                "antigravity",
+                "droid",
+                "kiro",
+                "qwen",
+                "grok",
+                "hermes",
+                "qoder",
+                "omp",
+            ],
+            &["state.current_tool"],
+        ),
+        (
             ObservationUnsupportedReason::NoPlanApprovalAsk,
             "no_plan_approval_ask",
             &[
@@ -521,11 +539,18 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             "{} NoQueuedQuestions vs QueuedQuestion",
             spec.kind
         );
+        assert_eq!(
+            ObservationUnsupportedReason::NoCurrentTool.applies(spec, None),
+            !spec.may_supply(ValueClass::Card(CardValue::CurrentTool)),
+            "{} NoCurrentTool vs CurrentTool",
+            spec.kind
+        );
     }
     for plugin_kind in ["testbot", "minimalbot"] {
         let spec = spec_by_kind(plugin_kind).unwrap();
         for reason in [
             ObservationUnsupportedReason::NoPreToolActivity,
+            ObservationUnsupportedReason::NoCurrentTool,
             ObservationUnsupportedReason::NoPlanApprovalAsk,
             ObservationUnsupportedReason::NoQuestionAsk,
             ObservationUnsupportedReason::NoQueuedQuestions,
@@ -807,6 +832,10 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
             tool: "Read".to_owned(),
             count: 2,
         }),
+        current_tool: Some(samples::CheckpointTool::Present {
+            name: "Bash".to_owned(),
+            target: Some("cargo test".to_owned()),
+        }),
         compacting: Some(true),
         compaction_count: Some(1),
         model: Some("claude-sonnet-4-6".to_owned()),
@@ -895,6 +924,7 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
         CheckWitness::Phase(TurnPhase::Acting),
         CheckWitness::ToolCalls,
         CheckWitness::ToolRepeat,
+        CheckWitness::CurrentTool,
         CheckWitness::Compacting(true),
         CheckWitness::CompactionCount,
         CheckWitness::Model,
@@ -1502,6 +1532,7 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
         ),
         "percentage-only compaction scaling must satisfy CompactionScale"
     );
+    check_current_tool_witnesses(&empty);
     for (witness, expected_json) in [
         (
             CheckWitness::AgentRowCount(1),
@@ -2273,6 +2304,41 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
         );
     }
 
+    check_task_d_and_c14_witnesses(empty);
+}
+
+#[inline(never)]
+fn check_current_tool_witnesses(empty: &Checkpoint) {
+    assert!(!CheckWitness::CurrentTool.matches(empty, Some(0)));
+    assert!(
+        CheckWitness::CurrentTool.matches(
+            &Checkpoint {
+                current_tool: Some(samples::CheckpointTool::Present {
+                    name: "Bash".to_owned(),
+                    target: None,
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        "name-only current_tool must satisfy CurrentTool"
+    );
+    assert_eq!(
+        serde_json::to_value(CheckWitness::CurrentTool).unwrap(),
+        json!({ "current_tool": true })
+    );
+    let absent = Checkpoint {
+        current_tool: Some(samples::CheckpointTool::Absent),
+        ..Checkpoint::default()
+    };
+    assert!(
+        !CheckWitness::CurrentTool.matches(&absent, Some(0)),
+        "absent current_tool checkpoint must not match CurrentTool"
+    );
+}
+
+#[inline(never)]
+fn check_task_d_and_c14_witnesses(empty: Checkpoint) {
     let working_child = samples::CheckpointSubAgent {
         id: "child-1".to_owned(),
         provider_native: true,

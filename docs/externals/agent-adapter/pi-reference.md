@@ -560,6 +560,7 @@ Mapping from each catalog observation element applicable to Pi to the upstream s
 | `state.turn_limit_outcome` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl), [Headless modes](#headless-modes) | untested: no working credential (Anthropic API key out of credit) |
 | `state.denial_vs_interrupt` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
 | `state.pre_tool_activity` | [Events the adapter wires](#events-the-adapter-wires), [Event index](#event-index) | untested: not captured |
+| `state.current_tool` | [Events the adapter wires](#events-the-adapter-wires), [Event index](#event-index) | untested: not captured |
 | `state.tool_call_counted` | [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (Anthropic API key out of credit) |
 | `state.tool_loop_warning` | [Events the adapter wires](#events-the-adapter-wires), [Event index](#event-index) | untested: reader gap |
 | `state.tool_effect_phase` | [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (Anthropic API key out of credit) |

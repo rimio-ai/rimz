@@ -45,9 +45,10 @@ use crate::agents::samples::{
     CheckpointRecordedAnswer, CheckpointReportedContextWindow, CheckpointSessionElapsed,
     CheckpointSessionLinesChanged, CheckpointSessionUsage, CheckpointShownScript,
     CheckpointSubAgent, CheckpointSubAgentHeading, CheckpointSubAgentTokens,
-    CheckpointSubagentTurnDedup, CheckpointToolRepeat, FileRoot, Provenance, Sample, SqliteTable,
-    Step, populate_sqlite_connection, replay_prices_path, resolve_sample_tokens,
-    resolve_sample_tokens_str, restore_sample_tokens, validate_relative_provider_path,
+    CheckpointSubagentTurnDedup, CheckpointTool, CheckpointToolRepeat, FileRoot, Provenance,
+    Sample, SqliteTable, Step, populate_sqlite_connection, replay_prices_path,
+    resolve_sample_tokens, resolve_sample_tokens_str, restore_sample_tokens,
+    validate_relative_provider_path,
 };
 use crate::agents::spending;
 use crate::agents::state::{AgentState, AgentStatus, AskDelivery, settled_outcome};
@@ -389,6 +390,7 @@ pub(super) struct CheckpointProjected {
     pub(super) phase: Option<TurnPhase>,
     pub(super) tool_calls: Option<BTreeMap<String, u32>>,
     pub(super) tool_repeat: Option<CheckpointToolRepeat>,
+    pub(super) current_tool: Option<CheckpointTool>,
     pub(super) compacting: Option<bool>,
     pub(super) compaction_count: Option<u32>,
     pub(super) model: Option<String>,
@@ -555,6 +557,7 @@ pub(super) struct HookStepTrace {
     pub(super) class: AgentHookClass,
     pub(super) ask_kind: Option<AskKind>,
     pub(super) routing: TracedHookRouting,
+    pub(super) tool_start: Option<crate::agent_activity::ToolUse>,
     pub(super) admitted: bool,
     pub(super) provider_rest: Option<ProviderRest>,
     pub(super) is_state_snapshot: bool,
@@ -842,6 +845,7 @@ struct TraceCollector {
     normalizer: TraceNormalizer,
     inputs: Vec<InputStepTrace>,
     checkpoints: Vec<CheckpointTrace>,
+    pending_tool_targets: HashMap<AgentSessionId, (usize, Option<String>)>,
 }
 
 fn evaluate_sample_witnesses(sample: &Sample) -> Vec<CatalogWitnessTrace> {
@@ -973,6 +977,7 @@ fn replay_sample_inner(
         normalizer: TraceNormalizer::new(&provider_home, &fake_home, &staged_workspace),
         inputs: Vec::new(),
         checkpoints: Vec::new(),
+        pending_tool_targets: HashMap::new(),
     });
 
     for step in &sample.steps {
@@ -1046,12 +1051,23 @@ fn replay_sample_inner(
                         let is_state_snapshot = decoded
                             .lifecycle()
                             .is_some_and(AgentLifecycleObservation::is_state_snapshot);
+                        let mut step_tool_target: Option<String> = None;
                         let mut hook_trace = match trace.as_mut() {
                             Some(trace) => {
                                 let routing = trace.normalizer.normalize_serde(
                                     &TracedHookRouting::from_routing(decoded.routing()),
                                     "hook routing",
                                 )?;
+                                let tool_start = match decoded.tool_start() {
+                                    Some(start) => {
+                                        let mut normalized = trace
+                                            .normalizer
+                                            .normalize_serde(start, "hook tool start")?;
+                                        step_tool_target = normalized.target.take();
+                                        Some(normalized)
+                                    }
+                                    None => None,
+                                };
                                 Some(HookStepTrace {
                                     offset_ms: input.offset_ms,
                                     event: event.clone(),
@@ -1059,6 +1075,7 @@ fn replay_sample_inner(
                                     class: hook_class,
                                     ask_kind: hook_ask_kind,
                                     routing,
+                                    tool_start,
                                     admitted: true,
                                     provider_rest,
                                     is_state_snapshot,
@@ -1248,6 +1265,8 @@ fn replay_sample_inner(
                         let context_agent_id = observed_agent_id
                             .or_else(|| decoded_context_agent_id.clone())
                             .or(event_agent_id);
+                        let mut step_tool_change_is_start = false;
+                        let mut step_tool_change_is_clear = false;
                         if let Some(agent_id) = context_agent_id.as_ref() {
                             if ends_session {
                                 context_records.remove(&(kind_id.clone(), agent_id.clone()));
@@ -1256,42 +1275,47 @@ fn replay_sample_inner(
                                 tool_call.as_ref().map_or(ToolRun::Reset, |(tool, digest)| {
                                     ToolRun::Call { tool, digest }
                                 });
-                            if records_progress || parent_agent_id.is_some() {
-                                agent_activity::touch(
+                            let signal = recorded.as_ref().map(|item| &item.observation.signal);
+                            let record_progress = records_progress || parent_agent_id.is_some();
+                            let tool_change = decoded.tool_activity_change(signal);
+                            step_tool_change_is_start =
+                                matches!(tool_change, agent_activity::ToolActivityChange::Start(_));
+                            step_tool_change_is_clear =
+                                matches!(tool_change, agent_activity::ToolActivityChange::Clear);
+                            let update_tools =
+                                step_tool_change_is_start || step_tool_change_is_clear;
+                            if record_progress || root_tool_used || update_tools {
+                                agent_activity::record_activity(
                                     &runtime_paths,
                                     agent.spec().kind,
                                     agent_id.as_str(),
-                                    tool_run,
+                                    record_progress.then_some(tool_run),
                                     root_tool_used,
+                                    tool_change,
                                     step_time,
                                 )
                                 .map_err(|err| format!("updating agent activity: {err}"))?;
-                                if let (Some(trace), Some(step_trace)) =
-                                    (trace.as_mut(), hook_trace.as_mut())
+                                if record_progress {
+                                    if let (Some(trace), Some(step_trace)) =
+                                        (trace.as_mut(), hook_trace.as_mut())
+                                    {
+                                        let (tool, digest_ordinal) = match tool_call.as_ref() {
+                                            Some((tool, digest)) => (
+                                                Some((*tool).to_owned()),
+                                                Some(trace.normalizer.tool_digest_ordinal(digest)),
+                                            ),
+                                            None => (None, None),
+                                        };
+                                        step_trace.activity.push(TracedToolRun {
+                                            agent_id: agent_id.clone(),
+                                            tool,
+                                            digest_ordinal,
+                                            root_tool_used,
+                                        });
+                                    }
+                                } else if root_tool_used
+                                    && let Some(step_trace) = hook_trace.as_mut()
                                 {
-                                    let (tool, digest_ordinal) = match tool_call.as_ref() {
-                                        Some((tool, digest)) => (
-                                            Some((*tool).to_owned()),
-                                            Some(trace.normalizer.tool_digest_ordinal(digest)),
-                                        ),
-                                        None => (None, None),
-                                    };
-                                    step_trace.activity.push(TracedToolRun {
-                                        agent_id: agent_id.clone(),
-                                        tool,
-                                        digest_ordinal,
-                                        root_tool_used,
-                                    });
-                                }
-                            } else if root_tool_used {
-                                agent_activity::touch_tool_clock(
-                                    &runtime_paths,
-                                    agent.spec().kind,
-                                    agent_id.as_str(),
-                                    step_time,
-                                )
-                                .map_err(|err| format!("updating agent tool clock: {err}"))?;
-                                if let Some(step_trace) = hook_trace.as_mut() {
                                     step_trace.activity.push(TracedToolRun {
                                         agent_id: agent_id.clone(),
                                         tool: None,
@@ -1392,9 +1416,19 @@ fn replay_sample_inner(
                                 trace.normalizer.normalize_transcript_entries(
                                     step_transcript.unwrap_or_default(),
                                 )?;
+                            let input_idx = trace.inputs.len();
                             trace
                                 .inputs
                                 .push(InputStepTrace::Hook(Box::new(step_trace)));
+                            if let Some(agent_id) = context_agent_id.as_ref() {
+                                if step_tool_change_is_start {
+                                    trace
+                                        .pending_tool_targets
+                                        .insert(agent_id.clone(), (input_idx, step_tool_target));
+                                } else if step_tool_change_is_clear {
+                                    trace.pending_tool_targets.remove(agent_id);
+                                }
+                            }
                         }
                     }
                     ChannelInput::Statusline { payload } => {
@@ -1730,13 +1764,38 @@ fn replay_sample_inner(
                     None
                 };
                 if let Some(trace) = trace.as_mut() {
-                    let rows = snapshot
+                    let mut rows = snapshot
                         .rows()
                         .map(|row| trace.normalizer.normalize_row(row))
                         .collect::<Result<Vec<_>, _>>()?;
-                    let projected = redacted
+                    let mut projected = redacted
                         .clone()
                         .ok_or_else(|| "redacted projected checkpoint missing".to_owned())?;
+                    if checkpoint.current_tool.is_some() {
+                        if let Some(row_id) = projected.row_id.as_deref()
+                            && let Some((input_idx, target)) = trace
+                                .pending_tool_targets
+                                .get(&AgentSessionId::from(row_id))
+                            && let Some(InputStepTrace::Hook(hook_step)) =
+                                trace.inputs.get_mut(*input_idx)
+                            && let Some(tool_start) = hook_step.tool_start.as_mut()
+                        {
+                            tool_start.target = target.clone();
+                        }
+                    } else {
+                        for row in &mut rows {
+                            if let Some(card) = row.as_agent_mut()
+                                && let Some(tool) = card.current_tool.as_mut()
+                            {
+                                tool.target = None;
+                            }
+                        }
+                        if let Some(CheckpointTool::Present { target, .. }) =
+                            projected.current_tool.as_mut()
+                        {
+                            *target = None;
+                        }
+                    }
                     let account = match super::account_tests::probe_account_identity_for_trace(
                         agent,
                         &login_env,
@@ -2100,6 +2159,7 @@ fn project_checkpoint(
                 tool: repeat.tool.clone(),
                 count: repeat.count,
             }),
+        current_tool: card.map(|card| CheckpointTool::from_tool(card.current_tool())),
         compacting: card.map(|card| card.compacting),
         compaction_count: card.map(|card| card.compaction_count),
         model: card.and_then(|card| {
@@ -3997,6 +4057,10 @@ fn checkpoint_met(checkpoint: &Checkpoint, projected: &CheckpointProjected) -> b
             .tool_repeat
             .as_ref()
             .is_none_or(|expected| projected.tool_repeat.as_ref() == Some(expected))
+        && checkpoint
+            .current_tool
+            .as_ref()
+            .is_none_or(|expected| projected.current_tool.as_ref() == Some(expected))
         && checkpoint
             .compacting
             .is_none_or(|expected| projected.compacting == Some(expected))
