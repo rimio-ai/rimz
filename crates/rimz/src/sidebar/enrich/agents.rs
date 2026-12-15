@@ -123,6 +123,8 @@ pub struct AgentReportEntry {
     pub attention_score: u32,
     pub description: Option<String>,
     pub model: ModelReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub middleware: Option<Box<crate::agents::MiddlewareStamp>>,
     pub context: ContextReport,
     pub stats: StatsReport,
     pub timeline: TimelineReport,
@@ -439,6 +441,7 @@ pub fn build_entry(
         attention_score: row.map_or(0, |row| row.attention_score),
         description,
         model,
+        middleware: agent.middleware.clone(),
         context: {
             let fill = agent.context_fill();
             let window = agent.context_window();

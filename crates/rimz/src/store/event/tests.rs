@@ -477,6 +477,7 @@ fn attach_event_uses_typed_compact_wire_shape() {
         login: None,
         record: None,
         tier: None,
+        middleware: None,
         mode: None,
         effective_isolation: None,
         agent_id: AgentSessionId::from("sess-1"),
@@ -526,6 +527,7 @@ fn attach_event_uses_typed_compact_wire_shape() {
         login: None,
         record: None,
         tier: None,
+        middleware: None,
         mode: None,
         isolation: None,
         ..payload
@@ -819,6 +821,7 @@ fn launch_and_attach_events_encode_auto_approve_for_four_mode_downgrade() {
         AgentAttachPayload {
             record: None,
             tier: None,
+            middleware: None,
             mode: Some(crate::agents::PermissionMode::AutoApprove),
             agent_id: AgentSessionId::from("launch-1"),
             isolation: None,

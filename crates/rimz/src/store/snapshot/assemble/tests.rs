@@ -597,8 +597,23 @@ fn pre_129_report_to_snapshot_is_not_a_fresh_view() {
 }
 
 #[test]
-fn snapshot_workflow_tier_contract_is_version_145() {
-    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 145);
+fn snapshot_middleware_stamp_contract_is_version_146() {
+    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 146);
+}
+
+#[test]
+fn pre_146_middleware_stamp_snapshot_is_not_a_fresh_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace, dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let mut legacy = serde_json::to_value(rebuild(&paths).unwrap()).unwrap();
+    legacy["snapshot_version"] = serde_json::json!(145);
+    atomic::write_temp_then_rename_cache(&paths.latest_snapshot().unwrap(), &legacy).unwrap();
+    assert!(
+        read_fresh_latest_cold(&paths).is_none(),
+        "views published before AgentState carried middleware must refold"
+    );
 }
 
 #[test]
@@ -1637,6 +1652,7 @@ fn build_audit_with_cursor_preserves_audit_rows_matches_fenced_sessions_and_reus
             crate::store::event::AgentAttachPayload {
                 record: None,
                 tier: None,
+                middleware: None,
                 mode: None,
                 agent_id: AgentSessionId::from(id),
                 isolation: None,

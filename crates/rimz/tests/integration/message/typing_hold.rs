@@ -2043,6 +2043,7 @@ fn ceiling_compact_typing_hold_withdraws_its_pair_and_records_held_assist() {
                     ..Default::default()
                 }),
                 tier: None,
+                middleware: None,
                 mode: None,
                 agent_id: "typing-session".into(),
                 isolation: None,

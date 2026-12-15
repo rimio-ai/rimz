@@ -174,9 +174,10 @@ pub use model_catalog::{
 };
 pub use observation::{
     AgentLifecycleObservation, AgentUsageSummary, AnsweredQuestion, AskQueueEdit, Automation,
-    LaunchParams, LaunchRecord, LaunchedBy, QueuedQuestion, ReplayHarness, ReportTo, SessionOrigin,
-    SpawnedSubagent, SubagentCorrelation, SubagentCorrelationInput, SubagentSpawnInput, TierPass,
-    TierSkip, TierSkipReason, TierStamp, TierUnbuildable, WorkflowTier,
+    LaunchParams, LaunchRecord, LaunchedBy, MiddlewareFieldChange, MiddlewareStamp,
+    MiddlewareValue, QueuedQuestion, ReplayHarness, ReportTo, SessionOrigin, SpawnedSubagent,
+    SubagentCorrelation, SubagentCorrelationInput, SubagentSpawnInput, TierPass, TierSkip,
+    TierSkipReason, TierStamp, TierUnbuildable, WorkflowTier,
 };
 pub use open_ask::{AskRoute, OpenAskDetail, OpenAskReadErr, read_open_ask};
 pub use park::{ModelHold, ParkDemotion};

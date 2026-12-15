@@ -109,6 +109,77 @@ fn tier_passes_share_move_detection_and_short_and_full_descriptions() {
 }
 
 #[test]
+fn middleware_stamp_wire_shape_and_assist_gating() {
+    let wire = json!({
+        "changes": [
+            {"field": "model", "before": null, "after": "sonnet"},
+            {"field": "maxTurns", "before": 5, "after": 10},
+            {"field": "fast", "before": false, "after": null}
+        ],
+        "notes": ["routed off opus"]
+    });
+    let mut stored: super::MiddlewareStamp = serde_json::from_value(wire.clone()).unwrap();
+    assert!(!stored.is_empty());
+    assert!(stored.changed());
+    assert!(!stored.records_assist());
+    assert_eq!(serde_json::to_value(&stored).unwrap(), wire);
+    assert_eq!(stored.changes[0].before_display(), "unset");
+    assert_eq!(stored.changes[0].after_display(), "sonnet");
+    assert_eq!(stored.changes[1].before_display(), "5");
+    assert_eq!(stored.changes[2].before_display(), "false");
+    assert_eq!(stored.changes[2].after_display(), "unset");
+
+    let constructed = super::MiddlewareStamp::new(stored.changes.clone(), stored.notes.clone());
+    assert!(!constructed.records_assist());
+    assert_eq!(constructed, stored);
+
+    let fresh =
+        super::MiddlewareStamp::from_evaluation(stored.changes.clone(), stored.notes.clone());
+    assert!(fresh.records_assist());
+    let fresh_wire = serde_json::to_value(&fresh).unwrap();
+    assert_eq!(fresh_wire, wire);
+    assert!(fresh_wire.get("assist_pending").is_none());
+    let round_tripped: super::MiddlewareStamp = serde_json::from_value(fresh_wire).unwrap();
+    assert!(!round_tripped.records_assist());
+    assert_eq!(fresh, round_tripped);
+    assert_eq!(fresh, stored);
+
+    let note_only_fresh = super::MiddlewareStamp::from_evaluation(Vec::new(), stored.notes.clone());
+    assert!(!note_only_fresh.is_empty());
+    assert!(!note_only_fresh.changed());
+    assert!(!note_only_fresh.records_assist());
+
+    stored.changes.clear();
+    assert!(!stored.is_empty());
+    assert!(!stored.changed());
+    assert!(!stored.records_assist());
+    let note_only = serde_json::to_value(&stored).unwrap();
+    assert!(note_only.get("changes").is_none());
+    assert_eq!(note_only["notes"], json!(["routed off opus"]));
+
+    let change_only = super::MiddlewareStamp::new(
+        vec![super::MiddlewareFieldChange {
+            field: "mode".into(),
+            before: None,
+            after: Some(super::MiddlewareValue::String("ask".into())),
+        }],
+        Vec::new(),
+    );
+    let change_wire = serde_json::to_value(&change_only).unwrap();
+    assert!(change_wire.get("notes").is_none());
+    assert_eq!(
+        change_wire["changes"],
+        json!([{"field": "mode", "before": null, "after": "ask"}])
+    );
+
+    let launch: super::LaunchParams = serde_json::from_value(json!({
+        "middleware": wire
+    }))
+    .unwrap();
+    assert_eq!(serde_json::to_value(&launch).unwrap()["middleware"], wire);
+}
+
+#[test]
 fn context_observation_evidence_is_presence_based() {
     assert!(!payload_has_context_observation(&json!({})));
     assert!(!payload_has_context_observation(

@@ -88,6 +88,7 @@ fn picked_session_adopts_new_identity_or_revives_closed_identity() {
     let saved_launch: LaunchParams = serde_json::from_value(json!({
         "record": {"model": "saved-model", "effort": "low", "agent": "saved-profile"},
         "tier": {"tier": "junior", "model": "saved-model"},
+        "middleware": {"changes": [{"field": "model", "before": null, "after": "saved-model"}]},
         "mode": "ask", "isolation": "scoped"
     }))
     .unwrap();
@@ -95,6 +96,7 @@ fn picked_session_adopts_new_identity_or_revives_closed_identity() {
         "record": {"model": "picked-model", "effort": "high", "agent": "picker-profile",
             "fast": true},
         "tier": {"tier": "senior", "model": "picked-model"},
+        "middleware": {"notes": ["picker-note"]},
         "mode": "yolo", "isolation": "host"
     }))
     .unwrap();
@@ -189,6 +191,7 @@ fn picked_session_adopts_new_identity_or_revives_closed_identity() {
             assert_eq!(agent.agent_id.as_str(), "picked-id");
             assert_eq!(agent.record, launch.record);
             assert_eq!(agent.tier, launch.tier);
+            assert_eq!(agent.middleware, launch.middleware);
             assert_eq!(agent.mode, launch.mode);
             assert_eq!(agent.isolation, launch.isolation);
             assert_eq!(

@@ -299,6 +299,7 @@ fn attach_adds_a_member_of(kind: &str) {
     let payload = AgentAttachPayload {
         record: None,
         tier: None,
+        middleware: None,
         mode: None,
         agent_id: "NEW".into(),
         isolation: None,
@@ -465,6 +466,7 @@ fn an_attach_does_not_revive_an_ended_parent_member() {
                 pane_id: PaneId::parse("tmux:%77").unwrap(),
                 record: None,
                 tier: None,
+                middleware: None,
                 mode: None,
                 isolation: None,
                 effective_isolation: None,
