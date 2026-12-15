@@ -661,7 +661,7 @@ fn a_step_command_launch_keeps_focus_and_never_execs_in_place() {
         workflow: "launcher".to_owned(),
         step: "shell".to_owned(),
         depth: Some(0),
-        tier: None,
+        tier: Some(rimz::agents::WorkflowTier::Doorway),
     });
     for agent in &launched {
         assert_eq!(
@@ -821,7 +821,7 @@ fn a_step_command_launch_carries_workflow_automation_and_bounds_depth_chain() {
         workflow: "doors".to_owned(),
         step: "shell".to_owned(),
         depth: Some(0),
-        tier: None,
+        tier: Some(rimz::agents::WorkflowTier::Doorway),
     });
     for agent in &door_agents {
         assert_eq!(
@@ -881,7 +881,7 @@ fn a_step_command_launch_carries_workflow_automation_and_bounds_depth_chain() {
             workflow: "chain-step".to_owned(),
             step: "shell".to_owned(),
             depth: Some(0),
-            tier: None,
+            tier: Some(rimz::agents::WorkflowTier::Doorway),
         })
     );
 
@@ -908,7 +908,7 @@ fn a_step_command_launch_carries_workflow_automation_and_bounds_depth_chain() {
             workflow: "chain-step".to_owned(),
             step: "shell".to_owned(),
             depth: Some(1),
-            tier: None,
+            tier: Some(rimz::agents::WorkflowTier::Doorway),
         })
     );
 
@@ -935,7 +935,7 @@ fn a_step_command_launch_carries_workflow_automation_and_bounds_depth_chain() {
             workflow: "chain-step".to_owned(),
             step: "shell".to_owned(),
             depth: Some(2),
-            tier: None,
+            tier: Some(rimz::agents::WorkflowTier::Doorway),
         })
     );
 
@@ -991,7 +991,7 @@ fn a_step_command_launch_carries_workflow_automation_and_bounds_depth_chain() {
             workflow: "woken-chain".to_owned(),
             step: "shell".to_owned(),
             depth: Some(0),
-            tier: None,
+            tier: Some(rimz::agents::WorkflowTier::Doorway),
         })
     );
 
@@ -1031,7 +1031,7 @@ fn a_step_command_launch_carries_workflow_automation_and_bounds_depth_chain() {
             workflow: "task-chain".to_owned(),
             step: "shell".to_owned(),
             depth: Some(0),
-            tier: None,
+            tier: Some(rimz::agents::WorkflowTier::Doorway),
         }),
         "task-started workflow step command must stamp Workflow, not Loop: {task_agent:#?}"
     );

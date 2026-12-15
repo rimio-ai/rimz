@@ -292,7 +292,7 @@ fn step_command_automation(state: &crate::StatePaths) -> Result<Option<crate::ag
         workflow: record.origin.label(),
         step: crate::harness::block::BlockName::Shell.as_str().to_owned(),
         depth: Some(record.depth),
-        tier: None,
+        tier: Some(crate::agents::WorkflowTier::Doorway),
     }))
 }
 
@@ -446,7 +446,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn launch_automation_stamps_step_commands_and_fails_fast_on_unreadable_run() {
-        use crate::agents::Automation;
+        use crate::agents::{Automation, WorkflowTier};
         use crate::ids::WorkflowRunId;
         use crate::store::workflow_run::{self, Bounds, LogCursor, Origin, Record, Starter};
 
@@ -533,7 +533,20 @@ mod tests {
                             workflow: "nightly".to_owned(),
                             step: "shell".to_owned(),
                             depth: Some(2),
-                            tier: None,
+                            tier: Some(WorkflowTier::Doorway),
+                        })
+                    );
+                }
+                "workflow-step-path-origin" => {
+                    let got = launch_automation(&state_a, None, None, false)
+                        .expect("path-origin workflow run must stamp doorway tier");
+                    assert_eq!(
+                        got,
+                        Some(Automation::Workflow {
+                            workflow: room_a.join("doorway/workflow.js").display().to_string(),
+                            step: "shell".to_owned(),
+                            depth: Some(1),
+                            tier: Some(WorkflowTier::Doorway),
                         })
                     );
                 }
@@ -546,7 +559,7 @@ mod tests {
                             workflow: "nightly".to_owned(),
                             step: "shell".to_owned(),
                             depth: Some(2),
-                            tier: None,
+                            tier: Some(WorkflowTier::Doorway),
                         })
                     );
                 }
@@ -559,7 +572,7 @@ mod tests {
                             workflow: "nightly".to_owned(),
                             step: "shell".to_owned(),
                             depth: Some(2),
-                            tier: None,
+                            tier: Some(WorkflowTier::Doorway),
                         })
                     );
                 }
@@ -652,6 +665,14 @@ mod tests {
             Starter::Hand,
             2,
         );
+        let path_id = WorkflowRunId::parse("wf_0190b8172c0070008000000000000014").unwrap();
+        write_run(
+            &state_a,
+            &path_id,
+            Origin::Path(room_a.join("doorway/workflow.js")),
+            Starter::Hand,
+            1,
+        );
         let task_id = WorkflowRunId::parse("wf_0190b8172c0070008000000000000012").unwrap();
         let fire = crate::ids::FireId::new(&crate::ids::TaskId::new());
         write_run(
@@ -677,6 +698,7 @@ mod tests {
         let cases: &[(&str, Option<&str>, Option<&str>)] = &[
             ("explicit-wins-over-bad-env", Some("not-a-run-id"), None),
             ("workflow-step-plain", Some(wf_id.as_str()), None),
+            ("workflow-step-path-origin", Some(path_id.as_str()), None),
             ("workflow-step-beats-loop-fire", Some(wf_id.as_str()), None),
             ("workflow-step-cross-room", Some(wf_id.as_str()), None),
             ("shell-loop-task-with-fire", Some(task_id.as_str()), None),
