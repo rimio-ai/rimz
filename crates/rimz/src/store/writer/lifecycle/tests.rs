@@ -4239,3 +4239,113 @@ fn tool_used_carrying_reading_cleared_is_appended_and_preserved_by_ingress() {
         .expect("qwen row");
     assert_eq!(agent.usage.reading(), None);
 }
+
+#[test]
+fn reconciliation_preserves_stored_child_outcome_and_invents_none() {
+    let (_dir, store) = test_store();
+    let kind = AgentKind::new_unchecked("deepseek");
+    let pane = PaneId::from_parts(MuxName::Tmux, "%1");
+    let mut parent = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("parent")),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    parent.pane_id = Some(pane.clone());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "rimz-test",
+            agent_kind: kind.clone(),
+            event_name: "turn_start",
+            observation: &parent,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    for (child_id, stop_outcome) in [
+        (
+            "child-cancelled",
+            Some(crate::agents::SubagentOutcome::Cancelled),
+        ),
+        ("child-unreported", None),
+        ("child-open", None),
+    ] {
+        let mut start = AgentLifecycleObservation::new(
+            Some(AgentSessionId::from(child_id)),
+            LifecycleSignal::SubagentStarted,
+        );
+        start.parent_agent_id = Some(AgentSessionId::from("parent"));
+        start.task = Some(child_id.to_owned());
+        start.launch.model = Some("old-model".to_owned());
+        start.pane_id = Some(pane.clone());
+        store
+            .append_agent_lifecycle(AgentLifecycleIntent {
+                session_name: "rimz-test",
+                agent_kind: kind.clone(),
+                event_name: "subagent_start",
+                observation: &start,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+        if child_id != "child-open" {
+            let mut stop = AgentLifecycleObservation::new(
+                Some(AgentSessionId::from(child_id)),
+                LifecycleSignal::SubagentStopped { errored: false },
+            );
+            stop.parent_agent_id = Some(AgentSessionId::from("parent"));
+            stop.subagent_outcome = stop_outcome;
+            stop.pane_id = Some(pane.clone());
+            store
+                .append_agent_lifecycle(AgentLifecycleIntent {
+                    session_name: "rimz-test",
+                    agent_kind: kind.clone(),
+                    event_name: "subagent_end",
+                    observation: &stop,
+                    spawned_subagents: &[],
+                })
+                .unwrap();
+        }
+    }
+
+    parent.signal = LifecycleSignal::ToolUsed {
+        effect: ToolEffect::Observed,
+        name: None,
+        native_key: None,
+        turn_id: None,
+    };
+    let spawned: Vec<SpawnedSubagent> = ["child-cancelled", "child-unreported", "child-open"]
+        .into_iter()
+        .map(|child_id| SpawnedSubagent {
+            child_agent_id: AgentSessionId::from(child_id),
+            agent_name: Some(child_id.to_owned()),
+            role: Some("coder".to_owned()),
+            prompt: Some("task".to_owned()),
+            model: Some("new-model".to_owned()),
+            usage: crate::agents::AgentUsageSummary::default().with_run_total_tokens(Some(42)),
+            finished: true,
+            interrupted: false,
+        })
+        .collect();
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "rimz-test",
+            agent_kind: kind.clone(),
+            event_name: "tool_end",
+            observation: &parent,
+            spawned_subagents: &spawned,
+        })
+        .unwrap();
+
+    let snap = store.snapshot_cached().unwrap();
+    let outcome_of = |id: &str| {
+        snap.agents
+            .iter()
+            .find(|agent| agent.agent_id == id)
+            .expect("child agent")
+            .subagent_outcome
+    };
+    assert_eq!(
+        outcome_of("child-cancelled"),
+        Some(crate::agents::SubagentOutcome::Cancelled)
+    );
+    assert_eq!(outcome_of("child-unreported"), None);
+    assert_eq!(outcome_of("child-open"), None);
+}

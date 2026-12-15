@@ -515,6 +515,7 @@ fn provider_child_attention_matches_declared_status_count() {
             name: "Explore".to_owned(),
             petname: None,
             provider_native: true,
+            outcome: None,
             fast: false,
             stalled: false,
             compacting: false,

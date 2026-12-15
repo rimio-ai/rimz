@@ -555,15 +555,17 @@ for (const child of [...childStarts, ...childStops]) {{
 const inProcessStarts = childStarts.filter((child) => child.subagent_id === "sess-child");
 const inProcessLabels = inProcessStarts.map((child) => child.subagent_label).sort().join("|");
 const inProcessStop = childStops.find((child) => child.subagent_id === "sess-child");
+const expectedChildStopReason = aborted ? "aborted" : "error";
 if (inProcessStarts.some((child) => child.session_id !== "sess-2") ||
     inProcessLabels !== "general-purpose#abc123|reviewer: fix the parser" ||
-    inProcessStop?.errored !== true) {{
+    inProcessStop?.errored !== true ||
+    inProcessStop?.stop_reason !== expectedChildStopReason) {{
   throw new Error(`in-process child self-identification was ${{JSON.stringify({{ inProcessStarts, inProcessStop }})}}`);
 }}
 const subprocessStart = childStarts.find((child) => child.subagent_id === "sess-subprocess");
 const subprocessStop = childStops.find((child) => child.subagent_id === "sess-subprocess");
 if (subprocessStart?.session_id !== "env-parent" || subprocessStart.subagent_label !== "reviewer" ||
-    subprocessStop?.errored !== false) {{
+    subprocessStop?.errored !== false || "stop_reason" in subprocessStop) {{
   throw new Error(`subprocess child self-identification was ${{JSON.stringify({{ subprocessStart, subprocessStop }})}}`);
 }}
 const providerPayloads = payloads.filter((payload) => payload.session_id === "sess-providers");

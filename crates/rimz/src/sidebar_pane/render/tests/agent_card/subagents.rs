@@ -3442,3 +3442,100 @@ fn subagent_display_model_pins_every_adapter() {
         }
     }
 }
+
+#[test]
+fn cancelled_finished_child_renders_distinct_mark_without_adding_a_line() {
+    use crate::agents::SubagentOutcome;
+
+    let mut parent = agent(
+        "parent",
+        "deepseek",
+        AgentStatus::Running,
+        Some("/repo/main"),
+        Some("main"),
+        Some("coordinate"),
+    );
+    parent.user_turn_started_at = Some(fixed_now() - Duration::from_secs(600));
+
+    let make_finished = |id: &str, status: AgentStatus, outcome: SubagentOutcome, name: &str| {
+        let mut child = agent(id, "deepseek", status, None, None, Some(name));
+        child.parent_agent_id = Some("parent".into());
+        child.subagent_outcome = Some(outcome);
+        child.subagent_description = Some(format!("{id} task"));
+        child.last_activity = fixed_now() - Duration::from_secs(30);
+        child
+    };
+    let ok = make_finished(
+        "ok",
+        AgentStatus::Success,
+        SubagentOutcome::Succeeded,
+        "done-child",
+    );
+    let fail = make_finished(
+        "fail",
+        AgentStatus::Failed,
+        SubagentOutcome::Failed,
+        "fail-child",
+    );
+    let cancel = make_finished(
+        "cancel",
+        AgentStatus::Success,
+        SubagentOutcome::Cancelled,
+        "cancel-child",
+    );
+
+    let snapshot = snapshot_with(vec![parent, ok, fail, cancel]);
+    for no_color in [false, true] {
+        let theme = Theme::fixed(no_color);
+        let lines = group_lines_at_width(&snapshot, &theme, 0, 60);
+        let texts = line_texts(&lines);
+        let rendered = texts.join("\n");
+
+        let ok_idx = texts
+            .iter()
+            .position(|line| line.contains("done-child"))
+            .unwrap_or_else(|| panic!("missing done-child:\n{rendered}"));
+        let fail_idx = texts
+            .iter()
+            .position(|line| line.contains("fail-child"))
+            .unwrap_or_else(|| panic!("missing fail-child:\n{rendered}"));
+        let cancel_idx = texts
+            .iter()
+            .position(|line| line.contains("cancel-child"))
+            .unwrap_or_else(|| panic!("missing cancel-child:\n{rendered}"));
+
+        assert!(texts[ok_idx].contains("✓ done-child"), "{rendered}");
+        assert!(texts[fail_idx].contains("! fail-child"), "{rendered}");
+        assert!(texts[cancel_idx].contains("⊘ cancel-child"), "{rendered}");
+        assert!(!texts[cancel_idx].contains("✓"), "{rendered}");
+        assert!(!texts[cancel_idx].contains("!"), "{rendered}");
+        assert!(
+            !texts
+                .get(cancel_idx + 1)
+                .is_some_and(|line| line.starts_with("▌      ")),
+            "cancelled finished child must stay one line:\n{rendered}"
+        );
+
+        let cancel_spans = &lines[cancel_idx].spans;
+        let lead = cancel_spans
+            .iter()
+            .find(|span| span.content == "⊘")
+            .expect("cancelled lead glyph");
+        let name = cancel_spans
+            .iter()
+            .find(|span| span.content == "cancel-child")
+            .expect("cancelled name");
+        if !no_color {
+            assert_eq!(
+                lead.style.fg,
+                Some(theme.component(Component::SubagentCancelled))
+            );
+            assert!(lead.style.add_modifier.contains(Modifier::DIM));
+            assert_eq!(
+                name.style.fg,
+                Some(theme.component(Component::SubagentInert))
+            );
+            assert!(name.style.add_modifier.contains(Modifier::DIM));
+        }
+    }
+}

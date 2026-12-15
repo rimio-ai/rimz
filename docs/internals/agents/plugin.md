@@ -96,7 +96,7 @@ The shim runs `rimz hooks feed --source <kind> --event <event>` with one envelop
 
 `decode_hook` runs these steps:
 
-1. Parse. `Envelope::parse` deserializes the payload once. It fails on a shape serde rejects (including a known event with malformed typed fields), a `protocol` other than 1, or a `hook_event_name` that differs from the feed's event name. A failure logs at debug level and returns class `Unknown` with no observation.
+1. Parse. `Envelope::parse` deserializes the payload once. It fails on a shape serde rejects (including a known event with malformed typed fields), a `protocol` other than 1, a `hook_event_name` that differs from the feed's event name, or a `subagent_end` whose explicit `errored` contradicts its `outcome`. A failure logs at debug level and returns class `Unknown` with no observation.
 2. Check `emits`. An event name absent from `emits` logs `warn_undeclared_once`, once per kind and event per process. A name outside `CANONICAL_EVENTS` parses as `CanonicalEvent::Unknown` and can never be in `emits`, so it takes this warning before it returns class `Unknown` with no signal.
 3. Classify tools. A `tool_use` counts as mutating when `is_error` is false and `tool_name` is in the spec's mutating tools, and as editing when the name is also in the editing tools.
 4. Normalize. `CanonicalEvent::normalize` maps the event to its class, ask kind, `LifecycleSignal`, ask questions and detail, turn error, final message, and the progress and session-ended flags.

@@ -2977,7 +2977,7 @@ fn card_plan_excerpt_projects_three_states_and_round_trips() {
 
 #[test]
 fn subagent_value_states_cover_every_class_and_kind() {
-    use crate::agents::{SubAgentValue, ValueState};
+    use crate::agents::{SubAgentValue, SubagentOutcome, ValueState};
 
     let now = row_time();
     let all_classes = [
@@ -2996,6 +2996,7 @@ fn subagent_value_states_cover_every_class_and_kind() {
         petname: None,
         provider_native: true,
         status: AgentStatus::Running,
+        outcome: None,
         stalled: false,
         compacting: false,
         phase: TurnPhase::Acting,
@@ -3021,12 +3022,21 @@ fn subagent_value_states_cover_every_class_and_kind() {
         registered_at: None,
     };
 
-    for kind in ["claude", "amp", "unknown-agent"] {
+    for kind in ["claude", "amp", "deepseek", "unknown-agent"] {
         let mut child = bare(kind);
         assert_eq!(
             all_classes.map(|class| child.value_state(class)),
             [ValueState::Pending; 4],
             "absent child {kind}"
+        );
+        let expected_absent_outcome = match kind {
+            "claude" | "amp" => ValueState::Unsupported,
+            _ => ValueState::Pending,
+        };
+        assert_eq!(
+            child.value_state(SubAgentValue::Outcome),
+            expected_absent_outcome,
+            "absent outcome child {kind}"
         );
         child.effort = Some(String::new());
         assert_eq!(
@@ -3038,10 +3048,16 @@ fn subagent_value_states_cover_every_class_and_kind() {
         child.effort = Some("high".to_owned());
         child.tokens = Some(SubAgentTokens::Window(12_000));
         child.cost_usd = Some(0.12);
+        child.outcome = Some(SubagentOutcome::Cancelled);
         assert_eq!(
             all_classes.map(|class| child.value_state(class)),
             [ValueState::Reported; 4],
             "reported window child {kind}"
+        );
+        assert_eq!(
+            child.value_state(SubAgentValue::Outcome),
+            ValueState::Reported,
+            "reported outcome child {kind}"
         );
         child.tokens = Some(SubAgentTokens::Total(24_000));
         assert_eq!(

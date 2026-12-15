@@ -102,7 +102,7 @@ Hermes sends each hook one JSON object on stdin and runs the command with `shell
 | `on_human_input_request` | `AwaitingInput` | keyed on `extra.request_id`. `approval` and `sudo` are permissions, and `clarify` and any other kind are questions |
 | `on_human_input_resolved` | `AskResolved` | keyed on `extra.request_id` |
 | `subagent_start` | `SubagentStarted` | child `extra.child_session_id`, parent the top-level `session_id`. `extra.child_goal` is the task |
-| `subagent_stop` | `SubagentStopped` | same child key. `extra.child_status` of `failed`, `error`, or `timeout` is errored |
+| `subagent_stop` | `SubagentStopped` | same child key. `extra.child_status` of `failed`, `error`, or `timeout` is errored and sets `subagent_outcome` to `Failed`; `completed` sets `Succeeded` |
 
 ### The ask bracket
 

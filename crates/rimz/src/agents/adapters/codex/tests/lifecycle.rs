@@ -386,6 +386,7 @@ fn root_and_child_lifecycle_events_keep_identity_boundaries() {
         stop.signal,
         LifecycleSignal::SubagentStopped { errored: false }
     );
+    assert_eq!(stop.subagent_outcome, None);
     assert_eq!(stop.task.as_deref(), Some("review"));
     assert_eq!(stop.parent_agent_id.as_deref(), Some("sess-parent"));
 
@@ -589,6 +590,10 @@ fn v2_child_rollout_enriches_every_hook_without_parent_transcript_leakage() {
     assert_eq!(
         stop.signal,
         LifecycleSignal::SubagentStopped { errored: true }
+    );
+    assert_eq!(
+        stop.subagent_outcome,
+        Some(crate::agents::SubagentOutcome::Failed)
     );
     assert_eq!(stop.launch.model.as_deref(), Some("child-model"));
     assert_ne!(stop.launch.model.as_deref(), Some("parent-model"));
@@ -1485,5 +1490,66 @@ fn stop_plan_proposal_emits_full_plan_body_and_bounded_signal_excerpt() {
             assert!(excerpt.ends_with('…'));
         }
         other => panic!("expected PlanApproval awaiting input, got {other:?}"),
+    }
+}
+
+#[test]
+fn subagent_stop_maps_child_rollout_terminal_outcomes() {
+    use crate::agents::SubagentOutcome;
+
+    let dir = tempfile::tempdir().unwrap();
+    for (name, tail, expected_errored, expected_outcome) in [
+        (
+            "completed",
+            r#"{"timestamp":"2026-06-26T00:00:05Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"done"}}"#,
+            false,
+            Some(SubagentOutcome::Succeeded),
+        ),
+        (
+            "aborted",
+            r#"{"timestamp":"2026-06-26T00:00:05Z","type":"event_msg","payload":{"type":"turn_aborted","turn_id":"t1"}}"#,
+            false,
+            Some(SubagentOutcome::Cancelled),
+        ),
+        (
+            "errored",
+            r#"{"timestamp":"2026-06-26T00:00:05Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","error":{"message":"boom"}}}"#,
+            true,
+            Some(SubagentOutcome::Failed),
+        ),
+        (
+            "messageless",
+            r#"{"timestamp":"2026-06-26T00:00:05Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":null}}"#,
+            false,
+            None,
+        ),
+    ] {
+        let child_path = dir.path().join(format!("rollout-{name}.jsonl"));
+        std::fs::write(
+            &child_path,
+            format!(
+                r#"{{"timestamp":"2026-06-26T00:00:00Z","type":"session_meta","payload":{{"id":"child-{name}","thread_source":"subagent","parent_thread_id":"sess-parent","source":{{"subagent":{{"thread_spawn":{{"parent_thread_id":"sess-parent","depth":1}}}}}}}}}}{newline}{tail}{newline}"#,
+                newline = '\n',
+            ),
+        )
+        .unwrap();
+        let stop = hook_lifecycle(
+            &CodexAdapter,
+            "SubagentStop",
+            &json!({
+                "session_id": "sess-parent",
+                "agent_id": format!("child-{name}"),
+                "agent_type": "review",
+                "agent_transcript_path": child_path,
+            }),
+        );
+        assert_eq!(
+            stop.signal,
+            LifecycleSignal::SubagentStopped {
+                errored: expected_errored
+            },
+            "{name}"
+        );
+        assert_eq!(stop.subagent_outcome, expected_outcome, "{name}");
     }
 }

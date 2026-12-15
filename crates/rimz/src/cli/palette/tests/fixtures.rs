@@ -3797,6 +3797,7 @@ fn build_agents_inbox_child_asks() -> PaletteState {
         petname: Some("explore-3".to_owned()),
         provider_native: false,
         status: AgentStatus::Waiting,
+        outcome: None,
         stalled: false,
         compacting: false,
         phase: rimz::agents::TurnPhase::Idle,

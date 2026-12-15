@@ -593,6 +593,7 @@ fn primary_lifecycle_decision(
         &observation.signal,
         transition,
         observation.parent_agent_id.is_some()
+            || observation.subagent_outcome.is_some()
             || observation.background_scripts.is_some()
             || observation.background_shells.is_some()
             || observation.usage.is_reading_cleared(),
@@ -789,6 +790,10 @@ fn derive_lifecycle_events(
             };
             let mut observation =
                 AgentLifecycleObservation::new(Some(child.child_agent_id.clone()), signal.clone());
+            observation.subagent_outcome =
+                matches!(signal, LifecycleSignal::SubagentStopped { .. })
+                    .then(|| child_state.and_then(|state| state.subagent_outcome))
+                    .flatten();
             observation.agent_name = child.agent_name.clone();
             observation.launch.role = child.role.clone();
             observation.launch.model = child.model.clone();
@@ -1164,6 +1169,7 @@ fn append_reconciliation(
     }
     let errored = child_state.status == AgentStatus::Failed;
     observation.signal = LifecycleSignal::SubagentStopped { errored };
+    observation.subagent_outcome = child_state.subagent_outcome;
     let transition = lifecycle_transition(agents, &intent.agent_kind, &observation)
         .expect("derived reconciliation has child identity");
     let prior_status = Some(child_state.status);

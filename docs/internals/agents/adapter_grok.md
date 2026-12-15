@@ -70,9 +70,9 @@ A hook belongs to a child session when its payload carries `subagentType`. Every
 | `Notification` | `awaiting_input` for an exact ask, else nothing | see [Notifications](#notifications) |
 | `Stop` | `turn_ended`, clean | only for `reason: end_turn`. Every other reason, such as the session-close `channel_closed` and `shutdown`, is ignored. A root `end_turn` sets `parked_on_background` when any `backgroundTasks` entry is pending or `sessionCrons` is non-empty, and attaches `BackgroundShellReport::Snapshot` of pending `shell` entries whenever `backgroundTasks` is present (`None` when absent, empty snapshot when `[]`) |
 | `StopFailure` | `turn_ended`, errored | label `errorDetails`, else `error`, cut to 160 characters. `rate_limit` is `paused_rate_limit`, `server_error` is `paused_overloaded`, `authentication_failed`, `invalid_request`, and `max_output_tokens` fail, and any other kind is classified from the label (`TurnErrorClass::classify_label`) |
-| `StopCancelled` | root: `turn_interrupted`. Child: `turn_ended` | a child's end is errored unless `cancelledBy` is `user`, because a child cannot rest idle |
+| `StopCancelled` | root: `turn_interrupted`. Child: `turn_ended` | a child's end is errored unless `cancelledBy` is `user`, because a child cannot rest idle, and sets `subagent_outcome` to `Cancelled` for either `cancelledBy` |
 | `SubagentStart` | `subagent_started` on `subagentId` | parented by `sessionId`. Task is `description`, else `subagentType`, else `agentType`. Dropped when either id is missing |
-| `SubagentStop` | `turn_ended`, clean, on the child's own `sessionId` | shared subagent correlation resolves it under the spawning parent |
+| `SubagentStop` | `turn_ended`, clean, on the child's own `sessionId` | shared subagent correlation resolves it under the spawning parent, setting `subagent_outcome` to `Succeeded` (`StopFailure` on a child sets `Failed`) |
 | `PreCompact` / `PostCompact` | `compacting` / `compaction_ended` | `source` `auto` or `automatic` is automatic, `manual` is manual |
 | `SessionEnd` | `ended` | a child's `SessionEnd` is ignored, because its turn report already resolved the child |
 

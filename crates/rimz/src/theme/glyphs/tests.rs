@@ -104,6 +104,26 @@ fn value_unsupported_resolves_in_both_sets_and_accepts_overrides() {
 }
 
 #[test]
+fn subagent_cancelled_resolves_in_both_sets_and_accepts_overrides() {
+    let role = GlyphRole::from_namespaced("card", "subagent_cancelled");
+    assert_eq!(role, Some(GlyphRole::CardSubagentCancelled));
+    let role = role.unwrap();
+    for set in ["unicode", "nerd_font"] {
+        let mut theme = ThemeConfig {
+            glyphs: toml::from_str(&format!("set = '{set}'")).unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(GlyphSet::resolve(&theme).glyph(role), "⊘");
+        theme.glyphs = toml::from_str(&format!(
+            "set = '{set}'\n[{set}.card]\nsubagent_cancelled = 'x'"
+        ))
+        .unwrap();
+        assert_eq!(GlyphSet::resolve(&theme).glyph(role), "x");
+    }
+    assert_eq!(nerd_font_glyph(role), None);
+}
+
+#[test]
 fn search_role_has_configurable_presets() {
     let role = GlyphRole::from_namespaced("chrome", "search");
     assert!(

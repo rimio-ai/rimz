@@ -469,6 +469,7 @@ export default function rimz(pi) {
       subagent_source: "pi-session",
       errored: verdict?.stop_reason === "error" || verdict?.stop_reason === "aborted" ||
         text(verdict?.error_message) != null,
+      stop_reason: text(verdict?.stop_reason),
     });
   };
 

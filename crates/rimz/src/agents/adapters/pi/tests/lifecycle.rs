@@ -391,3 +391,156 @@ fn tool_call_emits_tool_start_and_excludes_question_and_end() {
     );
     assert_eq!(end.tool_start(), None);
 }
+
+#[test]
+fn subagent_stopped_reports_native_child_outcome() {
+    use crate::agents::SubagentOutcome;
+
+    for (payload, expected_errored, expected_outcome) in [
+        (
+            json!({
+                "session_id": "parent-1",
+                "subagent_id": "child-1",
+                "errored": false,
+                "stop_reason": "stop"
+            }),
+            false,
+            Some(SubagentOutcome::Succeeded),
+        ),
+        (
+            json!({
+                "session_id": "parent-1",
+                "subagent_id": "child-1",
+                "errored": true,
+                "stop_reason": "error"
+            }),
+            true,
+            Some(SubagentOutcome::Failed),
+        ),
+        (
+            json!({
+                "session_id": "parent-1",
+                "subagent_id": "child-1",
+                "errored": true
+            }),
+            true,
+            None,
+        ),
+        (
+            json!({
+                "session_id": "parent-1",
+                "subagent_id": "child-1",
+                "errored": true,
+                "stop_reason": "aborted"
+            }),
+            false,
+            Some(SubagentOutcome::Cancelled),
+        ),
+        (
+            json!({
+                "session_id": "parent-1",
+                "subagent_id": "child-1",
+                "errored": false,
+                "stop_reason": "aborted"
+            }),
+            false,
+            Some(SubagentOutcome::Cancelled),
+        ),
+        (
+            json!({
+                "session_id": "parent-1",
+                "subagent_id": "child-1",
+                "errored": false
+            }),
+            false,
+            None,
+        ),
+    ] {
+        let obs = observe("subagent_stopped", &payload);
+        assert_eq!(
+            obs.signal,
+            LifecycleSignal::SubagentStopped {
+                errored: expected_errored
+            },
+            "{payload}"
+        );
+        assert_eq!(obs.subagent_outcome, expected_outcome, "{payload}");
+    }
+}
+
+#[test]
+fn subagent_stopped_maps_known_stop_reasons_explicitly_and_ignores_legacy_or_unknown() {
+    use crate::agents::SubagentOutcome;
+
+    for (payload, expected_errored, expected_outcome) in [
+        (
+            json!({
+                "session_id": "parent-1",
+                "subagent_id": "child-1",
+                "errored": false,
+                "stop_reason": "toolUse"
+            }),
+            false,
+            Some(SubagentOutcome::Succeeded),
+        ),
+        (
+            json!({
+                "session_id": "parent-1",
+                "subagent_id": "child-1",
+                "errored": false,
+                "stop_reason": "length"
+            }),
+            true,
+            Some(SubagentOutcome::Failed),
+        ),
+        (
+            json!({
+                "session_id": "parent-1",
+                "subagent_id": "child-1",
+                "errored": false,
+                "stop_reason": "futureReason"
+            }),
+            false,
+            None,
+        ),
+        (
+            json!({
+                "session_id": "parent-1",
+                "subagent_id": "child-1",
+                "errored": true
+            }),
+            true,
+            None,
+        ),
+        (
+            json!({
+                "session_id": "parent-1",
+                "subagent_id": "child-1",
+                "errored": true,
+                "stop_reason": "aborted"
+            }),
+            false,
+            Some(SubagentOutcome::Cancelled),
+        ),
+        (
+            json!({
+                "session_id": "parent-1",
+                "subagent_id": "child-1",
+                "errored": true,
+                "stop_reason": "stop"
+            }),
+            true,
+            None,
+        ),
+    ] {
+        let obs = observe("subagent_stopped", &payload);
+        assert_eq!(
+            obs.signal,
+            LifecycleSignal::SubagentStopped {
+                errored: expected_errored
+            },
+            "{payload}"
+        );
+        assert_eq!(obs.subagent_outcome, expected_outcome, "{payload}");
+    }
+}

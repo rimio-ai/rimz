@@ -154,7 +154,8 @@ use lifecycle::LifecycleState;
 pub(crate) use lifecycle::step;
 pub use lifecycle::{
     AskKind, CONDITION_CHECKPOINT, DELIVERY_CHECKPOINT, LIFECYCLE_EVENT_VERSION, LifecycleEvent,
-    LifecycleSignal, LifecycleSignalKind, LifecycleTransition, SignalSet, ToolEffect, TurnPhase,
+    LifecycleSignal, LifecycleSignalKind, LifecycleTransition, SignalSet, SubagentOutcome,
+    ToolEffect, TurnPhase,
 };
 pub use locate::locate_binary;
 use locate::{

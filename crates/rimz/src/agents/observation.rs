@@ -1079,6 +1079,8 @@ pub struct AgentLifecycleObservation {
     /// the adapter no longer decides a final [`AgentStatus`](crate::agents::AgentStatus).
     pub signal: LifecycleSignal,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_outcome: Option<super::SubagentOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_queue: Option<AskQueueEdit>,
     /// Process identity observed by the hook runner. The sidebar uses this
     /// best-effort liveness marker to suppress stale store overlays when the
@@ -1177,6 +1179,7 @@ impl AgentLifecycleObservation {
             launch_id: None,
             launch: LaunchParams::default(),
             signal,
+            subagent_outcome: None,
             ask_queue: None,
             agent_pid: None,
             account_key: None,
@@ -1401,6 +1404,30 @@ impl AgentLifecycleObservation {
     /// nothing when that root is absent, not unique, or elsewhere; the parent's reverse pass later
     /// fills its spawn metadata.
     pub fn correlate_subagent<'a, I, E>(
+        &mut self,
+        agent: &super::AgentDefinition,
+        prior_agents: I,
+        default_workspace: &Path,
+        opens_native_subagent: bool,
+        login_env: impl FnOnce() -> E,
+    ) where
+        I: IntoIterator<Item = &'a super::AgentState>,
+        I::IntoIter: Clone,
+        E: std::borrow::Borrow<BTreeMap<String, String>>,
+    {
+        self.correlate_subagent_inner(
+            agent,
+            prior_agents,
+            default_workspace,
+            opens_native_subagent,
+            login_env,
+        );
+        if !matches!(self.signal, LifecycleSignal::SubagentStopped { .. }) {
+            self.subagent_outcome = None;
+        }
+    }
+
+    fn correlate_subagent_inner<'a, I, E>(
         &mut self,
         agent: &super::AgentDefinition,
         prior_agents: I,

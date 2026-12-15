@@ -58,7 +58,7 @@ The hooks are a progress signal, not an enforcement boundary. Upstream routes sh
 
 ### Turn endings
 
-On `Stop` and `SubagentStop`, `decode_hook` scans the rollout tail once with [`scan_transcript_tail`](../../../crates/rimz/src/agents/adapters/codex/transcript.rs). An explicit rollout error record, or an error flag in the stop payload, marks the signal errored, so a provider-killed turn never ends as success. The same scan decides whether `Stop` rests on a plan ([plan-approval marker](#plan-approval-marker)).
+On `Stop` and `SubagentStop`, `decode_hook` scans the rollout tail once with [`scan_transcript_tail`](../../../crates/rimz/src/agents/adapters/codex/transcript.rs). An explicit rollout error record, or an error flag in the stop payload, marks the signal errored, so a provider-killed turn never ends as success. The same scan decides whether `Stop` rests on a plan ([plan-approval marker](#plan-approval-marker)), and maps `SubagentStop`'s `subagent_outcome` (`Failed` when errored, `Cancelled` on `turn_aborted`, `Succeeded` on a clean `task_complete` with a final message, and `None` when absent or messageless).
 
 `Stop` forwards Codex's `turn_id`, as `Interrupt`, `PreToolUse`, and `PostToolUse` do. The rollup records the closed turn id on a turn end or interruption and ignores a trailing tool from that turn, so a late `PostToolUse` cannot reopen the rested root. A tool with a different or absent id still reconciles an idle or successful row to running; `UserPromptSubmit` remains id-less. `Interrupt` fires only for a root turn. A Codex version without that hook ignores the installed key, and the rollout's [interruption marker](#turn-interruption-marker) settles its turns.
 

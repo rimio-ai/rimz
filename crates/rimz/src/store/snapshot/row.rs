@@ -1614,6 +1614,8 @@ pub struct SidebarSubAgent {
     #[serde(default, skip_serializing_if = "is_false")]
     pub provider_native: bool,
     pub status: AgentStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<crate::agents::SubagentOutcome>,
     /// An open native or launched child projected failed for silence, not a finished run.
     #[serde(default, skip_serializing_if = "is_false")]
     pub stalled: bool,
@@ -1716,6 +1718,10 @@ impl SidebarSubAgent {
         self.effort.as_deref().filter(|effort| !effort.is_empty())
     }
 
+    pub fn reported_outcome(&self) -> Option<crate::agents::SubagentOutcome> {
+        self.outcome
+    }
+
     pub fn value_state(&self, value: crate::agents::SubAgentValue) -> crate::agents::ValueState {
         let reported = match value {
             crate::agents::SubAgentValue::Model => {
@@ -1724,6 +1730,7 @@ impl SidebarSubAgent {
             crate::agents::SubAgentValue::Effort => self.display_effort().is_some(),
             crate::agents::SubAgentValue::Tokens => self.tokens.is_some(),
             crate::agents::SubAgentValue::Cost => self.cost_usd.is_some(),
+            crate::agents::SubAgentValue::Outcome => self.reported_outcome().is_some(),
         };
         crate::agents::value_state_for_kind(
             self.kind.as_str(),

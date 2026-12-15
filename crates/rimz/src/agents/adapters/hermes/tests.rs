@@ -295,6 +295,10 @@ fn child_hooks_pair_on_the_child_session() {
     assert_eq!(start.agent_id, stop.agent_id);
     assert_eq!(start.agent_id.as_ref().unwrap().as_str(), "child");
     assert_eq!(start.parent_agent_id.as_ref().unwrap().as_str(), "parent");
+    assert_eq!(
+        stop.subagent_outcome,
+        Some(crate::agents::SubagentOutcome::Succeeded)
+    );
     let running = step(None, None, PriorTurnIds::default(), &start.signal).next;
     assert_eq!(running.status, AgentStatus::Running);
     assert_eq!(
@@ -309,16 +313,36 @@ fn child_hooks_pair_on_the_child_session() {
             "subagent_stop",
             json!({"child_session_id":"child","child_status":status}),
         );
+        let obs = stopped.lifecycle().unwrap();
         assert_eq!(
-            step(
-                Some(&running),
-                None,
-                PriorTurnIds::default(),
-                &stopped.lifecycle().unwrap().signal
-            )
-            .next
-            .status,
+            obs.subagent_outcome,
+            Some(crate::agents::SubagentOutcome::Failed),
+            "{status}"
+        );
+        assert_eq!(
+            step(Some(&running), None, PriorTurnIds::default(), &obs.signal)
+                .next
+                .status,
             AgentStatus::Failed,
+            "{status}"
+        );
+    }
+    for status in [
+        "cancelled",
+        "canceled",
+        "aborted",
+        "interrupted",
+        "success",
+        "succeeded",
+        "unknown",
+    ] {
+        let stopped = decode(
+            "subagent_stop",
+            json!({"child_session_id":"child","child_status":status}),
+        );
+        assert_eq!(
+            stopped.lifecycle().unwrap().subagent_outcome,
+            None,
             "{status}"
         );
     }

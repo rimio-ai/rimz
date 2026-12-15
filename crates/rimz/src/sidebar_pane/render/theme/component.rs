@@ -134,6 +134,7 @@ pub(crate) enum Component {
     /// A paneless subagent entry that cannot be reopened (provider-native, or a launched child
     /// whose recorded session cannot resume).
     SubagentInert,
+    SubagentCancelled,
     /// A paneless reopenable subagent entry while `rimz agents resume` is in flight.
     SubagentReopening,
     /// The `⧖` pending-waits header.
@@ -321,6 +322,7 @@ impl Component {
         Component::DelegationPager,
         Component::DelegationDone,
         Component::SubagentInert,
+        Component::SubagentCancelled,
         Component::SubagentReopening,
         Component::WaitHeader,
         Component::BookedHeader,
@@ -455,7 +457,8 @@ impl Component {
             | NoticeKeyRefused | NoticeSkipped | NoticeOverflow | NotTrackedSuffix
             | NotTrackedTip | NeedsYouFilter | BookingWaiting | BookingEnded | LaunchedEnded
             | LaunchedStarting | EntryLane | EntryTeamTag | EntryStage | CardClosing
-            | DelegationPager | DelegationDone | SubagentReopening | CurrentTool => palette.muted,
+            | DelegationPager | DelegationDone | SubagentReopening | CurrentTool
+            | SubagentCancelled => palette.muted,
         })
     }
 }

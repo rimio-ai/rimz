@@ -28,6 +28,14 @@ pub use event::{
     LifecycleTransition, SignalSet,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentOutcome {
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
 macro_rules! lifecycle_signal_kinds {
     ($($variant:ident => $label:literal),+ $(,)?) => {
         /// Data-less lifecycle signal kinds every adapter declares explicitly.

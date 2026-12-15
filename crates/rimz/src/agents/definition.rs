@@ -2345,6 +2345,7 @@ pub(in crate::agents) struct DecoderObservations {
     pub(in crate::agents) question_ask: bool,
     pub(in crate::agents) queued_questions: bool,
     pub(in crate::agents) native_child_lifecycle: bool,
+    pub(in crate::agents) native_child_outcome: bool,
     pub(in crate::agents) native_child_cost: bool,
     pub(in crate::agents) background_shells: bool,
     pub(in crate::agents) background_scripts: bool,
@@ -2628,6 +2629,9 @@ impl AgentSpec {
                 | SubAgentValue::Tokens
                 | SubAgentValue::Cost,
             ) => true,
+            ValueClass::SubAgent(SubAgentValue::Outcome) => {
+                self.capabilities.observations.native_child_outcome
+            }
             ValueClass::Panel(ProviderPanelValue::Plan) => {
                 self.capabilities.account_login_surface
                     || matches!(
@@ -2677,6 +2681,7 @@ pub enum SubAgentValue {
     Effort,
     Tokens,
     Cost,
+    Outcome,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -90,6 +90,7 @@ static HERMES_SPEC: AgentSpec = AgentSpec {
             question_ask: true,
             queued_questions: false,
             native_child_lifecycle: true,
+            native_child_outcome: true,
             native_child_cost: false,
             background_shells: false,
             background_scripts: false,
@@ -395,19 +396,27 @@ impl HookCapability for HermesAdapter {
                     } => (agent_id, parent_agent_id),
                     SubagentIdentity::Quarantined => return Ok(output),
                 };
-                let signal = if event == "subagent_start" {
-                    LifecycleSignal::SubagentStarted
+                let (signal, subagent_outcome) = if event == "subagent_start" {
+                    (LifecycleSignal::SubagentStarted, None)
                 } else {
-                    LifecycleSignal::SubagentStopped {
-                        errored: matches!(
-                            extra["child_status"].as_str(),
-                            Some("failed" | "error" | "timeout")
-                        ),
-                    }
+                    let outcome = match extra["child_status"].as_str() {
+                        Some("failed" | "error" | "timeout") => {
+                            Some(crate::agents::SubagentOutcome::Failed)
+                        }
+                        Some("completed") => Some(crate::agents::SubagentOutcome::Succeeded),
+                        _ => None,
+                    };
+                    (
+                        LifecycleSignal::SubagentStopped {
+                            errored: outcome == Some(crate::agents::SubagentOutcome::Failed),
+                        },
+                        outcome,
+                    )
                 };
                 let mut observation = AgentLifecycleObservation::new(Some(child), signal)
                     .with_worktree_from_payload(payload);
                 observation.parent_agent_id = Some(parent);
+                observation.subagent_outcome = subagent_outcome;
                 if event == "subagent_start" {
                     observation.task = optional_payload_string(extra, &["child_goal"])
                         .and_then(|task| sanitize_user_prompt(Some(&task)));

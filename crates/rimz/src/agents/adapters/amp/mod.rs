@@ -96,6 +96,7 @@ static AMP_DESCRIPTOR: AgentSpec = AgentSpec {
             question_ask: false,
             queued_questions: false,
             native_child_lifecycle: false,
+            native_child_outcome: false,
             native_child_cost: false,
             background_shells: false,
             background_scripts: false,

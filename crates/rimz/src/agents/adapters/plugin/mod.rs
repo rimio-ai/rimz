@@ -236,6 +236,7 @@ impl crate::agents::capabilities::HookCapability for PluginAdapter {
         let mut observation =
             AgentLifecycleObservation::new(agent_id, signal).with_worktree_from_payload(payload);
         observation.parent_agent_id = parent_agent_id;
+        observation.subagent_outcome = event.subagent_outcome;
         if let Some(wire) = envelope_token_wire(payload, &envelope) {
             observation.usage = wire.into_usage_summary();
         }
@@ -513,6 +514,7 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
                 question_ask: true,
                 queued_questions: true,
                 native_child_lifecycle: true,
+                native_child_outcome: true,
                 native_child_cost: true,
                 background_shells: true,
                 background_scripts: true,

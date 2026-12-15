@@ -247,6 +247,7 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
             question_ask: true,
             queued_questions: true,
             native_child_lifecycle: true,
+            native_child_outcome: true,
             native_child_cost: false,
             background_shells: false,
             background_scripts: false,
@@ -2494,6 +2495,7 @@ struct CodexTranscriptObservation {
     usage: TranscriptUsage,
     turn_error: Option<AgentTurnError>,
     plan_proposed: Option<self::transcript::PlanProposal>,
+    child_outcome: Option<crate::agents::SubagentOutcome>,
 }
 
 fn codex_transcript_observation(
@@ -2522,6 +2524,13 @@ fn codex_transcript_observation(
         .as_deref()
         .map(|tail| scan_transcript_tail(tail, need).into_parts())
         .unwrap_or_default();
+    let child_outcome = match &outcome {
+        Some(RestingTurnOutcome::Interrupted(_)) => Some(crate::agents::SubagentOutcome::Cancelled),
+        Some(RestingTurnOutcome::Complete(_) | RestingTurnOutcome::PlanProposed(_)) => {
+            Some(crate::agents::SubagentOutcome::Succeeded)
+        }
+        Some(RestingTurnOutcome::Died(_)) | None => None,
+    };
     let plan_proposed = match outcome {
         Some(RestingTurnOutcome::PlanProposed(plan)) => Some(plan),
         Some(
@@ -2537,6 +2546,7 @@ fn codex_transcript_observation(
         usage,
         turn_error,
         plan_proposed,
+        child_outcome,
     }
 }
 
@@ -2610,6 +2620,16 @@ fn build_codex_observation(
     let mut observation =
         AgentLifecycleObservation::new(agent_id, signal).with_worktree_from_payload(payload);
     observation.parent_agent_id = parent_agent_id;
+    if matches!(hook, CodexHook::SubagentStop(_)) {
+        observation.subagent_outcome = if matches!(
+            observation.signal,
+            LifecycleSignal::SubagentStopped { errored: true }
+        ) {
+            Some(crate::agents::SubagentOutcome::Failed)
+        } else {
+            transcript.child_outcome
+        };
+    }
     if is_subagent {
         let agent_type = hook
             .child()

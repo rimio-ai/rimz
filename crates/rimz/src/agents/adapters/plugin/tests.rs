@@ -1459,3 +1459,56 @@ fn plugin_zero_input_call_falls_back_to_used_percentage() {
         None
     );
 }
+
+#[test]
+fn subagent_end_derives_errored_from_outcome_and_rejects_contradictions() {
+    use crate::agents::{LifecycleSignal, SubagentOutcome};
+
+    let adapter = adapter();
+    for (outcome_raw, expected_errored, expected_outcome) in [
+        ("failed", true, SubagentOutcome::Failed),
+        ("succeeded", false, SubagentOutcome::Succeeded),
+        ("cancelled", false, SubagentOutcome::Cancelled),
+    ] {
+        let mut child_end = payload("subagent_end");
+        child_end["agent_id"] = json!("child");
+        child_end["outcome"] = json!(outcome_raw);
+        let obs = adapter
+            .decode_hook("subagent_end", &child_end, &BTreeMap::new())
+            .expect("valid subagent_end decodes")
+            .lifecycle()
+            .cloned()
+            .expect("valid subagent_end produces lifecycle");
+        assert_eq!(
+            obs.signal,
+            LifecycleSignal::SubagentStopped {
+                errored: expected_errored
+            },
+            "omitted errored with outcome={outcome_raw}"
+        );
+        assert_eq!(
+            obs.subagent_outcome,
+            Some(expected_outcome),
+            "outcome={outcome_raw}"
+        );
+    }
+
+    for (errored, outcome_raw) in [(false, "failed"), (true, "succeeded"), (true, "cancelled")] {
+        let mut conflicting = payload("subagent_end");
+        conflicting["agent_id"] = json!("child");
+        conflicting["errored"] = json!(errored);
+        conflicting["outcome"] = json!(outcome_raw);
+        let decoded = adapter
+            .decode_hook("subagent_end", &conflicting, &BTreeMap::new())
+            .expect("conflicting envelope drops cleanly");
+        assert_eq!(
+            decoded.lifecycle(),
+            None,
+            "conflicting errored={errored} outcome={outcome_raw} must drop"
+        );
+        assert!(
+            protocol::Envelope::parse_diagnostic("subagent_end", &conflicting).is_err(),
+            "parse_diagnostic must reject errored={errored} outcome={outcome_raw}"
+        );
+    }
+}

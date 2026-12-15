@@ -10,8 +10,17 @@ use super::manifest::PROTOCOL_VERSION;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum EnvelopeParseError {
     InvalidJson(String),
-    UnsupportedProtocol { found: u32 },
-    EventNameMismatch { expected: String, found: String },
+    UnsupportedProtocol {
+        found: u32,
+    },
+    EventNameMismatch {
+        expected: String,
+        found: String,
+    },
+    ConflictingSubagentOutcome {
+        errored: bool,
+        outcome: crate::agents::SubagentOutcome,
+    },
 }
 
 impl std::fmt::Display for EnvelopeParseError {
@@ -26,6 +35,17 @@ impl std::fmt::Display for EnvelopeParseError {
                 formatter,
                 "hook_event_name `{found}` does not match replay event `{expected}`"
             ),
+            Self::ConflictingSubagentOutcome { errored, outcome } => {
+                let outcome = match outcome {
+                    crate::agents::SubagentOutcome::Succeeded => "succeeded",
+                    crate::agents::SubagentOutcome::Failed => "failed",
+                    crate::agents::SubagentOutcome::Cancelled => "cancelled",
+                };
+                write!(
+                    formatter,
+                    "subagent_end errored `{errored}` disagrees with outcome `{outcome}`"
+                )
+            }
         }
     }
 }
@@ -95,7 +115,9 @@ pub(super) enum CanonicalEvent {
     SubagentStart,
     SubagentEnd {
         #[serde(default)]
-        errored: bool,
+        errored: Option<bool>,
+        #[serde(default)]
+        outcome: Option<crate::agents::SubagentOutcome>,
     },
     SessionEnd,
     Context,
@@ -135,6 +157,14 @@ impl Envelope {
                 expected: event_name.to_owned(),
                 found: payload_event.to_owned(),
             });
+        }
+        if let CanonicalEvent::SubagentEnd {
+            errored: Some(errored),
+            outcome: Some(outcome),
+        } = envelope.event
+            && errored != matches!(outcome, crate::agents::SubagentOutcome::Failed)
+        {
+            return Err(EnvelopeParseError::ConflictingSubagentOutcome { errored, outcome });
         }
         Ok(envelope)
     }
@@ -243,12 +273,18 @@ impl CanonicalEvent {
                 progress: true,
                 ..NormalizedCanonicalEvent::default()
             },
-            Self::SubagentEnd { errored } => NormalizedCanonicalEvent {
-                signal: Some(LifecycleSignal::SubagentStopped { errored: *errored }),
-                is_subagent: true,
-                progress: true,
-                ..NormalizedCanonicalEvent::default()
-            },
+            Self::SubagentEnd { errored, outcome } => {
+                let errored = errored.unwrap_or_else(|| {
+                    matches!(outcome, Some(crate::agents::SubagentOutcome::Failed))
+                });
+                NormalizedCanonicalEvent {
+                    signal: Some(LifecycleSignal::SubagentStopped { errored }),
+                    subagent_outcome: *outcome,
+                    is_subagent: true,
+                    progress: true,
+                    ..NormalizedCanonicalEvent::default()
+                }
+            }
             Self::SessionEnd => NormalizedCanonicalEvent {
                 signal: Some(LifecycleSignal::Ended),
                 session_ended: true,
@@ -281,6 +317,7 @@ pub(super) struct NormalizedCanonicalEvent {
     pub class: AgentHookClass,
     pub ask_kind: Option<AskKind>,
     pub signal: Option<LifecycleSignal>,
+    pub subagent_outcome: Option<crate::agents::SubagentOutcome>,
     pub questions: Vec<AskQuestion>,
     pub ask_detail: Option<String>,
     pub turn_error: Option<String>,
@@ -298,6 +335,7 @@ impl Default for NormalizedCanonicalEvent {
             class: AgentHookClass::Lifecycle,
             ask_kind: None,
             signal: None,
+            subagent_outcome: None,
             questions: Vec::new(),
             ask_detail: None,
             turn_error: None,

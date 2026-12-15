@@ -293,6 +293,7 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
             question_ask: true,
             queued_questions: false,
             native_child_lifecycle: true,
+            native_child_outcome: true,
             native_child_cost: false,
             background_shells: true,
             background_scripts: false,
@@ -1398,6 +1399,7 @@ fn decode_lifecycle_fields(
     let mut prompt_read = None;
     let mut background_shells = None;
     let mut turn_error = None;
+    let mut subagent_outcome = None;
     let mut opens_native_subagent = false;
     let (common, signal) = match event_name {
         "PreInvocation" => {
@@ -1487,12 +1489,22 @@ fn decode_lifecycle_fields(
                     turn_error = stop
                         .error_message()
                         .and_then(|message| antigravity_turn_error(message, quota.as_ref()));
+                    subagent_outcome = Some(crate::agents::SubagentOutcome::Failed);
                     Some(LifecycleSignal::TurnEnded {
                         errored: true,
                         parked_on_background: false,
                         turn_id: None,
                     })
                 } else {
+                    if stop.fully_idle == Some(true) {
+                        subagent_outcome = if stop.user_canceled() {
+                            Some(crate::agents::SubagentOutcome::Cancelled)
+                        } else if stop.succeeded() {
+                            Some(crate::agents::SubagentOutcome::Succeeded)
+                        } else {
+                            None
+                        };
+                    }
                     stop.fully_idle
                         .map(|fully_idle| LifecycleSignal::TurnEnded {
                             errored: false,
@@ -1518,6 +1530,9 @@ fn decode_lifecycle_fields(
         turn_error,
         prompt_reader,
     );
+    if let Some(lifecycle) = fields.lifecycle.as_mut() {
+        lifecycle.subagent_outcome = subagent_outcome;
+    }
     fields.opens_native_subagent = opens_native_subagent;
     fields
 }

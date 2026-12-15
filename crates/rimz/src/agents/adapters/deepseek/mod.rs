@@ -119,6 +119,7 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
             question_ask: true,
             queued_questions: false,
             native_child_lifecycle: true,
+            native_child_outcome: true,
             native_child_cost: false,
             background_shells: false,
             background_scripts: false,
@@ -955,8 +956,8 @@ impl HookCapability for DeepSeekAdapter {
                             .with_worktree(worktree),
                     );
                     decoded.set_observed_context(self.observe_context(self.spec().kind, payload));
-                    let signal = if event_name == "subagent_start" {
-                        LifecycleSignal::SubagentStarted
+                    let (signal, subagent_outcome) = if event_name == "subagent_start" {
+                        (LifecycleSignal::SubagentStarted, None)
                     } else {
                         decoded.set_final_message(
                             parsed
@@ -964,16 +965,25 @@ impl HookCapability for DeepSeekAdapter {
                                 .as_deref()
                                 .and_then(non_empty_trimmed),
                         );
-                        LifecycleSignal::SubagentStopped {
-                            errored: matches!(
-                                parsed.stop_reason.as_deref(),
-                                Some("error" | "max-tokens" | "refusal")
-                            ),
-                        }
+                        let outcome = match parsed.stop_reason.as_deref() {
+                            Some("error" | "max-tokens" | "refusal") => {
+                                Some(crate::agents::SubagentOutcome::Failed)
+                            }
+                            Some("aborted") => Some(crate::agents::SubagentOutcome::Cancelled),
+                            Some("completed") => Some(crate::agents::SubagentOutcome::Succeeded),
+                            _ => None,
+                        };
+                        (
+                            LifecycleSignal::SubagentStopped {
+                                errored: outcome == Some(crate::agents::SubagentOutcome::Failed),
+                            },
+                            outcome,
+                        )
                     };
                     let mut observation = AgentLifecycleObservation::new(Some(agent_id), signal)
                         .with_worktree_from_payload(payload);
                     observation.parent_agent_id = Some(parent_agent_id);
+                    observation.subagent_outcome = subagent_outcome;
                     decoded.attach_lifecycle(observation);
                 }
                 SubagentIdentity::Quarantined => {

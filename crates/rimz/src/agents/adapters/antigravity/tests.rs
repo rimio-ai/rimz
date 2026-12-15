@@ -13893,3 +13893,99 @@ mod pane {
         assert_eq!(included[0].fresh_binding_at, Some(included[0].created_at));
     }
 }
+
+#[test]
+fn child_stop_reports_native_child_outcome_and_root_clears_it() {
+    use crate::agents::{AgentDefinition, SubagentOutcome};
+
+    let definition = AgentDefinition::new(&AntigravityAdapter);
+    let mut prior_child = crate::testkit::agent_state(
+        "antigravity",
+        "11111111-1111-4111-8111-111111111111",
+        jiff::Timestamp::UNIX_EPOCH,
+    );
+    prior_child.parent_agent_id = Some(AgentSessionId::from("root-conv"));
+    let prior_root = crate::testkit::agent_state(
+        "antigravity",
+        "11111111-1111-4111-8111-111111111111",
+        jiff::Timestamp::UNIX_EPOCH,
+    );
+
+    for (reason, expected_errored, expected_outcome) in [
+        ("NO_TOOL_CALL", false, Some(SubagentOutcome::Succeeded)),
+        ("ERROR", true, Some(SubagentOutcome::Failed)),
+        ("MAX_INVOCATIONS", true, Some(SubagentOutcome::Failed)),
+        ("USER_CANCELED", false, Some(SubagentOutcome::Cancelled)),
+        ("", false, None),
+    ] {
+        let payload = with(
+            &hook_payload(),
+            [
+                ("terminationReason", json!(reason)),
+                ("fullyIdle", json!(true)),
+                ("error", json!("")),
+            ],
+        );
+        let mut child_obs = hook_lifecycle(&AntigravityAdapter, "Stop", &payload);
+        assert_eq!(
+            child_obs.subagent_outcome, expected_outcome,
+            "raw Stop {reason:?}"
+        );
+        child_obs.correlate_subagent(
+            &definition,
+            std::slice::from_ref(&prior_child),
+            Path::new("/workspace"),
+            false,
+            BTreeMap::new,
+        );
+        assert_eq!(
+            child_obs.signal,
+            LifecycleSignal::SubagentStopped {
+                errored: expected_errored
+            },
+            "correlated child {reason:?}"
+        );
+        assert_eq!(
+            child_obs.subagent_outcome, expected_outcome,
+            "correlated child outcome {reason:?}"
+        );
+
+        let mut root_obs = hook_lifecycle(&AntigravityAdapter, "Stop", &payload);
+        root_obs.correlate_subagent(
+            &definition,
+            std::slice::from_ref(&prior_root),
+            Path::new("/workspace"),
+            false,
+            BTreeMap::new,
+        );
+        assert_eq!(
+            root_obs.subagent_outcome, None,
+            "correlated root {reason:?}"
+        );
+    }
+}
+
+#[test]
+fn child_stop_reports_succeeded_only_for_documented_success_reasons() {
+    use crate::agents::SubagentOutcome;
+
+    for (reason, expected) in [
+        ("NO_TOOL_CALL", Some(SubagentOutcome::Succeeded)),
+        ("model_stop", Some(SubagentOutcome::Succeeded)),
+        ("HALTED_STEP", None),
+        ("TERMINAL_STEP_TYPE", None),
+        ("CHAINED", None),
+        ("FUTURE_REASON", None),
+    ] {
+        let payload = with(
+            &hook_payload(),
+            [
+                ("terminationReason", json!(reason)),
+                ("fullyIdle", json!(true)),
+                ("error", json!("")),
+            ],
+        );
+        let obs = hook_lifecycle(&AntigravityAdapter, "Stop", &payload);
+        assert_eq!(obs.subagent_outcome, expected, "Stop {reason:?}");
+    }
+}

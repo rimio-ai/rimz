@@ -748,6 +748,7 @@ fn inject_lifecycle(env: &Env, agent_kind: &str, agent_id: &str) {
         agent_name: None,
         launch: LaunchParams::default(),
         signal: LifecycleSignal::Registered,
+        subagent_outcome: None,
         agent_pid: None,
         account_key: None,
         agent_process_start: None,

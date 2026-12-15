@@ -149,6 +149,7 @@ Each declared stage gets one dot; `Done` has no separate slot. These roles live 
 | mark | meaning |
 |------|---------|
 | `⧉` | subagents: on the subagents and waits line, every retained child of the card, of any round |
+| `⊘`, muted (dimmed on inert entries) | a finished provider-native subagent whose provider reported it cancelled |
 | `⧖` | waits the agent has armed |
 | `◷` | a timer wait |
 | `⌁` | a signal wait, or an awaited agent whose run ended and is reporting or that has no card |

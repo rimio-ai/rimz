@@ -49,6 +49,7 @@ fn child_entry(agent: &AgentState, prior_turn: bool) -> SidebarSubAgent {
         name: "coder".to_owned(),
         petname: None,
         provider_native: false,
+        outcome: None,
         fast: false,
         stalled: false,
         compacting: false,
