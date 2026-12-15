@@ -328,9 +328,7 @@ pub(super) fn row_lines(
                         .map(CardLine::from),
                 ),
                 CardSlot::Question => {
-                    if let Some(ask) = agent.queued_asks.first().filter(|_| {
-                        matches!(agent.status, AgentStatus::Running | AgentStatus::Waiting)
-                    }) {
+                    if let Some(ask) = agent.queued_question() {
                         let suffix = if agent.queued_asks.len() > 1 {
                             format!(" +{}", agent.queued_asks.len() - 1)
                         } else {

@@ -400,6 +400,7 @@ impl SidebarRow {
                 self.has_active_cache(ContextMeterScale::Window)
                     && agent.cache.is_some_and(|clock| !clock.assumed)
             }
+            crate::agents::CardValue::QueuedQuestion => agent.queued_question().is_some(),
         };
         self.card_value_state(value, reported)
     }
@@ -1252,6 +1253,12 @@ impl AgentCard {
             return None;
         }
         self.ask_detail.as_deref()
+    }
+
+    pub(crate) fn queued_question(&self) -> Option<&crate::agents::QueuedAsk> {
+        self.queued_asks
+            .first()
+            .filter(|_| matches!(self.status, AgentStatus::Running | AgentStatus::Waiting))
     }
 
     /// Waiting-subagent label, error reason, a resting turn's wait, activity,

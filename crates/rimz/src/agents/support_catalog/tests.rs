@@ -515,6 +515,12 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             "{} NoAccountLoginSurface vs Plan",
             spec.kind
         );
+        assert_eq!(
+            ObservationUnsupportedReason::NoQueuedQuestions.applies(spec, None),
+            !spec.may_supply(ValueClass::Card(CardValue::QueuedQuestion)),
+            "{} NoQueuedQuestions vs QueuedQuestion",
+            spec.kind
+        );
     }
     for plugin_kind in ["testbot", "minimalbot"] {
         let spec = spec_by_kind(plugin_kind).unwrap();

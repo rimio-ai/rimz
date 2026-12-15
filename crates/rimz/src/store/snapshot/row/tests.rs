@@ -2057,6 +2057,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         CardValue::Cost,
         CardValue::Description,
         CardValue::CacheGuidance,
+        CardValue::QueuedQuestion,
     ];
     let bare_row = |kind: &str| SidebarRow {
         id: format!("agent:{kind}"),
@@ -2090,16 +2091,34 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
                 ValueState::Pending,
                 ValueState::Pending,
                 ValueState::Pending,
+                ValueState::Unsupported,
             ],
             "absent {kind}"
         );
     }
 
-    for kind in ["claude", "codex", "unknown-agent"] {
+    assert_eq!(
+        all_classes.map(|class| bare_row("claude").value_state(class, now)),
+        [
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Unsupported,
+        ],
+        "absent claude"
+    );
+
+    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+    for kind in ["codex", "minimalbot", "unknown-agent"] {
         let row = bare_row(kind);
         assert_eq!(
             all_classes.map(|class| row.value_state(class, now)),
-            [ValueState::Pending; 8],
+            [ValueState::Pending; 9],
             "absent {kind}"
         );
     }
@@ -2107,6 +2126,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
     let mut reported_amp = bare_row("amp");
     {
         let card = reported_amp.as_agent_mut().unwrap();
+        card.status = AgentStatus::Running;
         card.model = Some("opus".to_owned());
         card.effort = Some("high".to_owned());
         card.task = Some("ship fix".to_owned());
@@ -2120,10 +2140,16 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             assumed: false,
         });
         card.usage = AgentUsageSummary::from_tokens(40_000).with_context_window(Some(200_000));
+        card.queued_asks.push(crate::agents::QueuedAsk {
+            id: crate::ids::AskId::new(),
+            detail: "Follow up?".to_owned(),
+            native_key: "q1".to_owned(),
+            since: now,
+        });
     }
     assert_eq!(
         all_classes.map(|class| reported_amp.value_state(class, now)),
-        [ValueState::Reported; 8],
+        [ValueState::Reported; 9],
         "stored values override unsupported"
     );
 
@@ -2330,6 +2356,31 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         ValueState::Reported
     );
 
+    let queued_ask = || crate::agents::QueuedAsk {
+        id: crate::ids::AskId::new(),
+        detail: "Ship this next?".to_owned(),
+        native_key: "q-next".to_owned(),
+        since: now,
+    };
+    for (kind, status, expected) in [
+        ("codex", AgentStatus::Idle, ValueState::Pending),
+        ("codex", AgentStatus::Running, ValueState::Reported),
+        ("codex", AgentStatus::Waiting, ValueState::Reported),
+        ("claude", AgentStatus::Idle, ValueState::Unsupported),
+        ("claude", AgentStatus::Running, ValueState::Reported),
+        ("claude", AgentStatus::Waiting, ValueState::Reported),
+    ] {
+        let mut queued = bare_row(kind);
+        let card = queued.as_agent_mut().unwrap();
+        card.status = status;
+        card.queued_asks.push(queued_ask());
+        assert_eq!(
+            queued.value_state(CardValue::QueuedQuestion, now),
+            expected,
+            "queued question {kind} {status:?}"
+        );
+    }
+
     for kind in ["amp", "claude"] {
         let baseline = bare_row(kind);
         let expected = all_classes.map(|class| baseline.value_state(class, now));
@@ -2404,7 +2455,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
     process.card = RowCard::Process(ProcessCard::default());
     assert_eq!(
         all_classes.map(|class| process.value_state(class, now)),
-        [ValueState::Unsupported; 8]
+        [ValueState::Unsupported; 9]
     );
 }
 

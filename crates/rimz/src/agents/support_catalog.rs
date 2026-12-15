@@ -1627,7 +1627,9 @@ impl ObservationUnsupportedReason {
             Self::NoPreToolActivity => !spec.capabilities.observations.pre_tool_activity,
             Self::NoPlanApprovalAsk => !spec.capabilities.observations.plan_approval_ask,
             Self::NoQuestionAsk => !spec.capabilities.observations.question_ask,
-            Self::NoQueuedQuestions => !spec.capabilities.observations.queued_questions,
+            Self::NoQueuedQuestions => {
+                !spec.may_supply(ValueClass::Card(CardValue::QueuedQuestion))
+            }
             Self::NoNativeChildLifecycle => !spec.capabilities.observations.native_child_lifecycle,
             Self::NoNativeChildCost => !spec.capabilities.observations.native_child_cost,
             Self::NoBackgroundShells => !spec.capabilities.observations.background_shells,
