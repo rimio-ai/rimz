@@ -363,6 +363,8 @@ fn private_names_and_their_dotted_siblings_stay_real() {
                 "policy-limits.json.stamp.json",
                 "remote-settings.json",
                 "remote-settings.json.synced-at",
+                "mcp-needs-auth-cache.json",
+                "rm-guard",
             ][..],
         ),
         (
@@ -1159,6 +1161,8 @@ fn only_dotted_lock_and_tmp_components_are_unshared() {
         ".last-update-result.json",
         "policy-limits.json",
         "remote-settings.json",
+        "mcp-needs-auth-cache.json",
+        "rm-guard",
     ] {
         assert!(is_unshared(claude, name), "{name}");
         assert!(!is_unshared(codex, name), "{name}");
@@ -1173,6 +1177,7 @@ fn only_dotted_lock_and_tmp_components_are_unshared() {
         ".lockfile",
         "notes.locked",
         ".lock",
+        "rm-guard-extra",
     ] {
         assert!(!is_unshared(codex, name), "{name}");
         assert!(!is_unshared(claude, name), "{name}");
@@ -1318,6 +1323,156 @@ fn a_link_at_an_unshared_name_is_removed_under_any_live_count() {
         assert!(again.linked.is_empty() && again.unlinked.is_empty());
         assert_eq!(names(&home.named), before);
     }
+}
+
+#[test]
+fn claude_rm_guard_and_mcp_auth_cache_stay_unshared_under_live_agents() {
+    for shared in [true, false] {
+        let both = Fixture::new("claude");
+        fs::create_dir_all(both.native.join("rm-guard/4810")).unwrap();
+        fs::create_dir_all(both.named.join("rm-guard/4810")).unwrap();
+        fs::write(both.native.join("rm-guard/4810/rm"), "default-rm").unwrap();
+        fs::write(both.named.join("rm-guard/4810/rm"), "account-rm").unwrap();
+        fs::write(both.native.join("mcp-needs-auth-cache.json"), "default").unwrap();
+        fs::write(both.named.join("mcp-needs-auth-cache.json"), "account").unwrap();
+        fs::write(both.native.join("history.jsonl"), "shared-history").unwrap();
+
+        let report = run_unguarded(&both, shared);
+        assert!(report.set_aside.is_empty(), "{shared}: {report}");
+        assert!(report.warnings().is_empty(), "{shared}: {report}");
+        assert!(report.maintenance().is_none(), "{shared}: {report}");
+        assert!(!both.named.join(ASIDE_DIR).exists(), "{shared}");
+        assert_eq!(
+            fs::symlink_metadata(both.named.join("history.jsonl"))
+                .is_ok_and(|meta| meta.is_symlink()),
+            shared,
+            "{shared}"
+        );
+        assert!(
+            fs::symlink_metadata(both.named.join("rm-guard"))
+                .unwrap()
+                .is_dir(),
+            "{shared}"
+        );
+        assert_eq!(
+            fs::read_to_string(both.named.join("rm-guard/4810/rm")).unwrap(),
+            "account-rm"
+        );
+        assert_eq!(
+            fs::read_to_string(both.native.join("rm-guard/4810/rm")).unwrap(),
+            "default-rm"
+        );
+        assert!(
+            fs::symlink_metadata(both.named.join("mcp-needs-auth-cache.json"))
+                .unwrap()
+                .is_file(),
+            "{shared}"
+        );
+        assert_eq!(
+            fs::read_to_string(both.named.join("mcp-needs-auth-cache.json")).unwrap(),
+            "account"
+        );
+        assert_eq!(
+            fs::read_to_string(both.native.join("mcp-needs-auth-cache.json")).unwrap(),
+            "default"
+        );
+
+        let stale = Fixture::new("claude");
+        fs::create_dir_all(stale.native.join("rm-guard/4810")).unwrap();
+        fs::write(stale.native.join("rm-guard/4810/rm"), "default-rm").unwrap();
+        fs::write(stale.native.join("mcp-needs-auth-cache.json"), "default").unwrap();
+        fs::write(stale.native.join("history.jsonl"), "shared-history").unwrap();
+        for name in ["rm-guard", "mcp-needs-auth-cache.json"] {
+            symlink(Path::new("../native").join(name), stale.named.join(name)).unwrap();
+        }
+
+        let report = run_unguarded(&stale, shared);
+        assert!(report.unlinked.is_empty(), "{:?}", report.unlinked);
+        assert!(report.launch_warnings().is_empty(), "{report}");
+        let quiet = report.maintenance().expect("removed links need upkeep");
+        assert_eq!(quiet.removed, ["mcp-needs-auth-cache.json", "rm-guard"]);
+        assert!(quiet.aside_dir.is_none());
+        assert!(quiet.set_aside.is_empty() && quiet.repeated.is_empty());
+        let expected_warnings: Vec<String> = ["mcp-needs-auth-cache.json", "rm-guard"]
+            .into_iter()
+            .map(|name| {
+                format!(
+                    "claude@work account: removed the link {} into {}; that name is per-account and no longer shared",
+                    stale.named.join(name).display(),
+                    stale.native.display()
+                )
+            })
+            .collect();
+        assert_eq!(report.warnings(), expected_warnings);
+        for name in ["mcp-needs-auth-cache.json", "rm-guard"] {
+            assert!(
+                fs::symlink_metadata(stale.named.join(name)).is_err(),
+                "{shared} {name}"
+            );
+        }
+        assert_eq!(
+            fs::symlink_metadata(stale.named.join("history.jsonl"))
+                .is_ok_and(|meta| meta.is_symlink()),
+            shared,
+            "{shared}"
+        );
+        assert_eq!(
+            fs::read_to_string(stale.native.join("rm-guard/4810/rm")).unwrap(),
+            "default-rm"
+        );
+        assert_eq!(
+            fs::read_to_string(stale.native.join("mcp-needs-auth-cache.json")).unwrap(),
+            "default"
+        );
+
+        let again = run_unguarded(&stale, shared);
+        assert!(again.warnings().is_empty(), "{again}");
+        assert!(again.maintenance().is_none(), "{again}");
+    }
+
+    let account_only = Fixture::new("claude");
+    fs::create_dir_all(account_only.named.join("rm-guard/4810")).unwrap();
+    fs::write(account_only.named.join("rm-guard/4810/rm"), "account-rm").unwrap();
+    fs::write(
+        account_only.named.join("mcp-needs-auth-cache.json"),
+        "account",
+    )
+    .unwrap();
+    let moved = run_unguarded(&account_only, true);
+    assert!(
+        moved.moved.is_empty() && moved.warnings().is_empty(),
+        "{moved}"
+    );
+    assert!(
+        fs::symlink_metadata(account_only.named.join("rm-guard"))
+            .unwrap()
+            .is_dir()
+    );
+    assert!(
+        fs::symlink_metadata(account_only.named.join("mcp-needs-auth-cache.json"))
+            .unwrap()
+            .is_file()
+    );
+    assert!(!account_only.native.join("rm-guard").exists());
+    assert!(
+        !account_only
+            .native
+            .join("mcp-needs-auth-cache.json")
+            .exists()
+    );
+
+    let native_only = Fixture::new("claude");
+    fs::create_dir_all(native_only.native.join("rm-guard/4810")).unwrap();
+    fs::write(native_only.native.join("rm-guard/4810/rm"), "default-rm").unwrap();
+    fs::write(
+        native_only.native.join("mcp-needs-auth-cache.json"),
+        "default",
+    )
+    .unwrap();
+    let linked = run_unguarded(&native_only, true);
+    assert!(linked.warnings().is_empty(), "{linked}");
+    assert!(fs::symlink_metadata(native_only.named.join("rm-guard")).is_err());
+    assert!(fs::symlink_metadata(native_only.named.join("mcp-needs-auth-cache.json")).is_err());
 }
 
 #[test]

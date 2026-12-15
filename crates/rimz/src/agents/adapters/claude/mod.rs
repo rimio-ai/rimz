@@ -843,6 +843,8 @@ impl crate::agents::capabilities::LaunchCapability for ClaudeAdapter {
             ".last-update-result.json",
             "policy-limits.json",
             "remote-settings.json",
+            "mcp-needs-auth-cache.json",
+            "rm-guard",
         ]
     }
 
