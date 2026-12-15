@@ -1179,6 +1179,161 @@ fn agent_env_merges_and_gates_per_kind() {
 }
 
 #[test]
+fn malformed_agents_marks_env_scope_unreadable_and_preserves_grant() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Observed {
+        input: &'static str,
+        status_state: ItemState,
+        status_reason: Option<String>,
+        warnings: Vec<String>,
+        snapshot_unreadable_scope: Option<String>,
+        snapshot_item: Option<RepoItemStatus>,
+        claude_env: AgentEnv,
+        codex_env: AgentEnv,
+        selector_grant_err: String,
+        record_preserved_after_grant: bool,
+        post_grant_state: Option<ItemState>,
+        restored_state: Option<ItemState>,
+    }
+
+    let valid_config = "[[agents]]\nname = \"claude\"\nenv = { A = \"1\" }\n";
+    let env_id = ItemId::new(ItemKind::Env, "claude");
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+
+    for input in ["agents = \"bad\"\n", "agents = 123\n"] {
+        let dir = project_with(valid_config);
+        let home = tempdir().expect("home");
+        let ws = WorkspaceId::from_project_root(dir.path());
+        let config_path = dir.path().join(CONFIG_REL);
+        let record_path = item_record_path(home.path(), &ws, &env_id);
+
+        grant_with_roots(dir.path(), home.path()).expect("initial grant");
+        assert!(record_path.exists(), "initial env grant must exist");
+
+        write_bytes_atomically(&config_path, input.as_bytes()).expect("write malformed agents");
+        let expected_reason = format!(
+            "{}: invalid type for `agents`: expected an array or table",
+            display_path(&config_path)
+        );
+        let expected_refusal = HeldItemRefusal::direct(
+            env_id.clone(),
+            ItemState::Unreadable,
+            Some(expected_reason.clone()),
+            Some(dir.path().to_path_buf()),
+        );
+
+        let report = status_with_roots(dir.path(), home.path()).expect("status");
+        let item = find_item(&report, &env_id);
+        let snap = project_snapshot_with_roots(dir.path(), home.path()).expect("snapshot");
+        let claude_env =
+            agent_env_with_roots(dir.path(), home.path(), "claude").expect("claude env");
+        let codex_env = agent_env_with_roots(dir.path(), home.path(), "codex").expect("codex env");
+        let selector_grant_err = grant_item_with_roots(dir.path(), home.path(), &env_id)
+            .expect_err("granting unreadable env item must fail")
+            .to_string();
+
+        let after_grant = grant_with_roots(dir.path(), home.path()).expect("grant all");
+        let record_preserved_after_grant = record_path.exists();
+        let post_grant_state = after_grant
+            .items
+            .iter()
+            .find(|entry| entry.id == env_id)
+            .map(|entry| entry.state);
+
+        write_bytes_atomically(&config_path, valid_config.as_bytes()).expect("restore config");
+        let restored = status_with_roots(dir.path(), home.path()).expect("status after restore");
+        let restored_state = restored
+            .items
+            .iter()
+            .find(|entry| entry.id == env_id)
+            .map(|entry| entry.state);
+
+        actual.push(Observed {
+            input,
+            status_state: item.state,
+            status_reason: item.reason.clone(),
+            warnings: report.warnings,
+            snapshot_unreadable_scope: snap.unreadable_scopes.get(&ItemKind::Env).cloned(),
+            snapshot_item: snap.items.get(&env_id).cloned(),
+            claude_env,
+            codex_env,
+            selector_grant_err,
+            record_preserved_after_grant,
+            post_grant_state,
+            restored_state,
+        });
+        expected.push(Observed {
+            input,
+            status_state: ItemState::Unreadable,
+            status_reason: Some(expected_reason.clone()),
+            warnings: vec![expected_reason.clone()],
+            snapshot_unreadable_scope: Some(expected_reason.clone()),
+            snapshot_item: Some(RepoItemStatus::Held(expected_refusal.clone())),
+            claude_env: AgentEnv::Held(expected_refusal),
+            codex_env: AgentEnv::Unconfigured,
+            selector_grant_err: format!(
+                "item `env:claude` is unreadable and cannot be granted until readable: {expected_reason}"
+            ),
+            record_preserved_after_grant: true,
+            post_grant_state: Some(ItemState::Unreadable),
+            restored_state: Some(ItemState::Granted),
+        });
+    }
+
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn table_shaped_agents_removes_env_item_without_unreadable_scope() {
+    let dir = project_with("[[agents]]\nname = \"claude\"\nenv = { A = \"1\" }\n");
+    let home = tempdir().expect("home");
+    let ws = WorkspaceId::from_project_root(dir.path());
+    let env_id = ItemId::new(ItemKind::Env, "claude");
+    let config_path = dir.path().join(CONFIG_REL);
+    let record_path = item_record_path(home.path(), &ws, &env_id);
+
+    grant_with_roots(dir.path(), home.path()).expect("initial grant");
+    assert!(record_path.exists(), "initial env grant must exist");
+
+    write_bytes_atomically(&config_path, b"[agents]\nplacement = 'pane'\n")
+        .expect("write table-shaped agents");
+
+    let report = status_with_roots(dir.path(), home.path()).expect("status");
+    let item = find_item(&report, &env_id);
+    assert_eq!(item.state, ItemState::Removed, "{item:?}");
+    assert_eq!(item.reason, None, "{item:?}");
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+
+    let snap = project_snapshot_with_roots(dir.path(), home.path()).expect("snapshot");
+    assert!(
+        !snap.unreadable_scopes.contains_key(&ItemKind::Env),
+        "{:?}",
+        snap.unreadable_scopes
+    );
+    assert!(!snap.items.contains_key(&env_id), "{:?}", snap.items);
+    assert_eq!(
+        agent_env_with_roots(dir.path(), home.path(), "claude").expect("claude env"),
+        AgentEnv::Unconfigured
+    );
+
+    let after_grant = grant_with_roots(dir.path(), home.path()).expect("grant clears removed");
+    assert!(
+        !record_path.exists(),
+        "removed env record must be deleted by next grant"
+    );
+    assert!(after_grant.items.is_empty(), "{:?}", after_grant.items);
+    assert_eq!(
+        after_grant.granted_items.len(),
+        1,
+        "{:?}",
+        after_grant.granted_items
+    );
+    assert_eq!(after_grant.granted_items[0].id, env_id);
+    assert_eq!(after_grant.granted_items[0].state, ItemState::Removed);
+}
+
+#[test]
 fn project_accounts_gate_per_provider_and_ignore_machine_only_tables() {
     let home = tempdir().expect("home");
     let dir = project_with(
