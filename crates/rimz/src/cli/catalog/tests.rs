@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use clap::Command;
 
 use super::classify::{
-    LeafClass, RunKind, TerminalAfter, admitted_paths, classify, excluded, forwards_room_mux,
+    ExclusionClass, LeafClass, RunKind, TerminalAfter, admitted_paths, classify, excluded,
+    exclusion_for_argv, exclusion_for_argv_via_clap, forwards_room_mux,
 };
 use super::{CatalogEntry, Domain, Variant, catalog, raw_cli_command};
 use crate::cli::complete::CompleterId;
@@ -63,8 +64,9 @@ fn every_visible_leaf_is_classified_or_excluded_with_no_stale_or_duplicate_entri
 
     let mut excluded_set = BTreeSet::new();
     for item in excluded() {
+        let reason = item.class.reason();
         assert!(
-            !item.reason.trim().is_empty(),
+            !reason.trim().is_empty(),
             "empty exclusion reason for {}",
             item.path.join(" ")
         );
@@ -76,7 +78,7 @@ fn every_visible_leaf_is_classified_or_excluded_with_no_stale_or_duplicate_entri
         );
         assert_eq!(
             classify(item.path),
-            Some(LeafClass::NotHere(item.reason)),
+            Some(LeafClass::NotHere(reason)),
             "classify mismatch for excluded {}",
             owned.join(" ")
         );
@@ -112,26 +114,35 @@ fn every_visible_leaf_is_classified_or_excluded_with_no_stale_or_duplicate_entri
 
     let cat = catalog();
     assert_eq!(cat.entries().len(), admitted_set.len());
-    assert_eq!(cat.entries().len(), 187);
-    assert_eq!(cat.excluded().len(), 21);
-    assert!(
-        cat.lookup(&["message", "steer"]).is_none(),
-        "message steer must be excluded from the palette catalog"
-    );
-    assert!(
-        cat.lookup(&["msg", "steer"]).is_none(),
-        "msg steer alias must be excluded from the palette catalog"
-    );
-    let steer_excluded = cat
-        .excluded()
-        .iter()
-        .find(|item| item.path == ["message", "steer"])
-        .expect("message steer must appear in excluded list");
-    assert!(
-        steer_excluded.reason.contains("--force"),
-        "message steer exclusion reason should explain --force: {}",
-        steer_excluded.reason
-    );
+    assert_eq!(cat.entries().len(), 184);
+    assert_eq!(cat.excluded().len(), 24);
+    for verb in ["steer", "edit", "interrupt", "requeue"] {
+        assert!(
+            cat.lookup(&["message", verb]).is_none(),
+            "message {verb} must be excluded from the palette catalog"
+        );
+        assert!(
+            cat.lookup(&["msg", verb]).is_none(),
+            "msg {verb} alias must be excluded from the palette catalog"
+        );
+        let item = cat
+            .excluded()
+            .iter()
+            .find(|item| item.path == ["message", verb])
+            .unwrap_or_else(|| panic!("message {verb} must appear in excluded list"));
+        assert_eq!(item.class, ExclusionClass::TypesIntoAgent);
+        assert!(
+            item.class.reason().contains("types into an agent"),
+            "message {verb} exclusion reason must name the effect: {}",
+            item.class.reason()
+        );
+    }
+    for verb in ["list", "show", "cancel", "clear"] {
+        assert!(
+            cat.lookup(&["message", verb]).is_some(),
+            "message {verb} must stay admitted in the palette catalog"
+        );
+    }
 
     for path in &leaves {
         let refs = path_refs(path);
@@ -750,4 +761,159 @@ fn forward_mux_excludes_only_saved_pin_and_setup_commands() {
         "sidebar".to_owned(),
         "snapshot".to_owned(),
     ]));
+}
+
+#[test]
+fn exclusion_for_argv_resolves_aliases_root_flags_parent_send_and_misses() {
+    let owned = |parts: &[&str]| -> Vec<String> { parts.iter().map(|s| (*s).to_owned()).collect() };
+
+    for argv in [
+        &["pane", "send", "@alpha", "hi"][..],
+        &["pane", "send"][..],
+        &["pane", "send", "--mux"][..],
+        &["--no-resume", "pane", "send", "@a", "hi"][..],
+        &["answer", "@alpha", "yes"][..],
+        &["message", "steer", "msg_1"][..],
+        &["message", "edit", "msg_1", "--text", "hi"][..],
+        &["message", "interrupt", "msg_1"][..],
+        &["message", "requeue", "msg_1"][..],
+        &["msg", "steer", "msg_1"][..],
+        &["msg", "edit", "msg_1", "--text", "hi"][..],
+        &["msg", "interrupt", "msg_1"][..],
+        &["msg", "requeue", "msg_1"][..],
+        &["--color", "never", "pane", "send", "@alpha", "hi"][..],
+        &["pane", "--color", "never", "send", "@alpha", "hi"][..],
+        &["--color=always", "--tmux", "msg", "interrupt", "msg_1"][..],
+        &[
+            "--mux",
+            "zellij",
+            "--root",
+            "/tmp",
+            "message",
+            "@coder",
+            "ready for review",
+        ][..],
+        &["message", "@coder", "ready for review"][..],
+        &["msg", "@coder", "hi"][..],
+        &["message", "--steer", "@coder", "hi"][..],
+        &["message", "--interrupt", "@coder", "stop"][..],
+        &["message", "--filter", "role=coder", "hi"][..],
+        &["message", "--filter", "role=coder", "--", "list"][..],
+        &["message", "--stdin", "@coder"][..],
+        &["message", "--file", "note.md", "@coder"][..],
+        &["message", "-", "hi"][..],
+        &["message", "--", "@coder", "hi"][..],
+        &["message", "bogus"][..],
+    ] {
+        let args = owned(argv);
+        assert_eq!(
+            exclusion_for_argv(&args),
+            Some(ExclusionClass::TypesIntoAgent),
+            "expected TypesIntoAgent exclusion for {argv:?}"
+        );
+        assert_eq!(
+            exclusion_for_argv_via_clap(&args),
+            Some(ExclusionClass::TypesIntoAgent),
+            "expected clap TypesIntoAgent exclusion for {argv:?}"
+        );
+    }
+
+    assert_eq!(
+        exclusion_for_argv(&owned(&["start"])),
+        Some(ExclusionClass::EntersRoom)
+    );
+    assert_eq!(
+        exclusion_for_argv(&owned(&["--tmux", "attach"])),
+        Some(ExclusionClass::EntersRoom)
+    );
+    assert_eq!(
+        exclusion_for_argv(&owned(&["remote", "connect", "box1"])),
+        Some(ExclusionClass::EntersRoom)
+    );
+    assert_eq!(
+        exclusion_for_argv(&owned(&["worktree", "cd", "feat"])),
+        Some(ExclusionClass::OpensShell)
+    );
+    assert_eq!(
+        exclusion_for_argv(&owned(&["mcp", "serve"])),
+        Some(ExclusionClass::StdioProtocol)
+    );
+    assert_eq!(
+        exclusion_for_argv(&owned(&["lsp", "attach"])),
+        Some(ExclusionClass::StdioProtocol)
+    );
+    assert_eq!(
+        exclusion_for_argv(&owned(&["agents", "molt", "@a"])),
+        Some(ExclusionClass::AgentOnly)
+    );
+    assert_eq!(
+        exclusion_for_argv(&owned(&["subagents", "launch", "scout"])),
+        Some(ExclusionClass::AgentOnly)
+    );
+    assert_eq!(
+        exclusion_for_argv(&owned(&["subagents", "launch", "scout", "--prompt", "-h"])),
+        Some(ExclusionClass::AgentOnly)
+    );
+    assert_eq!(
+        exclusion_for_argv(&owned(&["asks", "raise", "q"])),
+        Some(ExclusionClass::OnlyAgentsAsk)
+    );
+    assert_eq!(
+        exclusion_for_argv(&owned(&["palette", "--mode", "keys"])),
+        Some(ExclusionClass::ThisPalette)
+    );
+    assert_eq!(
+        exclusion_for_argv(&owned(&["sidebar", "serve"])),
+        Some(ExclusionClass::SidebarPane)
+    );
+
+    for admitted_or_miss in [
+        &[][..],
+        &["worktree", "list"][..],
+        &["stats", "--color"][..],
+        &["--color", "never", "worktree", "ls"][..],
+        &["message", "list"][..],
+        &["msg", "list"][..],
+        &["msg", "status", "msg_1"][..],
+        &["msg", "remove", "msg_1"][..],
+        &["message", "clear"][..],
+        &["message"][..],
+        &["message", "--root"][..],
+        &["--color", "never", "message"][..],
+        &["message", "--color", "never"][..],
+        &["sidebar", "focus", "--toggle"][..],
+        &["not-a-command", "arg"][..],
+        &["bogus", "pane", "send"][..],
+        &["pane", "send", "--help"][..],
+    ] {
+        let args = owned(admitted_or_miss);
+        assert_eq!(
+            exclusion_for_argv(&args),
+            None,
+            "expected no exclusion for {admitted_or_miss:?}"
+        );
+        assert_eq!(
+            exclusion_for_argv_via_clap(&args),
+            None,
+            "expected no clap exclusion for {admitted_or_miss:?}"
+        );
+    }
+
+    for path in admitted_paths() {
+        let args = owned(path);
+        assert_eq!(
+            exclusion_for_argv(&args),
+            exclusion_for_argv_via_clap(&args),
+            "fast path and clap path must agree for admitted {path:?}"
+        );
+    }
+    for item in excluded() {
+        let args = owned(item.path);
+        assert_eq!(
+            exclusion_for_argv(&args),
+            exclusion_for_argv_via_clap(&args),
+            "fast path and clap path must agree for excluded {:?}",
+            item.path
+        );
+    }
 }

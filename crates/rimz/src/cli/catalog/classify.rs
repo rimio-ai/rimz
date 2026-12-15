@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use super::Variant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -24,9 +26,72 @@ pub(crate) struct FlagOverride {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ExclusionClass {
+    ThisPalette,
+    SidebarPane,
+    StdioProtocol,
+    EntersRoom,
+    OpensShell,
+    AgentOnly,
+    OnlyAgentsAsk,
+    TypesIntoAgent,
+}
+
+impl ExclusionClass {
+    pub(crate) const fn strip_label(self) -> &'static str {
+        match self {
+            Self::ThisPalette => "this is the palette",
+            Self::SidebarPane => "runs in the sidebar pane",
+            Self::StdioProtocol => "speaks a protocol on stdio",
+            Self::EntersRoom => "enters a room",
+            Self::OpensShell => "opens a shell",
+            Self::AgentOnly => "agent-only",
+            Self::OnlyAgentsAsk => "only agents ask",
+            Self::TypesIntoAgent => "types into an agent",
+        }
+    }
+
+    pub(crate) const fn details_note(self) -> &'static str {
+        match self {
+            Self::ThisPalette => "This binding opens the palette itself; press the key.",
+            Self::SidebarPane => "The palette does not run the sidebar server; press the key.",
+            Self::StdioProtocol => {
+                "The palette does not run stdio protocol servers; press the key."
+            }
+            Self::EntersRoom => {
+                "The palette does not run commands that enter a room; press the key."
+            }
+            Self::OpensShell => "The palette does not open an interactive shell; press the key.",
+            Self::AgentOnly => "The palette does not run agent-only commands; press the key.",
+            Self::OnlyAgentsAsk => "Only agents raise or withdraw asks; press the key.",
+            Self::TypesIntoAgent => {
+                "The palette does not run commands that type into an agent; press the key."
+            }
+        }
+    }
+
+    pub(crate) const fn reason(self) -> &'static str {
+        match self {
+            Self::ThisPalette => "this is the palette",
+            Self::SidebarPane => "runs inside its own sidebar pane",
+            Self::StdioProtocol => "speaks a protocol on stdio to another program",
+            Self::EntersRoom => "enters a room; closing the popup would take the session with it",
+            Self::OpensShell => "opens a shell that would die with the popup",
+            Self::AgentOnly => "agent-only: needs an agent caller",
+            Self::OnlyAgentsAsk => "an agent's own ask; only agents ask",
+            Self::TypesIntoAgent => TYPES_INTO_AGENT_EFFECT_RULE,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ExcludedCommand {
     pub(crate) path: &'static [&'static str],
-    pub(crate) reason: &'static str,
+    pub(crate) class: ExclusionClass,
+}
+
+const fn excluded_cmd(path: &'static [&'static str], class: ExclusionClass) -> ExcludedCommand {
+    ExcludedCommand { path, class }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -257,10 +322,7 @@ const ADMITTED: &[AdmittedEntry] = &[
     admitted(&["mcp", "tools"], RunKind::Output, &[], false),
     admitted(&["message", "cancel"], RunKind::Act, &[], true),
     admitted(&["message", "clear"], RunKind::Act, &[], true),
-    admitted(&["message", "edit"], RunKind::Act, &[], false),
-    admitted(&["message", "interrupt"], RunKind::Act, &[], true),
     admitted(&["message", "list"], RunKind::Output, &[], false),
-    admitted(&["message", "requeue"], RunKind::Act, &[], false),
     admitted(&["message", "show"], RunKind::Output, &[], false),
     admitted(&["notes", "add"], TERM_RETURN, OVERRIDE_NOTES_ADD, false),
     admitted(&["notes", "list"], RunKind::Output, &[], false),
@@ -403,92 +465,125 @@ const ADMITTED: &[AdmittedEntry] = &[
     admitted(&["worktree", "sweep"], RunKind::Output, &[], true),
 ];
 
+const TYPES_INTO_AGENT_EFFECT_RULE: &str = "types into an agent: exclude any command that can put text into an agent's prompt or press keys in its pane; answer in the agent's own pane";
+
 const EXCLUDED: &[ExcludedCommand] = &[
-    ExcludedCommand {
-        path: &["palette"],
-        reason: "this is the palette",
-    },
-    ExcludedCommand {
-        path: &["sidebar", "serve"],
-        reason: "runs inside its own sidebar pane",
-    },
-    ExcludedCommand {
-        path: &["mcp", "serve"],
-        reason: "speaks a protocol on stdio to another program",
-    },
-    ExcludedCommand {
-        path: &["lsp", "attach"],
-        reason: "speaks a protocol on stdio to another program",
-    },
-    ExcludedCommand {
-        path: &["start"],
-        reason: "enters a room; closing the popup would take the session with it",
-    },
-    ExcludedCommand {
-        path: &["attach"],
-        reason: "enters a room; closing the popup would take the session with it",
-    },
-    ExcludedCommand {
-        path: &["remote", "connect"],
-        reason: "enters a room; closing the popup would take the session with it",
-    },
-    ExcludedCommand {
-        path: &["worktree", "cd"],
-        reason: "opens a shell that would die with the popup",
-    },
-    ExcludedCommand {
-        path: &["agents", "molt"],
-        reason: "agent-only: needs an agent caller",
-    },
-    ExcludedCommand {
-        path: &["submit"],
-        reason: "agent-only: needs an agent caller",
-    },
-    ExcludedCommand {
-        path: &["subagents", "launch"],
-        reason: "agent-only: needs an agent caller",
-    },
-    ExcludedCommand {
-        path: &["subagents", "fanout"],
-        reason: "agent-only: needs an agent caller",
-    },
-    ExcludedCommand {
-        path: &["subagents", "wait"],
-        reason: "agent-only: needs an agent caller",
-    },
-    ExcludedCommand {
-        path: &["subagents", "stop"],
-        reason: "agent-only: needs an agent caller",
-    },
-    ExcludedCommand {
-        path: &["shell", "cancel"],
-        reason: "agent-only: needs an agent caller",
-    },
-    ExcludedCommand {
-        path: &["watch", "cancel"],
-        reason: "agent-only: needs an agent caller",
-    },
-    ExcludedCommand {
-        path: &["asks", "raise"],
-        reason: "an agent's own ask; only agents ask",
-    },
-    ExcludedCommand {
-        path: &["asks", "withdraw"],
-        reason: "an agent's own ask; only agents ask",
-    },
-    ExcludedCommand {
-        path: &["answer"],
-        reason: "sends text into an agent; answer in the agent's own pane",
-    },
-    ExcludedCommand {
-        path: &["pane", "send"],
-        reason: "sends text into an agent; answer in the agent's own pane",
-    },
-    ExcludedCommand {
-        path: &["message", "steer"],
-        reason: "--force can paste a queued message into an agent prompt waiting for input, which is typing into an agent",
-    },
+    excluded_cmd(&["palette"], ExclusionClass::ThisPalette),
+    excluded_cmd(&["sidebar", "serve"], ExclusionClass::SidebarPane),
+    excluded_cmd(&["mcp", "serve"], ExclusionClass::StdioProtocol),
+    excluded_cmd(&["lsp", "attach"], ExclusionClass::StdioProtocol),
+    excluded_cmd(&["start"], ExclusionClass::EntersRoom),
+    excluded_cmd(&["attach"], ExclusionClass::EntersRoom),
+    excluded_cmd(&["remote", "connect"], ExclusionClass::EntersRoom),
+    excluded_cmd(&["worktree", "cd"], ExclusionClass::OpensShell),
+    excluded_cmd(&["agents", "molt"], ExclusionClass::AgentOnly),
+    excluded_cmd(&["submit"], ExclusionClass::AgentOnly),
+    excluded_cmd(&["subagents", "launch"], ExclusionClass::AgentOnly),
+    excluded_cmd(&["subagents", "fanout"], ExclusionClass::AgentOnly),
+    excluded_cmd(&["subagents", "wait"], ExclusionClass::AgentOnly),
+    excluded_cmd(&["subagents", "stop"], ExclusionClass::AgentOnly),
+    excluded_cmd(&["shell", "cancel"], ExclusionClass::AgentOnly),
+    excluded_cmd(&["watch", "cancel"], ExclusionClass::AgentOnly),
+    excluded_cmd(&["asks", "raise"], ExclusionClass::OnlyAgentsAsk),
+    excluded_cmd(&["asks", "withdraw"], ExclusionClass::OnlyAgentsAsk),
+    excluded_cmd(&["answer"], ExclusionClass::TypesIntoAgent),
+    excluded_cmd(&["pane", "send"], ExclusionClass::TypesIntoAgent),
+    excluded_cmd(&["message", "edit"], ExclusionClass::TypesIntoAgent),
+    excluded_cmd(&["message", "interrupt"], ExclusionClass::TypesIntoAgent),
+    excluded_cmd(&["message", "requeue"], ExclusionClass::TypesIntoAgent),
+    excluded_cmd(&["message", "steer"], ExclusionClass::TypesIntoAgent),
 ];
+
+fn static_exclusion_fast_path(args: &[String]) -> Option<Option<ExclusionClass>> {
+    if args.first()?.starts_with('-') {
+        return None;
+    }
+    let path = match_known_path(args)?;
+    match classify(path)? {
+        LeafClass::Admitted { .. } => Some(None),
+        LeafClass::NotHere(_) => {
+            let may_request_help_or_version = args[path.len()..].iter().any(|arg| {
+                arg == "--help"
+                    || arg == "--version"
+                    || (arg.starts_with('-')
+                        && !arg.starts_with("--")
+                        && arg != "-"
+                        && (arg.contains('h') || arg.contains('V')))
+            });
+            if may_request_help_or_version {
+                return None;
+            }
+            EXCLUDED
+                .iter()
+                .find(|entry| entry.path == path)
+                .map(|entry| Some(entry.class))
+        }
+    }
+}
+
+pub(crate) fn exclusion_for_argv(args: &[String]) -> Option<ExclusionClass> {
+    if args.is_empty() {
+        return None;
+    }
+    if let Some(result) = static_exclusion_fast_path(args) {
+        return result;
+    }
+    exclusion_for_argv_via_clap(args)
+}
+
+fn ignore_errors_cli_command() -> &'static clap::Command {
+    static CMD: OnceLock<clap::Command> = OnceLock::new();
+    CMD.get_or_init(|| {
+        fn enable_recursive(cmd: clap::Command) -> clap::Command {
+            let mut cmd = cmd.ignore_errors(true);
+            for sub in cmd.get_subcommands_mut() {
+                let owned = std::mem::take(sub);
+                *sub = enable_recursive(owned);
+            }
+            cmd
+        }
+        let mut cmd = enable_recursive(super::raw_cli_command().clone());
+        cmd.build();
+        cmd
+    })
+}
+
+pub(super) fn exclusion_for_argv_via_clap(args: &[String]) -> Option<ExclusionClass> {
+    let parse_iter = std::iter::once("rimz").chain(args.iter().map(String::as_str));
+    let root = ignore_errors_cli_command();
+    let Ok(matches) = root.clone().try_get_matches_from(parse_iter) else {
+        return None;
+    };
+
+    let mut path: Vec<&str> = Vec::new();
+    let mut cmd = root;
+    let mut current = &matches;
+    while let Some((name, sub_matches)) = current.subcommand() {
+        path.push(name);
+        cmd = cmd.find_subcommand(name)?;
+        current = sub_matches;
+    }
+
+    if path.is_empty() {
+        return None;
+    }
+    if let Some(entry) = EXCLUDED.iter().find(|entry| entry.path == path.as_slice()) {
+        return Some(entry.class);
+    }
+    if path.as_slice() == ["message"] && is_message_parent_send(cmd, current) {
+        return Some(ExclusionClass::TypesIntoAgent);
+    }
+    None
+}
+
+fn is_message_parent_send(cmd: &clap::Command, matches: &clap::ArgMatches) -> bool {
+    matches.ids().any(|id| {
+        matches.value_source(id.as_str()) == Some(clap::parser::ValueSource::CommandLine)
+            && cmd
+                .get_arguments()
+                .any(|arg| arg.get_id() == id && !arg.is_global_set())
+    })
+}
 
 pub(crate) fn classify(path: &[&str]) -> Option<LeafClass> {
     if let Some(entry) = ADMITTED.iter().find(|entry| entry.path == path) {
@@ -501,7 +596,7 @@ pub(crate) fn classify(path: &[&str]) -> Option<LeafClass> {
     EXCLUDED
         .iter()
         .find(|entry| entry.path == path)
-        .map(|entry| LeafClass::NotHere(entry.reason))
+        .map(|entry| LeafClass::NotHere(entry.class.reason()))
 }
 
 pub(crate) fn forwards_room_mux(args: &[String]) -> bool {

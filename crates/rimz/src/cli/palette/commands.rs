@@ -22,36 +22,13 @@ use super::model::{
     Action, Effect, Entry, MatchField, MatchHighlight, RowStatusHead, command_line,
 };
 use super::score::{FieldKind, MatchClass, description_excerpt, match_field};
-use crate::cli::catalog::{CatalogEntry, RunKind, TerminalAfter, Variant, catalog};
+use crate::cli::catalog::{
+    CatalogEntry, RunKind, TerminalAfter, Variant, catalog, leading_root_flags_len,
+    root_global_flags,
+};
 use crate::cli::help::Heading;
 
 pub(super) const MAX_RECENT_COMMANDS: usize = 5;
-
-struct RootGlobalFlag {
-    name: String,
-    flag: String,
-    eq_prefix: String,
-    takes_value: bool,
-}
-
-fn root_global_flags() -> &'static [RootGlobalFlag] {
-    static FLAGS: OnceLock<Vec<RootGlobalFlag>> = OnceLock::new();
-    FLAGS.get_or_init(|| {
-        <crate::cli::GlobalFlags as clap::Args>::augment_args(clap::Command::new("rimz"))
-            .get_arguments()
-            .filter(|arg| arg.is_global_set())
-            .filter_map(|arg| {
-                let name = arg.get_long()?;
-                Some(RootGlobalFlag {
-                    name: name.to_owned(),
-                    flag: format!("--{name}"),
-                    eq_prefix: format!("--{name}="),
-                    takes_value: arg.get_action().takes_values(),
-                })
-            })
-            .collect()
-    })
-}
 
 fn entry_declares_long_arg(entry: Option<&CatalogEntry>, name: &str) -> bool {
     entry.is_some_and(|e| e.args.iter().any(|arg| arg.long.as_deref() == Some(name)))
@@ -81,7 +58,7 @@ pub(super) fn subcmd_declares_local_arg(args: &[String], name: &str) -> bool {
             .any(|arg| !arg.is_global_set() && arg.get_long() == Some(name))
 }
 
-fn leading_subcmd_start(args: &[String], globals: &[RootGlobalFlag]) -> usize {
+fn leading_room_flags_len(args: &[String]) -> usize {
     let mut index = 0;
     while let Some(arg) = args.get(index) {
         if arg == "--" || !arg.starts_with('-') {
@@ -95,18 +72,11 @@ fn leading_subcmd_start(args: &[String], globals: &[RootGlobalFlag]) -> usize {
             index += 1;
             continue;
         }
-        if let Some(global) = globals
-            .iter()
-            .find(|g| arg == &g.flag || (g.takes_value && arg.starts_with(&g.eq_prefix)))
-        {
-            index += if global.takes_value && arg == &global.flag {
-                2
-            } else {
-                1
-            };
-            continue;
+        let step = leading_root_flags_len(&args[index..]);
+        if step == 0 {
+            break;
         }
-        break;
+        index += step;
     }
     index.min(args.len())
 }
@@ -721,10 +691,10 @@ pub(super) fn first_pinned_room_flag(
         if arg == "--session-name" || arg.starts_with("--session-name=") {
             return Some("--session-name".to_owned());
         }
-        if let Some(global) = globals.iter().find(|g| {
-            !entry_declares_long_arg(entry, &g.name)
-                && (arg == &g.flag || (g.takes_value && arg.starts_with(&g.eq_prefix)))
-        }) {
+        if let Some(global) = globals
+            .iter()
+            .find(|g| !entry_declares_long_arg(entry, &g.name) && g.matches_arg(arg))
+        {
             return Some(global.flag.clone());
         }
     }
@@ -759,7 +729,7 @@ pub(super) fn strip_room_flags_for_entry(
         return strip_session_name_owned(args);
     }
     let globals = root_global_flags();
-    let subcmd_start = leading_subcmd_start(args, globals);
+    let subcmd_start = leading_room_flags_len(args);
     let mut out = Vec::with_capacity(args.len());
     let mut index = 0;
     let mut after_dd = false;
@@ -783,10 +753,7 @@ pub(super) fn strip_room_flags_for_entry(
             index += 1;
             continue;
         }
-        if let Some(global) = globals
-            .iter()
-            .find(|g| arg == &g.flag || (g.takes_value && arg.starts_with(&g.eq_prefix)))
-        {
+        if let Some(global) = globals.iter().find(|g| g.matches_arg(arg)) {
             let is_local = index >= subcmd_start
                 && if entry.is_some() {
                     entry_declares_long_arg(entry, &global.name)
@@ -794,11 +761,7 @@ pub(super) fn strip_room_flags_for_entry(
                     subcmd_declares_local_arg(&args[subcmd_start..], &global.name)
                 };
             if !is_local {
-                index += if global.takes_value && arg == &global.flag {
-                    2
-                } else {
-                    1
-                };
+                index += global.token_step(arg).unwrap_or(1);
                 continue;
             }
         }

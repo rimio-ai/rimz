@@ -15,7 +15,9 @@ use crate::cli::Cli;
 use crate::cli::complete::{self, CompleterId};
 use crate::cli::help::{self, Heading};
 
-pub(crate) use classify::{ExcludedCommand, FlagOverride, LeafClass, RunKind, TerminalAfter};
+pub(crate) use classify::{
+    ExcludedCommand, ExclusionClass, FlagOverride, LeafClass, RunKind, TerminalAfter,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Domain {
@@ -109,6 +111,69 @@ impl Catalog {
         let key: Vec<String> = path.iter().map(|part| part.as_ref().to_owned()).collect();
         self.by_path.get(&key).map(|&index| &self.entries[index])
     }
+}
+
+pub(crate) struct RootGlobalFlag {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) flag: String,
+    pub(crate) eq_prefix: String,
+    pub(crate) takes_value: bool,
+}
+
+impl RootGlobalFlag {
+    pub(crate) fn matches_arg(&self, arg: &str) -> bool {
+        arg == self.flag || (self.takes_value && arg.starts_with(&self.eq_prefix))
+    }
+
+    pub(crate) fn token_step(&self, arg: &str) -> Option<usize> {
+        if arg == self.flag {
+            Some(if self.takes_value { 2 } else { 1 })
+        } else if self.takes_value && arg.starts_with(&self.eq_prefix) {
+            Some(1)
+        } else {
+            None
+        }
+    }
+}
+
+pub(crate) fn root_global_flags() -> &'static [RootGlobalFlag] {
+    static FLAGS: OnceLock<Vec<RootGlobalFlag>> = OnceLock::new();
+    FLAGS.get_or_init(|| {
+        <crate::cli::GlobalFlags as clap::Args>::augment_args(Command::new("rimz"))
+            .get_arguments()
+            .filter(|arg| arg.is_global_set())
+            .filter_map(|arg| {
+                let name = arg.get_long()?;
+                Some(RootGlobalFlag {
+                    id: arg.get_id().to_string(),
+                    name: name.to_owned(),
+                    flag: format!("--{name}"),
+                    eq_prefix: format!("--{name}="),
+                    takes_value: arg.get_action().takes_values(),
+                })
+            })
+            .collect()
+    })
+}
+
+pub(crate) fn leading_root_flags_len(args: &[String]) -> usize {
+    if !args.first().is_some_and(|arg| arg.starts_with('-')) {
+        return 0;
+    }
+    let globals = root_global_flags();
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        if arg == "--" || !arg.starts_with('-') {
+            break;
+        }
+        if let Some(step) = globals.iter().find_map(|global| global.token_step(arg)) {
+            index += step;
+            continue;
+        }
+        break;
+    }
+    index.min(args.len())
 }
 
 static RAW_CLI: OnceLock<Command> = OnceLock::new();
@@ -248,10 +313,9 @@ fn alias_paths(segments: &[Vec<String>], canonical: &[String]) -> Vec<Vec<String
 
 fn is_root_global(arg: &Arg) -> bool {
     arg.is_global_set()
-        && matches!(
-            arg.get_id().as_str(),
-            "mux" | "zellij" | "tmux" | "root" | "color"
-        )
+        && root_global_flags()
+            .iter()
+            .any(|global| global.id == arg.get_id().as_str())
 }
 
 fn is_synthetic_arg(arg: &Arg) -> bool {

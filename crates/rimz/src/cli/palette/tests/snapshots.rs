@@ -46,9 +46,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 202);
+    assert_eq!(FIXTURES.len(), 203);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 202);
+    assert_eq!(unique.len(), 203);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -67,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 268);
+    assert_eq!(expected_pairs.len(), 270);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -1378,11 +1378,14 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         let keys_l = render_fixture_buffer(fixture("keys.list"), FixtureSize::L, no_color);
         let native_tool =
             render_fixture_buffer(fixture("keys.native-tool"), FixtureSize::L, no_color);
+        let custom_excluded =
+            render_fixture_buffer(fixture("keys.custom-excluded"), FixtureSize::L, no_color);
         if no_color {
             assert_all_reset(&picker);
             assert_all_reset(&reload);
             assert_all_reset(&keys_l);
             assert_all_reset(&native_tool);
+            assert_all_reset(&custom_excluded);
         } else {
             let picker_footer_x = find_substring_x(&picker, 29, "$ rimz config set");
             assert_eq!(picker[(picker_footer_x, 29)].fg, mocha_accent);
@@ -1432,6 +1435,21 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             );
             let mux_x = find_substring_x(&native_tool, split_y, "tmux");
             assert_eq!(native_tool[(mux_x, split_y)].fg, faint);
+
+            let note_y = (3..custom_excluded.area.height)
+                .find(|&y| {
+                    row_text(&custom_excluded, y).contains("The palette does not run commands that")
+                })
+                .expect("keys.custom-excluded must render muted details explanation");
+            let note_x = find_substring_x(
+                &custom_excluded,
+                note_y,
+                "The palette does not run commands",
+            );
+            assert_eq!(custom_excluded[(note_x, note_y)].fg, muted);
+            let footer_x = find_substring_x(&custom_excluded, 29, "press Alt+y in your pane");
+            assert_eq!(custom_excluded[(footer_x, 29)].fg, muted);
+            assert!(!row_text(&custom_excluded, 29).contains("⏎"));
         }
     }
 }

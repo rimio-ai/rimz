@@ -33094,6 +33094,10 @@ fn commands_catalog_excludes_hidden_and_global_args_and_builds_variants_and_fami
         "asks withdraw",
         "answer",
         "pane send",
+        "message steer",
+        "message edit",
+        "message interrupt",
+        "message requeue",
     ] {
         assert!(
             !all_labels.iter().any(|label| label == excluded),
@@ -33102,6 +33106,10 @@ fn commands_catalog_excludes_hidden_and_global_args_and_builds_variants_and_fami
     }
 
     for expected in [
+        "message list",
+        "message show",
+        "message cancel",
+        "message clear",
         "sidebar walk next",
         "sidebar walk prev",
         "sidebar walk next --worktree",
@@ -33906,7 +33914,7 @@ fn commands_exec_seam_and_isolated_history_record_forget_and_unreadable_safety()
     );
     let k1_line = std::fs::read_to_string(&k1_file).expect("read K1 measurement");
     assert!(
-        k1_line.starts_with("K1_MEASURE entries=187 rows=192 "),
+        k1_line.starts_with("K1_MEASURE entries=184 rows=189 "),
         "unexpected K1 measurement output: {k1_line}"
     );
 }
@@ -36394,7 +36402,65 @@ fn keys_first_frame_does_not_initialize_catalog() {
 }
 
 #[test]
-fn keys_custom_run_classifies_through_catalog_and_allows_excluded_as_act() {
+fn keys_first_frame_with_custom_binding_does_not_initialize_catalog() {
+    use ratatui::backend::TestBackend;
+    use rimz::config::MachineConfig;
+
+    assert!(
+        !crate::cli::catalog::catalog_is_initialized(),
+        "test process should start with uninitialized catalog"
+    );
+    const TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"rimz\"
+[keys.bind.normal]
+\"Alt+y\" = { run = \"rimz worktree list\" }
+\"Alt+m\" = { run = \"rimz pane send @coder hi\" }
+";
+    let machine: MachineConfig = toml::from_str(TOML).expect("custom keymap");
+    let mut state = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    state.with_keys_data(super::keys::KeysData::from_machine(&machine));
+    let entries = state.entries();
+    assert!(
+        entries.iter().any(|entry| {
+            entry.key_row.as_deref().is_some_and(|row| {
+                matches!(&row.kind, super::keys::KeyRowKind::CustomRun { argv } if argv == &["worktree", "list"])
+            })
+        }),
+        "canonical admitted custom binding must classify as CustomRun"
+    );
+    assert!(
+        entries.iter().any(|entry| {
+            entry.key_row.as_deref().is_some_and(|row| {
+                matches!(
+                    row.kind,
+                    super::keys::KeyRowKind::CustomExcluded(
+                        crate::cli::catalog::ExclusionClass::TypesIntoAgent
+                    )
+                )
+            })
+        }),
+        "canonical excluded custom binding must classify as CustomExcluded"
+    );
+    let _ = state.footer_command();
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), false, false);
+    terminal
+        .draw(|frame| {
+            ui::render(frame, &mut state, &theme);
+        })
+        .unwrap();
+    assert!(
+        !crate::cli::catalog::catalog_is_initialized(),
+        "Keys mode first frame with canonical custom bindings must not initialize the clap catalog"
+    );
+}
+
+#[test]
+fn keys_custom_run_classifies_through_catalog_and_blocks_excluded() {
     use rimz::config::MachineConfig;
     use rimz::config::keys::sidebar::SidebarKeymap;
 
@@ -36409,17 +36475,26 @@ keymap = \"rimz\"
 \"Alt+e\" = { run = \"rimz sessions\" }
 \"Alt+u\" = { run = \"rimz pane list\" }
 \"Alt+m\" = { run = \"rimz pane send @coder hi\" }
+\"Alt+c\" = { run = \"rimz message @coder 'ready for review'\" }
+\"Alt+r\" = { run = \"rimz --color never msg interrupt msg_1\" }
+\"Alt+i\" = { run = \"rimz message edit msg_1 --text hi\" }
+\"Alt+q\" = { run = \"rimz message requeue msg_1\" }
+\"Alt+a\" = { run = \"rimz answer @coder yes\" }
+\"Alt+b\" = { run = \"rimz start\" }
+\"Alt+z\" = { run = \"rimz not-a-command arg\" }
 \"Alt+o\" = { run = \"rimz agents launch claude\" }
+[keys.bind.move]
+\"x\" = { run = \"rimz pane send @coder hi\" }
 ";
     let keymap = toml::from_str::<MachineConfig>(TOML)
         .expect("custom keymap")
         .room_keymap();
     let mut state = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
-    state.with_keys_data(super::keys::KeysData {
-        room_keymap: keymap,
-        sidebar_keymap: SidebarKeymap::default(),
-        resolver_notices: Vec::new(),
-    });
+    state.with_keys_data(super::keys::KeysData::new(
+        keymap,
+        SidebarKeymap::default(),
+        Vec::new(),
+    ));
 
     state.set_query("?worktree list".to_owned());
     let (exec, hist) = state.selected_key_exec().expect("worktree list exec");
@@ -36463,21 +36538,80 @@ keymap = \"rimz\"
         ])
     );
 
-    state.set_query("?pane send".to_owned());
-    let (exec, hist) = state.selected_key_exec().expect("excluded pane send exec");
+    for (query, expected_footer, expected_strip) in [
+        (
+            "?Alt+m",
+            "press Alt+m in your pane",
+            "custom · normal mode · types into an agent",
+        ),
+        (
+            "?ready for review",
+            "press Alt+c in your pane",
+            "custom · normal mode · types into an agent",
+        ),
+        (
+            "?msg interrupt",
+            "press Alt+r in your pane",
+            "custom · normal mode · types into an agent",
+        ),
+        (
+            "?message edit",
+            "press Alt+i in your pane",
+            "custom · normal mode · types into an agent",
+        ),
+        (
+            "?message requeue",
+            "press Alt+q in your pane",
+            "custom · normal mode · types into an agent",
+        ),
+        (
+            "?answer @coder",
+            "press Alt+a in your pane",
+            "custom · normal mode · types into an agent",
+        ),
+        (
+            "?rimz start",
+            "press Alt+b in your pane",
+            "custom · normal mode · enters a room",
+        ),
+    ] {
+        state.set_query(query.to_owned());
+        assert_eq!(
+            state.selected_key_exec(),
+            None,
+            "excluded custom Keys binding {query} must not dispatch"
+        );
+        assert_eq!(
+            state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+            KeyOutcome::Continue,
+            "Enter on excluded custom Keys binding {query} must do nothing"
+        );
+        assert_eq!(
+            state.footer_command(),
+            (expected_footer.to_owned(), false),
+            "footer for excluded custom Keys binding {query}"
+        );
+        let entries = state.entries();
+        let row = entries[state.selected]
+            .key_row
+            .as_deref()
+            .expect("selected key row");
+        assert_eq!(
+            row.strip_text(),
+            expected_strip,
+            "strip text for excluded custom Keys binding {query}"
+        );
+    }
+
+    state.set_query("?not-a-command".to_owned());
+    let (miss_exec, miss_hist) = state
+        .selected_key_exec()
+        .expect("genuine miss keeps Act behaviour");
     assert_eq!(
-        exec,
-        super::commands::CommandExec::Act(vec![
-            "pane".to_owned(),
-            "send".to_owned(),
-            "@coder".to_owned(),
-            "hi".to_owned(),
-        ])
+        miss_exec,
+        super::commands::CommandExec::Act(vec!["not-a-command".to_owned(), "arg".to_owned()])
     );
-    assert_eq!(
-        hist, None,
-        "excluded custom Keys bindings must run as Act without recording command history"
-    );
+    assert_eq!(miss_hist, None);
 
     state.set_query("?agents launch".to_owned());
     let (exec, hist) = state.selected_key_exec().expect("agents launch exec");
@@ -36490,6 +36624,24 @@ keymap = \"rimz\"
     ));
     assert!(!exec.records_history());
     assert_eq!(hist, None);
+
+    state.set_query("?pane send".to_owned());
+    let move_idx = state
+        .entries()
+        .iter()
+        .position(|entry| {
+            entry
+                .key_row
+                .as_deref()
+                .is_some_and(|row| row.mode_label == "move mode")
+        })
+        .expect("unreachable move mode excluded custom row");
+    state.selected = move_idx;
+    assert_eq!(state.selected_key_exec(), None);
+    assert_eq!(
+        state.footer_command(),
+        ("no key enters move mode".to_owned(), false)
+    );
 }
 
 #[test]
@@ -36501,11 +36653,11 @@ fn keys_sidebar_focus_carries_session_and_close_carries_from_pane() {
         .expect("native keymap")
         .room_keymap();
     let mut native = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
-    native.with_keys_data(super::keys::KeysData {
-        room_keymap: native_km,
-        sidebar_keymap: SidebarKeymap::default(),
-        resolver_notices: Vec::new(),
-    });
+    native.with_keys_data(super::keys::KeysData::new(
+        native_km,
+        SidebarKeymap::default(),
+        Vec::new(),
+    ));
     assert_eq!(
         native.footer_command().0,
         "$ rimz sidebar focus --toggle --session-name rimz-7552"
@@ -36539,11 +36691,11 @@ keymap = \"rimz\"
         .expect("rimz keymap")
         .room_keymap();
     let mut state = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
-    state.with_keys_data(super::keys::KeysData {
-        room_keymap: keymap,
-        sidebar_keymap: SidebarKeymap::default(),
-        resolver_notices: Vec::new(),
-    });
+    state.with_keys_data(super::keys::KeysData::new(
+        keymap,
+        SidebarKeymap::default(),
+        Vec::new(),
+    ));
 
     state.set_query("?card.close".to_owned());
     assert_eq!(
@@ -36641,11 +36793,11 @@ fn keys_unreachable_mode_omits_press_chord_and_also_entries() {
             .expect("rimz keymap")
             .room_keymap();
     let mut state = PaletteState::new(Mode::Keys, None, "rimz-7552");
-    state.with_keys_data(super::keys::KeysData {
-        room_keymap: keymap,
-        sidebar_keymap: SidebarKeymap::default(),
-        resolver_notices: Vec::new(),
-    });
+    state.with_keys_data(super::keys::KeysData::new(
+        keymap,
+        SidebarKeymap::default(),
+        Vec::new(),
+    ));
 
     let entries = state.entries();
     let move_idx = entries
@@ -36844,11 +36996,11 @@ fn keys_sidebar_slot_family_also_lists_reachable_room_chords() {
             .expect("tmux keymap")
             .room_keymap();
     let mut state = PaletteState::new(Mode::Keys, None, "rimz-7552");
-    state.with_keys_data(super::keys::KeysData {
-        room_keymap: tmux_km,
-        sidebar_keymap: SidebarKeymap::default(),
-        resolver_notices: Vec::new(),
-    });
+    state.with_keys_data(super::keys::KeysData::new(
+        tmux_km,
+        SidebarKeymap::default(),
+        Vec::new(),
+    ));
     let entries = state.entries();
     let slot_row = entries
         .iter()
@@ -36869,11 +37021,11 @@ fn keys_sidebar_slot_family_also_lists_reachable_room_chords() {
             .expect("rimz keymap")
             .room_keymap();
     let mut rimz_state = PaletteState::new(Mode::Keys, None, "rimz-7552");
-    rimz_state.with_keys_data(super::keys::KeysData {
-        room_keymap: rimz_km,
-        sidebar_keymap: SidebarKeymap::default(),
-        resolver_notices: Vec::new(),
-    });
+    rimz_state.with_keys_data(super::keys::KeysData::new(
+        rimz_km,
+        SidebarKeymap::default(),
+        Vec::new(),
+    ));
     let rimz_slot = rimz_state
         .entries()
         .into_iter()
@@ -36959,15 +37111,15 @@ keymap = \"rimz\"
     let keymap = toml::from_str::<MachineConfig>(TOML)
         .expect("test keymap")
         .room_keymap();
-    state.with_keys_data(super::keys::KeysData {
-        room_keymap: keymap,
-        sidebar_keymap: SidebarKeymap::default(),
-        resolver_notices: vec![
+    state.with_keys_data(super::keys::KeysData::new(
+        keymap,
+        SidebarKeymap::default(),
+        vec![
             "notice one".to_owned(),
             "notice two".to_owned(),
             "notice three".to_owned(),
         ],
-    });
+    ));
     assert_eq!(
         state.active_notice(),
         Some(Notice {
@@ -37067,11 +37219,11 @@ keymap = \"rimz\"
     let native_km = toml::from_str::<MachineConfig>("[room]\nstyle = \"native\"\n")
         .expect("native keymap")
         .room_keymap();
-    native.with_keys_data(super::keys::KeysData {
-        room_keymap: native_km,
-        sidebar_keymap: SidebarKeymap::default(),
-        resolver_notices: Vec::new(),
-    });
+    native.with_keys_data(super::keys::KeysData::new(
+        native_km,
+        SidebarKeymap::default(),
+        Vec::new(),
+    ));
     let native_entries = native.entries();
     assert!(
         native_entries.iter().any(|e| {

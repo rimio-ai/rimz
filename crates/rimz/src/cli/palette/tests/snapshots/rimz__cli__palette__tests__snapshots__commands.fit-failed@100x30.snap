@@ -3,7 +3,7 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
- > █                                                                                            210
+ > █                                                                                            207
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  FOR @witty-lens · claude  ! failed 9m                    │ agents logs
 ▶ agents logs -n 40    Show the messages to and from on…  │ Show the messages to and from one agent

@@ -782,6 +782,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_keys_custom,
     },
     PaletteFixture {
+        name: "keys.custom-excluded",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_keys_custom_excluded,
+    },
+    PaletteFixture {
         name: "keys.native-tool",
         sizes: &[FixtureSize::L],
         isolated_home: false,
@@ -5113,11 +5119,11 @@ fn keys_state_m5(keymap: RoomKeymap, resolver_notices: Vec<String>) -> PaletteSt
     let rimz_style = keymap.style.is_some();
     let mut state = PaletteState::new(Mode::Keys, Some(pane(1)), SESSION);
     state.with_settings(fixture_settings_values(rimz_style));
-    state.with_keys_data(KeysData {
-        room_keymap: keymap,
-        sidebar_keymap: SidebarKeymap::default(),
+    state.with_keys_data(KeysData::new(
+        keymap,
+        SidebarKeymap::default(),
         resolver_notices,
-    });
+    ));
     state
 }
 
@@ -5158,6 +5164,25 @@ fn build_keys_pending_reload() -> PaletteState {
 }
 
 fn build_keys_custom() -> PaletteState {
+    const TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"rimz\"
+[keys.bind.normal]
+\"Alt+s\" = \"pane.split.down\"
+\"Alt+v\" = \"pane.split.right\"
+\"Alt+y\" = { run = \"rimz worktree list\" }
+";
+    let keymap = toml::from_str::<MachineConfig>(TOML)
+        .expect("static fixture custom keymap")
+        .room_keymap();
+    let mut state = keys_state_m5(keymap, Vec::new());
+    type_chars(&mut state, "worktree list");
+    state
+}
+
+fn build_keys_custom_excluded() -> PaletteState {
     const TOML: &str = "\
 [room]
 style = \"rimz\"

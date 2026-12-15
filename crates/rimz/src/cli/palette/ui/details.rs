@@ -1576,6 +1576,10 @@ fn render_keys_details(
     if !row.origin.is_empty() {
         cur.kv_wrapped(buf, false, "from", &row.origin, theme.muted(), theme);
     }
+    if let KeyRowKind::CustomExcluded(class) = row.kind {
+        cur.rule(buf, theme);
+        cur.wrapped(buf, class.details_note(), theme.muted(), None);
+    }
 }
 
 fn render_command_details(
