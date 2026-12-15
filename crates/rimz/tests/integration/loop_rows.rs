@@ -559,14 +559,12 @@ fn clock_rows_outside_fire_at_every_and_cron_list_as_invalid_beside_a_valid_row(
     );
 }
 
-/// The exec request of the `kind` agent pane a launch under a fire opened, from its traced
-/// layout.
 #[cfg(unix)]
-pub(super) fn launched_pane_request(
+#[track_caller]
+pub(super) fn launched_pane_request_decoded(
     env: &Env,
     task: &str,
     trace: &Path,
-    kind: &str,
 ) -> rimz::harness::launch::ExecRequest {
     let deadline = Instant::now() + LOOP_RUNNER_DEADLINE;
     let text = loop {
@@ -592,12 +590,30 @@ pub(super) fn launched_pane_request(
     .unwrap();
     let layout: kdl::KdlDocument = layout.parse().unwrap();
     let argv = request_file_args(&layout).expect("agent pane args");
+    let Some(visible_kind) = argv.windows(3).find_map(|triple| {
+        (triple[0] == "agents" && triple[1] == "exec").then_some(triple[2].as_str())
+    }) else {
+        panic!("expected `agents exec <kind>` in pane argv: {argv:?}");
+    };
     let request = argv
         .windows(2)
         .find(|pair| pair[0] == "--request-file")
         .unwrap();
     let payload = std::fs::read_to_string(&request[1]).unwrap();
-    rimz::harness::launch::decode_exec_request(kind, None, &payload).unwrap()
+    rimz::harness::launch::decode_exec_request(visible_kind, None, &payload).unwrap()
+}
+
+#[cfg(unix)]
+#[track_caller]
+pub(super) fn launched_pane_request(
+    env: &Env,
+    task: &str,
+    trace: &Path,
+    kind: &str,
+) -> rimz::harness::launch::ExecRequest {
+    let request = launched_pane_request_decoded(env, task, trace);
+    assert_eq!(request.kind.as_str(), kind, "{request:?}");
+    request
 }
 
 #[cfg(unix)]
