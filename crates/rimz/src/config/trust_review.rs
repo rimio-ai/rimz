@@ -213,7 +213,8 @@ fn build_review_context(
     let mut profiles = machine.agents.profiles.clone();
     let mut subagent_profiles = machine.subagents.profiles.clone();
 
-    let claimed_repo_workflows: BTreeSet<String> = workflow_folders.keys().cloned().collect();
+    let mut claimed_repo_workflows: BTreeSet<String> = workflow_folders.keys().cloned().collect();
+    claimed_repo_workflows.extend(refused_workflows.keys().cloned());
     if !claimed_repo_workflows.is_empty() {
         profiles
             .0
