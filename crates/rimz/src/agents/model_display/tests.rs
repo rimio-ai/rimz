@@ -852,3 +852,32 @@ fn parse_strips_routing_prefix_and_variant_tail_for_display_and_matching() {
         assert_eq!(key.version, None);
     }
 }
+
+#[test]
+fn display_with_window_hides_home_series_for_kind_and_appends_window() {
+    let cases = [
+        ("claude-opus-5-5[1m]", None, "Claude Opus 5.5[1M]"),
+        ("claude-opus-5-5[1m]", Some("claude"), "Opus 5.5[1M]"),
+        ("claude-opus-5-5[1m]", Some("codex"), "Claude Opus 5.5[1M]"),
+        ("claude-opus-5-5[1m]", Some("pi"), "Claude Opus 5.5[1M]"),
+        (
+            "claude-opus-5-5[1m]",
+            Some("testbot"),
+            "Claude Opus 5.5[1M]",
+        ),
+        ("gpt-6-astra[200k]", None, "GPT Astra 6[200k]"),
+        ("gpt-6-astra[200k]", Some("codex"), "Astra 6[200k]"),
+        ("gpt-6-astra[200k]", Some("claude"), "GPT Astra 6[200k]"),
+        ("claude-opus-5", None, "Claude Opus 5"),
+        ("claude-opus-5", Some("claude"), "Opus 5"),
+        ("Sonnet 3.5 (New)", None, "Sonnet 3.5 (New)"),
+        ("Sonnet 3.5 (New)", Some("claude"), "Sonnet 3.5 (New)"),
+    ];
+    for (raw, kind, expected) in cases {
+        assert_eq!(
+            ParsedModel::parse(raw).display_with_window(kind),
+            expected,
+            "{raw} ({kind:?})"
+        );
+    }
+}

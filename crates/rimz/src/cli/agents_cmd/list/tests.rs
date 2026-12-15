@@ -1,7 +1,7 @@
-use super::super::report::model_report;
 use super::*;
 use clap::Parser as _;
 use rimz::agents::AgentStatus;
+use rimz::sidebar::enrich::agents::AskReport;
 
 fn entry(status: AgentStatus) -> AgentReportEntry {
     let state = test_agent(status.as_str());
@@ -100,7 +100,7 @@ fn list_summary_pairs_a_differing_name_with_the_needs_you_handle() {
 #[test]
 fn card_projection_list_summary_omits_zero_counts_and_uses_ask() {
     let mut waiting = entry(AgentStatus::Waiting);
-    waiting.ask = Some(super::super::report::AskReport {
+    waiting.ask = Some(AskReport {
         id: "ask_0123456789abcdef".parse().unwrap(),
         kind: rimz::agents::AskKind::Question,
         detail: Some("which strategy?".into()),
@@ -340,6 +340,7 @@ fn agent_list_address_accounts_for_unprinted_addressable_roots() {
         None,
         &[],
         &Default::default(),
+        None,
     );
     assert_eq!(report.agents[0].handle, "@sess-live");
 }
@@ -445,6 +446,7 @@ fn json_entries_add_pr_only_to_agents_in_the_linked_group() {
         None,
         &[],
         &Default::default(),
+        None,
     );
     let linked = entries
         .agents
@@ -584,6 +586,7 @@ fn list_json_carries_each_row_flat_beside_its_detail() {
         None,
         &[],
         &Default::default(),
+        None,
     );
     let json = serde_json::to_value(AgentListJson::new(&report).unwrap()).unwrap();
     assert_eq!(json["schema"], 2);
@@ -705,6 +708,7 @@ fn closed_entry_takes_its_row_not_the_live_card_for_the_same_session() {
         None,
         &[],
         &Default::default(),
+        None,
     );
     let [entry] = report.agents.as_slice() else {
         panic!("one entry, got {}", report.agents.len());
@@ -801,7 +805,16 @@ fn a_child_needs_you_by_its_displayed_status_and_only_while_live() {
     let demotion = rimz::agents::ParkDemotion::default();
     let rows = selector::live_rows(&live, &demotion, &reader, now);
     let refs = rows.iter().collect::<Vec<_>>();
-    let report = build_list_report(&demotion, &live, &refs, now, None, &[], &Default::default());
+    let report = build_list_report(
+        &demotion,
+        &live,
+        &refs,
+        now,
+        None,
+        &[],
+        &Default::default(),
+        None,
+    );
     let needs = |id: &str| {
         let entry = report
             .agents

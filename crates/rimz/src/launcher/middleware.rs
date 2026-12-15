@@ -350,7 +350,7 @@ impl MachineHost for SystemMachineHost {
     }
 }
 
-const PROPERTY_FACTS: &[&str] = &["machine"];
+const PROPERTY_FACTS: &[&str] = &["accounts", "agents", "machine"];
 
 fn pressure_number(value: f32) -> serde_json::Number {
     let normalized = if value == 0.0 { 0.0 } else { value };
@@ -373,6 +373,7 @@ fn pressure_json(reading: Option<crate::proc::pressure::Pressure>) -> Value {
 pub(super) struct LaunchFactReader<'a> {
     scope: LaunchFactScope<'a>,
     checkout: PathBuf,
+    now: jiff::Timestamp,
     memo: Rc<RefCell<AttemptFactMemo>>,
     windows: crate::harness::when::WindowReadings<'a>,
     machine_host: Box<dyn MachineHost + 'a>,
@@ -395,6 +396,7 @@ impl<'a> LaunchFactReader<'a> {
         Self {
             scope,
             checkout,
+            now,
             memo,
             windows,
             machine_host: Box::new(SystemMachineHost),
@@ -424,6 +426,8 @@ impl<'a> LaunchFactReader<'a> {
 
     fn read_property(&mut self, name: &str) -> std::result::Result<Value, String> {
         match name {
+            "accounts" => self.memo_property(None, "accounts", |reader| reader.read_accounts()),
+            "agents" => self.memo_property(None, "agents", |reader| reader.read_agents()),
             "machine" => {
                 let checkout = self.checkout.clone();
                 self.memo_property(
@@ -434,6 +438,95 @@ impl<'a> LaunchFactReader<'a> {
             }
             other => Err(format!("unknown context fact `{other}`")),
         }
+    }
+
+    fn read_accounts(&self) -> std::result::Result<Value, String> {
+        let rows = crate::sidebar::enrich::accounts::read_cached_account_rows(
+            self.scope.runtime,
+            self.scope.machine,
+            self.now,
+        );
+        serde_json::to_value(&rows).map_err(|err| format!("serializing `ctx.accounts`: {err}"))
+    }
+
+    fn read_agents(&self) -> std::result::Result<Value, String> {
+        let mut reader = crate::sidebar::consumer::PublishedSnapshotReader::new(
+            self.scope.runtime.clone(),
+            self.scope.workspace.session_name.clone(),
+            None,
+        );
+        let Ok(snapshot) = reader.read_with_config(
+            self.scope.state,
+            std::sync::Arc::new(self.scope.machine.clone()),
+        ) else {
+            return Ok(Value::Null);
+        };
+        let store =
+            crate::Store::open_existing(self.scope.state.clone(), self.scope.runtime.clone());
+        let demotion = crate::harness::auto_continue::park_demotion(
+            store.as_ref(),
+            self.scope.state,
+            self.scope.runtime,
+            self.scope.machine,
+            &snapshot.agents,
+            snapshot.resume_outcomes.as_deref().unwrap_or_default(),
+            self.now,
+        );
+        let address_reader = crate::address::AddressContext {
+            channel: None,
+            origin: crate::address::ChannelOrigin::Stamped,
+        };
+        let query = crate::address::selector::Query::default();
+        let rows = crate::address::selector::rows_in_scope(
+            &snapshot,
+            None,
+            crate::address::selector::LaneScope::Room,
+            &query,
+            &demotion,
+            &address_reader,
+            self.now,
+        );
+        let audit = store
+            .as_ref()
+            .and_then(|store| {
+                store
+                    .runtime_projection(crate::RuntimeScope::Audit)
+                    .ok()
+                    .map(|projection| projection.agents)
+            })
+            .unwrap_or_default();
+        let agents: Vec<&AgentState> = rows
+            .iter()
+            .map(crate::address::selector::AgentRow::agent)
+            .collect();
+        let row_refs: Vec<&crate::address::selector::AgentRow<'_>> = rows.iter().collect();
+        let refs = audit.iter().collect::<Vec<_>>();
+        let lifetimes = crate::worktree::lane_lifetimes(refs.iter().copied());
+        let slots = crate::agents::attribution::slot_groups(&refs, &lifetimes);
+        let active_secs = crate::store::active_time::display_secs_for_keys(
+            self.scope.runtime,
+            agents
+                .iter()
+                .flat_map(|agent| {
+                    crate::sidebar::enrich::agents::slot_records_for_agent(&slots, agent)
+                })
+                .map(|agent| (agent.kind.as_str(), agent.agent_id.as_str())),
+            self.now,
+            self.scope.machine.agents.attention.active_grace_secs.get(),
+        );
+        let report = crate::sidebar::enrich::agents::build_list_report(
+            &demotion,
+            &snapshot,
+            &row_refs,
+            self.now,
+            Some(self.scope.runtime),
+            &slots,
+            &active_secs,
+            None,
+        );
+        let entries = crate::sidebar::enrich::agents::middleware_agent_rows(&report)
+            .map_err(|err| format!("serializing `ctx.agents`: {err}"))?;
+        Ok(Value::Array(entries))
     }
 
     fn read_machine(&self) -> Value {

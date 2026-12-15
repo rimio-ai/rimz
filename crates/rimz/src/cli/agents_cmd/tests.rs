@@ -3369,11 +3369,11 @@ mod render {
             None,
         );
         let peers = [&agent];
-        let report = super::report::build_entry(
+        let report = rimz::sidebar::enrich::agents::build_entry(
             &rimz::agents::ParkDemotion::default(),
             &agent,
             None,
-            Some(super::report::PrInfo {
+            Some(rimz::sidebar::enrich::agents::PrInfo {
                 number: Some(91),
                 state: rimz::store::snapshot::WorktreePrState::Open,
                 ci: Some(rimz::store::snapshot::WorktreeCi::Failing),
@@ -3381,7 +3381,7 @@ mod render {
             rimz::address::agent_handle(peers[0], &peers, false),
             None,
             Timestamp::UNIX_EPOCH,
-            super::report::ReportOverrides::default(),
+            rimz::sidebar::enrich::agents::ReportOverrides::default(),
         );
         let mut out = anstream::StripStream::new(Vec::new());
         super::show::render_identity_section(&mut out, &report, None, None).unwrap();
@@ -3415,7 +3415,7 @@ mod render {
         });
         let report = |agent: &AgentState| {
             let peers = [agent];
-            super::report::build_entry(
+            rimz::sidebar::enrich::agents::build_entry(
                 &rimz::agents::ParkDemotion::default(),
                 agent,
                 None,
@@ -3423,7 +3423,7 @@ mod render {
                 rimz::address::agent_handle(peers[0], &peers, false),
                 None,
                 now,
-                super::report::ReportOverrides::default(),
+                rimz::sidebar::enrich::agents::ReportOverrides::default(),
             )
         };
         let active = report(&active);

@@ -384,7 +384,7 @@ surface-budget = 74
 
 [[module]]
 path = "crates/rimz/src/sidebar"
-surface-budget = 280
+surface-budget = 317
 
 [[module]]
 path = "crates/rimz/src/sidebar_pane"

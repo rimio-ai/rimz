@@ -1,22 +1,24 @@
 use super::*;
 
-use super::report::{
-    AgentListJson, AgentReportEntry, PrInfo, build_list_report, context_cell,
-    slot_records_for_agent, status_style,
-};
-#[cfg(test)]
-use super::report::{ReportOverrides, build_entry};
+use super::report::{SelfIdentity, context_cell, status_style};
 use crate::cli::render;
 use crate::cli::select::FILTER_DEFAULTS;
 #[cfg(test)]
 use rimz::address::selector::Field;
 use rimz::address::selector::{self, AgentRow, LaneScope, Query};
 use rimz::config::{GlyphRole, ThemeConfig};
+use rimz::sidebar::enrich::agents::{
+    AgentListJson, AgentReportEntry, build_list_report, group_pr, slot_records_for_agent,
+};
 #[cfg(test)]
-use rimz::store::snapshot::{AgentCard, PaneAgent, RowCard, SidebarRow};
+use rimz::sidebar::enrich::agents::{PrInfo, ReportOverrides, agent_pr, build_entry, model_report};
+#[cfg(test)]
 use rimz::store::snapshot::{
-    AgentWorktreeGroup, SidebarSnapshot, SidebarWorktreeGroup, SidebarWorktreeKind, WorktreeCi,
-    WorktreePrState, group_live_agents_by_worktree,
+    AgentCard, PaneAgent, RowCard, SidebarRow, SidebarWorktreeGroup, WorktreePrState,
+};
+use rimz::store::snapshot::{
+    AgentWorktreeGroup, SidebarSnapshot, SidebarWorktreeKind, WorktreeCi,
+    group_live_agents_by_worktree,
 };
 use rimz::theme::theme_glyphs;
 
@@ -111,6 +113,7 @@ pub(super) fn list_agents(
                 .try_for_each(|handle| writeln!(out, "{handle}")),
         );
     }
+    let me = SelfIdentity::from_env().resolve(&snapshot);
     if json {
         let refs = audit.iter().collect::<Vec<_>>();
         let lifetimes = rimz::worktree::lane_lifetimes(refs.iter().copied());
@@ -137,6 +140,7 @@ pub(super) fn list_agents(
             Some(&runtime),
             &slots,
             &active_secs,
+            me.as_ref(),
         );
         return render::json_pretty(&AgentListJson::new(&report)?);
     }
@@ -150,6 +154,7 @@ pub(super) fn list_agents(
         None,
         &[],
         &Default::default(),
+        me.as_ref(),
     );
     let scope = channel
         .as_ref()
@@ -194,40 +199,6 @@ fn empty_list_line(lane: Option<&str>, filters: &[String]) -> String {
     }
 }
 
-pub(super) fn agent_pr(snapshot: &SidebarSnapshot, agent: &AgentState) -> Option<PrInfo> {
-    snapshot
-        .worktree_groups
-        .iter()
-        .find(|group| {
-            group
-                .rows
-                .iter()
-                .any(|row| row.is_agent() && row.id == agent.agent_id.as_str())
-        })
-        .and_then(pr_info)
-}
-
-pub(super) fn group_pr<'a>(
-    snapshot: &'a SidebarSnapshot,
-    key: &str,
-) -> Option<&'a SidebarWorktreeGroup> {
-    snapshot
-        .worktree_groups
-        .iter()
-        .find(|group| group.key == key)
-}
-
-pub(super) fn pr_info(group: &SidebarWorktreeGroup) -> Option<PrInfo> {
-    let state = group.pr_state?;
-    Some(PrInfo {
-        number: group.pr_number,
-        state,
-        ci: (state == WorktreePrState::Open)
-            .then_some(group.ci)
-            .flatten(),
-    })
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "the reader's address scope is independent of the listed rows"
@@ -247,6 +218,7 @@ pub(crate) fn render_agents_table(
         .map(|agent| AgentRow::of(agent, snapshot, demotion, reader, now))
         .collect::<Vec<_>>();
     let rows = rows.iter().collect::<Vec<_>>();
+    let me = SelfIdentity::from_env().resolve(snapshot);
     let report = build_list_report(
         demotion,
         snapshot,
@@ -255,6 +227,7 @@ pub(crate) fn render_agents_table(
         None,
         &[],
         &Default::default(),
+        me.as_ref(),
     );
     render_projected_agents_table(w, snapshot, agents, &report.agents, now, max_width, theme)
 }

@@ -6,7 +6,7 @@
 
 `crates/rimz/src/store/snapshot/view/model.rs::ProviderPlan` carries a raw tier and an optional provider display name. The sidebar panel stores this reading in `SidebarProviderPanel::plan`, never a formatted label. `crates/rimz/src/store/snapshot/view/model.rs::SidebarProviderPanel::plan_label` formats it through the adapter's `PlanLabel` vocabulary (`crates/rimz/src/agents/definition.rs::PlanLabel::format`) when a reader needs text.
 
-`crates/rimz/src/cli/accounts/report.rs::build_report` takes one reading per login and derives all four JSON fields from it:
+`crates/rimz/src/sidebar/enrich/accounts.rs::build_report` takes one reading per login and derives all four JSON fields from it:
 
 - `plan` is the raw tier.
 - `plan_label` is `PlanLabel::format` over the tier and display name.

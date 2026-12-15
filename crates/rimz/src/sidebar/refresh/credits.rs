@@ -824,6 +824,20 @@ pub(in crate::sidebar) fn apply_credits_cache(
     apply_credits_cache_panels(&mut snapshot.providers, runtime, accounts, logins);
 }
 
+pub(in crate::sidebar) fn apply_credits_cache_at(
+    snapshot: &mut SidebarSnapshot,
+    runtime: &RuntimePaths,
+    accounts: &AccountsConfig,
+    logins: &RoomLoginSet,
+    now_ms: u64,
+) {
+    if snapshot.providers.is_empty() {
+        return;
+    }
+    let cache = read_credits_cache(&runtime.shared_credits_path());
+    apply_credits_cache_panels_with(&mut snapshot.providers, &cache, accounts, logins, now_ms);
+}
+
 pub(super) fn apply_credits_cache_panels(
     providers: &mut [SidebarProviderPanel],
     runtime: &RuntimePaths,
