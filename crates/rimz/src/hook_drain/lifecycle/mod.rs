@@ -369,6 +369,7 @@ pub(super) fn handle_lifecycle_frame(
                 turn_ended,
                 tool_run,
                 tool_used: root_tool_used,
+                signal,
                 ping_edge,
             },
         });
@@ -908,6 +909,7 @@ struct LifecycleEventContext<'a> {
     turn_ended: bool,
     tool_run: crate::agent_activity::ToolRun<'a>,
     tool_used: bool,
+    signal: Option<&'a LifecycleSignal>,
     ping_edge: bool,
 }
 
@@ -1191,6 +1193,7 @@ mod tests {
             context,
         )
         .expect("context sidecar writes");
+        let signal = decoded.lifecycle().map(|obs| obs.signal.clone());
         manage_agent_context(AgentContextHook {
             workspace: &test_workspace(),
             store: &store,
@@ -1207,6 +1210,7 @@ mod tests {
                 tool_run: crate::agent_activity::ToolRun::Reset,
                 tool_used: false,
                 ping_edge: false,
+                signal: signal.as_ref(),
             },
         });
         assert!(

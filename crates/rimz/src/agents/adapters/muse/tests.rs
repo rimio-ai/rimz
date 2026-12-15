@@ -359,3 +359,37 @@ fn default_config_home_install_survives_runtime_domain_xdg_pinning() {
     );
     assert!(adapter.hooks_installed(&env));
 }
+
+#[test]
+fn pre_tool_use_emits_tool_start_and_excludes_user_shell_and_post_tool() {
+    use crate::agent_activity::ToolUse;
+
+    let pre = decode(
+        "PreToolUse",
+        &json!({
+            "session_id": "root",
+            "tool_name": "shell",
+            "tool_use_id": "tool-1"
+        }),
+    );
+    assert_eq!(
+        pre.tool_start(),
+        Some(&ToolUse {
+            name: "shell".to_owned(),
+            target: None,
+        })
+    );
+
+    let user_shell: Value = serde_json::from_str(include_str!("fixtures/PreToolUse.json")).unwrap();
+    assert_eq!(decode("PreToolUse", &user_shell).tool_start(), None);
+
+    let post = decode(
+        "PostToolUse",
+        &json!({
+            "session_id": "root",
+            "tool_name": "shell",
+            "tool_use_id": "tool-1"
+        }),
+    );
+    assert_eq!(post.tool_start(), None);
+}

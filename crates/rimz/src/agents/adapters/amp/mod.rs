@@ -89,6 +89,7 @@ static AMP_DESCRIPTOR: AgentSpec = AgentSpec {
         request_start_record: RequestStartRecord::Unrecorded,
         observations: DecoderObservations {
             pre_tool_activity: false,
+            current_tool: false,
             plan_approval_ask: false,
             question_ask: false,
             queued_questions: false,

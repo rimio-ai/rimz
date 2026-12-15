@@ -148,6 +148,7 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
         request_start_record: RequestStartRecord::Unrecorded,
         observations: DecoderObservations {
             pre_tool_activity: true,
+            current_tool: true,
             plan_approval_ask: false,
             question_ask: true,
             queued_questions: false,
@@ -967,6 +968,14 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
 
         let parsed = payloads::parse_payload(payload);
         let tool_name = payload.get("tool_name").and_then(Value::as_str);
+        if event_name == "tool_call" && ask_kind.is_none() {
+            let cwd = decoded.routing().worktree_path().map(str::to_owned);
+            decoded.set_tool_start(crate::agent_activity::ToolUse::from_parts(
+                tool_name,
+                payload.get("tool_input"),
+                cwd.as_deref(),
+            ));
+        }
         let signal = match event_name {
             "session_start" => Some(LifecycleSignal::Registered),
             "before_agent_start" => Some(LifecycleSignal::TurnStarted { turn_id: None }),

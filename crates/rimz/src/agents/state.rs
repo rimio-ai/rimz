@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::agent_activity::ToolRepeat;
+use crate::agent_activity::{ToolRepeat, ToolUse};
 use crate::ids::{AgentKind, AgentSessionId, AskId, LoginKey, LoginName, MessageId};
 use crate::pane::{PaneRef, RuntimeOwner};
 
@@ -2046,6 +2046,8 @@ pub struct AgentState {
     /// Open run of consecutive identical tool calls from the activity sidecar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_repeat: Option<ToolRepeat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_tool: Option<ToolUse>,
     /// Occupied-context-token reading for the latest smart-compact command this
     /// agent received. The send path suppresses duplicate `/compact` sends while
     /// the carried-forward gauge still equals this baseline, without rescanning
@@ -2302,6 +2304,11 @@ impl AgentState {
     /// advance only when the heartbeat is no older than the row's current `last_activity`.
     pub(crate) fn apply_activity(&mut self, touch: &crate::agent_activity::AgentActivity) {
         self.last_tool_at = touch.tool_at;
+        self.current_tool = touch.current_tool().filter(|_| {
+            touch
+                .running_tool_at
+                .is_none_or(|at| self.turn_started_at.is_none_or(|started| at >= started))
+        });
         if touch.at >= self.last_activity {
             self.last_activity = touch.at;
             self.tool_repeat = touch.repeat.clone();
@@ -2627,6 +2634,7 @@ impl AgentState {
             stall_interrupt: None,
             tool_calls: BTreeMap::new(),
             tool_repeat: None,
+            current_tool: None,
             last_compact_command_tokens: None,
             retired_context_tokens: None,
             usage_reading_at: None,

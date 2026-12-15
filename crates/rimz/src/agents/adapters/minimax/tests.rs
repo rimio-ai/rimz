@@ -567,3 +567,45 @@ fn launch_and_process_identity_match_mcode() {
     );
     assert!(definition.spec().launch.fork_command("mvs_root").is_none());
 }
+
+#[test]
+fn pre_tool_use_emits_tool_start_and_excludes_child_and_post_tool() {
+    use crate::agent_activity::ToolUse;
+
+    let pre = decode(
+        "PreToolUse",
+        json!({
+            "session_id": "mvs_root",
+            "tool_name": "read",
+            "tool_use_id": "read-1"
+        }),
+    );
+    assert_eq!(
+        pre.tool_start(),
+        Some(&ToolUse {
+            name: "read".to_owned(),
+            target: None,
+        })
+    );
+
+    let child = decode(
+        "PreToolUse",
+        json!({
+            "session_id": "mvs_child",
+            "agent_id": "child-1",
+            "tool_name": "read",
+            "tool_use_id": "read-child"
+        }),
+    );
+    assert_eq!(child.tool_start(), None);
+
+    let post = decode(
+        "PostToolUse",
+        json!({
+            "session_id": "mvs_root",
+            "tool_name": "read",
+            "tool_use_id": "read-1"
+        }),
+    );
+    assert_eq!(post.tool_start(), None);
+}

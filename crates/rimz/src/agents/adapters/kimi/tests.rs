@@ -1532,3 +1532,50 @@ fn wire_context_undo_clears_sidecar_reading_until_next_step() {
         Some(15_000)
     );
 }
+
+#[test]
+fn pre_tool_use_emits_tool_start_and_excludes_asks_and_post_tool() {
+    use crate::agent_activity::ToolUse;
+
+    let pre = hook_output(
+        &KimiAdapter,
+        "PreToolUse",
+        &json!({
+            "session_id": "sess-1",
+            "cwd": "/repo",
+            "tool_name": "Shell",
+            "tool_call_id": "call-1",
+            "tool_input": { "command": "git status" }
+        }),
+    );
+    assert_eq!(
+        pre.tool_start(),
+        Some(&ToolUse {
+            name: "Shell".to_owned(),
+            target: Some("git status".to_owned()),
+        })
+    );
+
+    let ask = hook_output(
+        &KimiAdapter,
+        "PreToolUse",
+        &json!({
+            "session_id": "sess-1",
+            "tool_name": "AskUserQuestion",
+            "tool_call_id": "call-ask",
+            "tool_input": { "questions": [{ "question": "Proceed?", "options": [] }] }
+        }),
+    );
+    assert_eq!(ask.tool_start(), None);
+
+    let post = hook_output(
+        &KimiAdapter,
+        "PostToolUse",
+        &json!({
+            "session_id": "sess-1",
+            "tool_name": "Shell",
+            "tool_call_id": "call-1"
+        }),
+    );
+    assert_eq!(post.tool_start(), None);
+}

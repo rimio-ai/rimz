@@ -597,8 +597,23 @@ fn pre_129_report_to_snapshot_is_not_a_fresh_view() {
 }
 
 #[test]
-fn snapshot_labels_contract_is_version_147() {
-    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 147);
+fn snapshot_current_tool_contract_is_version_148() {
+    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 148);
+}
+
+#[test]
+fn pre_148_current_tool_snapshot_is_not_a_fresh_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace, dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let mut legacy = serde_json::to_value(rebuild(&paths).unwrap()).unwrap();
+    legacy["snapshot_version"] = serde_json::json!(147);
+    atomic::write_temp_then_rename_cache(&paths.latest_snapshot().unwrap(), &legacy).unwrap();
+    assert!(
+        read_fresh_latest_cold(&paths).is_none(),
+        "views published before AgentCard carried current_tool must refold"
+    );
 }
 
 #[test]

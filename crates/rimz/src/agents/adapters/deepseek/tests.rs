@@ -4955,3 +4955,37 @@ fn context_refresh_and_fold_log_emit_marked_readings_without_fresh_sentinel() {
     assert_eq!(merged.reading(), None);
     assert_eq!(merged.context_window, Some(1_048_576));
 }
+
+#[test]
+fn tool_start_emits_name_without_target_and_tool_end_omits_it() {
+    use crate::agent_activity::ToolUse;
+    use crate::agents::testkit::hook_output;
+
+    let pre = hook_output(
+        &DeepSeekAdapter,
+        "tool_start",
+        &json!({
+            "session_id": "ds-1",
+            "tool_name": "bash",
+            "call_id": "call-42"
+        }),
+    );
+    assert_eq!(
+        pre.tool_start(),
+        Some(&ToolUse {
+            name: "bash".to_owned(),
+            target: None,
+        })
+    );
+
+    let end = hook_output(
+        &DeepSeekAdapter,
+        "tool_end",
+        &json!({
+            "session_id": "ds-1",
+            "tool_name": "bash",
+            "call_id": "call-42"
+        }),
+    );
+    assert_eq!(end.tool_start(), None);
+}

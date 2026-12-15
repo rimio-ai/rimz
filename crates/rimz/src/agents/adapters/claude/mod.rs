@@ -185,6 +185,7 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observations: DecoderObservations {
             pre_tool_activity: true,
+            current_tool: true,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
@@ -1340,6 +1341,7 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
             statusline::RestingTurnOutcome::Died(error) => Some(error.clone()),
             statusline::RestingTurnOutcome::Interrupted(_) => None,
         });
+        let is_cursor = payload.get("cursor_version").is_some();
         let signal = map_claude_lifecycle_signal(self.spec(), payload, &hook, turn_error.as_ref());
         let ask_kind = match &signal {
             Some(LifecycleSignal::AwaitingInput { kind, .. }) => Some(*kind),
@@ -1348,7 +1350,7 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
         // Cursor can execute Claude-compatible third-party hook commands with
         // Cursor-shaped payloads. Drop those before they can double-record or
         // be misparsed; `cursor_version` is Cursor's common-input discriminator.
-        let mut decoded = if payload.get("cursor_version").is_some() {
+        let mut decoded = if is_cursor {
             HookOutput::new(super::ClassifiedHook {
                 class: AgentHookClass::Unknown,
                 ask_kind: None,
@@ -1405,6 +1407,21 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
                 oauth_usage::load_account_key(login_env).ok()
             });
             decoded.attach_lifecycle(observation);
+        }
+        if !is_cursor
+            && ask_kind.is_none()
+            && decoded.lifecycle().is_some()
+            && let ClaudeHook::PreToolUse {
+                tool_name,
+                tool_input,
+            } = &hook
+        {
+            let cwd = decoded.routing().worktree_path().map(str::to_owned);
+            decoded.set_tool_start(crate::agent_activity::ToolUse::from_parts(
+                tool_name.as_deref(),
+                tool_input.as_ref(),
+                cwd.as_deref(),
+            ));
         }
         if payload_has_context_observation(payload) {
             decoded.set_observed_context(observe_context_with_resting(

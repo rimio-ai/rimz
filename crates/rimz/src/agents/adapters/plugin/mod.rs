@@ -506,6 +506,7 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
             request_start_record: RequestStartRecord::Unrecorded,
             observations: DecoderObservations {
                 pre_tool_activity: true,
+                current_tool: true,
                 plan_approval_ask: true,
                 question_ask: true,
                 queued_questions: true,

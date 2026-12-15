@@ -1723,3 +1723,72 @@ fn sampled_hook_class_matches_nested_tool_edges_only() {
         }
     }
 }
+
+#[test]
+fn pre_tool_use_emits_tool_start_and_excludes_asks_post_tool_and_cursor() {
+    use crate::agent_activity::ToolUse;
+
+    let pre = hook_output(
+        &ClaudeAdapter,
+        "PreToolUse",
+        &json!({
+            "session_id": "sess-1",
+            "cwd": "/repo",
+            "tool_name": "Read",
+            "tool_use_id": "toolu_read",
+            "tool_input": { "file_path": "/repo/src/lib.rs" }
+        }),
+    );
+    assert_eq!(
+        pre.tool_start(),
+        Some(&ToolUse {
+            name: "Read".to_owned(),
+            target: Some("src/lib.rs".to_owned()),
+        })
+    );
+    assert_eq!(
+        pre.lifecycle().map(|obs| &obs.signal),
+        Some(&LifecycleSignal::ToolUsed {
+            effect: ToolEffect::Observed,
+            name: None,
+            native_key: Some("toolu_read".to_owned()),
+            turn_id: None,
+        })
+    );
+
+    let ask = hook_output(
+        &ClaudeAdapter,
+        "PreToolUse",
+        &json!({
+            "session_id": "sess-1",
+            "tool_name": "AskUserQuestion",
+            "tool_use_id": "toolu_ask",
+            "tool_input": { "questions": [{ "question": "Proceed?", "options": [] }] }
+        }),
+    );
+    assert_eq!(ask.tool_start(), None);
+
+    let post = hook_output(
+        &ClaudeAdapter,
+        "PostToolUse",
+        &json!({
+            "session_id": "sess-1",
+            "tool_name": "Read",
+            "tool_use_id": "toolu_read"
+        }),
+    );
+    assert_eq!(post.tool_start(), None);
+
+    let cursor = hook_output(
+        &ClaudeAdapter,
+        "PreToolUse",
+        &json!({
+            "cursor_version": "1.7.0",
+            "session_id": "sess-1",
+            "tool_name": "Read",
+            "tool_use_id": "toolu_cursor",
+            "tool_input": { "file_path": "/repo/src/lib.rs" }
+        }),
+    );
+    assert_eq!(cursor.tool_start(), None);
+}
