@@ -70,6 +70,16 @@ impl ResolvedContextLimits {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LivePermissionMode {
+    Plan,
+    Ask,
+    AcceptEdits,
+    Auto,
+    Yolo,
+}
+
 /// Retention of the newest request that wrote prompt-cache tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CacheWriteRetention {
@@ -153,6 +163,7 @@ pub struct ContextObservation {
     /// readable transcript tail), so `context.turn_error == None` clears a
     /// stored marker instead of keeping it.
     pub turn_error_observed: bool,
+    pub permission_mode_observed: bool,
 }
 
 impl ContextObservation {
@@ -164,6 +175,7 @@ impl ContextObservation {
             provider_at_rest: false,
             provider_permission_pending: None,
             turn_error_observed: false,
+            permission_mode_observed: false,
         })
     }
 }
@@ -244,6 +256,8 @@ pub struct AgentContext {
     /// The provider's live fast-mode reading; absent until observed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<LivePermissionMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -445,6 +459,7 @@ impl Default for AgentContext {
             sub_provider: None,
             effort: None,
             fast: None,
+            permission_mode: None,
             thinking_enabled: None,
             output_style: None,
             vim_mode: None,

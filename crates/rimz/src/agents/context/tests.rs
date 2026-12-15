@@ -3215,3 +3215,87 @@ fn retired_reading_strips_forward_joined_reading() {
         ))
     );
 }
+
+#[test]
+fn live_permission_mode_merges_survives_refresh_and_decodes_older_structs() {
+    let at = Timestamp::from_second(1_700_000_000).unwrap();
+    let legacy_json = serde_json::json!({
+        "source": "claude",
+        "model_id": "claude-opus-4-8",
+        "observed_at": at,
+    });
+    let legacy: AgentContext = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(legacy.permission_mode, None);
+
+    let mut with_mode = AgentContext::new("claude", at);
+    with_mode.permission_mode = Some(LivePermissionMode::AcceptEdits);
+    let wire = serde_json::to_value(&with_mode).unwrap();
+    assert_eq!(wire["permission_mode"], "accept-edits");
+
+    #[derive(serde::Deserialize)]
+    struct LegacyContext {
+        source: String,
+    }
+    let old_reader: LegacyContext = serde_json::from_value(wire).unwrap();
+    assert_eq!(old_reader.source, "claude");
+
+    let mut record =
+        record::AgentContextRecord::new("claude", "sess-1", AgentContext::new("claude", at));
+    let mut first = AgentContext::new("claude", at);
+    first.permission_mode = Some(LivePermissionMode::Plan);
+    assert!(record.merge_observed("claude", first, at));
+    assert_eq!(
+        record.context.permission_mode,
+        Some(LivePermissionMode::Plan)
+    );
+
+    let statusline_without_mode = AgentContext {
+        model_id: Some("claude-sonnet-5-5".to_owned()),
+        ..AgentContext::new("claude", at)
+    };
+    record.apply_context_refresh("claude", "sess-1", statusline_without_mode, None, false);
+    assert_eq!(
+        record.context.permission_mode,
+        Some(LivePermissionMode::Plan),
+        "statusline refresh omitting permission_mode keeps hook-observed live mode"
+    );
+
+    let mut switched = AgentContext::new("claude", at);
+    switched.permission_mode = Some(LivePermissionMode::Auto);
+    assert!(record.merge_observed("claude", switched, at));
+    assert_eq!(
+        record.context.permission_mode,
+        Some(LivePermissionMode::Auto)
+    );
+
+    let statusline_with_mode = AgentContext {
+        permission_mode: Some(LivePermissionMode::AcceptEdits),
+        ..AgentContext::new("antigravity", at)
+    };
+    record.apply_context_refresh("antigravity", "sess-1", statusline_with_mode, None, false);
+    assert_eq!(
+        record.context.permission_mode,
+        Some(LivePermissionMode::AcceptEdits)
+    );
+
+    let mut clear_hook =
+        ContextObservation::new("sess-1", AgentContext::new("claude", at)).unwrap();
+    clear_hook.permission_mode_observed = true;
+    assert!(record.merge_context_observation("claude", clear_hook, at));
+    assert_eq!(record.context.permission_mode, None);
+
+    let mut set_again = AgentContext::new("antigravity", at);
+    set_again.permission_mode = Some(LivePermissionMode::Auto);
+    let set_obs = ContextObservation::new("sess-1", set_again).unwrap();
+    assert!(record.apply_observation(true, "antigravity", &set_obs, None, |_| true));
+    assert_eq!(
+        record.context.permission_mode,
+        Some(LivePermissionMode::Auto)
+    );
+
+    let mut clear_statusline =
+        ContextObservation::new("sess-1", AgentContext::new("antigravity", at)).unwrap();
+    clear_statusline.permission_mode_observed = true;
+    assert!(record.apply_observation(true, "antigravity", &clear_statusline, None, |_| true));
+    assert_eq!(record.context.permission_mode, None);
+}

@@ -1111,6 +1111,7 @@ fn context_with_cost(total_cost_usd: f64) -> AgentContext {
         sub_provider: None,
         effort: None,
         fast: None,
+        permission_mode: None,
         thinking_enabled: None,
         output_style: None,
         vim_mode: None,
@@ -2047,7 +2048,7 @@ fn context_meter_and_window_pin_every_adapter() {
 
 #[test]
 fn card_value_states_cover_every_class_constructor_and_version_rule() {
-    use crate::agents::{AgentSessionUsage, CardValue, ValueState};
+    use crate::agents::{AgentSessionUsage, CardValue, LivePermissionMode, ValueState};
 
     let now = row_time();
     let all_classes = [
@@ -2063,6 +2064,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         CardValue::CurrentTool,
         CardValue::PermissionTool,
         CardValue::PlanBody,
+        CardValue::LivePermissionMode,
     ];
     let bare_row = |kind: &str| SidebarRow {
         id: format!("agent:{kind}"),
@@ -2097,6 +2099,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Unsupported,
             ValueState::Unsupported,
             ValueState::Unsupported,
+            ValueState::Unsupported,
         ],
         "absent amp"
     );
@@ -2115,6 +2118,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Unsupported,
             ValueState::Unsupported,
             ValueState::Pending,
+            ValueState::Unsupported,
             ValueState::Unsupported,
         ],
         "absent qoder"
@@ -2138,6 +2142,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
                 ValueState::Pending,
                 ValueState::Pending,
                 ValueState::Unsupported,
+                ValueState::Unsupported,
             ],
             "absent {kind}"
         );
@@ -2158,19 +2163,39 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Pending,
             ValueState::Pending,
             ValueState::Pending,
+            ValueState::Pending,
         ],
         "absent claude"
     );
 
-    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
-    for kind in ["codex", "minimalbot", "unknown-agent"] {
-        let row = bare_row(kind);
+    for kind in ["grok", "antigravity"] {
         assert_eq!(
-            all_classes.map(|class| row.value_state(class, now)),
-            [ValueState::Pending; 12],
+            bare_row(kind).value_state(CardValue::LivePermissionMode, now),
+            ValueState::Pending,
             "absent {kind}"
         );
     }
+
+    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+    for kind in ["codex", "minimalbot"] {
+        let row = bare_row(kind);
+        assert_eq!(
+            all_classes.map(|class| row.value_state(class, now)),
+            std::array::from_fn(|idx| {
+                if all_classes[idx] == CardValue::LivePermissionMode {
+                    ValueState::Unsupported
+                } else {
+                    ValueState::Pending
+                }
+            }),
+            "absent {kind}"
+        );
+    }
+    assert_eq!(
+        all_classes.map(|class| bare_row("unknown-agent").value_state(class, now)),
+        [ValueState::Pending; 13],
+        "absent unknown-agent"
+    );
 
     let mut reported_amp = bare_row("amp");
     {
@@ -2195,6 +2220,9 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             native_key: "q1".to_owned(),
             since: now,
         });
+        let mut mode_ctx = AgentContext::new("amp", now);
+        mode_ctx.permission_mode = Some(LivePermissionMode::Plan);
+        card.context = Some(mode_ctx);
         card.current_tool = Some(crate::agent_activity::ToolUse {
             name: "Bash".to_owned(),
             target: Some("cargo test".to_owned()),
@@ -2215,6 +2243,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Reported,
             ValueState::Unsupported,
             ValueState::Unsupported,
+            ValueState::Reported,
         ],
         "stored running values override unsupported"
     );
@@ -2972,6 +3001,7 @@ fn card_plan_excerpt_projects_three_states_and_round_trips() {
         AgentCard::from_agent(&question, now).plan_excerpt,
         None,
         "non-plan ask must not surface plan_excerpt"
+        [ValueState::Unsupported; 10]
     );
 }
 

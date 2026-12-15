@@ -192,6 +192,9 @@ impl AgentContextRecord {
             owner_started_at,
             observation.turn_error_observed,
         );
+        if observation.permission_mode_observed && observation.context.permission_mode.is_none() {
+            self.context.permission_mode = None;
+        }
         self.permission_ask_pending = next_pending;
         true
     }
@@ -268,6 +271,9 @@ impl AgentContextRecord {
             .post_compaction_estimate
             .clone_from(&self.context.post_compaction_estimate);
         context.permission_settle = self.context.permission_settle;
+        if context.permission_mode.is_none() {
+            context.permission_mode = self.context.permission_mode;
+        }
         context.wait_observed_at = self.context.wait_observed_at;
         let model_context_limits_key = if context.model_context_limits.is_none() {
             context
@@ -508,6 +514,7 @@ impl AgentContextRecord {
         merge_optional!(model_provider);
         merge_optional!(effort);
         merge_optional!(fast);
+        merge_optional!(permission_mode);
         merge_optional!(last_cache_write);
         if context.sub_provider.is_some() && context.sub_provider != self.context.sub_provider {
             self.context.rate_limits = None;
@@ -540,6 +547,23 @@ impl AgentContextRecord {
         if changed {
             self.context.source = kind.to_owned();
             self.context.observed_at = self.context.observed_at.max(observed_at);
+        }
+        changed
+    }
+
+    pub(crate) fn merge_context_observation(
+        &mut self,
+        kind: &str,
+        observation: super::ContextObservation,
+        observed_at: Timestamp,
+    ) -> bool {
+        let clear_permission_mode =
+            observation.permission_mode_observed && observation.context.permission_mode.is_none();
+        let mut changed = self.merge_observed(kind, observation.context, observed_at);
+        if clear_permission_mode && self.context.permission_mode.take().is_some() {
+            self.context.source = kind.to_owned();
+            self.context.observed_at = self.context.observed_at.max(observed_at);
+            changed = true;
         }
         changed
     }

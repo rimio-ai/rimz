@@ -221,12 +221,8 @@ pub(super) fn merge_observed_context(
     context.context.observed_at = frame_at;
     context.context.set_reading_observed_at(frame_at);
     let kind = agent.spec().kind;
-    match crate::store::agent_context::merge_observed(
-        store.runtime_paths(),
-        kind,
-        context.agent_id.as_str(),
-        context.context,
-    ) {
+    let agent_id = context.agent_id.clone();
+    match crate::store::agent_context::merge_observation(store.runtime_paths(), kind, context) {
         Ok(true) => {
             let _ = crate::wakeup::wake_store_delta(store.runtime_paths());
         }
@@ -234,7 +230,7 @@ pub(super) fn merge_observed_context(
         Err(err) => {
             warn!(
                 agent = kind,
-                session = %context.agent_id,
+                session = %agent_id,
                 tags.operation = "agent.context_observed_merge",
                 error = &err as &dyn std::error::Error,
                 "lifecycle: failed to merge observed context",

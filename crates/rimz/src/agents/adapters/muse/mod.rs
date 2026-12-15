@@ -88,6 +88,7 @@ static MUSE_DESCRIPTOR: AgentSpec = AgentSpec {
             plan_approval_ask: false,
             question_ask: false,
             queued_questions: false,
+            live_permission_mode: false,
             native_child_lifecycle: false,
             native_child_outcome: false,
             native_child_cost: false,

@@ -275,3 +275,157 @@ fn fast_bolt_keeps_its_room_before_the_tier_move_mark() {
         assert_eq!(text.contains('↪'), width >= 36, "{width}: {text}");
     }
 }
+
+#[test]
+fn live_permission_mode_renders_compact_mark_with_component_tones_and_no_added_height() {
+    use crate::agents::LivePermissionMode;
+    use crate::sidebar_pane::render::theme::Component;
+
+    let theme = Theme::fixed(false);
+    let plain_state = fast_agent("mode", AgentStatus::Running);
+    let plain_snap = snapshot_with(vec![plain_state.clone()]);
+    let plain_lines = group_lines_at_width(&plain_snap, &theme, usize::MAX, 64);
+
+    for (mode, expected_label, expected_component) in [
+        (
+            LivePermissionMode::Plan,
+            "plan",
+            Component::PermissionModePlan,
+        ),
+        (LivePermissionMode::Ask, "ask", Component::PermissionModeAsk),
+        (
+            LivePermissionMode::AcceptEdits,
+            "edits",
+            Component::PermissionModeAcceptEdits,
+        ),
+        (
+            LivePermissionMode::Auto,
+            "auto",
+            Component::PermissionModeAuto,
+        ),
+        (
+            LivePermissionMode::Yolo,
+            "yolo",
+            Component::PermissionModeYolo,
+        ),
+    ] {
+        let mut state = plain_state.clone();
+        state.context.as_mut().unwrap().permission_mode = Some(mode);
+        let snap = snapshot_with(vec![state]);
+        let lines = group_lines_at_width(&snap, &theme, usize::MAX, 64);
+        assert_eq!(
+            lines.len(),
+            plain_lines.len(),
+            "live permission mode must not add height for {mode:?}"
+        );
+        let identity = lines
+            .iter()
+            .find(|line| line.to_string().contains("$1.00"))
+            .unwrap();
+        let text = identity.to_string();
+        assert!(
+            text.contains(&format!("· {expected_label}")),
+            "identity line must show {expected_label} for {mode:?}: {text}"
+        );
+        assert!(text.contains("Sol 6.1 ϟ"), "fast bolt stays intact: {text}");
+        assert!(text.trim_end().ends_with("$1.00"), "{text}");
+        let span = identity
+            .spans
+            .iter()
+            .find(|span| span.content == expected_label)
+            .unwrap();
+        assert_eq!(
+            span.style.fg,
+            Some(theme.component(expected_component)),
+            "mode {mode:?} must resolve through theme Component"
+        );
+    }
+
+    let mut modelless = plain_state.clone();
+    modelless.model = None;
+    modelless.effort = None;
+    modelless.context.as_mut().unwrap().fast = Some(false);
+    modelless.context.as_mut().unwrap().permission_mode = Some(LivePermissionMode::Plan);
+    let modelless_snap = snapshot_with(vec![modelless]);
+    let text_l2 = identity_text(&modelless_snap, &theme, 50);
+    assert!(
+        text_l2.contains("· plan"),
+        "model-less non-L0 card shows live mode: {text_l2}"
+    );
+    let text_l0 = identity_text(&modelless_snap, &theme, 31);
+    assert!(
+        !text_l0.contains("plan"),
+        "L0 card keeps only handle and cost: {text_l0}"
+    );
+}
+
+#[test]
+fn live_permission_mode_never_disappears_as_pane_widens() {
+    use crate::agents::LivePermissionMode;
+
+    let theme = Theme::fixed(false);
+
+    for (label, handle, model, effort, fast, mode, expected_word) in [
+        (
+            "opus_fast_xhigh_yolo",
+            "planner",
+            "claude-opus-4-8",
+            "xhigh",
+            true,
+            LivePermissionMode::Yolo,
+            "yolo",
+        ),
+        (
+            "multiword_high_edits",
+            "coder",
+            "gemini-3.1-flash-lite",
+            "high",
+            false,
+            LivePermissionMode::AcceptEdits,
+            "edits",
+        ),
+    ] {
+        let mut state = fast_agent(handle, AgentStatus::Running);
+        state.name = Some(handle.to_owned());
+        state.name_explicit = true;
+        state.model = Some(model.to_owned());
+        state.effort = Some(effort.to_owned());
+        let ctx = state.context.as_mut().unwrap();
+        ctx.model_id = Some(model.to_owned());
+        ctx.effort = Some(effort.to_owned());
+        ctx.fast = Some(fast);
+        ctx.permission_mode = Some(mode);
+        let snap = snapshot_with(vec![state]);
+        let needle = format!("· {expected_word}");
+        let mut first_seen: Option<usize> = None;
+        for width in 24..=80 {
+            let text = identity_text(&snap, &theme, width);
+            let has_mode = text.contains(&needle);
+            if has_mode {
+                if first_seen.is_none() {
+                    first_seen = Some(width);
+                }
+            } else if let Some(seen_at) = first_seen {
+                panic!(
+                    "{label}: mode `{expected_word}` appeared at width {seen_at} then vanished at width {width}: {text:?}"
+                );
+            }
+        }
+        let seen_at = first_seen.expect("mode must appear within 24..=80");
+        assert!(seen_at >= 32, "{label}: mode must stay hidden at L0");
+        assert!(
+            !identity_text(&snap, &theme, seen_at - 1).contains(&needle),
+            "{label}: width {} must omit mode",
+            seen_at - 1
+        );
+        assert!(
+            identity_text(&snap, &theme, seen_at).contains(&needle),
+            "{label}: width {seen_at} must show mode"
+        );
+        let wide = identity_text(&snap, &theme, 80);
+        assert!(
+            wide.contains(&format!("· {effort} · {expected_word}")),
+            "{label}: wide identity line keeps reasoning before mode: {wide:?}"
+        );
+    }
+}

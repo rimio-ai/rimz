@@ -13989,3 +13989,146 @@ fn child_stop_reports_succeeded_only_for_documented_success_reasons() {
         assert_eq!(obs.subagent_outcome, expected, "Stop {reason:?}");
     }
 }
+
+#[test]
+fn live_permission_mode_decodes_cycle_mode_and_preserves_granted_mode() {
+    use crate::agents::{LivePermissionMode, PermissionMode};
+
+    let at = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    for (raw, expected_live, expected_granted) in [
+        (Some("plan"), Some(LivePermissionMode::Plan), None),
+        (
+            Some("accept-edits"),
+            Some(LivePermissionMode::AcceptEdits),
+            None,
+        ),
+        (
+            Some("auto"),
+            Some(LivePermissionMode::Auto),
+            Some(PermissionMode::Auto),
+        ),
+        (Some("default"), None, None),
+        (Some("unknown"), None, None),
+        (None, Some(LivePermissionMode::Ask), None),
+    ] {
+        let mut payload = json!({
+            "conversation_id": "conv-1",
+            "agent_state": "tool_use",
+            "tool_confirmation_pending": true,
+        });
+        if let Some(mode) = raw {
+            payload["cycle_mode"] = json!(mode);
+        }
+        let parsed = statusline::StatuslinePayload::from_value(&payload).unwrap();
+        assert_eq!(
+            parsed.permission_granted_mode(),
+            expected_granted,
+            "granted_mode raw={raw:?}"
+        );
+        let ctx = parsed.into_context("antigravity", at);
+        assert_eq!(ctx.permission_mode, expected_live, "live_mode raw={raw:?}");
+    }
+}
+
+#[test]
+fn settled_statusline_without_cycle_mode_replaces_prior_mode_with_ask_while_startup_stays_unreported()
+ {
+    use crate::agents::context::record::AgentContextRecord;
+    use crate::agents::{AgentContext, LivePermissionMode};
+
+    let at = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+
+    for (label, startup_payload) in [
+        (
+            "authenticating",
+            json!({
+                "conversation_id": "conv-1",
+                "agent_state": "authenticating",
+                "version": "1.5.29",
+            }),
+        ),
+        (
+            "initializing",
+            json!({
+                "conversation_id": "conv-1",
+                "agent_state": "initializing",
+                "version": "1.5.29",
+            }),
+        ),
+        (
+            "minimal_no_state_quota_or_plan",
+            json!({
+                "conversation_id": "conv-1",
+                "model": { "id": "Gemini 4 Hydrogen (Low)" },
+            }),
+        ),
+    ] {
+        let obs = AntigravityAdapter
+            .observe_context("antigravity", &startup_payload)
+            .expect("startup payload parses");
+        assert_eq!(
+            obs.context.permission_mode, None,
+            "startup frame {label} must leave live mode unreported"
+        );
+    }
+
+    let mut record = AgentContextRecord::new(
+        "antigravity",
+        "conv-1",
+        AgentContext::new("antigravity", at),
+    );
+    let auto_payload = json!({
+        "conversation_id": "conv-1",
+        "agent_state": "idle",
+        "cycle_mode": "auto",
+        "plan_tier": "Google AI Ultra",
+        "quota": { "gemini-5h": { "remaining_fraction": 0.9 } },
+    });
+    let mut auto_obs = AntigravityAdapter
+        .observe_context("antigravity", &auto_payload)
+        .unwrap();
+    auto_obs.context.observed_at = at;
+    assert!(record.apply_observation(false, "antigravity", &auto_obs, None, |_| true));
+    assert_eq!(
+        record.context.permission_mode,
+        Some(LivePermissionMode::Auto)
+    );
+
+    let default_payload = json!({
+        "conversation_id": "conv-1",
+        "agent_state": "idle",
+        "plan_tier": "Google AI Ultra",
+        "quota": { "gemini-5h": { "remaining_fraction": 0.9 } },
+    });
+    let parsed_default = statusline::StatuslinePayload::from_value(&default_payload).unwrap();
+    assert_eq!(
+        parsed_default.permission_granted_mode(),
+        None,
+        "default live mode must never feed ask authorization"
+    );
+    let mut default_obs = AntigravityAdapter
+        .observe_context("antigravity", &default_payload)
+        .unwrap();
+    default_obs.context.observed_at = at + jiff::SignedDuration::from_secs(1);
+    assert!(record.apply_observation(true, "antigravity", &default_obs, None, |_| true));
+    assert_eq!(
+        record.context.permission_mode,
+        Some(LivePermissionMode::Ask),
+        "settled frame omitting cycle_mode must replace stale auto with default ask"
+    );
+
+    let unmapped_payload = json!({
+        "conversation_id": "conv-1",
+        "agent_state": "idle",
+        "cycle_mode": "unknown-future",
+    });
+    let mut unmapped_obs = AntigravityAdapter
+        .observe_context("antigravity", &unmapped_payload)
+        .unwrap();
+    unmapped_obs.context.observed_at = at + jiff::SignedDuration::from_secs(2);
+    assert!(record.apply_observation(true, "antigravity", &unmapped_obs, None, |_| true));
+    assert_eq!(
+        record.context.permission_mode, None,
+        "unmapped cycle_mode must clear previously stored live mode"
+    );
+}

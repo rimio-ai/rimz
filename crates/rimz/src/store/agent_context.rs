@@ -88,6 +88,7 @@ pub fn write(
         provider_at_rest: false,
         provider_permission_pending: None,
         turn_error_observed,
+        permission_mode_observed: false,
     };
     write_observation(runtime, kind, &observation, owner_started_at, |_| true).map(|_| ())
 }
@@ -233,6 +234,22 @@ pub fn merge_observed(
     update_record(runtime, kind, agent_id, observed_at, |record, _| {
         record.merge_observed(kind, context, observed_at)
     })
+}
+
+pub(crate) fn merge_observation(
+    runtime: &RuntimePaths,
+    kind: &str,
+    observation: ContextObservation,
+) -> Result<bool, atomic::AtomicErr> {
+    let observed_at = observation.context.observed_at;
+    let agent_id = observation.agent_id.clone();
+    update_record(
+        runtime,
+        kind,
+        agent_id.as_str(),
+        observed_at,
+        |record, _| record.merge_context_observation(kind, observation, observed_at),
+    )
 }
 
 /// Merge one mod reading onto the session's sidecar record (see

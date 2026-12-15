@@ -513,6 +513,7 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
                 plan_approval_ask: true,
                 question_ask: true,
                 queued_questions: true,
+                live_permission_mode: false,
                 native_child_lifecycle: true,
                 native_child_outcome: true,
                 native_child_cost: true,

@@ -522,6 +522,7 @@ pub(super) struct TracedContextObservation {
     pub(super) provider_at_rest: bool,
     pub(super) provider_permission_pending: Option<bool>,
     pub(super) turn_error_observed: bool,
+    pub(super) permission_mode_observed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -819,6 +820,7 @@ impl TraceNormalizer {
             provider_at_rest: obs.provider_at_rest,
             provider_permission_pending: obs.provider_permission_pending,
             turn_error_observed: obs.turn_error_observed,
+            permission_mode_observed: obs.permission_mode_observed,
         })
     }
 
@@ -3862,7 +3864,7 @@ fn merge_hook_context_observation(
     step_time: Timestamp,
     context_records: &mut BTreeMap<(AgentKind, AgentSessionId), AgentContextRecord>,
 ) {
-    let agent_id = obs.agent_id;
+    let agent_id = obs.agent_id.clone();
     let key = (agent.spec().kind_id(), agent_id.clone());
     let record = context_records.entry(key).or_insert_with(|| {
         AgentContextRecord::new(
@@ -3871,7 +3873,7 @@ fn merge_hook_context_observation(
             AgentContext::new(agent.spec().kind, step_time),
         )
     });
-    record.merge_observed(agent.spec().kind, obs.context, step_time);
+    record.merge_context_observation(agent.spec().kind, obs, step_time);
 }
 
 fn record_context_observation(
