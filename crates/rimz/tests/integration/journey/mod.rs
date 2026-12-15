@@ -803,14 +803,11 @@ pub fn compacting_row(screen: &str, name: &str) -> bool {
         .any(|frame| screen.contains(&format!("{frame} {name}")))
 }
 
-/// Permission request payload. `secret` is embedded in the
-/// payload command so a test can assert the sidebar never reproduces it
-/// (notify-don't-answer).
-pub fn permission_request(session_id: &str, secret: &str) -> Value {
+pub fn permission_request(session_id: &str, command: &str) -> Value {
     json!({
         "hook_event_name": "PermissionRequest",
-        "tool_name": "shell",
-        "command": ["echo", secret],
+        "tool_name": "Bash",
+        "tool_input": { "command": command },
         "session_id": session_id,
     })
 }
