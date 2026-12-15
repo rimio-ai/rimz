@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; single turn followed by /exit emitting session_ended with reason dispose).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "1e75f1c880e8362d",
+  "trim_stamp": "43fae9506010fe6b",
   "steps": [
     {
       "kind": "input",
@@ -118,14 +118,16 @@
           "input_tokens": 3489,
           "output_tokens": 3,
           "cache_read_input_tokens": 1408,
-          "cache_write_input_tokens": 0
+          "cache_write_input_tokens": 0,
+          "reason": "dispose"
         }
       }
     },
     {
       "kind": "checkpoint",
       "card_present": false,
-      "agent_row_count": 0
+      "agent_row_count": 0,
+      "session_end_reason": "shutdown"
     }
   ]
 }

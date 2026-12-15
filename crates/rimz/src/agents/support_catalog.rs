@@ -139,6 +139,7 @@ pub(super) enum CheckWitness {
     /// A checkpoint in the scenario asserts this `fast` flag value.
     Fast(bool),
     PermissionMode,
+    SessionEndReason,
     /// A checkpoint in the scenario asserts `last_activity_offset_ms` strictly later than the
     /// `offset_ms` of the input before the input the checkpoint follows (never matches with fewer
     /// than two inputs before the checkpoint).
@@ -454,6 +455,7 @@ impl CheckWitness {
             Self::ThinkingEnabled(expected) => checkpoint.thinking_enabled == Some(expected),
             Self::Fast(expected) => checkpoint.fast == Some(expected),
             Self::PermissionMode => checkpoint.permission_mode.is_some(),
+            Self::SessionEndReason => checkpoint.session_end_reason.is_some(),
             Self::LastActivityOffsetMs => checkpoint
                 .last_activity_offset_ms
                 .zip(prior_input_offset_ms)
@@ -1358,6 +1360,7 @@ impl Serialize for CheckWitness {
             Self::ThinkingEnabled(enabled) => map.serialize_entry("thinking_enabled", enabled)?,
             Self::Fast(fast) => map.serialize_entry("fast", fast)?,
             Self::PermissionMode => map.serialize_entry("permission_mode", &true)?,
+            Self::SessionEndReason => map.serialize_entry("session_end_reason", &true)?,
             Self::LastActivityOffsetMs => map.serialize_entry("last_activity_offset_ms", &true)?,
             Self::RegisteredAtOffsetMs => map.serialize_entry("registered_at_offset_ms", &true)?,
             Self::ReportedContextWindow => map.serialize_entry("reported_context_window", &true)?,
@@ -1597,6 +1600,7 @@ pub(super) enum ObservationUnsupportedReason {
     NoQuestionAsk,
     NoQueuedQuestions,
     NoLivePermissionMode,
+    NoSessionEndReason,
     NoNativeChildLifecycle,
     NoNativeChildOutcome,
     NoNativeChildCost,
@@ -1609,7 +1613,7 @@ pub(super) enum ObservationUnsupportedReason {
 impl ObservationUnsupportedReason {
     /// Every defined observation unsupported reason in canonical order.
     #[cfg(test)]
-    pub(super) const ALL: [Self; 21] = [
+    pub(super) const ALL: [Self; 22] = [
         Self::RequestStartsUnrecorded,
         Self::NoToolInputKey,
         Self::NoDaemonHookedSessions,
@@ -1624,6 +1628,7 @@ impl ObservationUnsupportedReason {
         Self::NoQuestionAsk,
         Self::NoQueuedQuestions,
         Self::NoLivePermissionMode,
+        Self::NoSessionEndReason,
         Self::NoNativeChildLifecycle,
         Self::NoNativeChildOutcome,
         Self::NoNativeChildCost,
@@ -1650,6 +1655,7 @@ impl ObservationUnsupportedReason {
             Self::NoQuestionAsk => "no_question_ask",
             Self::NoQueuedQuestions => "no_queued_questions",
             Self::NoLivePermissionMode => "no_live_permission_mode",
+            Self::NoSessionEndReason => "no_session_end_reason",
             Self::NoNativeChildLifecycle => "no_native_child_lifecycle",
             Self::NoNativeChildOutcome => "no_native_child_outcome",
             Self::NoNativeChildCost => "no_native_child_cost",
@@ -1687,6 +1693,9 @@ impl ObservationUnsupportedReason {
             }
             Self::NoLivePermissionMode => {
                 !spec.may_supply(ValueClass::Card(CardValue::LivePermissionMode))
+            }
+            Self::NoSessionEndReason => {
+                !spec.may_supply(ValueClass::Card(CardValue::SessionEndReason))
             }
             Self::NoNativeChildLifecycle => !spec.capabilities.observations.native_child_lifecycle,
             Self::NoNativeChildOutcome => {
@@ -2309,6 +2318,14 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     )
     .with_check("turn_ends", &[CheckWitness::PermissionMode])
     .unsupported_if(ObservationUnsupportedReason::NoLivePermissionMode),
+    ObservationElement::new(
+        "state.session_end_reason",
+        "S72",
+        Area::State,
+        "Ended root session state (AgentState::end_reason) records the structured session end reason reported on SessionEnd / session_shutdown / session_ended.",
+    )
+    .with_check("clean_exit", &[CheckWitness::SessionEndReason])
+    .unsupported_if(ObservationUnsupportedReason::NoSessionEndReason),
     // LiveFigures (15)
     ObservationElement::new(
         "live_figures.context_fill",

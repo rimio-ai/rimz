@@ -431,6 +431,27 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             &["state.live_permission_mode"],
         ),
         (
+            ObservationUnsupportedReason::NoSessionEndReason,
+            "no_session_end_reason",
+            &[
+                "codex",
+                "amp",
+                "copilot",
+                "kimi",
+                "antigravity",
+                "droid",
+                "kiro",
+                "qwen",
+                "hermes",
+                "qoder",
+                "omp",
+                "muse",
+                "minimax",
+                "deepseek",
+            ],
+            &["state.session_end_reason"],
+        ),
+        (
             ObservationUnsupportedReason::NoNativeChildLifecycle,
             "no_native_child_lifecycle",
             &["amp", "droid", "kiro", "omp", "muse", "minimax"],
@@ -618,6 +639,12 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             spec.kind
         );
         assert_eq!(
+            ObservationUnsupportedReason::NoSessionEndReason.applies(spec, None),
+            !spec.may_supply(ValueClass::Card(CardValue::SessionEndReason)),
+            "{} NoSessionEndReason vs SessionEndReason",
+            spec.kind
+        );
+        assert_eq!(
             ObservationUnsupportedReason::NoNativeChildOutcome.applies(spec, None),
             !spec.may_supply(ValueClass::SubAgent(SubAgentValue::Outcome)),
             "{} NoNativeChildOutcome vs Outcome",
@@ -651,6 +678,10 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
         assert!(
             ObservationUnsupportedReason::NoLivePermissionMode.applies(spec, None),
             "plugin `{plugin_kind}` must read unsupported for `no_live_permission_mode`"
+        );
+        assert!(
+            ObservationUnsupportedReason::NoSessionEndReason.applies(spec, None),
+            "plugin `{plugin_kind}` must read unsupported for `no_session_end_reason`"
         );
     }
 }

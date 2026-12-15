@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#common-input-envelope, #event-catalog, #turn-end-reports-and-notifications, #key-slash-commands); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, default mode, /quit before first prompt).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "4b56ef6c5de1550c",
+  "trim_stamp": "4dfd51bec3a9d04e",
   "steps": [
     {
       "kind": "input",
@@ -109,7 +109,8 @@
     {
       "kind": "checkpoint",
       "card_present": false,
-      "agent_row_count": 0
+      "agent_row_count": 0,
+      "session_end_reason": "shutdown"
     }
   ]
 }

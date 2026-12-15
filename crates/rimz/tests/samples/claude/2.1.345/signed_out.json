@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/claude-reference.md (#auth-surface, #common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl, #transcript-death-certificate); captured 2026-12-11 from Claude Code 2.1.345 on an isolated home (HOME and CLAUDE_CONFIG_DIR in a fresh directory whose only setting was an apiKeyHelper that prints a placeholder key; no real login, key or account surface was read), an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default. Each probe_response is a claude auth status answer read the way RimZ reads it (the config directory, no key or token variable). The first was read with the helper configured, which Claude Code reports as a login (authMethod api_key_helper). One prompt then failed with authentication_failed after ten attempts, because the placeholder is not a key. The helper was then removed from the home's settings.json, the sign-out for this login method (claude auth logout leaves a helper login in place), and the second answer was read while the session was still open; /exit ended it. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-11T18:26:21Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "1ccc3bc663ae43e1",
+  "trim_stamp": "c3413f948d9b0187",
   "steps": [
     {
       "kind": "input",
@@ -268,9 +268,16 @@
           "session_id": "00000000-0000-4000-8000-000000037001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000037001.jsonl",
           "cwd": "/workspace/sample",
-          "hook_event_name": "SessionEnd"
+          "hook_event_name": "SessionEnd",
+          "reason": "prompt_input_exit"
         }
       }
+    },
+    {
+      "kind": "checkpoint",
+      "card_present": false,
+      "agent_row_count": 0,
+      "session_end_reason": "user_exit"
     }
   ]
 }

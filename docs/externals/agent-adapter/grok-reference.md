@@ -1051,6 +1051,7 @@ Mapping from each catalog observation element applicable to Grok to the upstream
 | `state.safety_outage_pauses` | no upstream surface ([Turn-end reports and notifications](#turn-end-reports-and-notifications)) | |
 | `state.side_question_isolated` | [Event catalog](#event-catalog), [`meta.json`](#metajson), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [Key slash commands](#key-slash-commands) | untested: not captured |
 | `state.live_permission_mode` | `permissionMode` ([Common input envelope](#common-input-envelope)) | `turn_ends` |
+| `state.session_end_reason` | `SessionEnd` `reason` ([Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications)) | `clean_exit` |
 | `live_figures.context_fill` | [Stdin JSON payload](#stdin-json-payload), [Execution and daemon-route behavior](#execution-and-daemon-route-behavior) | `context_fill` |
 | `live_figures.context_window_size` | [Stdin JSON payload](#stdin-json-payload), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite) | `context_fill` |
 | `live_figures.compaction_point_scale` | [Stdin JSON payload](#stdin-json-payload) | untested: not captured |
