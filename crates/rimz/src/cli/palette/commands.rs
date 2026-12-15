@@ -98,23 +98,19 @@ pub(super) struct CommandChord {
 #[derive(Clone)]
 struct KeymapIndex {
     by_argv: HashMap<Vec<String>, Vec<KeyBinding>>,
-    keys_help: Vec<KeyBinding>,
 }
 
 impl KeymapIndex {
     fn build(keymap: &RoomKeymap) -> Self {
         let mut by_argv: HashMap<Vec<String>, Vec<KeyBinding>> = HashMap::new();
-        let mut keys_help = Vec::new();
-        for (action_id, bindings) in registry::bindings_by_action(keymap) {
-            if action_id == "keys.help" {
-                keys_help.extend(bindings.iter().cloned());
-            }
+        for (_, bindings) in registry::bindings_by_action(keymap) {
             for binding in bindings {
                 let target = match &binding.runs {
                     ActionRuns::Rimz(cmd) => {
                         let owned: Vec<String> = cmd.iter().map(|s| (*s).to_owned()).collect();
                         strip_room_flags_owned(&owned)
                     }
+                    ActionRuns::KeysHelp => vec!["keys".to_owned()],
                     ActionRuns::Custom(args) => args.clone(),
                     _ => continue,
                 };
@@ -123,27 +119,15 @@ impl KeymapIndex {
                 }
             }
         }
-        Self { by_argv, keys_help }
+        Self { by_argv }
     }
 }
 
 impl CommandChord {
-    fn for_argv_indexed(index: &KeymapIndex, argv: &[String], run: RunKind) -> Self {
+    fn for_argv_indexed(index: &KeymapIndex, argv: &[String]) -> Self {
         let target = strip_room_flags_owned(argv);
-        let mut bindings = index.by_argv.get(&target).cloned().unwrap_or_default();
-        if run == RunKind::OpenKeys {
-            for binding in &index.keys_help {
-                let dup = bindings.iter().any(|existing| {
-                    existing.mode == binding.mode
-                        && existing.chord == binding.chord
-                        && existing.chord_path == binding.chord_path
-                });
-                if !dup {
-                    bindings.push(binding.clone());
-                }
-            }
-        }
-        Self::from_bindings(&bindings)
+        let bindings = index.by_argv.get(&target).map_or(&[][..], Vec::as_slice);
+        Self::from_bindings(bindings)
     }
 
     fn for_numbered_family_indexed(
@@ -604,7 +588,7 @@ impl CommandCatalogCache {
                 ),
                 None => (
                     None,
-                    CommandChord::for_argv_indexed(&index, &base.base_args, base.run),
+                    CommandChord::for_argv_indexed(&index, &base.base_args),
                 ),
             };
             rows.push(CatalogRowTemplate {
@@ -1134,8 +1118,7 @@ pub(super) fn build_command_entries(
     {
         let entry = parsed_line.entry;
         let display_args = strip_room_flags_for_entry(Some(entry), &parsed_line.canonical_args);
-        let chord =
-            CommandChord::for_argv_indexed(&cache.index, &display_args, parsed_line.effective_run);
+        let chord = CommandChord::for_argv_indexed(&cache.index, &display_args);
         let hist = exact_history.get(&display_args).copied().cloned();
         let label = entry.path.join(" ");
         let action = parsed_line.runnable_args().map(|args| Action {
@@ -1201,7 +1184,7 @@ pub(super) fn build_command_entries(
                         });
                     let base_args = strip_room_flags_for_entry(cat_entry, &action.args);
                     let chord = cache
-                        .map(|c| CommandChord::for_argv_indexed(&c.index, &base_args, run))
+                        .map(|c| CommandChord::for_argv_indexed(&c.index, &base_args))
                         .unwrap_or_default();
                     let target_addr = target_address_for_history(action_target);
                     let normalized =
@@ -1317,7 +1300,7 @@ pub(super) fn build_command_entries(
             let cmd_str = command_line(&item.argv);
             let label = cmd_str.strip_prefix("rimz ").unwrap_or(&cmd_str).to_owned();
             let run = effective_run_for_args(cat_entry, &item.argv);
-            let chord = CommandChord::for_argv_indexed(&cache.index, &item.argv, run);
+            let chord = CommandChord::for_argv_indexed(&cache.index, &item.argv);
             let full_args = command_args_with_session(Some(cat_entry), &item.argv, session);
             let missing_required = first_missing_required_for_args(cat_entry, &item.argv);
             let action = (missing_required.is_none() && run != RunKind::OpenNew).then(|| Action {
