@@ -234,20 +234,42 @@ fn read_dir_meta(dir: &Path) -> Result<crate::harness::workflow_script::Meta> {
         .map_err(|error| anyhow!("the workflow's script does not load: {error}"))
 }
 
+fn installed_with_origin_with_roots(
+    name: &str,
+    project_root: &Path,
+    config_root: &Path,
+    agents_home: &Path,
+    allow_repo: bool,
+) -> Result<Option<(PathBuf, bool)>> {
+    let Some(resolved) = resolve_installed_name_with_roots(
+        name,
+        project_root,
+        config_root,
+        agents_home,
+        allow_repo,
+    )?
+    else {
+        return Ok(None);
+    };
+    match crate::packs::find_script(&resolved.dir) {
+        Ok(Some(_)) => Ok(Some((resolved.dir, resolved.origin.is_repo()))),
+        Ok(None) => Ok(None),
+        Err(reason) => Err(anyhow!("{reason}")),
+    }
+}
+
 pub(super) fn installed_with_origin(
     name: &str,
     project_root: &Path,
     allow_repo: bool,
 ) -> Result<Option<(PathBuf, bool)>> {
-    Ok(resolve_installed_name_with_roots(
+    installed_with_origin_with_roots(
         name,
         project_root,
         &paths::rimz_home(),
         &paths::agents_home(),
         allow_repo,
-    )?
-    .filter(|resolved| crate::packs::require_script(&resolved.dir).is_ok())
-    .map(|resolved| (resolved.dir, resolved.origin.is_repo())))
+    )
 }
 
 fn path_in_tree(candidate: &Path, dir: &Path) -> bool {
@@ -1048,5 +1070,84 @@ mod tests {
             .expect("home ship workflow resolves");
         assert_eq!(machine.dir, home.join("workflows/ship"));
         assert!(!machine.origin.is_repo());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installed_with_origin_propagates_script_refusals_and_keeps_missing_none() {
+        use std::os::unix::fs::symlink;
+
+        let outer = tempfile::tempdir().unwrap();
+        let home = outer.path().join("home");
+        let project = outer.path().join("project");
+        let outside_js = outer.path().join("outside.js");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(&outside_js, "export default () => 'outside';\n").unwrap();
+
+        let escaping = home.join("workflows/home_escaping");
+        std::fs::create_dir_all(&escaping).unwrap();
+        symlink(&outside_js, escaping.join("workflow.js")).unwrap();
+
+        let dangling = home.join("workflows/home_dangling");
+        std::fs::create_dir_all(&dangling).unwrap();
+        symlink("missing.js", dangling.join("workflow.js")).unwrap();
+
+        let legacy = home.join("workflows/home_legacy");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("workflow.toml"), "name = 'legacy'\n").unwrap();
+
+        let empty = home.join("workflows/home_empty");
+        std::fs::create_dir_all(&empty).unwrap();
+
+        let good = home.join("workflows/home_good");
+        std::fs::create_dir_all(&good).unwrap();
+        std::fs::write(good.join("workflow.js"), "export default () => 1;\n").unwrap();
+
+        let actual: Vec<_> = [
+            "home_escaping",
+            "home_dangling",
+            "home_legacy",
+            "home_empty",
+            "absent",
+            "home_good",
+        ]
+        .into_iter()
+        .map(|name| {
+            let outcome = installed_with_origin_with_roots(name, &project, &home, &home, true)
+                .map_err(|error| format!("{error:#}"));
+            (name, outcome)
+        })
+        .collect();
+
+        let expected = vec![
+            (
+                "home_escaping",
+                Err(format!(
+                    "{} links outside the workflow's directory",
+                    escaping.join("workflow.js").display()
+                )),
+            ),
+            (
+                "home_dangling",
+                Err(format!(
+                    "{} links outside the workflow's directory",
+                    dangling.join("workflow.js").display()
+                )),
+            ),
+            (
+                "home_legacy",
+                Err(format!(
+                    "{} is a table-format workflow, a format RimZ no longer runs; write its steps as a \
+                     script in {} (`rimz workflow types` prints the globals a script calls)",
+                    legacy.join("workflow.toml").display(),
+                    legacy.join("workflow.js").display()
+                )),
+            ),
+            ("home_empty", Ok(None)),
+            ("absent", Ok(None)),
+            ("home_good", Ok(Some((good, false)))),
+        ];
+
+        assert_eq!(actual, expected);
     }
 }
