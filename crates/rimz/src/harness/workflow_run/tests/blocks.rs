@@ -2210,9 +2210,11 @@ fn replay_reader_refuses_escaping_symlinks_inside_repo_workflow_folder() {
     symlink(repo_wf.join("inner/ok.js"), repo_wf.join("in_link.js")).unwrap();
 
     let wf_dir = repo_wf.clone();
-    let reader = replay_reader(None, move |name| {
-        Ok((name == "ship").then(|| (wf_dir.clone(), true)))
-    });
+    let reader = replay_reader(
+        None,
+        crate::store::workflow_run::CopyTier::Doorway,
+        move |name, _allow_repo| Ok((name == "ship").then(|| (wf_dir.clone(), true))),
+    );
     let root_call = reader(&Calling {
         number: 1,
         parent: None,
@@ -2328,9 +2330,11 @@ fn repo_workflow_inline_script_child_stays_confined_to_parent_item() {
     assert_eq!(done["by_name"], "other-live", "{done:#}");
 
     let ship_dir = ship.clone();
-    let reader = replay_reader(None, move |name| {
-        Ok((name == "ship").then(|| (ship_dir.clone(), true)))
-    });
+    let reader = replay_reader(
+        None,
+        crate::store::workflow_run::CopyTier::Doorway,
+        move |name, _allow_repo| Ok((name == "ship").then(|| (ship_dir.clone(), true))),
+    );
     reader(&Calling {
         number: 1,
         parent: None,
@@ -2433,11 +2437,15 @@ fn replay_reader_refuses_escaping_workflow_js_symlink_for_name_target() {
     for from_repo in [true, false] {
         let escaped_dir = escaped.clone();
         let contained_dir = contained.clone();
-        let reader = replay_reader(None, move |name| match name {
-            "escaped" => Ok(Some((escaped_dir.clone(), from_repo))),
-            "contained" => Ok(Some((contained_dir.clone(), from_repo))),
-            _ => Ok(None),
-        });
+        let reader = replay_reader(
+            None,
+            crate::store::workflow_run::CopyTier::Doorway,
+            move |name, _allow_repo| match name {
+                "escaped" => Ok(Some((escaped_dir.clone(), from_repo))),
+                "contained" => Ok(Some((contained_dir.clone(), from_repo))),
+                _ => Ok(None),
+            },
+        );
         let err = reader(&Calling {
             number: 1,
             parent: None,
@@ -2710,4 +2718,138 @@ fn a_policy_refused_launch_fails_invalid_counted_catchable_and_marks_uncaught_en
         })
     ));
     assert!(!h.lines()[0].launch_refused);
+}
+
+#[test]
+fn nested_workflow_name_lookup_follows_caller_tier_in_run_and_replay() {
+    use super::super::files::replay_reader;
+    use crate::harness::block::WorkflowTarget;
+    use crate::harness::workflow_script::Calling;
+    use crate::store::workflow_run::CopyTier;
+
+    let h = Harness::new();
+    let machine_helper = h.workflow("machine-helper", "return 'machine'");
+    let repo_helper = h.workflow("repo-helper", "return 'repo'");
+    let machine_leaf = h.workflow("machine-leaf", "return 'machine-leaf'");
+    let repo_leaf = h.workflow("repo-leaf", "return 'repo-leaf'");
+    let machine_mid = h.workflow("machine-mid", "return await workflow({ name: 'leaf' })");
+    let machine_outer = h.workflow(
+        "machine-outer",
+        "const a = await workflow({ name: 'helper' })\n\
+         const b = await workflow({ path: 'sub.js' })\n\
+         const c = await workflow({ script: \"export default async () => await workflow({ name: 'helper' })\" })\n\
+         return [a, b, c]",
+    );
+    std::fs::write(
+        machine_outer.join("sub.js"),
+        module("return await workflow({ name: 'helper' })"),
+    )
+    .unwrap();
+    let repo_outer = h.workflow(
+        "repo-outer",
+        "const direct = await workflow({ name: 'helper' })\n\
+         const viaMachine = await workflow({ name: 'mid' })\n\
+         return [direct, viaMachine]",
+    );
+
+    h.fake.install("helper", &machine_helper);
+    h.fake.install_repo("helper", &repo_helper);
+    h.fake.install("leaf", &machine_leaf);
+    h.fake.install_repo("leaf", &repo_leaf);
+    h.fake.install("mid", &machine_mid);
+    h.fake.install("machine-outer", &machine_outer);
+    h.fake.install_repo("repo-outer", &repo_outer);
+
+    h.start(Origin::Name("machine-outer".to_owned()));
+    assert_eq!(h.done(), json!(["machine", "machine", "machine"]));
+
+    let h2 = Harness::new();
+    h2.fake.install("helper", &machine_helper);
+    h2.fake.install_repo("helper", &repo_helper);
+    h2.fake.install("leaf", &machine_leaf);
+    h2.fake.install_repo("leaf", &repo_leaf);
+    h2.fake.install("mid", &machine_mid);
+    h2.fake.install_repo("repo-outer", &repo_outer);
+    h2.start(Origin::Name("repo-outer".to_owned()));
+    assert_eq!(h2.done(), json!(["repo", "machine-leaf"]));
+
+    let lookup = {
+        let mh = machine_helper.clone();
+        let rh = repo_helper.clone();
+        let ml = machine_leaf.clone();
+        let rl = repo_leaf.clone();
+        let mm = machine_mid.clone();
+        move |name: &str, allow_repo: bool| match name {
+            "helper" => Ok(Some(if allow_repo {
+                (rh.clone(), true)
+            } else {
+                (mh.clone(), false)
+            })),
+            "leaf" => Ok(Some(if allow_repo {
+                (rl.clone(), true)
+            } else {
+                (ml.clone(), false)
+            })),
+            "mid" => Ok(Some((mm.clone(), false))),
+            _ => Ok(None),
+        }
+    };
+
+    let machine_reader = replay_reader(
+        Some(machine_outer.clone()),
+        CopyTier::Machine,
+        lookup.clone(),
+    );
+    let direct = machine_reader(&Calling {
+        number: 1,
+        parent: None,
+        target: WorkflowTarget::Name("helper"),
+        cwd: None,
+    })
+    .unwrap();
+    assert!(direct.text.contains("machine"), "{}", direct.text);
+    machine_reader(&Calling {
+        number: 2,
+        parent: None,
+        target: WorkflowTarget::Path("sub.js"),
+        cwd: None,
+    })
+    .unwrap();
+    let via_path = machine_reader(&Calling {
+        number: 3,
+        parent: Some(2),
+        target: WorkflowTarget::Name("helper"),
+        cwd: None,
+    })
+    .unwrap();
+    assert!(via_path.text.contains("machine"), "{}", via_path.text);
+
+    let doorway_reader = replay_reader(None, CopyTier::Doorway, lookup);
+    let doorway_helper = doorway_reader(&Calling {
+        number: 1,
+        parent: None,
+        target: WorkflowTarget::Name("helper"),
+        cwd: None,
+    })
+    .unwrap();
+    assert!(
+        doorway_helper.text.contains("repo"),
+        "{}",
+        doorway_helper.text
+    );
+    doorway_reader(&Calling {
+        number: 2,
+        parent: None,
+        target: WorkflowTarget::Name("mid"),
+        cwd: None,
+    })
+    .unwrap();
+    let mid_leaf = doorway_reader(&Calling {
+        number: 3,
+        parent: Some(2),
+        target: WorkflowTarget::Name("leaf"),
+        cwd: None,
+    })
+    .unwrap();
+    assert!(mid_leaf.text.contains("machine-leaf"), "{}", mid_leaf.text);
 }

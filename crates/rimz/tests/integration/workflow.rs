@@ -3907,11 +3907,18 @@ fn workflow_step_failure_names_held_refusal_once() {
         "held_wf",
         &workflow_script("held_wf", "Held child", None, "return 1"),
     );
-    install(
-        &env,
+    install_repo_workflow(
+        &env.project_root,
         "caller",
-        "await workflow({ name: 'held_wf' })\nreturn 1",
+        &workflow_script(
+            "caller",
+            "Granted repo caller",
+            None,
+            "await workflow({ name: 'held_wf' })\nreturn 1",
+        ),
     );
+    let grant_caller = command(&env, &["trust", "grant", "workflow:caller"]);
+    assert!(grant_caller.status.success(), "{}", text(&grant_caller));
 
     let id = start(&env, "caller");
     let (code, waited) = wait(&env, &id, "60s");
@@ -3931,5 +3938,278 @@ fn workflow_step_failure_names_held_refusal_once() {
         reason.matches("repository item workflow:held_wf").count(),
         1,
         "stored workflow step failure must not duplicate the refusal text: {reason}"
+    );
+}
+
+#[test]
+fn home_and_pack_workflow_name_calls_isolate_from_repo_across_run_and_try() {
+    let env = room();
+    install_workflow_pack(
+        &env,
+        &[(
+            "crew",
+            &[
+                (
+                    "pack_helper",
+                    &workflow_script("pack_helper", "Pack helper", None, "return 'pack-helper'"),
+                ),
+                (
+                    "pack_outer",
+                    &workflow_script(
+                        "pack_outer",
+                        "Pack outer",
+                        None,
+                        "const direct = await workflow({ name: 'helper' })\n\
+                         const viaScript = await workflow({ script: \"export const meta = { name: 's', description: 's' }\\nexport default async function () { return await workflow({ name: 'helper' }) }\" })\n\
+                         return [direct, viaScript]",
+                    ),
+                ),
+            ],
+        )],
+    );
+    let pack_root = rimz::packs::resolve(&env.agents_home())
+        .packs
+        .into_iter()
+        .find(|pack| pack.name.as_str() == "crew")
+        .expect("installed crew pack")
+        .root;
+    let pack_outer_dir = pack_root.join("workflows/pack_outer");
+    fs::write(
+        pack_outer_dir.join("sub.js"),
+        workflow_script(
+            "pack_sub",
+            "Pack path wrapper",
+            None,
+            "return await workflow({ name: 'helper' })",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        pack_outer_dir.join("workflow.js"),
+        workflow_script(
+            "pack_outer",
+            "Pack outer",
+            None,
+            "const direct = await workflow({ name: 'helper' })\n\
+             const viaPath = await workflow({ path: './sub.js' })\n\
+             const viaScript = await workflow({ script: \"export const meta = { name: 's', description: 's' }\\nexport default async function () { return await workflow({ name: 'helper' }) }\" })\n\
+             return [direct, viaPath, viaScript]",
+        ),
+    )
+    .unwrap();
+
+    install(&env, "helper", "return 'home-helper'");
+    let home_outer_dir = env.rimz_home().join("workflows/home_outer");
+    install(
+        &env,
+        "home_outer",
+        "const direct = await workflow({ name: 'helper' })\n\
+         const viaPath = await workflow({ path: './sub.js' })\n\
+         const viaScript = await workflow({ script: \"export const meta = { name: 's', description: 's' }\\nexport default async function () { return await workflow({ name: 'helper' }) }\" })\n\
+         const packChild = await workflow({ name: 'pack_helper' })\n\
+         return [direct, viaPath, viaScript, packChild]",
+    );
+    fs::write(
+        home_outer_dir.join("sub.js"),
+        workflow_script(
+            "home_sub",
+            "Home path wrapper",
+            None,
+            "return await workflow({ name: 'helper' })",
+        ),
+    )
+    .unwrap();
+    install(
+        &env,
+        "home_repo_only",
+        "return await workflow({ name: 'repo_only' })",
+    );
+
+    install_repo_workflow(
+        &env.project_root,
+        "helper",
+        &workflow_script("helper", "Repo helper", None, "return 'repo-helper'"),
+    );
+    install_repo_workflow(
+        &env.project_root,
+        "pack_helper",
+        &workflow_script(
+            "pack_helper",
+            "Repo pack helper",
+            None,
+            "return 'repo-pack-helper'",
+        ),
+    );
+    install_repo_workflow(
+        &env.project_root,
+        "repo_only",
+        &workflow_script("repo_only", "Repo only", None, "return 'repo-only'"),
+    );
+    install_repo_workflow(
+        &env.project_root,
+        "repo_outer",
+        &workflow_script(
+            "repo_outer",
+            "Repo outer",
+            None,
+            "return await workflow({ name: 'helper' })",
+        ),
+    );
+    let doorway = env.project_root.join("doorway.js");
+    fs::write(
+        &doorway,
+        workflow_script(
+            "doorway",
+            "Doorway script",
+            None,
+            "return await workflow({ name: 'helper' })",
+        ),
+    )
+    .unwrap();
+
+    let run_done = |target: &str| {
+        let id = start(&env, target);
+        let (code, waited) = wait(&env, &id, "60s");
+        assert_eq!(code, Some(0), "{target}: {waited}");
+        show(&env, &id)["run"]["ending"]["returned"].clone()
+    };
+
+    assert_eq!(
+        run_done("home_outer"),
+        json!(["home-helper", "home-helper", "home-helper", "pack-helper"])
+    );
+    assert_eq!(
+        run_done("pack_outer"),
+        json!(["home-helper", "home-helper", "home-helper"])
+    );
+
+    let missing_id = start(&env, "home_repo_only");
+    let (code, waited) = wait(&env, &missing_id, "60s");
+    assert_eq!(code, Some(1), "{waited}");
+    let missing_reason = show(&env, &missing_id)["record"]["ended"]["ending"]["reason"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        missing_reason.contains("no installed workflow is named `repo_only`")
+            && !missing_reason.contains("rimz trust grant"),
+        "{missing_reason}"
+    );
+
+    let doorway_held_id = start(&env, &doorway.to_string_lossy());
+    let (code, waited) = wait(&env, &doorway_held_id, "60s");
+    assert_eq!(code, Some(1), "{waited}");
+    let doorway_held_reason = show(&env, &doorway_held_id)["record"]["ended"]["ending"]["reason"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        doorway_held_reason.contains("rimz trust grant workflow:helper"),
+        "{doorway_held_reason}"
+    );
+
+    let try_home_held = command(
+        &env,
+        &["workflow", "try", &home_outer_dir.to_string_lossy()],
+    );
+    let try_home_held_out = text(&try_home_held);
+    assert!(
+        try_home_held.status.success()
+            && try_home_held_out.contains(
+                "returns [\"home-helper\",\"home-helper\",\"home-helper\",\"pack-helper\"]"
+            ),
+        "{try_home_held_out}"
+    );
+
+    let try_pack_held = command(
+        &env,
+        &["workflow", "try", &pack_outer_dir.to_string_lossy()],
+    );
+    let try_pack_held_out = text(&try_pack_held);
+    assert!(
+        try_pack_held.status.success()
+            && try_pack_held_out
+                .contains("returns [\"home-helper\",\"home-helper\",\"home-helper\"]"),
+        "{try_pack_held_out}"
+    );
+
+    let try_doorway_held = command(&env, &["workflow", "try", &doorway.to_string_lossy()]);
+    let try_doorway_held_out = text(&try_doorway_held);
+    assert!(
+        try_doorway_held.status.success()
+            && try_doorway_held_out.contains("rimz trust grant workflow:helper"),
+        "{try_doorway_held_out}"
+    );
+
+    let granted = command(&env, &["trust", "grant"]);
+    assert!(granted.status.success(), "{}", text(&granted));
+
+    assert_eq!(
+        run_done("home_outer"),
+        json!(["home-helper", "home-helper", "home-helper", "pack-helper"])
+    );
+    assert_eq!(
+        run_done("pack_outer"),
+        json!(["home-helper", "home-helper", "home-helper"])
+    );
+    let granted_missing_id = start(&env, "home_repo_only");
+    let (code, waited) = wait(&env, &granted_missing_id, "60s");
+    assert_eq!(code, Some(1), "{waited}");
+    let granted_missing_reason =
+        show(&env, &granted_missing_id)["record"]["ended"]["ending"]["reason"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    assert!(
+        granted_missing_reason.contains("no installed workflow is named `repo_only`"),
+        "{granted_missing_reason}"
+    );
+
+    assert_eq!(run_done("repo_outer"), json!("repo-helper"));
+    assert_eq!(run_done(&doorway.to_string_lossy()), json!("repo-helper"));
+
+    let try_home_granted = command(
+        &env,
+        &["workflow", "try", &home_outer_dir.to_string_lossy()],
+    );
+    let try_home_granted_out = text(&try_home_granted);
+    assert!(
+        try_home_granted.status.success()
+            && try_home_granted_out.contains(
+                "returns [\"home-helper\",\"home-helper\",\"home-helper\",\"pack-helper\"]"
+            ),
+        "{try_home_granted_out}"
+    );
+
+    let try_pack_granted = command(
+        &env,
+        &["workflow", "try", &pack_outer_dir.to_string_lossy()],
+    );
+    let try_pack_granted_out = text(&try_pack_granted);
+    assert!(
+        try_pack_granted.status.success()
+            && try_pack_granted_out
+                .contains("returns [\"home-helper\",\"home-helper\",\"home-helper\"]"),
+        "{try_pack_granted_out}"
+    );
+
+    let repo_outer_dir = env.project_root.join(".rimz/workflows/repo_outer");
+    let try_repo_granted = command(
+        &env,
+        &["workflow", "try", &repo_outer_dir.to_string_lossy()],
+    );
+    let try_repo_granted_out = text(&try_repo_granted);
+    assert!(
+        try_repo_granted.status.success()
+            && try_repo_granted_out.contains("returns \"repo-helper\""),
+        "{try_repo_granted_out}"
+    );
+
+    let try_doorway_granted = command(&env, &["workflow", "try", &doorway.to_string_lossy()]);
+    let try_doorway_granted_out = text(&try_doorway_granted);
+    assert!(
+        try_doorway_granted.status.success()
+            && try_doorway_granted_out.contains("returns \"repo-helper\""),
+        "{try_doorway_granted_out}"
     );
 }
