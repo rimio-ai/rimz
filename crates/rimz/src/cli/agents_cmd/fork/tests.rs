@@ -690,7 +690,7 @@ fn fork_validation_inherits_the_callers_automation_not_the_sources() {
                         workflow: "nightly".into(),
                         step: "shell".into(),
                         depth: Some(2),
-                        tier: None,
+                        tier: Some(rimz::agents::WorkflowTier::Doorway),
                     })
                 );
             }
