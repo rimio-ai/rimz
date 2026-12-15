@@ -13,9 +13,10 @@ use serde_json::Value;
 
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookCoverage, HookInstallSupport, LifecycleAnnotations, LocalSessionDiscovery,
-    NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation, RemoteControlCapability,
-    RequestStartRecord, ThreadKey, ToolClassification, TurnLifecycleReadiness, UserCoverage,
+    DecoderObservations, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
+    RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
+    TurnLifecycleReadiness, UserCoverage,
 };
 use super::hook_types::{HookEventSpec, SessionSource, decode_catalog_hook};
 use super::lifecycle::{AskKind, LifecycleSignal, ToolEffect};
@@ -97,6 +98,16 @@ static QODER_DESCRIPTOR: AgentSpec = AgentSpec {
             background_sessions: false,
         },
         request_start_record: RequestStartRecord::Unrecorded,
+        observations: DecoderObservations {
+            pre_tool_activity: true,
+            plan_approval_ask: true,
+            question_ask: true,
+            queued_questions: false,
+            native_child_lifecycle: true,
+            native_child_cost: false,
+            background_shells: false,
+            background_scripts: false,
+        },
     },
     coverage: CoverageAnnotations {
         turn_lifecycle: ConcernCoverage::Wired {

@@ -39,7 +39,7 @@ use super::answer::{DecisionOffer, DecisionOption, StaticAnswerStep};
 use super::context::reading::{ChannelReadingShape, ContextReadingShape, OccupancyMeasure};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    DecoderObservations, HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
     LocalSessionDiscovery, NativeLifecycleSignals, PlanCapacities, PlanCapacity, PlanLabel,
     RealtimeCostReconciliation, RemoteControlCapability, RequestStartRecord, SamePaneSessionPolicy,
     ThreadKey, ToolClassification, TurnLifecycleReadiness, UserCoverage,
@@ -284,6 +284,16 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
             background_sessions: false,
         },
         request_start_record: RequestStartRecord::Unrecorded,
+        observations: DecoderObservations {
+            pre_tool_activity: true,
+            plan_approval_ask: false,
+            question_ask: true,
+            queued_questions: false,
+            native_child_lifecycle: true,
+            native_child_cost: false,
+            background_shells: true,
+            background_scripts: false,
+        },
     },
     coverage: ANTIGRAVITY_COVERAGE,
     user_coverage: ANTIGRAVITY_USER_COVERAGE,

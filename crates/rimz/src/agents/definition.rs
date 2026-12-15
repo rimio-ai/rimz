@@ -2332,6 +2332,23 @@ pub struct Capabilities {
     /// Whether the provider records each turn's model request as it starts, which the
     /// sidebar reads to tell a turn that reached the model from one held in the pane.
     pub request_start_record: RequestStartRecord,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read by test-only support_catalog")
+    )]
+    pub(in crate::agents) observations: DecoderObservations,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::agents) struct DecoderObservations {
+    pub(in crate::agents) pre_tool_activity: bool,
+    pub(in crate::agents) plan_approval_ask: bool,
+    pub(in crate::agents) question_ask: bool,
+    pub(in crate::agents) queued_questions: bool,
+    pub(in crate::agents) native_child_lifecycle: bool,
+    pub(in crate::agents) native_child_cost: bool,
+    pub(in crate::agents) background_shells: bool,
+    pub(in crate::agents) background_scripts: bool,
 }
 
 /// Whether an adapter reports session start and turn boundaries so RimZ can

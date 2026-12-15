@@ -85,6 +85,16 @@ static MINIMAX_SPEC: AgentSpec = AgentSpec {
             background_sessions: false,
         },
         request_start_record: RequestStartRecord::Unrecorded,
+        observations: DecoderObservations {
+            pre_tool_activity: true,
+            plan_approval_ask: false,
+            question_ask: false,
+            queued_questions: false,
+            native_child_lifecycle: false,
+            native_child_cost: false,
+            background_shells: false,
+            background_scripts: false,
+        },
     },
     coverage: CoverageAnnotations {
         turn_lifecycle: ConcernCoverage::Wired {

@@ -73,7 +73,7 @@ use super::context::AgentContext;
 use super::context::reading::{ChannelReadingShape, ContextReadingShape};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    DecoderObservations, HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
     LocalSessionDiscovery, NativeLifecycleSignals, PlanCapacities, PlanCapacity, PlanLabel,
     RealtimeCostReconciliation, RemoteControlCapability, RequestStartRecord, ThreadKey,
     ToolClassification, TurnLifecycleReadiness, UserCoverage,
@@ -238,6 +238,16 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
             background_sessions: true,
         },
         request_start_record: RequestStartRecord::Unrecorded,
+        observations: DecoderObservations {
+            pre_tool_activity: true,
+            plan_approval_ask: true,
+            question_ask: true,
+            queued_questions: true,
+            native_child_lifecycle: true,
+            native_child_cost: false,
+            background_shells: false,
+            background_scripts: false,
+        },
     },
     coverage: CODEX_COVERAGE,
     user_coverage: CODEX_USER_COVERAGE,
