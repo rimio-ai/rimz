@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::io;
 use std::process::{Command, ExitStatus};
 use std::thread;
@@ -100,7 +101,7 @@ pub(super) struct OutputViewState {
     pub(super) args: Vec<String>,
     pub(super) records_history: bool,
     pub(super) stream_follow_default: bool,
-    pub(super) lines: Vec<String>,
+    pub(super) lines: VecDeque<String>,
     pub(super) dropped_lines: u64,
     pub(super) status: OutputStatus,
     pub(super) wrap: bool,
@@ -147,7 +148,7 @@ impl OutputViewState {
             args,
             records_history,
             stream_follow_default,
-            lines: Vec::new(),
+            lines: VecDeque::new(),
             dropped_lines: 0,
             status: OutputStatus::Running {
                 elapsed: Duration::ZERO,
@@ -429,7 +430,7 @@ impl OutputViewState {
 
     #[cfg(test)]
     pub(super) fn set_lines_for_test(&mut self, lines: Vec<String>, dropped_lines: u64) {
-        self.lines = lines;
+        self.lines = lines.into();
         self.dropped_lines = dropped_lines;
         self.recompute_matches();
     }
@@ -715,38 +716,17 @@ fn poll_into_locked<'a>(
     }
 
     if rev != *last_revision || outcome.is_some() {
-        let current_dropped = out.dropped_lines();
-        let current_len = out.len();
-        let current_total = current_dropped.saturating_add(current_len as u64);
-        if current_dropped == view.dropped_lines
-            && current_total >= *seen_total
-            && (current_total - *seen_total) as usize <= current_len
-        {
-            let new_count = (current_total - *seen_total) as usize;
-            if new_count > 0 {
-                let start = current_len - new_count;
-                for idx in start..current_len {
-                    if let Some(raw) = out.line(idx) {
-                        view.lines.push(sanitize_output_line(raw));
-                    }
-                }
-                changed = true;
-            }
-        } else {
-            let (head, tail) = out.as_slices();
-            view.lines.clear();
-            view.lines.reserve(head.len() + tail.len());
-            for raw in head.iter().chain(tail.iter()) {
-                view.lines.push(sanitize_output_line(raw));
-            }
-            view.dropped_lines = current_dropped;
+        if sync_output_lines(
+            view,
+            seen_total,
+            out.dropped_lines(),
+            out.len(),
+            |idx| out.line(idx),
+            sanitize_output_line,
+        ) {
             changed = true;
         }
-        *seen_total = current_total;
         *last_revision = rev;
-        if changed && (view.find_active || !view.matches.is_empty()) {
-            view.recompute_matches();
-        }
     }
 
     if let Some(end) = outcome {
@@ -795,6 +775,122 @@ fn poll_into_locked<'a>(
         canceling,
     };
     (changed, false)
+}
+
+pub(super) fn sync_output_lines<'a>(
+    view: &mut OutputViewState,
+    seen_total: &mut u64,
+    current_dropped: u64,
+    current_len: usize,
+    line_at: impl Fn(usize) -> Option<&'a str>,
+    mut sanitize: impl FnMut(&str) -> String,
+) -> bool {
+    let current_total = current_dropped.saturating_add(current_len as u64);
+    let prev_dropped = view.dropped_lines;
+    let prev_len = view.lines.len();
+    let expected_total = prev_dropped.saturating_add(prev_len as u64);
+    let text_width = view.text_width();
+    let prev_prefix = usize::from(prev_dropped > 0);
+    let next_prefix = usize::from(current_dropped > 0);
+
+    let mut changed = false;
+    let mut evicted_count = 0usize;
+
+    if current_dropped >= prev_dropped
+        && current_total >= *seen_total
+        && *seen_total == expected_total
+        && (current_dropped - prev_dropped) < prev_len as u64
+    {
+        let evict = (current_dropped - prev_dropped) as usize;
+        let kept = prev_len - evict;
+        if kept <= current_len {
+            let mut dropped_visual_rows = 0usize;
+            for _ in 0..evict {
+                if let Some(evicted) = view.lines.pop_front() {
+                    dropped_visual_rows += if view.wrap {
+                        wrapped_row_count(&evicted, text_width)
+                    } else {
+                        1
+                    };
+                }
+            }
+            evicted_count = evict;
+            if evict > 0 {
+                view.dropped_lines = current_dropped;
+                if !view.follow {
+                    view.scroll.offset = view
+                        .scroll
+                        .offset
+                        .saturating_add(next_prefix)
+                        .saturating_sub(prev_prefix)
+                        .saturating_sub(dropped_visual_rows);
+                }
+                changed = true;
+            }
+            let new_count = current_len - kept;
+            if new_count > 0 {
+                view.lines.reserve(new_count);
+                for idx in kept..current_len {
+                    if let Some(raw) = line_at(idx) {
+                        view.lines.push_back(sanitize(raw));
+                    }
+                }
+                changed = true;
+            }
+        } else {
+            reset_output_lines(view, current_dropped, current_len, &line_at, &mut sanitize);
+            changed = true;
+        }
+    } else if current_dropped == prev_dropped
+        && current_total >= *seen_total
+        && (current_total - *seen_total) as usize <= current_len
+    {
+        let new_count = (current_total - *seen_total) as usize;
+        if new_count > 0 {
+            let start = current_len - new_count;
+            view.lines.reserve(new_count);
+            for idx in start..current_len {
+                if let Some(raw) = line_at(idx) {
+                    view.lines.push_back(sanitize(raw));
+                }
+            }
+            changed = true;
+        }
+    } else {
+        reset_output_lines(view, current_dropped, current_len, &line_at, &mut sanitize);
+        changed = true;
+    }
+
+    *seen_total = current_total;
+    if changed && (view.find_active || !view.matches.is_empty()) {
+        if evicted_count > 0 && !view.matches.is_empty() {
+            let dropped_matches = view.matches.partition_point(|m| m.line_idx < evicted_count);
+            view.current_match = view.current_match.saturating_sub(dropped_matches);
+        }
+        view.recompute_matches();
+    }
+    changed
+}
+
+fn reset_output_lines<'a>(
+    view: &mut OutputViewState,
+    current_dropped: u64,
+    current_len: usize,
+    line_at: &impl Fn(usize) -> Option<&'a str>,
+    sanitize: &mut impl FnMut(&str) -> String,
+) {
+    let had_lines = !view.lines.is_empty() || view.dropped_lines > 0;
+    view.lines.clear();
+    view.lines.reserve(current_len);
+    for idx in 0..current_len {
+        if let Some(raw) = line_at(idx) {
+            view.lines.push_back(sanitize(raw));
+        }
+    }
+    view.dropped_lines = current_dropped;
+    if !view.follow && had_lines {
+        view.scroll.offset = 0;
+    }
 }
 
 pub(super) struct RunningAct {
@@ -1455,7 +1551,7 @@ fn match_display_cols(line: &str, matched: &FindMatch) -> (usize, usize) {
     (start, end)
 }
 
-fn find_matches(lines: &[String], query: &str) -> Vec<FindMatch> {
+fn find_matches(lines: &VecDeque<String>, query: &str) -> Vec<FindMatch> {
     if query.is_empty() {
         return Vec::new();
     }

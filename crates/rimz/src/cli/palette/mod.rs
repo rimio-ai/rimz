@@ -465,7 +465,8 @@ fn loop_poll_timeout(loader: &LaunchLoader, launching: bool, preview_busy: bool)
     let mut timeout = loader.poll_timeout(EVENT_POLL);
     if launching {
         timeout = timeout.min(crate::cli::spinner::SPINNER_TICK);
-    } else if preview_busy {
+    }
+    if preview_busy {
         timeout = timeout.min(LAUNCH_POLL_INTERVAL);
     }
     timeout
