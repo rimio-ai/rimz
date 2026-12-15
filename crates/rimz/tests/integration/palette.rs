@@ -1490,7 +1490,7 @@ fn palette_quick_settings_write_config_and_offer_reload() {
     std::thread::sleep(Duration::from_millis(50));
     terminal.write(b"\r");
     let theme_saved = wait("theme saved notice", &|screen| {
-        screen.contains("✓ theme.scheme = \"Catppuccin Mocha\"")
+        screen.contains("✓ Theme Catppuccin Mocha · sidebars repaint within 2 s")
             && !screen.contains("Theme › scheme:")
     });
     assert!(
@@ -1519,7 +1519,7 @@ fn palette_quick_settings_write_config_and_offer_reload() {
     std::thread::sleep(Duration::from_millis(50));
     terminal.write(b"\r");
     let reload_offered = wait("room style saved and reload offered", &|screen| {
-        screen.contains("✓ room.style = \"rimz\" · open rooms rebind on reload")
+        screen.contains("✓ Room style rimz · open rooms rebind on reload")
             && screen.contains("↻ reload")
             && screen.contains("$ rimz reload")
     });

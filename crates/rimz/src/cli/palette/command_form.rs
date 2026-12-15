@@ -35,6 +35,23 @@ pub(super) fn is_negated_half(arg: &ArgSpec) -> bool {
             .is_some_and(|long| long.starts_with("no-"))
 }
 
+fn failed_completer_type_hint(entry: &CatalogEntry, arg_id: &str) -> String {
+    let field_label = entry
+        .args
+        .iter()
+        .find(|arg| arg.id == arg_id)
+        .map_or_else(|| arg_id.replace('_', "-"), arg_field_label);
+    let article = if matches!(
+        field_label.chars().next(),
+        Some('a' | 'e' | 'i' | 'o' | 'u' | 'A' | 'E' | 'I' | 'O' | 'U')
+    ) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("type {article} {field_label}")
+}
+
 pub(super) fn arg_field_label(arg: &ArgSpec) -> String {
     if arg.domain == Domain::Passthrough {
         return "also".to_owned();
@@ -947,29 +964,34 @@ pub(super) fn build_command_form(
         .filter(|a| a.domain == Domain::Flag && !is_session_name_arg(a))
         .collect();
     if !bool_flags.is_empty() {
+        let total = bool_flags.len();
         let set_flags: Vec<String> = bool_flags
             .iter()
             .filter(|a| extracted.flags.contains(&a.id))
             .map(|a| arg_flag_text(a))
             .collect();
-        let unset_count = bool_flags.len().saturating_sub(set_flags.len());
         let segments = if set_flags.is_empty() {
             vec![FormSegment {
-                text: "none set".to_owned(),
+                text: format!("none of {total} set"),
                 tone: FormTone::Muted,
             }]
         } else {
-            vec![FormSegment {
-                text: set_flags.join(" "),
-                tone: FormTone::Body,
-            }]
+            vec![
+                FormSegment {
+                    text: set_flags.join(" "),
+                    tone: FormTone::Body,
+                },
+                FormSegment {
+                    text: format!(" ({} of {total})", set_flags.len()),
+                    tone: FormTone::Muted,
+                },
+            ]
         };
-        let mark = (unset_count > 0).then(|| format!("{unset_count} more"));
         rows.push(CommandFormRow {
             id: CommandFormFieldId::Flags,
             label: "flags".to_owned(),
             segments,
-            mark,
+            mark: None,
             mark_faint: true,
         });
     }
@@ -1153,13 +1175,18 @@ fn build_strip_summary(
                 .get(&arg.id)
                 .copied()
                 .unwrap_or(NegatableState::Default);
-            if state != NegatableState::Default || is_active {
-                let s = match state {
-                    NegatableState::Default => "default",
-                    NegatableState::On => "on",
-                    NegatableState::Off => "off",
-                };
-                let piece = format!("{} {s}", arg_flag_text(arg));
+            let piece = match state {
+                NegatableState::Default if is_active => Some(arg_flag_text(arg)),
+                NegatableState::Default => None,
+                NegatableState::On => Some(arg_flag_text(arg)),
+                NegatableState::Off => Some(
+                    arg.negation_pair
+                        .as_deref()
+                        .and_then(|nid| entry.args.iter().find(|a| a.id == nid))
+                        .map_or_else(|| format!("--no-{}", arg_field_label(arg)), arg_flag_text),
+                ),
+            };
+            if let Some(piece) = piece {
                 parts.push(if is_active {
                     format!("[{piece}]")
                 } else {
@@ -1186,19 +1213,24 @@ fn build_strip_summary(
         if let Some(vals) = extracted.values.get(&arg.id)
             && !vals.is_empty()
         {
-            let piece = vals.join(" ");
+            let joined = vals.join(" ");
+            let piece = if arg.positional_index.is_some() {
+                joined
+            } else {
+                format!("{} {joined}", arg_flag_text(arg))
+            };
             parts.push(if is_active {
                 format!("[{piece}]")
             } else {
                 piece
             });
         } else if is_active {
-            let piece = arg.default.clone().unwrap_or_else(|| arg_field_label(arg));
+            let piece = if arg.positional_index.is_some() {
+                arg_field_label(arg)
+            } else {
+                arg_flag_text(arg)
+            };
             parts.push(format!("[{piece}]"));
-        } else if active_field.is_some()
-            && let Some(def) = arg.default.as_deref()
-        {
-            parts.push(def.to_owned());
         }
     }
 
@@ -1217,19 +1249,6 @@ fn build_strip_summary(
         }
     } else if active_field == Some(&CommandFormFieldId::Flags) {
         parts.push("[flags]".to_owned());
-    } else if active_field.is_some()
-        && let Some(first_bool) = entry
-            .args
-            .iter()
-            .find(|a| a.domain == Domain::Flag && !is_session_name_arg(a))
-        && entry
-            .args
-            .iter()
-            .filter(|a| a.domain == Domain::Flag && !is_session_name_arg(a))
-            .count()
-            == 1
-    {
-        parts.push(format!("{} off", arg_flag_text(first_bool)));
     }
 
     (!parts.is_empty()).then(|| parts.join(" · "))
@@ -2160,14 +2179,17 @@ pub(super) fn build_command_picker_view(
                         text_prompt: None,
                     }
                 }
-                CompleterLoadState::Failed(err) => CommandPickerView {
-                    heading,
-                    heading_right: None,
-                    count: 0,
-                    rows: Vec::new(),
-                    empty_message: Some((format!("✗ worktrees: {err}"), true)),
-                    text_prompt: None,
-                },
+                CompleterLoadState::Failed(err) => {
+                    let hint = failed_completer_type_hint(field.entry, arg_id);
+                    CommandPickerView {
+                        heading,
+                        heading_right: None,
+                        count: 0,
+                        rows: Vec::new(),
+                        empty_message: Some((format!("✗ worktrees: {err} · {hint}"), true)),
+                        text_prompt: None,
+                    }
+                }
                 CompleterLoadState::Ready(candidates) => {
                     let mut rows = Vec::new();
                     let visible_candidates: Vec<&CompleteCandidate> =
@@ -2243,14 +2265,17 @@ pub(super) fn build_command_picker_view(
                     empty_message: slow.then(|| (format!("reading {label}…"), false)),
                     text_prompt: None,
                 },
-                CompleterLoadState::Failed(err) => CommandPickerView {
-                    heading,
-                    heading_right: None,
-                    count: 0,
-                    rows: Vec::new(),
-                    empty_message: Some((format!("✗ {label}: {err}"), true)),
-                    text_prompt: None,
-                },
+                CompleterLoadState::Failed(err) => {
+                    let hint = failed_completer_type_hint(field.entry, arg_id);
+                    CommandPickerView {
+                        heading,
+                        heading_right: None,
+                        count: 0,
+                        rows: Vec::new(),
+                        empty_message: Some((format!("✗ {label}: {err} · {hint}"), true)),
+                        text_prompt: None,
+                    }
+                }
                 CompleterLoadState::Ready(candidates) => {
                     let mut rows = Vec::new();
                     for item in candidates.iter().filter(|c| !c.hidden) {

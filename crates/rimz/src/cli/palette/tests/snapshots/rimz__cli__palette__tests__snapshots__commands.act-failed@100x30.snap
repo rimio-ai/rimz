@@ -9,16 +9,16 @@ expression: buffer_text(&buffer)
   pane focus           Jump to a pane                     │ Compact an agent's context at its next
   agents logs -n 40    Show the messages to and from on…  │ turn boundary, or now with `--hard`
   agents show          Show one agent card                │ ───────────────────────────────────────
-  pane capture         Print what a pane shows right now  │   refere… @level-kernel#root
-▶ agents compact       Compact an agent's context at it…  │   instru… default
-  agents restart       Stop an agent and relaunch it in…  │   flags   none set               2 more
-  agents stop          Stop a supervised run or close a…  │ ───────────────────────────────────────
- SETTINGS                                                 │   target  @level-kernel · claude
-  Theme                TokyoNight Night · default         │           ⢿ working
-  Theme style          default                            │   then    Condenses @level-kernel's
-  Colour depth         auto · default                     │           context window now.
-  Sidebar width        auto · default                     │   key     none bound
-  Card density         auto · default                     │
+  pane capture         Print what a pane shows right now  │   reference   @level-kernel#root
+▶ agents compact       Compact an agent's context at it…  │               claude · ⢿ working
+  agents restart       Stop an agent and relaunch it in…  │   instruction default
+  agents stop          Stop a supervised run or close a…  │   flags       none of 2 set
+ SETTINGS                                                 │ ───────────────────────────────────────
+  Theme                TokyoNight Night · default         │   then        Compacts @level-kernel's
+  Theme style          default                            │               context at its next turn
+  Colour depth         auto · default                     │               boundary, or now if it is
+  Sidebar width        auto · default                     │               idle.
+  Card density         auto · default                     │   key         none bound
   Pets                 off · default                      │
   Room style           native · default                   │
   Keymap               rimz · unused under native         │

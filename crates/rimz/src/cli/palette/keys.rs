@@ -385,13 +385,32 @@ pub(super) fn classify_key_argv(argv: &[String], load_catalog: bool) -> Option<K
     classify_stripped_key_argv(&stripped, load_catalog)
 }
 
+fn compact_resolver_notice(raw: &str) -> String {
+    let trimmed = raw
+        .strip_suffix("; binding ignored")
+        .or_else(|| raw.strip_suffix("; bindings ignored"))
+        .or_else(|| raw.strip_suffix("; ignored"))
+        .unwrap_or(raw);
+    if let Some(rest) = trimmed.strip_prefix("keys.bind.")
+        && let Some((mode, after_dot)) = rest.split_once('.')
+        && let Some((chord_part, reason)) = after_dot.split_once(": ")
+    {
+        let chord = chord_part
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(chord_part);
+        return format!("{chord} ({mode}): {reason}");
+    }
+    trimmed.to_owned()
+}
+
 pub(super) fn format_resolver_notice(notices: &[String]) -> Option<String> {
-    let first = notices.first()?;
+    let first = compact_resolver_notice(notices.first()?);
     let extra = notices.len().saturating_sub(1);
     if extra == 0 {
-        Some(first.clone())
+        Some(first)
     } else {
-        Some(format!("{first} +{extra} more: rimz doctor"))
+        Some(format!("{first} · +{extra} more: rimz doctor"))
     }
 }
 
@@ -928,6 +947,14 @@ fn sidebar_has_digit_card_slots(entries: &[SidebarEntry]) -> bool {
     digits.into_iter().all(|present| present)
 }
 
+fn sentence_case(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
 fn build_sidebar_rows(
     sidebar_entries: &[SidebarEntry],
     by_action: &BTreeMap<String, Vec<KeyBinding>>,
@@ -1012,7 +1039,7 @@ fn build_sidebar_rows(
             full_chord_display: Some(chord_display),
             mode_label: "in the sidebar".to_owned(),
             action_id: entry.id.to_owned(),
-            label: entry.label.to_owned(),
+            label: sentence_case(entry.label),
             runs_col,
             runs_faint,
             details_runs,

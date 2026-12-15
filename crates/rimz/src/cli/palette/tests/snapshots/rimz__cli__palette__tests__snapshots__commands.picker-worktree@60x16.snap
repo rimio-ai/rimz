@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
    cache-clocks      landed · @yagni
    ci-test-archive   landed · @coder +2
    ci-testkit-split  unlanded · @coder +2                  ↓
- ⇥ [add-comments] · --force off
+ ⇥ [add-comments]
  $ rimz worktree remove add-comments         ⏎ pick  ⇥ next

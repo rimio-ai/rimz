@@ -36425,7 +36425,7 @@ fn quick_settings_order_custom_width_unchanged_refusal_reload_and_unreadable() {
         state.active_notice(),
         Some(Notice {
             tone: NoticeTone::Success,
-            text: "keys.keymap = \"vim\" · open rooms rebind on reload".to_owned(),
+            text: "Keymap vim · open rooms rebind on reload".to_owned(),
         })
     );
     let after_entries = state.entries();
@@ -37287,7 +37287,7 @@ keymap = \"rimz\"
         state.active_notice(),
         Some(Notice {
             tone: NoticeTone::Warn,
-            text: "notice one +2 more: rimz doctor".to_owned(),
+            text: "notice one · +2 more: rimz doctor".to_owned(),
         })
     );
 
@@ -38154,5 +38154,313 @@ fn round6_p14_inbox_at_80x24_stays_split_with_ten_cell_descriptions() {
     assert!(
         desc_slice.trim().chars().count() >= 10 && desc_slice.contains("@explore-3:"),
         "agents.inbox@80x24 must keep >= 10-cell description:\n{list_part:?}"
+    );
+}
+
+#[test]
+fn review_m5_p1_p2_p3_p5_command_details_layout_flags_and_compact_copy() {
+    let mut compact_state = build_fixture_state("commands.act-failed");
+    let compact_100 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut compact_state,
+        100,
+        30,
+        false,
+    ));
+    let compact_details: Vec<&str> = compact_100
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(_, rhs)| rhs))
+        .collect();
+    let compact_joined = compact_details.join("\n");
+    assert!(
+        compact_joined.contains("  reference   @level-kernel#root"),
+        "expected dynamic 11-cell label column for reference:\n{compact_joined}"
+    );
+    assert!(
+        compact_joined.contains("              claude · "),
+        "expected kind + status continuation under reference:\n{compact_joined}"
+    );
+    assert!(
+        compact_joined.contains("  instruction default"),
+        "expected full 11-cell instruction label:\n{compact_joined}"
+    );
+    assert!(
+        compact_joined.contains("  flags       none of 2 set"),
+        "expected none of 2 set flags row:\n{compact_joined}"
+    );
+    assert!(
+        !compact_joined.contains("  target "),
+        "merged FOR target must not repeat separate target row:\n{compact_joined}"
+    );
+    assert!(
+        compact_joined.contains("Compacts @level-kernel's"),
+        "expected updated Compact details sentence:\n{compact_joined}"
+    );
+    assert!(
+        !compact_joined.contains("Condenses"),
+        "old Condenses sentence must be gone:\n{compact_joined}"
+    );
+
+    let mut long_label = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    long_label.with_command_keymap(fixture_rimz_keymap(""));
+    long_label.with_command_history(Vec::new());
+    long_label.set_query(">loop add --overlap-limit 2".to_owned());
+    let long_100 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut long_label,
+        100,
+        30,
+        false,
+    ));
+    assert!(
+        long_100.contains("  overlap-lim… 2"),
+        "at 100 cols labels over 12 cells must cap at 12 cells:\n{long_100}"
+    );
+    let long_80 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut long_label,
+        80,
+        24,
+        false,
+    ));
+    assert!(
+        long_80.contains("  overlap-… 2"),
+        "at 80 cols labels over 9 cells must cap at 9 cells:\n{long_80}"
+    );
+
+    let compact_80 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut compact_state,
+        80,
+        24,
+        false,
+    ));
+    let details_80: String = compact_80
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(_, rhs)| rhs))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        details_80.contains("  reference ") && details_80.contains("  instruct… "),
+        "at 80 cols label column must cap at 9 cells (reference fits, instructions truncates):\n{details_80}"
+    );
+
+    let mut compact_narrow = build_fixture_state("commands.target");
+    compact_narrow.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    let compact_60 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut compact_narrow,
+        60,
+        16,
+        false,
+    ));
+    assert!(
+        compact_60.contains("@level-kernel · compacts at its next turn boundary"),
+        "expected Compact 60-col strip:\n{compact_60}"
+    );
+
+    let mut logs_state = build_fixture_state("commands.fit-failed");
+    let logs_100 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut logs_state,
+        100,
+        30,
+        false,
+    ));
+    let logs_details: String = logs_100
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(_, rhs)| rhs))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        logs_details.contains("  target  @witty-lens · claude"),
+        "expected merged target + kind line:\n{logs_details}"
+    );
+    assert!(
+        logs_details.contains("  flags   none of 3 set"),
+        "expected none of 3 set flags row:\n{logs_details}"
+    );
+    assert_eq!(
+        logs_details.matches("  target ").count(),
+        1,
+        "target label must appear exactly once:\n{logs_details}"
+    );
+
+    let mut catalog_state = build_fixture_state("commands.catalog");
+    let catalog_100 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut catalog_state,
+        100,
+        30,
+        false,
+    ));
+    let catalog_details: String = catalog_100
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(_, rhs)| rhs))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        catalog_details.contains("  target  @ux-palette-r4 · claude"),
+        "pane focus FOR target must merge into target arg row:\n{catalog_details}"
+    );
+    assert_eq!(
+        catalog_details.matches("  target ").count(),
+        1,
+        "pane focus target label must appear once:\n{catalog_details}"
+    );
+
+    let mut stats_state = build_fixture_state("commands.picker-flags");
+    let stats_100 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut stats_state,
+        100,
+        30,
+        false,
+    ));
+    let stats_details: String = stats_100
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(_, rhs)| rhs))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        stats_details.contains("--agents (1 of 9)"),
+        "expected set flag count format:\n{stats_details}"
+    );
+}
+
+#[test]
+fn review_m5_p4_p6_strip_argv_words_and_failed_completer_hint() {
+    let mut flags_state = build_fixture_state("commands.picker-flags");
+    let flags_60 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut flags_state,
+        60,
+        16,
+        false,
+    ));
+    assert!(
+        flags_60.contains("⇥ --window week · [--agents]"),
+        "flags strip must use argv words and omit default 50:\n{flags_60}"
+    );
+
+    let mut loading_state = build_fixture_state("commands.picker-loading");
+    let loading_60 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut loading_state,
+        60,
+        16,
+        false,
+    ));
+    assert!(
+        loading_60.lines().any(|line| line.trim() == "⇥ [name]"),
+        "loading strip must omit default 10:\n{loading_60}"
+    );
+
+    let mut more_state = build_fixture_state("commands.picker-more");
+    let more_60 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut more_state,
+        60,
+        16,
+        false,
+    ));
+    assert!(
+        !more_60.contains("⇥ ."),
+        "option picker strip must not show bare default dot:\n{more_60}"
+    );
+
+    let mut wt_state = build_fixture_state("commands.picker-worktree");
+    let wt_60 = fixtures::buffer_text(&fixtures::render_state_buffer(&mut wt_state, 60, 16, false));
+    assert!(
+        wt_60.lines().any(|line| line.trim() == "⇥ [add-comments]"),
+        "worktree strip must omit --force off:\n{wt_60}"
+    );
+
+    let mut failed_state = build_fixture_state("commands.picker-failed");
+    let failed_60 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut failed_state,
+        60,
+        16,
+        false,
+    ));
+    assert!(
+        failed_60.contains("✗ tasks: loop.toml: parse error at line 4 · type a name"),
+        "failed completer row must tell user typing works:\n{failed_60}"
+    );
+    assert!(
+        failed_60.lines().any(|line| line.trim() == "⇥ [name]"),
+        "failed completer strip must omit default 10:\n{failed_60}"
+    );
+    let footer = failed_60.lines().last().unwrap_or("");
+    assert!(
+        footer.contains("⏎ done  ⇥ next") && !footer.contains("esc done"),
+        "failed completer footer must not duplicate done:\n{footer}"
+    );
+}
+
+#[test]
+fn review_m5_p7_p10_p11_settings_notices_sidebar_case_and_recent_variant_label() {
+    let mut saved_live = build_fixture_state("settings.saved-live");
+    let live_60 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut saved_live,
+        60,
+        16,
+        false,
+    ));
+    assert!(
+        live_60.contains("✓ Theme Catppuccin Mocha · sidebars repaint within 2 s"),
+        "saved-live notice must fit without truncation:\n{live_60}"
+    );
+
+    let mut saved_reload = build_fixture_state("settings.saved-reload");
+    let reload_60 = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut saved_reload,
+        60,
+        16,
+        false,
+    ));
+    assert!(
+        reload_60.contains("✓ Keymap vim · open rooms rebind on reload"),
+        "saved-reload notice must use label form:\n{reload_60}"
+    );
+
+    let mut fresh = build_fixture_state("commands.fresh");
+    let fresh_60 = fixtures::buffer_text(&fixtures::render_state_buffer(&mut fresh, 60, 16, false));
+    assert!(
+        fresh_60.contains("theme.scheme · sidebars in 2 s; this palette at once"),
+        "commands.fresh strip must fit without truncation:\n{fresh_60}"
+    );
+
+    let mut notices = build_fixture_state("keys.notices");
+    let notices_60 =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut notices, 60, 16, false));
+    assert!(
+        notices_60.contains("⚠ Alt+ü (normal): not a chord · +1 more: rimz doctor"),
+        "keys.notices must compact keys.bind prefix and fit whole:\n{notices_60}"
+    );
+
+    let mut native = build_fixture_state("keys.native-style");
+    let native_60 =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut native, 60, 16, false));
+    assert!(
+        native_60.contains("j        Down")
+            && native_60.contains("k        Up")
+            && native_60.contains("J        Next worktree"),
+        "sidebar keys in Keys tab must use sentence case:\n{native_60}"
+    );
+    let sidebar_keymap = rimz::config::keys::sidebar::SidebarKeymap::default();
+    assert!(
+        rimz::config::keys::registry::sidebar_bindings(&sidebar_keymap)
+            .iter()
+            .any(|e| e.label == "next worktree"),
+        "sidebar own help table must keep lowercase labels"
+    );
+
+    let mut recent_state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    recent_state.with_command_keymap(fixture_rimz_keymap(""));
+    recent_state.with_command_history(vec![rimz::command_history::CommandUse {
+        argv: vec!["sidebar".into(), "walk".into(), "next".into()],
+        count: 3,
+        first_used: recent_state.now(),
+        last_used: recent_state.now(),
+        current_score: 3.0,
+    }]);
+    let entries = recent_state.entries();
+    let recent_walk = entries
+        .iter()
+        .find(|e| e.id == "recent:sidebar walk next")
+        .expect("RECENT sidebar walk next row");
+    assert_eq!(
+        recent_walk.command_row.as_ref().expect("row").about,
+        "Next card"
     );
 }

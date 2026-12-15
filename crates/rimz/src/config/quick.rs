@@ -215,8 +215,8 @@ impl QuickSetting {
             | QuickSettingKind::ThemeStyle
             | QuickSettingKind::ThemeMode => AfterWrite {
                 sentence: format!(
-                    "{} = \"{display_value}\" · sidebars repaint within 2 s",
-                    self.key
+                    "{} {display_value} · sidebars repaint within 2 s",
+                    self.label
                 ),
                 offers_reload: false,
             },
@@ -228,8 +228,8 @@ impl QuickSetting {
             },
             QuickSettingKind::CardDensity => AfterWrite {
                 sentence: format!(
-                    "{} = \"{display_value}\" · sidebars redraw within 2 s",
-                    self.key
+                    "{} {display_value} · sidebars redraw within 2 s",
+                    self.label
                 ),
                 offers_reload: false,
             },
@@ -242,19 +242,24 @@ impl QuickSetting {
                 offers_reload: false,
             },
             QuickSettingKind::RoomStyle => AfterWrite {
-                sentence: format!("room.style = \"{display_value}\" · open rooms rebind on reload"),
+                sentence: format!(
+                    "{} {display_value} · open rooms rebind on reload",
+                    self.label
+                ),
                 offers_reload: true,
             },
             QuickSettingKind::Keymap => match room_style {
                 RoomStyle::Rimz => AfterWrite {
                     sentence: format!(
-                        "keys.keymap = \"{display_value}\" · open rooms rebind on reload"
+                        "{} {display_value} · open rooms rebind on reload",
+                        self.label
                     ),
                     offers_reload: true,
                 },
                 RoomStyle::Native => AfterWrite {
                     sentence: format!(
-                        "keys.keymap = \"{display_value}\" · used once room style is rimz"
+                        "{} {display_value} · used once room style is rimz",
+                        self.label
                     ),
                     offers_reload: false,
                 },

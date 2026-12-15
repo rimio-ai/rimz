@@ -10,17 +10,17 @@ expression: buffer_text(&buffer)
   agents show          Show one agent card                │ (its live screen: rimz agents show
   agents restart       Stop an agent and relaunch it in…  │ --capture)
   pane focus           Jump to a pane                     │ ───────────────────────────────────────
-  pane capture         Print what a pane shows right now  │   target  @witty-lens
-  agents compact       Compact an agent's context at it…  │   tail    40
-  agents stop          Stop a supervised run or close a…  │   flags   none set               3 more
- RECENT                                                   │ ───────────────────────────────────────
-  worktree list        List RimZ-owned worktrees          │   target  @witty-lens · claude
-  stats --window week  Spend, token activity, and agent…  │           ! failed 9m ago
-  doctor               Environment and backend report     │           API Error: 529 overloaded
- SETTINGS                                                 │   then    Shows @witty-lens's last 40
-  Theme                TokyoNight Night · default         │           transcript entries here; esc
-  Theme style          default                            │           returns to this list.
-  Colour depth         auto · default                     │   key     none bound
+  pane capture         Print what a pane shows right now  │   target  @witty-lens · claude
+  agents compact       Compact an agent's context at it…  │           ! failed 9m ago
+  agents stop          Stop a supervised run or close a…  │           API Error: 529 overloaded
+ RECENT                                                   │   tail    40
+  worktree list        List RimZ-owned worktrees          │   flags   none of 3 set
+  stats --window week  Spend, token activity, and agent…  │ ───────────────────────────────────────
+  doctor               Environment and backend report     │   then    Shows @witty-lens's last 40
+ SETTINGS                                                 │           transcript entries here; esc
+  Theme                TokyoNight Night · default         │           returns to this list.
+  Theme style          default                            │   key     none bound
+  Colour depth         auto · default                     │
   Sidebar width        auto · default                     │
   Card density         auto · default                     │
   Pets                 off · default                      │

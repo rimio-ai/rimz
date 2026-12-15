@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
 
 
 
- ✓ keys.keymap = "vim" · used once room style is rimz
+ ✓ Keymap vim · used once room style is rimz
  $ rimz config set keys.keymap ‹keymap›            ⏎ choose

@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
  OPEN AND CONNECT ROOMS
   sessions             Full-screen picker: live rooms, th…
   remote ports         Show automatic port forwards for t… ↓
- theme.scheme · every sidebar repaints within 2 s; this pal…
+ theme.scheme · sidebars in 2 s; this palette at once
  $ rimz config set theme.scheme ‹scheme›           ⏎ choose

@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
    --refresh    runs in this terminal
 
 
- ⇥ week · 50 · [--agents]
+ ⇥ --window week · [--agents]
  $ rimz stats --window week --agents       ␣ toggle  ⏎ done

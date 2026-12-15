@@ -933,7 +933,10 @@ pub(super) fn target_actions(
                             args: vec!["agents".into(), "compact".into(), card.target.clone()],
                             effect: Effect::Act,
                         },
-                        format!("Condenses {}'s context window now.", card.label),
+                        format!(
+                            "Compacts {}'s context at its next turn boundary, or now if it is idle.",
+                            card.label
+                        ),
                         None,
                     ));
                 }

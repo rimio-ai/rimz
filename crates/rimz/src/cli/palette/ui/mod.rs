@@ -485,7 +485,10 @@ pub(super) fn render(
         } else if notice.tone == NoticeTone::Warn && notice.text.ends_with(PREVIEW_FAILED_TAIL) {
             NoticeFit::KeepTail(PREVIEW_FAILED_TAIL)
         } else if notice.tone == NoticeTone::Warn
-            && let Some(pos) = notice.text.rfind(" +")
+            && let Some(pos) = notice
+                .text
+                .rfind(" · +")
+                .or_else(|| notice.text.rfind(" +"))
             && notice.text[pos..].ends_with(" more: rimz doctor")
         {
             NoticeFit::KeepTail(&notice.text[pos..])
@@ -1556,11 +1559,7 @@ fn footer_hints(
     }
     if let Some(cmd_field) = state.command_field() {
         if cmd_field.is_text_editor() {
-            return one(vec![
-                hint("⏎", "done"),
-                hint("⇥", "next"),
-                hint("esc", "done"),
-            ]);
+            return one(vec![hint("⏎", "done"), hint("⇥", "next")]);
         }
         if matches!(cmd_field.kind, CommandPickerKind::Flags) {
             if state.input_mode == InputMode::Navigating {

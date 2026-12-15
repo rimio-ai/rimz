@@ -10,11 +10,11 @@ expression: buffer_text(&buffer)
   room style native: RimZ binds only these two;
   every other key is your tmux config's own.
  IN THE SIDEBAR
-  j        down                                    sidebar
-  Down     down                                    sidebar
-  k        up                                      sidebar
-  Up       up                                      sidebar
-  J        next worktree                           sidebar
-  }        next worktree                           sidebar ↓
+  j        Down                                    sidebar
+  Down     Down                                    sidebar
+  k        Up                                      sidebar
+  Up       Up                                      sidebar
+  J        Next worktree                           sidebar
+  }        Next worktree                           sidebar ↓
  sidebar.focus · back to your pane when pressed twice
  $ rimz sidebar focus --to…e --session-name rimz-7552  ⏎ run
