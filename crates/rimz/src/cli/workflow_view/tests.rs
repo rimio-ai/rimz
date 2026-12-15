@@ -108,6 +108,7 @@ fn base_record(id: WorkflowRunId, checkout: PathBuf) -> Record {
         ended: None,
         created_at: ts("2026-11-30T01:32:55Z"),
         starter: Starter::Hand,
+        booked_tier: None,
         parent_run: None,
         depth: 0,
         report: false,

@@ -770,6 +770,7 @@ fn fork_validation_inherits_the_callers_automation_not_the_sources() {
         ended: None,
         created_at: jiff::Timestamp::UNIX_EPOCH,
         starter: Starter::Hand,
+        booked_tier: None,
         parent_run: None,
         depth: 2,
         report: false,

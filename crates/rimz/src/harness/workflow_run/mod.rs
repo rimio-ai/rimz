@@ -154,6 +154,10 @@ pub(crate) fn create(state: &StatePaths, room: &Rc<dyn Room>, input: Start) -> R
         let _ = std::fs::remove_dir_all(&staged);
         return Err(error);
     }
+    let booked_tier = match input.starter {
+        Starter::Task { booked_tier, .. } => booked_tier,
+        Starter::Hand | Starter::Agent { .. } => None,
+    };
     let record = Record {
         version: store::VERSION,
         id: input.id.clone(),
@@ -187,6 +191,7 @@ pub(crate) fn create(state: &StatePaths, room: &Rc<dyn Room>, input: Start) -> R
         created_at: now,
         report: input.parent_run.is_none() && input.starter.owed(),
         starter: input.starter,
+        booked_tier,
         parent_run: input.parent_run,
         depth: input.depth,
     };
@@ -337,7 +342,9 @@ pub(crate) fn resume(
         &record.origin,
         &record.checkout,
         &**room,
-        record.starter.allows_repo(),
+        record
+            .booked_tier
+            .is_none_or(crate::agents::WorkflowTier::allows_repo),
     )
     .and_then(|()| pass::kept_lines(&run, &record, &staged))
     .and_then(|kept| {

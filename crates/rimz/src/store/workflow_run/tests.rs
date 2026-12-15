@@ -395,6 +395,7 @@ fn a_starter_round_trips_and_a_record_without_one_was_started_by_hand() {
         "{}",
         value["starter"]
     );
+    assert!(value.get("booked_tier").is_none(), "{value}");
     assert_eq!(
         serde_json::from_value::<Record>(value.clone()).unwrap(),
         started
@@ -402,11 +403,13 @@ fn a_starter_round_trips_and_a_record_without_one_was_started_by_hand() {
     assert!(started.starter.allows_repo());
 
     let mut machine = started.clone();
+    machine.booked_tier = Some(crate::agents::WorkflowTier::Machine);
     if let Starter::Task { booked_tier, .. } = &mut machine.starter {
         *booked_tier = Some(crate::agents::WorkflowTier::Machine);
     }
     assert!(!machine.starter.allows_repo());
     let machine_value = serde_json::to_value(&machine).unwrap();
+    assert_eq!(machine_value["booked_tier"], json!("machine"));
     assert_eq!(machine_value["starter"]["booked_tier"], json!("machine"));
     assert_eq!(
         serde_json::from_value::<Record>(machine_value).unwrap(),
@@ -425,13 +428,13 @@ fn a_starter_round_trips_and_a_record_without_one_was_started_by_hand() {
         doorway
     );
     let mut bare = value;
-    for key in ["starter", "depth", "report"] {
+    for key in ["starter", "booked_tier", "depth", "report"] {
         bare.as_object_mut().unwrap().remove(key);
     }
     let read: Record = serde_json::from_value(bare).unwrap();
     assert_eq!(
-        (read.starter, read.depth, read.report),
-        (Starter::Hand, 0, false)
+        (read.starter, read.booked_tier, read.depth, read.report),
+        (Starter::Hand, None, 0, false)
     );
     let agent = |detach| Starter::Agent {
         kind: crate::ids::AgentKind::new_unchecked("claude"),

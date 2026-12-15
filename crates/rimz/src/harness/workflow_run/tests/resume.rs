@@ -2424,3 +2424,63 @@ fn machine_booked_task_starter_seals_machine_at_create_and_keeps_it_on_resume() 
     assert_eq!(h.done(), json!("from-home-resumed"));
     assert_eq!(read_sealed().tier, Some(WorkflowTier::Machine));
 }
+
+#[test]
+fn released_machine_booked_run_keeps_machine_lookup_on_resume() {
+    use crate::agents::WorkflowTier;
+    use crate::store::workflow_run::{Sealed, Starter};
+
+    let h = Harness::new();
+    let home_dir = h.workflow(
+        "home-deploy",
+        "await agent({ profile: 'a', prompt: 'p' })\nreturn 'from-home-initial'",
+    );
+    let repo_dir = h.workflow("repo-deploy", "return 'from-repo'");
+    h.fake.install("deploy", &home_dir);
+    h.fake.install_repo("deploy", &repo_dir);
+
+    let mut input = h.input(Origin::Name("deploy".to_owned()));
+    input.starter = Starter::Task {
+        task: "nightly".to_owned(),
+        fire: crate::ids::FireId::new(&crate::ids::TaskId::new()),
+        evidence: None,
+        facts: serde_json::Value::Null,
+        manual: false,
+        booked_by: Vec::new(),
+        booked_tier: Some(WorkflowTier::Machine),
+        on: None,
+    };
+    h.start_with(input);
+    assert!(h.record().ended.is_none());
+    assert_eq!(h.record().booked_tier, Some(WorkflowTier::Machine));
+
+    let guard = WorkspaceLock::acquire(&h.state.workspace_lock).unwrap();
+    assert!(release(&h.state, &h.id, &guard).unwrap());
+    drop(guard);
+    assert_eq!(h.record().starter, Starter::Hand);
+    assert_eq!(h.record().booked_tier, Some(WorkflowTier::Machine));
+
+    caught(|| cancel(&h.state, &h.room, &h.id)).unwrap();
+    assert_eq!(h.record().state(), "canceled");
+
+    std::fs::write(
+        home_dir.join("workflow.js"),
+        module("return 'from-home-resumed'"),
+    )
+    .unwrap();
+    resumed(&h);
+    assert_eq!(h.done(), json!("from-home-resumed"));
+
+    let rec = h.record();
+    assert_eq!(rec.booked_tier, Some(WorkflowTier::Machine));
+    let bytes = std::fs::read(
+        h.state
+            .workflow_run(&h.id)
+            .files(rec.files)
+            .join("root")
+            .join("read.json"),
+    )
+    .unwrap();
+    let sealed: Sealed = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(sealed.tier, Some(WorkflowTier::Machine));
+}
