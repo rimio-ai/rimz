@@ -226,15 +226,223 @@ fn a_seats_headroom_reads_its_own_provider_and_every_window_of_its_clause() {
     );
 }
 
-fn resolve_call_seats(
+fn write_fixture_file(root: &Path, rel: &str, body: &str) {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, body).unwrap();
+}
+
+struct PathCleanup(Vec<PathBuf>);
+
+impl Drop for PathCleanup {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            if path.is_dir() {
+                let _ = std::fs::remove_dir_all(path);
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+type RecordedStep = (String, Vec<String>, Option<crate::agents::Automation>);
+
+struct InspectRoom {
+    inner: WorkflowRoom,
+    state: StatePaths,
+    recorded: std::cell::RefCell<Vec<RecordedStep>>,
+}
+
+impl Room for InspectRoom {
+    fn now(&self) -> Timestamp {
+        self.inner.now()
+    }
+    fn zone(&self) -> jiff::tz::TimeZone {
+        self.inner.zone()
+    }
+    fn me(&self) -> Process {
+        self.inner.me()
+    }
+    fn alive(&self, process: &Process) -> bool {
+        self.inner.alive(process)
+    }
+    fn admit(&self) -> Admit {
+        self.inner.admit()
+    }
+    fn launch(
+        &self,
+        block: BlockName,
+        object: &Value,
+        base: &Path,
+        pin: &Pin,
+        skip: bool,
+        scope: &StepScope,
+    ) -> Launched {
+        let label = object
+            .get("prompt")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let machine = crate::config::MachineConfig::load_lenient();
+        let project_root = match self.inner.project_root() {
+            Ok(root) => root,
+            Err(error) => return Launched::Refused(format!("{error:#}")),
+        };
+        let effective = match crate::config::effective::load(&machine, &project_root) {
+            Ok(effective) => effective,
+            Err(error) => return Launched::Refused(format!("{error:#}")),
+        };
+        let resolved = match resolve_call_seats(&effective, &machine, block, object, scope) {
+            Ok(seats) => seats
+                .into_iter()
+                .map(|seat| seat.kind.as_str().to_owned())
+                .collect(),
+            Err(error) => return Launched::Refused(format!("{error:#}")),
+        };
+        let req = match self
+            .inner
+            .build_open_request_for_test(block, object, base, pin, skip, scope)
+        {
+            Ok(req) => req,
+            Err(error) => return Launched::Refused(error),
+        };
+        self.recorded
+            .borrow_mut()
+            .push((label.clone(), resolved, req.automation));
+        Launched::Started {
+            launches: vec![format!("L-{}", pin.step)],
+            handle: Some(format!("@{label}")),
+        }
+    }
+    fn launches(&self, _run: &WorkflowRunId) -> Result<Vec<crate::harness::workflow_run::Seen>> {
+        let record = crate::store::workflow_run::load(&self.state.workflow_run(&self.inner.run))
+            .unwrap()
+            .unwrap();
+        let mut seen = Vec::new();
+        for step in record.open.values() {
+            if let crate::store::workflow_run::Work::Launch { launches, handle } = &step.work {
+                for launch in launches {
+                    seen.push(crate::harness::workflow_run::Seen {
+                        pin: Pin {
+                            run: self.inner.run.clone(),
+                            step: step.number,
+                            attempt: step.attempt,
+                        },
+                        launch: launch.clone(),
+                        handle: handle.clone(),
+                        alive: false,
+                        ending: Some(crate::harness::workflow_run::LaunchEnding::Completed {
+                            message: "done".to_owned(),
+                            answer: None,
+                        }),
+                        asking: None,
+                    });
+                }
+            }
+        }
+        Ok(seen)
+    }
+    fn board(&self, _pin: &Pin) -> Option<String> {
+        Some("done".to_owned())
+    }
+    fn step_facts(
+        &self,
+        _block: BlockName,
+        _pin: &Pin,
+        _timeout: bool,
+    ) -> crate::harness::workflow_run::StepFacts {
+        Default::default()
+    }
+    fn stop_launches(&self, _launches: &[String]) -> Result<()> {
+        Ok(())
+    }
+    fn kill(&self, _process: &Process, _group: bool) -> Result<()> {
+        Ok(())
+    }
+    fn start_host(&self, _pin: &Pin) -> Result<Process> {
+        anyhow::bail!("unexpected host start")
+    }
+    fn look(&self, _when: &str, _dir: &Path, _since: Timestamp) -> Look {
+        Look {
+            truth: Some(true),
+            readings: Default::default(),
+        }
+    }
+    fn book(
+        &self,
+        run: &WorkflowRunId,
+        object: &Value,
+        base: &Path,
+        scope: &StepScope,
+    ) -> std::result::Result<String, String> {
+        self.inner.book(run, object, base, scope)
+    }
+    fn installed(
+        &self,
+        name: &str,
+        allow_repo: bool,
+    ) -> std::result::Result<Option<(PathBuf, bool)>, String> {
+        self.inner.installed(name, allow_repo)
+    }
+}
+
+fn run_inspected_origin(
+    state: &StatePaths,
+    project: &Path,
+    origin: crate::store::workflow_run::Origin,
+    check_loads: bool,
+) -> (crate::harness::workflow_run::Status, Vec<RecordedStep>) {
+    let wf_id = WorkflowRunId::new();
+    let inspector = std::rc::Rc::new(InspectRoom {
+        inner: WorkflowRoom::new(state, &wf_id),
+        state: state.clone(),
+        recorded: std::cell::RefCell::new(Vec::new()),
+    });
+    let room: std::rc::Rc<dyn Room> = inspector.clone();
+    crate::harness::workflow_run::create(
+        state,
+        &room,
+        crate::harness::workflow_run::Start {
+            id: wf_id.clone(),
+            origin,
+            args: None,
+            checkout: project.to_path_buf(),
+            max_launches: None,
+            timeout: None,
+            give_up: None,
+            skip_capacity: true,
+            starter: Starter::Hand,
+            parent_run: None,
+            depth: 0,
+            check_loads,
+        },
+    )
+    .unwrap();
+    let mut status = crate::harness::workflow_run::advance(state, &room, &wf_id).unwrap();
+    for _ in 0..32 {
+        if status.ended.is_some() {
+            break;
+        }
+        status = crate::harness::workflow_run::advance(state, &room, &wf_id).unwrap();
+    }
+    let recorded = inspector.recorded.borrow().clone();
+    (status, recorded)
+}
+
+fn resolve_call_layout_seats(
     effective: &crate::config::effective::LaunchAgents,
     machine: &crate::config::MachineConfig,
     block: BlockName,
     object: &Value,
     scope: &StepScope,
-) -> Result<Vec<Seat>> {
-    let tmp = tempfile::tempdir()?;
-    let launch = layout_launch(block, object, tmp.path(), scope).map_err(anyhow::Error::msg)?;
+    checkout: &Path,
+    facts: &crate::launcher::seat_resolver::ResolveFacts,
+) -> Result<(
+    Vec<crate::launcher::seat_resolver::ResolvedSeat>,
+    crate::config::effective::ProfileScope,
+)> {
+    let launch = layout_launch(block, object, checkout, scope).map_err(anyhow::Error::msg)?;
     let crate::launcher::LayoutAsk::Fresh { seat, knobs } = &launch.ask else {
         anyhow::bail!("workflow call must produce a fresh launch");
     };
@@ -255,22 +463,13 @@ fn resolve_call_seats(
             .then_some(crate::agents::PermissionMode::Auto),
         disallow_team: block == BlockName::Agent,
     };
-    let state = StatePaths::for_project_root_under(&tmp.path().join("project"), tmp.path())?;
-    let runtime = RuntimePaths::for_state(&state)?;
-    let facts = crate::launcher::seat_resolver::ResolveFacts::read(
-        &runtime,
-        &state,
-        tmp.path(),
-        machine,
-        Timestamp::now(),
-    );
     let chain = crate::harness::middleware::Chain::empty();
     let pass = match crate::launcher::seat_resolver::resolve_layout_pass_with_chain(
         &pass_request,
         None,
         machine,
         effective,
-        &facts,
+        facts,
         &chain,
         None,
     )
@@ -281,13 +480,34 @@ fn resolve_call_seats(
             anyhow::bail!("unexpected hold: {reason}")
         }
     };
-    Ok(pass
-        .seats
+    Ok((pass.seats, launch.profile_scope()))
+}
+
+fn resolve_call_seats(
+    effective: &crate::config::effective::LaunchAgents,
+    machine: &crate::config::MachineConfig,
+    block: BlockName,
+    object: &Value,
+    scope: &StepScope,
+) -> Result<Vec<Seat>> {
+    let tmp = tempfile::tempdir()?;
+    let state = StatePaths::for_project_root_under(&tmp.path().join("project"), tmp.path())?;
+    let runtime = RuntimePaths::for_state(&state)?;
+    let facts = crate::launcher::seat_resolver::ResolveFacts::read(
+        &runtime,
+        &state,
+        tmp.path(),
+        machine,
+        Timestamp::now(),
+    );
+    let (seats, profile_scope) =
+        resolve_call_layout_seats(effective, machine, block, object, scope, tmp.path(), &facts)?;
+    Ok(seats
         .into_iter()
         .map(|seat| Seat {
             kind: seat.cell.kind.clone(),
             account: Some(seat.login.name().clone()),
-            headroom: seat_headroom(&seat.cell, effective, launch.profile_scope()),
+            headroom: seat_headroom(&seat.cell, effective, profile_scope),
         })
         .collect())
 }
@@ -509,11 +729,7 @@ fn load_embedded_workflow_fixture(
     crate::config::MachineConfig,
     crate::config::effective::LaunchAgents,
 ) {
-    let write = |rel: &str, body: &str| {
-        let path = home.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, body).unwrap();
-    };
+    let write = |rel: &str, body: &str| write_fixture_file(home, rel, body);
     write(
         "agents/triager.md",
         "---\ndescription: Shared triager\nharness: claude\n---\nShared triager.\n",
@@ -2775,236 +2991,57 @@ fn workflow_team_call_resolves_team_ahead_of_same_named_agent_and_refuses_non_te
 
 #[test]
 fn home_workflow_path_helper_isolates_from_repo_while_repo_path_and_doorway_resolve_repo() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    type RecordedStep = (String, Vec<String>, Option<crate::agents::Automation>);
-
-    struct InspectRoom {
-        inner: WorkflowRoom,
-        state: StatePaths,
-        recorded: RefCell<Vec<RecordedStep>>,
-    }
-
-    impl Room for InspectRoom {
-        fn now(&self) -> Timestamp {
-            self.inner.now()
-        }
-        fn zone(&self) -> jiff::tz::TimeZone {
-            self.inner.zone()
-        }
-        fn me(&self) -> Process {
-            self.inner.me()
-        }
-        fn alive(&self, process: &Process) -> bool {
-            self.inner.alive(process)
-        }
-        fn admit(&self) -> Admit {
-            self.inner.admit()
-        }
-        fn launch(
-            &self,
-            block: BlockName,
-            object: &Value,
-            base: &Path,
-            pin: &Pin,
-            skip: bool,
-            scope: &StepScope,
-        ) -> Launched {
-            let label = object
-                .get("prompt")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let machine = crate::config::MachineConfig::load_lenient();
-            let project_root = match self.inner.project_root() {
-                Ok(root) => root,
-                Err(error) => return Launched::Refused(format!("{error:#}")),
-            };
-            let effective = match crate::config::effective::load(&machine, &project_root) {
-                Ok(effective) => effective,
-                Err(error) => return Launched::Refused(format!("{error:#}")),
-            };
-            let resolved = match resolve_call_seats(&effective, &machine, block, object, scope) {
-                Ok(seats) => seats
-                    .into_iter()
-                    .map(|seat| seat.kind.as_str().to_owned())
-                    .collect(),
-                Err(error) => return Launched::Refused(format!("{error:#}")),
-            };
-            let req = match self
-                .inner
-                .build_open_request_for_test(block, object, base, pin, skip, scope)
-            {
-                Ok(req) => req,
-                Err(error) => return Launched::Refused(error),
-            };
-            self.recorded
-                .borrow_mut()
-                .push((label.clone(), resolved, req.automation));
-            Launched::Started {
-                launches: vec![format!("L-{}", pin.step)],
-                handle: Some(format!("@{label}")),
-            }
-        }
-        fn launches(
-            &self,
-            _run: &WorkflowRunId,
-        ) -> Result<Vec<crate::harness::workflow_run::Seen>> {
-            let record =
-                crate::store::workflow_run::load(&self.state.workflow_run(&self.inner.run))
-                    .unwrap()
-                    .unwrap();
-            let mut seen = Vec::new();
-            for step in record.open.values() {
-                if let crate::store::workflow_run::Work::Launch { launches, handle } = &step.work {
-                    for launch in launches {
-                        seen.push(crate::harness::workflow_run::Seen {
-                            pin: Pin {
-                                run: self.inner.run.clone(),
-                                step: step.number,
-                                attempt: step.attempt,
-                            },
-                            launch: launch.clone(),
-                            handle: handle.clone(),
-                            alive: false,
-                            ending: Some(crate::harness::workflow_run::LaunchEnding::Completed {
-                                message: "done".to_owned(),
-                                answer: None,
-                            }),
-                            asking: None,
-                        });
-                    }
-                }
-            }
-            Ok(seen)
-        }
-        fn board(&self, _pin: &Pin) -> Option<String> {
-            Some("board-done".to_owned())
-        }
-        fn step_facts(
-            &self,
-            _block: BlockName,
-            _pin: &Pin,
-            _timeout: bool,
-        ) -> crate::harness::workflow_run::StepFacts {
-            Default::default()
-        }
-        fn stop_launches(&self, _launches: &[String]) -> Result<()> {
-            Ok(())
-        }
-        fn kill(&self, _process: &Process, _group: bool) -> Result<()> {
-            Ok(())
-        }
-        fn start_host(&self, _pin: &Pin) -> Result<Process> {
-            anyhow::bail!("unexpected host start")
-        }
-        fn look(&self, _when: &str, _dir: &Path, _since: Timestamp) -> Look {
-            Look {
-                truth: Some(true),
-                readings: Default::default(),
-            }
-        }
-        fn book(
-            &self,
-            run: &WorkflowRunId,
-            object: &Value,
-            base: &Path,
-            scope: &StepScope,
-        ) -> std::result::Result<String, String> {
-            self.inner.book(run, object, base, scope)
-        }
-        fn installed(
-            &self,
-            name: &str,
-            allow_repo: bool,
-        ) -> std::result::Result<Option<(PathBuf, bool)>, String> {
-            self.inner.installed(name, allow_repo)
-        }
-    }
-
-    struct Cleanup(Vec<PathBuf>);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            for path in &self.0 {
-                if path.is_dir() {
-                    let _ = std::fs::remove_dir_all(path);
-                } else {
-                    let _ = std::fs::remove_file(path);
-                }
-            }
-        }
-    }
-
     let dir = tempfile::tempdir().unwrap();
     let (state, runtime, _store, project) = test_room_store(dir.path());
     let home = crate::disk::paths::rimz_home();
-    let _cleanup = Cleanup(vec![
+    let _cleanup = PathCleanup(vec![
         home.join("agents/w1_reviewer.md"),
         home.join("agents/w1_claude_dev.md"),
         home.join("teams/w1_forge.md"),
         home.join("workflows/w1_ship"),
     ]);
 
-    for rel in [
-        "agents",
-        "teams",
-        "workflows/w1_ship/agents",
-        "workflows/w1_ship/sub",
-    ] {
-        std::fs::create_dir_all(home.join(rel)).unwrap();
-    }
-    for rel in [
-        ".rimz/agents",
-        ".rimz/teams",
-        ".rimz/workflows/w1_repo_ship/agents",
-        ".rimz/workflows/w1_repo_ship/sub",
-        "doorway",
-    ] {
-        std::fs::create_dir_all(project.join(rel)).unwrap();
-    }
-
-    std::fs::write(
-        home.join("agents/w1_reviewer.md"),
+    write_fixture_file(
+        &home,
+        "agents/w1_reviewer.md",
         "---\ndescription: Home reviewer\nharness: claude\n---\nHome reviewer.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("agents/w1_claude_dev.md"),
+    );
+    write_fixture_file(
+        &home,
+        "agents/w1_claude_dev.md",
         "---\ndescription: Home claude dev\nharness: claude\n---\nHome claude dev.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("teams/w1_forge.md"),
+    );
+    write_fixture_file(
+        &home,
+        "teams/w1_forge.md",
         "---\ndescription: Home forge\nleader: lead\nstages: [HomeStage]\nroles:\n  - role: lead\n    profile: w1_claude_dev\n    owns: [HomeStage]\n---\nHome forge.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("workflows/w1_ship/agents/triager.md"),
+    );
+    write_fixture_file(
+        &home,
+        "workflows/w1_ship/agents/triager.md",
         "---\ndescription: Ship embedded triager\nharness: pi\n---\nShip triager.\n",
-    )
-    .unwrap();
+    );
 
-    std::fs::write(
-        project.join(".rimz/agents/w1_reviewer.md"),
+    write_fixture_file(
+        &project,
+        ".rimz/agents/w1_reviewer.md",
         "---\ndescription: Repo reviewer\nharness: codex\n---\nRepo reviewer.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/agents/w1_codex_dev.md"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/agents/w1_codex_dev.md",
         "---\ndescription: Repo codex dev\nharness: codex\n---\nRepo codex dev.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/teams/w1_forge.md"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/teams/w1_forge.md",
         "---\ndescription: Repo forge\nleader: lead\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: w1_codex_dev\n    owns: [RepoStage]\n---\nRepo forge.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/workflows/w1_repo_ship/agents/triager.md"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/workflows/w1_repo_ship/agents/triager.md",
         "---\ndescription: Repo ship embedded triager\nharness: pi\n---\nRepo ship triager.\n",
-    )
-    .unwrap();
+    );
 
     let helper_script = |embedded_ref: &str| {
         let nested_script = serde_json::to_string(
@@ -3028,32 +3065,33 @@ fn home_workflow_path_helper_isolates_from_repo_while_repo_path_and_doorway_reso
         )
     };
 
-    std::fs::write(
-        home.join("workflows/w1_ship/workflow.js"),
+    write_fixture_file(
+        &home,
+        "workflows/w1_ship/workflow.js",
         "export const meta = { name: 'w1_ship', description: 'Home ship' }\n\
          export default async function () { return await workflow({ path: './sub/helper.js' }) }\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("workflows/w1_ship/sub/helper.js"),
-        helper_script("w1_ship~triager"),
-    )
-    .unwrap();
+    );
+    write_fixture_file(
+        &home,
+        "workflows/w1_ship/sub/helper.js",
+        &helper_script("w1_ship~triager"),
+    );
 
-    std::fs::write(
-        project.join(".rimz/workflows/w1_repo_ship/workflow.js"),
+    write_fixture_file(
+        &project,
+        ".rimz/workflows/w1_repo_ship/workflow.js",
         "export const meta = { name: 'w1_repo_ship', description: 'Repo ship' }\n\
          export default async function () { return await workflow({ path: './sub/helper.js' }) }\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/workflows/w1_repo_ship/sub/helper.js"),
-        helper_script("w1_repo_ship~triager"),
-    )
-    .unwrap();
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/workflows/w1_repo_ship/sub/helper.js",
+        &helper_script("w1_repo_ship~triager"),
+    );
 
-    std::fs::write(
-        project.join("doorway/workflow.js"),
+    write_fixture_file(
+        &project,
+        "doorway/workflow.js",
         "export const meta = { name: 'doorway', description: 'Doorway' }\n\
          export default async function () {\n\
            let agent_err = null\n\
@@ -3064,38 +3102,10 @@ fn home_workflow_path_helper_isolates_from_repo_while_repo_path_and_doorway_reso
            try { await agent({ profile: 'w1_ship~triager', prompt: 'doorway-emb' }) } catch (e) { emb_err = e.reason }\n\
            return { agent_err, team_err, emb_err }\n\
          }\n",
-    )
-    .unwrap();
+    );
 
     let run_origin = |origin: crate::store::workflow_run::Origin| {
-        let wf_id = WorkflowRunId::new();
-        let inspector = Rc::new(InspectRoom {
-            inner: WorkflowRoom::new(&state, &wf_id),
-            state: state.clone(),
-            recorded: RefCell::new(Vec::new()),
-        });
-        let room: Rc<dyn Room> = inspector.clone();
-        let status = crate::harness::workflow_run::start(
-            &state,
-            &room,
-            crate::harness::workflow_run::Start {
-                id: wf_id,
-                origin,
-                args: None,
-                checkout: project.clone(),
-                max_launches: None,
-                timeout: None,
-                give_up: None,
-                skip_capacity: true,
-                starter: Starter::Hand,
-                parent_run: None,
-                depth: 0,
-                check_loads: true,
-            },
-        )
-        .unwrap();
-        let recorded = inspector.recorded.borrow().clone();
-        (status, recorded)
+        run_inspected_origin(&state, &project, origin, true)
     };
 
     let (home_ungranted_status, home_ungranted_recorded) = run_origin(
@@ -3329,72 +3339,61 @@ fn step_admission_isolates_machine_owner_claimed_by_repo_and_refuses_held_repo_p
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let project = dir.path().join("project");
-    for rel in ["agents", "teams", "workflows/helper/agents"] {
-        std::fs::create_dir_all(home.join(rel)).unwrap();
-    }
-    for rel in [
-        ".rimz/agents",
-        ".rimz/teams",
-        ".rimz/workflows/helper/agents",
-        ".rimz/workflows/repo_only",
-    ] {
-        std::fs::create_dir_all(project.join(rel)).unwrap();
-    }
-    std::fs::write(
-        home.join("agents/reviewer.md"),
+    write_fixture_file(
+        &home,
+        "agents/reviewer.md",
         "---\ndescription: Home reviewer\nharness: claude\n---\nHome reviewer.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("agents/triager.md"),
+    );
+    write_fixture_file(
+        &home,
+        "agents/triager.md",
         "---\ndescription: Home shared triager\nharness: claude\n---\nHome shared triager.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("teams/forge.md"),
+    );
+    write_fixture_file(
+        &home,
+        "teams/forge.md",
         "---\ndescription: Home forge\nleader: lead\nstages: [HomeStage]\nroles:\n  - role: lead\n    profile: reviewer\n    owns: [HomeStage]\n---\nHome forge.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("workflows/helper/workflow.js"),
+    );
+    write_fixture_file(
+        &home,
+        "workflows/helper/workflow.js",
         "export default async function () { return 'home' }\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("workflows/helper/agents/triager.md"),
+    );
+    write_fixture_file(
+        &home,
+        "workflows/helper/agents/triager.md",
         "---\ndescription: Home embedded triager\nharness: pi\n---\nHome embedded.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/agents/reviewer.md"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/agents/reviewer.md",
         "---\ndescription: Repo reviewer\nharness: codex\n---\nRepo reviewer.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/teams/forge.md"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/teams/forge.md",
         "---\ndescription: Repo forge\nleader: lead\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: reviewer\n    owns: [RepoStage]\n---\nRepo forge.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/workflows/helper/workflow.js"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/workflows/helper/workflow.js",
         "export default async function () { return 'repo' }\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/workflows/helper/agents/triager.md"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/workflows/helper/agents/triager.md",
         "---\ndescription: Repo embedded triager\nharness: codex\n---\nRepo embedded.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/workflows/helper/agents/repo_emb.md"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/workflows/helper/agents/repo_emb.md",
         "---\ndescription: Repo only embedded\nharness: codex\n---\nRepo only.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/workflows/repo_only/workflow.js"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/workflows/repo_only/workflow.js",
         "export default async function () { return 'repo-only' }\n",
-    )
-    .unwrap();
+    );
 
     let machine =
         crate::config::MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
@@ -3527,58 +3526,50 @@ fn step_admission_isolates_machine_owner_claimed_by_repo_and_refuses_held_repo_p
 #[test]
 fn machine_workflow_step_reads_home_headroom_and_ignores_repo_headroom() {
     let dir = tempfile::tempdir().unwrap();
+    let (state, runtime, _store, project) = test_room_store(dir.path());
     let home = dir.path().join("home");
-    let project = dir.path().join("project");
-    std::fs::create_dir_all(home.join("agents")).unwrap();
-    std::fs::create_dir_all(home.join("teams")).unwrap();
-    std::fs::create_dir_all(home.join("workflows/home_wf")).unwrap();
-    std::fs::create_dir_all(home.join("workflows/claimed_wf")).unwrap();
-    std::fs::create_dir_all(project.join(".rimz/agents")).unwrap();
-    std::fs::create_dir_all(project.join(".rimz/teams")).unwrap();
-    std::fs::create_dir_all(project.join(".rimz/workflows/claimed_wf")).unwrap();
-    std::fs::create_dir_all(project.join(".rimz/workflows/repo_wf")).unwrap();
 
-    std::fs::write(
-        home.join("agents/reviewer.md"),
+    write_fixture_file(
+        &home,
+        "agents/reviewer.md",
         "---\ndescription: Home reviewer\nharness: claude\nheadroom: \"5h.left>=10\"\n---\nHome.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("teams/forge.md"),
+    );
+    write_fixture_file(
+        &home,
+        "teams/forge.md",
         "---\ndescription: Home forge\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: reviewer\n    owns: [Build]\n---\nHome forge.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("workflows/home_wf/workflow.js"),
+    );
+    write_fixture_file(
+        &home,
+        "workflows/home_wf/workflow.js",
         "export default async function () {}\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("workflows/claimed_wf/workflow.js"),
+    );
+    write_fixture_file(
+        &home,
+        "workflows/claimed_wf/workflow.js",
         "export default async function () {}\n",
-    )
-    .unwrap();
+    );
 
-    std::fs::write(
-        project.join(".rimz/agents/reviewer.md"),
+    write_fixture_file(
+        &project,
+        ".rimz/agents/reviewer.md",
         "---\ndescription: Repo reviewer\nharness: claude\nheadroom: \"5h.left>=90\"\n---\nRepo.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/teams/forge.md"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/teams/forge.md",
         "---\ndescription: Repo forge\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: reviewer\n    owns: [Build]\n---\nRepo forge.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/workflows/claimed_wf/workflow.js"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/workflows/claimed_wf/workflow.js",
         "export default async function () {}\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/workflows/repo_wf/workflow.js"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/workflows/repo_wf/workflow.js",
         "export default async function () {}\n",
-    )
-    .unwrap();
+    );
     crate::trust::grant_with_roots(&project, &home).unwrap();
 
     let machine =
@@ -3587,8 +3578,6 @@ fn machine_workflow_step_reads_home_headroom_and_ignores_repo_headroom() {
     let agent_call = serde_json::json!({ "profile": "reviewer", "prompt": "check" });
     let team_call = serde_json::json!({ "team": "forge", "worktree": "wt", "prompt": "check" });
 
-    let state = StatePaths::for_project_root_under(&project, dir.path()).unwrap();
-    let runtime = RuntimePaths::for_state(&state).unwrap();
     let now = Timestamp::now();
     let key = crate::ids::LoginKey::new(
         crate::ids::AgentKind::new_unchecked("claude"),
@@ -3618,48 +3607,13 @@ fn machine_workflow_step_reads_home_headroom_and_ignores_repo_headroom() {
     )
     .unwrap();
 
+    let facts = crate::launcher::seat_resolver::ResolveFacts::read(
+        &runtime, &state, &project, &machine, now,
+    );
     let resolve_resolved_seats = |block: BlockName, call: &Value, scope: &StepScope| {
-        let launch = layout_launch(block, call, &project, scope).unwrap();
-        let crate::launcher::LayoutAsk::Fresh { seat, knobs } = &launch.ask else {
-            panic!("expected fresh launch");
-        };
-        let embedded = step_admission(scope, &effective).unwrap();
-        let pass_request = crate::launcher::seat_resolver::LayoutPassRequest {
-            seat,
-            knobs,
-            scope: launch.profile_scope(),
-            prompt: launch.prompt.as_deref(),
-            budget: launch.cohort.budget,
-            lane: None,
-            enforce_name_cardinality: launch.name.is_some(),
-            embedded,
-            teams_scene: launch.teams_scene,
-            one_seat: launch.one_seat,
-            call: launch.call.as_ref(),
-            leader_default_mode: (block == BlockName::Agent)
-                .then_some(crate::agents::PermissionMode::Auto),
-            disallow_team: block == BlockName::Agent,
-        };
-        let facts = crate::launcher::seat_resolver::ResolveFacts::read(
-            &runtime, &state, &project, &machine, now,
-        );
-        let chain = crate::harness::middleware::Chain::empty();
-        match crate::launcher::seat_resolver::resolve_layout_pass_with_chain(
-            &pass_request,
-            None,
-            &machine,
-            &effective,
-            &facts,
-            &chain,
-            None,
-        )
-        .unwrap()
-        {
-            crate::launcher::seat_resolver::LayoutPassOutcome::Ready(pass) => pass.seats,
-            crate::launcher::seat_resolver::LayoutPassOutcome::Hold { reason, .. } => {
-                panic!("unexpected hold: {reason}")
-            }
-        }
+        resolve_call_layout_seats(&effective, &machine, block, call, scope, &project, &facts)
+            .unwrap()
+            .0
     };
 
     let machine_scopes = [
@@ -3751,206 +3705,46 @@ fn machine_workflow_step_reads_home_headroom_and_ignores_repo_headroom() {
 
 #[test]
 fn home_workflow_name_call_isolates_from_repo_while_repo_and_doorway_resolve_repo() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    struct Cleanup(Vec<PathBuf>);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            for path in &self.0 {
-                if path.is_dir() {
-                    let _ = std::fs::remove_dir_all(path);
-                } else {
-                    let _ = std::fs::remove_file(path);
-                }
-            }
-        }
-    }
-
-    struct InspectRoom {
-        inner: WorkflowRoom,
-        state: StatePaths,
-        recorded: RefCell<Vec<(String, Vec<String>)>>,
-    }
-
-    impl Room for InspectRoom {
-        fn now(&self) -> Timestamp {
-            self.inner.now()
-        }
-        fn zone(&self) -> jiff::tz::TimeZone {
-            self.inner.zone()
-        }
-        fn me(&self) -> Process {
-            self.inner.me()
-        }
-        fn alive(&self, process: &Process) -> bool {
-            self.inner.alive(process)
-        }
-        fn admit(&self) -> Admit {
-            self.inner.admit()
-        }
-        fn launch(
-            &self,
-            block: BlockName,
-            object: &Value,
-            _base: &Path,
-            pin: &Pin,
-            _skip: bool,
-            scope: &StepScope,
-        ) -> Launched {
-            let label = object
-                .get("prompt")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let machine = crate::config::MachineConfig::load_lenient();
-            let project_root = match self.inner.project_root() {
-                Ok(root) => root,
-                Err(error) => return Launched::Refused(format!("{error:#}")),
-            };
-            let effective = match crate::config::effective::load(&machine, &project_root) {
-                Ok(effective) => effective,
-                Err(error) => return Launched::Refused(format!("{error:#}")),
-            };
-            let resolved = match resolve_call_seats(&effective, &machine, block, object, scope) {
-                Ok(seats) => seats
-                    .into_iter()
-                    .map(|seat| seat.kind.as_str().to_owned())
-                    .collect(),
-                Err(error) => return Launched::Refused(format!("{error:#}")),
-            };
-            self.recorded.borrow_mut().push((label.clone(), resolved));
-            Launched::Started {
-                launches: vec![format!("L-{}", pin.step)],
-                handle: Some(format!("@{label}")),
-            }
-        }
-        fn launches(
-            &self,
-            _run: &WorkflowRunId,
-        ) -> Result<Vec<crate::harness::workflow_run::Seen>> {
-            let record =
-                crate::store::workflow_run::load(&self.state.workflow_run(&self.inner.run))
-                    .unwrap()
-                    .unwrap();
-            let mut seen = Vec::new();
-            for step in record.open.values() {
-                if let crate::store::workflow_run::Work::Launch { launches, handle } = &step.work {
-                    for launch in launches {
-                        seen.push(crate::harness::workflow_run::Seen {
-                            pin: Pin {
-                                run: self.inner.run.clone(),
-                                step: step.number,
-                                attempt: step.attempt,
-                            },
-                            launch: launch.clone(),
-                            handle: handle.clone(),
-                            alive: false,
-                            ending: Some(crate::harness::workflow_run::LaunchEnding::Completed {
-                                message: "done".to_owned(),
-                                answer: None,
-                            }),
-                            asking: None,
-                        });
-                    }
-                }
-            }
-            Ok(seen)
-        }
-        fn board(&self, _pin: &Pin) -> Option<String> {
-            Some("done".to_owned())
-        }
-        fn step_facts(
-            &self,
-            _block: BlockName,
-            _pin: &Pin,
-            _timeout: bool,
-        ) -> crate::harness::workflow_run::StepFacts {
-            crate::harness::workflow_run::StepFacts::default()
-        }
-        fn stop_launches(&self, _launches: &[String]) -> Result<()> {
-            Ok(())
-        }
-        fn kill(&self, _process: &Process, _group: bool) -> Result<()> {
-            Ok(())
-        }
-        fn start_host(&self, _pin: &Pin) -> Result<Process> {
-            Ok(self.me())
-        }
-        fn look(
-            &self,
-            _when: &str,
-            _dir: &Path,
-            _since: Timestamp,
-        ) -> crate::harness::workflow_run::Look {
-            crate::harness::workflow_run::Look {
-                truth: Some(true),
-                readings: Default::default(),
-            }
-        }
-        fn book(
-            &self,
-            run: &WorkflowRunId,
-            object: &Value,
-            base: &Path,
-            scope: &StepScope,
-        ) -> std::result::Result<String, String> {
-            self.inner.book(run, object, base, scope)
-        }
-        fn installed(
-            &self,
-            name: &str,
-            allow_repo: bool,
-        ) -> std::result::Result<Option<(PathBuf, bool)>, String> {
-            self.inner.installed(name, allow_repo)
-        }
-    }
-
     let tmp = tempfile::tempdir().unwrap();
     let (state, _runtime, _store, project) = test_room_store(tmp.path());
     let home = crate::disk::paths::rimz_home();
-    let mut created = Vec::new();
-
-    std::fs::create_dir_all(home.join("agents")).unwrap();
-    std::fs::create_dir_all(home.join("teams")).unwrap();
-    std::fs::create_dir_all(home.join("workflows/w2_outer")).unwrap();
-    std::fs::create_dir_all(home.join("workflows/w2_outer_repo_only")).unwrap();
-    std::fs::create_dir_all(home.join("workflows/w2_helper")).unwrap();
-    created.push(home.join("agents/w2_reviewer.md"));
-    created.push(home.join("teams/w2_forge.md"));
-    created.push(home.join("workflows/w2_outer"));
-    created.push(home.join("workflows/w2_outer_repo_only"));
-    created.push(home.join("workflows/w2_helper"));
-    let _cleanup = Cleanup(created);
-
-    std::fs::write(
+    let _cleanup = PathCleanup(vec![
         home.join("agents/w2_reviewer.md"),
-        "---\ndescription: Home reviewer\nharness: claude\n---\nHome.\n",
-    )
-    .unwrap();
-    std::fs::write(
         home.join("teams/w2_forge.md"),
+        home.join("workflows/w2_outer"),
+        home.join("workflows/w2_outer_repo_only"),
+        home.join("workflows/w2_helper"),
+    ]);
+
+    write_fixture_file(
+        &home,
+        "agents/w2_reviewer.md",
+        "---\ndescription: Home reviewer\nharness: claude\n---\nHome.\n",
+    );
+    write_fixture_file(
+        &home,
+        "teams/w2_forge.md",
         "---\ndescription: Home forge\nleader: lead\nstages: [HomeStage]\nroles:\n  - role: lead\n    profile: w2_reviewer\n    owns: [HomeStage]\n---\nHome forge.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("workflows/w2_helper/workflow.js"),
+    );
+    write_fixture_file(
+        &home,
+        "workflows/w2_helper/workflow.js",
         "export const meta = { name: 'w2_helper', description: 'home helper' }\n\
          export default async function () {\n\
            await agent({ profile: 'w2_reviewer', prompt: 'helper-agent' })\n\
            await team({ team: 'w2_forge', worktree: 'w2-wt', prompt: 'helper-team' })\n\
            return 'home-helper'\n\
          }\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("workflows/w2_outer/sub.js"),
+    );
+    write_fixture_file(
+        &home,
+        "workflows/w2_outer/sub.js",
         "export const meta = { name: 'sub', description: 'path wrapper' }\n\
          export default async function () { return await workflow({ name: 'w2_helper' }) }\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("workflows/w2_outer/workflow.js"),
+    );
+    write_fixture_file(
+        &home,
+        "workflows/w2_outer/workflow.js",
         "export const meta = { name: 'w2_outer', description: 'home outer' }\n\
          export default async function () {\n\
            const direct = await workflow({ name: 'w2_helper' })\n\
@@ -3958,55 +3752,50 @@ fn home_workflow_name_call_isolates_from_repo_while_repo_and_doorway_resolve_rep
            const viaScript = await workflow({ script: \"export const meta = { name: 'inline', description: 'inline' }\\nexport default async function () { return await workflow({ name: 'w2_helper' }) }\" })\n\
            return [direct, viaPath, viaScript]\n\
          }\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("workflows/w2_outer_repo_only/workflow.js"),
+    );
+    write_fixture_file(
+        &home,
+        "workflows/w2_outer_repo_only/workflow.js",
         "export const meta = { name: 'w2_outer_repo_only', description: 'home calling repo-only' }\n\
          export default async function () { return await workflow({ name: 'w2_repo_only' }) }\n",
-    )
-    .unwrap();
+    );
 
-    std::fs::create_dir_all(project.join(".rimz/agents")).unwrap();
-    std::fs::create_dir_all(project.join(".rimz/teams")).unwrap();
-    std::fs::create_dir_all(project.join(".rimz/workflows/w2_helper/agents")).unwrap();
-    std::fs::create_dir_all(project.join(".rimz/workflows/w2_repo_only")).unwrap();
-    std::fs::create_dir_all(project.join(".rimz/workflows/w2_repo_outer")).unwrap();
-    std::fs::write(
-        project.join(".rimz/agents/w2_reviewer.md"),
+    write_fixture_file(
+        &project,
+        ".rimz/agents/w2_reviewer.md",
         "---\ndescription: Repo reviewer\nharness: codex\n---\nRepo.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/teams/w2_forge.md"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/teams/w2_forge.md",
         "---\ndescription: Repo forge\nleader: lead\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: w2_reviewer\n    owns: [RepoStage]\n---\nRepo forge.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/workflows/w2_helper/agents/repo_emb.md"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/workflows/w2_helper/agents/repo_emb.md",
         "---\ndescription: Repo embedded\nharness: codex\n---\nRepo emb.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/workflows/w2_helper/workflow.js"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/workflows/w2_helper/workflow.js",
         "export const meta = { name: 'w2_helper', description: 'repo helper' }\n\
          export default async function () { return 'repo-helper' }\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/workflows/w2_repo_only/workflow.js"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/workflows/w2_repo_only/workflow.js",
         "export const meta = { name: 'w2_repo_only', description: 'repo only' }\n\
          export default async function () { return 'repo-only' }\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/workflows/w2_repo_outer/sub.js"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/workflows/w2_repo_outer/sub.js",
         "export const meta = { name: 'repo_sub', description: 'repo path wrapper' }\n\
          export default async function () { return await workflow({ name: 'w2_helper' }) }\n",
-    )
-    .unwrap();
-    std::fs::write(
-        project.join(".rimz/workflows/w2_repo_outer/workflow.js"),
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/workflows/w2_repo_outer/workflow.js",
         "export const meta = { name: 'w2_repo_outer', description: 'repo outer' }\n\
          export default async function () {\n\
            const direct = await workflow({ name: 'w2_helper' })\n\
@@ -4014,53 +3803,18 @@ fn home_workflow_name_call_isolates_from_repo_while_repo_and_doorway_resolve_rep
            const viaScript = await workflow({ script: \"export const meta = { name: 'inline', description: 'inline' }\\nexport default async function () { return await workflow({ name: 'w2_helper' }) }\" })\n\
            return [direct, viaPath, viaScript]\n\
          }\n",
-    )
-    .unwrap();
+    );
     let doorway_script = tmp.path().join("doorway.js");
-    std::fs::write(
-        &doorway_script,
+    write_fixture_file(
+        tmp.path(),
+        "doorway.js",
         "export const meta = { name: 'doorway', description: 'doorway' }\n\
          export default async function () { return await workflow({ name: 'w2_helper' }) }\n",
-    )
-    .unwrap();
+    );
 
     let run_origin = |origin: crate::store::workflow_run::Origin| {
-        let id = WorkflowRunId::new();
-        let inspect = Rc::new(InspectRoom {
-            inner: WorkflowRoom::new(&state, &id),
-            state: state.clone(),
-            recorded: RefCell::new(Vec::new()),
-        });
-        let room: Rc<dyn Room> = inspect.clone();
-        crate::harness::workflow_run::create(
-            &state,
-            &room,
-            crate::harness::workflow_run::Start {
-                id: id.clone(),
-                origin,
-                args: None,
-                checkout: project.clone(),
-                max_launches: None,
-                timeout: None,
-                give_up: None,
-                skip_capacity: true,
-                starter: Starter::Hand,
-                parent_run: None,
-                depth: 0,
-                check_loads: false,
-            },
-        )
-        .unwrap();
-        let mut status = crate::harness::workflow_run::advance(&state, &room, &id).unwrap();
-        for _ in 0..32 {
-            if status.ended.is_some() {
-                break;
-            }
-            status = crate::harness::workflow_run::advance(&state, &room, &id).unwrap();
-        }
-        let ended = status.ended.expect("workflow run settles");
-        let steps = inspect.recorded.borrow().clone();
-        (ended, steps)
+        let (status, steps) = run_inspected_origin(&state, &project, origin, false);
+        (status.ended.expect("workflow run settles"), steps)
     };
 
     let (held_home, held_steps) = run_origin(crate::store::workflow_run::Origin::Name(
@@ -4074,7 +3828,7 @@ fn home_workflow_name_call_isolates_from_repo_while_repo_and_doorway_resolve_rep
         "home workflow calling workflow({{ name }}) must resolve home copy while repo namesake is held"
     );
     assert_eq!(held_steps.len(), 6, "{held_steps:?}");
-    for (label, kinds) in &held_steps {
+    for (label, kinds, _) in &held_steps {
         assert_eq!(
             kinds,
             &vec!["claude".to_owned()],
@@ -4121,7 +3875,7 @@ fn home_workflow_name_call_isolates_from_repo_while_repo_and_doorway_resolve_rep
         },
         "home workflow must still resolve home w2_helper after repo grant"
     );
-    for (label, kinds) in &granted_steps {
+    for (label, kinds, _) in &granted_steps {
         assert_eq!(kinds, &vec!["claude".to_owned()], "{label}");
     }
 
