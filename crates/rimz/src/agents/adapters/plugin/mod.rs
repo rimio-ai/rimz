@@ -33,11 +33,11 @@ use super::context::reading::{
 use super::context::{AgentCurrentUsage, AgentSessionUsage, AgentTokenUsage};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, CodeModeSwitch, ConcernCoverage,
-    CoverageAnnotations, FastSwitch, HookCoverage, HookInstallSupport, LaunchPermissionArgs,
-    LaunchSpec, LifecycleAnnotations, LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel,
-    PresetMatchers, PromptStyle, RealtimeCostReconciliation, RemoteControlCapability,
-    RequestStartRecord, StaticPresetMatcher, ThreadKey, ToolClassification, TurnLifecycleReadiness,
-    UserCoverage,
+    CoverageAnnotations, DecoderObservations, FastSwitch, HookCoverage, HookInstallSupport,
+    LaunchPermissionArgs, LaunchSpec, LifecycleAnnotations, LocalSessionDiscovery,
+    NativeLifecycleSignals, PlanLabel, PresetMatchers, PromptStyle, RealtimeCostReconciliation,
+    RemoteControlCapability, RequestStartRecord, StaticPresetMatcher, ThreadKey,
+    ToolClassification, TurnLifecycleReadiness, UserCoverage,
 };
 use super::observation::{AgentUsageSummary, payload_context_pct, payload_total_tokens};
 use super::spending::{SpendCursor, SpendParse};
@@ -504,6 +504,16 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
                 background_sessions: false,
             },
             request_start_record: RequestStartRecord::Unrecorded,
+            observations: DecoderObservations {
+                pre_tool_activity: true,
+                plan_approval_ask: true,
+                question_ask: true,
+                queued_questions: true,
+                native_child_lifecycle: true,
+                native_child_cost: true,
+                background_shells: true,
+                background_scripts: true,
+            },
         },
         coverage,
         user_coverage,

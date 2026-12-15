@@ -25,7 +25,7 @@ use crate::agents::payload::decode_or_default;
 use super::context::reading::{ChannelReadingShape, ContextReadingShape, OccupancyMeasure};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    DecoderObservations, HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
     LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
     RemoteControlCapability, RequestStartRecord, SamePaneSessionPolicy, ThreadKey,
     ToolClassification, TurnLifecycleReadiness, UserCoverage,
@@ -133,6 +133,16 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
             background_sessions: false,
         },
         request_start_record: RequestStartRecord::Unrecorded,
+        observations: DecoderObservations {
+            pre_tool_activity: true,
+            plan_approval_ask: true,
+            question_ask: true,
+            queued_questions: false,
+            native_child_lifecycle: true,
+            native_child_cost: false,
+            background_shells: true,
+            background_scripts: false,
+        },
     },
     coverage: GROK_COVERAGE,
     user_coverage: GROK_USER_COVERAGE,

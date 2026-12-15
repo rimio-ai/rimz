@@ -56,7 +56,7 @@ use super::context::reading::{
 };
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    DecoderObservations, HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
     LocalSessionDiscovery, NativeLifecycleSignals, PlanCapacities, PlanCapacity, PlanLabel,
     RealtimeCostReconciliation, RemoteControlCapability, RequestStartRecord, ThreadKey,
     ToolClassification, TurnLifecycleReadiness, UserCoverage,
@@ -182,6 +182,16 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
         // `api-request` transcript lines, written from Claude Code 2.1.300 on.
         request_start_record: RequestStartRecord::Recorded {
             since: Some(CliVersion::new(2, 1, 300)),
+        },
+        observations: DecoderObservations {
+            pre_tool_activity: true,
+            plan_approval_ask: true,
+            question_ask: true,
+            queued_questions: false,
+            native_child_lifecycle: true,
+            native_child_cost: true,
+            background_shells: true,
+            background_scripts: true,
         },
     },
     coverage: CLAUDE_COVERAGE,

@@ -57,7 +57,7 @@ use super::AskKind;
 use super::context::{AgentContext, AgentCost, AgentRateLimits, AgentTokenUsage};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    DecoderObservations, HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
     LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
     RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
     TurnLifecycleReadiness, UserCoverage,
@@ -146,6 +146,16 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
             background_sessions: false,
         },
         request_start_record: RequestStartRecord::Unrecorded,
+        observations: DecoderObservations {
+            pre_tool_activity: true,
+            plan_approval_ask: false,
+            question_ask: true,
+            queued_questions: false,
+            native_child_lifecycle: true,
+            native_child_cost: false,
+            background_shells: false,
+            background_scripts: false,
+        },
     },
     coverage: PI_COVERAGE,
     user_coverage: PI_USER_COVERAGE,

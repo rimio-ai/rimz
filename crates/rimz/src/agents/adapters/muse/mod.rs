@@ -12,10 +12,11 @@ use serde_json::Value;
 
 use crate::agents::capabilities::*;
 use crate::agents::definition::{
-    Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations, HookCoverage,
-    HookInstallSupport, LifecycleAnnotations, LocalSessionDiscovery, NativeLifecycleSignals,
-    PlanLabel, RealtimeCostReconciliation, RemoteControlCapability, RequestStartRecord,
-    SamePaneSessionPolicy, ThreadKey, ToolClassification, TurnLifecycleReadiness, UserCoverage,
+    Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
+    DecoderObservations, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
+    RemoteControlCapability, RequestStartRecord, SamePaneSessionPolicy, ThreadKey,
+    ToolClassification, TurnLifecycleReadiness, UserCoverage,
 };
 use crate::agents::hook_types::{HookEventSpec, decode_catalog_hook};
 use crate::agents::payload::decode_or_default;
@@ -79,6 +80,16 @@ static MUSE_DESCRIPTOR: AgentSpec = AgentSpec {
             background_sessions: false,
         },
         request_start_record: RequestStartRecord::Unrecorded,
+        observations: DecoderObservations {
+            pre_tool_activity: true,
+            plan_approval_ask: false,
+            question_ask: false,
+            queued_questions: false,
+            native_child_lifecycle: false,
+            native_child_cost: false,
+            background_shells: false,
+            background_scripts: false,
+        },
     },
     coverage: MUSE_COVERAGE,
     user_coverage: MUSE_USER_COVERAGE,

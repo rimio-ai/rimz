@@ -12,9 +12,10 @@ use crate::agents::context::reading::{
 };
 use crate::agents::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookCoverage, HookInstallSupport, LifecycleAnnotations, LocalSessionDiscovery,
-    NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation, RemoteControlCapability,
-    RequestStartRecord, ThreadKey, ToolClassification, TurnLifecycleReadiness, UserCoverage,
+    DecoderObservations, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
+    RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
+    TurnLifecycleReadiness, UserCoverage,
 };
 use crate::agents::hook_types::{HookEventSpec, SessionSource, decode_catalog_hook};
 use crate::ids::AgentSessionId;
@@ -80,6 +81,16 @@ static HERMES_SPEC: AgentSpec = AgentSpec {
             background_sessions: false,
         },
         request_start_record: RequestStartRecord::Unrecorded,
+        observations: DecoderObservations {
+            pre_tool_activity: true,
+            plan_approval_ask: false,
+            question_ask: true,
+            queued_questions: false,
+            native_child_lifecycle: true,
+            native_child_cost: false,
+            background_shells: false,
+            background_scripts: false,
+        },
     },
     coverage: CoverageAnnotations {
         turn_lifecycle: ConcernCoverage::Wired {

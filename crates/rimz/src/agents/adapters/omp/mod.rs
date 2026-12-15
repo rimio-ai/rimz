@@ -408,6 +408,16 @@ static OMP_DESCRIPTOR: AgentSpec = AgentSpec {
             background_sessions: false,
         },
         request_start_record: definition::RequestStartRecord::Unrecorded,
+        observations: definition::DecoderObservations {
+            pre_tool_activity: true,
+            plan_approval_ask: false,
+            question_ask: true,
+            queued_questions: false,
+            native_child_lifecycle: false,
+            native_child_cost: false,
+            background_shells: false,
+            background_scripts: false,
+        },
     },
     coverage: definition::CoverageAnnotations {
         turn_lifecycle: Concern::Wired { via: "agent_end" },

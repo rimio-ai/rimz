@@ -29,7 +29,7 @@ use self::payloads::{
 use super::AgentHookClass;
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    DecoderObservations, HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
     LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
     RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
     TurnLifecycleReadiness, UserCoverage,
@@ -106,6 +106,16 @@ static DROID_DESCRIPTOR: AgentSpec = AgentSpec {
             background_sessions: false,
         },
         request_start_record: RequestStartRecord::Unrecorded,
+        observations: DecoderObservations {
+            pre_tool_activity: false,
+            plan_approval_ask: false,
+            question_ask: true,
+            queued_questions: false,
+            native_child_lifecycle: false,
+            native_child_cost: false,
+            background_shells: false,
+            background_scripts: false,
+        },
     },
     coverage: DROID_COVERAGE,
     user_coverage: DROID_USER_COVERAGE,
