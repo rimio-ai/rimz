@@ -48,10 +48,34 @@ pub(super) struct ExplainArgs {
     /// Explain PROFILE from subagents/, as `rimz agents --subagent-profile` launches it.
     #[arg(long)]
     subagent_profile: bool,
+    /// Override fields of the middleware context `ctx` and its lazy facts: a JSON object, inline
+    /// (`{...}`) or a file path.
+    #[arg(long, value_name = "JSON|PATH")]
+    context: Option<String>,
 }
 
 pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
-    validate_target_overrides(&args)?;
+    let mut warnings = Vec::new();
+    let mut accepted_trace = None;
+    let result = explain(&args, globals, &mut warnings, &mut accepted_trace);
+    if result.is_err() && accepted_trace.is_some() {
+        emit_explain_failure(&args, &warnings, accepted_trace.as_ref())?;
+    }
+    result
+}
+
+fn explain(
+    args: &ExplainArgs,
+    globals: &GlobalFlags,
+    warnings: &mut Vec<String>,
+    accepted_trace: &mut Option<rimz::harness::middleware::EvalTrace>,
+) -> Result<()> {
+    validate_target_overrides(args)?;
+    let context = args
+        .context
+        .as_deref()
+        .map(|raw| cli::json_object_arg("--context", raw))
+        .transpose()?;
     let workspace =
         rimz::workspace::WorkspaceResolver::resolve_participant(".", globals.root.clone())?;
     let store = cli::open_existing_store(&workspace)?;
@@ -60,12 +84,14 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
         .map(rimz::Store::snapshot_cached)
         .transpose()?;
     let machine = cli::machine_config();
+    if !args.target.starts_with('@') {
+        machine.require_readable_core_for_launch()?;
+    }
     cli::report_unknown_config_keys(&machine)?;
     let effective = rimz::config::effective::load(&machine, &workspace.project_root)?;
     let state = rimz::StatePaths::for_project_root(&workspace.project_root)?;
     let runtime = rimz::RuntimePaths::for_state(&state)?;
     let channel = cli::current_channel(&workspace, store.as_ref());
-    let mut warnings = Vec::new();
     let (request, cwd, action_note, system_prompt_digest, scope, tuning) = if args
         .target
         .starts_with('@')
@@ -113,41 +139,61 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
             posture.launch.tuning.clone(),
         )
     } else {
+        warnings.extend(
+            rimz::config::project_key_notices(&workspace.project_root)
+                .into_iter()
+                .map(|notice| notice.to_string()),
+        );
         let embedded = rimz::harness::plan::EmbeddedAdmission::Inspect;
         let scope = if args.subagent_profile {
-            rimz::harness::plan::check_subagent_profile_spec(
-                &effective,
-                &machine.agents.commands,
-                Some(&args.target),
-                embedded,
-            )?;
             ProfileScope::Subagents
         } else {
             ProfileScope::Agents
         };
-        let finalized = launch_resolve::resolve_finalized_layout(
-            snapshot.as_ref(),
-            &machine,
-            &effective,
-            scope,
-            Some(&args.target),
-            None,
-            &args.overrides,
-            args.budget,
-            None,
-            channel.as_deref().filter(|_| !args.subagent_profile),
-            false,
-            Some((&runtime, &state)),
-            embedded,
-            jiff::Timestamp::now(),
-        )?;
-        warnings.extend(finalized.warnings.iter().map(ToString::to_string));
-        let resolved = finalized.resolved;
-        let cell = single_agent_cell(&resolved.layout, &args.target, "explain describes")?;
+        let (seat, knobs) =
+            launch_resolve::fresh_seat_and_knobs(Some(args.target.clone()), &args.overrides, None)?;
         let projection = store
             .as_ref()
             .map(|store| store.runtime_projection(rimz::RuntimeScope::Audit))
             .transpose()?;
+        let agents = projection
+            .as_ref()
+            .map_or(&[][..], |projection| &projection.agents[..]);
+        let explained =
+            match rimz::launcher::explain_layout_launch(rimz::launcher::ExplainLaunchRequest {
+                workspace: &workspace,
+                runtime: &runtime,
+                state: &state,
+                snapshot: snapshot.as_ref(),
+                machine: &machine,
+                effective: &effective,
+                seat: &seat,
+                knobs: &knobs,
+                scope,
+                budget: args.budget,
+                lane: channel.as_deref().filter(|_| !args.subagent_profile),
+                embedded,
+                agents,
+                context: context.as_ref(),
+                now: jiff::Timestamp::now(),
+            }) {
+                Ok(explained) => explained,
+                Err(rimz::launcher::ExplainLaunchError::InvalidContext(message)) => {
+                    return Err(cli::UsageError::new(message).into());
+                }
+                Err(rimz::launcher::ExplainLaunchError::Failed {
+                    error,
+                    warnings: fail_warnings,
+                    trace,
+                }) => {
+                    warnings.extend(fail_warnings.iter().map(ToString::to_string));
+                    emit_explain_failure(args, warnings, trace.as_deref())?;
+                    return Err(map_explain_launch_error(error));
+                }
+            };
+        warnings.extend(explained.warnings.iter().map(ToString::to_string));
+        *accepted_trace = explained.trace;
+        let cell = single_agent_cell(&explained.layout, &args.target, "explain describes")?;
         // Explain launches nothing, so a refusal the real launch would raise
         // is reported and the plan renders without ancestry.
         let ancestry = match projection.as_ref().map(|projection| {
@@ -166,24 +212,21 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
             }
             None => None,
         };
-        let agents = projection
-            .as_ref()
-            .map_or(&[][..], |projection| &projection.agents[..]);
         let caller = rimz::harness::ancestry::resolve_calling_agent(agents).ok();
         let lane = rimz::harness::lanes::decide(&rimz::harness::lanes::LaneRequest {
             project_root: &workspace.project_root,
             target: &workspace.worktree_root,
             typed: None,
-            team: resolved.team_name.as_deref(),
-            joins_cohort: finalized.inferred_lane.is_some(),
+            team: explained.team_name.as_deref(),
+            joins_cohort: explained.inferred_lane.is_some(),
             caller: rimz::launcher::context::caller_lane(&workspace.project_root, caller, false),
             agents,
         })?;
         let identities = rimz::harness::plan::launch_identity_requests(
-            &resolved.layout,
+            &explained.layout,
             None,
             None,
-            resolved.team_name.as_deref(),
+            explained.team_name.as_deref(),
             Some(&lane),
             None,
             None,
@@ -197,19 +240,7 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
         if args.subagent_profile {
             params.profile_scope = Some(scope);
         }
-        // A preview has no allocating batch; resolve its prospective account without writing a
-        // launch.
-        let accounts = rimz::agents::room_accounts(
-            &state.workspace_record,
-            Some(&workspace.project_root),
-            &machine,
-        )?;
-        let login = rimz::store::writer::LaunchLogin::from(cell.launch.login.clone()).resolve(
-            &cell.kind,
-            &accounts,
-            &machine.accounts,
-        )?;
-        params.login = (!login.is_default()).then(|| login.name().clone());
+        params.login = (!explained.login.is_default()).then(|| explained.login.name().clone());
         let tuning = cell.tuning.clone();
         let request = ExecRequest::fresh(
             cell,
@@ -278,7 +309,7 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
     })?;
     warnings.extend(plan.warnings.iter().map(ToString::to_string));
     let report = ExplainReport::new(
-        &args,
+        args,
         &plan,
         scope,
         &effective,
@@ -286,6 +317,7 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
         bwrap.as_deref(),
         warnings,
         action_note,
+        accepted_trace.as_ref(),
     )?;
     for warning in &report.warnings {
         writeln!(render::err(), "rimz: {warning}")?;
@@ -866,6 +898,12 @@ fn validate_target_overrides(args: &ExplainArgs) -> Result<()> {
             args.target
         );
     }
+    if args.target.starts_with('@') && args.context.is_some() {
+        bail!(
+            "--context applies to fresh profile plans; `{}` replays its profile posture without running middleware",
+            args.target
+        );
+    }
     if args.target.starts_with('@')
         && (args.overrides != LaunchOverrideArgs::default() || args.budget.is_some())
     {
@@ -874,6 +912,51 @@ fn validate_target_overrides(args: &ExplainArgs) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn emit_explain_failure(
+    args: &ExplainArgs,
+    warnings: &[String],
+    trace: Option<&rimz::harness::middleware::EvalTrace>,
+) -> Result<()> {
+    for warning in warnings {
+        writeln!(render::err(), "rimz: {warning}")?;
+    }
+    if let Some(trace) = trace {
+        if args.json {
+            render::json_pretty(&ExplainFailureReport {
+                target: &args.target,
+                middleware: trace,
+                warnings,
+            })?;
+        } else if args.prompt || args.mcps {
+            write_middleware_trace(trace, false, &mut render::err())?;
+        } else {
+            write_middleware_trace(trace, false, &mut render::out())?;
+        }
+    }
+    Ok(())
+}
+
+fn map_explain_launch_error(error: anyhow::Error) -> anyhow::Error {
+    if let Some(rimz::launcher::MiddlewareError::Hold { reason, .. }) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<rimz::launcher::MiddlewareError>())
+    {
+        return cli::ExitCodeError {
+            code: i32::from(rimz::config::LAUNCH_REFUSAL_EXIT_CODE),
+            message: reason.clone(),
+        }
+        .into();
+    }
+    error
+}
+
+#[derive(Serialize)]
+struct ExplainFailureReport<'a> {
+    target: &'a str,
+    middleware: &'a rimz::harness::middleware::EvalTrace,
+    warnings: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -921,6 +1004,8 @@ struct ExplainReport<'a> {
     sandbox: Option<SandboxReport<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     skill_links: Option<&'a rimz::agents::skill_links::SkillLinkPlan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    middleware: Option<&'a rimz::harness::middleware::EvalTrace>,
     warnings: Vec<String>,
 }
 
@@ -1013,8 +1098,9 @@ impl<'a> ExplainReport<'a> {
         effective: &rimz::config::effective::LaunchAgents,
         tuning: &rimz::harness::spec::TuningSources,
         bwrap: Option<&'a Path>,
-        mut warnings: Vec<String>,
+        warnings: &mut Vec<String>,
         action_note: Option<String>,
+        middleware: Option<&'a rimz::harness::middleware::EvalTrace>,
     ) -> Result<Self> {
         let process = plan.process();
         let request = &plan.request;
@@ -1032,7 +1118,13 @@ impl<'a> ExplainReport<'a> {
                     .record
                     .as_ref()
                     .and_then(|record| record.harness.as_deref())
-                    .is_some();
+                    .is_some()
+                || params.middleware.as_ref().is_some_and(|stamp| {
+                    stamp
+                        .changes
+                        .iter()
+                        .any(|change| matches!(change.field.as_str(), "model" | "harness"))
+                });
         let adapter = rimz::agents::find_definition(request.kind.as_str())
             .expect("compiled agent has an adapter");
         // A source names the layer that supplied the planned value; a value the plan
@@ -1040,6 +1132,22 @@ impl<'a> ExplainReport<'a> {
         let source = |source: &Option<rimz::harness::spec::TuningSource>, planned: bool| {
             source.as_ref().filter(|_| planned).map(ToString::to_string)
         };
+        let middleware_set = |field: rimz::harness::middleware::RequestField| {
+            middleware.is_some()
+                && params.middleware.as_ref().is_some_and(|stamp| {
+                    stamp
+                        .changes
+                        .iter()
+                        .any(|change| change.field == field.wire_name() && change.after.is_some())
+                })
+        };
+        let request_source =
+            |field, tuning: &Option<rimz::harness::spec::TuningSource>, planned: bool| {
+                if planned && middleware_set(field) {
+                    return Some("middleware".to_owned());
+                }
+                source(tuning, planned)
+            };
         let auto_compact = params
             .record
             .as_ref()
@@ -1159,6 +1267,10 @@ impl<'a> ExplainReport<'a> {
             isolation: Isolation::ambient(&process.env).expect("compiled launch stamps isolation"),
             isolation_source: if params.isolation.is_some() && args.target.starts_with('@') {
                 "recorded --isolation".to_owned()
+            } else if params.isolation.is_some()
+                && middleware_set(rimz::harness::middleware::RequestField::Isolation)
+            {
+                "middleware".to_owned()
             } else if params.isolation.is_some() {
                 "--isolation".to_owned()
             } else if request.isolation_default.is_some() {
@@ -1203,9 +1315,17 @@ impl<'a> ExplainReport<'a> {
             model: params.model.as_deref(),
             tier: params.tier.as_ref().map(|stamp| stamp.tier),
             effort: params.effort.as_deref(),
-            effort_source: source(&tuning.effort, params.effort.is_some()),
+            effort_source: request_source(
+                rimz::harness::middleware::RequestField::Effort,
+                &tuning.effort,
+                params.effort.is_some(),
+            ),
             fast: params.fast,
-            fast_source: source(&tuning.fast, params.fast.is_some()),
+            fast_source: request_source(
+                rimz::harness::middleware::RequestField::Fast,
+                &tuning.fast,
+                params.fast.is_some(),
+            ),
             code_mode: params.code_mode,
             code_mode_source: source(&tuning.code_mode, params.code_mode.is_some()),
             auto_compact,
@@ -1298,7 +1418,8 @@ impl<'a> ExplainReport<'a> {
             },
             sandbox,
             skill_links: plan.skill_links.as_ref(),
-            warnings,
+            middleware,
+            warnings: std::mem::take(warnings),
         })
     }
 }
@@ -1351,11 +1472,11 @@ fn write_grant(grant: &GrantReport<'_>, output: &mut impl Write) -> std::io::Res
     rows.render(output)
 }
 
-/// The plan's text row for a tuning value, marked when the harness base, a built-in one included,
-/// supplied it.
 fn with_base_mark(value: &str, source: Option<&str>) -> String {
     match source.filter(|source| {
-        source.starts_with("harness base") || source.starts_with("built-in harness base")
+        *source == "middleware"
+            || source.starts_with("harness base")
+            || source.starts_with("built-in harness base")
     }) {
         Some(source) => format!("{value} ({source})"),
         None => value.to_owned(),
@@ -1575,6 +1696,9 @@ fn render_explain(report: &ExplainReport<'_>) -> Result<()> {
         }),
     );
     plan.render(&mut output)?;
+    if let Some(trace) = report.middleware {
+        write_middleware_trace(trace, true, &mut output)?;
+    }
     writeln!(output, "\nCommand")?;
     let mut command = render::KeyVals::new().indent(2);
     command.push("program", render::cell(report.program));
@@ -1757,6 +1881,194 @@ fn render_explain(report: &ExplainReport<'_>) -> Result<()> {
     Ok(())
 }
 
+fn write_middleware_trace(
+    trace: &rimz::harness::middleware::EvalTrace,
+    leading_blank: bool,
+    output: &mut impl Write,
+) -> std::io::Result<()> {
+    if leading_blank {
+        writeln!(output)?;
+    }
+    writeln!(output, "Middleware")?;
+    if trace.chain.is_empty() {
+        writeln!(output, "  chain: none")?;
+    } else {
+        writeln!(output, "  chain:")?;
+        for (idx, mw) in trace.chain.iter().enumerate() {
+            writeln!(
+                output,
+                "    {}. {} ({})",
+                idx + 1,
+                mw.stem,
+                mw.file.display()
+            )?;
+        }
+    }
+    if trace.next_calls.is_empty() {
+        writeln!(output, "  next calls: none")?;
+    } else {
+        writeln!(output, "  next calls:")?;
+        for call in &trace.next_calls {
+            let parent = call
+                .parent
+                .map_or_else(String::new, |id| format!(" (in #{id})"));
+            let request = serde_json::to_string(&call.request).unwrap_or_else(|_| "{}".to_owned());
+            let branch = if call.returned {
+                "returned"
+            } else {
+                "not returned"
+            };
+            writeln!(
+                output,
+                "    #{}{} {}: {} [{}]",
+                call.id, parent, call.stem, request, branch
+            )?;
+            writeln!(output, "      -> {}", format_trace_outcome(&call.outcome))?;
+        }
+    }
+    writeln!(output, "  result: {}", format_trace_outcome(&trace.result))?;
+    if trace.logs.is_empty() {
+        writeln!(output, "  logs: none")?;
+    } else {
+        writeln!(output, "  logs:")?;
+        for entry in &trace.logs {
+            let scope = entry
+                .next_call
+                .map_or_else(|| "outer".to_owned(), |id| format!("next #{id}"));
+            let branch = if entry.returned {
+                "returned"
+            } else {
+                "not returned"
+            };
+            writeln!(
+                output,
+                "    [{scope}, {branch}] {}: {}",
+                entry.stem, entry.message
+            )?;
+        }
+    }
+    if trace.facts.is_empty() {
+        writeln!(output, "  facts: none")?;
+    } else {
+        writeln!(output, "  facts:")?;
+        for fact in &trace.facts {
+            writeln!(output, "    {}", format_fact_key(fact))?;
+        }
+    }
+    Ok(())
+}
+
+fn format_trace_outcome(outcome: &rimz::harness::middleware::TraceOutcome) -> String {
+    use rimz::harness::middleware::TraceOutcome;
+    match outcome {
+        TraceOutcome::Plan { plan } => format_trace_plan(plan),
+        TraceOutcome::Reject {
+            stem,
+            reason,
+            fixes,
+            ..
+        } => {
+            if fixes.is_empty() {
+                format!("reject ({stem}): {reason}")
+            } else {
+                format!("reject ({stem}): {reason}; fixes: {}", fixes.join("; "))
+            }
+        }
+        TraceOutcome::Hold {
+            stem, reason, key, ..
+        } => format!("hold ({stem}, key={key}): {reason}"),
+        TraceOutcome::Refusal {
+            message, changes, ..
+        } => {
+            if changes.is_empty() {
+                format!("refusal: {message}")
+            } else {
+                let edits: Vec<String> = changes
+                    .iter()
+                    .map(|change| {
+                        let fields: Vec<&str> = change
+                            .fields
+                            .iter()
+                            .map(|field| field.wire_name())
+                            .collect();
+                        format!("{}: {}", change.stem, fields.join(", "))
+                    })
+                    .collect();
+                format!("refusal: {message} [after {}]", edits.join("; "))
+            }
+        }
+        TraceOutcome::Fault {
+            stem,
+            file,
+            location,
+            message,
+        } => {
+            let where_at = match location {
+                Some(loc) => format!("{}:{}", loc.file, loc.line),
+                None => file.display().to_string(),
+            };
+            match stem {
+                Some(stem) => format!("fault ({stem}, {where_at}): {message}"),
+                None => format!("fault ({where_at}): {message}"),
+            }
+        }
+    }
+}
+
+fn format_trace_plan(plan: &rimz::harness::middleware::TracePlan) -> String {
+    use rimz::harness::middleware::PlanReadiness;
+    let fields = &plan.fields;
+    let mut parts = vec![
+        format!("harness: {}", fields.harness),
+        format!("model: {}", fields.model.as_deref().unwrap_or("none")),
+    ];
+    if let Some(tier) = &fields.tier {
+        parts.push(format!("tier: {tier}"));
+    }
+    parts.push(format!("account: {}", fields.account));
+    parts.push(format!(
+        "mode: {}",
+        fields.mode.as_deref().unwrap_or("unset")
+    ));
+    parts.push(format!("isolation: {}", fields.isolation));
+    if let Some(budget) = &fields.budget {
+        parts.push(format!("budget: {budget}"));
+    }
+    let ready = match fields.readiness {
+        PlanReadiness::Yes => "yes".to_owned(),
+        PlanReadiness::No(reason) => format!("no ({})", reason.as_str()),
+        PlanReadiness::Unknown(reason) => format!("unknown ({})", reason.as_str()),
+    };
+    parts.push(format!("ready: {ready}"));
+    if !fields.passes.is_empty() {
+        parts.push(format!("passes: {}", fields.passes.len()));
+    }
+    if !plan.notes.is_empty() {
+        let notes = serde_json::to_string(&plan.notes).unwrap_or_else(|_| "[]".to_owned());
+        parts.push(format!("notes: {notes}"));
+    }
+    format!("plan: {} ({})", fields.kind, parts.join(", "))
+}
+
+fn format_fact_key(fact: &rimz::harness::middleware::FactKey) -> String {
+    use rimz::harness::middleware::FactKey;
+    match fact {
+        FactKey::Property(name) => format!("ctx.{name}"),
+        FactKey::Reading {
+            key,
+            provider,
+            account,
+        } => match (provider.as_deref(), account.as_deref()) {
+            (None, None) => format!("ctx.reading({key:?})"),
+            (Some(provider), None) => format!("ctx.reading({key:?}, provider={provider:?})"),
+            (None, Some(account)) => format!("ctx.reading({key:?}, account={account:?})"),
+            (Some(provider), Some(account)) => {
+                format!("ctx.reading({key:?}, provider={provider:?}, account={account:?})")
+            }
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1879,6 +2191,18 @@ mod tests {
             .unwrap()
             .explain;
         insta::assert_snapshot!(validate_target_overrides(&args).unwrap_err().to_string(), @"overrides apply to profile plans; a seat replays its profile posture (edit the profile, or launch fresh with rimz agents <profile> …)");
+    }
+
+    #[test]
+    fn seat_context_flag_is_rejected_before_opening_the_room() {
+        let args = ParserArgs::try_parse_from(["explain", "@coder", "--context", "{}"])
+            .unwrap()
+            .explain;
+        let err = validate_target_overrides(&args).unwrap_err().to_string();
+        assert!(
+            err.contains("--context"),
+            "expected --context refusal, got: {err}"
+        );
     }
 
     #[test]

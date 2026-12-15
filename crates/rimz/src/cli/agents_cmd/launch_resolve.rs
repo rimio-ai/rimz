@@ -13,6 +13,43 @@ pub(super) use rimz::launcher::resolve::{
 };
 use rimz::store::snapshot::SidebarSnapshot;
 
+pub(super) fn fresh_seat_and_knobs(
+    spec: Option<String>,
+    overrides: &LaunchOverrideArgs,
+    max_turns: Option<u32>,
+) -> Result<(
+    rimz::harness::seat::SeatRequest,
+    rimz::harness::seat::LaunchKnobs,
+)> {
+    let mode = interactive_permission_mode_from_flags(
+        overrides.ask,
+        overrides.auto_approve,
+        overrides.yolo,
+    )?;
+    let fast = overrides.fast_override();
+    let seat = rimz::harness::seat::SeatRequest::from_choices(rimz::harness::seat::SeatChoices {
+        profile: spec,
+        harness: overrides.harness,
+        model: overrides.model.clone(),
+        tier: overrides.tier,
+        effort: overrides.effort.clone(),
+        account: overrides.account.clone(),
+        mode,
+        isolation: overrides.isolation,
+        budget: None,
+        timeout: None,
+        max_turns,
+        fast,
+    })?;
+    let knobs = rimz::harness::seat::LaunchKnobs {
+        auto_compact: None,
+        system_prompt_file: overrides.system_prompt_file.clone(),
+        append_system_prompt_files: overrides.append_system_prompt_files.clone(),
+        passthrough: overrides.passthrough.clone(),
+    };
+    Ok((seat, knobs))
+}
+
 pub(super) fn typed_overrides(
     overrides: &LaunchOverrideArgs,
 ) -> Result<rimz::harness::seat::LaunchOverrides> {

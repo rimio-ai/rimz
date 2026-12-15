@@ -19550,3 +19550,790 @@ fn unload_wake_does_not_run_middleware() {
         "{dumped}"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn explain_runs_middleware_chain_across_outcomes_and_writes_nothing() {
+    let env = Env::new();
+    assert!(init_launch_repo(&env.project_root));
+    let state = env.state_path_for(&env.project_root);
+    let runtime = env.runtime_paths();
+    let rimz_home = env.rimz_home();
+    let mw_dir = rimz_home.join("middleware");
+    let cfg_path = rimz_home.join("config.toml");
+    let probe_bin = env.home_root.join("probe-bin");
+    crate::common::write_path_shim(
+        &probe_bin,
+        "bwrap",
+        "for arg do last=$arg; done\n[ \"$last\" = /usr/bin/true ]",
+    );
+    let probe_path = path_with_front(&probe_bin);
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude\ntools: []",
+        "Work instructions.",
+    );
+
+    std::fs::write(
+        mw_dir.join("outer.js"),
+        r#"
+        export default function (req, ctx, next) {
+            log("outer start");
+            const first = attempt(() => next({ ...req, model: "sonnet" }));
+            if (first.plan) {
+                log("discarding sonnet");
+            }
+            const picked = next({
+                ...req,
+                model: "haiku",
+                effort: "low",
+                fast: true,
+                isolation: "scoped",
+            });
+            return note(picked, "routed by outer");
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("inner.js"),
+        r#"
+        export default function (req, ctx, next) {
+            const _accounts = ctx.accounts;
+            log(`inner saw ${req.model}`);
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("deny.js"),
+        r#"
+        export default function (req, ctx, next) {
+            log("policy deny");
+            return reject("no workers in this checkout", ["rimz config set middleware.launch '[]'"]);
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("pause.js"),
+        r#"
+        export default function (req, ctx, next) {
+            log("policy hold");
+            return hold("waiting on window", { key: "quota" });
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("boom.js"),
+        r#"
+        export default function (req, ctx, next) {
+            throw new Error("boom-sentinel");
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("swallow.js"),
+        r#"
+        export default function (req, ctx, next) {
+            try {
+                return next(req);
+            } catch (_e) {
+                return next({ ...req, model: "haiku" });
+            }
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("bad_harness.js"),
+        r#"
+        export default function (req, ctx, next) {
+            return next({ ...req, harness: "droid" });
+        }
+        "#,
+    )
+    .unwrap();
+
+    std::fs::write(&cfg_path, "[agents]\nisolation = \"host\"\n").unwrap();
+    let no_chain_human = env
+        .rimz()
+        .args(["agents", "explain", "worker"])
+        .output()
+        .unwrap();
+    assert!(no_chain_human.status.success());
+    let no_chain_stdout = String::from_utf8_lossy(&no_chain_human.stdout);
+    assert!(
+        !no_chain_stdout.contains("\nMiddleware\n"),
+        "no chain must not print Middleware section:\n{no_chain_stdout}"
+    );
+    let no_chain_json_out = env
+        .rimz()
+        .args(["agents", "explain", "worker", "--json"])
+        .output()
+        .unwrap();
+    assert!(no_chain_json_out.status.success());
+    let no_chain_json: serde_json::Value =
+        serde_json::from_slice(&no_chain_json_out.stdout).unwrap();
+    assert!(no_chain_json.get("middleware").is_none());
+
+    std::fs::write(
+        &cfg_path,
+        "[agents]\nisolation = \"host\"\n[middleware]\nlaunch = [\"outer\", \"inner\"]\n",
+    )
+    .unwrap();
+    let roots = [
+        env.home_root.as_path(),
+        rimz_home.as_path(),
+        state.root.as_path(),
+        runtime.root.as_path(),
+        env.project_root.as_path(),
+    ];
+    fn snapshot_tree(
+        roots: &[&std::path::Path],
+    ) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
+        fn walk(
+            dir: &std::path::Path,
+            out: &mut std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
+        ) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.file_type().is_dir() {
+                    out.insert(path.clone(), None);
+                    walk(&path, out);
+                } else {
+                    out.insert(path.clone(), std::fs::read(&path).ok());
+                }
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        for root in roots {
+            if root.exists() {
+                walk(root, &mut out);
+            }
+        }
+        out
+    }
+
+    let before = snapshot_tree(&roots);
+
+    let accept_human = env
+        .rimz()
+        .env("PATH", &probe_path)
+        .args(["agents", "explain", "worker"])
+        .output()
+        .unwrap();
+    assert!(
+        accept_human.status.success(),
+        "accept failed: {}",
+        String::from_utf8_lossy(&accept_human.stderr)
+    );
+    let accept_stdout = String::from_utf8_lossy(&accept_human.stdout);
+    assert!(accept_stdout.contains("\nMiddleware\n"), "{accept_stdout}");
+    assert!(accept_stdout.contains("outer"), "{accept_stdout}");
+    assert!(accept_stdout.contains("inner"), "{accept_stdout}");
+    assert!(accept_stdout.contains("haiku"), "{accept_stdout}");
+    assert!(
+        accept_stdout.contains("scoped (middleware)"),
+        "{accept_stdout}"
+    );
+    assert!(
+        accept_stdout.contains("low (middleware)"),
+        "{accept_stdout}"
+    );
+    assert!(accept_stdout.contains("on (middleware)"), "{accept_stdout}");
+    assert!(accept_stdout.contains("[not returned]"), "{accept_stdout}");
+    assert!(accept_stdout.contains("[returned]"), "{accept_stdout}");
+    assert!(
+        accept_stdout.contains("inner saw sonnet"),
+        "{accept_stdout}"
+    );
+    assert!(accept_stdout.contains("inner saw haiku"), "{accept_stdout}");
+    assert!(accept_stdout.contains("ctx.accounts"), "{accept_stdout}");
+
+    let accept_json_out = env
+        .rimz()
+        .env("PATH", &probe_path)
+        .args(["agents", "explain", "worker", "--json"])
+        .output()
+        .unwrap();
+    assert!(accept_json_out.status.success());
+    let accept_json: serde_json::Value = serde_json::from_slice(&accept_json_out.stdout).unwrap();
+    assert_eq!(accept_json["model"], "haiku");
+    assert_eq!(accept_json["effort"], "low");
+    assert_eq!(accept_json["effort_source"], "middleware");
+    assert_eq!(accept_json["fast"], true);
+    assert_eq!(accept_json["fast_source"], "middleware");
+    assert_eq!(accept_json["isolation"], "scoped");
+    assert_eq!(accept_json["isolation_source"], "middleware");
+    let mw = &accept_json["middleware"];
+    assert_eq!(mw["chain"][0]["stem"], "outer");
+    assert_eq!(mw["chain"][1]["stem"], "inner");
+    assert_eq!(mw["result"]["kind"], "plan");
+    assert_eq!(mw["result"]["plan"]["model"], "haiku");
+    assert_eq!(mw["result"]["plan"]["notes"][0], "routed by outer");
+    assert!(
+        mw["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["message"] == "inner saw sonnet" && entry["returned"] == false)
+    );
+    assert!(
+        mw["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["message"] == "inner saw haiku" && entry["returned"] == true)
+    );
+    assert_eq!(mw["facts"][0]["kind"], "property");
+    assert_eq!(mw["facts"][0]["name"], "accounts");
+
+    let prompt_out = env
+        .rimz()
+        .env("PATH", &probe_path)
+        .args(["agents", "explain", "worker", "--prompt"])
+        .output()
+        .unwrap();
+    assert!(prompt_out.status.success());
+    let prompt_stdout = String::from_utf8_lossy(&prompt_out.stdout);
+    assert!(prompt_stdout.contains("Work instructions."));
+    assert!(!prompt_stdout.contains("Middleware"));
+
+    let after_accept = snapshot_tree(&roots);
+    assert_eq!(
+        before, after_accept,
+        "explain with chain must write nothing"
+    );
+    assert!(!rimz_home.join("logs/middleware.log.jsonl").exists());
+
+    let empty_bin = tempfile::tempdir().unwrap();
+    let preflight_human = env
+        .rimz()
+        .env("PATH", empty_bin.path())
+        .args(["agents", "explain", "worker"])
+        .output()
+        .unwrap();
+    assert!(!preflight_human.status.success());
+    let preflight_stdout = String::from_utf8_lossy(&preflight_human.stdout);
+    let preflight_stderr = String::from_utf8_lossy(&preflight_human.stderr);
+    assert!(
+        preflight_stderr.contains("bwrap"),
+        "expected bwrap preflight error on stderr: {preflight_stderr}"
+    );
+    assert!(
+        preflight_stdout.contains("Middleware"),
+        "post-accept error must print middleware trace on stdout: {preflight_stdout}"
+    );
+    assert!(preflight_stdout.contains("outer"), "{preflight_stdout}");
+    assert!(preflight_stdout.contains("scoped"), "{preflight_stdout}");
+
+    let preflight_json_out = env
+        .rimz()
+        .env("PATH", empty_bin.path())
+        .args(["agents", "explain", "worker", "--json"])
+        .output()
+        .unwrap();
+    assert!(!preflight_json_out.status.success());
+    let preflight_json: serde_json::Value = serde_json::from_slice(&preflight_json_out.stdout)
+        .unwrap_or_else(|err| {
+            panic!(
+                "post-accept --json error must print failure report: {err}\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&preflight_json_out.stdout),
+                String::from_utf8_lossy(&preflight_json_out.stderr),
+            )
+        });
+    assert_eq!(preflight_json["target"], "worker");
+    assert_eq!(preflight_json["middleware"]["result"]["kind"], "plan");
+    assert_eq!(
+        preflight_json["middleware"]["result"]["plan"]["isolation"],
+        "scoped"
+    );
+    assert!(!rimz_home.join("logs/middleware.log.jsonl").exists());
+
+    std::fs::write(&cfg_path, "[middleware]\nlaunch = [\"missing\"]\n").unwrap();
+    let missing = env
+        .rimz()
+        .args(["agents", "explain", "worker"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(122));
+    let missing_err = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        missing_err.contains("middleware/missing.js"),
+        "{missing_err}"
+    );
+    assert!(!rimz_home.join("logs/middleware.log.jsonl").exists());
+
+    std::fs::write(&cfg_path, "[middleware]\nlaunch = [\"deny\"]\n").unwrap();
+    let reject_human = env
+        .rimz()
+        .args(["agents", "explain", "worker"])
+        .output()
+        .unwrap();
+    assert_eq!(reject_human.status.code(), Some(122));
+    let reject_stdout = String::from_utf8_lossy(&reject_human.stdout);
+    let reject_stderr = String::from_utf8_lossy(&reject_human.stderr);
+    assert!(reject_stdout.contains("Middleware"), "{reject_stdout}");
+    assert!(!reject_stdout.contains("Plan\n"), "{reject_stdout}");
+    assert!(
+        reject_stderr.contains("no workers in this checkout"),
+        "{reject_stderr}"
+    );
+    let reject_json_out = env
+        .rimz()
+        .args(["agents", "explain", "worker", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(reject_json_out.status.code(), Some(122));
+    let reject_json: serde_json::Value = serde_json::from_slice(&reject_json_out.stdout).unwrap();
+    assert_eq!(reject_json["middleware"]["result"]["kind"], "reject");
+    assert_eq!(
+        reject_json["middleware"]["result"]["reason"],
+        "no workers in this checkout"
+    );
+    assert!(!rimz_home.join("logs/middleware.log.jsonl").exists());
+
+    std::fs::write(&cfg_path, "[middleware]\nlaunch = [\"pause\"]\n").unwrap();
+    let started = std::time::Instant::now();
+    let hold_out = env
+        .rimz()
+        .args(["agents", "explain", "worker", "--json"])
+        .output()
+        .unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    assert_eq!(hold_out.status.code(), Some(122));
+    let hold_json: serde_json::Value = serde_json::from_slice(&hold_out.stdout).unwrap();
+    assert_eq!(hold_json["middleware"]["result"]["kind"], "hold");
+    assert_eq!(hold_json["middleware"]["result"]["key"], "quota");
+    assert!(
+        String::from_utf8_lossy(&hold_out.stderr).contains("waiting on window"),
+        "{}",
+        String::from_utf8_lossy(&hold_out.stderr)
+    );
+    assert!(!rimz_home.join("logs/middleware.log.jsonl").exists());
+
+    std::fs::write(
+        &cfg_path,
+        "[middleware]\nlaunch = [\"swallow\", \"boom\"]\n",
+    )
+    .unwrap();
+    let fault = env
+        .rimz()
+        .args(["agents", "explain", "worker"])
+        .output()
+        .unwrap();
+    assert_eq!(fault.status.code(), Some(122));
+    let fault_stdout = String::from_utf8_lossy(&fault.stdout);
+    let fault_stderr = String::from_utf8_lossy(&fault.stderr);
+    assert!(
+        fault_stderr.contains("middleware/boom.js"),
+        "{fault_stderr}"
+    );
+    assert!(fault_stdout.contains("Middleware"), "{fault_stdout}");
+    for line in fault_stdout.lines().chain(fault_stderr.lines()) {
+        let trimmed = line.trim_start();
+        assert!(
+            !trimmed.to_ascii_lowercase().starts_with("model:")
+                || !trimmed.to_ascii_lowercase().contains("haiku"),
+            "fault must not print accepted haiku plan line: {line}"
+        );
+    }
+    assert!(!rimz_home.join("logs/middleware.log.jsonl").exists());
+
+    std::fs::write(&cfg_path, "[middleware]\nlaunch = [\"bad_harness\"]\n").unwrap();
+    let refusal = env
+        .rimz()
+        .args(["agents", "explain", "worker", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(refusal.status.code(), Some(122));
+    let refusal_json: serde_json::Value = serde_json::from_slice(&refusal.stdout).unwrap();
+    assert_eq!(refusal_json["middleware"]["result"]["kind"], "refusal");
+    assert!(
+        String::from_utf8_lossy(&refusal.stderr).contains("after middleware"),
+        "{}",
+        String::from_utf8_lossy(&refusal.stderr)
+    );
+
+    std::fs::write(&cfg_path, "this is = = broken\n").unwrap();
+    let broken = env
+        .rimz()
+        .args(["agents", "explain", "worker"])
+        .output()
+        .unwrap();
+    assert_eq!(broken.status.code(), Some(122));
+    let broken_err = String::from_utf8_lossy(&broken.stderr);
+    assert!(
+        broken_err.contains(&cfg_path.display().to_string()),
+        "{broken_err}"
+    );
+    assert!(!broken_err.contains("rimz: warning:"), "{broken_err}");
+
+    std::fs::write(
+        &cfg_path,
+        "[agents]\nisolation = \"host\"\n[middleware]\nlaunch = [\"outer\"]\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(env.project_root.join(".rimz")).unwrap();
+    std::fs::write(
+        env.project_root.join(".rimz/config.toml"),
+        "[middleware]\nlaunch = [\"deny\"]\n",
+    )
+    .unwrap();
+    let project_mw = env
+        .rimz()
+        .env("PATH", &probe_path)
+        .args(["agents", "explain", "worker"])
+        .output()
+        .unwrap();
+    assert!(
+        project_mw.status.success(),
+        "{}",
+        String::from_utf8_lossy(&project_mw.stderr)
+    );
+    let project_mw_err = String::from_utf8_lossy(&project_mw.stderr);
+    assert!(project_mw_err.contains("middleware"), "{project_mw_err}");
+    assert!(
+        !project_mw_err.contains("no workers in this checkout"),
+        "{project_mw_err}"
+    );
+    std::fs::remove_file(env.project_root.join(".rimz/config.toml")).unwrap();
+
+    std::fs::write(&cfg_path, "[middleware]\nlaunch = [\"deny\"]\n").unwrap();
+    env.record(&env.project_root);
+    let store = env.store();
+    let workspace = env.resolve_workspace(&env.project_root);
+    let mut obs = rimz::agents::AgentLifecycleObservation::new(
+        Some("sess-explain-replay".into()),
+        rimz::agents::LifecycleSignal::Registered,
+    );
+    obs.agent_name = Some("calm-coder".to_owned());
+    obs.launch_id = Some("launch-replay-1".into());
+    obs.launch.profile = Some("worker".to_owned());
+    store
+        .append_event(&EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "claude",
+            "SessionStart",
+            &obs,
+        ))
+        .unwrap();
+    let replay_out = env
+        .rimz()
+        .args(["agents", "explain", "@calm-coder", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        replay_out.status.success(),
+        "replay must bypass middleware: {}",
+        String::from_utf8_lossy(&replay_out.stderr)
+    );
+    let replay_json: serde_json::Value = serde_json::from_slice(&replay_out.stdout).unwrap();
+    assert!(replay_json.get("middleware").is_none());
+
+    let replay_ctx = env
+        .rimz()
+        .args(["agents", "explain", "@calm-coder", "--context", "{}"])
+        .output()
+        .unwrap();
+    assert!(!replay_ctx.status.success());
+    assert!(
+        String::from_utf8_lossy(&replay_ctx.stderr).contains("--context"),
+        "{}",
+        String::from_utf8_lossy(&replay_ctx.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn explain_context_document_flips_branches_and_refuses_invalid_documents() {
+    let env = Env::new();
+    assert!(init_launch_repo(&env.project_root));
+    let runtime = env.runtime_paths();
+    let rimz_home = env.rimz_home();
+    let mw_dir = rimz_home.join("middleware");
+    let cfg_path = rimz_home.join("config.toml");
+    let pressure_root = env.home_root.join("fake-proc");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    std::fs::create_dir_all(pressure_root.join("proc/pressure")).unwrap();
+    std::fs::write(
+        pressure_root.join("proc/pressure/cpu"),
+        "some avg10=1.00 avg60=2.00 avg300=3.00 total=10\n",
+    )
+    .unwrap();
+    let work_home = env.home_root.join("claude-work");
+    std::fs::create_dir_all(&work_home).unwrap();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude\ntools: []",
+        "Work.",
+    );
+
+    let now = jiff::Timestamp::now();
+    let now_ms = now.as_millisecond() as u64;
+    let claude_work: rimz::ids::LoginKey = "claude@work".parse().unwrap();
+    let mut accounts = rimz::agents::account::AccountsCache::default();
+    accounts.logins.insert(
+        claude_work.clone(),
+        rimz::agents::account::ProviderRecord {
+            ok: true,
+            probed_at_ms: now_ms,
+            login: Some(rimz::agents::account::RecordedLogin::LoggedIn),
+            account: Some(rimz::agents::AgentAccount {
+                plan: Some("max_5x".to_owned()),
+                plan_name: Some("Max 5x".to_owned()),
+                metered: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    std::fs::create_dir_all(runtime.shared_accounts_path().parent().unwrap()).unwrap();
+    rimz::disk::atomic::write_temp_then_rename_cache(&runtime.shared_accounts_path(), &accounts)
+        .unwrap();
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &rimz::agents::account::RateLimitsCache::shared_path(&runtime),
+        &rimz::agents::account::RateLimitsCache {
+            entries: [(
+                claude_work.clone().into(),
+                rimz::agents::RateLimitCacheEntry {
+                    limits: rimz::agents::AgentRateLimits {
+                        windows: vec![rimz::agents::RateLimitWindow {
+                            duration_mins: Some(300),
+                            used_percentage: Some(100),
+                            observed_at: Some(now - jiff::SignedDuration::from_mins(5)),
+                            resets_at: Some(now + jiff::SignedDuration::from_hours(1)),
+                            ..Default::default()
+                        }],
+                    },
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    std::fs::write(
+        mw_dir.join("by_accounts.js"),
+        r#"
+        export default function (req, ctx, next) {
+            const allSpent = ctx.accounts.every(a => a.status === "logged_out");
+            return next({ ...req, model: allSpent ? "haiku" : "sonnet" });
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("by_machine.js"),
+        r#"
+        export default function (req, ctx, next) {
+            const hot = ctx.machine.pressure.cpu && ctx.machine.pressure.cpu.avg10 >= 90
+                && ctx.machine.disk_free_bytes === 555000;
+            return next({ ...req, model: hot ? "haiku" : "sonnet" });
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("by_window.js"),
+        r#"
+        export default function (req, ctx, next) {
+            const room = ctx.reading("window.5h.left", { provider: "claude" });
+            const work = ctx.reading("window.5h.left", { provider: "claude", account: "work" });
+            return next({ ...req, model: room === "12" && work === "80" ? "haiku" : "sonnet" });
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("by_now.js"),
+        r#"
+        export default function (req, ctx, next) {
+            const left = ctx.reading("window.5h.left", { provider: "claude" });
+            const plan = next(req);
+            if (left === "100" && plan.ready === "no" && plan.reason === "exhausted") {
+                return next({ ...req, model: "haiku" });
+            }
+            return plan;
+        }
+        "#,
+    )
+    .unwrap();
+
+    let write_cfg = |stem: &str| {
+        std::fs::write(
+            &cfg_path,
+            format!(
+                "[agents]\nisolation = \"host\"\n[accounts.claude.work]\nhome = {work_home:?}\nhistory = \"standalone\"\n[accounts.use]\nclaude = \"work\"\n[middleware]\nlaunch = [{stem:?}]\n"
+            ),
+        )
+        .unwrap();
+    };
+
+    write_cfg("by_accounts");
+    let baseline: serde_json::Value = serde_json::from_slice(
+        &env.rimz()
+            .args(["agents", "explain", "worker", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(baseline["model"], "sonnet");
+
+    let flipped_accounts: serde_json::Value = serde_json::from_slice(
+        &env.rimz()
+            .args([
+                "agents",
+                "explain",
+                "worker",
+                "--json",
+                "--context",
+                r#"{"accounts":[{"kind":"claude","account":"claude@work","status":"logged_out"}]}"#,
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(flipped_accounts["model"], "haiku");
+    assert_eq!(
+        flipped_accounts["middleware"]["facts"][0]["name"],
+        "accounts"
+    );
+
+    write_cfg("by_machine");
+    let ctx_file = env.home_root.join("machine-ctx.json");
+    std::fs::write(
+        &ctx_file,
+        r#"{"machine":{"pressure":{"cpu":{"avg10":95}}}}"#,
+    )
+    .unwrap();
+    let flipped_machine: serde_json::Value = serde_json::from_slice(
+        &env.rimz()
+            .env("RIMZ_TEST_PRESSURE_ROOT", &pressure_root)
+            .env("RIMZ_TEST_DISK_SPACE", "555000,1000000")
+            .args([
+                "agents",
+                "explain",
+                "worker",
+                "--json",
+                "--context",
+                ctx_file.to_str().unwrap(),
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(flipped_machine["model"], "haiku");
+    assert_eq!(flipped_machine["middleware"]["facts"][0]["name"], "machine");
+
+    write_cfg("by_window");
+    let flipped_window: serde_json::Value = serde_json::from_slice(
+        &env.rimz()
+            .args([
+                "agents",
+                "explain",
+                "worker",
+                "--json",
+                "--context",
+                r#"{"reading":{"window.5h.left":{"claude":"12","claude@work":"80"}}}"#,
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(flipped_window["model"], "haiku");
+    assert_eq!(
+        flipped_window["middleware"]["facts"][0]["key"],
+        "window.5h.left"
+    );
+
+    write_cfg("by_now");
+    let after_reset = (now + jiff::SignedDuration::from_hours(2)).to_string();
+    let flipped_now: serde_json::Value = serde_json::from_slice(
+        &env.rimz()
+            .args([
+                "agents",
+                "explain",
+                "worker",
+                "--json",
+                "--context",
+                &format!(r#"{{"now":"{after_reset}"}}"#),
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(flipped_now["model"], "haiku");
+
+    let unknown_key = env
+        .rimz()
+        .args(["agents", "explain", "worker", "--context", r#"{"bogus":1}"#])
+        .output()
+        .unwrap();
+    assert_eq!(unknown_key.status.code(), Some(2));
+    let unknown_err = String::from_utf8_lossy(&unknown_key.stderr);
+    assert!(unknown_err.contains("bogus"), "{unknown_err}");
+    assert!(unknown_err.contains("reading"), "{unknown_err}");
+
+    let bad_now = env
+        .rimz()
+        .args([
+            "agents",
+            "explain",
+            "worker",
+            "--context",
+            r#"{"now":"not-a-timestamp"}"#,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad_now.status.code(), Some(2));
+
+    let bad_json = env
+        .rimz()
+        .args(["agents", "explain", "worker", "--context", r#"[1,2]"#])
+        .output()
+        .unwrap();
+    assert_eq!(bad_json.status.code(), Some(2));
+
+    let missing_file = env
+        .rimz()
+        .args([
+            "agents",
+            "explain",
+            "worker",
+            "--context",
+            "/nonexistent/context.json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(missing_file.status.code(), Some(2));
+}
