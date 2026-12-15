@@ -3390,7 +3390,8 @@
               "provenance": "captured"
             },
             "asks.queued_questions_listed": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_queued_questions"
             },
             "asks.plain_reply_not_ask": {
               "state": "observed",
@@ -4185,7 +4186,8 @@
               "state": "untested"
             },
             "subagents.child_dollar_cost": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_native_child_cost"
             },
             "subagents.parent_parked_on_child": {
               "state": "untested"
@@ -4194,13 +4196,16 @@
               "state": "untested"
             },
             "subagents.background_shells_listed": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_background_shells"
             },
             "subagents.background_shell_removed": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_background_shells"
             },
             "subagents.background_script_shown": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_background_scripts"
             },
             "subagents.heading_count_and_cost": {
               "state": "untested"
@@ -4237,11 +4242,11 @@
         },
         {
           "id": "asks.question_waiting",
-          "outcome": "untested"
+          "outcome": "unsupported"
         },
         {
           "id": "live_figures.context_fill",
-          "outcome": "untested"
+          "outcome": "unsupported"
         },
         {
           "id": "deliver.interrupt",
@@ -5561,7 +5566,8 @@
               "reason": "no_auto_review_permission"
             },
             "asks.plan_approval_waiting": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_plan_approval_ask"
             },
             "asks.question_waiting": {
               "state": "untested"
@@ -5579,7 +5585,8 @@
               "state": "untested"
             },
             "asks.queued_questions_listed": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_queued_questions"
             },
             "asks.plain_reply_not_ask": {
               "state": "untested"
@@ -5654,7 +5661,8 @@
               "state": "untested"
             },
             "subagents.child_dollar_cost": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_native_child_cost"
             },
             "subagents.parent_parked_on_child": {
               "state": "untested"
@@ -5663,13 +5671,16 @@
               "state": "untested"
             },
             "subagents.background_shells_listed": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_background_shells"
             },
             "subagents.background_shell_removed": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_background_shells"
             },
             "subagents.background_script_shown": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_background_scripts"
             },
             "subagents.heading_count_and_cost": {
               "state": "untested"
@@ -6491,7 +6502,8 @@
               "provenance": "captured"
             },
             "asks.queued_questions_listed": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_queued_questions"
             },
             "asks.plain_reply_not_ask": {
               "state": "observed",
@@ -6584,7 +6596,8 @@
               "state": "untested"
             },
             "subagents.child_dollar_cost": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_native_child_cost"
             },
             "subagents.parent_parked_on_child": {
               "state": "untested"
@@ -6593,13 +6606,16 @@
               "state": "untested"
             },
             "subagents.background_shells_listed": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_background_shells"
             },
             "subagents.background_shell_removed": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_background_shells"
             },
             "subagents.background_script_shown": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_background_scripts"
             },
             "subagents.heading_count_and_cost": {
               "state": "untested"
@@ -7154,7 +7170,8 @@
               "state": "not_applicable"
             },
             "asks.plan_approval_waiting": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_plan_approval_ask"
             },
             "asks.question_waiting": {
               "state": "observed",
@@ -7174,7 +7191,8 @@
               "state": "untested"
             },
             "asks.queued_questions_listed": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_queued_questions"
             },
             "asks.plain_reply_not_ask": {
               "state": "observed",
@@ -7251,7 +7269,8 @@
               "state": "untested"
             },
             "subagents.child_dollar_cost": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_native_child_cost"
             },
             "subagents.parent_parked_on_child": {
               "state": "untested"
@@ -7266,7 +7285,8 @@
               "state": "untested"
             },
             "subagents.background_script_shown": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_background_scripts"
             },
             "subagents.heading_count_and_cost": {
               "state": "untested"
@@ -7791,7 +7811,8 @@
               "state": "not_applicable"
             },
             "asks.plan_approval_waiting": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_plan_approval_ask"
             },
             "asks.question_waiting": {
               "state": "observed",
@@ -7811,7 +7832,8 @@
               "state": "untested"
             },
             "asks.queued_questions_listed": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_queued_questions"
             },
             "asks.plain_reply_not_ask": {
               "state": "observed",
@@ -7904,7 +7926,8 @@
               "state": "untested"
             },
             "subagents.child_dollar_cost": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_native_child_cost"
             },
             "subagents.parent_parked_on_child": {
               "state": "observed",
@@ -7927,7 +7950,8 @@
               "provenance": "captured"
             },
             "subagents.background_script_shown": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_background_scripts"
             },
             "subagents.heading_count_and_cost": {
               "state": "untested"
@@ -9475,7 +9499,8 @@
               "state": "untested"
             },
             "asks.queued_questions_listed": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_queued_questions"
             },
             "asks.plain_reply_not_ask": {
               "state": "observed",
@@ -9568,7 +9593,8 @@
               "state": "untested"
             },
             "subagents.child_dollar_cost": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_native_child_cost"
             },
             "subagents.parent_parked_on_child": {
               "state": "observed",
@@ -9591,7 +9617,8 @@
               "provenance": "captured"
             },
             "subagents.background_script_shown": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_background_scripts"
             },
             "subagents.heading_count_and_cost": {
               "state": "untested"
@@ -9893,7 +9920,7 @@
         },
         {
           "id": "live_figures.context_fill",
-          "outcome": "untested"
+          "outcome": "unsupported"
         },
         {
           "id": "deliver.interrupt",
@@ -10400,11 +10427,11 @@
         },
         {
           "id": "asks.question_waiting",
-          "outcome": "untested"
+          "outcome": "unsupported"
         },
         {
           "id": "live_figures.context_fill",
-          "outcome": "untested"
+          "outcome": "unsupported"
         },
         {
           "id": "deliver.interrupt",
@@ -10659,11 +10686,11 @@
         },
         {
           "id": "asks.question_waiting",
-          "outcome": "untested"
+          "outcome": "unsupported"
         },
         {
           "id": "live_figures.context_fill",
-          "outcome": "untested"
+          "outcome": "unsupported"
         },
         {
           "id": "deliver.interrupt",
@@ -11686,7 +11713,8 @@
               "provenance": "captured"
             },
             "asks.queued_questions_listed": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_queued_questions"
             },
             "asks.plain_reply_not_ask": {
               "state": "observed",
@@ -11773,7 +11801,8 @@
               "state": "untested"
             },
             "subagents.child_dollar_cost": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_native_child_cost"
             },
             "subagents.parent_parked_on_child": {
               "state": "untested"
@@ -11782,13 +11811,16 @@
               "state": "untested"
             },
             "subagents.background_shells_listed": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_background_shells"
             },
             "subagents.background_shell_removed": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_background_shells"
             },
             "subagents.background_script_shown": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_background_scripts"
             },
             "subagents.heading_count_and_cost": {
               "state": "untested"

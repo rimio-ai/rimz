@@ -302,6 +302,244 @@ fn catalog_integrity_holds() {
 }
 
 #[test]
+fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
+    use crate::agents::definition::{CardValue, ProviderPanelValue, ValueClass};
+    use crate::agents::registry::{BUILTINS, overlay_standard_test_plugins, spec_by_kind};
+
+    let expected_reasons: &[(ObservationUnsupportedReason, &str, &[&str], &[&str])] = &[
+        (
+            ObservationUnsupportedReason::NoPreToolActivity,
+            "no_pre_tool_activity",
+            &["amp", "droid"],
+            &["state.pre_tool_activity"],
+        ),
+        (
+            ObservationUnsupportedReason::NoPlanApprovalAsk,
+            "no_plan_approval_ask",
+            &[
+                "amp",
+                "copilot",
+                "pi",
+                "antigravity",
+                "droid",
+                "kiro",
+                "hermes",
+                "omp",
+                "muse",
+                "minimax",
+            ],
+            &["asks.plan_approval_waiting"],
+        ),
+        (
+            ObservationUnsupportedReason::NoQuestionAsk,
+            "no_question_ask",
+            &["amp", "muse", "minimax"],
+            &[
+                "asks.question_waiting",
+                "asks.question_context_shown",
+                "asks.question_options_shown",
+                "asks.multi_select_marked",
+                "asks.extra_questions_count",
+                "asks.detail_free_question_waits",
+            ],
+        ),
+        (
+            ObservationUnsupportedReason::NoQueuedQuestions,
+            "no_queued_questions",
+            &[
+                "claude",
+                "amp",
+                "copilot",
+                "kimi",
+                "pi",
+                "opencode",
+                "antigravity",
+                "droid",
+                "kiro",
+                "qwen",
+                "grok",
+                "hermes",
+                "qoder",
+                "omp",
+                "muse",
+                "minimax",
+                "deepseek",
+            ],
+            &["asks.queued_questions_listed"],
+        ),
+        (
+            ObservationUnsupportedReason::NoNativeChildLifecycle,
+            "no_native_child_lifecycle",
+            &["amp", "droid", "kiro", "omp", "muse", "minimax"],
+            &[
+                "asks.child_permission_attributed",
+                "asks.child_question_ask_id",
+                "subagents.child_appears_at_start",
+                "subagents.child_settles_on_stop",
+                "subagents.interrupted_child_stops",
+                "subagents.child_name_or_type",
+                "subagents.child_task_description",
+                "subagents.child_model",
+                "subagents.child_effort",
+                "subagents.child_own_tokens",
+                "subagents.child_lifecycle_states",
+                "subagents.child_stop_outcome",
+                "subagents.child_tool_credit",
+                "subagents.child_compacting_isolated",
+                "subagents.child_compaction_count",
+                "subagents.child_clears_parent_wait",
+            ],
+        ),
+        (
+            ObservationUnsupportedReason::NoNativeChildCost,
+            "no_native_child_cost",
+            &[
+                "codex",
+                "amp",
+                "copilot",
+                "kimi",
+                "pi",
+                "opencode",
+                "antigravity",
+                "droid",
+                "kiro",
+                "qwen",
+                "grok",
+                "hermes",
+                "qoder",
+                "omp",
+                "muse",
+                "minimax",
+                "deepseek",
+            ],
+            &["subagents.child_dollar_cost"],
+        ),
+        (
+            ObservationUnsupportedReason::NoBackgroundShells,
+            "no_background_shells",
+            &[
+                "codex", "amp", "copilot", "kimi", "pi", "opencode", "droid", "kiro", "qwen",
+                "hermes", "qoder", "omp", "muse", "minimax", "deepseek",
+            ],
+            &[
+                "subagents.background_shells_listed",
+                "subagents.background_shell_removed",
+            ],
+        ),
+        (
+            ObservationUnsupportedReason::NoBackgroundScripts,
+            "no_background_scripts",
+            &[
+                "codex",
+                "amp",
+                "copilot",
+                "kimi",
+                "pi",
+                "opencode",
+                "antigravity",
+                "droid",
+                "kiro",
+                "qwen",
+                "grok",
+                "hermes",
+                "qoder",
+                "omp",
+                "muse",
+                "minimax",
+                "deepseek",
+            ],
+            &["subagents.background_script_shown"],
+        ),
+        (
+            ObservationUnsupportedReason::NoLiveContext,
+            "no_live_context",
+            &["amp", "qoder", "muse", "minimax"],
+            &[
+                "live_figures.context_fill",
+                "live_figures.latest_fresh_input",
+                "live_figures.latest_output_tokens",
+                "live_figures.latest_cache_read",
+                "live_figures.latest_cache_write",
+            ],
+        ),
+        (
+            ObservationUnsupportedReason::NoAccountLoginSurface,
+            "no_account_login_surface",
+            &["droid", "kiro", "hermes", "qoder", "muse", "minimax"],
+            &["account.subscription_plan", "account.signed_out_status"],
+        ),
+    ];
+
+    for &(reason, expected_id, expected_negatives, expected_elements) in expected_reasons {
+        assert!(
+            ObservationUnsupportedReason::ALL.contains(&reason),
+            "{expected_id} missing from ALL"
+        );
+        assert_eq!(reason.id(), expected_id);
+        for version in [None, Some("99.0.0"), Some("unparseable")] {
+            let negatives: Vec<&str> = BUILTINS
+                .iter()
+                .filter(|def| reason.applies(def.spec(), version))
+                .map(|def| def.spec().kind)
+                .collect();
+            assert_eq!(
+                negatives, expected_negatives,
+                "{expected_id} at version {version:?}"
+            );
+        }
+        let attached: Vec<&str> = OBSERVATION_ELEMENTS
+            .iter()
+            .filter(|element| element.unsupported_if == Some(reason))
+            .map(|element| element.id)
+            .collect();
+        assert_eq!(attached, expected_elements, "{expected_id} attached rows");
+    }
+
+    let _plugins = overlay_standard_test_plugins();
+    for spec in BUILTINS.iter().map(|def| def.spec()) {
+        assert_eq!(
+            ObservationUnsupportedReason::NoLiveContext.applies(spec, None),
+            !spec.may_supply(ValueClass::Card(CardValue::ContextGauge)),
+            "{} NoLiveContext vs ContextGauge",
+            spec.kind
+        );
+        assert_eq!(
+            ObservationUnsupportedReason::NoLiveContext.applies(spec, None),
+            !spec.may_supply(ValueClass::Card(CardValue::ContextTokens)),
+            "{} NoLiveContext vs ContextTokens",
+            spec.kind
+        );
+        assert_eq!(
+            ObservationUnsupportedReason::NoAccountLoginSurface.applies(spec, None),
+            !spec.may_supply(ValueClass::Panel(ProviderPanelValue::Plan)),
+            "{} NoAccountLoginSurface vs Plan",
+            spec.kind
+        );
+    }
+    for plugin_kind in ["testbot", "minimalbot"] {
+        let spec = spec_by_kind(plugin_kind).unwrap();
+        for reason in [
+            ObservationUnsupportedReason::NoPreToolActivity,
+            ObservationUnsupportedReason::NoPlanApprovalAsk,
+            ObservationUnsupportedReason::NoQuestionAsk,
+            ObservationUnsupportedReason::NoQueuedQuestions,
+            ObservationUnsupportedReason::NoNativeChildLifecycle,
+            ObservationUnsupportedReason::NoNativeChildCost,
+            ObservationUnsupportedReason::NoBackgroundShells,
+            ObservationUnsupportedReason::NoBackgroundScripts,
+            ObservationUnsupportedReason::NoLiveContext,
+            ObservationUnsupportedReason::NoAccountLoginSurface,
+        ] {
+            assert!(
+                !reason.applies(spec, None),
+                "plugin `{plugin_kind}` must default to may-produce for `{}`",
+                reason.id()
+            );
+        }
+    }
+}
+
+#[test]
 fn every_scenario_bound_element_requires_non_empty_witnesses_and_excludes_not_replay_provable() {
     let registered: BTreeSet<&str> = samples::SCENARIOS.iter().map(|spec| spec.slug).collect();
 

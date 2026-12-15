@@ -41,7 +41,7 @@ antigravity  1.5.29   Usable          17/38          5/15     8/14     0/14   8/
 
 MISSING FOR USABLE
 AGENT     MISSING
-amp       state.turn_starts (untested), state.turn_ends (untested), asks.permission_waiting (untested), asks.question_waiting (untested), live_figures.context_fill (untested), deliver.interrupt (untested), deliver.send_now (untested), deliver.queue (untested)
+amp       state.turn_starts (untested), state.turn_ends (untested), asks.permission_waiting (untested), asks.question_waiting (unsupported), live_figures.context_fill (unsupported), deliver.interrupt (untested), deliver.send_now (untested), deliver.queue (untested)
 …
 
 WHAT EACH AGENT GIVES YOU

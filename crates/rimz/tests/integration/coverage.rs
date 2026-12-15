@@ -287,8 +287,8 @@ fn coverage_reports_support_levels_and_progress_in_human_output() {
         "state.turn_starts (untested)",
         "state.turn_ends (untested)",
         "asks.permission_waiting (untested)",
-        "asks.question_waiting (untested)",
-        "live_figures.context_fill (untested)",
+        "asks.question_waiting (unsupported)",
+        "live_figures.context_fill (unsupported)",
         "deliver.interrupt (untested)",
         "deliver.send_now (untested)",
         "deliver.queue (untested)",
@@ -424,11 +424,13 @@ fn coverage_json_includes_adapter_support_levels_with_and_without_wiring() {
         assert!(amp["tested_version"].is_null());
         let amp_missing = amp["missing"].as_array().expect("amp missing");
         assert_eq!(amp_missing.len(), 8);
-        assert!(
-            amp_missing
-                .iter()
-                .all(|item| item["outcome"].as_str() == Some("untested"))
-        );
+        assert!(amp_missing.iter().all(|item| {
+            let expected = match item["id"].as_str() {
+                Some("asks.question_waiting" | "live_figures.context_fill") => "unsupported",
+                _ => "untested",
+            };
+            item["outcome"].as_str() == Some(expected)
+        }));
 
         let pi = by_kind("pi");
         assert_eq!(pi["level"].as_str(), Some("not_yet_usable"));

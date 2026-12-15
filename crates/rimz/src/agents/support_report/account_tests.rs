@@ -3654,7 +3654,9 @@ fn trait_default_probe_account_without_sign_out_step_does_not_observe_signed_out
     );
     assert_eq!(
         outcome_for(&report, "droid", "account.signed_out_status"),
-        &ElementOutcome::Untested,
+        &ElementOutcome::Unsupported {
+            reason: "no_account_login_surface",
+        },
         "trait-default AccountProbe::LoggedOut with no sign-out step must not observe signed_out_status"
     );
 }
