@@ -93,6 +93,13 @@ pub(super) struct OffKernelAttempt<'a> {
     traces: RefCell<Vec<SeatTraceEntry>>,
 }
 
+#[derive(Debug)]
+pub(super) struct SingleSeatAccepted<H> {
+    pub(super) handle: H,
+    pub(super) change_notice: Option<String>,
+    pub(super) stamp: Option<Box<crate::agents::MiddlewareStamp>>,
+}
+
 impl OffKernelAttempt<'_> {
     fn record_trace(&self, seat: String, trace: Option<crate::harness::middleware::EvalTrace>) {
         if let Some(trace) = trace {
@@ -136,7 +143,7 @@ impl OffKernelAttempt<'_> {
             &SeatRequest,
             &ResolveFacts,
         ) -> std::result::Result<(H, PlanFields), ResolveSeatError>,
-    ) -> std::result::Result<OffKernelOutcome<(H, Option<String>)>, ResolveSeatError> {
+    ) -> std::result::Result<OffKernelOutcome<SingleSeatAccepted<H>>, ResolveSeatError> {
         let ctx_input = self
             .ctx_input(meta.checkout)
             .map_err(ResolveSeatError::plain)?;
@@ -165,8 +172,13 @@ impl OffKernelAttempt<'_> {
             SeatEvalOutcome::Accepted {
                 handle,
                 change_notice,
+                stamp,
                 ..
-            } => Ok(OffKernelOutcome::Ready((handle, change_notice))),
+            } => Ok(OffKernelOutcome::Ready(SingleSeatAccepted {
+                handle,
+                change_notice,
+                stamp,
+            })),
         }
     }
 }
@@ -537,11 +549,13 @@ fn evaluate_refill_tab(
                 return Ok(OffKernelOutcome::Hold { reason, key });
             }
             SeatEvalOutcome::Accepted {
-                handle: seat,
+                handle: mut seat,
                 plan_json,
                 change_notice,
+                stamp,
                 ..
             } => {
+                seat.cell.launch.middleware = stamp;
                 if let Some(builder) = &mut ctx_builder {
                     builder.record_plan(fresh_index, plan_json);
                 }
@@ -628,12 +642,19 @@ pub fn evaluate_fork_seat(
         base_posture,
         profile_scope: ProfileScope::for_launch(source.profile_scope, source.is_launched_child()),
     };
-    let ((candidate, change_notice), _waited) =
-        run_off_kernel_chain(&start, interaction, |attempt| {
-            attempt.evaluate_single_seat(base_request, &meta, |request, facts| {
-                resolve_fork_seat(request, &ctx, facts)
-            })
-        })?;
+    let (
+        SingleSeatAccepted {
+            handle: mut candidate,
+            change_notice,
+            stamp,
+        },
+        _waited,
+    ) = run_off_kernel_chain(&start, interaction, |attempt| {
+        attempt.evaluate_single_seat(base_request, &meta, |request, facts| {
+            resolve_fork_seat(request, &ctx, facts)
+        })
+    })?;
+    candidate.output.posture.launch.middleware = stamp;
     if let Some(notice) = change_notice {
         interaction.notice(Notice::Warning(&notice))?;
     }

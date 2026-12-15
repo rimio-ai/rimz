@@ -48,6 +48,7 @@ fn resumed_child_reuses_newest_run_and_preserves_keep_and_lineage() {
             kind: &child.kind,
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &Default::default(),
         None,

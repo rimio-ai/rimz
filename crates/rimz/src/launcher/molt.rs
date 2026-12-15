@@ -724,21 +724,28 @@ fn evaluate_override_molt(
         prompt: Some(note),
         source: &source_ctx,
     };
-    let ((replacement, change_notice), _waited) =
-        refill::run_off_kernel_chain(&start, &mut Reported(report), |attempt| {
-            attempt.evaluate_single_seat(&base_request, &meta, |request, facts| {
-                resolve_molt_seat(
-                    request,
-                    &base_request,
-                    source,
-                    &spec,
-                    machine,
-                    effective,
-                    facts,
-                )
-            })
+    let (
+        refill::SingleSeatAccepted {
+            handle: mut replacement,
+            change_notice,
+            stamp,
+        },
+        _waited,
+    ) = refill::run_off_kernel_chain(&start, &mut Reported(report), |attempt| {
+        attempt.evaluate_single_seat(&base_request, &meta, |request, facts| {
+            resolve_molt_seat(
+                request,
+                &base_request,
+                source,
+                &spec,
+                machine,
+                effective,
+                facts,
+            )
         })
-        .map_err(MoltErr::other)?;
+    })
+    .map_err(MoltErr::other)?;
+    replacement.posture.launch.middleware = stamp;
     if let Some(notice) = change_notice {
         report(notice)?;
     }

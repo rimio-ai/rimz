@@ -493,6 +493,75 @@ fn plan_fields_with_posture(mode: Option<&str>, isolation: &str) -> PlanFields {
 }
 
 #[test]
+fn evaluate_seat_builds_middleware_stamp_for_edits_and_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let write_mw = |stem: &str, body: &str| {
+        std::fs::write(dir.path().join(format!("{stem}.js")), body).unwrap();
+        Chain::load(dir.path(), &[stem.to_owned()]).unwrap()
+    };
+    let resolve = |_req: &SeatRequest| -> std::result::Result<((), PlanFields), ResolveSeatError> {
+        Ok(((), plan_fields_with_posture(Some("ask"), "host")))
+    };
+    let mut base = SeatRequest::for_profile("worker");
+    base.max_turns = Some(5);
+    let ctx = serde_json::json!({});
+
+    let passthrough = write_mw("pass", "export default (req, _ctx, next) => next(req);\n");
+    let SeatEvalOutcome::Accepted { stamp, .. } =
+        evaluate_seat(&passthrough, "worker", &base, &ctx, None, resolve)
+            .result
+            .unwrap()
+    else {
+        panic!("expected accepted outcome");
+    };
+    assert!(stamp.is_none());
+
+    let note_only = write_mw(
+        "note_only",
+        "export default (req, _ctx, next) => note(next(req), 'checked capacity');\n",
+    );
+    let SeatEvalOutcome::Accepted { stamp, .. } =
+        evaluate_seat(&note_only, "worker", &base, &ctx, None, resolve)
+            .result
+            .unwrap()
+    else {
+        panic!("expected accepted outcome");
+    };
+    let note_stamp = stamp.expect("note-only seat must be stamped");
+    assert!(note_stamp.changes.is_empty());
+    assert_eq!(note_stamp.notes, vec!["checked capacity"]);
+    assert!(!note_stamp.records_assist());
+
+    let rewrite = write_mw(
+        "rewrite",
+        "export default (req, _ctx, next) => note(next({ ...req, model: 'sonnet', mode: 'auto-approve', budget: '$20/day', timeout: '90m', maxTurns: 12, fast: true }), 'moved to sonnet');\n",
+    );
+    let SeatEvalOutcome::Accepted { stamp, .. } =
+        evaluate_seat(&rewrite, "worker", &base, &ctx, None, resolve)
+            .result
+            .unwrap()
+    else {
+        panic!("expected accepted outcome");
+    };
+    let edit_stamp = stamp.expect("edited seat must be stamped");
+    assert!(edit_stamp.records_assist());
+    assert_eq!(
+        serde_json::to_value(&edit_stamp).unwrap(),
+        serde_json::json!({
+            "changes": [
+                {"field": "model", "before": null, "after": "sonnet"},
+                {"field": "mode", "before": null, "after": "auto-approve"},
+                {"field": "budget", "before": null, "after": "$20/day"},
+                {"field": "timeout", "before": null, "after": "90m"},
+                {"field": "maxTurns", "before": 5, "after": 12},
+                {"field": "fast", "before": null, "after": true}
+            ],
+            "notes": ["moved to sonnet"]
+        })
+    );
+}
+
+#[test]
 fn evaluate_seat_notice_names_posture_change_from_profile_switch() {
     let dir = tempfile::tempdir().unwrap();
     let write_mw = |stem: &str, body: &str| {

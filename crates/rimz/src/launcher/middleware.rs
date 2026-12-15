@@ -12,7 +12,9 @@ use super::Starter;
 use super::seat_resolver::{
     AccountUnknownReason, ResolveSeatError, ResolvedSeat, SeatReadinessStatus,
 };
-use crate::agents::{AgentState, TierSkipReason};
+use crate::agents::{
+    AgentState, MiddlewareFieldChange, MiddlewareStamp, MiddlewareValue, TierSkipReason,
+};
 use crate::config::tiers::TierWalkPass;
 use crate::config::{MachineConfig, MiddlewareConfig, WorktreeConfig};
 use crate::harness::ancestry;
@@ -1056,6 +1058,32 @@ fn format_opt_str(value: Option<&str>) -> String {
         .to_owned()
 }
 
+fn build_middleware_stamp(
+    before: &SeatRequest,
+    after: &SeatRequest,
+    notes: &[String],
+) -> Option<MiddlewareStamp> {
+    let before_wire = serde_json::to_value(before).ok();
+    let after_wire = serde_json::to_value(after).ok();
+    let wire_field = |wire: &Option<Value>, name: &str| -> Option<MiddlewareValue> {
+        let value = wire.as_ref()?.as_object()?.get(name)?;
+        serde_json::from_value(value.clone()).ok()
+    };
+    let changes: Vec<MiddlewareFieldChange> = changed_fields(before, after)
+        .into_iter()
+        .map(|field| {
+            let name = field.wire_name();
+            MiddlewareFieldChange {
+                field: name.to_owned(),
+                before: wire_field(&before_wire, name),
+                after: wire_field(&after_wire, name),
+            }
+        })
+        .collect();
+    let stamp = MiddlewareStamp::from_evaluation(changes, notes.to_vec());
+    (!stamp.is_empty()).then_some(stamp)
+}
+
 pub(super) fn reject_error(seat: &str, reject: &RejectOutcome) -> anyhow::Error {
     anyhow::Error::new(MiddlewareError::Reject {
         file: reject.file.clone(),
@@ -1090,6 +1118,7 @@ pub(super) enum SeatEvalOutcome<H> {
         request: SeatRequest,
         plan_json: Value,
         change_notice: Option<String>,
+        stamp: Option<Box<MiddlewareStamp>>,
     },
     Hold {
         reason: String,
@@ -1119,6 +1148,7 @@ where
             request: base.clone(),
             plan_json: Value::Null,
             change_notice: None,
+            stamp: None,
         });
         return SeatEvalReport {
             result,
@@ -1160,11 +1190,14 @@ where
                     base_fields.as_ref(),
                     &accepted.fields,
                 );
+                let stamp =
+                    build_middleware_stamp(base, &accepted.request, &accepted.notes).map(Box::new);
                 Ok(SeatEvalOutcome::Accepted {
                     handle: accepted.handle,
                     request: accepted.request,
                     plan_json,
                     change_notice,
+                    stamp,
                 })
             }
             Err(err) => Err(ResolveSeatError::plain(anyhow::anyhow!("{err}"))),

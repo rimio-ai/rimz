@@ -30,6 +30,7 @@ fn mini_relaunch_replays_each_name_source_and_current_definition() {
                 kind: &AgentKind::new_unchecked("opencode"),
                 stamped_mode: None,
                 stamped_tier: None,
+                stamped_middleware: None,
             },
             &profiles,
             None,
@@ -83,6 +84,7 @@ fn null_mode_resumes_default_with_or_without_records_profiles_and_degradation() 
                         kind: &AgentKind::new_unchecked(kind),
                         stamped_mode: None,
                         stamped_tier: None,
+                        stamped_middleware: None,
                     },
                     &profiles("worker", profile(configured_kind)),
                     None,
@@ -139,6 +141,7 @@ fn recorded_agent_override_resolves_defaults_for_its_kind() {
                 kind: &AgentKind::new_unchecked(kind),
                 stamped_mode: None,
                 stamped_tier: None,
+                stamped_middleware: None,
             },
             &profiles,
             None,
@@ -204,6 +207,7 @@ fn recorded_posture_replays_verbatim_model_without_observed_switch() {
                 kind: &AgentKind::new_unchecked("claude"),
                 stamped_mode: None,
                 stamped_tier: Some(&stamp),
+                stamped_middleware: None,
             },
             &profiles,
             None,
@@ -224,6 +228,7 @@ fn recorded_posture_replays_verbatim_model_without_observed_switch() {
             kind: &AgentKind::new_unchecked("claude"),
             stamped_mode: None,
             stamped_tier: Some(&stamp),
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -252,6 +257,7 @@ fn recorded_code_mode_replays_over_the_current_profile() {
                 kind: &AgentKind::new_unchecked(kind),
                 stamped_mode: None,
                 stamped_tier: None,
+                stamped_middleware: None,
             },
             &profiles("coder", profile),
             None,
@@ -584,6 +590,7 @@ fn recorded_code_mode_replays_over_the_current_profile() {
             kind: &AgentKind::new_unchecked("claude"),
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &ProfilesConfig::default(),
         None,
@@ -687,6 +694,7 @@ fn bare_fallback_keeps_recorded_code_mode_and_switch_argv() {
                 kind: &AgentKind::new_unchecked(kind),
                 stamped_mode: None,
                 stamped_tier: None,
+                stamped_middleware: None,
             },
             &profiles_cfg,
             None,
@@ -739,6 +747,7 @@ fn recorded_fast_replays_over_the_current_profile() {
                 kind: &AgentKind::new_unchecked("codex"),
                 stamped_mode: None,
                 stamped_tier: None,
+                stamped_middleware: None,
             },
             &profiles("coder", profile),
             None,
@@ -808,6 +817,7 @@ fn pi_recorded_fast_replays_without_argv_or_warnings() {
             kind: &AgentKind::new_unchecked("pi"),
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &profiles("worker", profile("pi")),
         None,
@@ -853,6 +863,7 @@ fn resume_posture_reresolves_the_native_auto_compact_count() {
                     kind: &AgentKind::new_unchecked(kind),
                     stamped_mode: None,
                     stamped_tier: None,
+                    stamped_middleware: None,
                 },
                 &profiles,
                 None,
@@ -896,6 +907,7 @@ fn resume_posture_records_auto_compact_without_refinalizing_argv() {
                     kind: &AgentKind::new_unchecked("claude"),
                     stamped_mode: None,
                     stamped_tier: None,
+                    stamped_middleware: None,
                 },
                 &profiles,
                 None,
@@ -941,6 +953,7 @@ fn resume_posture_normalizes_unmapped_flags_before_recording() {
                 kind: &AgentKind::new_unchecked("copilot"),
                 stamped_mode: None,
                 stamped_tier: None,
+                stamped_middleware: None,
             },
             &profiles,
             None,
@@ -977,6 +990,7 @@ fn off_and_auto_records_drop_profile_fast_field() {
                 kind: &AgentKind::new_unchecked("amp"),
                 stamped_mode: None,
                 stamped_tier: None,
+                stamped_middleware: None,
             },
             &profiles("coder", profile),
             None,
@@ -1015,6 +1029,7 @@ fn recorded_model_override_keeps_the_stamped_family_render() {
             kind: &AgentKind::new_unchecked("codex"),
             stamped_mode: None,
             stamped_tier: Some(&stamp),
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -1043,6 +1058,7 @@ fn recorded_provider_survives_a_cleared_tier() {
             kind: &AgentKind::new_unchecked("codex"),
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -1074,6 +1090,7 @@ fn modelless_posture_in(profiles: &ProfilesConfig, effort: Option<&str>) -> Resu
             kind: &AgentKind::new_unchecked("claude"),
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         profiles,
         None,
@@ -1154,6 +1171,7 @@ fn stamp_without_record_ignores_a_model_the_role_gained() {
             kind: &AgentKind::new_unchecked("claude"),
             stamped_mode: None,
             stamped_tier: Some(&stamp),
+            stamped_middleware: None,
         },
         &table,
         None,
@@ -1186,6 +1204,7 @@ fn record_without_model_ignores_a_model_the_role_gained() {
             kind: &AgentKind::new_unchecked("claude"),
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &table,
         None,
@@ -1214,6 +1233,7 @@ fn recorded_mode_beats_the_profile_default() {
             kind: &AgentKind::new_unchecked("claude"),
             stamped_mode: Some(PermissionMode::Ask),
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -1256,6 +1276,7 @@ fn absent_record_effort_adopts_kind_default_and_replays_it() {
                     kind: &AgentKind::new_unchecked("claude"),
                     stamped_mode: None,
                     stamped_tier: None,
+                    stamped_middleware: None,
                 },
                 &profiles,
                 None,
@@ -1308,6 +1329,7 @@ fn recorded_base_replays_and_missing_base_degrades() {
                 kind: &AgentKind::new_unchecked("claude"),
                 stamped_mode: None,
                 stamped_tier: None,
+                stamped_middleware: None,
             },
             profiles,
             None,
@@ -1394,6 +1416,7 @@ fn degraded_resume_converts_legacy_agent_record_without_repeating_diagnostic() {
             kind: &claude,
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &empty,
         None,
@@ -1475,6 +1498,7 @@ fn degraded_resume_converts_legacy_agent_record_without_repeating_diagnostic() {
             kind: &claude,
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &empty,
         None,
@@ -1494,6 +1518,7 @@ fn degraded_resume_converts_legacy_agent_record_without_repeating_diagnostic() {
             kind: &claude,
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &restored_profiles,
         None,
@@ -1523,6 +1548,7 @@ fn degraded_legacy_record_tuning_follows_kind_preset_rules() {
             kind: &AgentKind::new_unchecked("hermes"),
             stamped_mode: Some(PermissionMode::Yolo),
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &empty,
         None,
@@ -1560,6 +1586,7 @@ fn degraded_legacy_record_tuning_follows_kind_preset_rules() {
             kind: &AgentKind::new_unchecked("qwen"),
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &empty,
         None,
@@ -1581,6 +1608,7 @@ fn degraded_legacy_record_tuning_follows_kind_preset_rules() {
             kind: &AgentKind::new_unchecked("opencode"),
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &empty,
         None,
@@ -1598,6 +1626,7 @@ fn degraded_legacy_record_tuning_follows_kind_preset_rules() {
             kind: &AgentKind::new_unchecked("opencode"),
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &empty,
         None,
@@ -1693,6 +1722,7 @@ fn tier_stamped_model_clients_restart_without_degrading() {
                     kind: &AgentKind::new_unchecked(kind),
                     stamped_mode: None,
                     stamped_tier: Some(&stamp),
+                    stamped_middleware: None,
                 },
                 &loaded.agent_profiles,
                 None,
@@ -1751,6 +1781,7 @@ fn resume_preserves_a_stamped_model_after_a_tier_rebind() {
             kind: &AgentKind::new_unchecked("claude"),
             stamped_mode: None,
             stamped_tier: Some(&stamp),
+            stamped_middleware: None,
         },
         &rebound.agent_profiles,
         None,
@@ -1801,6 +1832,7 @@ fn stamped_alias_resume_replays_the_recorded_session_model() {
             kind: &AgentKind::new_unchecked("codex"),
             stamped_mode: None,
             stamped_tier: Some(&stamp),
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -2203,6 +2235,7 @@ fn unsupported_record_effort_replays_without_degrading() {
             kind: &AgentKind::new_unchecked("kimi"),
             stamped_mode: Some(PermissionMode::Yolo),
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -2227,6 +2260,7 @@ fn unsupported_profile_effort_replays_without_degrading() {
                 kind: &AgentKind::new_unchecked("kimi"),
                 stamped_mode: None,
                 stamped_tier: None,
+                stamped_middleware: None,
             },
             &profiles,
             None,
@@ -2265,6 +2299,7 @@ fn orchestrator_profile_effort_relaunches_without_effort() {
                 kind: &AgentKind::new_unchecked("antigravity"),
                 stamped_mode: None,
                 stamped_tier: None,
+                stamped_middleware: None,
             },
             &profiles,
             None,
@@ -2296,6 +2331,7 @@ fn invalid_record_effort_degrades_to_the_bare_posture() {
             kind: &AgentKind::new_unchecked("hermes"),
             stamped_mode: Some(PermissionMode::Yolo),
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -2348,6 +2384,7 @@ fn stamped_resume_replays_the_stamp_on_a_profile_that_lost_its_tier() {
             kind: &AgentKind::new_unchecked("codex"),
             stamped_mode: None,
             stamped_tier: Some(&stamp),
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -2382,6 +2419,7 @@ fn a_pre_upgrade_alias_stamp_replays_the_recorded_model_over_its_kinds_base() {
                 kind: &AgentKind::new_unchecked("minimax"),
                 stamped_mode: None,
                 stamped_tier: None,
+                stamped_middleware: None,
             },
             &profiles,
             None,
@@ -2457,6 +2495,7 @@ fn replay_rebuilds_tier_fallback_unversioned_model_and_team_seats_under_one_chai
             kind: &AgentKind::new_unchecked("claude"),
             stamped_mode: Some(PermissionMode::Auto),
             stamped_tier: Some(&fallback_stamp),
+            stamped_middleware: None,
         },
         &machine.agents.profiles,
         None,
@@ -2493,6 +2532,7 @@ fn replay_rebuilds_tier_fallback_unversioned_model_and_team_seats_under_one_chai
             kind: &AgentKind::new_unchecked("antigravity"),
             stamped_mode: Some(PermissionMode::Auto),
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &machine.agents.profiles,
         None,
@@ -2529,6 +2569,7 @@ fn replay_rebuilds_tier_fallback_unversioned_model_and_team_seats_under_one_chai
             kind: &AgentKind::new_unchecked("claude"),
             stamped_mode: Some(PermissionMode::Auto),
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &machine.agents.profiles,
         None,
@@ -2556,6 +2597,7 @@ fn replay_rebuilds_tier_fallback_unversioned_model_and_team_seats_under_one_chai
             kind: &AgentKind::new_unchecked("codex"),
             stamped_mode: Some(PermissionMode::Auto),
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &machine.agents.profiles,
         None,
@@ -2594,6 +2636,7 @@ fn replay_rebuilds_tier_fallback_unversioned_model_and_team_seats_under_one_chai
             kind: &AgentKind::new_unchecked("codex"),
             stamped_mode: Some(PermissionMode::Auto),
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &toml_profiles,
         None,
@@ -2679,6 +2722,7 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
                 kind: &AgentKind::new_unchecked("codex"),
                 stamped_mode: Some(PermissionMode::Auto),
                 stamped_tier: Some(&fallback_stamp),
+                stamped_middleware: None,
             },
             &profiles,
             None,
@@ -2723,6 +2767,7 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
             kind: &AgentKind::new_unchecked("codex"),
             stamped_mode: Some(PermissionMode::Auto),
             stamped_tier: Some(&fallback_stamp),
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -2765,6 +2810,7 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
             kind: &AgentKind::new_unchecked("codex"),
             stamped_mode: Some(PermissionMode::Auto),
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -2847,6 +2893,7 @@ fn kind_base_under_non_markdown_override_replays_after_tier_fallback() {
                 kind: &AgentKind::new_unchecked("claude"),
                 stamped_mode: Some(PermissionMode::Auto),
                 stamped_tier: Some(&stamp),
+                stamped_middleware: None,
             },
             &profiles,
             None,
@@ -2899,6 +2946,7 @@ fn kind_base_routed_by_model_to_non_tier_kind_replays_without_degrade() {
             kind: &AgentKind::new_unchecked("antigravity"),
             stamped_mode: Some(PermissionMode::Auto),
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &machine.agents.profiles,
         None,
@@ -3000,6 +3048,7 @@ fn project_kind_named_rows_never_stand_in_for_machine_kind_bases() {
             kind: &AgentKind::new_unchecked("codex"),
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &launch.profiles,
         None,
@@ -3085,6 +3134,7 @@ fn model_inherit_child_replays_recorded_model_without_parent() {
             kind: &kind,
             stamped_mode: Some(PermissionMode::Auto),
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &machine.subagents.profiles,
         Some(&machine.agents.profiles),
@@ -3109,6 +3159,7 @@ fn model_inherit_child_replays_recorded_model_without_parent() {
             kind: &kind,
             stamped_mode: Some(PermissionMode::Auto),
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &machine.subagents.profiles,
         Some(&machine.agents.profiles),
@@ -3162,6 +3213,7 @@ fn embedded_stored_profile_relaunch_resolves_embedded_row_over_shared_namesake()
             kind: &AgentKind::new_unchecked("claude"),
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &launch.profiles,
         None,
@@ -3203,6 +3255,7 @@ fn deepseek_resume_replays_settled_permission_mode_for_env_transport() {
                 kind: &kind,
                 stamped_mode: stamped,
                 stamped_tier: None,
+                stamped_middleware: None,
             },
             &profiles,
             None,
@@ -3736,6 +3789,7 @@ fn auto_approve_mode_replays_through_bare_and_profile_resume_and_remaps_ineligib
             kind: &claude_kind,
             stamped_mode: Some(AutoApprove),
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &empty,
         None,
@@ -3767,6 +3821,7 @@ fn auto_approve_mode_replays_through_bare_and_profile_resume_and_remaps_ineligib
             kind: &claude_kind,
             stamped_mode: Some(AutoApprove),
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -3793,6 +3848,7 @@ fn auto_approve_mode_replays_through_bare_and_profile_resume_and_remaps_ineligib
                     kind: &agent_kind,
                     stamped_mode: Some(AutoApprove),
                     stamped_tier: None,
+                    stamped_middleware: None,
                 },
                 &empty,
                 None,
@@ -3823,6 +3879,7 @@ fn auto_approve_mode_replays_through_bare_and_profile_resume_and_remaps_ineligib
             kind: &codex_kind,
             stamped_mode: Some(AutoApprove),
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &empty,
         None,
@@ -3841,6 +3898,7 @@ fn restore_resume_cell_preserves_degraded_to_bare_across_overrides() {
             kind: &claude,
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -3860,6 +3918,7 @@ fn restore_resume_cell_preserves_degraded_to_bare_across_overrides() {
             kind: &claude,
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -3876,4 +3935,101 @@ fn restore_resume_cell_preserves_degraded_to_bare_across_overrides() {
     .expect("override on degraded cell");
     assert!(cell.degraded_to_bare);
     assert!(crate::harness::plan::ResumeLaunchPosture::from(&cell).degraded_to_bare);
+}
+
+#[test]
+fn middleware_stamp_replays_unchanged_across_plain_degraded_and_overridden_resumes() {
+    let claude = AgentKind::new_unchecked("claude");
+    let profiles: ProfilesConfig = serde_json::from_value(serde_json::json!({
+        "worker": {"agent": "claude", "model": "sonnet"}
+    }))
+    .unwrap();
+    let stamp = crate::agents::MiddlewareStamp::new(
+        vec![crate::agents::MiddlewareFieldChange {
+            field: "model".into(),
+            before: None,
+            after: Some(crate::agents::MiddlewareValue::String("sonnet".into())),
+        }],
+        vec!["pinned".into()],
+    );
+    let record = crate::agents::LaunchRecord {
+        model: Some("sonnet".into()),
+        ..Default::default()
+    };
+    let plain = resolve_posture(
+        PostureRequest {
+            record: Some(&record),
+            profile: Some("worker"),
+            kind: &claude,
+            stamped_mode: None,
+            stamped_tier: None,
+            stamped_middleware: Some(&stamp),
+        },
+        &profiles,
+        None,
+    );
+    assert!(plain.degraded.is_none());
+    let replayed = plain
+        .launch
+        .middleware
+        .as_deref()
+        .expect("plain replay preserves middleware stamp");
+    assert_eq!(replayed, &stamp);
+    assert!(!replayed.records_assist());
+
+    let degraded = resolve_posture(
+        PostureRequest {
+            record: Some(&record),
+            profile: Some("missing"),
+            kind: &claude,
+            stamped_mode: None,
+            stamped_tier: None,
+            stamped_middleware: Some(&stamp),
+        },
+        &profiles,
+        None,
+    );
+    assert!(degraded.degraded.is_some());
+    let degraded_stamp = degraded
+        .launch
+        .middleware
+        .as_deref()
+        .expect("bare degrade preserves middleware stamp");
+    assert_eq!(degraded_stamp, &stamp);
+    assert!(!degraded_stamp.records_assist());
+
+    let mut cell = plain
+        .launch
+        .clone()
+        .into_cell(claude.clone(), Some("worker".into()));
+    restore_resume_cell(
+        &mut cell,
+        PostureRequest {
+            record: Some(&record),
+            profile: Some("worker"),
+            kind: &claude,
+            stamped_mode: None,
+            stamped_tier: None,
+            stamped_middleware: Some(&stamp),
+        },
+        &profiles,
+        None,
+        &ResumeOverrides {
+            permission_mode: Some(crate::agents::PermissionMode::Auto),
+            preset: crate::agents::LaunchPreset::default(),
+            selection: crate::config::Selection::default(),
+            team: None,
+        },
+        &crate::config::Selection::default(),
+        Some(&plain),
+        true,
+    )
+    .expect("override on resume");
+    let overridden_stamp = cell
+        .launch
+        .middleware
+        .as_deref()
+        .expect("override replay preserves middleware stamp");
+    assert_eq!(overridden_stamp, &stamp);
+    assert!(!overridden_stamp.records_assist());
 }

@@ -1540,11 +1540,13 @@ pub(super) fn resolve_layout_pass_with_chain(
                 });
             }
             super::middleware::SeatEvalOutcome::Accepted {
-                handle: seat,
+                handle: mut seat,
                 request,
                 plan_json,
                 change_notice,
+                stamp,
             } => {
+                seat.cell.launch.middleware = stamp;
                 if let Some(builder) = &mut ctx_builder {
                     builder.record_plan(slot_index, plan_json);
                 }
