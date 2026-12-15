@@ -228,6 +228,11 @@ jobs:
           export PATH="/usr/local/cargo/bin:/usr/local/bin:$PATH"
           mold -run cargo xtask test --profile gate
 
+      - name: cargo xtask sample-trim --check
+        run: |
+          export PATH="/usr/local/cargo/bin:/usr/local/bin:$PATH"
+          mold -run cargo xtask sample-trim --check
+
       - name: cargo xtask test (live)
         run: |
           export PATH="/usr/local/cargo/bin:/usr/local/bin:$PATH"

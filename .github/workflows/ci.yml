@@ -345,8 +345,9 @@ jobs:
         if: always()
         run: sccache --show-stats
 
-  # The gate tier compiles once: this job archives the test binaries, and
-  # `gate-tests` runs one slice of the tier per job from that archive. `warm`
+  # The gate tier compiles once: this job archives the test binaries,
+  # `gate-tests` runs one slice of the tier per job from that archive, and
+  # `sample-trim` runs the whole-corpus minimality check from it. `warm`
   # compiles here and uploads nothing.
   gate-archive:
     needs: scope
@@ -498,6 +499,60 @@ jobs:
         if: always()
         run: sccache --show-stats
 
+  sample-trim:
+    needs: [scope, gate-archive]
+    if: needs.scope.outputs.suite == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: ghcr.io/${{ github.repository_owner }}/rimz-ci:${{ inputs.image_tag || 'latest' }}
+      options: --init
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    concurrency:
+      group: ci-commit-${{ github.sha }}-sample-trim
+      cancel-in-progress: ${{ github.event_name == 'push' }}
+    steps:
+      - name: Assert running in the rimz-ci image
+        run: |
+          test -f /etc/rimz-ci || {
+            echo "::error::not inside rimz-ci image - dispatch ci-image.yml to build/push ghcr.io/${GITHUB_REPOSITORY_OWNER}/rimz-ci:latest"
+            exit 1
+          }
+          command -v sccache >/dev/null || {
+            echo "::error::sccache missing from rimz-ci image - dispatch ci-image.yml to rebuild/push it"
+            exit 1
+          }
+
+      - uses: actions/checkout@v7
+
+      - name: Trust checkout for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Configure sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.16.0"
+
+      - name: Download nextest archive
+        uses: actions/download-artifact@v8
+        with:
+          name: nextest-archive
+
+      # `cargo xtask test` scrubs `RIMZ_SAMPLE_TRIM`, so the ignored test
+      # defaults to whole-corpus check mode, runs from the archive without
+      # compiling `rimz`, and inherits the 600s x 6 slow-timeout override
+      # from `[[profile.default.overrides]]` in `.config/nextest.toml`.
+      - name: cargo xtask test (sample-trim check)
+        run: |
+          export PATH="/usr/local/cargo/bin:/usr/local/bin:$PATH"
+          mold -run cargo xtask test --deny-skips --archive-file nextest-archive.tar.zst --run-ignored all --no-capture -E 'test(=agents::support_report::trim_tests::checked_in_samples_are_minimal)'
+
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
+
   live-tests:
     needs: scope
     if: needs.scope.outputs.suite == 'full'
@@ -586,7 +641,7 @@ jobs:
         run: sccache --show-stats
 
   tests:
-    needs: [scope, gate-archive, gate-tests, live-tests]
+    needs: [scope, gate-archive, gate-tests, live-tests, sample-trim]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
