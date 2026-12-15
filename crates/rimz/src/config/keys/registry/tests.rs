@@ -511,6 +511,21 @@ fn bindings_for_argv_matches_named_and_custom_bindings_without_room_flags() {
 
     assert!(bindings_for_argv(&rimz_km, &["sidebar", "split", "down"]).is_empty());
 
+    let keys_help = bindings_for_argv(&km, &["keys"]);
+    assert_eq!(keys_help.len(), 1);
+    assert_eq!(keys_help[0].mode, KeyMode::Prefix);
+    assert_eq!(keys_help[0].chord, chord("?"));
+    assert_eq!(keys_help[0].runs, ActionRuns::KeysHelp);
+    assert_eq!(
+        keys_help[0].chord_path,
+        Some(vec![chord("Ctrl+b"), chord("?")])
+    );
+    assert_eq!(
+        bindings_for_argv(&km, &["--mux", "tmux", "keys"]),
+        keys_help
+    );
+    assert!(bindings_for_argv(&km, &["keys", "--wait"]).is_empty());
+
     let literal = bindings_for_argv(
         &km,
         &["message", "@coder", "--", "--session-name", "literal"],

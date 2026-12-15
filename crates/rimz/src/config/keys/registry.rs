@@ -523,6 +523,7 @@ fn action_matches_argv(action: &KeyAction, target: &[&str]) -> bool {
         KeyAction::Run { args } => args.iter().map(String::as_str).eq(target.iter().copied()),
         KeyAction::Named(name) => match named_action_runs(*name) {
             ActionRuns::Rimz(cmd) => strip_room_flags(cmd.iter().copied()) == target,
+            ActionRuns::KeysHelp => target == ["keys"],
             _ => false,
         },
     }
