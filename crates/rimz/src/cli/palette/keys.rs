@@ -5,13 +5,13 @@ use rimz::config::keys::registry::{
     self, ActionFamily, ActionRuns, BindingOrigin, KeyBinding, SidebarEntry,
 };
 use rimz::config::keys::sidebar::{SidebarChord, SidebarKey, SidebarKeymap};
-use rimz::config::keys::{KeyChord, KeyMode, KeyPaletteMode, RoomKeymap};
+use rimz::config::keys::{KeyAction, KeyChord, KeyMode, KeyPaletteMode, RoomKeymap};
 use rimz::ids::{MuxName, PaneId};
 
 use super::Mode;
 use super::commands::{strip_room_flags_owned, strip_session_name_owned};
 use super::model::{Action, Effect, Entry, FooterCommand, command_line};
-use crate::cli::catalog::catalog;
+use crate::cli::catalog::{ExclusionClass, catalog, classify};
 
 pub(super) const PENDING_RELOAD_NOTICE: &str =
     "open rooms still have the old keys: reload applies these";
@@ -46,19 +46,47 @@ pub(super) struct KeysData {
     pub(super) room_keymap: RoomKeymap,
     pub(super) sidebar_keymap: SidebarKeymap,
     pub(super) resolver_notices: Vec<String>,
+    custom_exclusions: BTreeMap<Vec<String>, Option<ExclusionClass>>,
 }
 
 impl KeysData {
-    pub(super) fn from_machine(machine: &MachineConfig) -> Self {
-        Self {
-            room_keymap: machine.room_keymap(),
-            sidebar_keymap: machine.sidebar_keymap(),
-            resolver_notices: machine.notices.key_bindings.values().cloned().collect(),
+    pub(super) fn new(
+        room_keymap: RoomKeymap,
+        sidebar_keymap: SidebarKeymap,
+        resolver_notices: Vec<String>,
+    ) -> Self {
+        let mut custom_exclusions = BTreeMap::new();
+        for bindings in room_keymap.modes.values() {
+            for action in bindings.values() {
+                if let KeyAction::Run { args } = action
+                    && !custom_exclusions.contains_key(args)
+                {
+                    custom_exclusions.insert(args.clone(), classify::exclusion_for_argv(args));
+                }
+            }
         }
+        Self {
+            room_keymap,
+            sidebar_keymap,
+            resolver_notices,
+            custom_exclusions,
+        }
+    }
+
+    pub(super) fn from_machine(machine: &MachineConfig) -> Self {
+        Self::new(
+            machine.room_keymap(),
+            machine.sidebar_keymap(),
+            machine.notices.key_bindings.values().cloned().collect(),
+        )
     }
 
     pub(super) fn is_native(&self) -> bool {
         self.room_keymap.style.is_none()
+    }
+
+    fn custom_exclusion(&self, argv: &[String]) -> Option<ExclusionClass> {
+        self.custom_exclusions.get(argv).copied().flatten()
     }
 }
 
@@ -102,6 +130,7 @@ pub(super) enum KeyRowKind {
     ModeSwitch(KeyMode),
     SidebarAction,
     CustomRun { argv: Vec<String> },
+    CustomExcluded(ExclusionClass),
     Family { is_sidebar: bool },
 }
 
@@ -162,7 +191,7 @@ impl KeyRowData {
                 muted_suffix: None,
                 enabled: false,
             },
-            KeyRowKind::MuxAction | KeyRowKind::ModeSwitch(_) => {
+            KeyRowKind::MuxAction | KeyRowKind::ModeSwitch(_) | KeyRowKind::CustomExcluded(_) => {
                 let text = match self.full_chord_display.as_deref() {
                     Some(chord) => format!("press {chord} in your pane"),
                     None => format!("no key enters {}", self.mode_label),
@@ -205,6 +234,14 @@ impl KeyRowData {
         }
         if matches!(self.kind, KeyRowKind::NativeRoomStyle) {
             return "choose rimz to bind the full room keymap".to_owned();
+        }
+        if let KeyRowKind::CustomExcluded(class) = self.kind {
+            return format!(
+                "{} · {} · {}",
+                self.action_id,
+                self.mode_label,
+                class.strip_label()
+            );
         }
         if !self.also.is_empty() {
             return format!("{} · also {}", self.action_id, self.also.join(", "));
@@ -761,8 +798,12 @@ fn build_room_mode_rows(
                 }
                 ActionRuns::Custom(argv) => {
                     let full = command_line(argv);
+                    let kind = match data.custom_exclusion(argv) {
+                        Some(class) => KeyRowKind::CustomExcluded(class),
+                        None => KeyRowKind::CustomRun { argv: argv.clone() },
+                    };
                     (
-                        KeyRowKind::CustomRun { argv: argv.clone() },
+                        kind,
                         full.clone(),
                         "custom".to_owned(),
                         true,
@@ -1113,6 +1154,7 @@ fn entry_from_key_row(
         | KeyRowKind::MuxAction
         | KeyRowKind::ModeSwitch(_)
         | KeyRowKind::SidebarAction
+        | KeyRowKind::CustomExcluded(_)
         | KeyRowKind::Family { .. } => None,
     };
     let id = if matches!(row.kind, KeyRowKind::ReloadRow) {

@@ -3,9 +3,9 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents   + New   > Commands  [? Keys]           rimz-7552
- ? message█                                               1
+ ? worktree list█                                         1
  NORMAL
-▶ Alt+y    rimz message @coder 'ready for review'   custom
+▶ Alt+y    rimz worktree list                       custom
 
 
 
@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  custom · normal mode
- $ rimz message @coder 'ready for review'             ⏎ run
+ $ rimz worktree list            ⏎ show output  esc for j/k

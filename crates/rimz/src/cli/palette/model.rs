@@ -5805,6 +5805,7 @@ impl PaletteState {
                             | KeyRowKind::MuxAction
                             | KeyRowKind::ModeSwitch(_)
                             | KeyRowKind::SidebarAction
+                            | KeyRowKind::CustomExcluded(_)
                             | KeyRowKind::Family { .. } => {
                                 return KeyOutcome::Continue;
                             }

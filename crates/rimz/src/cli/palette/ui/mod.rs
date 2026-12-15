@@ -1744,6 +1744,7 @@ fn footer_hints(
                 | KeyRowKind::MuxAction
                 | KeyRowKind::ModeSwitch(_)
                 | KeyRowKind::SidebarAction
+                | KeyRowKind::CustomExcluded(_)
                 | KeyRowKind::Family { .. } => None,
             });
         return if state.input_mode == InputMode::Navigating {

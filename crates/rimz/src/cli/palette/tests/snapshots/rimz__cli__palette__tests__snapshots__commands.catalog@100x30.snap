@@ -3,7 +3,7 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
- > █                                                                                            210
+ > █                                                                                            207
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  FOR @ux-palette-r4 · claude  ⢿ working                   │ pane focus
 ▶ pane focus           Jump to a pane                     │ Jump to a pane

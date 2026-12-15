@@ -3,17 +3,17 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
- > █                                                                                            200
+ > █                                                                                            197
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
-  teams record …       Append a stamped entry to the bo… ↑│ sidebar walk
-  teams wait …         Block until team cohorts' boards…  │ Next card
+  teams focus …        Focus the member of a team cohor… ↑│ sidebar walk
+  teams restart …      Restart every live member of a t…  │ Next card
+  teams flip …         Hand the board to the next stage…  │ ───────────────────────────────────────
+  teams record …       Append a stamped entry to the bo…  │   direct… next
+  teams wait …         Block until team cohorts' boards…  │   flags   none set               1 more
   asks list            List open asks                     │ ───────────────────────────────────────
-  asks show …          Show one open ask by id or agent…  │   direct… next
-  message list         List message records for the cur…  │   flags   none set               1 more
-  message show …       Show one message record with tim…  │ ───────────────────────────────────────
-  message edit …       Change a queued message            │   then    closes the palette when it
-  message interrupt …  Stop the agent's running turn, w…  │           succeeds; a failure stays
-  message requeue …    Queue a new copy of a finished m…  │           open and shows why
+  asks show …          Show one open ask by id or agent…  │   then    closes the palette when it
+  message list         List message records for the cur…  │           succeeds; a failure stays
+  message show …       Show one message record with tim…  │           open and shows why
   message cancel …     Cancel queued messages; the reco…  │   key     Alt+j
   message clear        Cancel open messages for an agen…  │
   transcript           Inspect agent or channel convers…  │
