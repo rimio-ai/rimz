@@ -523,6 +523,12 @@ criteria = "safe-to-deploy"
 delta = "1.0.228 -> 1.0.229"
 notes = "AI source review verified published archive SHA-256 values against the lockfile revisions and compared extracted content. Reviewed all changed production/build hunks and relevant context in build.rs, src/lib.rs, src/core/lib.rs and src/core/de/impls.rs, plus manifests, packaged lockfile, README and VCS metadata. The derive compatibility cutoff rises to Rust 1.71, below the repository toolchain; never_type gating narrows to documentation builds. The duplicated collection visitor change explicitly reborrows the underlying collection without changing allocation sizing, insertion order or error propagation. Read the complete build script: its existing OUT_DIR private.rs generation and RUSTC version probe gain no new ambient capabilities. Remaining changes are documentation and lint settings. Delta review only, based on the imported 1.0.228 audit; serde_core and serde_derive are reviewed separately."
 
+[[audits.serde]]
+who = "Claude Opus 5.5 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = "AI source review verified published archive SHA-256 values against the lockfile revisions and compared extracted 1.0.229 and 1.0.230 content. build.rs drops the pre-1.71 no_serde_derive probe and its check-cfg names, keeping the existing OUT_DIR private.rs generation and RUSTC version probe with no new capability. The vendored serde_core sources and src/private/{mod.rs,de.rs,ser.rs} remove the no_core_cstr, no_std_atomic, no_std_atomic64, no_target_has_atomic and no_serde_derive cfg gates now that MSRV is 1.71; CStr and atomic impls keep their target_has_atomic gating. The never_type docs gate is removed, format strings move to inline arguments, map_or(false) becomes is_some_and, and serde_if_integer128 gains a since on its deprecation. No introduced unsafe code, I/O or runtime behavior change was found. Delta review only, based on the 1.0.228 -> 1.0.229 audit."
+
 [[audits.serde-saphyr]]
 who = "GPT 6 Astra <noreply@openai.com>"
 criteria = "safe-to-deploy"
@@ -553,11 +559,23 @@ criteria = "safe-to-deploy"
 delta = "1.0.228 -> 1.0.229"
 notes = "AI source review verified published archive SHA-256 values against the lockfile revisions and compared extracted content. Reviewed all changed production/build hunks in build.rs, src/lib.rs and src/de/impls.rs, complete build script and manifests, package metadata, seq_impl! invocations and private/size_hint.rs. The in-place collection visitor changes &mut self.0 to an explicit &mut *self.0 reborrow; clear/reserve/insert order, cautious allocation sizing and error propagation remain unchanged. Documentation-only never_type gating and lint updates introduce no deployed operation. Existing OUT_DIR generation and RUSTC version probing gain no new capability. No introduced unsafe code or unexpected runtime behavior was found. Delta review only, based on the imported 1.0.228 audit."
 
+[[audits.serde_core]]
+who = "Claude Opus 5.5 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = "AI source review verified published archive SHA-256 values against the lockfile revisions and compared extracted 1.0.229 and 1.0.230 content. build.rs drops the pre-1.71 target-atomic, core CStr and no_serde_derive probes, using only the existing RUSTC version probe and OUT_DIR private.rs generation. crate_root.rs, de/impls.rs, ser/impls.rs, de/mod.rs and private/mod.rs remove those cfg gates unconditionally (MSRV 1.71), keeping target_has_atomic gating per atomic type; the unstable never_type gate is removed and format strings move to inline arguments. No introduced unsafe code, I/O or runtime behavior change was found. Delta review only, based on the 1.0.228 -> 1.0.229 audit."
+
 [[audits.serde_derive]]
 who = "GPT 6 Astra <noreply@openai.com>"
 criteria = "safe-to-deploy"
 delta = "1.0.228 -> 1.0.229"
 notes = "AI source review verified published archive SHA-256 values against the lockfile revisions and compared extracted content. Reviewed every production-source delta and enclosing functions/callees in src/{bound.rs,de.rs,lib.rs,pretend.rs,ser.rs}, src/de/{enum_adjacently.rs,enum_externally.rs} and src/internals/{ast.rs,attr.rs,ctxt.rs,receiver.rs}, plus complete manifests and package metadata. Checked Syn 3.0.4 AST definitions for type-default removal, generic bounds, function-pointer and parenthesized-argument traversal, and receiver substitution. Iterator-to-loop rewrites preserve field/variant ordering and generated expressions; explicit Result matches preserve error types and missing-element handling. Attribute defaults, borrowing, diagnostics and remote/packed-field handling retain prior behavior. No introduced unsafe code or ambient capability was found. MSRV rises to 1.71; no build script is added. Delta review only, based on the imported 1.0.228 audit; Syn 3.0.4 remains covered separately by existing policy, not this review."
+
+[[audits.serde_derive]]
+who = "Claude Opus 5.5 <noreply@anthropic.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = "AI source review verified published archive SHA-256 values against the lockfile revisions and compared extracted 1.0.229 and 1.0.230 content. Production changes are limited to src/de.rs and src/ser.rs dropping #[automatically_derived] from the inherent impl generated for #[serde(remote)], plus the version bump in src/lib.rs, the manifests, README and the packaged Cargo.lock. Generated code is otherwise unchanged; there is no build script and no new unsafe code or capability. Delta review only, based on the 1.0.228 -> 1.0.229 audit."
 
 [[audits.serde_json]]
 who = "Opus 5.5 <noreply@anthropic.com>"
