@@ -9807,6 +9807,297 @@ fn durable_condition_latch_survives_deleted_runtime_lanes_for_machine_and_repo_f
 }
 
 #[test]
+fn repo_condition_task_keeps_fired_latch_across_non_trigger_edit_and_regrant() {
+    if which::which("tmux").is_err() && which::which("zellij").is_err() {
+        crate::common::skip("neither tmux nor zellij on PATH");
+        return;
+    }
+    for (case, edited_label, edited_token) in [
+        ("label", "updated-non-trigger-label", "v1"),
+        ("args", "initial-label", "v2-updated"),
+    ] {
+        let env = Env::new();
+        env.record(&env.project_root);
+        let board = env.project_root.join(".rimz/team/blackboard.md");
+        std::fs::create_dir_all(board.parent().unwrap()).unwrap();
+        let set_stage = |stage: &str| {
+            std::fs::write(&board, format!("Stage: {stage}\n")).unwrap();
+        };
+        set_stage("Done");
+
+        let fire_log = env.project_root.join("fires.log");
+        let config_for = |label: &str, token: &str| {
+            format!(
+                "[tasks.watch-stage]\nlabel = {label:?}\nargs = [\"sh\", \"-c\", \"echo {token} >> {}\"]\ntimeout = \"1m\"\nwhen = [\"team.stage=Done\"]\nrepeat = true\n\n\
+                 [tasks.anchor]\nargs = [\"true\"]\ntimeout = \"1m\"\nwhen = [\"team.stage=Never\"]\nrepeat = true\n",
+                fire_log.display()
+            )
+        };
+        env.write_config(&env.project_root, &config_for("initial-label", "v1"));
+        loop_ok(&env, &["trust", "grant"]);
+        loop_ok(&env, &["loop", "enable", "watch-stage"]);
+
+        let key = project_task_key(&env.project_root, "watch-stage");
+        let watch_id = task_id(&env, "watch-stage");
+        let watch_stamp_key = watch_id.to_string();
+        let runtime = env.runtime_paths();
+        let read_lines = || -> Vec<String> {
+            std::fs::read_to_string(&fire_log)
+                .map(|text| text.lines().map(str::to_owned).collect())
+                .unwrap_or_default()
+        };
+        let wait_for_lines = |expected: usize| {
+            let deadline = Instant::now() + LOOP_RUNNER_DEADLINE;
+            while read_lines().len() < expected && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let lines = read_lines();
+            assert_eq!(
+                lines.len(),
+                expected,
+                "{case}: expected {expected} fire line(s) in {}: {lines:?}; run records: {:?}",
+                fire_log.display(),
+                read_loop_run_records(&env)
+            );
+        };
+        let read_when_map = || -> serde_json::Map<String, serde_json::Value> {
+            let path = runtime.lane_path("loop-when.json");
+            let Ok(bytes) = std::fs::read(&path) else {
+                return serde_json::Map::new();
+            };
+            serde_json::from_slice::<serde_json::Value>(&bytes)
+                .expect("when state json")
+                .as_object()
+                .expect("when state map")
+                .clone()
+        };
+
+        loop_ok(&env, &["loop", "tick"]);
+        loop_ok(&env, &["loop", "tick"]);
+        wait_for_lines(1);
+        let first_report = wait_for_loop_report(&env, "watch-stage");
+        assert_eq!(
+            first_report.result,
+            LoopRunResult::Completed,
+            "{case}: {first_report:?}"
+        );
+        #[cfg(target_os = "linux")]
+        {
+            wait_for_loop_runs_to_exit(&env, "watch-stage");
+            if let Some(run_id) = first_report.run_id.as_deref() {
+                crate::common::wait::wait_for_workflow_run_to_exit(&env, run_id);
+            }
+        }
+        assert_eq!(read_lines(), vec!["v1".to_owned()], "{case}");
+
+        let initial_records = task_records(&env);
+        let (live_id, live_record) = initial_records
+            .live(&key)
+            .expect("watch-stage record bound");
+        assert_eq!(live_id, &watch_id, "{case}");
+        assert!(
+            live_record.condition_latches.contains_key(""),
+            "{case}: durable latch must be stored after first fire: {:?}",
+            live_record.condition_latches
+        );
+        assert!(
+            live_record.marks.values().all(|mark| !mark.once),
+            "{case}: once-per-checkout must stay off: {:?}",
+            live_record.marks
+        );
+
+        loop_ok(&env, &["reset", "--yes", "--no-start"]);
+        assert!(
+            !rimz::sidebar::fresh_sidebar_present(&runtime),
+            "{case}: room must be closed so external loop tick owns the root"
+        );
+
+        env.write_config(&env.project_root, &config_for(edited_label, edited_token));
+        let watch_item = rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "watch-stage");
+        let anchor_item = rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "anchor");
+        let status = rimz::trust::status_with_roots(&env.project_root, &env.rimz_home()).unwrap();
+        assert_eq!(
+            status
+                .items
+                .iter()
+                .find(|item| item.id == watch_item)
+                .map(|item| item.state),
+            Some(rimz::trust::ItemState::Changed),
+            "{case}: edited task must be held as Changed: {:?}",
+            status.items
+        );
+        assert_eq!(
+            status
+                .items
+                .iter()
+                .find(|item| item.id == anchor_item)
+                .map(|item| item.state),
+            Some(rimz::trust::ItemState::Granted),
+            "{case}: sibling anchor must remain Granted: {:?}",
+            status.items
+        );
+
+        loop_ok(&env, &["loop", "tick"]);
+        loop_ok(&env, &["gc"]);
+        let stamps_while_held = rimz::harness::schedule::last_stamps(&runtime);
+        assert!(
+            stamps_while_held.contains_key("anchor")
+                && !stamps_while_held.contains_key(&watch_stamp_key),
+            "{case}: held tick must evaluate the root and exclude held task from loop-fire.json: {stamps_while_held:?}"
+        );
+        let when_while_held = read_when_map();
+        assert!(
+            !when_while_held.contains_key(&watch_stamp_key),
+            "{case}: held tick must leave held task absent from loop-when.json: {when_while_held:?}"
+        );
+        let held_records = task_records(&env);
+        let (held_id, held_record) = held_records.live(&key).expect("record kept while held");
+        assert_eq!(held_id, &watch_id, "{case}");
+        assert!(
+            held_record.arming.is_some_and(|arming| arming.enabled),
+            "{case}: enablement must survive hold and gc: {:?}",
+            held_record.arming
+        );
+        assert!(
+            held_record.condition_latches.contains_key(""),
+            "{case}: durable latch must survive hold and gc: {:?}",
+            held_record.condition_latches
+        );
+        assert_eq!(read_lines(), vec!["v1".to_owned()], "{case}");
+
+        loop_ok(&env, &["trust", "grant", "task:watch-stage"]);
+        let regranted_records = task_records(&env);
+        let (regranted_id, regranted_record) = regranted_records
+            .live(&key)
+            .expect("record kept across re-grant");
+        assert_eq!(
+            regranted_id, &watch_id,
+            "{case}: re-grant must keep the same task record"
+        );
+        assert!(
+            regranted_record.arming.is_some_and(|arming| arming.enabled),
+            "{case}: enablement must survive re-grant: {:?}",
+            regranted_record.arming
+        );
+        assert!(
+            regranted_record.condition_latches.contains_key(""),
+            "{case}: durable latch must survive re-grant: {:?}",
+            regranted_record.condition_latches
+        );
+
+        let before_regrant_ticks = std::fs::read(task_records_path(&env)).unwrap();
+        loop_ok(&env, &["loop", "tick"]);
+        let stamps_after_rearm = rimz::harness::schedule::last_stamps(&runtime);
+        let rearm_stamp = *stamps_after_rearm.get(&watch_stamp_key).unwrap_or_else(|| {
+            panic!(
+                "{case}: first tick after re-grant must re-arm watch-stage: {stamps_after_rearm:?}"
+            )
+        });
+        let when_after_rearm = read_when_map();
+        assert!(
+            !when_after_rearm.contains_key(&watch_stamp_key),
+            "{case}: re-arming tick must not evaluate condition yet: {when_after_rearm:?}"
+        );
+
+        loop_ok(&env, &["loop", "tick"]);
+        let stamps_after_eval = rimz::harness::schedule::last_stamps(&runtime);
+        assert_eq!(
+            stamps_after_eval.get(&watch_stamp_key).copied(),
+            Some(rearm_stamp),
+            "{case}: post-regrant evaluation tick must not advance fire stamp: {stamps_after_eval:?}"
+        );
+        let when_after_eval = read_when_map();
+        assert_eq!(
+            when_after_eval
+                .get(&watch_stamp_key)
+                .and_then(|entry| entry.get("fired")),
+            Some(&json!(true)),
+            "{case}: post-regrant tick must evaluate watch-stage and restore fired=true from durable latch: {when_after_eval:?}"
+        );
+        assert_eq!(
+            std::fs::read(task_records_path(&env)).unwrap(),
+            before_regrant_ticks,
+            "{case}: post-regrant latched tick must not rewrite tasks.json"
+        );
+
+        loop_ok(&env, &["loop", "tick"]);
+        assert_eq!(
+            rimz::harness::schedule::last_stamps(&runtime)
+                .get(&watch_stamp_key)
+                .copied(),
+            Some(rearm_stamp),
+            "{case}: steady post-regrant true tick must not refire"
+        );
+        #[cfg(target_os = "linux")]
+        wait_for_loop_runs_to_exit(&env, "watch-stage");
+        assert_eq!(
+            read_lines(),
+            vec!["v1".to_owned()],
+            "{case}: re-granted task must not refire while condition stays true"
+        );
+
+        set_stage("Review");
+        loop_ok(&env, &["loop", "tick"]);
+        let cleared_records = task_records(&env);
+        assert!(
+            cleared_records
+                .live(&key)
+                .expect("record live after false tick")
+                .1
+                .condition_latches
+                .is_empty(),
+            "{case}: false tick must clear durable latch: {:?}",
+            cleared_records.live(&key)
+        );
+        assert!(
+            !read_when_map().contains_key(&watch_stamp_key),
+            "{case}: false tick must drop runtime when state"
+        );
+        assert_eq!(read_lines(), vec!["v1".to_owned()], "{case}");
+
+        let before_second_fire = run_mark(&env, "watch-stage");
+        set_stage("Done");
+        loop_ok(&env, &["loop", "tick"]);
+        wait_for_lines(2);
+        let second_report = wait_for_loop_report_after(&env, "watch-stage", before_second_fire);
+        assert_eq!(
+            second_report.result,
+            LoopRunResult::Completed,
+            "{case}: {second_report:?}"
+        );
+        #[cfg(target_os = "linux")]
+        {
+            wait_for_loop_runs_to_exit(&env, "watch-stage");
+            if let Some(run_id) = second_report.run_id.as_deref() {
+                crate::common::wait::wait_for_workflow_run_to_exit(&env, run_id);
+            }
+        }
+        assert_eq!(
+            read_lines(),
+            vec!["v1".to_owned(), edited_token.to_owned()],
+            "{case}: false->true control must fire again under the edited definition"
+        );
+        let loaded = rimz::config::effective::project_tasks(&env.project_root, &env.rimz_home())
+            .expect("project tasks load")
+            .expect("project tasks present");
+        assert_eq!(
+            loaded.tasks.0["watch-stage"].label.as_deref(),
+            Some(edited_label),
+            "{case}: edited label must be active"
+        );
+        assert!(
+            task_records(&env)
+                .live(&key)
+                .expect("record live after second fire")
+                .1
+                .condition_latches
+                .contains_key(""),
+            "{case}: second fire must re-set durable latch"
+        );
+    }
+}
+
+#[test]
 fn t7_upgrade_legacy_trust_toml_keeps_enablement_across_grant_all_and_selector_grant() {
     let env = Env::new();
 
