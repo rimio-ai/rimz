@@ -64,6 +64,8 @@ fn unsupported_value_style(theme: &Theme) -> Style {
     theme.styled(Component::ValueUnsupported, theme.faint().add_modifier)
 }
 
+pub(super) const GAUGE_AGE_WIDTH: usize = 6;
+
 /// Space after the percentage: a separator and five-cell age cluster at L2.
 /// A gap with a cache keeps it below L2 because its stats line is hidden.
 pub(super) fn gauge_age_width(ctx: &RowCtx<'_>, row: &SidebarRow) -> usize {
@@ -73,7 +75,7 @@ pub(super) fn gauge_age_width(ctx: &RowCtx<'_>, row: &SidebarRow) -> usize {
             .is_some_and(|agent| agent.compacted_unmeasured)
             && !matches!(cache_age(ctx, row), CacheAge::NoCache))
     {
-        6
+        GAUGE_AGE_WIDTH
     } else {
         0
     }
