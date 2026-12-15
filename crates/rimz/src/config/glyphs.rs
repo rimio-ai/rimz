@@ -134,6 +134,7 @@ glyph_roles! {
     }
     "card" {
         CardSubagents => "subagents",
+        CardSubagentCancelled => "subagent_cancelled",
         CardWaits => "waits",
         CardWaitTimer => "wait_timer",
         CardWaitSignal => "wait_signal",

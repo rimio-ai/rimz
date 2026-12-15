@@ -155,6 +155,7 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
             question_ask: true,
             queued_questions: false,
             native_child_lifecycle: true,
+            native_child_outcome: true,
             native_child_cost: false,
             background_shells: false,
             background_scripts: false,
@@ -929,15 +930,31 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
             .flatten(),
         );
         if matches!(event_name, "subagent_started" | "subagent_stopped") {
-            let signal = if event_name == "subagent_started" {
-                LifecycleSignal::SubagentStarted
+            let (signal, subagent_outcome) = if event_name == "subagent_started" {
+                (LifecycleSignal::SubagentStarted, None)
             } else {
-                LifecycleSignal::SubagentStopped {
-                    errored: payload
-                        .get("errored")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                }
+                let payload_errored = payload
+                    .get("errored")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let stop_reason = optional_payload_string(payload, &["stop_reason"]);
+                let outcome = match stop_reason.as_deref() {
+                    Some("aborted") => Some(crate::agents::SubagentOutcome::Cancelled),
+                    Some("error" | "length") => Some(crate::agents::SubagentOutcome::Failed),
+                    Some("stop" | "toolUse") if !payload_errored => {
+                        Some(crate::agents::SubagentOutcome::Succeeded)
+                    }
+                    _ => None,
+                };
+                let errored = match outcome {
+                    Some(crate::agents::SubagentOutcome::Failed) => true,
+                    Some(
+                        crate::agents::SubagentOutcome::Succeeded
+                        | crate::agents::SubagentOutcome::Cancelled,
+                    ) => false,
+                    None => payload_errored,
+                };
+                (LifecycleSignal::SubagentStopped { errored }, outcome)
             };
             let (agent_id, parent_agent_id) = match resolve_subagent_identity(
                 self.spec().kind,
@@ -955,6 +972,7 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
             let mut observation = AgentLifecycleObservation::new(Some(agent_id), signal)
                 .with_worktree_from_payload(payload);
             observation.parent_agent_id = Some(parent_agent_id);
+            observation.subagent_outcome = subagent_outcome;
             observation.task = optional_payload_string(payload, &["subagent_label"])
                 .and_then(|value| non_empty_trimmed(&value));
             decoded.attach_lifecycle(observation);

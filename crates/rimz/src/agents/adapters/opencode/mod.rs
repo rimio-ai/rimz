@@ -138,6 +138,7 @@ static OPENCODE_DESCRIPTOR: AgentSpec = AgentSpec {
             question_ask: true,
             queued_questions: false,
             native_child_lifecycle: true,
+            native_child_outcome: true,
             native_child_cost: false,
             background_shells: false,
             background_scripts: false,
@@ -1148,11 +1149,22 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
                 database::newest_file(login_env).map(|path| path.to_string_lossy().into_owned())
             });
         observation.parent_agent_id = parent_agent_id;
+        let errored = payloads::errored(&parsed);
+        if event_name == "SubagentStop" {
+            observation.subagent_outcome = if errored {
+                Some(crate::agents::SubagentOutcome::Failed)
+            } else if parsed.interrupted == Some(true) {
+                Some(crate::agents::SubagentOutcome::Cancelled)
+            } else if parsed.is_error == Some(false) {
+                Some(crate::agents::SubagentOutcome::Succeeded)
+            } else {
+                None
+            };
+        }
         if !state_snapshot {
             observation.task = sanitize_user_prompt(parsed.prompt.as_deref());
             observation.prompt = SanitizedPrompt::new(parsed.prompt.as_deref());
         }
-        let errored = payloads::errored(&parsed);
         observation.launch.model = parsed.model.clone();
         observation.launch.effort = parsed.effort;
         let context_window = parsed

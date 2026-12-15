@@ -3328,3 +3328,75 @@ fn mcp_tool_load_reports_default_regardless_of_launch_env_marks() {
     assert_eq!(GrokAdapter.mcp_tool_load(&env, "lsp"), Some("default"));
     assert_eq!(GrokAdapter.mcp_tool_load(&env, "guide"), Some("default"));
 }
+
+#[test]
+fn child_stops_report_native_child_outcome() {
+    use crate::agents::SubagentOutcome;
+
+    let adapter = GrokAdapter;
+    assert_eq!(
+        hook_lifecycle(
+            &adapter,
+            "SubagentStop",
+            &json!({"sessionId":"child-1","subagentId":"child-1","subagentType":"explore","phase":"gate"}),
+        )
+        .subagent_outcome,
+        Some(SubagentOutcome::Succeeded)
+    );
+    assert_eq!(
+        hook_lifecycle(
+            &adapter,
+            "Stop",
+            &json!({"sessionId":"child-1","subagentType":"explore","reason":"end_turn"}),
+        )
+        .subagent_outcome,
+        Some(SubagentOutcome::Succeeded)
+    );
+    assert_eq!(
+        hook_lifecycle(
+            &adapter,
+            "StopFailure",
+            &json!({"sessionId":"child-1","subagentType":"explore","error":"server_error"}),
+        )
+        .subagent_outcome,
+        Some(SubagentOutcome::Failed)
+    );
+    for (cancelled_by, errored) in [("user", false), ("runtime", true)] {
+        let obs = hook_lifecycle(
+            &adapter,
+            "StopCancelled",
+            &json!({"sessionId":"child-1","subagentType":"explore","reason":"no_progress","cancelledBy":cancelled_by}),
+        );
+        assert_eq!(
+            obs.signal,
+            LifecycleSignal::TurnEnded {
+                errored,
+                parked_on_background: false,
+                turn_id: None,
+            },
+            "cancelledBy={cancelled_by}"
+        );
+        assert_eq!(
+            obs.subagent_outcome,
+            Some(SubagentOutcome::Cancelled),
+            "cancelledBy={cancelled_by}"
+        );
+    }
+    for (event, payload) in [
+        ("Stop", json!({"sessionId":"root-1","reason":"end_turn"})),
+        (
+            "StopFailure",
+            json!({"sessionId":"root-1","error":"server_error"}),
+        ),
+        (
+            "StopCancelled",
+            json!({"sessionId":"root-1","reason":"user_interrupt","cancelledBy":"user"}),
+        ),
+    ] {
+        assert_eq!(
+            hook_lifecycle(&adapter, event, &payload).subagent_outcome,
+            None,
+            "root {event}"
+        );
+    }
+}

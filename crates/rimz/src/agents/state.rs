@@ -1930,6 +1930,8 @@ pub struct AgentState {
     /// `None` for a root agent or before the first report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_started_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_outcome: Option<super::SubagentOutcome>,
     /// When the current provider turn began, stamped from `opened_turn` or a context reset that
     /// rests a session after a turn opened (manual `/compact` or `/clear`). Used for budgets,
     /// delivery, and status; child retention uses `user_turn_started_at`.
@@ -2621,6 +2623,7 @@ impl AgentState {
             subagent_description: None,
             subagent_cost_usd: None,
             subagent_started_at: None,
+            subagent_outcome: None,
             turn_started_at: None,
             turn_ended_at: None,
             last_tool_at: None,

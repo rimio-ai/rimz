@@ -416,6 +416,7 @@ fn subagent_and_foreign_identity_boundaries_are_preserved() {
         stop.signal,
         LifecycleSignal::SubagentStopped { errored: false }
     );
+    assert_eq!(stop.subagent_outcome, None);
     assert_eq!(stop.task.as_deref(), Some("Explore"));
     assert_eq!(stop.parent_agent_id.as_deref(), Some("sess-parent"));
 

@@ -254,7 +254,17 @@ assert.equal((await envelope("SubagentStart", "child", 2)).model, "gpt-5-mini");
 await emit("session.model.selected", {sessionID: "child", model: {id: "gpt-5-mini", providerID: "openai"}});
 await hooks.get("execute.after")({sessionID: "child", tool: "bash", status: "completed"});
 await emit("session.execution.failed", {sessionID: "child", error: {type:"ApiError", message:"failed"}});
-assert.equal((await envelope("SubagentStop", "child")).is_error, true);
+const failedChildStop = await envelope("SubagentStop", "child");
+assert.equal(failedChildStop.is_error, true);
+assert.equal(failedChildStop.interrupted, undefined);
+await emit("session.execution.succeeded", {sessionID: "child"});
+const okChildStop = await envelope("SubagentStop", "child", 2);
+assert.equal(okChildStop.is_error, false);
+assert.equal(okChildStop.interrupted, undefined);
+await emit("session.execution.interrupted", {sessionID: "child"});
+const interruptedChildStop = await envelope("SubagentStop", "child", 3);
+assert.equal(interruptedChildStop.is_error, false);
+assert.equal(interruptedChildStop.interrupted, true);
 
 await hooks.get("execute.after")({sessionID:"root", tool:"edit", status:"error"});
 assert.equal((await envelope("tool_after", "root", 5)).is_error, true);

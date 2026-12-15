@@ -792,10 +792,17 @@ fn sub_agent_entry_lines(
         // finished one holds its static `✓`/`!` verdict, and a compacting one
         // wears the compacting head unless a `?`/`!`/pause wins — one head grammar
         // for the parent's cell and its children's.
+        let cancelled = bands::finished_child(sub)
+            && sub.reported_outcome() == Some(crate::agents::SubagentOutcome::Cancelled);
         let lead = if sub.compacting && !sub.status.is_attention() {
             Span::styled(
                 role_glyph(theme, AnimationRole::Compacting, ctx.head_step),
                 role_style(theme, AnimationRole::Compacting, animation_phase),
+            )
+        } else if cancelled {
+            Span::styled(
+                theme.glyph(GlyphRole::CardSubagentCancelled).to_owned(),
+                theme.styled(Component::SubagentCancelled, Modifier::empty()),
             )
         } else {
             Span::styled(
@@ -870,9 +877,16 @@ fn sub_agent_entry_lines(
         );
         if inert {
             let inert_style = theme.styled(Component::SubagentInert, Modifier::DIM);
-            for line in &mut entry_lines {
-                for span in &mut line.spans {
-                    span.style.fg = inert_style.fg;
+            let cancelled_style = theme.styled(Component::SubagentCancelled, Modifier::DIM);
+            let cancelled_lead = cancelled.then(|| entry_indent(theme, focused).len());
+            for (line_idx, line) in entry_lines.iter_mut().enumerate() {
+                for (span_idx, span) in line.spans.iter_mut().enumerate() {
+                    let style = if line_idx == 0 && cancelled_lead == Some(span_idx) {
+                        cancelled_style
+                    } else {
+                        inert_style
+                    };
+                    span.style.fg = style.fg;
                     span.style = span.style.add_modifier(Modifier::DIM);
                 }
             }

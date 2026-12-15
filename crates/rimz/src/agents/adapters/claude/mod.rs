@@ -192,6 +192,7 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
             question_ask: true,
             queued_questions: false,
             native_child_lifecycle: true,
+            native_child_outcome: false,
             native_child_cost: true,
             background_shells: true,
             background_scripts: true,

@@ -196,6 +196,7 @@ fn sub_agents(count: usize, text: &str) -> Vec<SidebarSubAgent> {
             name: text.to_owned(),
             petname: None,
             provider_native: true,
+            outcome: None,
             fast: false,
             stalled: false,
             compacting: false,

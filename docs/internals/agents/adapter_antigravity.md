@@ -275,7 +275,7 @@ A match sets the child's name from `TypeName`, its role from `Role`, its task fr
 | Child signal | Becomes |
 | --- | --- |
 | `TurnStarted` | `SubagentStarted` |
-| `TurnEnded`, unparked | `SubagentStopped { errored }` |
+| `TurnEnded`, unparked | `SubagentStopped { errored }` (preserving `subagent_outcome` from `Stop`: `Succeeded` on `NO_TOOL_CALL` or `model_stop`, `Failed` on failure, `Cancelled` on `USER_CANCELED`, and `None` on `HALTED_STEP` or unknown reasons) |
 | `TurnEnded`, parked on background | unchanged, until the terminal `Stop` |
 | `ToolUsed` | unchanged, keyed to the child |
 

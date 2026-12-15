@@ -42,6 +42,7 @@ fn registered(
         agent_name: Some(name.to_owned()),
         launch: LaunchParams::default(),
         signal: LifecycleSignal::Registered,
+        subagent_outcome: None,
         agent_pid: None,
         account_key: None,
         agent_process_start: None,

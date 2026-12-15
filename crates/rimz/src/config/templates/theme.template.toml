@@ -248,6 +248,7 @@
 
 [theme.glyphs.unicode.card]
 ## subagents = "⧉"
+## subagent_cancelled = "⊘"
 ## waits = "⧖"
 ## wait_timer = "◷"
 ## wait_signal = "⌁"
@@ -401,6 +402,7 @@
 
 [theme.glyphs.nerd_font.card]
 ## subagents = ""
+## subagent_cancelled = "⊘"
 ## waits = "󰂠"
 ## wait_timer = "󰔟"
 ## wait_signal = "󱜠"

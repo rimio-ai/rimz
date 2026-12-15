@@ -144,6 +144,8 @@ const FAILED_REASONS: [&str; 5] = [
     "max_steps_exceeded",
 ];
 
+const SUCCEEDED_REASONS: [&str; 2] = ["NO_TOOL_CALL", "model_stop"];
+
 /// The `terminationReason` agy sends when a bare `/compact` finishes. Every other `Stop`
 /// reason ends an ordinary turn, even while `lastUserInput` still names `/compact` on a
 /// post-compaction continuation.
@@ -177,6 +179,22 @@ impl StopPayload {
             .iter()
             .any(|failed| failed.eq_ignore_ascii_case(reason))
             || value_is_error(self.error.as_ref())
+    }
+
+    pub(super) fn user_canceled(&self) -> bool {
+        self.termination_reason
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|reason| reason.eq_ignore_ascii_case("USER_CANCELED"))
+    }
+
+    pub(super) fn succeeded(&self) -> bool {
+        let Some(reason) = self.termination_reason.as_deref().map(str::trim) else {
+            return false;
+        };
+        SUCCEEDED_REASONS
+            .iter()
+            .any(|succeeded| succeeded.eq_ignore_ascii_case(reason))
     }
 
     /// The spent quota a failed stop names: a string `error` holding one of

@@ -4998,3 +4998,46 @@ fn tool_start_emits_name_without_target_and_tool_end_omits_it() {
     );
     assert_eq!(end.tool_start(), None);
 }
+
+#[test]
+fn subagent_end_reports_native_child_outcome() {
+    use crate::agents::SubagentOutcome;
+    use crate::agents::capabilities::HookCapability;
+    use crate::agents::lifecycle::LifecycleSignal;
+
+    let empty = BTreeMap::new();
+    for (stop_reason, expected_errored, expected_outcome) in [
+        (Some("completed"), false, Some(SubagentOutcome::Succeeded)),
+        (Some("error"), true, Some(SubagentOutcome::Failed)),
+        (Some("max-tokens"), true, Some(SubagentOutcome::Failed)),
+        (Some("refusal"), true, Some(SubagentOutcome::Failed)),
+        (Some("aborted"), false, Some(SubagentOutcome::Cancelled)),
+        (Some("forked"), false, None),
+        (None, false, None),
+    ] {
+        let mut payload = json!({
+            "session_id": "parent-1",
+            "parent_session_id": "parent-1",
+            "child_id": "child-1"
+        });
+        if let Some(reason) = stop_reason {
+            payload["stop_reason"] = json!(reason);
+        }
+        let obs = DeepSeekAdapter
+            .decode_hook("subagent_end", &payload, &empty)
+            .unwrap()
+            .take_lifecycle()
+            .expect("subagent_end lifecycle");
+        assert_eq!(
+            obs.signal,
+            LifecycleSignal::SubagentStopped {
+                errored: expected_errored
+            },
+            "stop_reason={stop_reason:?}"
+        );
+        assert_eq!(
+            obs.subagent_outcome, expected_outcome,
+            "stop_reason={stop_reason:?}"
+        );
+    }
+}

@@ -357,11 +357,13 @@ async function activate(ctx: Context, rimz: string): Promise<Cleanup> {
     if (["session.execution.succeeded", "session.execution.interrupted", "session.execution.failed"].includes(event.type)) {
       const parent = children.get(sessionID);
       const failed = event.type === "session.execution.failed";
+      const interrupted = event.type === "session.execution.interrupted";
       if (!parent) roots.add(sessionID);
       rungs.delete(sessionID);
       turnEnds.set(sessionID, (turnEnds.get(sessionID) ?? 0) + 1);
       void send(base(parent ? "SubagentStop" : failed ? "session_error" : "session_idle", sessionID, {
         parent_session_id: parent, is_error: failed,
+        interrupted: parent && interrupted ? true : undefined,
         error_class: data.error?.type, error_message: data.error?.message,
         plan_proposed: !parent && !failed && agents.get(sessionID) === "plan" ? true : undefined,
       }));

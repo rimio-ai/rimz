@@ -29,12 +29,21 @@ pub(super) fn derive_at(session: &Path, parent: &AgentSessionId) -> Vec<AgentLif
             }
             wire::WireEvent::SubagentCompleted(completed) => {
                 if let Some((_, stopped)) = children.get_mut(&completed.subagent_id) {
-                    *stopped = Some((false, completed.usage.map(|usage| usage.total())));
+                    *stopped = Some((
+                        false,
+                        crate::agents::SubagentOutcome::Succeeded,
+                        completed.usage.map(|usage| usage.total()),
+                    ));
                 }
             }
             wire::WireEvent::SubagentFailed { id } | wire::WireEvent::SubagentCancelled { id } => {
                 if let Some((_, stopped)) = children.get_mut(&id) {
-                    *stopped = Some((errored, None));
+                    let outcome = if errored {
+                        crate::agents::SubagentOutcome::Failed
+                    } else {
+                        crate::agents::SubagentOutcome::Cancelled
+                    };
+                    *stopped = Some((errored, outcome, None));
                 }
             }
             _ => {}
@@ -60,8 +69,9 @@ pub(super) fn derive_at(session: &Path, parent: &AgentSessionId) -> Vec<AgentLif
         observation.launch.effort = spawn.thinking_effort.or(attribution.thinking_effort);
         observation.transcript_path = Some(path.to_string_lossy().into_owned());
         observations.push(observation.clone());
-        if let Some((errored, tokens)) = stopped {
+        if let Some((errored, outcome, tokens)) = stopped {
             observation.signal = LifecycleSignal::SubagentStopped { errored };
+            observation.subagent_outcome = Some(outcome);
             observation.usage.run_total_tokens = tokens;
             observations.push(observation);
         }
@@ -189,6 +199,13 @@ mod tests {
                     errored: stop.agent_id.as_deref() == Some("sid:failed")
                 }
             );
+            let expected_outcome = match stop.agent_id.as_deref() {
+                Some("sid:done") => Some(crate::agents::SubagentOutcome::Succeeded),
+                Some("sid:failed") => Some(crate::agents::SubagentOutcome::Failed),
+                Some("sid:cancelled") => Some(crate::agents::SubagentOutcome::Cancelled),
+                other => panic!("unexpected stop id {other:?}"),
+            };
+            assert_eq!(stop.subagent_outcome, expected_outcome);
             if stop.agent_id.as_deref() == Some("sid:done") {
                 assert_eq!(stop.usage.run_total_tokens, Some(16));
             }

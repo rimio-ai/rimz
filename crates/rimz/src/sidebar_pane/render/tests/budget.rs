@@ -33,6 +33,7 @@ pub(super) fn sub_agent(parent: &str, index: usize) -> SidebarSubAgent {
         name: "Explore".to_owned(),
         petname: None,
         provider_native: true,
+        outcome: None,
         fast: false,
         stalled: false,
         compacting: false,

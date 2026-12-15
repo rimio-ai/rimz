@@ -293,7 +293,7 @@ Any event may carry these optional fields:
 | `compaction_start` | none | Marks the agent compacting. |
 | `compaction_end` | `trigger?` (`auto` or `manual`) | Ends compaction. |
 | `subagent_start` | child `agent_id` | Registers a child under the parent `session_id`. |
-| `subagent_end` | child `agent_id`, `errored?` | Ends the child as succeeded or failed. |
+| `subagent_end` | child `agent_id`, `errored?`, `outcome?` (`succeeded`, `failed`, or `cancelled`) | Ends the child, deriving `errored` from `outcome` (`true` for `failed`, `false` for `succeeded` or `cancelled`) when `errored` is omitted, and carrying the optional provider-reported outcome (`cancelled` renders distinct from success and failure on the card). When both `errored` and `outcome` are present, they must agree (`errored: true` only with `failed`, `errored: false` with `succeeded` or `cancelled`). |
 | `session_end` | none | Ends the session and hides its card. The session stays available to resume. |
 | `context` | shared fields, plus the context fields below | Updates the card's context, cost, and rate limits without changing state. |
 
@@ -301,7 +301,7 @@ A `context` event also accepts the optional fields of RimZ's [`AgentContext`](..
 
 ### Dropped envelopes
 
-RimZ drops an envelope without an error, changing nothing, when a field has the wrong type (such as `"errored": "yes"`), `awaiting_input` has no valid `ask`, `protocol` is not 1, or `hook_event_name` differs from the shim's `--event`. An event name outside the vocabulary is also ignored. An event that is valid but missing from `emits` is processed, and RimZ logs a warning once per event. Add it to `emits` so coverage stays accurate. `rimz agents check --replay` shows each of these decisions.
+RimZ drops an envelope without an error, changing nothing, when a field has the wrong type (such as `"errored": "yes"`), `awaiting_input` has no valid `ask`, `subagent_end` pairs disagreeing `errored` and `outcome` values, `protocol` is not 1, or `hook_event_name` differs from the shim's `--event`. An event name outside the vocabulary is also ignored. An event that is valid but missing from `emits` is processed, and RimZ logs a warning once per event. Add it to `emits` so coverage stays accurate. `rimz agents check --replay` shows each of these decisions.
 
 ## Shim contract
 

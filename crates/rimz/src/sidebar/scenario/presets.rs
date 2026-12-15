@@ -2465,6 +2465,7 @@ fn sub_agent(spec: SubAgentSpec<'_>, now: jiff::Timestamp) -> SidebarSubAgent {
         name: spec.name.to_owned(),
         petname: None,
         provider_native: true,
+        outcome: None,
         fast: false,
         stalled: false,
         compacting: false,

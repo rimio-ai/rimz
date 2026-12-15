@@ -1167,6 +1167,7 @@ fn carried_base(
         state.runtime_owner = prior.runtime_owner.clone();
         state.parent_agent_id = prior.parent_agent_id.clone();
         state.parent_agent_kind = prior.parent_agent_kind.clone();
+        state.subagent_outcome = prior.subagent_outcome;
         state.launch_depth = prior.launch_depth;
         state.launched_by = prior.launched_by.clone();
         state.profile_scope = prior.profile_scope;
@@ -1449,6 +1450,7 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
         input.prior,
         input.event.timestamp,
         input.signal,
+        input.observation.subagent_outcome,
         input.observation.prompt.as_deref(),
         input.observation.ask_queue.as_ref(),
         mode,
@@ -2002,6 +2004,7 @@ fn fold_lifecycle(
     prior: Option<&AgentState>,
     timestamp: Timestamp,
     signal: lifecycle::LifecycleSignal,
+    subagent_outcome: Option<crate::agents::SubagentOutcome>,
     prompt: Option<&str>,
     ask_queue: Option<&crate::agents::AskQueueEdit>,
     mode: TransitionMode,
@@ -2036,12 +2039,36 @@ fn fold_lifecycle(
             state.compaction_retired = prior.compaction_retired;
             state.ping_turn = prior.ping_turn;
         }
+        state.subagent_outcome = if opened_turn {
+            None
+        } else {
+            prior.and_then(|prior| prior.subagent_outcome)
+        };
         if opened_turn {
             state.prior_turn = prior.and_then(AgentState::prior_turn_for_next);
             state.turn_started_at = Some(timestamp);
         }
         return false;
     }
+    state.subagent_outcome = match &signal {
+        lifecycle::LifecycleSignal::SubagentStopped { .. } => {
+            if matches!(kind, lifecycle::TransitionKind::Ignored { .. }) {
+                prior.and_then(|prior| prior.subagent_outcome)
+            } else if subagent_outcome.is_some() {
+                subagent_outcome
+            } else if prior.is_some_and(|prior| {
+                matches!(prior.status, AgentStatus::Success | AgentStatus::Failed)
+            }) {
+                prior.and_then(|prior| prior.subagent_outcome)
+            } else {
+                None
+            }
+        }
+        _ if opened_turn || !matches!(next.status, AgentStatus::Success | AgentStatus::Failed) => {
+            None
+        }
+        _ => prior.and_then(|prior| prior.subagent_outcome),
+    };
     state.compacting_since = next.compacting.then_some(timestamp);
     let completed_compaction =
         compaction_retires_usage(state.kind.as_str(), prior, &signal, mode, transition);
@@ -2307,6 +2334,7 @@ fn carry_across_ping(
     }
     state.status = prior.status;
     state.phase = prior.phase;
+    state.subagent_outcome = prior.subagent_outcome;
     state.last_activity = prior.last_activity;
     state.compacting_since = prior.compacting_since;
     state.compacted_awaiting_prompt = prior.compacted_awaiting_prompt;

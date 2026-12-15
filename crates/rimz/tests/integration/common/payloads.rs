@@ -36,6 +36,7 @@ fn registered_observation(agent_id: &str) -> AgentLifecycleObservation {
         agent_name: None,
         launch: LaunchParams::default(),
         signal: LifecycleSignal::Registered,
+        subagent_outcome: None,
         agent_pid: None,
         account_key: None,
         agent_process_start: None,

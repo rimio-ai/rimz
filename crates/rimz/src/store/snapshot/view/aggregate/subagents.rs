@@ -484,6 +484,12 @@ fn project_sub_agent(
             .filter(|name| !name.is_empty()),
         provider_native: child.is_provider_subagent(),
         status,
+        outcome: (!verdict.stalled
+            && child.is_provider_subagent()
+            && matches!(child.status, AgentStatus::Success | AgentStatus::Failed)
+            && matches!(status, AgentStatus::Success | AgentStatus::Failed))
+        .then_some(child.subagent_outcome)
+        .flatten(),
         stalled: verdict.stalled,
         compacting: verdict.compacting,
         phase,

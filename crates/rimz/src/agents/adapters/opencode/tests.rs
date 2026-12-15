@@ -2388,3 +2388,57 @@ fn permission_ask_emits_permission_tool_from_tool_name_and_patterns() {
     );
     assert_eq!(question.permission_tool(), None);
 }
+
+#[test]
+fn subagent_stop_reports_native_child_outcome() {
+    use crate::agents::SubagentOutcome;
+
+    for (payload, expected_errored, expected_outcome) in [
+        (
+            json!({
+                "session_id": "child-1",
+                "parent_session_id": "root-1",
+                "is_error": false
+            }),
+            false,
+            Some(SubagentOutcome::Succeeded),
+        ),
+        (
+            json!({
+                "session_id": "child-1",
+                "parent_session_id": "root-1",
+                "is_error": true
+            }),
+            true,
+            Some(SubagentOutcome::Failed),
+        ),
+        (
+            json!({
+                "session_id": "child-1",
+                "parent_session_id": "root-1",
+                "is_error": false,
+                "interrupted": true
+            }),
+            false,
+            Some(SubagentOutcome::Cancelled),
+        ),
+        (
+            json!({
+                "session_id": "child-1",
+                "parent_session_id": "root-1"
+            }),
+            false,
+            None,
+        ),
+    ] {
+        let obs = hook_lifecycle(&OpencodeAdapter, "SubagentStop", &payload);
+        assert_eq!(
+            obs.signal,
+            LifecycleSignal::SubagentStopped {
+                errored: expected_errored
+            },
+            "{payload}"
+        );
+        assert_eq!(obs.subagent_outcome, expected_outcome, "{payload}");
+    }
+}

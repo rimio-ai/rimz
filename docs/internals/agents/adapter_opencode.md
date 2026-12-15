@@ -91,7 +91,7 @@ The client remembers step usage, model and agent selections without an envelope,
 | `session.execution.started`, root | none | marks the root and refreshes metadata |
 | `session.execution.succeeded` or `interrupted`, root | `session_idle`, with `plan_proposed` under the `plan` agent | `TurnEnded`, or `AwaitingInput` for `PlanApproval` |
 | `session.execution.failed`, root | `session_error`, with `error_class` and `error_message` | `TurnEnded`, errored |
-| `session.execution.*` terminal, child | `SubagentStop`, `is_error` on failure | `SubagentStopped` |
+| `session.execution.*` terminal, child | `SubagentStop`, `is_error` on failure and `interrupted: true` on `session.execution.interrupted` | `SubagentStopped`, setting `subagent_outcome` to `Failed` on `is_error`, `Cancelled` on `interrupted`, else `Succeeded` |
 | `session.step.started`, `ended`, `failed` | none | the gauge (see [Context gauge](#context-gauge)) |
 | `session.model.selected` | none | the remembered model |
 | `session.agent.selected` | none | the remembered agent |

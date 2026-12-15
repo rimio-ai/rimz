@@ -24,6 +24,7 @@ pub(super) struct OpencodeHookPayload {
     pub answers: Option<Vec<Vec<String>>>,
     pub plan_proposed: Option<bool>,
     pub is_error: Option<bool>,
+    pub interrupted: Option<bool>,
     pub error_message: Option<String>,
     pub error_class: Option<String>,
     pub session_name: Option<String>,

@@ -142,6 +142,7 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
             question_ask: true,
             queued_questions: false,
             native_child_lifecycle: true,
+            native_child_outcome: true,
             native_child_cost: false,
             background_shells: true,
             background_scripts: false,
@@ -799,6 +800,19 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
         if is_subagent {
             observation.parent_agent_id = root_id.as_deref().map(AgentSessionId::from);
         }
+        observation.subagent_outcome = match canonical.as_str() {
+            "SubagentStop" => Some(crate::agents::SubagentOutcome::Succeeded),
+            "Stop" if parsed.subagent_type.is_some() => {
+                Some(crate::agents::SubagentOutcome::Succeeded)
+            }
+            "StopFailure" if parsed.subagent_type.is_some() => {
+                Some(crate::agents::SubagentOutcome::Failed)
+            }
+            "StopCancelled" if parsed.subagent_type.is_some() => {
+                Some(crate::agents::SubagentOutcome::Cancelled)
+            }
+            _ => None,
+        };
         if canonical == "Stop" && parsed.subagent_type.is_none() {
             observation.background_shells = grok_background_shells(&parsed, Timestamp::now());
         }

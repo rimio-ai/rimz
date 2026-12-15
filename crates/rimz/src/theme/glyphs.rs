@@ -100,6 +100,7 @@ const GLYPH_CATALOG: &[GlyphCatalogRow] = &[
     glyph!(PipelineCheckFuture, "◇", None),
     glyph!(WorkflowHeld, "⊘", None),
     glyph!(CardSubagents, "⧉", Some("\u{ed50}")),
+    glyph!(CardSubagentCancelled, "⊘", None),
     glyph!(CardWaits, "⧖", Some("\u{f00a0}")),
     glyph!(CardWaitTimer, "◷", Some("\u{f051f}")),
     glyph!(CardWaitSignal, "⌁", Some("\u{f1720}")),

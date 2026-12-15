@@ -1058,3 +1058,70 @@ fn reading_order_and_compaction_evidence_keys_cross_rotation_and_decode_both_dir
     );
     assert_eq!(carried.retired_context_tokens, Some(14_383));
 }
+
+#[test]
+fn subagent_outcome_survives_carryover_and_older_struct_decode() {
+    use crate::agents::SubagentOutcome;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+
+    let mut row = agent("deepseek", "child-carried", AgentStatus::Success, 150);
+    row.parent_agent_id = Some(AgentSessionId::from("root"));
+    row.subagent_outcome = Some(SubagentOutcome::Cancelled);
+
+    let encoded = serde_json::to_value(&row).unwrap();
+    assert_eq!(encoded["subagent_outcome"], serde_json::json!("cancelled"));
+
+    #[derive(serde::Deserialize)]
+    struct OldAgentState {
+        agent_id: crate::ids::AgentSessionId,
+        status: AgentStatus,
+    }
+    let decoded_old: OldAgentState = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(decoded_old.agent_id, row.agent_id);
+    assert_eq!(decoded_old.status, row.status);
+
+    let mut stripped = encoded;
+    stripped.as_object_mut().unwrap().remove("subagent_outcome");
+    let decoded_from_old: AgentState = serde_json::from_value(stripped).unwrap();
+    assert_eq!(decoded_from_old.subagent_outcome, None);
+
+    write_carryover(
+        &paths.agents_carryover,
+        &EventCarryover {
+            agents: vec![row],
+            agent_identity: Default::default(),
+            resume_outcomes: Vec::new(),
+        },
+    )
+    .unwrap();
+
+    let mut follow_up = crate::agents::AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("child-carried")),
+        lifecycle::LifecycleSignal::SubagentStopped { errored: false },
+    );
+    follow_up.parent_agent_id = Some(AgentSessionId::from("root"));
+    follow_up.usage.run_total_tokens = Some(123);
+    let event = EventEnvelope::agent_lifecycle(
+        workspace,
+        "session",
+        "deepseek",
+        "SubagentReconciled",
+        &follow_up,
+    );
+    event_log::append(&paths.events_log, &event).unwrap();
+
+    let (cache, agents, _) = catch_up_rollup(&paths).unwrap();
+    write_rollup_cache(&paths, &cache).unwrap();
+    let (_, warm_agents, _) = catch_up_rollup(&paths).unwrap();
+    for agents in [agents, warm_agents] {
+        let carried = agents
+            .iter()
+            .find(|agent| agent.agent_id.as_str() == "child-carried")
+            .unwrap();
+        assert_eq!(carried.subagent_outcome, Some(SubagentOutcome::Cancelled));
+    }
+}

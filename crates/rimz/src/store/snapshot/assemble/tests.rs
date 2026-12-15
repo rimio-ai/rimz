@@ -597,8 +597,23 @@ fn pre_129_report_to_snapshot_is_not_a_fresh_view() {
 }
 
 #[test]
-fn snapshot_plan_body_contract_is_version_150() {
-    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 150);
+fn snapshot_native_child_outcome_contract_is_version_151() {
+    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 151);
+}
+
+#[test]
+fn pre_151_native_child_outcome_snapshot_is_not_a_fresh_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace, dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let mut legacy = serde_json::to_value(rebuild(&paths).unwrap()).unwrap();
+    legacy["snapshot_version"] = serde_json::json!(150);
+    atomic::write_temp_then_rename_cache(&paths.latest_snapshot().unwrap(), &legacy).unwrap();
+    assert!(
+        read_fresh_latest_cold(&paths).is_none(),
+        "views published before SidebarSubAgent carried outcome must refold"
+    );
 }
 
 #[test]
@@ -1645,6 +1660,7 @@ fn lifecycle(workspace: &WorkspaceId, agent_id: &str, agent_pid: Option<u32>) ->
         launch_id: None,
         launch: LaunchParams::default(),
         signal: LifecycleSignal::Registered,
+        subagent_outcome: None,
         agent_pid,
         account_key: None,
         agent_process_start: None,
@@ -1848,4 +1864,155 @@ fn build_audit_with_cursor_preserves_audit_rows_matches_fenced_sessions_and_reus
         0,
         "steady-state warm Audit cursor must scan 0 log bytes"
     );
+}
+
+#[test]
+fn native_child_outcome_projects_only_provider_reported_stops() {
+    use crate::agents::SubagentOutcome;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+
+    let now = Timestamp::now();
+    let old = now - Duration::from_secs(7_200);
+    let pane_id = PaneId::from_parts(MuxName::Tmux, "%parent");
+    let mut pane = PaneRef::from_id(pane_id.clone());
+    pane.session_name = "session".to_owned();
+    pane.command = Some("dsh-tui".to_owned());
+    pane.cwd = Some(dir.path().display().to_string());
+
+    let append_obs = |event_name: &str, obs: &AgentLifecycleObservation, at: Timestamp| {
+        let mut envelope = EventEnvelope::agent_lifecycle(
+            workspace.clone(),
+            "session",
+            "deepseek",
+            event_name,
+            obs,
+        );
+        envelope.timestamp = at;
+        event_log::append(&paths.events_log, &envelope).unwrap();
+    };
+
+    let mut parent_start = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("parent")),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    parent_start.pane_id = Some(pane_id.clone());
+    parent_start.worktree_path = pane.cwd.clone();
+    append_obs("turn_start", &parent_start, old);
+
+    let start_child = |id: &str, at: Timestamp| {
+        let mut obs = AgentLifecycleObservation::new(
+            Some(AgentSessionId::from(id)),
+            LifecycleSignal::SubagentStarted,
+        );
+        obs.parent_agent_id = Some(AgentSessionId::from("parent"));
+        obs.pane_id = Some(pane_id.clone());
+        obs.worktree_path = pane.cwd.clone();
+        append_obs("subagent_start", &obs, at);
+    };
+    let stop_child = |id: &str, errored: bool, outcome: Option<SubagentOutcome>, at: Timestamp| {
+        let mut obs = AgentLifecycleObservation::new(
+            Some(AgentSessionId::from(id)),
+            LifecycleSignal::SubagentStopped { errored },
+        );
+        obs.parent_agent_id = Some(AgentSessionId::from("parent"));
+        obs.subagent_outcome = outcome;
+        obs.pane_id = Some(pane_id.clone());
+        obs.worktree_path = pane.cwd.clone();
+        append_obs("subagent_end", &obs, at);
+    };
+
+    for (id, errored, outcome) in [
+        ("child-ok", false, Some(SubagentOutcome::Succeeded)),
+        ("child-fail", true, Some(SubagentOutcome::Failed)),
+        ("child-cancel", false, Some(SubagentOutcome::Cancelled)),
+    ] {
+        start_child(id, now - Duration::from_secs(60));
+        stop_child(id, errored, outcome, now - Duration::from_secs(30));
+    }
+    start_child("child-stalled", old);
+    let mut parent_ping = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("parent")),
+        LifecycleSignal::ToolUsed {
+            effect: crate::agents::ToolEffect::Observed,
+            name: None,
+            native_key: None,
+            turn_id: None,
+        },
+    );
+    parent_ping.pane_id = Some(pane_id.clone());
+    parent_ping.worktree_path = pane.cwd.clone();
+    append_obs("tool_end", &parent_ping, now - Duration::from_secs(15));
+
+    let running_snap = build_from(&paths)
+        .unwrap()
+        .with_live_panes(vec![pane.clone()], None);
+    let children = running_snap
+        .rows()
+        .find(|row| row.id == "parent")
+        .expect("parent row")
+        .sub_agents();
+    let find_child = |id: &str| children.iter().find(|child| child.id == id).expect("child");
+    assert_eq!(find_child("child-ok").status, AgentStatus::Success);
+    assert_eq!(
+        find_child("child-ok").reported_outcome(),
+        Some(SubagentOutcome::Succeeded)
+    );
+    assert_eq!(find_child("child-fail").status, AgentStatus::Failed);
+    assert_eq!(
+        find_child("child-fail").reported_outcome(),
+        Some(SubagentOutcome::Failed)
+    );
+    assert_eq!(find_child("child-cancel").status, AgentStatus::Success);
+    assert_eq!(
+        find_child("child-cancel").reported_outcome(),
+        Some(SubagentOutcome::Cancelled)
+    );
+    assert!(find_child("child-stalled").stalled);
+    assert_eq!(find_child("child-stalled").status, AgentStatus::Failed);
+    assert_eq!(find_child("child-stalled").reported_outcome(), None);
+
+    start_child("child-inferred", now - Duration::from_secs(20));
+    let mut inferred_stop = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("child-inferred")),
+        LifecycleSignal::SubagentStopped { errored: false },
+    );
+    inferred_stop.parent_agent_id = Some(AgentSessionId::from("parent"));
+    inferred_stop.pane_id = Some(pane_id.clone());
+    inferred_stop.worktree_path = pane.cwd.clone();
+    append_obs(
+        "SubagentReconciled",
+        &inferred_stop,
+        now - Duration::from_secs(10),
+    );
+    let mut parent_end = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("parent")),
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    parent_end.pane_id = Some(pane_id);
+    parent_end.worktree_path = pane.cwd.clone();
+    append_obs("turn_end", &parent_end, now - Duration::from_secs(10));
+
+    let settled_snap = build_from(&paths)
+        .unwrap()
+        .with_live_panes(vec![pane], None);
+    let settled_children = settled_snap
+        .rows()
+        .find(|row| row.id == "parent")
+        .expect("parent row")
+        .sub_agents();
+    let inferred = settled_children
+        .iter()
+        .find(|child| child.id == "child-inferred")
+        .expect("inferred child");
+    assert_eq!(inferred.status, AgentStatus::Success);
+    assert_eq!(inferred.reported_outcome(), None);
 }

@@ -1194,6 +1194,7 @@ fn selected_pet_action_follows_the_focused_card() {
         name: "Explore".to_owned(),
         petname: None,
         provider_native: true,
+        outcome: None,
         fast: false,
         stalled: false,
         compacting: false,
