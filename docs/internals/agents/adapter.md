@@ -22,9 +22,9 @@ Everything left of the boundary is provider knowledge, and everything right of i
 - Compiler privacy. The `adapters` module is private to `agents`, and the `ensure_private_agent_adapter_boundary` check in `cargo xtask invariants` fails a build where Rust code outside `agents` names a provider module or a concrete adapter type.
 - One dispatch point. [`registry.rs`](../../../crates/rimz/src/agents/registry.rs) resolves a kind string to an `AgentDefinition`. Callers use the definition's methods and never learn which struct is behind it.
 
-The invariant matches module paths and type names, not kind strings, so it does not see a branch on `kind == "codex"`. Such branches exist outside `agents`. The production ones that change behaviour include:
+The invariant matches module paths and type names, not kind strings, so it does not see a branch on `kind == "codex"`. A second check, `ensure_no_display_agent_kind_decisions` in `xtask/src/invariants.rs`, fences `sidebar/` and `sidebar_pane/`: their non-test code may not use built-in kind literals, provider-named identifiers, or direct model-series lookups outside the remote-control and art items its allowlist names. Such branches exist elsewhere outside `agents` and in those allowlisted items. The production ones that change behaviour include:
 
-- `crates/rimz/src/sidebar/enrich.rs::RemoteControlServerHealth::for_kind` reads server health for Claude and Codex only, and `crates/rimz/src/pane.rs::command_is_claude_host` recognizes a `claude remote-control` host command line.
+- `crates/rimz/src/sidebar/enrich.rs::RemoteControlServerHealth::for_kind`, an allowlisted remote-control item, reads server health for Claude and Codex only, and `crates/rimz/src/pane.rs::command_is_claude_host` recognizes a `claude remote-control` host command line.
 - `crates/rimz/src/config/accounts.rs::AccountsConfig::named` lists the kinds that take named accounts (Claude, Codex, Pi, Antigravity, Grok).
 - `crates/rimz/src/harness/budget.rs` names Claude's and Codex's extra-usage surfaces in its subscription warning.
 
