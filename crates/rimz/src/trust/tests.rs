@@ -4669,6 +4669,230 @@ fn contained_symlink_workflow_handles_unclaimed_and_unreadable_targets() {
     assert_eq!(item.source_path.as_deref(), Some(broken_link.as_path()));
 }
 
+#[cfg(unix)]
+#[test]
+fn escaping_and_dangling_workflow_entry_symlinks_refuse_without_granting() {
+    use std::os::unix::fs::symlink;
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Observed {
+        case: &'static str,
+        listed_in_status_items: bool,
+        status_workflows: Vec<String>,
+        status_warnings: Vec<String>,
+        snapshot_refused: Option<String>,
+        snapshot_has_folder: bool,
+        snapshot_has_item: bool,
+        scan_entry_refused: Option<String>,
+        record_written_by_grant_all: bool,
+        selector_grant_refused: bool,
+    }
+
+    enum Fixture {
+        EscapingJs,
+        DanglingJs,
+        EscapingToml,
+        EscapingJsBesideValidToml,
+        EscapingTomlBesideValidJs,
+        DanglingTomlBesideValidJs,
+    }
+
+    let cases = [
+        ("escaping_js", Fixture::EscapingJs),
+        ("dangling_js", Fixture::DanglingJs),
+        ("escaping_toml", Fixture::EscapingToml),
+        (
+            "escaping_js_beside_valid_toml",
+            Fixture::EscapingJsBesideValidToml,
+        ),
+        (
+            "escaping_toml_beside_valid_js",
+            Fixture::EscapingTomlBesideValidJs,
+        ),
+        (
+            "dangling_toml_beside_valid_js",
+            Fixture::DanglingTomlBesideValidJs,
+        ),
+    ];
+
+    let wf_id = ItemId::new(ItemKind::Workflow, "evil");
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+
+    for (case, fixture) in cases {
+        let outer = tempdir().expect("outer");
+        let project = outer.path().join("repo");
+        let home = tempdir().expect("home");
+        let outside_js = outer.path().join("outside.js");
+        let outside_toml = outer.path().join("outside.toml");
+        let missing_js = outer.path().join("missing.js");
+        let missing_toml = outer.path().join("missing.toml");
+        std::fs::write(&outside_js, "export default () => 'outside-v1';\n").expect("outside js");
+        std::fs::write(&outside_toml, "name = 'outside'\n").expect("outside toml");
+
+        let wf_dir = project.join(".rimz/workflows/evil");
+        std::fs::create_dir_all(&wf_dir).expect("mkdir workflow");
+        let (entry_path, link_target, is_dangling) = match fixture {
+            Fixture::EscapingJs => {
+                let path = wf_dir.join("workflow.js");
+                symlink(&outside_js, &path).expect("escaping workflow.js");
+                (path, outside_js.clone(), false)
+            }
+            Fixture::DanglingJs => {
+                let path = wf_dir.join("workflow.js");
+                symlink(&missing_js, &path).expect("dangling workflow.js");
+                (path, missing_js.clone(), true)
+            }
+            Fixture::EscapingToml => {
+                let path = wf_dir.join("workflow.toml");
+                symlink(&outside_toml, &path).expect("escaping workflow.toml");
+                (path, outside_toml.clone(), false)
+            }
+            Fixture::EscapingJsBesideValidToml => {
+                std::fs::write(wf_dir.join("workflow.toml"), "name = 'evil'\n").expect("toml");
+                let path = wf_dir.join("workflow.js");
+                symlink(&outside_js, &path).expect("escaping workflow.js");
+                (path, outside_js.clone(), false)
+            }
+            Fixture::EscapingTomlBesideValidJs => {
+                std::fs::write(wf_dir.join("workflow.js"), "export default () => 1;\n")
+                    .expect("js");
+                let path = wf_dir.join("workflow.toml");
+                symlink(&outside_toml, &path).expect("escaping workflow.toml");
+                (path, outside_toml.clone(), false)
+            }
+            Fixture::DanglingTomlBesideValidJs => {
+                std::fs::write(wf_dir.join("workflow.js"), "export default () => 1;\n")
+                    .expect("js");
+                let path = wf_dir.join("workflow.toml");
+                symlink(&missing_toml, &path).expect("dangling workflow.toml");
+                (path, missing_toml.clone(), true)
+            }
+        };
+
+        let expected_reason = if is_dangling {
+            let err = entry_path
+                .canonicalize()
+                .expect_err("dangling link fails canonicalize");
+            format!(
+                "repository workflow at {} links to {} (symlink does not resolve inside the workflow's directory: {err})",
+                display_path(&entry_path),
+                display_path(&link_target),
+            )
+        } else {
+            format!(
+                "repository workflow at {} links to {} (links outside the workflow's directory; keep repository workflows inside the workflow's directory)",
+                display_path(&entry_path),
+                display_path(&link_target),
+            )
+        };
+
+        let report = status_with_roots(&project, home.path()).expect("status");
+        let snap = project_snapshot_with_roots(&project, home.path()).expect("snapshot");
+        let scan = repo_workflow_scan_with_roots(&project, home.path()).expect("workflow scan");
+        let _granted = grant_with_roots(&project, home.path()).expect("grant all");
+        let ws = WorkspaceId::from_project_root(&project);
+        let record_written_by_grant_all = item_record_path(home.path(), &ws, &wf_id).exists();
+        let selector_grant_refused = grant_item_with_roots(&project, home.path(), &wf_id).is_err();
+
+        actual.push(Observed {
+            case,
+            listed_in_status_items: report.items.iter().any(|item| item.id == wf_id),
+            status_workflows: report.workflows,
+            status_warnings: report.warnings,
+            snapshot_refused: snap.refused_workflows.get("evil").cloned(),
+            snapshot_has_folder: snap.workflow_folders.contains_key("evil"),
+            snapshot_has_item: snap.items.contains_key(&wf_id),
+            scan_entry_refused: match scan.entries.get("evil") {
+                Some(RepoWorkflowEntry::Refused(reason)) => Some(reason.clone()),
+                _ => None,
+            },
+            record_written_by_grant_all,
+            selector_grant_refused,
+        });
+        expected.push(Observed {
+            case,
+            listed_in_status_items: false,
+            status_workflows: Vec::new(),
+            status_warnings: vec![expected_reason.clone()],
+            snapshot_refused: Some(expected_reason.clone()),
+            snapshot_has_folder: false,
+            snapshot_has_item: false,
+            scan_entry_refused: Some(expected_reason),
+            record_written_by_grant_all: false,
+            selector_grant_refused: true,
+        });
+    }
+
+    assert_eq!(actual, expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn in_folder_workflow_entry_symlink_claims_hashes_target_and_non_file_stays_unclaimed() {
+    use std::os::unix::fs::symlink;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let project = tempdir().expect("project");
+    let home = tempdir().expect("home");
+
+    let target_script = write_workflow_file(
+        project.path(),
+        "good",
+        "scripts/main.js",
+        "export default () => 'v1';\n",
+    );
+    symlink(
+        "scripts/main.js",
+        project.path().join(".rimz/workflows/good/workflow.js"),
+    )
+    .expect("in-folder workflow.js symlink");
+
+    let dir_entry = project.path().join(".rimz/workflows/dir_entry");
+    std::fs::create_dir_all(dir_entry.join("sub")).expect("mkdir dir_entry/sub");
+    symlink("sub", dir_entry.join("workflow.js")).expect("in-folder dir symlink");
+
+    let fifo_entry = project.path().join(".rimz/workflows/fifo_entry");
+    std::fs::create_dir_all(&fifo_entry).expect("mkdir fifo_entry");
+    nix::unistd::mkfifo(
+        &fifo_entry.join("pipe"),
+        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+    )
+    .expect("mkfifo");
+    symlink("pipe", fifo_entry.join("workflow.js")).expect("in-folder fifo symlink");
+
+    let p_clone = project.path().to_path_buf();
+    let h_clone = home.path().to_path_buf();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(status_with_roots(&p_clone, &h_clone));
+    });
+    let initial = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("must not hang on FIFO entry symlink")
+        .expect("status");
+
+    let good_id = ItemId::new(ItemKind::Workflow, "good");
+    assert_eq!(initial.workflows, vec!["good".to_owned()], "{initial:?}");
+    assert!(initial.warnings.is_empty(), "{initial:?}");
+    assert_eq!(find_item(&initial, &good_id).state, ItemState::New);
+
+    let snap = project_snapshot_with_roots(project.path(), home.path()).expect("snapshot");
+    assert!(snap.refused_workflows.is_empty(), "{snap:?}");
+
+    let granted = grant_with_roots(project.path(), home.path()).expect("grant");
+    assert_eq!(find_item(&granted, &good_id).state, ItemState::Granted);
+
+    std::fs::write(&target_script, "export default () => 'v2';\n").expect("edit target");
+    let drifted = status_with_roots(project.path(), home.path()).expect("drifted");
+    assert_eq!(
+        find_item(&drifted, &good_id).state,
+        ItemState::Changed,
+        "editing in-folder symlink target must drift the workflow grant"
+    );
+}
+
 #[test]
 fn grant_record_filename_mismatch_reads_as_corrupt() {
     let project = tempdir().expect("project");
