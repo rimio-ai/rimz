@@ -1112,6 +1112,7 @@ fn context_with_cost(total_cost_usd: f64) -> AgentContext {
         effort: None,
         fast: None,
         permission_mode: None,
+        request_retry: None,
         thinking_enabled: None,
         output_style: None,
         vim_mode: None,
@@ -2068,6 +2069,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         CardValue::PlanBody,
         CardValue::LivePermissionMode,
         CardValue::SessionEndReason,
+        CardValue::RequestRetry,
     ];
     let bare_row = |kind: &str| SidebarRow {
         id: format!("agent:{kind}"),
@@ -2104,6 +2106,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Unsupported,
             ValueState::Unsupported,
             ValueState::Unsupported,
+            ValueState::Unsupported,
         ],
         "absent amp"
     );
@@ -2122,6 +2125,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Unsupported,
             ValueState::Unsupported,
             ValueState::Pending,
+            ValueState::Unsupported,
             ValueState::Unsupported,
             ValueState::Unsupported,
             ValueState::Unsupported,
@@ -2172,6 +2176,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Pending,
             ValueState::Pending,
             ValueState::Pending,
+            ValueState::Unsupported,
         ],
         "absent claude"
     );
@@ -2197,13 +2202,17 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         );
     }
 
+    for (kind, expected) in [("pi", ValueState::Unsupported), ("opencode", ValueState::Pending)] {
+        assert_eq!(bare_row(kind).value_state(CardValue::RequestRetry, now), expected, "absent {kind}");
+    }
+
     let _plugins = crate::agents::registry::overlay_standard_test_plugins();
     for kind in ["codex", "minimalbot"] {
         let row = bare_row(kind);
         assert_eq!(
             all_classes.map(|class| row.value_state(class, now)),
             std::array::from_fn(|idx| {
-                if matches!(all_classes[idx], CardValue::LivePermissionMode | CardValue::SessionEndReason) {
+                if matches!(all_classes[idx], CardValue::LivePermissionMode | CardValue::SessionEndReason | CardValue::RequestRetry) {
                     ValueState::Unsupported
                 } else {
                     ValueState::Pending
@@ -2214,7 +2223,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
     }
     assert_eq!(
         all_classes.map(|class| bare_row("unknown-agent").value_state(class, now)),
-        [ValueState::Pending; 14],
+        [ValueState::Pending; 15],
         "absent unknown-agent"
     );
 
@@ -2243,6 +2252,10 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         });
         let mut mode_ctx = AgentContext::new("amp", now);
         mode_ctx.permission_mode = Some(LivePermissionMode::Plan);
+        mode_ctx.request_retry = Some(crate::agents::RequestRetry {
+            attempt: Some(2),
+            wait_ms: Some(1_500),
+        });
         card.context = Some(mode_ctx);
         card.predecessor_end_reason = Some(SessionEndReason::Cleared);
         card.current_tool = Some(crate::agent_activity::ToolUse {
@@ -2265,6 +2278,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Reported,
             ValueState::Unsupported,
             ValueState::Unsupported,
+            ValueState::Reported,
             ValueState::Reported,
             ValueState::Reported,
         ],
@@ -2588,7 +2602,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
     process.card = RowCard::Process(ProcessCard::default());
     assert_eq!(
         all_classes.map(|class| process.value_state(class, now)),
-        [ValueState::Unsupported; 12]
+        [ValueState::Unsupported; 15]
     );
 }
 
@@ -3026,6 +3040,60 @@ fn card_plan_excerpt_projects_three_states_and_round_trips() {
         "non-plan ask must not surface plan_excerpt"
         [ValueState::Unsupported; 10]
     );
+}
+
+#[test]
+fn request_retry_projects_non_error_description_only_while_running_without_error() {
+    use crate::agents::RequestRetry;
+
+    let now = row_time();
+    let mut ctx = AgentContext::new("opencode", now);
+    ctx.request_retry = Some(RequestRetry {
+        attempt: Some(2),
+        wait_ms: Some(1_691),
+    });
+
+    let mut card = AgentCard {
+        status: AgentStatus::Running,
+        prompt: Some("Reply with OK.".to_owned()),
+        context: Some(ctx.clone()),
+        ..AgentCard::default()
+    };
+    assert_eq!(
+        card.description(now),
+        CardDescription::Retrying("retrying #2 in 2s".to_owned())
+    );
+    assert_eq!(
+        card.request_retry(),
+        Some(RequestRetry {
+            attempt: Some(2),
+            wait_ms: Some(1_691),
+        })
+    );
+
+    card.turn_error_label = Some("API Error: Overloaded".to_owned());
+    assert_eq!(
+        card.description(now),
+        CardDescription::Error("API Error: Overloaded".to_owned())
+    );
+    assert_eq!(card.request_retry(), None);
+
+    card.turn_error_label = None;
+    for status in [
+        AgentStatus::Idle,
+        AgentStatus::Success,
+        AgentStatus::Failed,
+        AgentStatus::Paused,
+        AgentStatus::Waiting,
+    ] {
+        card.status = status;
+        assert_eq!(card.request_retry(), None, "{status:?}");
+        assert_eq!(
+            card.description(now),
+            CardDescription::Activity("Reply with OK.".to_owned()),
+            "{status:?}"
+        );
+    }
 }
 
 #[test]

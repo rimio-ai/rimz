@@ -265,6 +265,14 @@ await emit("session.execution.interrupted", {sessionID: "child"});
 const interruptedChildStop = await envelope("SubagentStop", "child", 3);
 assert.equal(interruptedChildStop.is_error, false);
 assert.equal(interruptedChildStop.interrupted, true);
+await emit("session.retry.scheduled", {sessionID: "child", attempt: 2, error: {retryAfterMs: 1500}});
+await emit("session.step.started", {sessionID: "child", assistantMessageID: "c-retry", agent: "build", model: {id: "gpt-5-mini", providerID: "openai"}});
+await emit("session.retry.scheduled", {sessionID: "root", attempt: 2, error: {retryAfterMs: 1500}});
+const rootRetry = await envelope("session_retry", "root");
+assert.equal(rootRetry.retry_attempt, 2);
+assert.equal(rootRetry.retry_wait_ms, 1500);
+await emit("session.step.started", {sessionID: "root", assistantMessageID: "r-retry", agent: "plan", model: {id: "gpt-5", providerID: "openai"}});
+await envelope("session_retry_cleared", "root");
 
 await hooks.get("execute.after")({sessionID:"root", tool:"edit", status:"error"});
 assert.equal((await envelope("tool_after", "root", 5)).is_error, true);
@@ -351,6 +359,7 @@ assert.equal(all.some(p => p.request_id === "child-permission" || p.request_id =
 console.error = stderr;
 assert.equal(all.filter(p => p.hook_event_name === "SubagentStart" && p.session_id === "child").length, 2, JSON.stringify(all));
 assert.equal(all.some(p => p.hook_event_name === "tool_after" && p.session_id === "child"), false);
+assert.equal(all.some(p => (p.hook_event_name === "session_retry" || p.hook_event_name === "session_retry_cleared") && p.session_id === "child"), false);
 assert.equal(all.some(p => p.session_id === "foreign"), false);
 assert.equal(catalogReads, 1);
 assert.equal(hooks.size, 0);

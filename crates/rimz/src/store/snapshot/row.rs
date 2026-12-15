@@ -408,6 +408,7 @@ impl SidebarRow {
             crate::agents::CardValue::PlanBody => agent.plan_excerpt().is_some(),
             crate::agents::CardValue::LivePermissionMode => agent.live_permission_mode().is_some(),
             crate::agents::CardValue::SessionEndReason => agent.predecessor_end_reason().is_some(),
+            crate::agents::CardValue::RequestRetry => agent.request_retry().is_some(),
         };
         self.card_value_state(value, reported)
     }
@@ -1149,6 +1150,7 @@ impl SidebarBooking {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CardDescription {
     Error(String),
+    Retrying(String),
     Wait(String),
     Activity(String),
     PredecessorEnded(String),
@@ -1327,7 +1329,23 @@ impl AgentCard {
             .filter(|reason| reason.successor_label().is_some())
     }
 
-    /// Waiting-subagent label, error reason, a resting turn's wait, activity,
+    pub(crate) fn request_retry(&self) -> Option<crate::agents::RequestRetry> {
+        (self.status == AgentStatus::Running
+            && self.delegated_wait.is_none()
+            && self
+                .turn_error_label
+                .as_deref()
+                .and_then(crate::agents::single_line_description)
+                .is_none())
+        .then(|| {
+            self.context
+                .as_ref()
+                .and_then(|context| context.request_retry)
+        })
+        .flatten()
+    }
+
+    /// Waiting-subagent label, error reason, request retry, a resting turn's wait, activity,
     /// or no description, at the view's clock.
     pub fn description(&self, now: Timestamp) -> CardDescription {
         if let Some(wait) = &self.delegated_wait {
@@ -1339,6 +1357,9 @@ impl AgentCard {
             .and_then(crate::agents::single_line_description)
         {
             return CardDescription::Error(label);
+        }
+        if let Some(retry) = self.request_retry() {
+            return CardDescription::Retrying(retry.label());
         }
         let wait_class = match self.status {
             AgentStatus::Running if matches!(self.phase, TurnPhase::Idle | TurnPhase::Parked) => {

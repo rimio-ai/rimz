@@ -70,6 +70,35 @@ impl ResolvedContextLimits {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestRetry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_ms: Option<u64>,
+}
+
+impl RequestRetry {
+    pub(crate) fn label(self) -> String {
+        let attempt = self.attempt.filter(|n| *n > 0);
+        let wait = self.wait_ms.filter(|ms| *ms > 0).map(|ms| {
+            if ms < 1_000 {
+                format!("{ms}ms")
+            } else {
+                crate::utils::time::format_duration_compact(std::time::Duration::from_secs(
+                    ms.div_ceil(1_000),
+                ))
+            }
+        });
+        match (attempt, wait) {
+            (Some(attempt), Some(wait)) => format!("retrying #{attempt} in {wait}"),
+            (Some(attempt), None) => format!("retrying #{attempt}"),
+            (None, Some(wait)) => format!("retrying in {wait}"),
+            (None, None) => "retrying".to_owned(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LivePermissionMode {
@@ -163,6 +192,7 @@ pub struct ContextObservation {
     /// readable transcript tail), so `context.turn_error == None` clears a
     /// stored marker instead of keeping it.
     pub turn_error_observed: bool,
+    pub request_retry_observed: bool,
     pub permission_mode_observed: bool,
 }
 
@@ -175,6 +205,7 @@ impl ContextObservation {
             provider_at_rest: false,
             provider_permission_pending: None,
             turn_error_observed: false,
+            request_retry_observed: false,
             permission_mode_observed: false,
         })
     }
@@ -258,6 +289,8 @@ pub struct AgentContext {
     pub fast: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<LivePermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_retry: Option<RequestRetry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -460,6 +493,7 @@ impl Default for AgentContext {
             effort: None,
             fast: None,
             permission_mode: None,
+            request_retry: None,
             thinking_enabled: None,
             output_style: None,
             vim_mode: None,

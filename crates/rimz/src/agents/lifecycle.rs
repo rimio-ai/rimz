@@ -390,6 +390,20 @@ impl LifecycleSignal {
         }
     }
 
+    pub(crate) const fn clears_request_retry(&self) -> bool {
+        matches!(
+            self,
+            Self::TurnStarted { .. }
+                | Self::ToolUsed { .. }
+                | Self::AwaitingInput { .. }
+                | Self::TurnEnded { .. }
+                | Self::TurnInterrupted { .. }
+                | Self::Compacting
+                | Self::CompactionEnded { .. }
+                | Self::Ended
+        )
+    }
+
     /// Data-less kind for matrix rows and definition conformance.
     pub(super) const fn kind(&self) -> LifecycleSignalKind {
         match self {

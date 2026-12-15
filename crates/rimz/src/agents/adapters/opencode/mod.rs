@@ -139,6 +139,7 @@ static OPENCODE_DESCRIPTOR: AgentSpec = AgentSpec {
             queued_questions: false,
             live_permission_mode: false,
             session_end_reason: true,
+            request_retry: true,
             native_child_lifecycle: true,
             native_child_outcome: true,
             native_child_cost: false,
@@ -997,7 +998,26 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
             HookRouting::session(parsed.session_id.clone().map(Into::into))
                 .with_worktree(optional_payload_string(payload, &["worktree_path", "cwd"])),
         );
-        decoded.set_observed_context(self.observe_context(self.spec().kind, payload));
+        let mut observed = self.observe_context(self.spec().kind, payload);
+        if matches!(event_name, "session_retry" | "session_retry_cleared") {
+            let retry = (event_name == "session_retry").then_some(crate::agents::RequestRetry {
+                attempt: parsed.retry_attempt.filter(|n| *n > 0),
+                wait_ms: parsed.retry_wait_ms.filter(|ms| *ms > 0),
+            });
+            if observed.is_none()
+                && let Some(session_id) = parsed.session_id.as_deref()
+            {
+                observed = super::ContextObservation::new(
+                    session_id,
+                    AgentContext::new(self.spec().kind, Timestamp::now()),
+                );
+            }
+            if let Some(entry) = observed.as_mut() {
+                entry.context.request_retry = retry;
+                entry.request_retry_observed = true;
+            }
+        }
+        decoded.set_observed_context(observed);
         let questions = if event_name == "question_ask" {
             super::question::questions(payload, super::question::PreviewPolicy::None)
                 .unwrap_or_default()

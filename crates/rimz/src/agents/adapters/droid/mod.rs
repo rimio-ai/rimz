@@ -116,6 +116,7 @@ static DROID_DESCRIPTOR: AgentSpec = AgentSpec {
             queued_questions: false,
             live_permission_mode: false,
             session_end_reason: false,
+            request_retry: false,
             native_child_lifecycle: false,
             native_child_outcome: false,
             native_child_cost: false,

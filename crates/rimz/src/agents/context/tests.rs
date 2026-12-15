@@ -3299,3 +3299,99 @@ fn live_permission_mode_merges_survives_refresh_and_decodes_older_structs() {
     assert!(record.apply_observation(true, "antigravity", &clear_statusline, None, |_| true));
     assert_eq!(record.context.permission_mode, None);
 }
+
+#[test]
+fn request_retry_labels_merges_clears_and_decodes_older_structs() {
+    assert_eq!(
+        RequestRetry {
+            attempt: Some(2),
+            wait_ms: Some(1_691),
+        }
+        .label(),
+        "retrying #2 in 2s"
+    );
+    assert_eq!(
+        RequestRetry {
+            attempt: Some(3),
+            wait_ms: None,
+        }
+        .label(),
+        "retrying #3"
+    );
+    assert_eq!(
+        RequestRetry {
+            attempt: None,
+            wait_ms: Some(500),
+        }
+        .label(),
+        "retrying in 500ms"
+    );
+    assert_eq!(
+        RequestRetry {
+            attempt: Some(0),
+            wait_ms: Some(0),
+        }
+        .label(),
+        "retrying"
+    );
+
+    let at = Timestamp::from_second(1_700_000_000).unwrap();
+    let legacy_json = serde_json::json!({
+        "source": "opencode",
+        "model_id": "gpt-5.4-mini",
+        "observed_at": at,
+    });
+    let legacy: AgentContext = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(legacy.request_retry, None);
+
+    let retry = RequestRetry {
+        attempt: Some(2),
+        wait_ms: Some(1_691),
+    };
+    let mut with_retry = AgentContext::new("opencode", at);
+    with_retry.request_retry = Some(retry);
+    let wire = serde_json::to_value(&with_retry).unwrap();
+    assert_eq!(
+        wire["request_retry"],
+        serde_json::json!({ "attempt": 2, "wait_ms": 1_691 })
+    );
+
+    #[derive(serde::Deserialize)]
+    struct LegacyContext {
+        source: String,
+    }
+    let old_reader: LegacyContext = serde_json::from_value(wire).unwrap();
+    assert_eq!(old_reader.source, "opencode");
+
+    let mut record =
+        record::AgentContextRecord::new("opencode", "sess-1", AgentContext::new("opencode", at));
+    let mut retry_ctx = AgentContext::new("opencode", at);
+    retry_ctx.request_retry = Some(retry);
+    assert!(record.merge_observed("opencode", retry_ctx, at));
+    assert_eq!(record.context.request_retry, Some(retry));
+
+    let mut title_only = AgentContext::new("opencode", at);
+    title_only.session_name = Some("Retry check".to_owned());
+    assert!(record.merge_observed("opencode", title_only, at));
+    assert_eq!(record.context.request_retry, Some(retry));
+
+    let statusline = AgentContext {
+        model_id: Some("gpt-5.4-mini".to_owned()),
+        ..AgentContext::new("opencode", at)
+    };
+    record.apply_context_refresh("opencode", "sess-1", statusline, None, false);
+    assert_eq!(record.context.request_retry, Some(retry));
+
+    let mut clear_obs = ContextObservation::new("sess-1", AgentContext::new("opencode", at))
+        .expect("context observation");
+    clear_obs.request_retry_observed = true;
+    assert!(record.merge_context_observation("opencode", clear_obs, at));
+    assert_eq!(record.context.request_retry, None);
+
+    let mut retry_again = AgentContext::new("opencode", at);
+    retry_again.request_retry = Some(retry);
+    assert!(record.merge_observed("opencode", retry_again, at));
+    assert_eq!(record.context.request_retry, Some(retry));
+    assert!(record.clear_request_retry(at));
+    assert_eq!(record.context.request_retry, None);
+}

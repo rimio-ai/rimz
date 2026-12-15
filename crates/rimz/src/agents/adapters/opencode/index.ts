@@ -116,6 +116,7 @@ async function activate(ctx: Context, rimz: string): Promise<Cleanup> {
   // that turn.
   const rungFeeds = new Map<string, Promise<void>>();
   const rungs = new Map<string, string>();
+  const retrying = new Set<string>();
   const turnEnds = new Map<string, number>();
   let feeds = Promise.resolve();
   const replies = new Set<Promise<void>>();
@@ -239,6 +240,27 @@ async function activate(ctx: Context, rimz: string): Promise<Cleanup> {
     });
   }
 
+  function retryWaitMs(event: any): number | undefined {
+    const at = event.data?.at;
+    const created = typeof event.created === "number" ? event.created : Date.now();
+    if (typeof at === "number" && Number.isFinite(at)) {
+      const delta = Math.round(at - created);
+      if (delta > 0) return delta;
+    }
+    const retryAfter = event.data?.error?.retryAfterMs;
+    if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
+      return Math.round(retryAfter);
+    }
+    return undefined;
+  }
+
+  function clearRetry(sessionID: string, notify = false): void {
+    if (!retrying.delete(sessionID)) return;
+    if (notify && !children.has(sessionID) && !disposed) {
+      void send(base("session_retry_cleared", sessionID));
+    }
+  }
+
   function forget(sessionID: string): void {
     roots.delete(sessionID);
     children.delete(sessionID);
@@ -248,6 +270,7 @@ async function activate(ctx: Context, rimz: string): Promise<Cleanup> {
     gauges.delete(sessionID);
     rungFeeds.delete(sessionID);
     rungs.delete(sessionID);
+    retrying.delete(sessionID);
     turnEnds.delete(sessionID);
     for (const [id, step] of steps) if (step.sessionID === sessionID) steps.delete(id);
   }
@@ -278,6 +301,7 @@ async function activate(ctx: Context, rimz: string): Promise<Cleanup> {
       if (form.sessionID === "global") return;
       await classifySession(form.sessionID);
       if (disposed || !roots.has(form.sessionID)) return;
+      retrying.delete(form.sessionID);
       forms.set(form.id, form.fields.map((field: any) => field.key));
       void send(base("question_ask", form.sessionID, {
         request_id: form.id, title: form.title,
@@ -315,11 +339,17 @@ async function activate(ctx: Context, rimz: string): Promise<Cleanup> {
     await classifySession(sessionID);
     if (disposed || (!roots.has(sessionID) && !children.has(sessionID))) return;
     if (event.type === "session.step.started") {
+      clearRetry(sessionID, true);
       steps.set(data.assistantMessageID, { sessionID, model: data.model });
       agents.set(sessionID, data.agent);
       return;
     }
+    if (event.type === "session.step.first-token") {
+      clearRetry(sessionID, true);
+      return;
+    }
     if (event.type === "session.step.ended" || event.type === "session.step.failed") {
+      clearRetry(sessionID, true);
       const step = steps.get(data.assistantMessageID);
       steps.delete(data.assistantMessageID);
       const tokens = data.tokens || {};
@@ -360,6 +390,7 @@ async function activate(ctx: Context, rimz: string): Promise<Cleanup> {
       const interrupted = event.type === "session.execution.interrupted";
       if (!parent) roots.add(sessionID);
       rungs.delete(sessionID);
+      retrying.delete(sessionID);
       turnEnds.set(sessionID, (turnEnds.get(sessionID) ?? 0) + 1);
       void send(base(parent ? "SubagentStop" : failed ? "session_error" : "session_idle", sessionID, {
         parent_session_id: parent, is_error: failed,
@@ -371,6 +402,7 @@ async function activate(ctx: Context, rimz: string): Promise<Cleanup> {
       return;
     }
     if (event.type === "session.compaction.ended") {
+      retrying.delete(sessionID);
       clearGaugeUsage(sessionID);
       if (!children.has(sessionID)) {
         void send(base("session_compacted", sessionID, { is_error: false }));
@@ -386,13 +418,26 @@ async function activate(ctx: Context, rimz: string): Promise<Cleanup> {
       case "session.renamed":
         if (rememberTitle(sessionID, data.title)) void send(base("session_updated", sessionID));
         break;
+      case "session.retry.scheduled": {
+        retrying.add(sessionID);
+        const attempt = typeof data.attempt === "number" && Number.isInteger(data.attempt) && data.attempt > 0
+          ? data.attempt : undefined;
+        void send(base("session_retry", sessionID, {
+          retry_attempt: attempt,
+          retry_wait_ms: retryWaitMs(event),
+        }));
+        break;
+      }
       case "session.compaction.started":
+        retrying.delete(sessionID);
         void send(base("session_compacting", sessionID));
         break;
       case "session.compaction.failed":
+        retrying.delete(sessionID);
         void send(base("session_compacted", sessionID, { is_error: true }));
         break;
       case "permission.asked": {
+        retrying.delete(sessionID);
         const feed = send(base("permission_ask", sessionID, {
           request_id: data.id, tool_name: data.action, patterns: data.resources,
           title: data.message || data.action,
@@ -441,6 +486,7 @@ async function activate(ctx: Context, rimz: string): Promise<Cleanup> {
   registrations.push(await ctx.session.hook("prompt", async (input) => {
     await classifySession(input.sessionID);
     if (disposed || !roots.has(input.sessionID)) return;
+    retrying.delete(input.sessionID);
     void send(base("chat_message", input.sessionID, { prompt: input.prompt.text }));
     refreshSession(input.sessionID);
   }));
@@ -463,6 +509,7 @@ async function activate(ctx: Context, rimz: string): Promise<Cleanup> {
     if (disposed) return;
     if (!roots.has(input.sessionID)) return;
     const sessionID = input.sessionID;
+    retrying.delete(sessionID);
     const feed = send(base("tool_after", sessionID, { tool_name: input.tool, is_error: input.status === "error", reads_reply: true }), true);
     // A rung that lands after its turn ended belongs to no request.
     const turn = turnEnds.get(sessionID);

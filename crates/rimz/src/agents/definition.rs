@@ -2346,6 +2346,7 @@ pub(in crate::agents) struct DecoderObservations {
     pub(in crate::agents) queued_questions: bool,
     pub(in crate::agents) live_permission_mode: bool,
     pub(in crate::agents) session_end_reason: bool,
+    pub(in crate::agents) request_retry: bool,
     pub(in crate::agents) native_child_lifecycle: bool,
     pub(in crate::agents) native_child_outcome: bool,
     pub(in crate::agents) native_child_cost: bool,
@@ -2623,6 +2624,9 @@ impl AgentSpec {
             ValueClass::Card(CardValue::SessionEndReason) => {
                 self.capabilities.observations.session_end_reason
             }
+            ValueClass::Card(CardValue::RequestRetry) => {
+                self.capabilities.observations.request_retry
+            }
             ValueClass::Card(
                 CardValue::Model
                 | CardValue::Effort
@@ -2683,6 +2687,7 @@ pub enum CardValue {
     PlanBody,
     LivePermissionMode,
     SessionEndReason,
+    RequestRetry,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

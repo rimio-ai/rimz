@@ -491,4 +491,51 @@ await test("session revert clears cached gauge on focused and unfocused tabs", a
   assert.equal(last().input_tokens, undefined, "session.revert.staged must clear unfocused tab gauge");
   assert.equal(last().total_tokens, undefined);
 });
+await test("retry schedule, step, and clear on focused session", async () => {
+  const f = fixture();
+  await f.start();
+  await f.emit("session.retry.scheduled", { sessionID: "A", attempt: 2, error: { retryAfterMs: 1500 } });
+  assert.equal(last().hook_event_name, "session_retry");
+  assert.equal(last().session_id, "A");
+  assert.equal(last().retry_attempt, 2);
+  assert.equal(last().retry_wait_ms, 1500);
+  await f.emit("session.step.started", { sessionID: "A", assistantMessageID: "s1", model, agent: "build" });
+  assert.equal(last().hook_event_name, "session_retry_cleared");
+  assert.equal(last().session_id, "A");
+});
+await test("unfocused session retry clear still reaches RimZ", async () => {
+  const f = fixture();
+  await f.start();
+  await f.emit("session.retry.scheduled", { sessionID: "A", attempt: 2, error: { retryAfterMs: 1500 } });
+  assert.equal(last().hook_event_name, "session_retry");
+  f.select("B"); await tick();
+  await f.emit("session.step.started", { sessionID: "A", assistantMessageID: "s-unfocused", model, agent: "build" });
+  assert.equal(last().hook_event_name, "session_retry_cleared", "unfocused retrying session must emit session_retry_cleared");
+  assert.equal(last().session_id, "A");
+  assert.equal(last().on_screen, undefined, "unfocused clear must not claim on_screen");
+
+  f.select("C"); await tick();
+  await f.emit("session.retry.scheduled", { sessionID: "C", attempt: 3, error: { retryAfterMs: 2000 } });
+  f.select("B"); await tick();
+  await f.emit("session.execution.succeeded", { sessionID: "C" });
+  assert.equal(last().hook_event_name, "session_retry_cleared", "non-tabbed unfocused retrying session must still clear retry");
+  assert.equal(last().session_id, "C");
+  assert.equal(last().on_screen, undefined);
+});
+await test("non-user inbox item does not clear retry state", async () => {
+  const f = fixture();
+  await f.start();
+  await f.emit("session.retry.scheduled", { sessionID: "A", attempt: 2, error: { retryAfterMs: 1500 } });
+  await f.emit("session.inbox.enqueued", { sessionID: "A", item: { type: "system", payload: { text: "note" } } });
+  assert.equal(last().hook_event_name, "session_retry", "non-user inbox item must not emit chat_message");
+  await f.emit("session.step.started", { sessionID: "A", assistantMessageID: "s-after-sys", model, agent: "build" });
+  assert.equal(last().hook_event_name, "session_retry_cleared", "step after non-user inbox item must still emit session_retry_cleared");
+
+  await f.emit("session.retry.scheduled", { sessionID: "A", attempt: 3, error: { retryAfterMs: 1000 } });
+  await f.emit("session.inbox.enqueued", { sessionID: "A", item: { type: "user", payload: { text: "go" } } });
+  assert.equal(last().hook_event_name, "chat_message");
+  const countBeforeStep = payloads().length;
+  await f.emit("session.step.started", { sessionID: "A", assistantMessageID: "s-after-user", model, agent: "build" });
+  assert.equal(payloads().length, countBeforeStep, "user chat_message already cleared retry so step emits no redundant clear");
+});
 assert.deepEqual(failures, [], failures.join("\n"));

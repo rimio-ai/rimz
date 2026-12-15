@@ -1512,3 +1512,39 @@ fn subagent_end_derives_errored_from_outcome_and_rejects_contradictions() {
         );
     }
 }
+
+#[test]
+fn context_event_ignores_permission_mode_and_request_retry_keys() {
+    let adapter = adapter();
+    let invalid_mode = json!({
+        "protocol": 1,
+        "hook_event_name": "context",
+        "session_id": "root",
+        "model": "my-model",
+        "total_tokens": 1200,
+        "permission_mode": "default",
+        "request_retry": { "attempt": 2, "wait_ms": 1500 }
+    });
+    let obs = adapter
+        .observe_context("testbot", &invalid_mode)
+        .expect("unrecognized permission_mode must not drop model and tokens");
+    assert_eq!(obs.context.model_id.as_deref(), Some("my-model"));
+    assert!(obs.context.tokens.is_some());
+    assert_eq!(obs.context.permission_mode, None);
+    assert_eq!(obs.context.request_retry, None);
+
+    let valid_wire_keys = json!({
+        "protocol": 1,
+        "hook_event_name": "context",
+        "session_id": "root",
+        "model": "my-model",
+        "permission_mode": "plan",
+        "request_retry": { "attempt": 1 }
+    });
+    let obs = adapter
+        .observe_context("testbot", &valid_wire_keys)
+        .expect("valid-shape ignored keys still parse context");
+    assert_eq!(obs.context.model_id.as_deref(), Some("my-model"));
+    assert_eq!(obs.context.permission_mode, None);
+    assert_eq!(obs.context.request_retry, None);
+}

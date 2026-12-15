@@ -88,6 +88,7 @@ pub fn write(
         provider_at_rest: false,
         provider_permission_pending: None,
         turn_error_observed,
+        request_retry_observed: false,
         permission_mode_observed: false,
     };
     write_observation(runtime, kind, &observation, owner_started_at, |_| true).map(|_| ())
@@ -250,6 +251,22 @@ pub(crate) fn merge_observation(
         observed_at,
         |record, _| record.merge_context_observation(kind, observation, observed_at),
     )
+}
+
+pub(crate) fn clear_request_retry(
+    runtime: &RuntimePaths,
+    kind: &str,
+    agent_id: &str,
+    observed_at: Timestamp,
+) -> Result<bool, atomic::AtomicErr> {
+    if read_cached_one(runtime, kind, agent_id)
+        .is_none_or(|record| record.context.request_retry.is_none())
+    {
+        return Ok(false);
+    }
+    update_record(runtime, kind, agent_id, observed_at, |record, existed| {
+        existed && record.clear_request_retry(observed_at)
+    })
 }
 
 /// Merge one mod reading onto the session's sidecar record (see

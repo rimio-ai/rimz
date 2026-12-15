@@ -156,6 +156,7 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
             queued_questions: false,
             live_permission_mode: false,
             session_end_reason: true,
+            request_retry: false,
             native_child_lifecycle: true,
             native_child_outcome: true,
             native_child_cost: false,

@@ -28,6 +28,8 @@ pub(super) struct OpencodeHookPayload {
     pub interrupted: Option<bool>,
     pub error_message: Option<String>,
     pub error_class: Option<String>,
+    pub retry_attempt: Option<u32>,
+    pub retry_wait_ms: Option<u64>,
     pub session_name: Option<String>,
     pub model: Option<String>,
     pub model_display_name: Option<String>,

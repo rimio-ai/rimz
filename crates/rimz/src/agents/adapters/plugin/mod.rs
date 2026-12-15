@@ -515,6 +515,7 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
                 queued_questions: true,
                 live_permission_mode: false,
                 session_end_reason: false,
+                request_retry: false,
                 native_child_lifecycle: true,
                 native_child_outcome: true,
                 native_child_cost: true,
@@ -928,6 +929,8 @@ fn normalize_context(source: &str, payload: &Value, envelope: &Envelope) -> Opti
         );
     }
     let raw_tokens = object.remove("tokens");
+    object.remove("permission_mode");
+    object.remove("request_retry");
     let wire = match raw_tokens {
         Some(Value::Null) => None,
         Some(tokens) => Some(serde_json::from_value::<PluginTokenWire>(tokens).ok()?),
