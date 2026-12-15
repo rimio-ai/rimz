@@ -1697,6 +1697,151 @@ fn machine_booked_workflow_task_matches_home_hand_run_and_ignores_repo_hand_run(
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn machine_booked_workflow_overlap_uses_sealed_origin_dir_when_repo_namesake_changes() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::runner::tests::machine_booked_workflow_overlap_uses_sealed_origin_dir_when_repo_namesake_changes",
+    ) {
+        return;
+    }
+    let home = crate::disk::paths::agents_home();
+    let home_dir = home.join("workflows/deploy");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    std::fs::write(
+        home_dir.join("workflow.js"),
+        "export const meta = { name: 'deploy', description: 'home' }\nexport default () => 1\n",
+    )
+    .unwrap();
+
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    record_room(&root).unwrap();
+    let state = StatePaths::for_project_root(&root).unwrap();
+
+    let home_run = crate::store::workflow_run::Record {
+        origin: crate::store::workflow_run::Origin::Name("deploy".to_owned()),
+        ..crate::store::workflow_run::Record::sample(crate::ids::WorkflowRunId::new(), &root)
+    };
+    let home_paths = state.workflow_run(&home_run.id);
+    std::fs::create_dir_all(&home_paths.home).unwrap();
+    std::fs::write(&home_paths.record, serde_json::to_vec(&home_run).unwrap()).unwrap();
+    crate::store::workflow_run::seal(
+        &home_paths.files(home_run.files).join("root"),
+        &crate::store::workflow_run::Sealed {
+            name: "workflow.js".to_owned(),
+            origin_dir: Some(home_dir.clone()),
+            directory: true,
+            sealed_root: None,
+            sealed_rel: None,
+            tier: Some(crate::agents::WorkflowTier::Machine),
+            refusal: None,
+        },
+        crate::store::workflow_run::SealFrom::Dir(&home_dir),
+    )
+    .unwrap();
+
+    let repo_dir = root.join(".rimz/workflows/deploy");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::write(
+        repo_dir.join("workflow.js"),
+        "export const meta = { name: 'deploy', description: 'repo' }\nexport default () => 2\n",
+    )
+    .unwrap();
+
+    let catalog = TaskCatalog::load(Some(&root)).unwrap();
+    let machine_fire = launch_fire(
+        &root,
+        &catalog,
+        TaskEntry {
+            kind: Some(LaunchKind::Workflow),
+            target: Some("deploy".to_owned()),
+            booked_tier: Some(crate::agents::WorkflowTier::Machine),
+            ..TaskEntry::default()
+        },
+        LoopRunMode::Scheduled,
+    );
+    assert_eq!(
+        machine_fire
+            .core
+            .hand_started_run(&state, "deploy")
+            .unwrap()
+            .map(|found| found.id),
+        Some(home_run.id.clone()),
+        "held repo namesake appearing mid-run must not hide live home hand run"
+    );
+
+    crate::trust::grant(&root).unwrap();
+    assert_eq!(
+        machine_fire
+            .core
+            .hand_started_run(&state, "deploy")
+            .unwrap()
+            .map(|found| found.id),
+        Some(home_run.id),
+        "granted repo namesake appearing mid-run must not hide live home hand run"
+    );
+
+    let root_removed = tempfile::tempdir().unwrap();
+    let root_removed = root_removed.path().canonicalize().unwrap();
+    record_room(&root_removed).unwrap();
+    let state_removed = StatePaths::for_project_root(&root_removed).unwrap();
+    let repo_dir_removed = root_removed.join(".rimz/workflows/deploy");
+    std::fs::create_dir_all(&repo_dir_removed).unwrap();
+    std::fs::write(
+        repo_dir_removed.join("workflow.js"),
+        "export const meta = { name: 'deploy', description: 'repo' }\nexport default () => 2\n",
+    )
+    .unwrap();
+    let repo_run = crate::store::workflow_run::Record {
+        origin: crate::store::workflow_run::Origin::Name("deploy".to_owned()),
+        ..crate::store::workflow_run::Record::sample(
+            crate::ids::WorkflowRunId::new(),
+            &root_removed,
+        )
+    };
+    let repo_paths = state_removed.workflow_run(&repo_run.id);
+    std::fs::create_dir_all(&repo_paths.home).unwrap();
+    std::fs::write(&repo_paths.record, serde_json::to_vec(&repo_run).unwrap()).unwrap();
+    crate::store::workflow_run::seal(
+        &repo_paths.files(repo_run.files).join("root"),
+        &crate::store::workflow_run::Sealed {
+            name: "workflow.js".to_owned(),
+            origin_dir: Some(repo_dir_removed.clone()),
+            directory: true,
+            sealed_root: Some("root".to_owned()),
+            sealed_rel: None,
+            tier: Some(crate::agents::WorkflowTier::Repo),
+            refusal: None,
+        },
+        crate::store::workflow_run::SealFrom::Dir(&repo_dir_removed),
+    )
+    .unwrap();
+    std::fs::remove_dir_all(&repo_dir_removed).unwrap();
+
+    let catalog_removed = TaskCatalog::load(Some(&root_removed)).unwrap();
+    let machine_fire_removed = launch_fire(
+        &root_removed,
+        &catalog_removed,
+        TaskEntry {
+            kind: Some(LaunchKind::Workflow),
+            target: Some("deploy".to_owned()),
+            booked_tier: Some(crate::agents::WorkflowTier::Machine),
+            ..TaskEntry::default()
+        },
+        LoopRunMode::Scheduled,
+    );
+    assert_eq!(
+        machine_fire_removed
+            .core
+            .hand_started_run(&state_removed, "deploy")
+            .unwrap()
+            .map(|found| found.id),
+        None,
+        "removing repo namesake mid-run must not make repo hand run overlap machine fire"
+    );
+}
+
 /// A delivery fire through `prepare`, its row a `wait` with `entry`'s triggers.
 fn delivery_fire<'a>(
     root: &Path,

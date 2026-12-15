@@ -261,6 +261,21 @@ impl Fire<'_> {
             .flatten()
             .and_then(|resolved| resolved.dir.canonicalize().ok())
         };
+        let run_dir = |run: &crate::store::workflow_run::Record, run_name: &str| {
+            if allow_repo {
+                return dir_of(run_name);
+            }
+            match crate::store::workflow_run::sealed(
+                &state.workflow_run(&run.id).files(run.files).join("root"),
+            )
+            .ok()
+            .flatten()
+            .and_then(|sealed| sealed.origin_dir)
+            {
+                Some(origin_dir) => origin_dir.canonicalize().ok(),
+                None => dir_of(run_name),
+            }
+        };
         Ok(crate::store::workflow_run::list(state)?
             .into_iter()
             .find(|run| {
@@ -268,7 +283,7 @@ impl Fire<'_> {
                     && run.starter == crate::store::workflow_run::Starter::Hand
                     && matches!(&run.origin, crate::store::workflow_run::Origin::Name(run_name)
                         if (allow_repo && run_name == name)
-                            || (dir.is_some() && dir_of(run_name) == dir))
+                            || (dir.is_some() && run_dir(run, run_name) == dir))
                     && run
                         .checkout
                         .canonicalize()
