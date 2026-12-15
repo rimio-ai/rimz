@@ -118,7 +118,7 @@ Inside the prompt editor and prompt history list:
 
 The palette does not opt into a terminal keyboard protocol. In the prompt editor, `Ctrl-j` and `Alt-Enter` add a line; `Shift-Enter` adds a line only where the terminal and multiplexer deliver it distinctly from `Enter`, and otherwise launches. The footer and empty-state hint advertise `^j`.
 
-Both tmux popups and Zellij floating panes deliver `Ctrl-j` (`0x0A`) and `Ctrl-k` (`0x0B`) as themselves under both native and RimZ room styles while keeping `Enter` distinct (`0x0D`), so `Ctrl-j` and `Ctrl-k` move selection in lists and pickers and `Ctrl-j` adds a line in the prompt editor unless an outer terminal shortcut, custom multiplexer config, or user `[keys.bind.*]` override intercepts them first. There is no mouse interaction.
+Both tmux popups and Zellij floating panes deliver `Ctrl-j` (`0x0A`) and `Ctrl-k` (`0x0B`) as themselves under both native and RimZ room styles while keeping `Enter` distinct (`0x0D`), so `Ctrl-j` and `Ctrl-k` move selection in lists and pickers and `Ctrl-j` adds a line in the prompt editor unless an outer terminal shortcut, custom multiplexer config, or user `[keys.bind.*]` override intercepts them first.
 
 ## Footer, notices, and empty states
 
