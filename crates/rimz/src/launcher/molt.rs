@@ -576,6 +576,7 @@ fn launch_replacement(
     withdrawal.confirm();
     if fresh_overrides {
         crate::harness::assist_log::record_tier_fallbacks(batch.identities());
+        crate::harness::assist_log::record_middleware_changes(batch.identities());
     }
     let peers = caller
         .agents

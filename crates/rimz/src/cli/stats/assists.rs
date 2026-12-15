@@ -39,6 +39,7 @@ pub(super) struct AssistRollup {
     pub(super) judge_declines: usize,
     pub(super) model_aliases: usize,
     pub(super) tier_fallbacks: usize,
+    pub(super) middleware_changes: usize,
     pub(super) redeems: usize,
     pub(super) resets: usize,
     pub(super) manual_redeems: usize,
@@ -231,6 +232,17 @@ pub(super) enum AssistEvent {
         profile: String,
         #[serde(flatten)]
         stamp: rimz::agents::TierStamp,
+    },
+    MiddlewareChange {
+        at: Timestamp,
+        kind: AgentKind,
+        agent_id: AgentSessionId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        profile: String,
+        changes: Vec<rimz::agents::MiddlewareFieldChange>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<String>,
     },
     #[serde(rename = "auto_redeem")]
     Redeem {
@@ -539,6 +551,7 @@ impl AssistRollup {
                 AssistEvent::JudgeDecline { .. } => rollup.judge_declines += 1,
                 AssistEvent::ModelAlias { .. } => rollup.model_aliases += 1,
                 AssistEvent::TierFallback { .. } => rollup.tier_fallbacks += 1,
+                AssistEvent::MiddlewareChange { .. } => rollup.middleware_changes += 1,
                 AssistEvent::Redeem {
                     outcome, reason, ..
                 } => {
@@ -652,6 +665,7 @@ impl AssistEvent {
             | Self::EmptyDirGrant { .. }
             | Self::UntrustedCwdFallback { .. }
             | Self::TierFallback { .. }
+            | Self::MiddlewareChange { .. }
             | Self::Compact { .. }
             | Self::Resume { .. } => true,
         };
@@ -682,6 +696,7 @@ impl AssistEvent {
             Self::ResidentLaunch { .. } => "resident_launches",
             Self::ModelAlias { .. } => "model_aliases",
             Self::TierFallback { .. } => "tier_fallbacks",
+            Self::MiddlewareChange { .. } => "middleware_changes",
             Self::Redeem {
                 reason: RedeemReason::Manual,
                 ..
@@ -972,6 +987,22 @@ impl AssistEvent {
                     skipped,
                     unbuildable,
                 },
+            },
+            Assist::MiddlewareChange {
+                kind,
+                agent_id,
+                label,
+                profile,
+                changes,
+                notes,
+            } => Self::MiddlewareChange {
+                at: record.at,
+                kind,
+                agent_id,
+                label,
+                profile,
+                changes,
+                notes,
             },
             Assist::AutoRedeem {
                 kind,
@@ -1318,7 +1349,8 @@ impl AssistEvent {
             | Self::Resume { at, .. }
             | Self::Gc { at, .. }
             | Self::TmpEvict { at, .. }
-            | Self::TierFallback { at, .. } => *at,
+            | Self::TierFallback { at, .. }
+            | Self::MiddlewareChange { at, .. } => *at,
         }
     }
 }
@@ -1479,6 +1511,7 @@ enum RepeatKey<'a> {
     IdleStop(u64, Option<&'a str>),
     Flip(Option<&'a str>, &'a str, u64),
     Tier(&'a str, &'a str),
+    Middleware(&'a str, &'a [rimz::agents::MiddlewareFieldChange]),
     Molt(&'a AgentSessionId),
     Stall(&'a str, bool),
     TeamStall(&'a str, &'a str, bool),
@@ -1511,6 +1544,7 @@ impl AssistEvent {
             | Self::IdleStopWithdrawn { kind, agent_id, .. }
             | Self::Hibernate { kind, agent_id, .. }
             | Self::TierFallback { kind, agent_id, .. }
+            | Self::MiddlewareChange { kind, agent_id, .. }
             | Self::Molt { kind, agent_id, .. }
             | Self::StallNotice { kind, agent_id, .. }
             | Self::StallNudge { kind, agent_id, .. }
@@ -1589,6 +1623,9 @@ impl AssistEvent {
                 ..
             } => RepeatKey::Flip(from.as_deref(), to, *threshold),
             Self::TierFallback { profile, stamp, .. } => RepeatKey::Tier(profile, &stamp.model),
+            Self::MiddlewareChange {
+                profile, changes, ..
+            } => RepeatKey::Middleware(profile, changes),
             Self::Molt { successor_id, .. } => RepeatKey::Molt(successor_id),
             Self::StallNotice {
                 parent, delivered, ..
@@ -1847,6 +1884,12 @@ pub(super) fn category_entries(
         "Tier fallback:",
         "tier_fallbacks",
         rollup.tier_fallbacks,
+        None,
+    );
+    row(
+        "Middleware change:",
+        "middleware_changes",
+        rollup.middleware_changes,
         None,
     );
     row(
@@ -2147,6 +2190,23 @@ fn row_benefit_line(
                 .map(|pass| format!("{} → {} ({})", pass.model, stamp.model, pass.reason))
                 .unwrap_or_else(|| stamp.model.clone());
             format!("{time} ↘ {profile}: {first}")
+        }
+        AssistEvent::MiddlewareChange {
+            profile, changes, ..
+        } => {
+            let summary = changes
+                .iter()
+                .map(|change| {
+                    format!(
+                        "{} {} → {}",
+                        change.field,
+                        change.before_display(),
+                        change.after_display()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{time} {profile}: middleware changed {summary}")
         }
         AssistEvent::Redeem {
             kind,
@@ -2611,6 +2671,37 @@ fn forensic_row_line(event: &AssistEvent, zone: &jiff::tz::TimeZone, benefit: &s
             format!("{at} {benefit} · cwd {}", cwd.display())
         }
         AssistEvent::TierFallback { agent_id, .. } => format!("{at} {benefit} · agent {agent_id}"),
+        AssistEvent::MiddlewareChange {
+            agent_id,
+            label,
+            notes,
+            ..
+        } => {
+            let name = label
+                .as_deref()
+                .filter(|label| !label.is_empty())
+                .map(|label| {
+                    if label.starts_with('@') {
+                        format!(" · {label}")
+                    } else {
+                        format!(" · @{label}")
+                    }
+                })
+                .unwrap_or_default();
+            let note = if notes.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " · note {}",
+                    notes
+                        .iter()
+                        .map(|line| first_line(line))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                )
+            };
+            format!("{at} {benefit}{name} · agent {agent_id}{note}")
+        }
         AssistEvent::Redeem {
             request_id,
             credits,

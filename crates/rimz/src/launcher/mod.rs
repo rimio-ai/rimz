@@ -2738,6 +2738,7 @@ fn launch_resume_layout(
                 )));
             }
             crate::harness::assist_log::record_tier_fallbacks(launch_batch.identities());
+            crate::harness::assist_log::record_middleware_changes(launch_batch.identities());
             if launch_overrides.tier.is_some() {
                 for (cell, seed) in layout.agent_cells().zip(&plan.seeds) {
                     let crate::harness::plan::CohortSeed::Resume(agent) = seed else {

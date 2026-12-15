@@ -181,6 +181,16 @@ pub enum Assist {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unbuildable: Vec<crate::agents::TierUnbuildable>,
     },
+    MiddlewareChange {
+        kind: AgentKind,
+        agent_id: AgentSessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        profile: String,
+        changes: Vec<crate::agents::MiddlewareFieldChange>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<String>,
+    },
     AutoRedeem {
         kind: String,
         /// The account the credit was redeemed on; records older than the
@@ -456,6 +466,51 @@ pub fn record_tier_fallbacks(identities: &[crate::store::writer::AgentLaunchIden
             &identity.launch,
         );
     }
+}
+
+pub fn record_middleware_changes(identities: &[crate::store::writer::AgentLaunchIdentity]) {
+    let at = Timestamp::now();
+    for identity in identities {
+        if let Some(record) = middleware_change_record(
+            &identity.kind,
+            &identity.agent_id,
+            Some(&identity.name),
+            &identity.launch,
+            at,
+        ) {
+            append(&record);
+        }
+    }
+}
+
+fn middleware_change_record(
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    label: Option<&str>,
+    launch: &crate::agents::LaunchParams,
+    at: Timestamp,
+) -> Option<AssistRecord> {
+    let stamp = launch
+        .middleware
+        .as_ref()
+        .filter(|stamp| stamp.records_assist())?;
+    let profile = launch
+        .profile
+        .as_deref()
+        .map(crate::config::public_profile_name)
+        .map(str::to_owned)
+        .unwrap_or_else(|| kind.to_string());
+    Some(AssistRecord {
+        at,
+        assist: Assist::MiddlewareChange {
+            kind: kind.clone(),
+            agent_id: agent_id.clone(),
+            label: label.map(str::to_owned),
+            profile,
+            changes: stamp.changes.clone(),
+            notes: stamp.notes.clone(),
+        },
+    })
 }
 
 pub fn record_tier_fallback(

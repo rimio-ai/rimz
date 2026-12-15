@@ -662,3 +662,97 @@ fn held_assist_log_reports_changes_across_unchanged_empty_and_replaced_resets() 
     assert!(held.records().is_empty());
     assert!(!held.refresh());
 }
+
+#[test]
+fn middleware_change_wire_round_trip_and_record_gating() {
+    use crate::agents::{LaunchParams, MiddlewareFieldChange, MiddlewareStamp, MiddlewareValue};
+
+    let changes = vec![
+        MiddlewareFieldChange {
+            field: "model".to_owned(),
+            before: None,
+            after: Some(MiddlewareValue::String("sonnet".to_owned())),
+        },
+        MiddlewareFieldChange {
+            field: "maxTurns".to_owned(),
+            before: Some(MiddlewareValue::Number(5)),
+            after: Some(MiddlewareValue::Number(12)),
+        },
+    ];
+    for notes in [vec!["routed".to_owned()], Vec::new()] {
+        let mut wire = serde_json::json!({
+            "at": "2026-06-02T12:00:00Z",
+            "assist": "middleware_change",
+            "kind": "claude",
+            "agent_id": "launch-1",
+            "label": "bright-otter",
+            "profile": "worker",
+            "changes": [
+                {"field": "model", "before": null, "after": "sonnet"},
+                {"field": "maxTurns", "before": 5, "after": 12}
+            ]
+        });
+        if !notes.is_empty() {
+            wire["notes"] = serde_json::json!(notes);
+        }
+        let decoded: AssistRecord = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), wire);
+    }
+
+    let kind = AgentKind::new_unchecked("claude");
+    let agent_id = AgentSessionId::from("launch-1");
+    let at = ts(100);
+    assert!(
+        middleware_change_record(&kind, &agent_id, Some("a"), &LaunchParams::default(), at)
+            .is_none()
+    );
+    let note_only = LaunchParams {
+        profile: Some("worker".to_owned()),
+        middleware: Some(Box::new(MiddlewareStamp::from_evaluation(
+            Vec::new(),
+            vec!["checked".to_owned()],
+        ))),
+        ..Default::default()
+    };
+    assert!(middleware_change_record(&kind, &agent_id, Some("a"), &note_only, at).is_none());
+
+    let stored_stamp = MiddlewareStamp::new(changes.clone(), vec!["routed".to_owned()]);
+    let replayed = LaunchParams {
+        profile: Some("worker".to_owned()),
+        middleware: Some(Box::new(stored_stamp)),
+        ..Default::default()
+    };
+    assert!(middleware_change_record(&kind, &agent_id, Some("a"), &replayed, at).is_none());
+
+    let fresh_stamp = MiddlewareStamp::from_evaluation(changes.clone(), vec!["routed".to_owned()]);
+    let deserialized_stamp: MiddlewareStamp =
+        serde_json::from_value(serde_json::to_value(&fresh_stamp).unwrap()).unwrap();
+    let deserialized = LaunchParams {
+        profile: Some("worker".to_owned()),
+        middleware: Some(Box::new(deserialized_stamp)),
+        ..Default::default()
+    };
+    assert!(middleware_change_record(&kind, &agent_id, Some("a"), &deserialized, at).is_none());
+
+    let fresh = LaunchParams {
+        profile: Some("worker".to_owned()),
+        middleware: Some(Box::new(fresh_stamp)),
+        ..Default::default()
+    };
+    let record = middleware_change_record(&kind, &agent_id, Some("bright-otter"), &fresh, at)
+        .expect("fresh changed seat must produce assist record");
+    assert_eq!(
+        record,
+        AssistRecord {
+            at,
+            assist: Assist::MiddlewareChange {
+                kind,
+                agent_id,
+                label: Some("bright-otter".to_owned()),
+                profile: "worker".to_owned(),
+                changes,
+                notes: vec!["routed".to_owned()],
+            },
+        }
+    );
+}

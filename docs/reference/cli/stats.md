@@ -196,6 +196,7 @@ The header categories, in the order they print:
 | `Judge declines:` | `judge_declines` | |
 | `Model aliases:` | `model_aliases` | |
 | `Tier fallback:` | `tier_fallbacks` | |
+| `Middleware change:` | `middleware_changes` | |
 | `Port forwards:` | `port_forwards` | |
 | `Laptop links:` | `link_opens` | |
 | `Auto-continue:` | `resumes` | `after 5.1h parked` |
@@ -231,7 +232,7 @@ In the timeline header, `N held` joins the detail. A line's mark names its kind:
 | `⟲` | Room restore after a crash or reboot (`rebirth recovery`), with the agents it brought back. |
 | `♻` | Automatic `rimz gc` sweep: `gc swept` for room scope or `machine gc swept` for machine scope, followed by what it reclaimed and removed, then its workspace and cutoff; `gc failed` carries the error. Temp evictions name the handle, reclaimed bytes, and workspace. `spend rebuilt` names rebuilt UTC days and before/after dollars, then parsed files, pending dates, and kept account-days. |
 
-Stall notices, nudges, and interrupts, auto-approvals, workflow events, model aliases, empty-dir grants, untrusted-cwd fallbacks, port forwards, judge declines, and hibernation lines carry no mark.
+Stall notices, nudges, and interrupts, auto-approvals, workflow events, model aliases, middleware changes, empty-dir grants, untrusted-cwd fallbacks, port forwards, judge declines, and hibernation lines carry no mark.
 
 ### Assist JSON
 
@@ -257,6 +258,7 @@ Counts are of assists that took effect, in the order they print. The five `workf
 | `judge_declines` | Fresh judge polarity declines. |
 | `model_aliases` | Catalog-derived model moves. |
 | `tier_fallbacks` | Fresh tier moves. |
+| `middleware_changes` | Fresh seats whose request fields launch middleware changed. |
 | `redeems`, `resets` | Successful window-reset redemptions, and those whose outcome is `reset`. |
 | `manual_redeems`, `manual_resets` | The user-initiated subset, excluded from the `Auto-redeem:` text row. |
 | `resumes`, `recovered_secs` | Delivered auto-continues, and the time spent parked before those resumes. |
@@ -300,6 +302,7 @@ Every event carries `assist`, its type, and `at`, its time in UTC. A field marke
 | `resident_launch` | Resident launches | `task`, `checkout`, `condition?`, `stopped?`, `handles` |
 | `model_alias` | Model aliases | `kind`, `login`, `alias`, `from`, `to` |
 | `tier_fallback` | Tier fallback | `kind`, `agent_id`, `label?`, `profile`, `tier`, `model`, `used_tier?`, `skipped?`, `unbuildable?` |
+| `middleware_change` | Middleware change | `kind`, `agent_id`, `label?`, `profile`, `changes`, `notes?` |
 | `auto_redeem` | Auto-redeem | `kind`, `login?`, `reason`, `request_id`, `credits`, `soonest_expiry?`, `natural_reset?`, `outcome?`, `windows_reset`, `window_resets`, `error?` |
 | `auto_continue` | Auto-continue | `kind`, `agent_id`, `label?`, `park`, `parked_since?`, `delivered`, `message_id` |
 | `auto_compact` | Auto-compact | `kind`, `agent_id`, `label?`, `threshold`, `occupied_tokens?`, `message_id` |
@@ -329,6 +332,8 @@ Every event carries `assist`, its type, and `at`, its time in UTC. A field marke
 `Judge declines: N` counts the `judge_decline` records an older RimZ's table-format workflow runs wrote, one per decline in a run that carried a loop task. The line names the task, profile, reason, checkout, and recorded cost.
 
 `Tier fallback: N` counts one per fresh tier move, whether it passed an unbuildable family, a spent account, or both. Replayed stamps, including a molt without `--harness`, `--model`, or `--effort`, are not counted again. The line names the first pass (`not buildable` or the usage reason); the event retains all usage `skipped` entries and optional `unbuildable` entries with their full build errors.
+
+`Middleware change: N` counts one per seat whose request fields launch middleware changed and that reached placement. Seats with only a `note(...)`, replayed stamps, supervised retries, and failed placements are not counted (a same-pane exec writes the assist just before the exec, so a failed exec still counts). The line names the profile and each changed request field (`field before → after`, using `unset` when absent); the agent handle, id, and any notes appear on the `--log` forensic line.
 
 `Model aliases: N` counts catalog-derived model moves; each event carries the account `login`, the `alias`, and the models it moved `from` and `to`.
 
