@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
  ⚠ brainstormer is waiting on your answer; nothing has changed yet
- $ rimz agents launch brainstormer -w old-spike                               ⏎ choose  y yes  n no
+ $ rimz agents launch brainstormer -w old-spike                               ⏎ answer  y yes  n no

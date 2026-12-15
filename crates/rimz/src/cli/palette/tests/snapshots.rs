@@ -67,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 270);
+    assert_eq!(expected_pairs.len(), 271);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -257,6 +257,8 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
 
             let alarm_x = find_substring_x(&failed, 28, "✗");
             assert_eq!(failed[(alarm_x, 28)].fg, alarm);
+            let exit_x = find_substring_x(&failed, 28, "· exit 1");
+            assert_eq!(failed[(exit_x, 28)].fg, muted);
             let read_err_x = find_substring_x(&read_err, 28, "✗");
             assert_eq!(read_err[(read_err_x, 28)].fg, alarm);
             let skip_warn_x = find_substring_x(&pin_skipped, 28, "⚠");
@@ -1304,7 +1306,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_all_reset(&act_running);
         } else {
             let check_x = find_substring_x(&out_done, 1, "✓");
-            assert_eq!(out_done[(check_x, 1)].fg, body);
+            assert_eq!(out_done[(check_x, 1)].fg, accent);
             let exit0_x = find_substring_x(&out_done, 1, "exit 0");
             assert_eq!(out_done[(exit0_x, 1)].fg, muted);
             let wrap_y = (3..out_done.area.height)

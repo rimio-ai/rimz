@@ -81,10 +81,7 @@ pub(crate) struct CatalogEntry {
 
 impl CatalogEntry {
     pub(crate) fn effective_run(&self, set_arg_ids: &[&str]) -> RunKind {
-        self.flag_overrides
-            .iter()
-            .rfind(|override_rule| set_arg_ids.contains(&override_rule.arg_id))
-            .map_or(self.run, |override_rule| override_rule.run)
+        classify::effective_run_for_ids(self.run, &self.flag_overrides, set_arg_ids)
     }
 }
 
@@ -189,6 +186,10 @@ pub(crate) fn raw_cli_command() -> &'static Command {
 
 pub(crate) fn catalog() -> &'static Catalog {
     CATALOG.get_or_init(|| build_catalog(raw_cli_command()))
+}
+
+pub(crate) fn try_catalog() -> Option<&'static Catalog> {
+    CATALOG.get()
 }
 
 #[cfg(test)]

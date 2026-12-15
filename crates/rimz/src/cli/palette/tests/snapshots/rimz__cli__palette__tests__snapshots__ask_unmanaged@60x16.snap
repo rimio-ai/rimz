@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  ⚠ waiting on your answer; nothing has changed yet
- $ rimz agents launch brainstormer -w old-spike    ⏎ choose
+ $ rimz agents launch brainstormer -w old-spike    ⏎ answer

@@ -5755,7 +5755,7 @@ fn picker_preview_does_not_mutate_query_and_esc_or_empty_backspace_restores() {
         state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
         KeyOutcome::Continue
     );
-    assert_eq!(state.input_mode, InputMode::Navigating);
+    assert_eq!(state.input_mode, InputMode::Typing);
     assert_eq!(state.query, "+brain");
     assert!(!input_row(&mut state, 100, 30).contains("› model:"));
     assert_eq!(
@@ -5763,6 +5763,8 @@ fn picker_preview_does_not_mutate_query_and_esc_or_empty_backspace_restores() {
         "$ rimz agents launch brainstormer"
     );
 
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(state.input_mode, InputMode::Navigating);
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     assert_eq!(state.input_mode, InputMode::Navigating);
     state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
@@ -6102,7 +6104,7 @@ fn name_field_reuses_launcher_validator_and_open_picker_omits_pane_rows() {
     );
     assert!(input_row(&mut state, 100, 30).contains("› name:"));
     state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(state.input_mode, InputMode::Navigating);
+    assert_eq!(state.input_mode, InputMode::Typing);
     assert_eq!(state.query, "+brain -n 'brainstorm neon'");
 
     for case_opener in [opener, None] {
@@ -6830,7 +6832,7 @@ fn repeat_pin_drops_on_query_edit_and_row_move_returning_to_normal_resolution() 
         "confirming a picker choice that leaves the query unchanged must keep repeat pin"
     );
 
-    edited.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
+    assert_eq!(edited.input_mode, InputMode::Typing);
     press_text(&mut edited, " --bg");
     assert_eq!(
         edited.selected_action().map(|a| a.args),
@@ -8019,8 +8021,8 @@ fn untouched_text_field_preserves_query_in_pending_error_and_ready_states() {
     );
     pending.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     assert_eq!(pending.query, pending_query);
+    assert_eq!(pending.input_mode, InputMode::Typing);
 
-    pending.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
     pending.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
     pending.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     assert_eq!(pending.query, pending_query);
@@ -8029,8 +8031,8 @@ fn untouched_text_field_preserves_query_in_pending_error_and_ready_states() {
     assert_eq!(pending.query, pending_query);
     pending.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     assert_eq!(pending.query, pending_query);
+    assert_eq!(pending.input_mode, InputMode::Typing);
 
-    pending.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
     pending.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
     press_text(&mut pending, "!");
     pending.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
@@ -8048,7 +8050,7 @@ fn untouched_text_field_preserves_query_in_pending_error_and_ready_states() {
     err_state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
     err_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     assert_eq!(err_state.query, error_query);
-    err_state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
+    assert_eq!(err_state.input_mode, InputMode::Typing);
     err_state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
     err_state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
     err_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -9919,8 +9921,12 @@ fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
             .0
     );
     assert!(
-        driver.tick_launch(&mut state, Duration::from_millis(120), 1),
-        "advancing spinner frame must report dirty"
+        !driver.tick_launch(&mut state, Duration::from_millis(120), 1),
+        "spinner frame before 150ms visibility threshold must not report dirty"
+    );
+    assert!(
+        driver.tick_launch(&mut state, Duration::from_millis(160), 1),
+        "crossing 150ms visibility threshold must report dirty"
     );
     assert!(
         driver
@@ -9929,8 +9935,18 @@ fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
             .0
     );
     assert!(
-        !driver.tick_launch(&mut state, Duration::from_millis(150), 1),
+        !driver.tick_launch(&mut state, Duration::from_millis(200), 1),
         "repeated same spinner frame must not report dirty"
+    );
+    assert!(
+        driver.tick_launch(&mut state, Duration::from_millis(240), 2),
+        "advancing visible spinner frame must report dirty"
+    );
+    assert!(
+        driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap()
+            .0
     );
     assert!(
         !driver
@@ -13850,8 +13866,8 @@ fn plan_view_renders_loading_error_and_loaded_sections() {
         "error footer must show launch command:\n{err_footer}"
     );
     assert!(
-        err_footer.contains("⏎ launch  esc back") && !err_footer.contains("↑↓ scroll"),
-        "error footer must show ⏎ launch and esc back:\n{err_footer}"
+        err_footer.contains("esc back  ⏎ launch") && !err_footer.contains("↑↓ scroll"),
+        "error footer must show esc back and ⏎ launch:\n{err_footer}"
     );
 
     let plan = ExplainPlan {
@@ -13936,7 +13952,7 @@ fn plan_view_renders_loading_error_and_loaded_sections() {
         "SANDBOX  scoped · 2 binds · 1 skill link",
         "where, name, open and prompt do not change a plan",
         "$ rimz agents launch brainstormer",
-        "⏎ launch  esc back  ↑↓ scroll",
+        "esc back  ⏎ launch",
     ] {
         assert!(
             loaded_l.contains(needle),
@@ -14040,10 +14056,11 @@ fn plan_view_footer_fits_prompt_and_protects_enter_at_60x16() {
     let loaded_s = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
     let loaded_s_footer = loaded_s.lines().last().unwrap_or("");
     assert!(
-        loaded_s_footer.contains("⏎ launch")
-            && loaded_s_footer.contains("$ rimz agents launch")
+        loaded_s_footer.contains("esc back  ⏎ launch")
+            && loaded_s_footer.contains("$ rimz agents launc")
+            && loaded_s_footer.contains("--prompt '…'")
             && !loaded_s_footer.contains("explain"),
-        "60x16 plan footer must protect ⏎ launch and fit the launch command:\n{loaded_s_footer}"
+        "60x16 plan footer must protect esc back and ⏎ launch and fit the launch command:\n{loaded_s_footer}"
     );
 }
 
@@ -14682,7 +14699,7 @@ fn launch_ask_navigation_yes_no_and_rendering_at_large_and_small() {
             && large.contains("brainstormer · claude")
             && large.contains("⚠ brainstormer is waiting on your answer; nothing has changed yet")
             && large.contains("$ rimz agents launch brainstormer -w old-spike")
-            && large.contains("⏎ choose  y yes  n no")
+            && large.contains("⏎ answer  y yes  n no")
             && !large.contains('█'),
         "large LaunchAsk frame wrong:\n{large}"
     );
@@ -14733,6 +14750,7 @@ fn launch_ask_navigation_yes_no_and_rendering_at_large_and_small() {
         state.is_launching(),
         "accepting an ask must keep the launching spinner active"
     );
+    state.tick_launch(std::time::Duration::from_millis(200), 1);
     let spinner_footer = footer_row(&mut state, 100, 30);
     assert!(
         spinner_footer.contains("launching brainstormer"),
@@ -16032,7 +16050,7 @@ fn prompt_editor_multiline_keys_empty_hints_and_footer_cut() {
         state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
         KeyOutcome::Continue
     );
-    assert_eq!(state.input_mode, InputMode::Navigating);
+    assert_eq!(state.input_mode, InputMode::Typing);
     let action = state
         .selected_action()
         .expect("launchable action after Esc");
@@ -16591,7 +16609,7 @@ fn prompt_history_list_filters_whole_text_uses_forgets_and_esc_restores() {
             && frame.contains("PROMPT HISTORY")
             && frame.contains("→ coder · 2h ago · 4 lines")
             && frame.contains("Report the PR number.")
-            && frame.contains("⏎ use")
+            && frame.contains("⏎ pick")
             && frame.contains("^x forget")
             && frame.contains("esc back"),
         "history list frame must match layout:\n{frame}"
@@ -22309,7 +22327,7 @@ fn team_plan_view_explains_every_seat_renders_blocks_and_launches() {
         "team plan footer must show launch command:\n{top_footer}"
     );
     assert!(
-        top_footer.contains("⏎ launch  esc back  ↑↓ scroll"),
+        top_footer.contains("esc back  ⏎ launch") && !top_footer.contains("↑↓ scroll"),
         "missing plan footer hints:\n{top_footer}"
     );
     let narrow_buf =
@@ -36305,14 +36323,14 @@ fn quick_settings_order_custom_width_unchanged_refusal_reload_and_unreadable() {
         display_value,
         is_unset,
     });
-    let refusal = super::output::format_setting_failure_notice(
+    let refusal = super::output::format_act_failure_notice(
         "config set theme.scheme",
         Some(1),
         "error: cannot set theme.scheme: the existing config is invalid\nhelp: run rimz doctor",
     );
     assert_eq!(
         refusal,
-        "cannot set theme.scheme: the existing config is invalid"
+        "cannot set theme.scheme: the existing config is invalid · exit 1"
     );
     state.finish_act(super::output::ActOutcome::Failed {
         notice: refusal.clone(),
@@ -37706,5 +37724,435 @@ keymap = \"rimz\"
         doctor_chord.as_deref(),
         Some("Alt+q"),
         "deferred catalog load must rebuild chord badges when keymap changed in flight"
+    );
+}
+
+fn find_fixture(name: &str) -> &'static fixtures::PaletteFixture {
+    fixtures::FIXTURES
+        .iter()
+        .find(|fixture| fixture.name == name)
+        .unwrap_or_else(|| panic!("unknown palette fixture {name:?}"))
+}
+
+fn build_fixture_state(name: &str) -> PaletteState {
+    (find_fixture(name).build)()
+}
+
+#[test]
+fn round6_p1_keys_enter_hints_follow_run_kind_and_rowless_uses_open() {
+    let mut rowless = build_fixture_state("agents.rowless");
+    let wide = footer_row(&mut rowless, 100, 30);
+    let narrow = footer_row(&mut rowless, 60, 16);
+    assert!(
+        wide.contains("opens New in compact-strand")
+            && wide.contains("⏎ open")
+            && !wide.contains("⏎ new agent here"),
+        "rowless wide footer must say ⏎ open: {wide:?}"
+    );
+    assert!(
+        narrow.contains("opens New in compact-strand")
+            && narrow.contains("⏎ open")
+            && !narrow.contains("⏎ new agent here"),
+        "rowless 60x16 footer must say ⏎ open: {narrow:?}"
+    );
+    let body = fixtures::buffer_text(&fixtures::render_state_buffer(&mut rowless, 100, 30, false));
+    assert!(
+        body.contains("no agents · ⏎ new agent here"),
+        "rowless list row text must keep ⏎ new agent here:\n{body}"
+    );
+
+    let machine: rimz::config::MachineConfig = toml::from_str(
+        "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n[keys.bind.normal]\n\
+         \"Alt+w\" = \"card.close\"\n\
+         \"Alt+o\" = { run = \"rimz worktree list\" }\n\
+         \"Alt+t\" = { run = \"rimz sessions\" }\n\
+         \"Alt+d\" = { run = \"rimz agents stop @alpha\" }\n\
+         \"Alt+l\" = { run = \"rimz agents launch brainstormer\" }\n\
+         \"Alt+r\" = { run = \"rimz sidebar last\" }\n",
+    )
+    .expect("machine config");
+    let mut state = PaletteState::new(Mode::Keys, Some(pane(1)), "rimz-7552");
+    state.with_keys_data(super::keys::KeysData::from_machine(&machine));
+
+    for (needle, expected_hint) in [
+        ("Close card", "⏎ close"),
+        ("rimz worktree list", "⏎ show output"),
+        ("rimz sessions", "⏎ run in terminal"),
+        ("rimz agents stop @alpha", "⏎ stop"),
+        ("rimz agents launch brainstormer", "⏎ open"),
+        ("rimz sidebar last", "⏎ run"),
+    ] {
+        let entries = state.entries();
+        let idx = entries
+            .iter()
+            .position(|entry| entry.label == needle)
+            .unwrap_or_else(|| panic!("missing Keys row {needle:?}"));
+        state.selected = idx;
+        let footer = footer_row(&mut state, 100, 30);
+        assert!(
+            footer.contains(expected_hint),
+            "Keys row {needle:?} must hint {expected_hint:?}, got: {footer:?}"
+        );
+    }
+}
+
+#[test]
+fn round6_p2_p3_p11_hints_failure_notice_and_output_checkmark() {
+    use rimz::config::ThemeConfig;
+
+    let hist_l_buf = fixtures::render_fixture_buffer(
+        find_fixture("editor_history_list"),
+        fixtures::FixtureSize::L,
+        false,
+    );
+    let hist_l: String = (0..100).map(|x| hist_l_buf[(x, 29)].symbol()).collect();
+    let hist_s_buf = fixtures::render_fixture_buffer(
+        find_fixture("editor_history_list"),
+        fixtures::FixtureSize::S,
+        false,
+    );
+    let hist_s: String = (0..60).map(|x| hist_s_buf[(x, 15)].symbol()).collect();
+    assert!(
+        hist_l.contains("⏎ pick") && !hist_l.contains("⏎ use"),
+        "history wide footer must say ⏎ pick: {hist_l:?}"
+    );
+    assert!(
+        hist_s.contains("⏎ pick") && !hist_s.contains("⏎ use"),
+        "history 60x16 footer must say ⏎ pick: {hist_s:?}"
+    );
+
+    let ask_l_buf = fixtures::render_fixture_buffer(
+        find_fixture("ask_unmanaged"),
+        fixtures::FixtureSize::L,
+        false,
+    );
+    let ask_l: String = (0..100).map(|x| ask_l_buf[(x, 29)].symbol()).collect();
+    let ask_s_buf = fixtures::render_fixture_buffer(
+        find_fixture("ask_unmanaged"),
+        fixtures::FixtureSize::S,
+        false,
+    );
+    let ask_s: String = (0..60).map(|x| ask_s_buf[(x, 15)].symbol()).collect();
+    assert!(
+        ask_l.contains("⏎ answer  y yes  n no") && !ask_l.contains("⏎ choose"),
+        "ask wide footer must say ⏎ answer: {ask_l:?}"
+    );
+    assert!(
+        ask_s.contains("⏎ answer") && !ask_s.contains("⏎ choose") && !ask_s.contains("y  n"),
+        "ask 60x16 footer must say ⏎ answer without bare y n: {ask_s:?}"
+    );
+
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), true, false);
+    let accent = theme.accent().fg.expect("accent fg");
+    let alarm = theme.alarm().fg.expect("alarm fg");
+    let muted = theme.muted().fg.expect("muted fg");
+
+    let mut failed = build_fixture_state("commands.act-failed");
+    let failed_buf = fixtures::render_state_buffer(&mut failed, 100, 30, false);
+    let failed_notice: String = (0..100).map(|x| failed_buf[(x, 28)].symbol()).collect();
+    let exit_pos = failed_notice
+        .find("· exit 1")
+        .expect("act-failed notice must carry · exit 1");
+    let exit_col = unicode_width::UnicodeWidthStr::width(&failed_notice[..exit_pos]) as u16;
+    assert_eq!(failed_buf[(1, 28)].fg, alarm);
+    assert_eq!(
+        failed_buf[(exit_col, 28)].fg,
+        muted,
+        "trailing · exit N must render in muted tone"
+    );
+
+    let mut refused = build_fixture_state("settings.refused");
+    let refused_buf = fixtures::render_state_buffer(&mut refused, 60, 16, false);
+    let refused_notice: String = (0..60).map(|x| refused_buf[(x, 14)].symbol()).collect();
+    assert!(
+        refused_notice.contains("· exit 1"),
+        "settings refusal notice must include · exit 1 even at 60x16: {refused_notice:?}"
+    );
+
+    let mut out_done = build_fixture_state("output.done");
+    let out_buf = fixtures::render_state_buffer(&mut out_done, 100, 30, false);
+    let status_line: String = (0..100).map(|x| out_buf[(x, 1)].symbol()).collect();
+    let check_pos = status_line.find('✓').expect("output.done must show ✓");
+    let check_col = unicode_width::UnicodeWidthStr::width(&status_line[..check_pos]) as u16;
+    assert_eq!(
+        out_buf[(check_col, 1)].fg,
+        accent,
+        "output status ✓ must use accent tone"
+    );
+}
+
+#[test]
+fn round6_p4_unified_running_footers_delay_150ms_elapsed_2s_and_cancel_hint() {
+    use std::time::{Duration, Instant};
+
+    let mut launching = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut launching, "brain -w palette-m --from-trunk");
+    let summary = launching.current_launch_summary().expect("summary");
+    launching.begin_launch(summary);
+    let before_150 = footer_row(&mut launching, 100, 30);
+    assert!(
+        !before_150.contains("launching brainstormer"),
+        "launch spinner must stay hidden before 150ms: {before_150:?}"
+    );
+    assert!(launching.tick_launch(Duration::from_millis(200), 1));
+    let at_200 = footer_row(&mut launching, 100, 30);
+    assert!(
+        at_200.contains("launching brainstormer")
+            && !at_200.contains("· ")
+            && !at_200.contains("esc cancel"),
+        "launch footer at 200ms must show spinner without elapsed or esc cancel: {at_200:?}"
+    );
+    assert!(launching.tick_launch(Duration::from_secs(2), 2));
+    let at_2s = footer_row(&mut launching, 100, 30);
+    assert!(
+        at_2s.contains("· 2s") && !at_2s.contains("esc cancel"),
+        "launch footer at 2s must show · 2s without esc cancel: {at_2s:?}"
+    );
+
+    let mut reopen = build_fixture_state("agents.closed-solo");
+    let KeyOutcome::ResumeLaunch(pending) =
+        reopen.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("closed solo Enter must return ResumeLaunch");
+    };
+    reopen.begin_launch(pending.summary);
+    assert!(
+        !footer_row(&mut reopen, 60, 16).contains("reopening"),
+        "reopen spinner must stay hidden before 150ms"
+    );
+    assert!(reopen.tick_launch(Duration::from_secs(2), 0));
+    let reopen_2s = footer_row(&mut reopen, 60, 16);
+    assert!(
+        reopen_2s.contains("reopening")
+            && reopen_2s.contains("· 2s")
+            && !reopen_2s.contains("esc cancel"),
+        "reopen footer at 2s must match launch rule without esc cancel: {reopen_2s:?}"
+    );
+
+    let mut checking = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut checking, "brain");
+    let t0 = Instant::now();
+    assert!(matches!(
+        checking.request_launch(t0),
+        super::model::RevalidationDecision::Check(_)
+    ));
+    let check_early = footer_row(&mut checking, 60, 16);
+    assert!(
+        !check_early.contains("checking brainstormer"),
+        "checking spinner must stay hidden before 150ms: {check_early:?}"
+    );
+    let _ = checking.tick_revalidation(t0 + Duration::from_millis(200));
+    let check_200 = footer_row(&mut checking, 60, 16);
+    assert!(
+        check_200.contains("checking brainstormer")
+            && check_200.contains("esc cancel")
+            && !check_200.contains("· "),
+        "checking footer at 200ms must show spinner and esc cancel without elapsed: {check_200:?}"
+    );
+    let _ = checking.tick_revalidation(t0 + Duration::from_secs(2));
+    let check_2s = footer_row(&mut checking, 60, 16);
+    assert!(
+        check_2s.contains("· 2s") && check_2s.contains("esc cancel"),
+        "checking footer at 2s must show · 2s and esc cancel: {check_2s:?}"
+    );
+
+    let mut act = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    act.begin_act(
+        &["agents".into(), "restart".into(), "@witty-lens#main".into()],
+        "agents restart".to_owned(),
+    );
+    let _ = act.tick_act(Duration::from_millis(1500), 1, false);
+    let act_1500 = footer_row(&mut act, 60, 16);
+    assert!(
+        act_1500.contains("agents restart")
+            && !act_1500.contains("· 1s")
+            && act_1500.contains("esc cancel"),
+        "act footer must not show seconds before 2s: {act_1500:?}"
+    );
+    let _ = act.tick_act(Duration::from_secs(2), 2, false);
+    let act_2s = footer_row(&mut act, 60, 16);
+    assert!(
+        act_2s.contains("· 2s") && act_2s.contains("esc cancel"),
+        "act footer at 2s must show · 2s and esc cancel: {act_2s:?}"
+    );
+}
+
+#[test]
+fn round6_p6_output_and_plan_lead_with_esc_back_and_protect_enter_at_60x16() {
+    for name in ["output.done", "output.nowrap"] {
+        let mut state = build_fixture_state(name);
+        let footer = footer_row(&mut state, 100, 30);
+        let esc_pos = footer.find("esc back").expect("esc back in output footer");
+        let rerun_pos = footer.find("⏎ rerun").expect("⏎ rerun in output footer");
+        assert!(
+            esc_pos < rerun_pos,
+            "{name} must put esc back before ⏎ rerun: {footer:?}"
+        );
+    }
+    for name in ["output.canceled", "output.failed"] {
+        let mut state = build_fixture_state(name);
+        let footer = footer_row(&mut state, 60, 16);
+        let esc_pos = footer
+            .find("esc back")
+            .unwrap_or_else(|| panic!("{name}@60x16 must keep esc back: {footer:?}"));
+        let rerun_pos = footer
+            .find("⏎ rerun")
+            .unwrap_or_else(|| panic!("{name}@60x16 must keep ⏎ rerun: {footer:?}"));
+        assert!(
+            esc_pos < rerun_pos,
+            "{name}@60x16 must put esc back before ⏎ rerun: {footer:?}"
+        );
+    }
+
+    let plan_l_buf =
+        fixtures::render_fixture_buffer(find_fixture("plan_view"), fixtures::FixtureSize::L, false);
+    let plan_l: String = (0..100).map(|x| plan_l_buf[(x, 29)].symbol()).collect();
+    assert!(
+        plan_l.contains("esc back  ⏎ launch") && !plan_l.contains("↑↓ scroll"),
+        "plan_view@100x30 must lead with esc back and drop ↑↓ scroll: {plan_l:?}"
+    );
+    let plan_s_buf =
+        fixtures::render_fixture_buffer(find_fixture("plan_view"), fixtures::FixtureSize::S, false);
+    let plan_s: String = (0..60).map(|x| plan_s_buf[(x, 15)].symbol()).collect();
+    assert!(
+        plan_s.contains("esc back  ⏎ launch"),
+        "plan_view@60x16 must keep both esc back and ⏎ launch: {plan_s:?}"
+    );
+
+    let err_l_buf = fixtures::render_fixture_buffer(
+        find_fixture("plan_view_error"),
+        fixtures::FixtureSize::L,
+        false,
+    );
+    let err_l: String = (0..100).map(|x| err_l_buf[(x, 29)].symbol()).collect();
+    assert!(
+        err_l.contains("esc back  ⏎ launch"),
+        "plan_view_error must lead with esc back: {err_l:?}"
+    );
+}
+
+#[test]
+fn round6_p7_esc_restores_opening_input_mode_across_subsurfaces() {
+    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+
+    for start_mode in [InputMode::Typing, InputMode::Navigating] {
+        let mut state = picker_test_state(None, FoldedHistory::default());
+        type_text(&mut state, "brain");
+        state.input_mode = start_mode;
+
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        assert!(state.field.is_some());
+        if state.input_mode == InputMode::Typing {
+            state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+        }
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+        assert!(state.field.is_none());
+        assert_eq!(
+            state.input_mode, start_mode,
+            "New picker Esc must restore {start_mode:?}"
+        );
+
+        state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+        assert!(state.prompt_editor().is_some());
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+        assert!(state.prompt_editor().is_none());
+        assert_eq!(
+            state.input_mode, start_mode,
+            "PromptEditor Esc must restore {start_mode:?}"
+        );
+
+        state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+        state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+        assert_eq!(
+            state.field.as_ref().map(|f| f.kind),
+            Some(super::picker::FormField::Name)
+        );
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+        assert!(state.field.is_none());
+        assert_eq!(
+            state.input_mode, start_mode,
+            "Name text field Esc must restore {start_mode:?}"
+        );
+
+        let mut cmd_state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+        cmd_state.with_command_keymap(fixture_rimz_keymap(""));
+        cmd_state.with_command_history(Vec::new());
+        cmd_state.with_settings(
+            QUICK_SETTINGS
+                .iter()
+                .map(|s| (s, CurrentValue::Unset))
+                .collect(),
+        );
+        cmd_state.set_query(">stats".to_owned());
+        cmd_state.input_mode = start_mode;
+        cmd_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        assert!(cmd_state.command_field().is_some());
+        if cmd_state.input_mode == InputMode::Typing {
+            cmd_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+        }
+        cmd_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+        assert!(cmd_state.command_field().is_none());
+        assert_eq!(
+            cmd_state.input_mode, start_mode,
+            "Command picker Esc must restore {start_mode:?}"
+        );
+
+        cmd_state.set_query(">Theme".to_owned());
+        cmd_state.input_mode = start_mode;
+        cmd_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+        assert!(cmd_state.setting_picker().is_some());
+        if cmd_state.input_mode == InputMode::Typing {
+            cmd_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+        }
+        cmd_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+        assert!(cmd_state.setting_picker().is_none());
+        assert_eq!(
+            cmd_state.input_mode, start_mode,
+            "Setting picker Esc must restore {start_mode:?}"
+        );
+
+        let mut cmd_text = PaletteState::new(Mode::Commands, None, "rimz-7552");
+        cmd_text.with_command_keymap(fixture_rimz_keymap(""));
+        cmd_text.with_command_history(Vec::new());
+        cmd_text.set_query(">notes add".to_owned());
+        cmd_text.input_mode = start_mode;
+        cmd_text.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        assert!(
+            cmd_text
+                .command_field()
+                .is_some_and(super::command_form::CommandFieldState::is_text_editor)
+        );
+        cmd_text.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+        assert!(cmd_text.command_field().is_none());
+        assert_eq!(
+            cmd_text.input_mode, start_mode,
+            "Command text field Esc must restore {start_mode:?}"
+        );
+    }
+}
+
+#[test]
+fn round6_p14_inbox_at_80x24_stays_split_with_ten_cell_descriptions() {
+    let mut state = build_fixture_state("agents.inbox");
+    let text = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 80, 24, false));
+    assert!(
+        text.lines().any(|line| line.contains('│')),
+        "agents.inbox at 80x24 must keep the split details pane:\n{text}"
+    );
+    let waiting_line = text
+        .lines()
+        .find(|line| {
+            line.split('│')
+                .next()
+                .unwrap_or("")
+                .contains("@tidy-valley")
+        })
+        .expect("agents.inbox@80x24 must render @tidy-valley in list");
+    let list_part = waiting_line.split('│').next().unwrap_or("");
+    let desc_start = list_part.find("claude").expect("provider in list row") + "claude".len();
+    let desc_slice = &list_part[desc_start..];
+    assert!(
+        desc_slice.trim().chars().count() >= 10 && desc_slice.contains("@explore-3:"),
+        "agents.inbox@80x24 must keep >= 10-cell description:\n{list_part:?}"
     );
 }

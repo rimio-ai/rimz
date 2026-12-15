@@ -9,9 +9,14 @@ use rimz::config::keys::{KeyAction, KeyChord, KeyMode, KeyPaletteMode, RoomKeyma
 use rimz::ids::{MuxName, PaneId};
 
 use super::Mode;
-use super::commands::{strip_room_flags_owned, strip_session_name_owned};
+use super::commands::{
+    destructive_verb_for_path, effective_run_for_args, strip_room_flags_owned,
+    strip_session_name_owned,
+};
 use super::model::{Action, Effect, Entry, FooterCommand, command_line};
-use crate::cli::catalog::{ExclusionClass, catalog, classify};
+use crate::cli::catalog::{
+    Catalog, CatalogEntry, ExclusionClass, LeafClass, RunKind, catalog, classify, try_catalog,
+};
 
 pub(super) const PENDING_RELOAD_NOTICE: &str =
     "open rooms still have the old keys: reload applies these";
@@ -314,16 +319,70 @@ pub(super) fn key_rimz_args_with_session(
     args
 }
 
-pub(super) fn catalog_entry_for_key_argv(
-    argv: &[String],
-) -> Option<&'static crate::cli::catalog::CatalogEntry> {
-    let cat = catalog();
-    for len in (1..=argv.len().min(3)).rev() {
-        if let Some(entry) = cat.lookup(&argv[..len]) {
-            return Some(entry);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct KeyArgvClass {
+    pub(super) run: RunKind,
+    pub(super) danger: bool,
+    last_segment: Option<&'static str>,
+}
+
+impl KeyArgvClass {
+    pub(super) fn destructive_verb(self) -> String {
+        match self.last_segment {
+            Some(segment) => destructive_verb_for_path(&[segment]),
+            None => "run".to_owned(),
         }
     }
-    None
+}
+
+fn lookup_key_argv_in_catalog(
+    cat: &'static Catalog,
+    stripped: &[String],
+) -> Option<&'static CatalogEntry> {
+    (1..=stripped.len().min(3))
+        .rev()
+        .find_map(|len| cat.lookup(&stripped[..len]))
+}
+
+pub(super) fn classify_stripped_key_argv(
+    stripped: &[String],
+    load_catalog: bool,
+) -> Option<KeyArgvClass> {
+    let cat = if load_catalog {
+        Some(catalog())
+    } else {
+        try_catalog()
+    };
+    if let Some(cat) = cat {
+        let entry = lookup_key_argv_in_catalog(cat, stripped)?;
+        let run = effective_run_for_args(entry, stripped);
+        return Some(KeyArgvClass {
+            run,
+            danger: entry.danger,
+            last_segment: entry.path.last().map(String::as_str),
+        });
+    }
+    let path = classify::match_known_path(stripped)?;
+    let LeafClass::Admitted {
+        run,
+        flag_overrides,
+        danger,
+    } = classify::classify(path)?
+    else {
+        return None;
+    };
+    let effective =
+        classify::effective_run_for_long_flags(run, flag_overrides, &stripped[path.len()..]);
+    Some(KeyArgvClass {
+        run: effective,
+        danger,
+        last_segment: path.last().copied(),
+    })
+}
+
+pub(super) fn classify_key_argv(argv: &[String], load_catalog: bool) -> Option<KeyArgvClass> {
+    let stripped = strip_room_flags_owned(argv);
+    classify_stripped_key_argv(&stripped, load_catalog)
 }
 
 pub(super) fn format_resolver_notice(notices: &[String]) -> Option<String> {

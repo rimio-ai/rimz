@@ -71,7 +71,7 @@ use model::{
 };
 use new_draft::{LaunchingSummary, PreviewEnv, PreviewRequest, PreviewWorker, has_extra_flag};
 use output::{
-    ActFailureFormat, ActOutcome, ActPoll, RunningAct, RunningOutput, command_path_for_args,
+    ActOutcome, ActPoll, RunningAct, RunningOutput, command_path_for_args,
     format_act_failure_notice, format_handoff_banner,
 };
 use plan::{ExplainChildOutcome, RunningExplain};
@@ -2209,7 +2209,7 @@ fn spawn_setting_write_in_frame(
         }
     };
     let command = child_command(&program, &ctx.workspace, mux, args);
-    match RunningAct::spawn_with_format(command, command_path, ActFailureFormat::RawFirstLine) {
+    match RunningAct::spawn(command, command_path) {
         Ok(running) => Some(running),
         Err(error) => {
             state.finish_act(ActOutcome::Failed {

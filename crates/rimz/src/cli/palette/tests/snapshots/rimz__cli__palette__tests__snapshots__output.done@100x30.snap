@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
  closed-trim          closed-trim          -   unlanded          -
  compact-strand       compact-strand       -   landed            -                                 ↓
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- $ rimz worktree list                                          ⏎ rerun  / find  w no wrap  esc back
+ $ rimz worktree list                                          esc back  ⏎ rerun  / find  w no wrap

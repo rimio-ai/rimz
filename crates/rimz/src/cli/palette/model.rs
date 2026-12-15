@@ -863,10 +863,15 @@ impl LaunchChildOutcome {
 pub(super) struct CheckingStatus {
     pub(super) profile: String,
     pub(super) model: Option<String>,
+    pub(super) elapsed: Duration,
     pub(super) frame: usize,
 }
 
 impl CheckingStatus {
+    pub(super) fn is_visible(&self) -> bool {
+        self.elapsed >= super::output::ACT_RUNNING_SHOW_AFTER
+    }
+
     pub(super) fn footer_text(&self) -> String {
         match &self.model {
             Some(model) => format!("checking {} on {model}…", self.profile),
@@ -918,6 +923,12 @@ pub(super) struct LaunchingStatus {
     pub(super) elapsed: Duration,
     pub(super) frame: usize,
     pub(super) owner: Option<LaunchFailureOwner>,
+}
+
+impl LaunchingStatus {
+    pub(super) fn is_visible(&self) -> bool {
+        self.elapsed >= super::output::ACT_RUNNING_SHOW_AFTER
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2492,6 +2503,7 @@ struct RevalidationState {
     shown_seat_warnings: HashMap<String, Vec<crate::cli::agents_cmd::draft::PreviewWarning>>,
     collected_seats: HashMap<String, PreviewOutcome>,
     started_at: Instant,
+    elapsed: Duration,
     frame: usize,
 }
 
@@ -2768,7 +2780,7 @@ impl PaletteState {
         };
         let was_visible = act.is_visible();
         let prev_frame = act.frame % crate::cli::spinner::SPINNER_FRAMES.len();
-        let prev_secs = act.elapsed.as_secs();
+        let prev_secs = (act.elapsed >= Duration::from_secs(2)).then_some(act.elapsed.as_secs());
         let prev_canceling = act.canceling;
         act.elapsed = elapsed;
         act.frame = frame;
@@ -2777,10 +2789,11 @@ impl PaletteState {
         if !is_visible && !was_visible {
             return false;
         }
+        let next_secs = (elapsed >= Duration::from_secs(2)).then_some(elapsed.as_secs());
         was_visible != is_visible
             || prev_canceling != canceling
             || frame % crate::cli::spinner::SPINNER_FRAMES.len() != prev_frame
-            || elapsed.as_secs() != prev_secs
+            || next_secs != prev_secs
     }
 
     pub(super) fn finish_act(&mut self, outcome: ActOutcome) {
@@ -3386,6 +3399,10 @@ impl PaletteState {
             prompt_bytes,
             preview_error_detail: draft.preview_error_detail,
         };
+        let return_input_mode = self
+            .prompt_editor()
+            .map(|editor| editor.return_input_mode)
+            .unwrap_or(self.input_mode);
         self.commit_prompt_editor();
         if let Some(is_text) = self.field.as_ref().map(|active| active.kind.is_text()) {
             if is_text {
@@ -3401,6 +3418,7 @@ impl PaletteState {
         self.takeover = Some(BodyTakeover::Plan(Box::new(PlanViewState::loading(
             target.clone(),
             now,
+            return_input_mode,
         ))));
         Some(target)
     }
@@ -3464,6 +3482,7 @@ impl PaletteState {
         Some(CheckingStatus {
             profile: check.launch.summary.profile.clone(),
             model: check.model_label.clone(),
+            elapsed: check.elapsed,
             frame: check.frame,
         })
     }
@@ -3550,6 +3569,7 @@ impl PaletteState {
                 shown_seat_warnings,
                 collected_seats: HashMap::new(),
                 started_at: now,
+                elapsed: Duration::ZERO,
                 frame: 0,
             });
             return RevalidationDecision::Check(target.preview_requests);
@@ -3611,6 +3631,7 @@ impl PaletteState {
             shown_seat_warnings,
             collected_seats: HashMap::new(),
             started_at: now,
+            elapsed: Duration::ZERO,
             frame: 0,
         });
         RevalidationDecision::Check(draft.preview_requests)
@@ -3654,10 +3675,22 @@ impl PaletteState {
         }
         let tick_nanos = crate::cli::spinner::SPINNER_TICK.as_nanos().max(1);
         let spinner_len = crate::cli::spinner::SPINNER_FRAMES.len();
+        let was_visible = check.elapsed >= super::output::ACT_RUNNING_SHOW_AFTER;
         let prev_frame = check.frame % spinner_len;
+        let prev_secs =
+            (check.elapsed >= Duration::from_secs(2)).then_some(check.elapsed.as_secs());
         let next_frame = (elapsed.as_nanos() / tick_nanos) as usize;
+        check.elapsed = elapsed;
         check.frame = next_frame;
-        if next_frame % spinner_len != prev_frame {
+        let is_visible = elapsed >= super::output::ACT_RUNNING_SHOW_AFTER;
+        if !was_visible && !is_visible {
+            return RevalidationTick::Waiting;
+        }
+        let next_secs = (elapsed >= Duration::from_secs(2)).then_some(elapsed.as_secs());
+        if was_visible != is_visible
+            || next_frame % spinner_len != prev_frame
+            || next_secs != prev_secs
+        {
             RevalidationTick::Redraw
         } else {
             RevalidationTick::Waiting
@@ -3991,6 +4024,7 @@ impl PaletteState {
             _ => return false,
         };
         let spinner_len = crate::cli::spinner::SPINNER_FRAMES.len();
+        let was_visible = status.is_visible();
         let prev_frame = status.frame % spinner_len;
         let next_frame = frame % spinner_len;
         let prev_elapsed =
@@ -3998,7 +4032,11 @@ impl PaletteState {
         let next_elapsed = (elapsed >= Duration::from_secs(2)).then_some(elapsed.as_secs());
         status.elapsed = elapsed;
         status.frame = frame;
-        prev_frame != next_frame || prev_elapsed != next_elapsed
+        let is_visible = status.is_visible();
+        if !was_visible && !is_visible {
+            return false;
+        }
+        was_visible != is_visible || prev_frame != next_frame || prev_elapsed != next_elapsed
     }
 
     pub(super) fn finish_launch(&mut self, outcome: LaunchChildOutcome) {
@@ -6184,9 +6222,12 @@ impl PaletteState {
         }
         match (code, modifiers) {
             (KeyCode::Esc, _) => {
+                let return_mode = self
+                    .prompt_editor()
+                    .map_or(InputMode::Typing, |editor| editor.return_input_mode);
                 self.commit_prompt_editor();
                 self.takeover = None;
-                self.input_mode = InputMode::Navigating;
+                self.input_mode = return_mode;
                 return KeyOutcome::Continue;
             }
             (KeyCode::Tab, _) => {
@@ -7148,7 +7189,13 @@ impl PaletteState {
         match (code, modifiers) {
             (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
             (KeyCode::Esc, _) => {
+                let return_mode = self.plan_view().map(|plan| plan.return_input_mode);
                 self.close_takeover();
+                if self.field.is_none()
+                    && let Some(mode) = return_mode
+                {
+                    self.input_mode = mode;
+                }
                 KeyOutcome::Continue
             }
             (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
@@ -7340,9 +7387,13 @@ impl PaletteState {
         if active_kind.is_text() {
             return match (code, modifiers) {
                 (KeyCode::Esc, _) => {
+                    let return_mode = self
+                        .field
+                        .as_ref()
+                        .map_or(InputMode::Typing, |f| f.return_input_mode);
                     self.commit_active_text_field();
                     self.field = None;
-                    self.input_mode = InputMode::Navigating;
+                    self.input_mode = return_mode;
                     KeyOutcome::Continue
                 }
                 (KeyCode::Tab, _) => {
@@ -7435,8 +7486,11 @@ impl PaletteState {
                 match self.input_mode {
                     InputMode::Typing => self.input_mode = InputMode::Navigating,
                     InputMode::Navigating => {
-                        self.field = None;
-                        self.input_mode = InputMode::Navigating;
+                        let return_mode = self
+                            .field
+                            .take()
+                            .map_or(InputMode::Typing, |f| f.return_input_mode);
+                        self.input_mode = return_mode;
                         self.preview_trigger = PreviewTrigger::ListSelection;
                         self.clear_transient_notice(true);
                     }
@@ -8045,7 +8099,7 @@ impl PaletteState {
                     InputMode::Typing => self.input_mode = InputMode::Navigating,
                     InputMode::Navigating => {
                         self.setting_picker = None;
-                        self.input_mode = InputMode::Navigating;
+                        self.input_mode = active.return_input_mode;
                         self.clear_transient_notice(false);
                     }
                 }
@@ -8377,15 +8431,14 @@ impl PaletteState {
                     self.opener.as_ref(),
                 );
                 let stripped = super::commands::strip_room_flags_owned(argv);
-                if let Some(cat) = super::keys::catalog_entry_for_key_argv(&stripped) {
-                    let run = effective_run_for_args(cat, &stripped);
-                    let exec = if run == RunKind::OpenNew {
+                if let Some(class) = super::keys::classify_stripped_key_argv(&stripped, true) {
+                    let exec = if class.run == RunKind::OpenNew {
                         CommandExec::OpenNew {
                             seed_query: seed_new_query_for_args(&stripped),
                             prefer_team: is_teams_launch_args(&stripped),
                         }
                     } else {
-                        CommandExec::from_run_kind(run, args)
+                        CommandExec::from_run_kind(class.run, args)
                     };
                     let history_args = exec.records_history().then(|| argv.clone());
                     Some((exec, history_args))
@@ -8804,7 +8857,7 @@ impl PaletteState {
                     }
                     self.command_field = None;
                     self.command_completer_pending = None;
-                    self.input_mode = InputMode::Navigating;
+                    self.input_mode = active.return_input_mode;
                     KeyOutcome::Continue
                 }
                 (KeyCode::Tab, _) => {
@@ -8924,7 +8977,7 @@ impl PaletteState {
                     InputMode::Navigating => {
                         self.command_field = None;
                         self.command_completer_pending = None;
-                        self.input_mode = InputMode::Navigating;
+                        self.input_mode = active.return_input_mode;
                         self.clear_transient_notice(false);
                     }
                 }

@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
 
- $ rimz worktree remove stage-file     ⏎ rerun  ⇥ arguments
+ $ rimz worktree remove stage-file        esc back  ⏎ rerun

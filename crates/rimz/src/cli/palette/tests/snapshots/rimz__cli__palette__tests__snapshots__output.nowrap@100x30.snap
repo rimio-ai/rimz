@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
  entry-lines          entry-lines          -   landed            @triager#entry-lines
  fast-close           fast-close           -   landed · dirty    @reviewer#fast-close @coder#fast-→↓
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- $ rimz worktree list                                 ⏎ rerun  / find  w wrap  ← → scroll  esc back
+ $ rimz worktree list                                 esc back  ⏎ rerun  / find  w wrap  ← → scroll

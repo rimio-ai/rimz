@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
 
 
 
- ✗ cannot set theme.scheme: the existing config is invalid
+ ✗ cannot set theme.scheme: the existing config is… · exit 1
  $ rimz config set theme.scheme 'Catppuccin Mocha'    ⏎ set

@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
 
                                                  where, name, open and prompt do not change a plan
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- $ rimz agents launch brainstormer --model astra                      ⏎ launch  esc back  ↑↓ scroll
+ $ rimz agents launch brainstormer --model astra                                 esc back  ⏎ launch

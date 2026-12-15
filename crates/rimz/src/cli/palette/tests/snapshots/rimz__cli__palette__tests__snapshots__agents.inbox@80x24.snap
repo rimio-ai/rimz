@@ -1,0 +1,28 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands   ? Keys                                rimz-7552
+ █                                                                           16
+──────────────────────────────────────────────┬─────────────────────────────────
+ NEEDS YOU                                 3  │ @tidy-valley · claude
+▶? @tidy-valley    claude  @explore-3:… ~11m  │ ? waiting ~11m · via @explore-3
+ ? @level-kernel   claude  Bash: cargo…   4m  │   @explore-3: waiting for input
+ ! @witty-lens     claude  API Error: …   9m  │   ~ counts from its last
+ UNREAD                                    3  │   activity; the ask time is not
+ ✓ @sure-vista     codex   m2 anchors    18m  │   recorded
+ ✓ @even-glyph     codex   m1 anchors    25m  │ ───────────────────────────────
+ ⏸︎ @kind-cloud     claude  usage limit…   6m  │ cli engine debt
+ ⑂ main ✓                                     │ ───────────────────────────────
+ ⢿ @ux-palette-r4  claude  palette UX …       │   where   #engine-dedup · bran…
+ ✓ @early-flare    claude  palette pop…   1h  │   model   Opus 5.5 · high
+ ○ @open-river     claude  stage the f…   2h  │   active  11m ago
+ ☾ @stable-module  claude  wakes when …  49m  │   started 24m ago
+ ○ sh                                         │
+ ⑂ engine-dedup                      1 above  │
+ ⑂ stage-file ✓ #2146                 ⑃ open  │
+ ○ @deft-forge     codex   ralph schema   3h  │
+ ⑂ palette-seams · forge ◌ #2231      ⑃ open  │
+ ⢿ @coder          claude  m2 palette …      ↓│
+──────────────────────────────────────────────┴─────────────────────────────────
+ $ rimz pane focus @tidy-valley            ⏎ go to pane  ⇥ actions  esc for j/k
