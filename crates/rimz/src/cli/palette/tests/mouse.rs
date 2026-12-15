@@ -1,11 +1,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::Terminal;
 use ratatui::backend::{Backend, ClearType as BackendClearType, WindowSize};
 use ratatui::buffer::{Buffer, Cell};
-use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers};
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::{Position, Size};
 use rimz::agents::AgentStatus;
 use rimz::config::ThemeConfig;
@@ -19,11 +21,15 @@ use rimz::store::snapshot::{
 use super::super::actions::TargetActionKind;
 use super::super::keys::{KeysData, build_key_entries};
 use super::super::launch::{
-    ContinueFocusTarget, ContinueReport, ContinueRunKind, ContinueSeatOutcome, ContinueStopKind,
-    FoldedHistory, SeatOutcomeKind,
+    ContinueFocusTarget, ContinueReason, ContinueReport, ContinueRunKind, ContinueSeatOutcome,
+    ContinueStopKind, FoldedHistory, SeatOutcomeKind,
 };
-use super::super::model::{AskChoice, PaletteState, RefusalOption, room_roster_with_root_at};
+use super::super::model::{
+    AskChoice, InputMode, KeyOutcome, LaunchChildOutcome, Notice, NoticeTone, PaletteState,
+    RefusalOption, room_roster_with_root_at,
+};
 use super::super::mouse::{BreadcrumbTarget, FormRowTarget, HitTarget, RowHitId, WheelZoneKind};
+use super::super::new_draft::{LaunchingSummary, PreviewTrigger};
 use super::super::picker::{FormField, PickerChoice};
 use super::super::prompt_editor::PromptHistoryId;
 use super::super::ui::PaletteTheme;
@@ -935,4 +941,1245 @@ fn loop_driver_commits_hits_only_after_draw_ok_and_resize_clears_hits() {
     );
     assert!(driver.dirty);
     assert!(!driver.dirty_from_input, "Resize is not user input");
+}
+
+fn fixture_state(name: &str) -> PaletteState {
+    (fixtures::FIXTURES
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("missing fixture {name}"))
+        .build)()
+}
+
+fn mouse_event(kind: MouseEventKind, column: u16, row: u16, modifiers: KeyModifiers) -> Event {
+    Event::Mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers,
+    })
+}
+
+fn send_left_click(state: &mut PaletteState, x: u16, y: u16, now: Instant) -> Option<KeyOutcome> {
+    state.handle_event(
+        mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            y,
+            KeyModifiers::NONE,
+        ),
+        10,
+        Some(now),
+    )
+}
+
+fn send_right_click(state: &mut PaletteState, x: u16, y: u16, now: Instant) -> Option<KeyOutcome> {
+    state.handle_event(
+        mouse_event(
+            MouseEventKind::Down(MouseButton::Right),
+            x,
+            y,
+            KeyModifiers::NONE,
+        ),
+        10,
+        Some(now),
+    )
+}
+
+fn send_wheel(
+    state: &mut PaletteState,
+    x: u16,
+    y: u16,
+    down: bool,
+    now: Instant,
+) -> Option<KeyOutcome> {
+    let kind = if down {
+        MouseEventKind::ScrollDown
+    } else {
+        MouseEventKind::ScrollUp
+    };
+    state.handle_event(mouse_event(kind, x, y, KeyModifiers::NONE), 10, Some(now))
+}
+
+fn row_center(state: &PaletteState, idx: usize) -> (u16, u16) {
+    let hit = state
+        .frame_hits()
+        .list_rows
+        .get(idx)
+        .unwrap_or_else(|| panic!("missing list_rows[{idx}]"));
+    (hit.columns.start + 1, hit.y)
+}
+
+fn tab_center(state: &PaletteState, mode: Mode) -> (u16, u16) {
+    let hit = state
+        .frame_hits()
+        .tabs
+        .iter()
+        .find(|t| t.mode == mode)
+        .unwrap_or_else(|| panic!("missing tab {mode:?}"));
+    (hit.columns.start + 1, hit.y)
+}
+
+fn crumb_center(state: &PaletteState, target: BreadcrumbTarget) -> (u16, u16) {
+    let hit = state
+        .frame_hits()
+        .breadcrumbs
+        .iter()
+        .find(|c| c.target == target)
+        .unwrap_or_else(|| panic!("missing breadcrumb {target:?}"));
+    (hit.columns.start, hit.y)
+}
+
+#[test]
+fn single_click_selects_clears_notice_and_inert_clicks_preserve_notice() {
+    let mut state = fixture_state("agents.inbox");
+    state.notice = Some(Notice {
+        tone: NoticeTone::Warn,
+        text: "transient notice".to_owned(),
+    });
+    let buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let t0 = Instant::now();
+
+    let (hx, hy) = find_text_cell(&buf, "NEEDS YOU").expect("NEEDS YOU header");
+    assert_eq!(send_left_click(&mut state, hx, hy, t0), None);
+    assert!(
+        state.notice.is_some(),
+        "clicking a header must preserve the active notice"
+    );
+
+    let (rx, ry) = find_text_cell_on_row(&buf, 0, "rimz-7552").expect("room name");
+    assert_eq!(send_left_click(&mut state, rx, ry, t0), None);
+    assert!(
+        state.notice.is_some(),
+        "clicking the room name must preserve the active notice"
+    );
+
+    assert_eq!(send_left_click(&mut state, 5, 29, t0), None);
+    assert!(
+        state.notice.is_some(),
+        "clicking the footer must preserve the active notice"
+    );
+
+    let (first_x, first_y) = row_center(&state, 0);
+    assert_eq!(
+        send_left_click(&mut state, first_x, first_y, t0),
+        None,
+        "clicking the already-selected row is a no-op"
+    );
+    assert!(
+        state.notice.is_some(),
+        "clicking the already-selected row must preserve the active notice"
+    );
+
+    let third_id = match &state.frame_hits().list_rows[2].id {
+        RowHitId::Entry(id) => id.clone(),
+        other => panic!("expected Entry hit, got {other:?}"),
+    };
+    let (tx, ty) = row_center(&state, 2);
+    assert_eq!(
+        send_left_click(&mut state, tx, ty, t0 + Duration::from_secs(1)),
+        Some(KeyOutcome::Continue),
+        "single click on an unselected row must select it and never activate"
+    );
+    assert_eq!(state.entries()[state.selected].id, third_id);
+    assert_eq!(state.input_mode, InputMode::Typing);
+    assert!(
+        state.notice.is_none(),
+        "P13: selecting a different row by click must clear transient notice"
+    );
+}
+
+#[test]
+fn double_click_timing_edges_third_click_cross_row_and_burst_isolation() {
+    let mut state = fixture_state("agents.populated");
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let t0 = Instant::now();
+
+    let (x0, y0) = row_center(&state, 0);
+    let (x2, y2) = row_center(&state, 2);
+
+    assert_eq!(
+        send_left_click(&mut state, x2, y2, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        send_left_click(&mut state, x0, y0, t0 + Duration::from_millis(100)),
+        Some(KeyOutcome::Continue),
+        "clicking row A then row B within 500 ms selects B and never runs"
+    );
+    assert_eq!(state.selected, 0);
+
+    assert_eq!(
+        send_left_click(&mut state, x0, y0, t0 + Duration::from_millis(601)),
+        None,
+        "second click at 501 ms selects only and does not run"
+    );
+    assert_eq!(
+        send_left_click(&mut state, x0, y0, t0 + Duration::from_millis(1100)),
+        Some(KeyOutcome::Activate),
+        "second click at 499 ms activates"
+    );
+    assert_eq!(
+        send_left_click(&mut state, x0, y0, t0 + Duration::from_millis(1200)),
+        None,
+        "third click inside 500 ms starts a fresh pair instead of re-activating"
+    );
+
+    let mut new_state = fixture_state("new.profiles");
+    let _ = fixtures::render_state_buffer(&mut new_state, 100, 30, true);
+    let _ = new_state.handle_event(
+        Event::Key(ratatui::crossterm::event::KeyEvent::new(
+            KeyCode::Char('b'),
+            KeyModifiers::NONE,
+        )),
+        10,
+        Some(t0),
+    );
+    let _ = fixtures::render_state_buffer(&mut new_state, 100, 30, true);
+    let (nx, ny) = row_center(&new_state, 0);
+    assert_eq!(
+        send_left_click(&mut new_state, nx, ny, t0 + Duration::from_millis(2)),
+        None
+    );
+    assert_eq!(
+        send_left_click(&mut new_state, nx, ny, t0 + Duration::from_millis(4)),
+        Some(KeyOutcome::Activate),
+        "double-click within 8 ms of a keypress must not be swallowed by paste-burst detection"
+    );
+    assert!(
+        new_state.prompt_editor().is_none(),
+        "double-click must never trigger burst capture into prompt editor"
+    );
+}
+
+#[test]
+fn double_click_covers_surfaces_pickers_flags_keys_and_takeovers() {
+    let t0 = Instant::now();
+
+    let mut closed_muted = fixture_state("agents.closed-worktree-gone");
+    let _ = fixtures::render_state_buffer(&mut closed_muted, 100, 30, true);
+    let muted_idx = closed_muted
+        .frame_hits()
+        .list_rows
+        .iter()
+        .position(|r| matches!(&r.id, RowHitId::Entry(id) if id.starts_with("closed:")))
+        .expect("closed row hit");
+    let (cx, cy) = row_center(&closed_muted, muted_idx);
+    let _ = send_left_click(&mut closed_muted, cx, cy, t0);
+    assert_eq!(
+        send_left_click(&mut closed_muted, cx, cy, t0 + Duration::from_millis(120)),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(
+        closed_muted
+            .active_notice()
+            .is_some_and(|n| n.tone == NoticeTone::Alarm && n.text.contains("cannot resume")),
+        "double-clicking muted CLOSED row must show refusal notice"
+    );
+
+    let mut rowless = fixture_state("agents.rowless");
+    let _ = fixtures::render_state_buffer(&mut rowless, 100, 30, true);
+    let rl_idx = rowless
+        .frame_hits()
+        .list_rows
+        .iter()
+        .position(|r| matches!(&r.id, RowHitId::Entry(id) if id.starts_with("rowless:")))
+        .expect("rowless hit");
+    let (rx, ry) = row_center(&rowless, rl_idx);
+    let _ = send_left_click(&mut rowless, rx, ry, t0);
+    assert_eq!(
+        send_left_click(&mut rowless, rx, ry, t0 + Duration::from_millis(120)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        rowless.mode(),
+        Mode::New,
+        "double-clicking rowless worktree opens New"
+    );
+
+    let mut actions = fixture_state("actions.stop");
+    let _ = fixtures::render_state_buffer(&mut actions, 100, 30, true);
+    let stop_idx = actions
+        .frame_hits()
+        .list_rows
+        .iter()
+        .position(|r| r.id == RowHitId::CardAction(TargetActionKind::Stop))
+        .expect("Stop action hit");
+    let (sx, sy) = row_center(&actions, stop_idx);
+    let _ = send_left_click(&mut actions, sx, sy, t0);
+    assert_eq!(
+        send_left_click(&mut actions, sx, sy, t0 + Duration::from_millis(120)),
+        Some(KeyOutcome::Activate),
+        "double-clicking destructive ACTIONS Stop runs like Enter"
+    );
+
+    let mut picker = fixture_state("new.picker-model");
+    let _ = fixtures::render_state_buffer(&mut picker, 100, 30, true);
+    let (px, py) = row_center(&picker, 1);
+    assert_eq!(
+        send_left_click(&mut picker, px, py, t0),
+        Some(KeyOutcome::Continue),
+        "single click in New picker selects and previews without closing"
+    );
+    assert!(picker.field.is_some());
+    assert_eq!(picker.preview_trigger(), PreviewTrigger::PickerHighlight);
+    assert_eq!(
+        send_left_click(&mut picker, px, py, t0 + Duration::from_millis(120)),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(
+        picker.field.is_none(),
+        "double click in New picker takes the value and closes"
+    );
+
+    let mut pending = fixture_state("new.draft-pending");
+    let _ = fixtures::render_state_buffer(&mut pending, 100, 30, true);
+    let (px, py) = row_center(&pending, 0);
+    let _ = send_left_click(&mut pending, px, py, t0);
+    assert_eq!(
+        send_left_click(&mut pending, px, py, t0 + Duration::from_millis(120)),
+        None,
+        "double click on pending New draft stays inert"
+    );
+
+    let mut flags = fixture_state("commands.picker-flags");
+    let _ = fixtures::render_state_buffer(&mut flags, 60, 16, true);
+    let initial_query = flags.query.clone();
+    let (fx, fy) = row_center(&flags, 0);
+    assert_eq!(
+        send_left_click(&mut flags, fx, fy, t0),
+        Some(KeyOutcome::Continue),
+        "single click in Flags picker toggles switch immediately"
+    );
+    let after_first = flags.query.clone();
+    assert_ne!(after_first, initial_query, "first click must toggle flag");
+    assert!(flags.command_field.is_some(), "flags picker stays open");
+    assert_eq!(
+        send_left_click(&mut flags, fx, fy, t0 + Duration::from_millis(80)),
+        Some(KeyOutcome::Continue),
+        "second quick click toggles the switch back instead of double-clicking"
+    );
+    assert_eq!(flags.query, initial_query);
+    assert!(flags.command_field.is_some());
+
+    let mut theme = fixture_state("settings.theme-picker");
+    let _ = fixtures::render_state_buffer(&mut theme, 100, 30, true);
+    let non_current_idx = theme
+        .frame_hits()
+        .list_rows
+        .iter()
+        .enumerate()
+        .find(|(_, hit)| {
+            matches!(
+                &hit.id,
+                RowHitId::SettingPicker(_, val)
+                    if theme.resolve_setting_picker().is_some_and(|v| {
+                        v.rows.iter().any(|r| r.value == *val && !r.is_current)
+                    })
+            )
+        })
+        .map(|(i, _)| i)
+        .expect("non-current theme row");
+    let (tx, ty) = row_center(&theme, non_current_idx);
+    assert_eq!(
+        send_left_click(&mut theme, tx, ty, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(
+        theme.preview_theme_scheme().is_some(),
+        "single click in theme picker previews the scheme"
+    );
+    assert!(
+        matches!(
+            send_left_click(&mut theme, tx, ty, t0 + Duration::from_millis(120)),
+            Some(KeyOutcome::RunSettingWrite { .. })
+        ),
+        "double click in theme picker writes the setting"
+    );
+
+    let mut keys_excluded = fixture_state("keys.custom-excluded");
+    let _ = fixtures::render_state_buffer(&mut keys_excluded, 100, 30, true);
+    let (kx, ky) = row_center(&keys_excluded, 0);
+    let _ = send_left_click(&mut keys_excluded, kx, ky, t0);
+    assert_eq!(
+        send_left_click(&mut keys_excluded, kx, ky, t0 + Duration::from_millis(120)),
+        None,
+        "CustomExcluded Keys row must be double-click inert"
+    );
+
+    let mut keys_reload = fixture_state("keys.pending-reload");
+    let _ = fixtures::render_state_buffer(&mut keys_reload, 100, 30, true);
+    let (rx, ry) = row_center(&keys_reload, 0);
+    let _ = send_left_click(&mut keys_reload, rx, ry, t0);
+    assert_eq!(
+        send_left_click(&mut keys_reload, rx, ry, t0 + Duration::from_millis(120)),
+        Some(KeyOutcome::Activate),
+        "Keys ReloadRow must activate rimz reload on double-click"
+    );
+
+    let mut ask_state = fixture_state("new.profiles");
+    ask_state.begin_launch(LaunchingSummary::for_resume(
+        "brainstormer".to_owned(),
+        "#main".to_owned(),
+    ));
+    ask_state.open_launch_ask_at(
+        LaunchAsk::UnmanagedCheckout {
+            name: "scratch".to_owned(),
+            path: "/tmp/scratch".to_owned(),
+            text: "Create a worktree for scratch?".to_owned(),
+        },
+        &["agents".to_owned(), "launch".to_owned()],
+        Some(t0),
+    );
+    assert!(
+        ask_state.is_launching(),
+        "LaunchAsk coexists with launching"
+    );
+    let _ = fixtures::render_state_buffer(&mut ask_state, 100, 30, true);
+    let yes_idx = ask_state
+        .frame_hits()
+        .list_rows
+        .iter()
+        .position(|r| r.id == RowHitId::LaunchAsk(AskChoice::Accept))
+        .expect("yes row");
+    let (yx, yy) = row_center(&ask_state, yes_idx);
+    assert_eq!(
+        send_left_click(&mut ask_state, yx, yy, t0 + Duration::from_millis(50)),
+        Some(KeyOutcome::Continue),
+        "LaunchAsk must handle clicks even while is_launching() is true"
+    );
+    assert_eq!(
+        send_left_click(&mut ask_state, yx, yy, t0 + Duration::from_millis(150)),
+        Some(KeyOutcome::Continue),
+        "double-clicking yes inside the settle window must be ignored"
+    );
+    assert!(ask_state.launch_ask().is_some());
+    assert_eq!(
+        send_left_click(&mut ask_state, yx, yy, t0 + Duration::from_millis(300)),
+        None
+    );
+    assert_eq!(
+        send_left_click(&mut ask_state, yx, yy, t0 + Duration::from_millis(380)),
+        Some(KeyOutcome::AnswerLaunch(true)),
+        "double-clicking yes answers LaunchAsk once the settle window elapses"
+    );
+
+    let mut outcome_state = fixture_state("agents.populated");
+    let focus_card = outcome_state.entries()[0].id.clone();
+    let report = ContinueReport {
+        team: "forge".to_owned(),
+        lane: "main".to_owned(),
+        opener_label: "forge".to_owned(),
+        kind: ContinueRunKind::Continue,
+        seats: vec![
+            ContinueSeatOutcome {
+                seat: "forge.coder".to_owned(),
+                focus_target: ContinueFocusTarget::team_seat("forge", "coder", "main")
+                    .with_receipt_id(Some(focus_card)),
+                kind: SeatOutcomeKind::Resumed,
+            },
+            ContinueSeatOutcome {
+                seat: "forge.scout".to_owned(),
+                focus_target: ContinueFocusTarget::team_seat("forge", "scout", "main"),
+                kind: SeatOutcomeKind::NotReopened {
+                    reason: ContinueReason {
+                        short: "you answered no".to_owned(),
+                        detail: "you answered no".to_owned(),
+                    },
+                },
+            },
+            ContinueSeatOutcome::was_live("forge", "ghost", "main"),
+        ],
+        stop: ContinueStopKind::Declined {
+            seat: "forge.scout".to_owned(),
+        },
+    };
+    outcome_state.finish_launch(LaunchChildOutcome::ContinueOutcome(Box::new(report)));
+    let _ = fixtures::render_state_buffer(&mut outcome_state, 100, 30, true);
+    let (not_reopened_x, not_reopened_y) = row_center(&outcome_state, 1);
+    assert_eq!(
+        send_left_click(&mut outcome_state, not_reopened_x, not_reopened_y, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        send_left_click(
+            &mut outcome_state,
+            not_reopened_x,
+            not_reopened_y,
+            t0 + Duration::from_millis(100)
+        ),
+        None,
+        "double-clicking not reopened row in ContinueOutcome is inert"
+    );
+    let (ghost_x, ghost_y) = row_center(&outcome_state, 2);
+    assert_eq!(
+        send_left_click(
+            &mut outcome_state,
+            ghost_x,
+            ghost_y,
+            t0 + Duration::from_millis(300)
+        ),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        send_left_click(
+            &mut outcome_state,
+            ghost_x,
+            ghost_y,
+            t0 + Duration::from_millis(400)
+        ),
+        None,
+        "double-clicking was-live row without a published pane is inert"
+    );
+    let (live_x, live_y) = row_center(&outcome_state, 0);
+    let _ = send_left_click(
+        &mut outcome_state,
+        live_x,
+        live_y,
+        t0 + Duration::from_secs(1),
+    );
+    assert_eq!(
+        send_left_click(
+            &mut outcome_state,
+            live_x,
+            live_y,
+            t0 + Duration::from_millis(1100)
+        ),
+        Some(KeyOutcome::Activate),
+        "double-clicking focusable ContinueOutcome row with pane activates"
+    );
+}
+
+#[test]
+fn clicking_already_selected_needs_you_card_retargets_commands() {
+    let t0 = Instant::now();
+    let mut state = fixture_state("agents.inbox");
+    let _ = fixtures::render_state_buffer_at(&mut state, 100, 30, true, Some(t0), true);
+    assert_eq!(state.selected, 0);
+    let initial_label = state.entries()[0].label.clone();
+    assert_eq!(initial_label, "@tidy-valley");
+    assert_eq!(
+        state.command_target().map(|target| target.input_label()),
+        Some("@ux-palette-r4".to_owned()),
+        "before clicking, Commands target falls back to the opener"
+    );
+
+    let (x0, y0) = row_center(&state, 0);
+    assert_eq!(send_left_click(&mut state, x0, y0, t0), None);
+    let (cmd_x, cmd_y) = tab_center(&state, Mode::Commands);
+    assert_eq!(
+        send_left_click(&mut state, cmd_x, cmd_y, t0 + Duration::from_millis(600)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.mode(), Mode::Commands);
+    assert_eq!(
+        state.command_target().map(|target| target.input_label()),
+        Some("@tidy-valley".to_owned()),
+        "clicking the already-selected NEEDS YOU card must retarget Commands FOR"
+    );
+}
+
+#[test]
+fn launch_ask_settle_window_blocks_enter_y_and_double_click_until_elapsed() {
+    let t0 = Instant::now();
+    let open_ask = || {
+        let mut state = fixture_state("agents.populated");
+        state.begin_launch(LaunchingSummary::for_resume(
+            "brainstormer".to_owned(),
+            "#main".to_owned(),
+        ));
+        state.open_launch_ask_at(
+            LaunchAsk::UnmanagedCheckout {
+                name: "scratch".to_owned(),
+                path: "/tmp/scratch".to_owned(),
+                text: "Create a worktree for scratch?".to_owned(),
+            },
+            &["agents".to_owned(), "launch".to_owned()],
+            Some(t0),
+        );
+        let _ = fixtures::render_state_buffer_at(&mut state, 100, 30, true, Some(t0), true);
+        state
+    };
+
+    let mut enter_state = open_ask();
+    assert_eq!(
+        enter_state.handle_key_at(
+            KeyCode::Down,
+            KeyModifiers::NONE,
+            10,
+            Some(t0 + Duration::from_millis(20))
+        ),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        enter_state.handle_key_at(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            10,
+            Some(t0 + Duration::from_millis(100))
+        ),
+        KeyOutcome::Continue,
+        "Enter on yes must be blocked inside settle window"
+    );
+    assert!(enter_state.launch_ask().is_some());
+    assert_eq!(
+        enter_state.handle_key_at(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            10,
+            Some(t0 + Duration::from_millis(300))
+        ),
+        KeyOutcome::AnswerLaunch(true),
+        "Enter on yes must accept after settle window"
+    );
+
+    let mut y_state = open_ask();
+    assert_eq!(
+        y_state.handle_key_at(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+            10,
+            Some(t0 + Duration::from_millis(100))
+        ),
+        KeyOutcome::Continue,
+        "y must be blocked inside settle window"
+    );
+    assert_eq!(
+        y_state.launch_ask().and_then(|ask| ask.pending_accept_at),
+        None
+    );
+    assert_eq!(
+        y_state.handle_key_at(
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+            10,
+            Some(t0 + Duration::from_millis(300))
+        ),
+        KeyOutcome::Continue
+    );
+    assert!(
+        y_state
+            .launch_ask()
+            .and_then(|ask| ask.pending_accept_at)
+            .is_some(),
+        "y after settle window schedules accept"
+    );
+    assert!(
+        y_state.tick_launch_ask(t0 + Duration::from_millis(350)),
+        "y after settle window must flush to accept"
+    );
+    assert!(y_state.launch_ask().is_none());
+
+    let mut mouse_state = open_ask();
+    let yes_idx = mouse_state
+        .frame_hits()
+        .list_rows
+        .iter()
+        .position(|r| r.id == RowHitId::LaunchAsk(AskChoice::Accept))
+        .expect("yes row");
+    let (yx, yy) = row_center(&mouse_state, yes_idx);
+    assert_eq!(
+        send_left_click(&mut mouse_state, yx, yy, t0 + Duration::from_millis(40)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        send_left_click(&mut mouse_state, yx, yy, t0 + Duration::from_millis(100)),
+        Some(KeyOutcome::Continue),
+        "double click on yes must be blocked inside settle window"
+    );
+    assert!(mouse_state.launch_ask().is_some());
+    assert_eq!(
+        send_left_click(&mut mouse_state, yx, yy, t0 + Duration::from_millis(300)),
+        None
+    );
+    assert_eq!(
+        send_left_click(&mut mouse_state, yx, yy, t0 + Duration::from_millis(380)),
+        Some(KeyOutcome::AnswerLaunch(true)),
+        "double click on yes must accept after settle window"
+    );
+}
+
+#[test]
+fn double_click_on_overflowing_card_actions_keeps_viewport_and_activates() {
+    let t0 = Instant::now();
+    let mut state = fixture_state("actions.show");
+    let total_rows = state.card_actions().expect("card actions").row_count();
+    assert!(total_rows >= 5, "fixture must have enough rows to overflow");
+    state.card_actions_mut().expect("card actions").selected = total_rows - 1;
+
+    let _ = fixtures::render_state_buffer_at(&mut state, 60, 10, true, Some(t0), true);
+    let visible_rows = state.frame_hits().list_rows.len();
+    assert!(
+        visible_rows < total_rows,
+        "short height must overflow ACTIONS list: visible={visible_rows}, total={total_rows}"
+    );
+    let top_row_id = state.frame_hits().list_rows[0].id.clone();
+    assert_ne!(
+        top_row_id,
+        RowHitId::CardAction(TargetActionKind::GoToPane),
+        "scrolled viewport must not start at row 0"
+    );
+    let (x, y) = row_center(&state, 0);
+
+    assert_eq!(
+        send_left_click(&mut state, x, y, t0),
+        Some(KeyOutcome::Continue)
+    );
+    let _ = fixtures::render_state_buffer_at(
+        &mut state,
+        60,
+        10,
+        true,
+        Some(t0 + Duration::from_millis(10)),
+        true,
+    );
+    assert_eq!(
+        state.frame_hits().hit_at(x, y),
+        Some(HitTarget::Row(top_row_id)),
+        "clicking top visible row in scrolled ACTIONS must keep it under pointer"
+    );
+
+    let outcome = send_left_click(&mut state, x, y, t0 + Duration::from_millis(120));
+    assert!(
+        outcome.is_some() && outcome != Some(KeyOutcome::Continue),
+        "second click at the same coordinates must activate the action, got {outcome:?}"
+    );
+}
+
+#[test]
+fn double_click_row_zero_in_scrolled_list_keeps_row_under_pointer() {
+    let t0 = Instant::now();
+    let mut state = fixture_state("new.profiles");
+    let before = fixtures::render_state_buffer_at(&mut state, 32, 8, true, Some(t0), true);
+    let (x, y) = find_text_cell(&before, "antigravity").expect("row 0 visible");
+    assert_eq!(state.scroll, 1, "leading PROFILES header scrolled off top");
+
+    assert_eq!(
+        send_left_click(&mut state, x, y, t0),
+        Some(KeyOutcome::Continue)
+    );
+    let mid = fixtures::render_state_buffer_at(&mut state, 32, 8, true, Some(t0), true);
+    assert_eq!(
+        state.scroll, 1,
+        "clicking row 0 must not jump scroll to reveal header under stationary cursor"
+    );
+    assert_eq!(
+        find_text_cell(&mid, "antigravity"),
+        Some((x, y)),
+        "row 0 must remain at the same screen row for the second click"
+    );
+
+    assert_eq!(
+        send_left_click(&mut state, x, y, t0 + Duration::from_millis(120)),
+        Some(KeyOutcome::Activate),
+        "second click at the same coordinates must double-click activate row 0"
+    );
+
+    let mut key_reveal = fixture_state("new.profiles");
+    let _ = fixtures::render_state_buffer_at(&mut key_reveal, 32, 8, true, Some(t0), true);
+    let _ = send_left_click(&mut key_reveal, x, y, t0);
+    let _ = fixtures::render_state_buffer_at(&mut key_reveal, 32, 8, true, Some(t0), true);
+    assert_eq!(key_reveal.scroll, 1);
+    let _ = key_reveal.handle_key_at(KeyCode::Up, KeyModifiers::NONE, 4, Some(t0));
+    let _ = fixtures::render_state_buffer_at(&mut key_reveal, 32, 8, true, Some(t0), true);
+    assert_eq!(
+        key_reveal.scroll, 0,
+        "keyboard Up still reveals the leading group header"
+    );
+}
+
+#[test]
+fn right_click_acts_as_tab_and_stays_inert_where_tab_is_inert() {
+    let t0 = Instant::now();
+
+    let mut agents = fixture_state("agents.inbox");
+    let _ = fixtures::render_state_buffer(&mut agents, 100, 30, true);
+    let second_id = match &agents.frame_hits().list_rows[1].id {
+        RowHitId::Entry(id) => id.clone(),
+        other => panic!("expected Entry, got {other:?}"),
+    };
+    let (x1, y1) = row_center(&agents, 1);
+    assert_eq!(
+        send_right_click(&mut agents, x1, y1, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(
+        agents.card_actions().is_some(),
+        "right-click on Agents card must open ACTIONS"
+    );
+    assert_eq!(
+        agents.entries()[agents.selected].id,
+        second_id,
+        "right-click must select the clicked card before opening ACTIONS"
+    );
+    let _ = fixtures::render_state_buffer(&mut agents, 100, 30, true);
+    let (ax, ay) = row_center(&agents, 1);
+    assert_eq!(
+        send_right_click(&mut agents, ax, ay, t0 + Duration::from_millis(50)),
+        None,
+        "right-click inside ACTIONS must be inert and not move selection"
+    );
+    assert_eq!(agents.card_actions().expect("actions").selected, 0);
+
+    let mut new_state = fixture_state("new.profiles");
+    let _ = fixtures::render_state_buffer(&mut new_state, 100, 30, true);
+    let (nx, ny) = row_center(&new_state, 1);
+    assert_eq!(
+        send_right_click(&mut new_state, nx, ny, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        new_state.field.as_ref().map(|f| f.kind),
+        Some(FormField::Model),
+        "right-click on New profile opens first form field"
+    );
+    let _ = fixtures::render_state_buffer(&mut new_state, 100, 30, true);
+    let (mx, my) = row_center(&new_state, 1);
+    assert_eq!(
+        send_right_click(&mut new_state, mx, my, t0 + Duration::from_millis(50)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_ne!(
+        new_state.field.as_ref().map(|f| f.kind),
+        Some(FormField::Model),
+        "right-click in New picker takes value and advances to next field"
+    );
+
+    let mut flags = fixture_state("commands.picker-flags");
+    let _ = fixtures::render_state_buffer(&mut flags, 60, 16, true);
+    let before_query = flags.query.clone();
+    let (fx, fy) = row_center(&flags, 0);
+    assert_eq!(
+        send_right_click(&mut flags, fx, fy, t0),
+        None,
+        "right-click in Flags picker must be inert"
+    );
+    assert_eq!(flags.query, before_query);
+
+    let mut theme = fixture_state("settings.theme-picker");
+    let _ = fixtures::render_state_buffer(&mut theme, 100, 30, true);
+    let (tx, ty) = row_center(&theme, 1);
+    assert_eq!(
+        send_right_click(&mut theme, tx, ty, t0),
+        None,
+        "right-click in Setting picker must be inert"
+    );
+
+    let mut keys = fixture_state("keys.custom-excluded");
+    let _ = fixtures::render_state_buffer(&mut keys, 100, 30, true);
+    let (kx, ky) = row_center(&keys, 0);
+    assert_eq!(
+        send_right_click(&mut keys, kx, ky, t0),
+        None,
+        "right-click on CustomExcluded Keys row must be inert"
+    );
+
+    let mut keys_native = fixture_state("keys.native-style");
+    let _ = fixtures::render_state_buffer(&mut keys_native, 100, 30, true);
+    if let Some(style_idx) = keys_native
+        .frame_hits()
+        .list_rows
+        .iter()
+        .position(|r| matches!(&r.id, RowHitId::Entry(id) if id.contains("room.style")))
+    {
+        let (sx, sy) = row_center(&keys_native, style_idx);
+        assert_eq!(
+            send_right_click(&mut keys_native, sx, sy, t0),
+            Some(KeyOutcome::Continue),
+            "right-click on NativeRoomStyle row opens room.style picker"
+        );
+        assert!(keys_native.setting_picker().is_some());
+    }
+}
+
+#[test]
+fn wheel_moves_list_selection_over_list_details_and_strip_and_is_inert_while_loading() {
+    let t0 = Instant::now();
+    let mut state = fixture_state("agents.inbox");
+    state.notice = Some(Notice {
+        tone: NoticeTone::Warn,
+        text: "stale notice".to_owned(),
+    });
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    assert_eq!(state.selected, 0);
+
+    assert_eq!(
+        send_wheel(&mut state, 10, 6, false, t0),
+        None,
+        "wheel up at row 0 is a no-op and preserves notice"
+    );
+    assert!(state.notice.is_some());
+
+    assert_eq!(
+        send_wheel(&mut state, 10, 6, true, t0),
+        Some(KeyOutcome::Continue),
+        "wheel down over list moves selection by 1 row"
+    );
+    assert_eq!(state.selected, 1);
+    assert!(
+        state.notice.is_none(),
+        "wheel moving selection clears transient notice"
+    );
+
+    assert_eq!(
+        send_wheel(&mut state, 75, 10, true, t0),
+        Some(KeyOutcome::Continue),
+        "wheel down over details pane moves list selection by 1 row"
+    );
+    assert_eq!(state.selected, 2);
+
+    assert_eq!(
+        send_wheel(&mut state, 75, 10, false, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.selected, 1);
+
+    let _ = fixtures::render_state_buffer(&mut state, 60, 16, true);
+    let strip_rect = state.frame_hits().strip.expect("strip at 60x16").rect;
+    assert_eq!(
+        send_wheel(&mut state, strip_rect.x + 2, strip_rect.y, true, t0),
+        Some(KeyOutcome::Continue),
+        "wheel over 60-col strip moves list selection"
+    );
+    assert_eq!(state.selected, 2);
+
+    let mut loading = fixture_state("new.loading");
+    let _ = fixtures::render_state_buffer(&mut loading, 100, 30, true);
+    assert_eq!(
+        send_wheel(&mut loading, 10, 6, true, t0),
+        None,
+        "wheel is inert while New is loading"
+    );
+    let (ax, ay) = tab_center(&loading, Mode::Cards);
+    assert_eq!(
+        send_left_click(&mut loading, ax, ay, t0),
+        Some(KeyOutcome::Continue),
+        "tab click still works while New is loading"
+    );
+    assert_eq!(loading.mode(), Mode::Cards);
+}
+
+#[test]
+fn tab_clicks_preserve_per_tab_memory_and_respect_fresh_paths() {
+    let t0 = Instant::now();
+    let mut state = fixture_state("new.profiles");
+    for ch in "brain --model neon".chars() {
+        let _ = state.handle_key_at(KeyCode::Char(ch), KeyModifiers::NONE, 10, None);
+    }
+    let saved_query = state.query.clone();
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+
+    let (nx, ny) = tab_center(&state, Mode::New);
+    assert_eq!(
+        send_left_click(&mut state, nx, ny, t0),
+        None,
+        "clicking active tab is a no-op"
+    );
+    assert_eq!(state.query, saved_query);
+
+    let (ax, ay) = tab_center(&state, Mode::Cards);
+    assert_eq!(
+        send_left_click(&mut state, ax, ay, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.mode(), Mode::Cards);
+    assert_eq!(state.query, "");
+    assert_eq!(state.input_mode, InputMode::Typing);
+
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let (nx, ny) = tab_center(&state, Mode::New);
+    assert_eq!(
+        send_left_click(&mut state, nx, ny, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.mode(), Mode::New);
+    assert_eq!(
+        state.query, saved_query,
+        "clicking back to New restores draft query"
+    );
+
+    let _ = state.handle_key_at(KeyCode::Tab, KeyModifiers::NONE, 10, None);
+    let _ = state.handle_key_at(KeyCode::Down, KeyModifiers::NONE, 10, None);
+    assert!(state.field.is_some());
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let (ax, ay) = tab_center(&state, Mode::Cards);
+    assert_eq!(
+        send_left_click(&mut state, ax, ay, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(state.field.is_none());
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let (nx, ny) = tab_center(&state, Mode::New);
+    let _ = send_left_click(&mut state, nx, ny, t0);
+    assert_eq!(
+        state.query, saved_query,
+        "leaving New with open picker discards uncommitted highlight"
+    );
+
+    let _ = state.handle_key_at(KeyCode::BackTab, KeyModifiers::SHIFT, 10, None);
+    for ch in "hello".chars() {
+        let _ = state.handle_key_at(KeyCode::Char(ch), KeyModifiers::NONE, 10, None);
+    }
+    assert!(state.prompt_editor().is_some());
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let (ax, ay) = tab_center(&state, Mode::Cards);
+    let _ = send_left_click(&mut state, ax, ay, t0);
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let (nx, ny) = tab_center(&state, Mode::New);
+    let _ = send_left_click(&mut state, nx, ny, t0);
+    assert!(
+        state.query.contains("hello"),
+        "leaving New with open PromptEditor commits prompt text: {}",
+        state.query
+    );
+
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let (ax, ay) = tab_center(&state, Mode::Cards);
+    let _ = send_left_click(&mut state, ax, ay, t0);
+    let _ = state.handle_key_at(KeyCode::Char('+'), KeyModifiers::NONE, 10, None);
+    assert_eq!(
+        state.query, "+",
+        "typing + prefix on empty Agents still starts New fresh instead of restoring memory"
+    );
+
+    let mut out_done = fixture_state("output.done");
+    let _ = fixtures::render_state_buffer(&mut out_done, 100, 30, true);
+    let (ax, ay) = tab_center(&out_done, Mode::Cards);
+    assert_eq!(
+        send_left_click(&mut out_done, ax, ay, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(out_done.output_view().is_none());
+    let _ = fixtures::render_state_buffer(&mut out_done, 100, 30, true);
+    let (cx, cy) = tab_center(&out_done, Mode::Commands);
+    assert_eq!(
+        send_left_click(&mut out_done, cx, cy, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(
+        out_done.output_view().is_some(),
+        "finished output view survives tab switch away and back"
+    );
+
+    let mut agents_cmd = fixture_state("agents.inbox");
+    let _ = fixtures::render_state_buffer(&mut agents_cmd, 100, 30, true);
+    let card_b_idx = 2;
+    let (bx, by) = row_center(&agents_cmd, card_b_idx);
+    let _ = send_left_click(&mut agents_cmd, bx, by, t0);
+    let card_b_label = agents_cmd.entries()[agents_cmd.selected].label.clone();
+    let _ = fixtures::render_state_buffer(&mut agents_cmd, 100, 30, true);
+    let (cx, cy) = tab_center(&agents_cmd, Mode::Commands);
+    let _ = send_left_click(&mut agents_cmd, cx, cy, t0);
+    let cmd_buf = fixtures::render_state_buffer(&mut agents_cmd, 100, 30, true);
+    assert!(
+        fixtures::buffer_text(&cmd_buf).contains(&card_b_label),
+        "Commands FOR follows the Agents card selected by click"
+    );
+
+    let mut keys_state = fixture_state("keys.list");
+    let _ = fixtures::render_state_buffer(&mut keys_state, 100, 30, true);
+    let (cx, cy) = tab_center(&keys_state, Mode::Commands);
+    let _ = send_left_click(&mut keys_state, cx, cy, t0);
+    for ch in "work".chars() {
+        let _ = keys_state.handle_key_at(KeyCode::Char(ch), KeyModifiers::NONE, 10, None);
+    }
+    let _ = fixtures::render_state_buffer(&mut keys_state, 100, 30, true);
+    let (kx, ky) = tab_center(&keys_state, Mode::Keys);
+    let _ = send_left_click(&mut keys_state, kx, ky, t0);
+    let _ = fixtures::render_state_buffer(&mut keys_state, 100, 30, true);
+    let cmd_tab_idx = keys_state
+        .frame_hits()
+        .list_rows
+        .iter()
+        .position(|r| matches!(&r.id, RowHitId::Entry(id) if id.contains("palette.commands")))
+        .expect("Commands palette row in Keys");
+    let (tx, ty) = row_center(&keys_state, cmd_tab_idx);
+    let _ = send_left_click(&mut keys_state, tx, ty, t0);
+    assert_eq!(
+        send_left_click(&mut keys_state, tx, ty, t0 + Duration::from_millis(120)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(keys_state.mode(), Mode::Commands);
+    assert_eq!(
+        keys_state.query, ">work",
+        "Keys PaletteTab row restores target tab memory like a tab click"
+    );
+}
+
+#[test]
+fn breadcrumb_clicks_step_back_cleanly_across_surfaces() {
+    let t0 = Instant::now();
+
+    let mut picker = fixture_state("new.picker-model");
+    let original_query = picker.query.clone();
+    let _ = picker.handle_key_at(KeyCode::Down, KeyModifiers::NONE, 10, None);
+    assert_eq!(picker.input_mode, InputMode::Typing);
+    let _ = fixtures::render_state_buffer(&mut picker, 100, 30, true);
+    let (bx, by) = crumb_center(&picker, BreadcrumbTarget::CloseNewField);
+    assert_eq!(
+        send_left_click(&mut picker, bx, by, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(
+        picker.field.is_none(),
+        "breadcrumb click closes New picker in one click even from Typing"
+    );
+    assert_eq!(picker.query, original_query);
+
+    let mut hist = fixture_state("new.profiles");
+    let _ = hist.handle_key_at(KeyCode::BackTab, KeyModifiers::SHIFT, 10, None);
+    for ch in "keep".chars() {
+        let _ = hist.handle_key_at(KeyCode::Char(ch), KeyModifiers::NONE, 10, None);
+    }
+    let _ = hist.handle_key_at(KeyCode::Char('r'), KeyModifiers::CONTROL, 10, None);
+    let _ = fixtures::render_state_buffer(&mut hist, 100, 30, true);
+    let (ex, ey) = crumb_center(&hist, BreadcrumbTarget::ClosePromptHistoryToEditor);
+    assert_eq!(
+        send_left_click(&mut hist, ex, ey, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(
+        hist.prompt_editor().is_some(),
+        "clicking prompt segment returns from history to editor"
+    );
+
+    let _ = hist.handle_key_at(KeyCode::Char('r'), KeyModifiers::CONTROL, 10, None);
+    let _ = fixtures::render_state_buffer(&mut hist, 100, 30, true);
+    let (lx, ly) = crumb_center(&hist, BreadcrumbTarget::ClosePromptHistoryToList);
+    assert_eq!(
+        send_left_click(&mut hist, lx, ly, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(
+        hist.prompt_history().is_none() && hist.prompt_editor().is_none(),
+        "clicking first segment returns from history all the way to list"
+    );
+    assert!(hist.query.contains("keep"));
+
+    let mut theme = fixture_state("settings.theme-picker");
+    let _ = theme.handle_key_at(KeyCode::Down, KeyModifiers::NONE, 10, None);
+    let _ = fixtures::render_state_buffer(&mut theme, 100, 30, true);
+    let (bx, by) = crumb_center(&theme, BreadcrumbTarget::CloseSettingPicker);
+    assert_eq!(
+        send_left_click(&mut theme, bx, by, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(theme.setting_picker().is_none());
+    assert!(
+        theme.preview_theme_scheme().is_none(),
+        "closing theme picker via breadcrumb restores theme"
+    );
+
+    let mut actions = fixture_state("actions.stop");
+    let _ = fixtures::render_state_buffer(&mut actions, 100, 30, true);
+    let (bx, by) = crumb_center(&actions, BreadcrumbTarget::CloseCardActions);
+    assert_eq!(
+        send_left_click(&mut actions, bx, by, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(actions.card_actions().is_none());
+
+    let mut out_find = fixture_state("output.find");
+    let _ = fixtures::render_state_buffer(&mut out_find, 100, 30, true);
+    let (fx, fy) = crumb_center(&out_find, BreadcrumbTarget::OutputClearFind);
+    assert_eq!(
+        send_left_click(&mut out_find, fx, fy, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(
+        !out_find.output_view().expect("output").find_active,
+        "clicking output breadcrumb clears find first"
+    );
+    let _ = fixtures::render_state_buffer(&mut out_find, 100, 30, true);
+    let (ox, oy) = crumb_center(&out_find, BreadcrumbTarget::OutputClose);
+    assert_eq!(
+        send_left_click(&mut out_find, ox, oy, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(out_find.output_view().is_none());
+}
+
+#[test]
+fn input_field_modifiers_releases_drags_and_busy_states() {
+    let t0 = Instant::now();
+
+    let mut nav = fixture_state("agents.nav");
+    let _ = fixtures::render_state_buffer(&mut nav, 100, 30, true);
+    let input_rect = nav.frame_hits().input_field.expect("input field rect");
+    assert_eq!(nav.input_mode, InputMode::Navigating);
+    assert_eq!(
+        send_left_click(&mut nav, input_rect.x + 1, input_rect.y, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(nav.input_mode, InputMode::Typing);
+    assert_eq!(nav.cursor, nav.query.len());
+    assert_eq!(
+        send_left_click(&mut nav, input_rect.x + 1, input_rect.y, t0),
+        None
+    );
+
+    let (x1, y1) = row_center(&nav, 1);
+    for mods in [
+        KeyModifiers::CONTROL,
+        KeyModifiers::ALT,
+        KeyModifiers::SHIFT,
+    ] {
+        assert_eq!(
+            nav.handle_event(
+                mouse_event(MouseEventKind::Down(MouseButton::Left), x1, y1, mods),
+                10,
+                Some(t0),
+            ),
+            None,
+            "modified click {mods:?} must be ignored"
+        );
+        assert_eq!(
+            nav.handle_event(
+                mouse_event(MouseEventKind::ScrollDown, x1, y1, mods),
+                10,
+                Some(t0),
+            ),
+            None,
+            "modified wheel {mods:?} must be ignored"
+        );
+    }
+    for kind in [
+        MouseEventKind::Up(MouseButton::Left),
+        MouseEventKind::Drag(MouseButton::Left),
+        MouseEventKind::Moved,
+        MouseEventKind::Down(MouseButton::Middle),
+    ] {
+        assert_eq!(
+            nav.handle_event(mouse_event(kind, x1, y1, KeyModifiers::NONE), 10, Some(t0)),
+            None,
+            "event {kind:?} must be ignored"
+        );
+    }
+
+    let mut act = fixture_state("commands.act-running");
+    let _ = fixtures::render_state_buffer(&mut act, 60, 16, true);
+    let (ax, ay) = row_center(&act, 1);
+    assert_eq!(send_left_click(&mut act, ax, ay, t0), None);
+    assert_eq!(send_wheel(&mut act, ax, ay, true, t0), None);
+    let (tx, ty) = tab_center(&act, Mode::Cards);
+    assert_eq!(send_left_click(&mut act, tx, ty, t0), None);
+    assert_eq!(act.mode(), Mode::Commands);
+
+    let mut out_run = fixture_state("output.running");
+    let _ = fixtures::render_state_buffer(&mut out_run, 100, 30, true);
+    let (tx, ty) = tab_center(&out_run, Mode::Cards);
+    assert_eq!(
+        send_left_click(&mut out_run, tx, ty, t0),
+        None,
+        "tab click is dropped while output command runs"
+    );
+    assert!(out_run.output_view().is_some());
+
+    let mut launching = fixture_state("agents.closed-reopening");
+    let _ = fixtures::render_state_buffer(&mut launching, 100, 30, true);
+    let (lx, ly) = row_center(&launching, 0);
+    assert_eq!(send_left_click(&mut launching, lx, ly, t0), None);
+    let (tx, ty) = tab_center(&launching, Mode::New);
+    assert_eq!(send_left_click(&mut launching, tx, ty, t0), None);
+    assert_eq!(launching.mode(), Mode::Cards);
 }

@@ -214,7 +214,8 @@ pub(super) fn render_list(
     let selected_row = rows.iter().position(|row| row.is_selected(state.selected));
     let mut scroll =
         PaletteState::clamped_scroll(state.scroll, total_rows, selected_row, viewport_h);
-    if state.selected == 0
+    if !state.suppress_leading_header_snap()
+        && state.selected == 0
         && let Some(sel_row) = selected_row
         && sel_row > 0
         && sel_row < viewport_h
@@ -1111,7 +1112,12 @@ fn render_command_picker_list(
     let prev_scroll = state.command_field().map_or(0, |f| f.scroll);
     let mut scroll =
         PaletteState::clamped_scroll(prev_scroll, rows.len(), selected_row, viewport_h);
-    if selected_idx == Some(0) && selected_row == Some(1) && viewport_h > 1 && scroll == 1 {
+    if !state.suppress_leading_header_snap()
+        && selected_idx == Some(0)
+        && selected_row == Some(1)
+        && viewport_h > 1
+        && scroll == 1
+    {
         scroll = 0;
     }
 
@@ -1293,7 +1299,7 @@ fn render_setting_picker_list(
     let prev_scroll = state.setting_picker().map_or(0, |p| p.scroll);
     let mut scroll =
         PaletteState::clamped_scroll(prev_scroll, rows.len(), selected_row, viewport_h);
-    if selected_idx == 0 && viewport_h > 1 && scroll == 1 {
+    if !state.suppress_leading_header_snap() && selected_idx == 0 && viewport_h > 1 && scroll == 1 {
         scroll = 0;
     }
 
@@ -2697,7 +2703,8 @@ fn render_picker_list(
     let prev_scroll = state.field.as_ref().map_or(0, |f| f.scroll);
     let mut scroll =
         PaletteState::clamped_scroll(prev_scroll, total_rows, selected_row, viewport_h);
-    if selected_idx == Some(0)
+    if !state.suppress_leading_header_snap()
+        && selected_idx == Some(0)
         && let Some(sel_row) = selected_row
         && sel_row < viewport_h
         && expanded[..sel_row].iter().all(ExpandedPickerRow::is_header)
@@ -3091,7 +3098,7 @@ enum LaunchTakeoverRow {
 pub(super) fn render_card_actions(
     buf: &mut Buffer,
     area: Rect,
-    actions: &CardActionsState,
+    actions: &mut CardActionsState,
     theme: &PaletteTheme,
     hits: &mut FrameHits,
 ) {
@@ -3106,14 +3113,9 @@ pub(super) fn render_card_actions(
     if visible == 0 {
         return;
     }
-    let start = if rows.len() > visible {
-        actions
-            .selected
-            .saturating_sub(visible.saturating_sub(1))
-            .min(rows.len().saturating_sub(visible))
-    } else {
-        0
-    };
+    let selected_row = (!rows.is_empty()).then_some(actions.selected.min(rows.len() - 1));
+    let start = PaletteState::clamped_scroll(actions.scroll, rows.len(), selected_row, visible);
+    actions.scroll = start;
     for (offset, row) in rows.iter().enumerate().skip(start).take(visible) {
         let y = area.y + 1 + (offset - start) as u16;
         if y >= area.bottom() {
@@ -3259,6 +3261,7 @@ pub(super) fn render_continue_outcome(
     buf: &mut Buffer,
     area: Rect,
     outcome: &mut ContinueOutcomeState,
+    suppress_header_snap: bool,
     theme: &PaletteTheme,
     hits: &mut FrameHits,
 ) {
@@ -3283,7 +3286,12 @@ pub(super) fn render_continue_outcome(
     let selected_row = (!outcome.report.seats.is_empty()).then_some(selected_idx + 1);
     let mut scroll =
         PaletteState::clamped_scroll(outcome.scroll, rows.len(), selected_row, viewport_h);
-    if selected_idx == 0 && selected_row == Some(1) && viewport_h > 1 && scroll == 1 {
+    if !suppress_header_snap
+        && selected_idx == 0
+        && selected_row == Some(1)
+        && viewport_h > 1
+        && scroll == 1
+    {
         scroll = 0;
     }
     let report = &outcome.report;

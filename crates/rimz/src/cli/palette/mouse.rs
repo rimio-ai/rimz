@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
 use rimz::config::quick::QuickValue;
@@ -7,9 +8,63 @@ use super::Mode;
 use super::actions::TargetActionKind;
 use super::command_form::{CommandFormFieldId, CommandPickerOptionId};
 use super::launch::ContinueSeatId;
-use super::model::{AskChoice, RefusalOption};
+use super::model::{AskChoice, InputMode, RefusalOption};
+use super::output::OutputViewState;
 use super::picker::{FormField, PickerChoice};
 use super::prompt_editor::PromptHistoryId;
+
+pub(super) const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LastClick {
+    pub(super) at: Instant,
+    pub(super) row_id: RowHitId,
+}
+
+#[derive(Clone)]
+pub(super) struct TabSnapshot {
+    pub(super) query: String,
+    pub(super) cursor: usize,
+    pub(super) selected_id: Option<String>,
+    pub(super) scroll: usize,
+    pub(super) input_scroll: usize,
+    pub(super) input_mode: InputMode,
+    pub(super) repeat_args: Option<Vec<String>>,
+    pub(super) prefer_team_on_new: bool,
+    pub(super) seeded_room_checkout: bool,
+    pub(super) finished_output: Option<Box<OutputViewState>>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct TabMemory {
+    cards: Option<TabSnapshot>,
+    new: Option<TabSnapshot>,
+    commands: Option<TabSnapshot>,
+    keys: Option<TabSnapshot>,
+}
+
+impl TabMemory {
+    fn slot_mut(&mut self, mode: Mode) -> &mut Option<TabSnapshot> {
+        match mode {
+            Mode::Cards => &mut self.cards,
+            Mode::New => &mut self.new,
+            Mode::Commands => &mut self.commands,
+            Mode::Keys => &mut self.keys,
+        }
+    }
+
+    pub(super) fn save(&mut self, mode: Mode, snapshot: TabSnapshot) {
+        *self.slot_mut(mode) = Some(snapshot);
+    }
+
+    pub(super) fn take(&mut self, mode: Mode) -> Option<TabSnapshot> {
+        self.slot_mut(mode).take()
+    }
+
+    pub(super) fn clear(&mut self, mode: Mode) {
+        *self.slot_mut(mode) = None;
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct TabHit {

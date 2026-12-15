@@ -1009,6 +1009,7 @@ pub(super) fn target_actions(
 pub(super) struct CardActionsState {
     pub(super) target: ActionTarget,
     pub(super) selected: usize,
+    pub(super) scroll: usize,
     pub(super) return_input_mode: InputMode,
     pub(super) team_load: TeamSeatLoadState,
 }
@@ -1022,6 +1023,7 @@ impl CardActionsState {
         Self {
             target,
             selected: 0,
+            scroll: 0,
             return_input_mode,
             team_load,
         }
@@ -1127,7 +1129,6 @@ impl CardActionsState {
         ))
     }
 
-    #[cfg(test)]
     pub(super) fn select_kind(&mut self, kind: TargetActionKind) -> bool {
         let actions = self.actions();
         let Some(pos) = actions.iter().position(|action| action.kind == kind) else {
