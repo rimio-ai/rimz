@@ -1219,12 +1219,22 @@ fn filter_key_row(mut row: KeyRowData, query: &str, case_sensitive: bool) -> Opt
     None
 }
 
-fn entry_from_key_row(
-    row: KeyRowData,
-    idx: usize,
-    session: &str,
-    opener: Option<&PaneId>,
-) -> Entry {
+fn key_row_id(row: &KeyRowData) -> String {
+    match &row.kind {
+        KeyRowKind::ReloadRow => "key:reload".to_owned(),
+        KeyRowKind::NativeRoomStyle => "key:native-room-style".to_owned(),
+        KeyRowKind::CustomRun { .. } | KeyRowKind::CustomExcluded(_) => format!(
+            "key:{}:{}:custom:{}",
+            row.mode_label, row.chord_display, row.details_runs
+        ),
+        _ => format!(
+            "key:{}:{}:{}",
+            row.mode_label, row.chord_display, row.action_id
+        ),
+    }
+}
+
+fn entry_from_key_row(row: KeyRowData, session: &str, opener: Option<&PaneId>) -> Entry {
     let action = match &row.kind {
         KeyRowKind::ReloadRow => Some(Action {
             args: vec!["reload".to_owned()],
@@ -1243,19 +1253,7 @@ fn entry_from_key_row(
         | KeyRowKind::CustomExcluded(_)
         | KeyRowKind::Family { .. } => None,
     };
-    let id = if matches!(row.kind, KeyRowKind::ReloadRow) {
-        "key:reload".to_owned()
-    } else {
-        format!(
-            "key:{}:{}:{idx}",
-            row.mode_label,
-            if row.chord_display.is_empty() {
-                row.action_id.as_str()
-            } else {
-                row.chord_display.as_str()
-            }
-        )
-    };
+    let id = key_row_id(&row);
     let label = row.label.clone();
     Entry {
         id,
@@ -1334,7 +1332,6 @@ pub(super) fn build_key_entries(
     }
 
     rows.into_iter()
-        .enumerate()
-        .map(|(idx, row)| entry_from_key_row(row, idx, session, opener))
+        .map(|row| entry_from_key_row(row, session, opener))
         .collect()
 }

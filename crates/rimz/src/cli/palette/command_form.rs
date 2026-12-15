@@ -1642,13 +1642,19 @@ pub(super) enum CompleterLoadState {
     Failed(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CommandPickerOptionId {
+    pub(super) value: String,
+    pub(super) is_new_worktree: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct CommandFieldState {
     pub(super) entry: &'static CatalogEntry,
     pub(super) field_id: CommandFormFieldId,
     pub(super) kind: CommandPickerKind,
     pub(super) text: String,
-    pub(super) selected: usize,
+    pub(super) selected: Option<CommandPickerOptionId>,
     pub(super) scroll: usize,
     pub(super) return_input_mode: InputMode,
     pub(super) base_args: Vec<String>,
@@ -1693,7 +1699,7 @@ impl CommandFieldState {
             field_id,
             kind,
             text: initial_text,
-            selected: 0,
+            selected: None,
             scroll: 0,
             return_input_mode,
             base_args,
@@ -1867,17 +1873,53 @@ pub(super) struct CommandPickerOption {
     pub(super) is_new_worktree: bool,
 }
 
+impl CommandPickerOption {
+    pub(super) fn id(&self) -> CommandPickerOptionId {
+        CommandPickerOptionId {
+            value: self.value.clone(),
+            is_new_worktree: self.is_new_worktree,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct CommandPickerView {
     pub(super) heading: String,
     pub(super) heading_right: Option<String>,
     pub(super) count: usize,
     pub(super) rows: Vec<CommandPickerOption>,
+    pub(super) selected: usize,
     pub(super) empty_message: Option<(String, bool)>,
     pub(super) text_prompt: Option<(String, String)>,
 }
 
+impl CommandPickerView {
+    pub(super) fn selected_row(&self) -> Option<&CommandPickerOption> {
+        self.rows.get(self.selected)
+    }
+}
+
 pub(super) fn build_command_picker_view(
+    field: &CommandFieldState,
+    cards: &[Candidate],
+    groups: &[RoomGroup],
+    target_id: Option<&str>,
+    hidden_options: &[String],
+) -> CommandPickerView {
+    let mut view = build_command_picker_view_inner(field, cards, groups, target_id, hidden_options);
+    view.selected = if view.rows.is_empty() {
+        0
+    } else {
+        field
+            .selected
+            .as_ref()
+            .and_then(|target| view.rows.iter().position(|row| row.id() == *target))
+            .unwrap_or(0)
+    };
+    view
+}
+
+fn build_command_picker_view_inner(
     field: &CommandFieldState,
     cards: &[Candidate],
     groups: &[RoomGroup],
@@ -1899,6 +1941,7 @@ pub(super) fn build_command_picker_view(
             heading_right: None,
             count: 0,
             rows: Vec::new(),
+            selected: 0,
             empty_message: None,
             text_prompt: Some((
                 "‹NAME›".to_owned(),
@@ -1925,6 +1968,7 @@ pub(super) fn build_command_picker_view(
                 heading_right: None,
                 count: 0,
                 rows: Vec::new(),
+                selected: 0,
                 empty_message: None,
                 text_prompt: Some((placeholder.clone(), help)),
             }
@@ -1974,6 +2018,7 @@ pub(super) fn build_command_picker_view(
                 heading_right: None,
                 count,
                 rows,
+                selected: 0,
                 empty_message,
                 text_prompt: None,
             }
@@ -2014,6 +2059,7 @@ pub(super) fn build_command_picker_view(
                 heading_right: Some("space toggles".to_owned()),
                 count,
                 rows,
+                selected: 0,
                 empty_message,
                 text_prompt: None,
             }
@@ -2066,6 +2112,7 @@ pub(super) fn build_command_picker_view(
                 heading_right: None,
                 count,
                 rows,
+                selected: 0,
                 empty_message: None,
                 text_prompt: None,
             }
@@ -2119,6 +2166,7 @@ pub(super) fn build_command_picker_view(
                 heading_right: None,
                 count,
                 rows,
+                selected: 0,
                 empty_message,
                 text_prompt: None,
             }
@@ -2157,6 +2205,7 @@ pub(super) fn build_command_picker_view(
                         heading_right: None,
                         count,
                         rows,
+                        selected: 0,
                         empty_message: None,
                         text_prompt: None,
                     }
@@ -2175,6 +2224,7 @@ pub(super) fn build_command_picker_view(
                         heading_right,
                         count,
                         rows,
+                        selected: 0,
                         empty_message,
                         text_prompt: None,
                     }
@@ -2186,6 +2236,7 @@ pub(super) fn build_command_picker_view(
                         heading_right: None,
                         count: 0,
                         rows: Vec::new(),
+                        selected: 0,
                         empty_message: Some((format!("✗ worktrees: {err} · {hint}"), true)),
                         text_prompt: None,
                     }
@@ -2235,6 +2286,7 @@ pub(super) fn build_command_picker_view(
                         heading_right,
                         count,
                         rows,
+                        selected: 0,
                         empty_message,
                         text_prompt: None,
                     }
@@ -2254,6 +2306,7 @@ pub(super) fn build_command_picker_view(
                     heading_right: None,
                     count: 0,
                     rows: Vec::new(),
+                    selected: 0,
                     empty_message: None,
                     text_prompt: None,
                 },
@@ -2262,6 +2315,7 @@ pub(super) fn build_command_picker_view(
                     heading_right: None,
                     count: 0,
                     rows: Vec::new(),
+                    selected: 0,
                     empty_message: slow.then(|| (format!("reading {label}…"), false)),
                     text_prompt: None,
                 },
@@ -2272,6 +2326,7 @@ pub(super) fn build_command_picker_view(
                         heading_right: None,
                         count: 0,
                         rows: Vec::new(),
+                        selected: 0,
                         empty_message: Some((format!("✗ {label}: {err} · {hint}"), true)),
                         text_prompt: None,
                     }
@@ -2313,6 +2368,7 @@ pub(super) fn build_command_picker_view(
                         heading_right: None,
                         count,
                         rows,
+                        selected: 0,
                         empty_message,
                         text_prompt: None,
                     }
@@ -2352,6 +2408,7 @@ pub(super) fn build_command_picker_view(
                 heading_right: None,
                 count,
                 rows,
+                selected: 0,
                 empty_message,
                 text_prompt: None,
             }
@@ -2438,7 +2495,7 @@ pub(super) fn preview_args_for_field(
         | CommandPickerKind::AgentRef { arg_id }
         | CommandPickerKind::Worktree { arg_id, .. }
         | CommandPickerKind::Completer { arg_id, .. } => {
-            let Some(opt) = view.rows.get(field.selected) else {
+            let Some(opt) = view.selected_row() else {
                 return field.base_args.clone();
             };
             if opt.is_new_worktree {
@@ -2462,7 +2519,7 @@ pub(super) fn preview_args_for_field(
             )
         }
         CommandPickerKind::Negatable { positive_id } => {
-            let Some(opt) = view.rows.get(field.selected) else {
+            let Some(opt) = view.selected_row() else {
                 return field.base_args.clone();
             };
             let state = match opt.value.as_str() {

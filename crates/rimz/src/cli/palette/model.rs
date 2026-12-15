@@ -46,10 +46,11 @@ use super::actions::{
 };
 use super::command_form::{
     COMPLETER_SLOW_THRESHOLD, CommandArgEdit, CommandCompleterResult, CommandFieldState,
-    CommandFormFieldId, CommandFormView, CommandParseStatus, CommandPickerKind, CommandPickerView,
-    CompleterLoadState, ParsedCommandLine, build_command_form, build_command_picker_view,
-    format_command_query, missing_required_via_clap, parse_command_argv, parse_command_line,
-    preview_args_for_field, rewrite_command_argv, text_edit_for_field,
+    CommandFormFieldId, CommandFormView, CommandParseStatus, CommandPickerKind,
+    CommandPickerOptionId, CommandPickerView, CompleterLoadState, ParsedCommandLine,
+    build_command_form, build_command_picker_view, format_command_query, missing_required_via_clap,
+    parse_command_argv, parse_command_line, preview_args_for_field, rewrite_command_argv,
+    text_edit_for_field,
 };
 pub(super) use super::commands::CommandGroup;
 use super::commands::{
@@ -64,11 +65,11 @@ use super::keys::{
 };
 use super::launch::{
     ContinueFocusTarget, ContinuePlan, ContinueReason, ContinueReport, ContinueRunKind,
-    ContinueSeatOutcome, ContinueStopKind, LaunchDataState, LaunchSetup, PendingLaunch, Place,
-    PlaceOption, Profile, RecentDisplay, RecentRow, SeatOutcomeKind, Team, canonicalize_pin_key,
-    classify_continue_reason, fold_model_name, opener_place, push_catalog_aliases, recent_display,
-    recent_entry_id, resolve_cwd_path, root_checkout_name, same_path, split_new_query,
-    worktree_flag_text,
+    ContinueSeatId, ContinueSeatOutcome, ContinueStopKind, LaunchDataState, LaunchSetup,
+    PendingLaunch, Place, PlaceOption, Profile, RecentDisplay, RecentRow, SeatOutcomeKind, Team,
+    canonicalize_pin_key, classify_continue_reason, fold_model_name, opener_place,
+    push_catalog_aliases, recent_display, recent_entry_id, resolve_cwd_path, root_checkout_name,
+    same_path, split_new_query, worktree_flag_text,
 };
 use super::new_draft::{
     CachedWorktreeClass, DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary,
@@ -88,8 +89,8 @@ use super::picker::{
 };
 use super::plan::{ExplainChildOutcome, PlanSeatTarget, PlanSpec, PlanTarget, PlanViewState};
 use super::prompt_editor::{
-    PromptEditorState, PromptHistoryCursor, PromptHistoryState, line_count_label,
-    matching_history_indices,
+    PromptEditorState, PromptHistoryCursor, PromptHistoryId, PromptHistoryState, line_count_label,
+    matching_history_indices, resolve_history_selected,
 };
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
@@ -951,13 +952,14 @@ pub(super) const CONTINUE_FOCUS_POLL_INTERVAL: Duration = Duration::from_millis(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ContinueOutcomeState {
     pub(super) report: ContinueReport,
-    pub(super) selected: usize,
+    pub(super) selected: Option<ContinueSeatId>,
     pub(super) scroll: usize,
 }
 
 impl ContinueOutcomeState {
-    fn new(report: ContinueReport) -> Self {
-        let selected = report.initial_selected();
+    pub(super) fn new(report: ContinueReport) -> Self {
+        let initial = report.initial_selected();
+        let selected = report.seats.get(initial).map(ContinueSeatOutcome::id);
         Self {
             report,
             selected,
@@ -965,8 +967,32 @@ impl ContinueOutcomeState {
         }
     }
 
+    pub(super) fn selected_index(&self) -> usize {
+        if self.report.seats.is_empty() {
+            return 0;
+        }
+        self.selected
+            .as_ref()
+            .and_then(|target| {
+                self.report
+                    .seats
+                    .iter()
+                    .position(|seat| seat.id() == *target)
+            })
+            .unwrap_or(0)
+    }
+
     pub(super) fn selected_seat(&self) -> Option<&ContinueSeatOutcome> {
-        self.report.seats.get(self.selected)
+        self.report.seats.get(self.selected_index())
+    }
+
+    #[cfg(test)]
+    pub(super) fn select_seat(&mut self, id: &ContinueSeatId) -> bool {
+        if !self.report.seats.iter().any(|seat| seat.id() == *id) {
+            return false;
+        }
+        self.selected = Some(id.clone());
+        true
     }
 }
 
@@ -2183,11 +2209,26 @@ pub(super) enum LaunchAskOrigin {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AskChoice {
+    Decline,
+    Accept,
+}
+
+impl AskChoice {
+    pub(super) const fn index(self) -> usize {
+        match self {
+            Self::Decline => 0,
+            Self::Accept => 1,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct LaunchAskState {
     pub(super) ask: LaunchAsk,
     pub(super) origin: LaunchAskOrigin,
-    pub(super) selected: usize,
+    pub(super) selected: AskChoice,
     pub(super) scroll: usize,
     pub(super) profile: String,
     pub(super) footer: FooterCommand,
@@ -2198,6 +2239,13 @@ pub(super) struct LaunchAskState {
 impl LaunchAskState {
     pub(super) const SHORT_NOTICE: &'static str = "waiting on your answer; nothing has changed yet";
     pub(super) const ABORTED_NOTICE: &'static str = "launch aborted; nothing changed";
+
+    #[cfg(test)]
+    pub(super) fn select_choice(&mut self, choice: AskChoice) -> bool {
+        let changed = self.selected != choice;
+        self.selected = choice;
+        changed
+    }
 
     pub(super) fn text(&self) -> &str {
         match &self.ask {
@@ -2318,7 +2366,7 @@ pub(super) struct LaunchRefusedState {
     pub(super) name: String,
     pub(super) facts: Vec<String>,
     pub(super) options: Vec<RefusalOption>,
-    pub(super) selected: usize,
+    pub(super) selected: Option<RefusalOption>,
     pub(super) scroll: usize,
     pub(super) in_agents_mode: bool,
     pub(super) continue_report: Option<ContinueReport>,
@@ -2356,11 +2404,12 @@ impl LaunchRefusedState {
                     name: name.clone(),
                     fallback_args: strip_rimz_prefix(existing),
                 });
+                let selected = options.first().cloned();
                 Self {
                     name,
                     facts,
                     options,
-                    selected: 0,
+                    selected,
                     scroll: 0,
                     in_agents_mode,
                     continue_report,
@@ -2370,8 +2419,27 @@ impl LaunchRefusedState {
         }
     }
 
+    pub(super) fn selected_index(&self) -> usize {
+        if self.options.is_empty() {
+            return 0;
+        }
+        self.selected
+            .as_ref()
+            .and_then(|target| self.options.iter().position(|opt| opt == target))
+            .unwrap_or(0)
+    }
+
     pub(super) fn selected_option(&self) -> Option<&RefusalOption> {
-        self.options.get(self.selected)
+        self.options.get(self.selected_index())
+    }
+
+    #[cfg(test)]
+    pub(super) fn select_option(&mut self, option: &RefusalOption) -> bool {
+        if !self.options.iter().any(|opt| opt == option) {
+            return false;
+        }
+        self.selected = Some(option.clone());
+        true
     }
 
     pub(super) fn notice(&self) -> Notice {
@@ -3087,10 +3155,20 @@ impl PaletteState {
         }
     }
 
-    fn card_actions_mut(&mut self) -> Option<&mut CardActionsState> {
+    pub(super) fn card_actions_mut(&mut self) -> Option<&mut CardActionsState> {
         match self.takeover.as_mut() {
             Some(BodyTakeover::CardActions(actions)) => Some(actions),
             _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_prompt_history_for_test(
+        &mut self,
+        entries: Vec<rimz::prompt_history::PromptEntry>,
+    ) {
+        if let Some(setup) = self.launch.ready_mut() {
+            setup.prompt_history = entries;
         }
     }
 
@@ -3167,7 +3245,9 @@ impl PaletteState {
         let history = self.prompt_history()?;
         let setup = self.launch.ready()?;
         let matches = matching_history_indices(&setup.prompt_history, &history.filter);
-        let idx = *matches.get(history.selected.min(matches.len().saturating_sub(1)))?;
+        let selected_idx =
+            resolve_history_selected(&setup.prompt_history, &matches, history.selected.as_ref());
+        let idx = *matches.get(selected_idx)?;
         setup.prompt_history.get(idx)
     }
 
@@ -3319,7 +3399,7 @@ impl PaletteState {
         self.takeover = Some(BodyTakeover::LaunchAsk(Box::new(LaunchAskState {
             ask,
             origin,
-            selected: 0,
+            selected: AskChoice::Decline,
             scroll: 0,
             profile,
             footer,
@@ -5431,7 +5511,7 @@ impl PaletteState {
             let flat = flatten_single_line_paste(raw);
             if !flat.is_empty() {
                 history.filter.push_str(&flat);
-                history.selected = 0;
+                history.selected = None;
                 history.scroll = 0;
                 self.clear_transient_notice(true);
             }
@@ -5443,7 +5523,7 @@ impl PaletteState {
                 return;
             }
             picker.filter.push_str(&flat);
-            picker.selected = 0;
+            picker.selected = None;
             picker.scroll = 0;
             self.input_mode = InputMode::Typing;
             self.clear_transient_notice(false);
@@ -5458,7 +5538,7 @@ impl PaletteState {
             active.text.push_str(&flat);
             active.touched = true;
             if !is_text {
-                active.selected = 0;
+                active.selected = None;
                 active.scroll = 0;
             }
             self.input_mode = InputMode::Typing;
@@ -5474,7 +5554,7 @@ impl PaletteState {
             active.text.push_str(&flat);
             active.touched = true;
             if !is_text {
-                active.selected = 0;
+                active.selected = None;
                 active.scroll = 0;
             }
             self.input_mode = InputMode::Typing;
@@ -5633,7 +5713,7 @@ impl PaletteState {
             if is_bare_enter && in_burst {
                 if let Some(history) = self.prompt_history_mut() {
                     history.filter.push(' ');
-                    history.selected = 0;
+                    history.selected = None;
                     history.scroll = 0;
                 }
                 self.clear_transient_notice(true);
@@ -5645,7 +5725,7 @@ impl PaletteState {
             if is_bare_enter && in_burst {
                 if let Some(picker) = self.setting_picker.as_mut() {
                     picker.filter.push(' ');
-                    picker.selected = 0;
+                    picker.selected = None;
                     picker.scroll = 0;
                 }
                 self.input_mode = InputMode::Typing;
@@ -5661,7 +5741,7 @@ impl PaletteState {
                     active.text.push(' ');
                     active.touched = true;
                     if !is_text {
-                        active.selected = 0;
+                        active.selected = None;
                         active.scroll = 0;
                     }
                     self.input_mode = InputMode::Typing;
@@ -5678,7 +5758,7 @@ impl PaletteState {
                     active.text.push(' ');
                     active.touched = true;
                     if !is_text {
-                        active.selected = 0;
+                        active.selected = None;
                         active.scroll = 0;
                     }
                     self.input_mode = InputMode::Typing;
@@ -6115,18 +6195,21 @@ impl PaletteState {
         let mut active = ActiveField {
             kind,
             text: initial_text,
-            selected: 0,
+            selected: None,
             scroll: 0,
             return_input_mode,
             touched: false,
         };
         if !kind.is_text()
-            && let Some(Some(checked_idx)) =
+            && let Some(Some(checked_choice)) =
                 self.with_picker_context(&entries, &base.summary, |ctx| {
-                    build_picker_view(ctx, &active).checked_index
+                    let view = build_picker_view(ctx, &active);
+                    view.checked_index
+                        .and_then(|idx| view.choices.get(idx).cloned())
+                        .or_else(|| view.choices.first().cloned())
                 })
         {
-            active.selected = checked_idx;
+            active.selected = Some(checked_choice);
         }
         self.input_mode = if kind.is_text() {
             InputMode::Typing
@@ -6318,7 +6401,7 @@ impl PaletteState {
                 self.takeover = Some(BodyTakeover::PromptHistory(Box::new(PromptHistoryState {
                     editor: *editor,
                     filter: String::new(),
-                    selected: 0,
+                    selected: None,
                     scroll: 0,
                 })));
                 self.clear_transient_notice(true);
@@ -6608,7 +6691,7 @@ impl PaletteState {
                 if let Some(history) = self.prompt_history_mut()
                     && history.filter.pop().is_some()
                 {
-                    history.selected = 0;
+                    history.selected = None;
                     history.scroll = 0;
                 }
                 self.clear_transient_notice(true);
@@ -6619,7 +6702,7 @@ impl PaletteState {
                     && !history.filter.is_empty()
                 {
                     history.filter.clear();
-                    history.selected = 0;
+                    history.selected = None;
                     history.scroll = 0;
                 }
                 self.clear_transient_notice(true);
@@ -6630,7 +6713,7 @@ impl PaletteState {
             {
                 if let Some(history) = self.prompt_history_mut() {
                     history.filter.push(ch);
-                    history.selected = 0;
+                    history.selected = None;
                     history.scroll = 0;
                 }
                 self.clear_transient_notice(true);
@@ -6641,20 +6724,27 @@ impl PaletteState {
     }
 
     fn move_prompt_history_selection(&mut self, delta: isize) {
-        let match_count = match (self.prompt_history(), self.launch.ready()) {
+        let next_id = match (self.prompt_history(), self.launch.ready()) {
             (Some(history), Some(setup)) => {
-                matching_history_indices(&setup.prompt_history, &history.filter).len()
+                let matches = matching_history_indices(&setup.prompt_history, &history.filter);
+                if matches.is_empty() {
+                    return;
+                }
+                let current = resolve_history_selected(
+                    &setup.prompt_history,
+                    &matches,
+                    history.selected.as_ref(),
+                );
+                let next = current.saturating_add_signed(delta).min(matches.len() - 1);
+                setup
+                    .prompt_history
+                    .get(matches[next])
+                    .map(PromptHistoryId::from_entry)
             }
-            _ => 0,
+            _ => return,
         };
-        if match_count == 0 {
-            return;
-        }
         if let Some(history) = self.prompt_history_mut() {
-            history.selected = history
-                .selected
-                .saturating_add_signed(delta)
-                .min(match_count - 1);
+            history.selected = next_id;
         }
     }
 
@@ -6699,6 +6789,13 @@ impl PaletteState {
             }
             _ => None,
         };
+        let prev_idx = match (self.prompt_history(), self.launch.ready()) {
+            (Some(history), Some(setup)) => {
+                let matches = matching_history_indices(&setup.prompt_history, &history.filter);
+                resolve_history_selected(&setup.prompt_history, &matches, history.selected.as_ref())
+            }
+            _ => 0,
+        };
         if let Some(setup) = self.launch.ready_mut() {
             setup.prompt_history.retain(|entry| entry.text != text);
         }
@@ -6706,14 +6803,23 @@ impl PaletteState {
             .launch
             .ready()
             .map_or(0, |setup| setup.prompt_history.len());
-        let remaining = match (self.prompt_history(), self.launch.ready()) {
+        let next_selected = match (self.prompt_history(), self.launch.ready()) {
             (Some(history), Some(setup)) => {
-                matching_history_indices(&setup.prompt_history, &history.filter).len()
+                let matches = matching_history_indices(&setup.prompt_history, &history.filter);
+                if matches.is_empty() {
+                    None
+                } else {
+                    let idx = prev_idx.min(matches.len() - 1);
+                    setup
+                        .prompt_history
+                        .get(matches[idx])
+                        .map(PromptHistoryId::from_entry)
+                }
             }
-            _ => 0,
+            _ => None,
         };
         if let Some(history) = self.prompt_history_mut() {
-            history.selected = history.selected.min(remaining.saturating_sub(1));
+            history.selected = next_selected;
             if let Some((shifted, between)) = adjusted_cursor {
                 let clamped = shifted.min(new_len);
                 history.editor.history_cursor = Some(if between {
@@ -6729,18 +6835,23 @@ impl PaletteState {
     fn move_picker_selection(&mut self, delta: isize) {
         let entries = self.entries();
         let (_, picker) = self.resolve_new_draft_and_picker(&entries);
-        let count = picker.as_ref().map_or(0, PickerView::selectable_count);
+        let Some(picker) = picker else {
+            return;
+        };
+        let count = picker.selectable_count();
         if count == 0 {
             return;
         }
-        if let Some(active) = self.field.as_mut() {
-            let next = active.selected.saturating_add_signed(delta).min(count - 1);
-            if next != active.selected {
-                active.selected = next;
-                active.touched = true;
-                self.preview_trigger = PreviewTrigger::PickerHighlight;
-                self.clear_transient_notice(true);
-            }
+        let current = picker.selected.unwrap_or(0);
+        let next = current.saturating_add_signed(delta).min(count - 1);
+        if next != current
+            && let Some(choice) = picker.choices.get(next).cloned()
+            && let Some(active) = self.field.as_mut()
+        {
+            active.selected = Some(choice);
+            active.touched = true;
+            self.preview_trigger = PreviewTrigger::PickerHighlight;
+            self.clear_transient_notice(true);
         }
     }
 
@@ -6854,30 +6965,33 @@ impl PaletteState {
             }
             (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
                 if let Some(ask) = self.launch_ask_mut() {
-                    ask.selected = ask.selected.saturating_sub(1);
+                    ask.selected = AskChoice::Decline;
                 }
                 KeyOutcome::Continue
             }
             (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
                 if let Some(ask) = self.launch_ask_mut() {
-                    ask.selected = (ask.selected + 1).min(1);
+                    ask.selected = AskChoice::Accept;
                 }
                 KeyOutcome::Continue
             }
             (KeyCode::Char('p' | 'k'), mods) if mods.contains(KeyModifiers::CONTROL) => {
                 if let Some(ask) = self.launch_ask_mut() {
-                    ask.selected = ask.selected.saturating_sub(1);
+                    ask.selected = AskChoice::Decline;
                 }
                 KeyOutcome::Continue
             }
             (KeyCode::Char('n' | 'j'), mods) if mods.contains(KeyModifiers::CONTROL) => {
                 if let Some(ask) = self.launch_ask_mut() {
-                    ask.selected = (ask.selected + 1).min(1);
+                    ask.selected = AskChoice::Accept;
                 }
                 KeyOutcome::Continue
             }
             (KeyCode::Enter, _) => {
-                if self.launch_ask().is_some_and(|ask| ask.selected == 1) {
+                if self
+                    .launch_ask()
+                    .is_some_and(|ask| ask.selected == AskChoice::Accept)
+                {
                     if self.ask_within_settle(now) {
                         return KeyOutcome::Continue;
                     }
@@ -6898,29 +7012,19 @@ impl PaletteState {
                 KeyOutcome::Continue
             }
             (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
-                if let Some(refused) = self.launch_refused_mut() {
-                    refused.selected = refused.selected.saturating_sub(1);
-                }
+                self.move_refused_selection(-1);
                 KeyOutcome::Continue
             }
             (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
-                if let Some(refused) = self.launch_refused_mut() {
-                    let max_idx = refused.options.len().saturating_sub(1);
-                    refused.selected = (refused.selected + 1).min(max_idx);
-                }
+                self.move_refused_selection(1);
                 KeyOutcome::Continue
             }
             (KeyCode::Char('p' | 'k'), mods) if mods.contains(KeyModifiers::CONTROL) => {
-                if let Some(refused) = self.launch_refused_mut() {
-                    refused.selected = refused.selected.saturating_sub(1);
-                }
+                self.move_refused_selection(-1);
                 KeyOutcome::Continue
             }
             (KeyCode::Char('n' | 'j'), mods) if mods.contains(KeyModifiers::CONTROL) => {
-                if let Some(refused) = self.launch_refused_mut() {
-                    let max_idx = refused.options.len().saturating_sub(1);
-                    refused.selected = (refused.selected + 1).min(max_idx);
-                }
+                self.move_refused_selection(1);
                 KeyOutcome::Continue
             }
             (KeyCode::Enter, _) => {
@@ -7427,6 +7531,21 @@ impl PaletteState {
         }
     }
 
+    fn move_refused_selection(&mut self, delta: isize) {
+        let Some(refused) = self.launch_refused_mut() else {
+            return;
+        };
+        let len = refused.options.len();
+        if len == 0 {
+            return;
+        }
+        let current = refused.selected_index();
+        let next = current.saturating_add_signed(delta).min(len - 1);
+        if next != current {
+            refused.selected = refused.options.get(next).cloned();
+        }
+    }
+
     fn move_continue_outcome(&mut self, delta: isize) {
         let Some(outcome) = self.continue_outcome_mut() else {
             return;
@@ -7435,9 +7554,10 @@ impl PaletteState {
         if len == 0 {
             return;
         }
-        let next = outcome.selected.saturating_add_signed(delta).min(len - 1);
-        if next != outcome.selected {
-            outcome.selected = next;
+        let current = outcome.selected_index();
+        let next = current.saturating_add_signed(delta).min(len - 1);
+        if next != current {
+            outcome.selected = outcome.report.seats.get(next).map(ContinueSeatOutcome::id);
             self.clear_notice();
         }
     }
@@ -7614,7 +7734,7 @@ impl PaletteState {
                     self.input_mode = InputMode::Typing;
                     if let Some(active) = self.field.as_mut() {
                         active.text.pop();
-                        active.selected = 0;
+                        active.selected = None;
                         active.scroll = 0;
                     }
                     self.preview_trigger = PreviewTrigger::PickerHighlight;
@@ -7626,7 +7746,7 @@ impl PaletteState {
                 self.input_mode = InputMode::Typing;
                 if let Some(active) = self.field.as_mut() {
                     active.text.clear();
-                    active.selected = 0;
+                    active.selected = None;
                     active.scroll = 0;
                 }
                 self.preview_trigger = PreviewTrigger::PickerHighlight;
@@ -7669,7 +7789,7 @@ impl PaletteState {
                 }
                 if let Some(active) = self.field.as_mut() {
                     active.text.push(ch);
-                    active.selected = 0;
+                    active.selected = None;
                     active.scroll = 0;
                     active.touched = true;
                 }
@@ -8184,12 +8304,13 @@ impl PaletteState {
         if count == 0 {
             return;
         }
-        if let Some(picker) = self.setting_picker.as_mut() {
-            let next = picker.selected.saturating_add_signed(delta).min(count - 1);
-            if next != picker.selected {
-                picker.selected = next;
-                self.clear_transient_notice(false);
-            }
+        let next = view.selected.saturating_add_signed(delta).min(count - 1);
+        if next != view.selected
+            && let Some(row) = view.rows.get(next)
+            && let Some(picker) = self.setting_picker.as_mut()
+        {
+            picker.selected = Some(row.value.clone());
+            self.clear_transient_notice(false);
         }
     }
 
@@ -8253,7 +8374,7 @@ impl PaletteState {
                     self.input_mode = InputMode::Typing;
                     if let Some(picker) = self.setting_picker.as_mut() {
                         picker.filter.pop();
-                        picker.selected = 0;
+                        picker.selected = None;
                         picker.scroll = 0;
                     }
                     self.clear_transient_notice(false);
@@ -8264,7 +8385,7 @@ impl PaletteState {
                 self.input_mode = InputMode::Typing;
                 if let Some(picker) = self.setting_picker.as_mut() {
                     picker.filter.clear();
-                    picker.selected = 0;
+                    picker.selected = None;
                     picker.scroll = 0;
                 }
                 self.clear_transient_notice(false);
@@ -8303,18 +8424,21 @@ impl PaletteState {
                         'j' => self.move_setting_picker_selection(1),
                         'k' => self.move_setting_picker_selection(-1),
                         'g' => {
-                            if let Some(picker) = self.setting_picker.as_mut() {
-                                picker.selected = 0;
+                            if let Some(view) = self.resolve_setting_picker()
+                                && let Some(first) = view.rows.first()
+                                && let Some(picker) = self.setting_picker.as_mut()
+                            {
+                                picker.selected = Some(first.value.clone());
                                 picker.scroll = 0;
                             }
                             self.clear_transient_notice(false);
                         }
                         'G' => {
                             if let Some(view) = self.resolve_setting_picker()
-                                && !view.rows.is_empty()
+                                && let Some(last) = view.rows.last()
                                 && let Some(picker) = self.setting_picker.as_mut()
                             {
-                                picker.selected = view.rows.len() - 1;
+                                picker.selected = Some(last.value.clone());
                             }
                             self.clear_transient_notice(false);
                         }
@@ -8332,7 +8456,7 @@ impl PaletteState {
                 }
                 if let Some(picker) = self.setting_picker.as_mut() {
                     picker.filter.push(ch);
-                    picker.selected = 0;
+                    picker.selected = None;
                     picker.scroll = 0;
                 }
                 self.clear_transient_notice(false);
@@ -8431,7 +8555,7 @@ impl PaletteState {
         match result.outcome {
             Ok(candidates) => {
                 field.completer_state = CompleterLoadState::Ready(candidates);
-                field.selected = 0;
+                field.selected = None;
                 field.scroll = 0;
             }
             Err(err) => {
@@ -8440,10 +8564,10 @@ impl PaletteState {
                 self.input_mode = InputMode::Typing;
             }
         }
-        if let Some(checked_idx) = self.checked_command_picker_index()
+        if let Some(checked_id) = self.checked_command_picker_id()
             && let Some(field) = self.command_field.as_mut()
         {
-            field.selected = checked_idx;
+            field.selected = Some(checked_id);
         }
         true
     }
@@ -8709,7 +8833,7 @@ impl PaletteState {
         }
     }
 
-    fn checked_command_picker_index(&self) -> Option<usize> {
+    fn checked_command_picker_id(&self) -> Option<CommandPickerOptionId> {
         let field = self.command_field.as_ref()?;
         let base_form = build_command_form(field.entry, &field.base_args, Some(&field.field_id), 4);
         let target_id = self
@@ -8722,7 +8846,12 @@ impl PaletteState {
             target_id.as_deref(),
             &base_form.hidden_options,
         );
-        picker.rows.iter().position(|opt| opt.checked)
+        picker
+            .rows
+            .iter()
+            .find(|opt| opt.checked)
+            .or_else(|| picker.rows.first())
+            .map(super::command_form::CommandPickerOption::id)
     }
 
     fn open_command_field_from_list(&mut self, forward: bool, now: Option<Instant>) {
@@ -8825,10 +8954,10 @@ impl PaletteState {
         let is_text = field.is_text_editor();
         self.command_field = Some(field);
         if !is_text
-            && let Some(checked_idx) = self.checked_command_picker_index()
+            && let Some(checked_id) = self.checked_command_picker_id()
             && let Some(active) = self.command_field.as_mut()
         {
-            active.selected = checked_idx;
+            active.selected = Some(checked_id);
         }
         self.input_mode = if is_text {
             InputMode::Typing
@@ -8871,13 +9000,14 @@ impl PaletteState {
         if count == 0 {
             return;
         }
-        if let Some(active) = self.command_field.as_mut() {
-            let next = active.selected.saturating_add_signed(delta).min(count - 1);
-            if next != active.selected {
-                active.selected = next;
-                active.touched = true;
-                self.clear_transient_notice(false);
-            }
+        let next = picker.selected.saturating_add_signed(delta).min(count - 1);
+        if next != picker.selected
+            && let Some(opt) = picker.rows.get(next)
+            && let Some(active) = self.command_field.as_mut()
+        {
+            active.selected = Some(opt.id());
+            active.touched = true;
+            self.clear_transient_notice(false);
         }
     }
 
@@ -8981,7 +9111,7 @@ impl PaletteState {
                         if let Some(field) = self.command_field.as_mut() {
                             field.editing_new_worktree = false;
                             field.text.clear();
-                            field.selected = 0;
+                            field.selected = None;
                             field.scroll = 0;
                             field.touched = false;
                         }
@@ -9068,7 +9198,7 @@ impl PaletteState {
                 target_id.as_deref(),
                 &base_form.hidden_options,
             );
-            if let Some(opt) = picker.rows.get(active.selected) {
+            if let Some(opt) = picker.selected_row() {
                 let updated = rewrite_command_argv(
                     active.entry,
                     &active.base_args,
@@ -9132,7 +9262,7 @@ impl PaletteState {
                     self.input_mode = InputMode::Typing;
                     if let Some(field) = self.command_field.as_mut() {
                         field.text.pop();
-                        field.selected = 0;
+                        field.selected = None;
                         field.scroll = 0;
                     }
                     self.clear_transient_notice(false);
@@ -9143,7 +9273,7 @@ impl PaletteState {
                 self.input_mode = InputMode::Typing;
                 if let Some(field) = self.command_field.as_mut() {
                     field.text.clear();
-                    field.selected = 0;
+                    field.selected = None;
                     field.scroll = 0;
                 }
                 self.clear_transient_notice(false);
@@ -9176,7 +9306,7 @@ impl PaletteState {
                     target_id.as_deref(),
                     &base_form.hidden_options,
                 );
-                let Some(opt) = picker.rows.get(active.selected) else {
+                let Some(opt) = picker.selected_row() else {
                     return KeyOutcome::Continue;
                 };
                 if matches!(active.kind, CommandPickerKind::MoreOptions) {
@@ -9220,7 +9350,7 @@ impl PaletteState {
                             self.input_mode = InputMode::Typing;
                             if let Some(field) = self.command_field.as_mut() {
                                 field.text.push(other);
-                                field.selected = 0;
+                                field.selected = None;
                                 field.scroll = 0;
                                 field.touched = true;
                             }
@@ -9230,7 +9360,7 @@ impl PaletteState {
                 } else {
                     if let Some(field) = self.command_field.as_mut() {
                         field.text.push(ch);
-                        field.selected = 0;
+                        field.selected = None;
                         field.scroll = 0;
                         field.touched = true;
                     }
