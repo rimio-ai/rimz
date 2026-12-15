@@ -945,3 +945,220 @@ fn panel_version_is_the_newest_reported_whichever_session_spoke_last() {
         Some("2.1.99")
     );
 }
+
+#[test]
+fn provider_panel_value_states_cover_every_class_plan_fact_and_version_rule() {
+    use crate::agents::{
+        ExtraCredits, ProviderPanelValue, ResetCredits, ValueState, WalletBalance,
+    };
+    use crate::store::snapshot::{ProviderPlan, RedeemForecast};
+    let now = jiff::Timestamp::UNIX_EPOCH;
+
+    let all_classes = [
+        ProviderPanelValue::Version,
+        ProviderPanelValue::Plan,
+        ProviderPanelValue::UsageWindows,
+        ProviderPanelValue::Credits,
+        ProviderPanelValue::SpendingStats,
+        ProviderPanelValue::ResetForecast,
+    ];
+    let bare_panel = |kind: &str| {
+        room(vec![agent(kind, "s1", AgentStatus::Idle, 10)])
+            .with_provider_aggregates(
+                &Default::default(),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &shown(&[kind]),
+            )
+            .providers
+            .into_iter()
+            .next()
+            .expect("panel")
+    };
+
+    for kind in ["droid", "hermes", "kiro", "minimax", "muse", "qoder"] {
+        let panel = bare_panel(kind);
+        assert_eq!(
+            all_classes.map(|class| panel.value_state(class, now)),
+            [
+                ValueState::Pending,
+                ValueState::Unsupported,
+                ValueState::Pending,
+                ValueState::Pending,
+                ValueState::Pending,
+                ValueState::Pending,
+            ],
+            "absent panel {kind}"
+        );
+    }
+
+    for kind in ["claude", "codex", "amp", "unknown-agent"] {
+        let panel = bare_panel(kind);
+        assert_eq!(
+            all_classes.map(|class| panel.value_state(class, now)),
+            [ValueState::Pending; 6],
+            "absent panel {kind}"
+        );
+    }
+
+    let mut overridden = bare_panel("droid");
+    overridden.metered = true;
+    overridden.version = Some("1.2.3".to_owned());
+    overridden.plan = Some(ProviderPlan {
+        tier: "pro".to_owned(),
+        name: None,
+    });
+    overridden.windows = vec![RateLimitWindow {
+        used_percentage: Some(30),
+        duration_mins: Some(300),
+        ..Default::default()
+    }];
+    overridden.extra_credits = Some(ExtraCredits::Unlimited);
+    overridden.spending = Some(std::sync::Arc::new(SpendTally::default()));
+    overridden.redeem_forecast = Some(RedeemForecast::Armed);
+    assert_eq!(
+        all_classes.map(|class| overridden.value_state(class, now)),
+        [ValueState::Reported; 6],
+        "stored values override unsupported"
+    );
+
+    let mut placeholder_windows = bare_panel("claude");
+    placeholder_windows.metered = true;
+    assert_eq!(placeholder_windows.window_placeholders, ["5h", "7d"]);
+    assert_eq!(
+        placeholder_windows.value_state(ProviderPanelValue::UsageWindows, now),
+        ValueState::Pending
+    );
+    placeholder_windows.windows = vec![RateLimitWindow {
+        duration_mins: Some(300),
+        used_percentage: None,
+        lifted: false,
+        ..Default::default()
+    }];
+    assert_eq!(
+        placeholder_windows.value_state(ProviderPanelValue::UsageWindows, now),
+        ValueState::Pending
+    );
+    placeholder_windows.windows[0].lifted = true;
+    assert_eq!(
+        placeholder_windows.value_state(ProviderPanelValue::UsageWindows, now),
+        ValueState::Reported
+    );
+
+    let mut unmetered_with_windows = bare_panel("claude");
+    unmetered_with_windows.metered = false;
+    unmetered_with_windows.windows = vec![RateLimitWindow {
+        duration_mins: Some(300),
+        used_percentage: Some(30),
+        lifted: false,
+        ..Default::default()
+    }];
+    assert_eq!(
+        unmetered_with_windows.value_state(ProviderPanelValue::UsageWindows, now),
+        ValueState::Pending
+    );
+
+    let mut lifted_and_unknown = bare_panel("claude");
+    lifted_and_unknown.metered = true;
+    lifted_and_unknown.windows = vec![
+        RateLimitWindow {
+            duration_mins: Some(300),
+            used_percentage: None,
+            lifted: true,
+            ..Default::default()
+        },
+        RateLimitWindow {
+            duration_mins: Some(10_080),
+            used_percentage: None,
+            lifted: false,
+            ..Default::default()
+        },
+    ];
+    assert_eq!(
+        lifted_and_unknown.value_state(ProviderPanelValue::UsageWindows, now),
+        ValueState::Pending
+    );
+
+    let mut credits = bare_panel("claude");
+    credits.extra_credits = Some(ExtraCredits::known(None, None, None));
+    assert_eq!(
+        credits.value_state(ProviderPanelValue::Credits, now),
+        ValueState::Pending
+    );
+    credits.extra_credits = Some(ExtraCredits::known(None, None, Some(50.0)));
+    assert_eq!(
+        credits.value_state(ProviderPanelValue::Credits, now),
+        ValueState::Pending
+    );
+    credits.extra_credits = Some(ExtraCredits::known(Some(12.0), None, None));
+    assert_eq!(
+        credits.value_state(ProviderPanelValue::Credits, now),
+        ValueState::Reported
+    );
+    credits.extra_credits = Some(ExtraCredits::Disabled);
+    assert_eq!(
+        credits.value_state(ProviderPanelValue::Credits, now),
+        ValueState::Reported
+    );
+    credits.extra_credits = None;
+    credits.reset_credits = Some(ResetCredits {
+        count: 0,
+        soonest_expiry: None,
+        expiries: Vec::new(),
+        effect: crate::agents::credits::RedeemEffect::RestartsWindow,
+        grants: Vec::new(),
+    });
+    assert_eq!(
+        credits.value_state(ProviderPanelValue::Credits, now),
+        ValueState::Pending
+    );
+    credits.reset_credits.as_mut().unwrap().count = 1;
+    assert_eq!(
+        credits.value_state(ProviderPanelValue::Credits, now),
+        ValueState::Reported
+    );
+    credits.reset_credits = None;
+    credits.balance = Some(Vec::new());
+    assert_eq!(
+        credits.value_state(ProviderPanelValue::Credits, now),
+        ValueState::Pending
+    );
+    credits.balance = Some(vec![WalletBalance {
+        currency: "USD".to_owned(),
+        amount: 10.0,
+        bonus: None,
+    }]);
+    assert_eq!(
+        credits.value_state(ProviderPanelValue::Credits, now),
+        ValueState::Reported
+    );
+
+    for kind in ["droid", "claude"] {
+        let expected_plan = bare_panel(kind).value_state(ProviderPanelValue::Plan, now);
+        for version in [None, Some("0.0.1"), Some("99.99.99"), Some("dev-build")] {
+            let mut panel = bare_panel(kind);
+            panel.version = version.map(str::to_owned);
+            assert_eq!(
+                panel.value_state(ProviderPanelValue::Plan, now),
+                expected_plan,
+                "{kind} version={version:?}"
+            );
+        }
+    }
+
+    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+    let mut plugin_panel = bare_panel("minimalbot");
+    assert_eq!(
+        plugin_panel.value_state(ProviderPanelValue::Plan, now),
+        ValueState::Pending
+    );
+    plugin_panel.plan = Some(ProviderPlan {
+        tier: "pro".to_owned(),
+        name: None,
+    });
+    assert_eq!(
+        plugin_panel.value_state(ProviderPanelValue::Plan, now),
+        ValueState::Reported
+    );
+}

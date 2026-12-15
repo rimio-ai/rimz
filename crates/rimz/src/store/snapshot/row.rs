@@ -318,8 +318,90 @@ impl SidebarRow {
         )
     }
 
+    pub(crate) fn display_reasoning(&self) -> Option<&str> {
+        let agent = self.as_agent()?;
+        let context = agent.context.as_ref();
+        context
+            .and_then(|context| context.effort.as_deref())
+            .filter(|effort| !effort.is_empty())
+            .or_else(|| agent.effort.as_deref().filter(|effort| !effort.is_empty()))
+            .or_else(|| {
+                (context.and_then(|context| context.thinking_enabled) == Some(true))
+                    .then_some("thinking")
+            })
+    }
+
+    pub(crate) fn has_empty_context_meter(&self, scale: ContextMeterScale) -> bool {
+        if self
+            .as_agent()
+            .is_some_and(|card| card.compacted_unmeasured)
+        {
+            return false;
+        }
+        self.context_meter(scale).is_empty()
+    }
+
+    pub(crate) fn has_active_cache(&self, scale: ContextMeterScale) -> bool {
+        self.as_agent()
+            .is_some_and(|agent| !agent.compacted_since_prompt)
+            && !self.has_empty_context_meter(scale)
+    }
+
     pub fn call_split(&self) -> Option<RowCallSplit> {
         self.as_agent().and_then(AgentCard::call_split)
+    }
+
+    pub(crate) fn card_value_state(
+        &self,
+        value: crate::agents::CardValue,
+        reported: bool,
+    ) -> crate::agents::ValueState {
+        if self.as_agent().is_none() {
+            return crate::agents::ValueState::Unsupported;
+        }
+        crate::agents::value_state_for_kind(
+            self.name.as_str(),
+            crate::agents::ValueClass::Card(value),
+            reported,
+        )
+    }
+
+    pub fn value_state(
+        &self,
+        value: crate::agents::CardValue,
+        now: Timestamp,
+    ) -> crate::agents::ValueState {
+        let Some(agent) = self.as_agent() else {
+            return crate::agents::ValueState::Unsupported;
+        };
+        let reported = match value {
+            crate::agents::CardValue::ContextGauge => {
+                self.context_meter(ContextMeterScale::Window).has_percent()
+            }
+            crate::agents::CardValue::ContextTokens => {
+                let fill = self.context_fill();
+                let session_usage = agent
+                    .context
+                    .as_ref()
+                    .and_then(|context| context.tokens.as_ref())
+                    .and_then(|tokens| tokens.session_usage.as_ref());
+                fill.is_some_and(|fill| fill.tokens().is_some() || fill.call().is_some())
+                    || session_usage.is_some()
+            }
+            crate::agents::CardValue::Model => self.display_model().is_some(),
+            crate::agents::CardValue::Effort => self.display_reasoning().is_some(),
+            crate::agents::CardValue::ContextWindow => agent.context_window().is_some(),
+            crate::agents::CardValue::Cost => agent.cost_usd().is_some(),
+            crate::agents::CardValue::Description => {
+                agent.open_ask().is_some()
+                    || !matches!(agent.description(now), CardDescription::None)
+            }
+            crate::agents::CardValue::CacheGuidance => {
+                self.has_active_cache(ContextMeterScale::Window)
+                    && agent.cache.is_some_and(|clock| !clock.assumed)
+            }
+        };
+        self.card_value_state(value, reported)
     }
 }
 
@@ -331,6 +413,19 @@ pub(crate) struct ContextMeterReading {
     pub(crate) percent: Option<u8>,
     pub(crate) precise_percent: Option<f64>,
     pub(crate) estimated_percent: Option<f64>,
+}
+
+impl ContextMeterReading {
+    pub(crate) fn has_percent(&self) -> bool {
+        self.percent.is_some() || self.precise_percent.is_some() || self.estimated_percent.is_some()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.precise_percent
+            .or(self.estimated_percent)
+            .unwrap_or_else(|| f64::from(self.percent.unwrap_or(0)))
+            == 0.0
+    }
 }
 
 /// A live agent pane the producer bound during the pane fold: a running agent
@@ -1560,6 +1655,26 @@ impl SidebarSubAgent {
             model,
             self.kind.as_str(),
         ))
+    }
+
+    pub(crate) fn display_effort(&self) -> Option<&str> {
+        self.effort.as_deref().filter(|effort| !effort.is_empty())
+    }
+
+    pub fn value_state(&self, value: crate::agents::SubAgentValue) -> crate::agents::ValueState {
+        let reported = match value {
+            crate::agents::SubAgentValue::Model => {
+                self.model.as_deref().is_some_and(|model| !model.is_empty())
+            }
+            crate::agents::SubAgentValue::Effort => self.display_effort().is_some(),
+            crate::agents::SubAgentValue::Tokens => self.tokens.is_some(),
+            crate::agents::SubAgentValue::Cost => self.cost_usd.is_some(),
+        };
+        crate::agents::value_state_for_kind(
+            self.kind.as_str(),
+            crate::agents::ValueClass::SubAgent(value),
+            reported,
+        )
     }
 }
 

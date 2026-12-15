@@ -2583,6 +2583,100 @@ impl AgentSpec {
             .iter()
             .find_map(|(tool, kind)| (*tool == name).then_some(*kind))
     }
+
+    pub fn may_supply(&self, class: ValueClass) -> bool {
+        match class {
+            ValueClass::Card(CardValue::ContextGauge | CardValue::ContextTokens) => !matches!(
+                self.capabilities.context_reading,
+                super::context::reading::ContextReadingShape::None
+            ),
+            ValueClass::Card(
+                CardValue::Model
+                | CardValue::Effort
+                | CardValue::ContextWindow
+                | CardValue::Cost
+                | CardValue::Description
+                | CardValue::CacheGuidance,
+            ) => true,
+            ValueClass::SubAgent(
+                SubAgentValue::Model
+                | SubAgentValue::Effort
+                | SubAgentValue::Tokens
+                | SubAgentValue::Cost,
+            ) => true,
+            ValueClass::Panel(ProviderPanelValue::Plan) => {
+                self.capabilities.account_login_surface
+                    || matches!(
+                        self.capabilities.context_reading,
+                        super::context::reading::ContextReadingShape::Uniform(
+                            super::context::reading::ChannelReadingShape::PluginWire
+                        )
+                    )
+            }
+            ValueClass::Panel(
+                ProviderPanelValue::Version
+                | ProviderPanelValue::UsageWindows
+                | ProviderPanelValue::Credits
+                | ProviderPanelValue::SpendingStats
+                | ProviderPanelValue::ResetForecast,
+            ) => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueState {
+    Unsupported,
+    Pending,
+    Reported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardValue {
+    ContextGauge,
+    ContextTokens,
+    Model,
+    Effort,
+    ContextWindow,
+    Cost,
+    Description,
+    CacheGuidance,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubAgentValue {
+    Model,
+    Effort,
+    Tokens,
+    Cost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderPanelValue {
+    Version,
+    Plan,
+    UsageWindows,
+    Credits,
+    SpendingStats,
+    ResetForecast,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueClass {
+    Card(CardValue),
+    SubAgent(SubAgentValue),
+    Panel(ProviderPanelValue),
+}
+
+pub fn value_state_for_kind(kind: &str, class: ValueClass, reported: bool) -> ValueState {
+    if reported {
+        return ValueState::Reported;
+    }
+    if super::registry::spec_by_kind(kind).is_none_or(|spec| spec.may_supply(class)) {
+        ValueState::Pending
+    } else {
+        ValueState::Unsupported
+    }
 }
 
 fn names_process(name: &str, pattern: &str) -> bool {

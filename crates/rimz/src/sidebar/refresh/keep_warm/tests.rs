@@ -740,3 +740,30 @@ fn a_published_horizon_holds_only_an_agent_the_pings_can_maintain() {
         "an infinite lifetime drops any hold and stamps an assumed display clock"
     );
 }
+
+#[test]
+fn projected_cache_clock_without_request_or_context_stays_pending() {
+    use crate::agents::{CardValue, ValueState};
+
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = RuntimePaths::under(
+        crate::WorkspaceId::from_project_root(dir.path()),
+        dir.path(),
+    )
+    .unwrap();
+    let mut snapshot = snapshot(&runtime, vec![agent("claude", "fresh-1", None, None)]);
+    project_cache_clocks(
+        &mut snapshot,
+        &KeepWarmCache::default(),
+        &HarnessConfig::default(),
+        &runtime,
+    );
+    let row = snapshot.rows().next().expect("claude row");
+    let clock = row.as_agent().unwrap().cache.expect("stamped cache clock");
+    assert!(!clock.assumed);
+    assert_eq!(clock.last_request_at, None);
+    assert_eq!(
+        row.value_state(CardValue::CacheGuidance, snapshot.now),
+        ValueState::Pending
+    );
+}

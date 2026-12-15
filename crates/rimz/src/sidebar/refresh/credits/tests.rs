@@ -3366,3 +3366,58 @@ fn sign_out_hides_cached_deepseek_balance_and_no_credentials_clears_cache() {
     );
     assert_eq!(signed_in.providers[0].balance, None);
 }
+
+#[test]
+fn api_key_credits_shell_without_spend_stays_pending() {
+    use std::collections::BTreeSet;
+
+    use crate::agents::{AgentAccount, ProviderPanelValue, ValueState};
+    let now = jiff::Timestamp::UNIX_EPOCH;
+
+    let (_dir, runtime) = runtime();
+    let key = LoginKey::default_for(crate::ids::AgentKind::new_unchecked("claude"));
+    let logins = BTreeSet::from([key.clone()]);
+    let probed = BTreeMap::from([(
+        key,
+        AgentAccount {
+            metered: Some(false),
+            ..Default::default()
+        },
+    )]);
+    let mut snapshot = SidebarSnapshot::build(
+        runtime.workspace_id.clone(),
+        Vec::new(),
+        jiff::Timestamp::UNIX_EPOCH,
+    );
+    snapshot.agents = vec![crate::testkit::agent_state(
+        "claude",
+        "s1",
+        jiff::Timestamp::UNIX_EPOCH,
+    )]
+    .into();
+    snapshot = snapshot.with_provider_aggregates(
+        &AccountsConfig::default(),
+        &probed,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &logins,
+    );
+    assert!(snapshot.providers[0].is_api_key());
+    assert_eq!(snapshot.providers[0].spending, None);
+
+    apply_credits_cache_with(
+        &mut snapshot,
+        &CreditsCache::default(),
+        &AccountsConfig::default(),
+        &RoomLoginSet::native(),
+        1_000,
+    );
+    assert_eq!(
+        snapshot.providers[0].extra_credits,
+        Some(ExtraCredits::known(None, None, None))
+    );
+    assert_eq!(
+        snapshot.providers[0].value_state(ProviderPanelValue::Credits, now),
+        ValueState::Pending
+    );
+}
