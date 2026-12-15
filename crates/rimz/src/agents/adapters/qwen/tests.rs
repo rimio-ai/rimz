@@ -363,10 +363,17 @@ fn maps_prompts_and_permission_requests_to_lifecycle_signals() {
             Some(label)
         );
     }
-    for (tool_name, kind) in [
-        ("ask_user_question", AskKind::Question),
-        ("exit_plan_mode", AskKind::PlanApproval),
-        ("run_shell_command", AskKind::Permission),
+    for (tool_name, kind, permission_tool) in [
+        ("ask_user_question", AskKind::Question, None),
+        ("exit_plan_mode", AskKind::PlanApproval, None),
+        (
+            "run_shell_command",
+            AskKind::Permission,
+            Some(crate::agent_activity::ToolUse {
+                name: "run_shell_command".to_owned(),
+                target: None,
+            }),
+        ),
     ] {
         assert_eq!(
             hook_signal(
@@ -381,6 +388,7 @@ fn maps_prompts_and_permission_requests_to_lifecycle_signals() {
                 detail: None,
                 native_key: None,
                 granted_mode: None,
+                permission_tool,
             }
         );
     }
@@ -397,6 +405,7 @@ fn maps_prompts_and_permission_requests_to_lifecycle_signals() {
             detail: None,
             native_key: Some("ask-1".to_owned()),
             granted_mode: None,
+            permission_tool: None,
         }
     );
     for (tool_name, kind, native_key) in [
@@ -422,6 +431,7 @@ fn maps_prompts_and_permission_requests_to_lifecycle_signals() {
                 detail: None,
                 native_key: native_key.map(ToOwned::to_owned),
                 granted_mode: None,
+                permission_tool: None,
             })
         );
     }
@@ -1636,4 +1646,28 @@ fn stop_occupancy_never_uses_output_inclusive_total_token_count() {
         }),
     );
     assert_eq!(without_input.usage.reading(), None);
+}
+
+#[test]
+fn permission_request_emits_permission_tool_with_target() {
+    use crate::agent_activity::ToolUse;
+
+    let decoded = hook_output(
+        &QwenAdapter,
+        "PermissionRequest",
+        &json!({
+            "session_id": "s1",
+            "cwd": "/repo",
+            "tool_name": "run_shell_command",
+            "tool_input": { "command": "cargo check" }
+        }),
+    );
+    assert_eq!(
+        decoded.permission_tool(),
+        Some(&ToolUse {
+            name: "run_shell_command".to_owned(),
+            target: Some("cargo check".to_owned()),
+        })
+    );
+    assert_eq!(decoded.ask_detail(), Some("run_shell_command: cargo check"));
 }

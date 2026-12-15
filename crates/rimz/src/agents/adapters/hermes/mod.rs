@@ -84,6 +84,7 @@ static HERMES_SPEC: AgentSpec = AgentSpec {
         observations: DecoderObservations {
             pre_tool_activity: true,
             current_tool: false,
+            permission_tool: false,
             plan_approval_ask: false,
             question_ask: true,
             queued_questions: false,
@@ -330,6 +331,7 @@ impl HookCapability for HermesAdapter {
                 native_key: optional_payload_string(extra, &["request_id"]),
                 extra_questions: 0,
                 granted_mode: None,
+                permission_tool: None,
             },
             "on_human_input_resolved" => LifecycleSignal::AskResolved {
                 native_key: optional_payload_string(extra, &["request_id"]),

@@ -620,6 +620,7 @@ fn client_snapshots_fold_status_without_resetting_turn_evidence() {
                     native_key: None,
                     since: ago(4),
                     granted_mode: None,
+                    permission_tool: None,
                 });
                 row.tool_calls.insert("bash".into(), 2);
                 row.background_shells.push(crate::agents::BackgroundShell {

@@ -1251,6 +1251,7 @@ fn waiting_dwell_starts_when_permission_review_becomes_visible() {
         native_key: None,
         since: at,
         granted_mode: None,
+        permission_tool: None,
     });
     let condition = WhenCondition {
         kind: watched.kind.clone(),

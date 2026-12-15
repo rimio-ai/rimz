@@ -494,6 +494,16 @@ impl HookOutput {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn permission_tool(&self) -> Option<&crate::agent_activity::ToolUse> {
+        match &self.lifecycle()?.signal {
+            LifecycleSignal::AwaitingInput {
+                permission_tool, ..
+            } => permission_tool.as_ref(),
+            _ => None,
+        }
+    }
+
     pub(super) fn observed_context(&self) -> Option<&ContextObservation> {
         self.event.facts.iter().find_map(|fact| match fact {
             CanonicalHookFact::Context(context) => Some(&**context),

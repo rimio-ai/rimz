@@ -12251,6 +12251,7 @@ fn tasks_default_rows_flag_trouble_and_full_adds_workflow_and_schedule_details()
                 extra_questions: 0,
                 native_key: None,
                 granted_mode: None,
+                permission_tool: None,
             },
             "Notification",
         );

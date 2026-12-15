@@ -132,6 +132,7 @@ static OPENCODE_DESCRIPTOR: AgentSpec = AgentSpec {
         observations: DecoderObservations {
             pre_tool_activity: true,
             current_tool: false,
+            permission_tool: true,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
@@ -1051,6 +1052,10 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
                 detail: parsed.title.clone(),
                 native_key: parsed.request_id.clone(),
                 granted_mode: None,
+                permission_tool: crate::agent_activity::ToolUse::from_name_and_patterns(
+                    parsed.tool_name.as_deref(),
+                    parsed.patterns.as_deref(),
+                ),
             }),
             "question_ask" => Some(LifecycleSignal::AwaitingInput {
                 extra_questions: 0,
@@ -1059,6 +1064,7 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
                 detail: parsed.title.clone(),
                 native_key: parsed.request_id.clone(),
                 granted_mode: None,
+                permission_tool: None,
             }),
             "chat_message" | "client_running" => {
                 Some(LifecycleSignal::TurnStarted { turn_id: None })
@@ -1071,6 +1077,7 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
                     detail: None,
                     native_key: None,
                     granted_mode: None,
+                    permission_tool: None,
                 })
             }
             "session_idle" => Some(LifecycleSignal::TurnEnded {

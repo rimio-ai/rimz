@@ -241,6 +241,7 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
         observations: DecoderObservations {
             pre_tool_activity: true,
             current_tool: true,
+            permission_tool: true,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: true,
@@ -2376,26 +2377,34 @@ fn map_codex_lifecycle_signal(
     plan_proposed: bool,
 ) -> Option<LifecycleSignal> {
     let errored = || stop_payload_errored(payload) || turn_error.is_some();
-    let awaiting = |kind| LifecycleSignal::AwaitingInput {
+    let awaiting = |kind, permission_tool| LifecycleSignal::AwaitingInput {
         extra_questions: 0,
         kind,
         ask_id: None,
         detail: None,
         native_key: None,
         granted_mode: None,
+        permission_tool,
     };
     Some(match hook {
         CodexHook::SessionStart(start) => start.source.session_start_compaction_echo(),
         CodexHook::SubagentStart(_) => LifecycleSignal::SubagentStarted,
         CodexHook::UserPromptSubmit(_) => LifecycleSignal::TurnStarted { turn_id: None },
         CodexHook::SubagentStop(_) => LifecycleSignal::SubagentStopped { errored: errored() },
-        CodexHook::Stop(_) if plan_proposed => awaiting(AskKind::PlanApproval),
+        CodexHook::Stop(_) if plan_proposed => awaiting(AskKind::PlanApproval, None),
         CodexHook::Stop(_) => LifecycleSignal::TurnEnded {
             errored: errored(),
             parked_on_background: false,
             turn_id: optional_payload_string(payload, &["turn_id"]),
         },
-        CodexHook::PermissionRequest(_) => awaiting(AskKind::Permission),
+        CodexHook::PermissionRequest(request) => awaiting(
+            AskKind::Permission,
+            crate::agent_activity::ToolUse::from_parts(
+                request.tool_name.as_deref(),
+                request.tool_input.as_ref(),
+                payload.get("cwd").and_then(Value::as_str),
+            ),
+        ),
         CodexHook::PostToolUse(tool) => LifecycleSignal::ToolUsed {
             effect: spec.tool_effect(payload),
             name: tool.tool_name.clone(),
@@ -2403,7 +2412,7 @@ fn map_codex_lifecycle_signal(
             turn_id: tool.common.turn_id.clone(),
         },
         CodexHook::PreToolUse(tool) => match spec.blocking_tool_kind(tool.tool_name.as_deref()) {
-            Some(kind) => awaiting(kind),
+            Some(kind) => awaiting(kind, None),
             None => LifecycleSignal::ToolUsed {
                 effect: ToolEffect::Observed,
                 name: None,

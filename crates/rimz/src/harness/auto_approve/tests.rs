@@ -29,6 +29,7 @@ fn claude_with_permission_ask(
         since,
         native_key: None,
         granted_mode: Some(PermissionMode::Auto),
+        permission_tool: None,
     });
     agent
 }

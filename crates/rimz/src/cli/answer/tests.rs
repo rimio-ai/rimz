@@ -126,6 +126,7 @@ fn ask_id_resolution_includes_waiting_subagents_in_every_scope() {
         native_key: Some("native-ask".to_owned()),
         since: now,
         granted_mode: None,
+        permission_tool: None,
     });
     let snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
         rimz::WorkspaceId::from_project_root(std::path::Path::new("/tmp/rimz-ask")),

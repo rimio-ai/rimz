@@ -1087,6 +1087,7 @@ fn same_second_lifecycle_state_is_accepted_without_replacing_turn_start() {
         native_key: None,
         since: ago(12),
         granted_mode: None,
+        permission_tool: None,
     });
     let mut current = observation("conversation-a", 30, Some(10), Some(30));
     current.kind = AgentKind::new_unchecked("antigravity");
@@ -1126,6 +1127,7 @@ fn exact_identity_only_codex_observation_preserves_hook_owned_wait() {
         native_key: None,
         since: waiting_since,
         granted_mode: None,
+        permission_tool: None,
     });
     let open_ask = durable.open_ask.clone();
 
@@ -1192,6 +1194,7 @@ fn identity_only_session_adopts_launch_identity_as_idle() {
         native_key: None,
         since: ago(5),
         granted_mode: None,
+        permission_tool: None,
     });
     let pane = pane("%1", "codex", "/repo/main");
     let snapshot = room(vec![provisional]).with_local_sessions(
@@ -1817,6 +1820,7 @@ fn hooked_deepseek_row_keeps_native_open_ask_within_flush_lag_and_yields_when_st
             native_key: Some("call-approve".to_owned()),
             since: ago(20),
             granted_mode: None,
+            permission_tool: None,
         });
         durable
     };
@@ -1981,6 +1985,7 @@ fn local_fold_not_newer_than_open_ask_preserves_antigravity_permission_ask() {
         native_key: None,
         since: ask_since,
         granted_mode: Some(PermissionMode::Auto),
+        permission_tool: None,
     };
     let mut durable = agent("antigravity", "conversation-a", AgentStatus::Waiting, 0)
         .worktree("/repo/main")

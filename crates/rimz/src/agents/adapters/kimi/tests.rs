@@ -310,24 +310,41 @@ fn native_questions_and_permissions_use_distinct_hooks() {
         "session_id":"s1",
         "tool_call_id":"t1",
         "tool_name":"ExitPlanMode",
+        "tool_input":{"command":"ignored"},
         "action":"Exit plan mode"
     });
+    let plan_decoded = hook_output(&KimiAdapter, "PermissionRequest", &plan_permission);
     assert!(matches!(
-        hook_signal(&KimiAdapter, "PermissionRequest", &plan_permission),
-        LifecycleSignal::AwaitingInput {
+        plan_decoded.lifecycle().map(|obs| &obs.signal),
+        Some(LifecycleSignal::AwaitingInput {
             kind: super::super::AskKind::PlanApproval,
+            permission_tool: None,
             ..
-        }
+        })
     ));
 
-    let permission =
-        json!({"session_id":"s1","tool_call_id":"t1","tool_name":"Bash","action":"Run tests"});
+    let permission = json!({
+        "session_id":"s1",
+        "cwd":"/repo",
+        "tool_call_id":"t1",
+        "tool_name":"Bash",
+        "tool_input":{"command":"cargo test"},
+        "action":"Run tests"
+    });
+    let perm_decoded = hook_output(&KimiAdapter, "PermissionRequest", &permission);
+    assert_eq!(
+        perm_decoded.permission_tool(),
+        Some(&crate::agent_activity::ToolUse {
+            name: "Bash".to_owned(),
+            target: Some("cargo test".to_owned()),
+        })
+    );
     assert!(matches!(
-        hook_signal(&KimiAdapter, "PermissionRequest", &permission),
-        LifecycleSignal::AwaitingInput {
+        perm_decoded.lifecycle().map(|obs| &obs.signal),
+        Some(LifecycleSignal::AwaitingInput {
             kind: super::super::AskKind::Permission,
             ..
-        }
+        })
     ));
     let keys = [
         hook_signal(&KimiAdapter, "PreToolUse", &question),

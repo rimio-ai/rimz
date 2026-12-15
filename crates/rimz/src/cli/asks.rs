@@ -573,6 +573,7 @@ mod tests {
                     native_key: None,
                     since: jiff::Timestamp::from_second(0).unwrap(),
                     granted_mode: None,
+                    permission_tool: None,
                 },
                 delivery: AskDelivery::Blocking,
                 context: None,

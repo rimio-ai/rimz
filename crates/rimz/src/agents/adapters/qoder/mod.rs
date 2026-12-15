@@ -101,6 +101,7 @@ static QODER_DESCRIPTOR: AgentSpec = AgentSpec {
         observations: DecoderObservations {
             pre_tool_activity: true,
             current_tool: false,
+            permission_tool: true,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
@@ -461,16 +462,23 @@ fn lifecycle(
             native_key: hook.tool_use_id.clone(),
             turn_id: None,
         },
-        "PermissionRequest" => LifecycleSignal::AwaitingInput {
-            extra_questions: 0,
-            kind: spec
+        "PermissionRequest" => {
+            let kind = spec
                 .blocking_tool_kind(hook.tool_name.as_deref())
-                .unwrap_or(AskKind::Permission),
-            ask_id: None,
-            detail: None,
-            native_key: hook.tool_use_id.clone(),
-            granted_mode: None,
-        },
+                .unwrap_or(AskKind::Permission);
+            let permission_tool = (kind == AskKind::Permission)
+                .then(|| crate::agent_activity::ToolUse::from_payload(payload))
+                .flatten();
+            LifecycleSignal::AwaitingInput {
+                extra_questions: 0,
+                kind,
+                ask_id: None,
+                detail: None,
+                native_key: hook.tool_use_id.clone(),
+                granted_mode: None,
+                permission_tool,
+            }
+        }
         "SubagentStart" => LifecycleSignal::SubagentStarted,
         "SubagentStop" => LifecycleSignal::SubagentStopped { errored: false },
         "PreCompact" => LifecycleSignal::Compacting,

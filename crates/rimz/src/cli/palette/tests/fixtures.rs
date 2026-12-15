@@ -3088,6 +3088,7 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         native_key: None,
         granted_mode: None,
         since: inbox_mins_ago(now, 4),
+        permission_tool: None,
     });
 
     let mut witty_card = AgentCard {
@@ -3778,6 +3779,7 @@ fn build_agents_inbox_child_asks() -> PaletteState {
         native_key: None,
         granted_mode: None,
         since: child_ask_at,
+        permission_tool: None,
     });
     std::sync::Arc::make_mut(&mut snap.agents).push(explore_agent);
 
@@ -7933,6 +7935,7 @@ fn build_mouse_stale_refresh() -> PaletteState {
         extra_questions: 0,
         native_key: None,
         granted_mode: None,
+        permission_tool: None,
         since: inbox_mins_ago(now, 15),
     });
     if let Some(pane_ref) = fresh_agent.pane.as_ref() {

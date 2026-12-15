@@ -127,6 +127,10 @@ impl HookCapability for OmpAdapter {
                     detail,
                     native_key,
                     granted_mode: None,
+                    permission_tool: (event == "tool_approval_requested"
+                        && kind == AskKind::Permission)
+                        .then(|| crate::agent_activity::ToolUse::name_only(tool_name))
+                        .flatten(),
                 })
             }
             "tool_execution_end" | "tool_approval_resolved" => Some(LifecycleSignal::ToolUsed {
@@ -411,6 +415,7 @@ static OMP_DESCRIPTOR: AgentSpec = AgentSpec {
         observations: definition::DecoderObservations {
             pre_tool_activity: true,
             current_tool: false,
+            permission_tool: true,
             plan_approval_ask: false,
             question_ask: true,
             queued_questions: false,

@@ -23,6 +23,7 @@ fn completed_permission_cell_projects_root_and_child_as_running() {
             native_key: None,
             since: ago(age),
             granted_mode: None,
+            permission_tool: None,
         });
         session.context = Some(crate::agents::AgentContext {
             permission_settle: Some(crate::agents::context::PermissionSettle {
@@ -90,6 +91,7 @@ fn turn_ending_capacity_error_releases_root_permission() {
         native_key: None,
         since: session.last_activity,
         granted_mode: None,
+        permission_tool: None,
     });
     let label = "Selected model is at capacity. Please try a different model.";
     session.context = Some(crate::agents::AgentContext {
@@ -129,6 +131,7 @@ fn codex_auto_permission_card_and_ladder_wait_for_review() {
             native_key: None,
             since: ago(age),
             granted_mode: None,
+            permission_tool: None,
         });
         let seed = crate::store::snapshot::AgentCard::from_agent(&session, epoch());
         assert_eq!(seed.status, expected, "seed at {age}s");
@@ -301,6 +304,7 @@ fn promoted_answered_wait_stalls_from_quiet_since() {
             native_key: None,
             since: ago(stall + 120),
             granted_mode: None,
+            permission_tool: None,
         });
         child.context = Some(crate::agents::AgentContext {
             permission_settle: Some(crate::agents::context::PermissionSettle {
@@ -375,6 +379,7 @@ fn promoted_unanswered_wait_stays_waiting() {
         native_key: None,
         since: ago(90),
         granted_mode: None,
+        permission_tool: None,
     });
 
     let mut silent_keyless = promoted_launched_child(
@@ -400,6 +405,7 @@ fn promoted_unanswered_wait_stays_waiting() {
         native_key: Some("call-1".to_owned()),
         since: ago(60),
         granted_mode: None,
+        permission_tool: None,
     });
 
     for (label, child) in [
@@ -435,6 +441,7 @@ fn parent_own_ask_and_pane_backed_child_ask_stay_separate() {
         native_key: None,
         since: ago(120),
         granted_mode: None,
+        permission_tool: None,
     });
 
     let mut child = child_state("parent", "child", AgentStatus::Waiting, 60).in_pane("%9");
@@ -449,6 +456,7 @@ fn parent_own_ask_and_pane_backed_child_ask_stay_separate() {
         native_key: None,
         since: ago(60),
         granted_mode: None,
+        permission_tool: None,
     });
 
     let snapshot = room_with_agent_panes(vec![parent, child]);

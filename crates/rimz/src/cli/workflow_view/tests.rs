@@ -2948,6 +2948,7 @@ fn render_new_facts_fixture_screens() -> RenderedFixtureScreens {
             detail: Some("Merge PR #2047 now or keep it draft?".into()),
             native_key: None,
             granted_mode: None,
+            permission_tool: None,
         },
     );
     live_ask.launch_id = Some(live_sid.clone());
@@ -3361,6 +3362,7 @@ fn open_team_step_reads_asking_seat_for_live_state_and_focus_while_keeping_leade
             detail: Some("Approve breaking API change?".into()),
             native_key: None,
             granted_mode: None,
+            permission_tool: None,
         },
     );
     rev_ask.launch_id = Some(rev_sid.clone());

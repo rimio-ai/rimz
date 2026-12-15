@@ -287,6 +287,7 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
         observations: DecoderObservations {
             pre_tool_activity: true,
             current_tool: false,
+            permission_tool: false,
             plan_approval_ask: false,
             question_ask: true,
             queued_questions: false,
@@ -716,6 +717,7 @@ impl crate::agents::capabilities::HookCapability for AntigravityAdapter {
                             extra_questions: 0,
                             native_key: session::pending_permission_ask_key(&agent_id, login_env),
                             granted_mode: statusline.permission_granted_mode(),
+                            permission_tool: None,
                         },
                     )
                 } else {

@@ -1185,6 +1185,7 @@ mod tests {
             native_key: None,
             since,
             granted_mode: None,
+            permission_tool: None,
         });
         for mode in [
             Some(PermissionMode::Auto),

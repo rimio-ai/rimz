@@ -4301,6 +4301,10 @@ fn hook_asks_decode_permission_plan_approval_question_and_survive_sibling_tools(
             extra_questions: 0,
             native_key: Some("call-approve".to_owned()),
             granted_mode: None,
+            permission_tool: Some(crate::agent_activity::ToolUse {
+                name: "bash".to_owned(),
+                target: None,
+            }),
         }
     );
 
@@ -4397,6 +4401,7 @@ fn hook_asks_decode_permission_plan_approval_question_and_survive_sibling_tools(
             extra_questions: 1,
             native_key: Some("q-1".to_owned()),
             granted_mode: None,
+            permission_tool: None,
         }
     );
 
@@ -4420,6 +4425,7 @@ fn hook_asks_decode_permission_plan_approval_question_and_survive_sibling_tools(
             extra_questions: 0,
             native_key: Some("plan-1".to_owned()),
             granted_mode: None,
+            permission_tool: None,
         }
     );
 

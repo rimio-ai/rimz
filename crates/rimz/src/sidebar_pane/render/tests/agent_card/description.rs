@@ -23,6 +23,7 @@ fn waiting_asker() -> AgentState {
         native_key: None,
         since: asker.last_activity,
         granted_mode: None,
+        permission_tool: None,
     });
     asker
 }

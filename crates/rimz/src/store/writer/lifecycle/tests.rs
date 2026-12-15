@@ -67,6 +67,7 @@ fn snapshot_replay_and_cacheless_fold_agree_on_the_transition() {
                 detail: None,
                 native_key: None,
                 granted_mode: None,
+                permission_tool: None,
             },
             false,
             AgentStatus::Waiting,
@@ -482,6 +483,7 @@ fn pre_tool_use_with_a_script_report_reaches_the_fold_and_a_plain_one_stays_drop
         extra_questions: 0,
         native_key: Some("repl_e3d5".to_owned()),
         granted_mode: None,
+        permission_tool: None,
     });
     script_asks.script_ask = true;
     append(&script_asks, "PreToolUse");
@@ -1118,6 +1120,7 @@ fn read_only_tool_uses_latest_durable_waiting_state() {
                 detail: None,
                 native_key: None,
                 granted_mode: None,
+                permission_tool: None,
             },
         ),
     ] {
@@ -2547,6 +2550,10 @@ fn unfinished_spawned_child_adopts_preserving_status_and_leaves_already_adopted_
         &[],
     );
     let waiting_ask_id = crate::ids::AskId::new();
+    let waiting_tool = crate::agent_activity::ToolUse {
+        name: "Bash".into(),
+        target: Some("cargo test".into()),
+    };
     append(
         "child-waiting",
         "PermissionRequest",
@@ -2557,6 +2564,7 @@ fn unfinished_spawned_child_adopts_preserving_status_and_leaves_already_adopted_
             extra_questions: 1,
             native_key: Some("tool_1".into()),
             granted_mode: None,
+            permission_tool: Some(waiting_tool.clone()),
         },
         &[],
     );
@@ -2675,6 +2683,7 @@ fn unfinished_spawned_child_adopts_preserving_status_and_leaves_already_adopted_
     assert_eq!(open_ask.detail.as_deref(), Some("approve shell"));
     assert_eq!(open_ask.extra_questions, 1);
     assert_eq!(open_ask.native_key.as_deref(), Some("tool_1"));
+    assert_eq!(open_ask.permission_tool, Some(waiting_tool));
 
     assert_eq!(row("child-idle").parent_agent_id.as_deref(), Some("parent"));
     assert_eq!(row("child-idle").status, AgentStatus::Idle);
@@ -2870,6 +2879,7 @@ fn parent_unparked_turn_end_closes_returned_children_and_leaves_unreturned_open(
             detail: None,
             native_key: None,
             granted_mode: None,
+            permission_tool: None,
         },
     );
     waiting.parent_agent_id = Some(AgentSessionId::from("parent"));
@@ -3356,6 +3366,7 @@ fn plan_lifecycle_events_matches_store_writer_for_primary_derived_and_side_event
             extra_questions: 0,
             native_key: Some("toolu_key".to_owned()),
             granted_mode: None,
+            permission_tool: None,
         },
     );
     parent_ask.pane_id = Some(pane.clone());

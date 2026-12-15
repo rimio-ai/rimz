@@ -65,7 +65,7 @@ fn observe(follower: &mut EventFollower, id: &str, signal: LifecycleSignal) -> L
     let FollowEvent::Lifecycle(event) = follower.fold(vec![envelope]).remove(0) else {
         panic!("lifecycle")
     };
-    event
+    *event
 }
 
 #[test]
@@ -123,6 +123,7 @@ fn a_recently_ended_agent_keeps_its_prior_status_on_return() {
                     detail: None,
                     native_key: None,
                     granted_mode: None,
+                    permission_tool: None,
                 },
                 AgentStatus::Waiting,
                 active_status,
@@ -275,6 +276,7 @@ fn snapshots_update_live_and_replayed_state_without_emitting_edges_or_changing_t
                             detail: None,
                             native_key: Some("call".into()),
                             granted_mode: None,
+                            permission_tool: None,
                         },
                         AgentStatus::Paused | AgentStatus::Sleeping => {
                             unreachable!("fixture uses durable lifecycle statuses")
@@ -564,6 +566,7 @@ fn adapter_ask_without_id_does_not_hold_a_sibling_tool_waiting() {
             detail: None,
             native_key: Some("ask-call".to_owned()),
             granted_mode: None,
+            permission_tool: None,
         },
     );
     append(

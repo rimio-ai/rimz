@@ -18,6 +18,8 @@ pub(super) struct OpencodeHookPayload {
     pub parent_session_id: Option<String>,
     pub prompt: Option<String>,
     pub title: Option<String>,
+    pub tool_name: Option<String>,
+    pub patterns: Option<Vec<String>>,
     pub reply: Option<String>,
     pub answers: Option<Vec<Vec<String>>>,
     pub plan_proposed: Option<bool>,

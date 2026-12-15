@@ -173,6 +173,7 @@ exit 0"#,
                 ask_id: Some(ask_id.clone()),
                 native_key: None,
                 granted_mode: (kind == AskKind::Permission).then_some(PermissionMode::Auto),
+                permission_tool: None,
             },
         );
         obs.pane_id = Some(self.pane_id.clone());
@@ -865,6 +866,7 @@ fn auto_approve_restarts_parent_clock_only_from_its_own_pane_not_a_waiting_child
             ask_id: Some(AskId::parse("ask_00000000000000c5").unwrap()),
             native_key: None,
             granted_mode: None,
+            permission_tool: None,
         },
     ] {
         let mut obs = AgentLifecycleObservation::new(Some("sess-child".into()), signal);

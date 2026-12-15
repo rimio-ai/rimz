@@ -251,6 +251,7 @@ mod tests {
             native_key: None,
             since: agent.last_activity,
             granted_mode: None,
+            permission_tool: None,
         });
         if asynchronous {
             let open = agent.open_ask.take().unwrap();
@@ -287,6 +288,7 @@ mod tests {
             native_key: Some("prompt-1".to_owned()),
             since: agent.last_activity,
             granted_mode: None,
+            permission_tool: None,
         });
         let ask = read_open_ask(&paths, &agent, None).unwrap().unwrap();
         assert_eq!(ask.route, AskRoute::Pane);
@@ -345,6 +347,7 @@ mod tests {
             native_key: Some("ui_prompt:1".to_owned()),
             since: agent.last_activity,
             granted_mode: None,
+            permission_tool: None,
         });
         let ask = read_open_ask(&paths, &agent, None).unwrap().unwrap();
         assert_eq!(ask.route, AskRoute::Shell);
@@ -376,6 +379,7 @@ mod tests {
                     native_key: None,
                     since: now,
                     granted_mode: None,
+                    permission_tool: None,
                 });
                 let mut blocking_entry = crate::transcript::TranscriptEntry::new(
                     now,

@@ -181,6 +181,7 @@ pub(super) fn seed_popup_cards(
                 extra_questions: 0,
                 native_key: None,
                 granted_mode: None,
+                permission_tool: None,
             };
             store
                 .append_event(&EventEnvelope::agent_lifecycle(

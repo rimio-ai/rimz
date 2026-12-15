@@ -359,7 +359,7 @@ impl EventFollower {
             {
                 transition.next.status = AgentStatus::Idle;
             }
-            events.push(FollowEvent::Lifecycle(LifecycleEvent::new(
+            events.push(FollowEvent::Lifecycle(Box::new(LifecycleEvent::new(
                 envelope.event_id.clone(),
                 envelope.timestamp,
                 envelope.workspace_id.clone(),
@@ -370,7 +370,7 @@ impl EventFollower {
                 observation.signal.clone(),
                 prior.map(|state| state.lifecycle.status),
                 transition,
-            )));
+            ))));
             let open_ask_key = match &observation.signal {
                 LifecycleSignal::AwaitingInput {
                     ask_id: Some(_),
@@ -447,7 +447,7 @@ fn open_ask_key(agent: &AgentState) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum FollowEvent {
-    Lifecycle(LifecycleEvent),
+    Lifecycle(Box<LifecycleEvent>),
     Signal(SignalEvent),
 }
 

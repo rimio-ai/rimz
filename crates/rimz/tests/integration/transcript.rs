@@ -516,6 +516,7 @@ fn agents_show_ambiguity_excludes_ended_matches() {
                     detail: Some("Which strategy?".into()),
                     native_key: None,
                     granted_mode: None,
+                    permission_tool: None,
                 }
             } else {
                 rimz::agents::LifecycleSignal::TurnStarted { turn_id: None }

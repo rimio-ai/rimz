@@ -1248,6 +1248,7 @@ fn interrupt_stop_case(
                 detail: None,
                 native_key: None,
                 granted_mode: None,
+                permission_tool: None,
             },
             |_| {},
         );
@@ -1343,6 +1344,7 @@ fn deadline_stop_trace(kind: &str, waiting: bool) -> (Env, Vec<String>) {
                 detail: None,
                 native_key: None,
                 granted_mode: None,
+                permission_tool: None,
             },
             |_| {},
         );
@@ -1677,6 +1679,7 @@ fn a_prompt_raised_during_the_stop_wait_holds_only_an_unforced_interrupt() {
                     detail: None,
                     native_key: None,
                     granted_mode: None,
+                    permission_tool: None,
                 },
                 |_| {},
             );
@@ -1867,6 +1870,7 @@ fn open_permission_prompt(env: &Env, kind: &str) {
             detail: None,
             native_key: None,
             granted_mode: None,
+            permission_tool: None,
         },
         |_| {},
     );
@@ -2056,6 +2060,7 @@ fn auto_review_permission_refuses_steer_and_interrupt_with_review_wording() {
                 detail: Some("shell: cargo test".to_owned()),
                 native_key: None,
                 granted_mode: None,
+                permission_tool: None,
             },
             |observation| observation.launch.mode = Some(rimz::agents::PermissionMode::Auto),
         );
@@ -21105,6 +21110,7 @@ fn push_pending_agent_ask(env: &Env, session_id: &str) {
             detail: None,
             native_key: None,
             granted_mode: None,
+            permission_tool: None,
         },
     );
     env.store()

@@ -218,6 +218,7 @@ impl CanonicalEvent {
                         detail: detail.clone(),
                         native_key: None,
                         granted_mode: None,
+                        permission_tool: None,
                     }),
                     questions,
                     ask_detail: detail,

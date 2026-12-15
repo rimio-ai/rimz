@@ -62,6 +62,7 @@ fn terminal_disposition_table_pins_every_signal() {
                 detail: None,
                 native_key: None,
                 granted_mode: None,
+                permission_tool: None,
             },
             None,
         ),
@@ -1308,6 +1309,7 @@ fn lifecycle_wire_tags_and_legacy_defaults_are_stable() {
                 detail: None,
                 native_key: None,
                 granted_mode: None,
+                permission_tool: None,
             },
             "awaiting_input",
         ),
@@ -1763,4 +1765,142 @@ fn manual_compaction_keeps_parked_row_running_and_rests_other_running_phases() {
             state(AgentStatus::Running, TurnPhase::Parked, false),
         );
     }
+}
+
+#[test]
+fn permission_tool_constructors_normalize_and_filter_targets() {
+    use crate::agent_activity::ToolUse;
+    use serde_json::json;
+
+    assert_eq!(
+        ToolUse::from_parts(
+            Some("Bash"),
+            Some(&json!({"command": "  cargo\n  test  "})),
+            Some("/repo"),
+        ),
+        Some(ToolUse {
+            name: "Bash".to_owned(),
+            target: Some("cargo test".to_owned()),
+        })
+    );
+    assert_eq!(
+        ToolUse::from_payload(&json!({
+            "tool_name": "Edit",
+            "tool_input": {"file_path": "/repo/src/lib.rs"},
+            "cwd": "/repo",
+        })),
+        Some(ToolUse {
+            name: "Edit".to_owned(),
+            target: Some("src/lib.rs".to_owned()),
+        })
+    );
+    assert_eq!(
+        ToolUse::from_parts(Some("Read"), Some(&json!({})), None),
+        Some(ToolUse {
+            name: "Read".to_owned(),
+            target: None,
+        })
+    );
+    assert_eq!(
+        ToolUse::from_parts(
+            Some("mcp_custom"),
+            Some(&json!({"opaque": 42, "flag": true})),
+            None,
+        ),
+        Some(ToolUse {
+            name: "mcp_custom".to_owned(),
+            target: None,
+        }),
+        "unknown JSON object input must not render as a compact JSON target"
+    );
+    assert_eq!(
+        ToolUse::from_parts(Some("   "), Some(&json!({"command": "ls"})), None),
+        None
+    );
+    assert_eq!(
+        ToolUse::from_name_and_patterns(
+            Some("edit"),
+            Some(&[
+                "  src/a.rs\x07 ".to_owned(),
+                "".to_owned(),
+                "src/b.rs\x1b".to_owned()
+            ]),
+        ),
+        Some(ToolUse {
+            name: "edit".to_owned(),
+            target: Some("src/a.rs, src/b.rs".to_owned()),
+        })
+    );
+    assert_eq!(
+        ToolUse::from_name_and_patterns(Some("bash"), Some(&[])),
+        Some(ToolUse {
+            name: "bash".to_owned(),
+            target: None,
+        })
+    );
+    assert_eq!(
+        ToolUse::name_only(Some("  bash\x07  ")),
+        Some(ToolUse {
+            name: "bash".to_owned(),
+            target: None,
+        })
+    );
+    assert_eq!(ToolUse::name_only(Some("   ")), None);
+}
+
+#[test]
+fn awaiting_input_permission_tool_serde_roundtrip_and_legacy_compat() {
+    use crate::agent_activity::ToolUse;
+
+    let bare = LifecycleSignal::AwaitingInput {
+        extra_questions: 0,
+        kind: AskKind::Permission,
+        ask_id: None,
+        detail: None,
+        native_key: None,
+        granted_mode: None,
+        permission_tool: None,
+    };
+    let bare_wire = serde_json::to_value(&bare).unwrap();
+    assert!(bare_wire.get("permission_tool").is_none());
+
+    let legacy_decoded: LifecycleSignal = serde_json::from_value(serde_json::json!({
+        "signal": "awaiting_input",
+        "kind": "permission",
+    }))
+    .unwrap();
+    assert_eq!(legacy_decoded, bare);
+
+    let with_tool = LifecycleSignal::AwaitingInput {
+        extra_questions: 0,
+        kind: AskKind::Permission,
+        ask_id: None,
+        detail: Some("Bash: cargo test".to_owned()),
+        native_key: Some("toolu_1".to_owned()),
+        granted_mode: None,
+        permission_tool: Some(ToolUse {
+            name: "Bash".to_owned(),
+            target: Some("cargo test".to_owned()),
+        }),
+    };
+    let wire = serde_json::to_value(&with_tool).unwrap();
+    assert_eq!(
+        wire["permission_tool"],
+        serde_json::json!({ "name": "Bash", "target": "cargo test" })
+    );
+    assert_eq!(
+        serde_json::from_value::<LifecycleSignal>(wire).unwrap(),
+        with_tool
+    );
+
+    let tool_only = ToolUse {
+        name: "bash".to_owned(),
+        target: None,
+    };
+    let tool_only_wire = serde_json::to_value(&tool_only).unwrap();
+    assert!(tool_only_wire.get("target").is_none());
+    assert_eq!(
+        serde_json::from_value::<ToolUse>(tool_only_wire).unwrap(),
+        tool_only
+    );
 }

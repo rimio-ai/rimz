@@ -49,6 +49,8 @@ pub struct OpenAsk {
     /// RimZ's permission modes, or on older snapshots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub granted_mode: Option<crate::agents::PermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_tool: Option<ToolUse>,
     pub since: Timestamp,
 }
 
@@ -1238,6 +1240,7 @@ pub(crate) fn project_display(
     overlay_raised_at: &mut Option<Timestamp>,
     ask_detail: &mut Option<String>,
     extra_questions: &mut usize,
+    permission_tool: &mut Option<ToolUse>,
     delegated_wait_slot: &mut Option<DelegatedWait>,
     context: Option<&AgentContext>,
     last_activity: Timestamp,
@@ -1322,6 +1325,7 @@ pub(crate) fn project_display(
         projected = Waiting;
         *ask_detail = ask.detail();
         *extra_questions = 0;
+        *permission_tool = None;
         *overlay_raised_at = Some(agent.raised_ask_overlay_at(ask));
     }
     if let Some(wait) = delegated_wait
@@ -1332,6 +1336,7 @@ pub(crate) fn project_display(
         *turn_error_label = None;
         *ask_detail = None;
         *extra_questions = 0;
+        *permission_tool = None;
         *overlay_raised_at = None;
         *delegated_wait_slot = Some(DelegatedWait {
             own_turn_running,
@@ -3403,6 +3408,7 @@ impl AgentState {
                         detail: Some(ask.detail.clone()),
                         native_key: Some(ask.native_key.clone()),
                         granted_mode: None,
+                        permission_tool: None,
                         since: ask.since,
                     },
                     AskDelivery::Async,
@@ -3421,6 +3427,7 @@ impl AgentState {
                                 detail: ask.detail(),
                                 native_key: None,
                                 granted_mode: None,
+                                permission_tool: None,
                                 since: ask.since(),
                             },
                             AskDelivery::Raised,

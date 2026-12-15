@@ -364,6 +364,7 @@ mod tests {
                     detail: None,
                     native_key: None,
                     granted_mode: None,
+                    permission_tool: None,
                 },
                 Some(ActiveTimeOp::Stop),
             ),

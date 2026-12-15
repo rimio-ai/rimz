@@ -1604,6 +1604,7 @@ fn turn_ended_waiting_permission_only_nudges_auto_mode() {
             native_key: None,
             since: agent.last_activity,
             granted_mode: None,
+            permission_tool: None,
         });
         agent
             .context
