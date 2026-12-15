@@ -7,6 +7,7 @@ use rimz::tui::text_area::{TextArea, TextAreaStyle};
 use unicode_width::UnicodeWidthStr;
 
 use super::model::{InputMode, PaletteState};
+use super::mouse::{FrameHits, ListRowHit, RowHitId};
 use super::ui::{PaletteTheme, put_char, put_str, put_truncated, render_scroll_gutter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +130,7 @@ pub(super) fn render_prompt_editor(
     editor: &mut PromptEditorState,
     meta: &EditorRenderMeta<'_>,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     if area.height == 0 || area.width < 4 {
         return;
@@ -163,6 +165,7 @@ pub(super) fn render_prompt_editor(
     }
     let text_rect = Rect::new(area.x + 1, area.y + 1, text_w, text_h);
     editor.last_wrap_width = text_rect.width.max(1);
+    hits.prompt_text_rect = Some(text_rect);
 
     let cursor_style = meta
         .show_cursor
@@ -231,6 +234,7 @@ pub(super) fn render_prompt_history(
     entries: &[PromptEntry],
     now: Timestamp,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     if area.height == 0 || area.width < 4 {
         return;
@@ -308,6 +312,11 @@ pub(super) fn render_prompt_history(
             theme.muted()
         };
         let entry = &entries[entry_idx];
+        hits.list_rows.push(ListRowHit {
+            y,
+            columns: area.x..area.right(),
+            id: RowHitId::PromptHistory(PromptHistoryId::from_entry(entry)),
+        });
         let age = rimz::theme::fmt::age_short(entry.at, now);
         let right_text = format!("→ {}  {age}", entry.to);
         let right_w = UnicodeWidthStr::width(right_text.as_str());

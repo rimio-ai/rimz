@@ -1666,17 +1666,30 @@ pub(crate) fn render_state_buffer(
     height: u16,
     no_color: bool,
 ) -> Buffer {
+    render_state_buffer_at(state, width, height, no_color, None, false)
+}
+
+pub(crate) fn render_state_buffer_at(
+    state: &mut PaletteState,
+    width: u16,
+    height: u16,
+    no_color: bool,
+    now: Option<Instant>,
+    user_input: bool,
+) -> Buffer {
     let mut config = ThemeConfig::default();
     if let Some(scheme) = state.preview_theme_scheme() {
         config.scheme = Some(scheme);
     }
     let theme = PaletteTheme::resolve(&config, true, no_color);
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    let mut outcome = crate::cli::palette::ui::RenderOutcome::default();
     terminal
         .draw(|frame| {
-            render(frame, state, &theme);
+            outcome = render(frame, state, &theme);
         })
         .unwrap();
+    state.commit_frame_hits(outcome.hits, now, user_input);
     terminal.backend().buffer().clone()
 }
 

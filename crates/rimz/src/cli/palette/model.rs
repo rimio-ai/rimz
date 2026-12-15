@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
-use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEvent};
 use rimz::address::closed::{ClosedAgent, ClosedBlock, ClosedClock, Reopen};
 use rimz::address::{
     AddressContext, ChannelOrigin, addressable_agents, agent_handle, resolve_many,
@@ -71,6 +71,7 @@ use super::launch::{
     push_catalog_aliases, recent_display, recent_entry_id, resolve_cwd_path, root_checkout_name,
     same_path, split_new_query, worktree_flag_text,
 };
+use super::mouse::FrameHits;
 use super::new_draft::{
     CachedWorktreeClass, DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary,
     LaunchingVerb, NewDraftView, OwnedPlace, PreviewKey, PreviewOutcome, PreviewRequest,
@@ -2676,6 +2677,7 @@ pub(super) struct PaletteState {
     burst_capture: Option<BurstCapture>,
     now: Timestamp,
     initial_selection_pending: bool,
+    frame_hits: FrameHits,
 }
 
 impl PaletteState {
@@ -2741,7 +2743,78 @@ impl PaletteState {
             burst_capture: None,
             now: Timestamp::now(),
             initial_selection_pending: matches!(mode, Mode::Cards | Mode::Commands | Mode::New),
+            frame_hits: FrameHits::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn frame_hits(&self) -> &FrameHits {
+        &self.frame_hits
+    }
+
+    pub(super) fn commit_frame_hits(
+        &mut self,
+        hits: FrameHits,
+        _now: Option<Instant>,
+        _user_input: bool,
+    ) {
+        self.frame_hits = hits;
+    }
+
+    pub(super) fn clear_frame_hits(&mut self) {
+        self.frame_hits = FrameHits::default();
+    }
+
+    pub(super) fn handle_event(
+        &mut self,
+        event: Event,
+        page_size: usize,
+        now: Option<Instant>,
+    ) -> Option<KeyOutcome> {
+        match event {
+            Event::Resize(_, _) => {
+                self.clear_frame_hits();
+                None
+            }
+            Event::Paste(text) => {
+                self.handle_paste(&text);
+                None
+            }
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                let busy_without_ask = self.is_busy_without_ask();
+                let was_checking = self.is_checking();
+                let ask_before = self
+                    .launch_ask()
+                    .map(|ask| (ask.selected, ask.pending_accept_at));
+                let outcome = self.handle_key_at(key.code, key.modifiers, page_size, now);
+                if outcome == KeyOutcome::Continue {
+                    if busy_without_ask && was_checking == self.is_checking() {
+                        return None;
+                    }
+                    if let Some(before) = ask_before
+                        && self
+                            .launch_ask()
+                            .is_some_and(|ask| (ask.selected, ask.pending_accept_at) == before)
+                    {
+                        return None;
+                    }
+                }
+                Some(outcome)
+            }
+            Event::Mouse(mouse) => self.handle_mouse_at(mouse, page_size, now),
+            _ => None,
+        }
+    }
+
+    fn handle_mouse_at(
+        &mut self,
+        mouse: MouseEvent,
+        _page_size: usize,
+        _now: Option<Instant>,
+    ) -> Option<KeyOutcome> {
+        let _ = self.frame_hits.hit_at(mouse.column, mouse.row);
+        let _ = self.frame_hits.wheel_zone_at(mouse.column, mouse.row);
+        None
     }
 
     pub(super) fn takeover(&self) -> Option<&BodyTakeover> {
@@ -3960,6 +4033,11 @@ impl PaletteState {
             self.launch_exec,
             LaunchExecState::Launching(_) | LaunchExecState::WaitingFocus(_)
         )
+    }
+
+    pub(super) fn is_busy_without_ask(&self) -> bool {
+        self.launch_ask().is_none()
+            && (self.is_launching() || self.is_act_running() || self.is_checking())
     }
 
     pub(super) fn is_waiting_continue_focus(&self) -> bool {

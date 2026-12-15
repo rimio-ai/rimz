@@ -6,6 +6,7 @@ mod list;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::time::Duration;
 
 use ratatui::Frame;
@@ -29,6 +30,7 @@ use super::model::{
     Entry, InputMode, LaunchAskState, ListMessage, NewRowRef, NoticeTone, PaletteState,
     RefusalOption, RowStatusHead,
 };
+use super::mouse::{BreadcrumbHit, BreadcrumbTarget, FrameHits, TabHit, WheelZone, WheelZoneKind};
 use super::new_draft::{NewDraftView, PREVIEW_FAILED_TAIL, PreviewRequest, PreviewViewState};
 use super::picker::{FormField, PickerView};
 use super::settings::{SettingPickerView, crumb_label};
@@ -353,14 +355,20 @@ pub(super) struct FrameView<'a> {
     pub(super) list_message: Option<&'a ListMessage>,
 }
 
+#[derive(Default)]
+pub(super) struct RenderOutcome {
+    pub(super) preview_needed: Vec<PreviewRequest>,
+    pub(super) hits: FrameHits,
+}
+
 pub(super) fn render(
     frame: &mut Frame<'_>,
     state: &mut PaletteState,
     theme: &PaletteTheme,
-) -> Vec<PreviewRequest> {
+) -> RenderOutcome {
     let area = frame.area();
     if area.is_empty() {
-        return Vec::new();
+        return RenderOutcome::default();
     }
     let buf = frame.buffer_mut();
     let full_width_takeover = state
@@ -368,7 +376,7 @@ pub(super) fn render(
         .is_some_and(super::model::BodyTakeover::is_full_width);
     let Some(layout) = FrameLayout::compute_with_takeover(area, full_width_takeover) else {
         render_too_small(buf, area, theme);
-        return Vec::new();
+        return RenderOutcome::default();
     };
 
     let entries = state.entries();
@@ -391,8 +399,9 @@ pub(super) fn render(
         setting_picker: setting_picker.as_ref(),
         list_message: list_message.as_ref(),
     };
-    render_tabs(buf, area, state, theme);
-    render_input(buf, area, state, &view, theme);
+    let mut hits = FrameHits::for_area(area);
+    render_tabs(buf, area, state, theme, &mut hits);
+    render_input(buf, area, state, &view, theme, &mut hits);
 
     if layout.has_top_rule {
         render_horizontal_rule(
@@ -406,18 +415,47 @@ pub(super) fn render(
         );
     }
 
+    let mut list_wheel_active = false;
     if let Some(output) = state.output_view_mut() {
         super::output::render_output_view(buf, layout.list_area, output, theme);
+        hits.wheel_zones.push(WheelZone {
+            rect: layout.list_area,
+            kind: WheelZoneKind::OutputView,
+        });
     } else if let Some(plan) = state.plan_view_mut() {
         super::plan::render_plan_view(buf, layout.list_area, plan, theme);
+        hits.wheel_zones.push(WheelZone {
+            rect: layout.list_area,
+            kind: WheelZoneKind::PlanView,
+        });
     } else if let Some(ask) = state.launch_ask_mut() {
-        list::render_launch_ask(buf, layout.list_area, ask, theme);
+        list::render_launch_ask(buf, layout.list_area, ask, theme, &mut hits);
+        hits.wheel_zones.push(WheelZone {
+            rect: layout.list_area,
+            kind: WheelZoneKind::List,
+        });
+        list_wheel_active = true;
     } else if let Some(refused) = state.launch_refused_mut() {
-        list::render_launch_refused(buf, layout.list_area, refused, theme);
+        list::render_launch_refused(buf, layout.list_area, refused, theme, &mut hits);
+        hits.wheel_zones.push(WheelZone {
+            rect: layout.list_area,
+            kind: WheelZoneKind::List,
+        });
+        list_wheel_active = true;
     } else if let Some(outcome) = state.continue_outcome_mut() {
-        list::render_continue_outcome(buf, layout.list_area, outcome, theme);
+        list::render_continue_outcome(buf, layout.list_area, outcome, theme, &mut hits);
+        hits.wheel_zones.push(WheelZone {
+            rect: layout.list_area,
+            kind: WheelZoneKind::List,
+        });
+        list_wheel_active = true;
     } else if let Some(actions) = state.card_actions() {
-        list::render_card_actions(buf, layout.list_area, actions, theme);
+        list::render_card_actions(buf, layout.list_area, actions, theme, &mut hits);
+        hits.wheel_zones.push(WheelZone {
+            rect: layout.list_area,
+            kind: WheelZoneKind::List,
+        });
+        list_wheel_active = true;
     } else if state.prompt_editor().is_some() {
         let profile_name = state
             .selected_new_row(view.entries)
@@ -445,8 +483,19 @@ pub(super) fn render(
             large: layout.large,
         };
         if let Some(editor) = state.prompt_editor_mut() {
-            super::prompt_editor::render_prompt_editor(buf, layout.list_area, editor, &meta, theme);
+            super::prompt_editor::render_prompt_editor(
+                buf,
+                layout.list_area,
+                editor,
+                &meta,
+                theme,
+                &mut hits,
+            );
         }
+        hits.wheel_zones.push(WheelZone {
+            rect: layout.list_area,
+            kind: WheelZoneKind::PromptEditor,
+        });
     } else if state.prompt_history().is_some() {
         let (entries_hist, now) = state
             .launch_setup()
@@ -460,10 +509,31 @@ pub(super) fn render(
                 &entries_hist,
                 now,
                 theme,
+                &mut hits,
             );
         }
+        hits.wheel_zones.push(WheelZone {
+            rect: layout.list_area,
+            kind: WheelZoneKind::List,
+        });
+        list_wheel_active = true;
     } else {
-        list::render_list(buf, layout.list_area, state, &view, area.width <= 60, theme);
+        list::render_list(
+            buf,
+            layout.list_area,
+            state,
+            &view,
+            area.width <= 60,
+            theme,
+            &mut hits,
+        );
+        if !(state.mode() == Mode::New && state.launch_state().is_loading()) {
+            hits.wheel_zones.push(WheelZone {
+                rect: layout.list_area,
+                kind: WheelZoneKind::List,
+            });
+            list_wheel_active = true;
+        }
     }
 
     if let (Some(sep_x), Some(details_area)) = (layout.sep_x, layout.details_area) {
@@ -471,7 +541,13 @@ pub(super) fn render(
         for y in layout.list_area.y..layout.bottom_y {
             put_char(buf, sep_x, y, '│', rule_style);
         }
-        details::render_details_pane(buf, details_area, state, &view, theme);
+        details::render_details_pane(buf, details_area, state, &view, theme, &mut hits);
+        if list_wheel_active {
+            hits.wheel_zones.push(WheelZone {
+                rect: details_area,
+                kind: WheelZoneKind::List,
+            });
+        }
     }
 
     if let Some(notice) = state.active_notice_with_draft_and_picker(
@@ -515,13 +591,14 @@ pub(super) fn render(
             theme,
         );
     } else if !full_width_takeover {
-        details::render_strip(
-            buf,
-            Rect::new(area.x, layout.bottom_y, area.width, 1),
-            state,
-            &view,
-            theme,
-        );
+        let strip_area = Rect::new(area.x, layout.bottom_y, area.width, 1);
+        details::render_strip(buf, strip_area, state, &view, theme, &mut hits);
+        if list_wheel_active {
+            hits.wheel_zones.push(WheelZone {
+                rect: strip_area,
+                kind: WheelZoneKind::List,
+            });
+        }
     }
 
     render_footer(
@@ -533,9 +610,12 @@ pub(super) fn render(
         &view,
         theme,
     );
-    new_draft
-        .map(|draft| draft.preview_needed)
-        .unwrap_or_default()
+    RenderOutcome {
+        preview_needed: new_draft
+            .map(|draft| draft.preview_needed)
+            .unwrap_or_default(),
+        hits,
+    }
 }
 
 fn render_too_small(buf: &mut Buffer, area: Rect, theme: &PaletteTheme) {
@@ -554,26 +634,40 @@ fn render_too_small(buf: &mut Buffer, area: Rect, theme: &PaletteTheme) {
     }
 }
 
-fn render_tabs(buf: &mut Buffer, area: Rect, state: &PaletteState, theme: &PaletteTheme) {
-    let active_idx = match state.mode() {
-        Mode::Cards => 0,
-        Mode::New => 1,
-        Mode::Commands => 2,
-        Mode::Keys => 3,
-    };
-    let tabs = ["Agents", "+ New", "> Commands", "? Keys"];
+fn render_tabs(
+    buf: &mut Buffer,
+    area: Rect,
+    state: &PaletteState,
+    theme: &PaletteTheme,
+    hits: &mut FrameHits,
+) {
+    let active_mode = state.mode();
+    let tabs = [
+        (Mode::Cards, "Agents"),
+        (Mode::New, "+ New"),
+        (Mode::Commands, "> Commands"),
+        (Mode::Keys, "? Keys"),
+    ];
     let mut x = area.x + 1;
     let y = area.y;
-    for (idx, label) in tabs.iter().enumerate() {
+    for (idx, (mode, label)) in tabs.into_iter().enumerate() {
         if idx > 0 {
             x += 1;
         }
-        let (text, style) = if idx == active_idx {
+        let start_x = x;
+        let (text, style) = if mode == active_mode {
             (format!("[{label}]"), theme.active_tab())
         } else {
             (format!(" {label} "), theme.muted())
         };
         x = put_str(buf, x, y, area.right(), &text, style);
+        if x > start_x + 1 {
+            hits.tabs.push(TabHit {
+                y,
+                columns: start_x..x,
+                mode,
+            });
+        }
     }
     let room = state.session();
     let room_w = UnicodeWidthStr::width(room);
@@ -589,10 +683,17 @@ fn render_input(
     state: &mut PaletteState,
     view: &FrameView<'_>,
     theme: &PaletteTheme,
+    hits: &mut FrameHits,
 ) {
     let y = area.y + 1;
     if let Some(output) = state.output_view() {
-        super::output::render_output_input(buf, Rect::new(area.x, y, area.width, 1), output, theme);
+        super::output::render_output_input(
+            buf,
+            Rect::new(area.x, y, area.width, 1),
+            output,
+            theme,
+            hits,
+        );
         return;
     }
     if let Some(actions) = state.card_actions() {
@@ -601,7 +702,7 @@ fn render_input(
         let right_x = area.right().saturating_sub((count_w + 1) as u16);
         put_str(buf, right_x, y, area.right(), &count_text, theme.muted());
         let left_limit = right_x.saturating_sub(1);
-        let x = render_query_breadcrumb(
+        let (x, parent_span) = render_query_breadcrumb(
             buf,
             area.x + 1,
             y,
@@ -612,6 +713,13 @@ fn render_input(
             1,
             theme,
         );
+        if let Some(columns) = parent_span {
+            hits.breadcrumbs.push(BreadcrumbHit {
+                y,
+                columns,
+                target: BreadcrumbTarget::CloseCardActions,
+            });
+        }
         if x < left_limit {
             put_char(buf, x, y, '█', theme.body());
         }
@@ -628,7 +736,7 @@ fn render_input(
         } else {
             "continue"
         };
-        render_query_breadcrumb(
+        let (_, parent_span) = render_query_breadcrumb(
             buf,
             area.x + 1,
             y,
@@ -639,12 +747,19 @@ fn render_input(
             0,
             theme,
         );
+        if let Some(columns) = parent_span {
+            hits.breadcrumbs.push(BreadcrumbHit {
+                y,
+                columns,
+                target: BreadcrumbTarget::CloseContinueOutcome,
+            });
+        }
         return;
     }
     if state.plan_view().is_some() {
         let left_limit = area.right().saturating_sub(1);
         let query_body = state.query.strip_prefix('+').unwrap_or("").trim();
-        render_query_breadcrumb(
+        let (_, parent_span) = render_query_breadcrumb(
             buf,
             area.x + 1,
             y,
@@ -655,12 +770,19 @@ fn render_input(
             0,
             theme,
         );
+        if let Some(columns) = parent_span {
+            hits.breadcrumbs.push(BreadcrumbHit {
+                y,
+                columns,
+                target: BreadcrumbTarget::ClosePlan,
+            });
+        }
         return;
     }
     if state.prompt_editor().is_some() {
         let left_limit = area.right().saturating_sub(1);
         let query_body = state.query.strip_prefix('+').unwrap_or("").trim();
-        render_query_breadcrumb(
+        let (_, parent_span) = render_query_breadcrumb(
             buf,
             area.x + 1,
             y,
@@ -671,6 +793,13 @@ fn render_input(
             0,
             theme,
         );
+        if let Some(columns) = parent_span {
+            hits.breadcrumbs.push(BreadcrumbHit {
+                y,
+                columns,
+                target: BreadcrumbTarget::ClosePromptEditor,
+            });
+        }
         return;
     }
     if let Some(history) = state.prompt_history() {
@@ -686,16 +815,40 @@ fn render_input(
         let query_body = state.query.strip_prefix('+').unwrap_or("").trim();
         let avail = usize::from(left_limit.saturating_sub(area.x + 1));
         let min_input = if avail >= 32 { 10 } else { 6 }.min(avail);
-        let x = render_query_breadcrumb(
+        let tail_w = UnicodeWidthStr::width("prompt › history: ");
+        let (prompt_start, parent_span) = render_query_breadcrumb(
             buf,
             area.x + 1,
             y,
             left_limit,
             "+",
             query_body,
-            "prompt › history: ",
-            min_input,
+            "",
+            min_input + tail_w,
             theme,
+        );
+        if let Some(columns) = parent_span {
+            hits.breadcrumbs.push(BreadcrumbHit {
+                y,
+                columns,
+                target: BreadcrumbTarget::ClosePromptHistoryToList,
+            });
+        }
+        let prompt_end = put_str(buf, prompt_start, y, left_limit, "prompt", theme.muted());
+        if prompt_end > prompt_start {
+            hits.breadcrumbs.push(BreadcrumbHit {
+                y,
+                columns: prompt_start..prompt_end,
+                target: BreadcrumbTarget::ClosePromptHistoryToEditor,
+            });
+        }
+        let x = put_str(
+            buf,
+            prompt_end,
+            y,
+            left_limit,
+            " › history: ",
+            theme.muted(),
         );
         let field_avail = usize::from(left_limit.saturating_sub(x));
         let text_budget = field_avail.saturating_sub(1);
@@ -783,7 +936,7 @@ fn render_input(
         let field_label = format!("{}: ", crumb_label(sp.setting));
         let avail = usize::from(left_limit.saturating_sub(x));
         let min_input = if avail >= 32 { 12 } else { 6 }.min(avail);
-        x = render_query_breadcrumb(
+        let (after_crumb, parent_span) = render_query_breadcrumb(
             buf,
             x,
             y,
@@ -794,6 +947,17 @@ fn render_input(
             min_input,
             theme,
         );
+        if let Some(columns) = parent_span {
+            hits.breadcrumbs.push(BreadcrumbHit {
+                y,
+                columns,
+                target: BreadcrumbTarget::CloseSettingPicker,
+            });
+        }
+        x = after_crumb;
+        if !launching && left_limit > x {
+            hits.input_field = Some(Rect::new(x, y, left_limit - x, 1));
+        }
         let field_avail = usize::from(left_limit.saturating_sub(x));
         let typing = !launching && state.input_mode == InputMode::Typing;
         let text_style = if navigating {
@@ -819,7 +983,7 @@ fn render_input(
         let field_label = format!("{}: ", cmd_field.field_id.breadcrumb_label(cmd_field.entry));
         let avail = usize::from(left_limit.saturating_sub(x));
         let min_input = if avail >= 32 { 12 } else { 6 }.min(avail);
-        x = render_query_breadcrumb(
+        let (after_crumb, parent_span) = render_query_breadcrumb(
             buf,
             x,
             y,
@@ -830,6 +994,17 @@ fn render_input(
             min_input,
             theme,
         );
+        if let Some(columns) = parent_span {
+            hits.breadcrumbs.push(BreadcrumbHit {
+                y,
+                columns,
+                target: BreadcrumbTarget::CloseCommandField,
+            });
+        }
+        x = after_crumb;
+        if !launching && left_limit > x {
+            hits.input_field = Some(Rect::new(x, y, left_limit - x, 1));
+        }
         let field_avail = usize::from(left_limit.saturating_sub(x));
         let typing = !launching && (active_cmd_text || state.input_mode == InputMode::Typing);
         let text_style = if navigating {
@@ -855,7 +1030,7 @@ fn render_input(
         let field_label = format!("{}: ", kind.label());
         let avail = usize::from(left_limit.saturating_sub(x));
         let min_input = if avail >= 32 { 12 } else { 6 }.min(avail);
-        x = render_query_breadcrumb(
+        let (after_crumb, parent_span) = render_query_breadcrumb(
             buf,
             x,
             y,
@@ -866,6 +1041,17 @@ fn render_input(
             min_input,
             theme,
         );
+        if let Some(columns) = parent_span {
+            hits.breadcrumbs.push(BreadcrumbHit {
+                y,
+                columns,
+                target: BreadcrumbTarget::CloseNewField,
+            });
+        }
+        x = after_crumb;
+        if !launching && left_limit > x {
+            hits.input_field = Some(Rect::new(x, y, left_limit - x, 1));
+        }
 
         let field_avail = usize::from(left_limit.saturating_sub(x));
         let typing = !launching && (kind.is_text() || state.input_mode == InputMode::Typing);
@@ -887,6 +1073,10 @@ fn render_input(
             }
         }
         return;
+    }
+
+    if !launching && left_limit > x {
+        hits.input_field = Some(Rect::new(x, y, left_limit - x, 1));
     }
 
     let mode_sigil = state.input_sigil();
@@ -975,7 +1165,7 @@ pub(super) fn put_scrolled_text(
 )]
 pub(super) fn render_query_breadcrumb(
     buf: &mut Buffer,
-    mut x: u16,
+    x: u16,
     y: u16,
     left_limit: u16,
     sigil: &str,
@@ -983,38 +1173,50 @@ pub(super) fn render_query_breadcrumb(
     crumb: &str,
     min_tail: usize,
     theme: &PaletteTheme,
-) -> u16 {
+) -> (u16, Option<Range<u16>>) {
+    let start_x = x;
+    let mut cur_x = x;
+    let mut sigil_end = x;
     if !sigil.is_empty() {
-        x = put_str(buf, x, y, left_limit, sigil, theme.accent());
-        x = put_str(buf, x, y, left_limit, " ", theme.body());
+        cur_x = put_str(buf, cur_x, y, left_limit, sigil, theme.accent());
+        sigil_end = cur_x;
+        cur_x = put_str(buf, cur_x, y, left_limit, " ", theme.body());
     }
-    let avail = usize::from(left_limit.saturating_sub(x));
+    let avail = usize::from(left_limit.saturating_sub(cur_x));
     let crumb_w = UnicodeWidthStr::width(crumb);
-    if !query_body.is_empty() {
+    let parent_end = if !query_body.is_empty() {
         let query_w = UnicodeWidthStr::width(query_body);
         if query_w + 3 + crumb_w + min_tail <= avail {
-            x = put_str(buf, x, y, left_limit, query_body, theme.muted());
-            x = put_str(buf, x, y, left_limit, " ", theme.faint());
-            x = put_str(buf, x, y, left_limit, "›", theme.faint());
-            x = put_str(buf, x, y, left_limit, " ", theme.faint());
+            cur_x = put_str(buf, cur_x, y, left_limit, query_body, theme.muted());
+            let end = cur_x;
+            cur_x = put_str(buf, cur_x, y, left_limit, " ", theme.faint());
+            cur_x = put_str(buf, cur_x, y, left_limit, "›", theme.faint());
+            cur_x = put_str(buf, cur_x, y, left_limit, " ", theme.faint());
+            end
         } else {
             let q_budget = avail.saturating_sub(3 + crumb_w + min_tail);
             if q_budget >= 3 {
                 let cut = format!("{}…", cut_to_width(query_body.chars(), q_budget - 1));
-                x = put_str(buf, x, y, left_limit, &cut, theme.muted());
-                x = put_str(buf, x, y, left_limit, " ", theme.faint());
-                x = put_str(buf, x, y, left_limit, "›", theme.faint());
-                x = put_str(buf, x, y, left_limit, " ", theme.faint());
+                cur_x = put_str(buf, cur_x, y, left_limit, &cut, theme.muted());
+                let end = cur_x;
+                cur_x = put_str(buf, cur_x, y, left_limit, " ", theme.faint());
+                cur_x = put_str(buf, cur_x, y, left_limit, "›", theme.faint());
+                cur_x = put_str(buf, cur_x, y, left_limit, " ", theme.faint());
+                end
             } else {
-                x = put_str(buf, x, y, left_limit, "›", theme.faint());
-                x = put_str(buf, x, y, left_limit, " ", theme.faint());
+                cur_x = put_str(buf, cur_x, y, left_limit, "›", theme.faint());
+                cur_x = put_str(buf, cur_x, y, left_limit, " ", theme.faint());
+                sigil_end
             }
         }
     } else {
-        x = put_str(buf, x, y, left_limit, "›", theme.faint());
-        x = put_str(buf, x, y, left_limit, " ", theme.faint());
-    }
-    put_str(buf, x, y, left_limit, crumb, theme.muted())
+        cur_x = put_str(buf, cur_x, y, left_limit, "›", theme.faint());
+        cur_x = put_str(buf, cur_x, y, left_limit, " ", theme.faint());
+        sigil_end
+    };
+    let end_x = put_str(buf, cur_x, y, left_limit, crumb, theme.muted());
+    let parent_span = (parent_end > start_x).then_some(start_x..parent_end);
+    (end_x, parent_span)
 }
 
 pub(super) fn render_scroll_gutter(

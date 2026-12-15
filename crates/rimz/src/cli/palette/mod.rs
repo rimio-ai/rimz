@@ -6,6 +6,7 @@ mod commands;
 mod keys;
 mod launch;
 mod model;
+mod mouse;
 mod new_draft;
 mod output;
 mod picker;
@@ -76,7 +77,7 @@ use output::{
 };
 use plan::{ExplainChildOutcome, RunningExplain};
 use settings::PendingSettingWrite;
-use ui::{PaletteTheme, render};
+use ui::{PaletteTheme, RenderOutcome, render};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const EVENT_POLL: Duration = Duration::from_millis(250);
@@ -852,6 +853,7 @@ fn spawn_launch_in_frame(
 
 struct LoopDriver {
     dirty: bool,
+    dirty_from_input: bool,
     first_frame_drawn: bool,
     page_size: usize,
     body_width: usize,
@@ -863,6 +865,7 @@ impl LoopDriver {
     fn new(defer_first_refresh: bool, next_refresh: Instant) -> Self {
         Self {
             dirty: true,
+            dirty_from_input: false,
             first_frame_drawn: false,
             page_size: 1,
             body_width: 78,
@@ -978,6 +981,7 @@ impl LoopDriver {
         }
     }
 
+    #[cfg(test)]
     fn draw_if_dirty<B: Backend>(
         &mut self,
         terminal: &mut Terminal<B>,
@@ -987,22 +991,38 @@ impl LoopDriver {
     where
         B::Error: std::error::Error + Send + Sync + 'static,
     {
+        self.draw_if_dirty_at(terminal, state, theme, None)
+    }
+
+    fn draw_if_dirty_at<B: Backend>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        state: &mut PaletteState,
+        theme: &PaletteTheme,
+        now: Option<Instant>,
+    ) -> Result<(bool, Vec<PreviewRequest>)>
+    where
+        B::Error: std::error::Error + Send + Sync + 'static,
+    {
         if !self.dirty {
             return Ok((false, Vec::new()));
         }
-        let mut preview_needed = Vec::new();
+        let mut outcome = RenderOutcome::default();
         terminal.draw(|frame| {
             self.page_size = ui::body_height(frame.area());
             self.body_width = ui::body_width(frame.area());
-            preview_needed = render(frame, state, theme);
+            outcome = render(frame, state, theme);
         })?;
+        let from_input = self.dirty_from_input;
         self.dirty = false;
+        self.dirty_from_input = false;
+        state.commit_frame_hits(outcome.hits, now, from_input);
         if !self.first_frame_drawn {
             self.first_frame_drawn = true;
             #[cfg(feature = "testkit")]
             record_palette_first_frame();
         }
-        Ok((true, preview_needed))
+        Ok((true, outcome.preview_needed))
     }
 
     fn start_closed_if_ready<T>(
@@ -1048,22 +1068,19 @@ impl LoopDriver {
         state: &mut PaletteState,
         now: Option<Instant>,
     ) -> Option<KeyOutcome> {
-        match event {
-            Some(Event::Resize(_, _)) => {
-                self.dirty = true;
-                None
-            }
-            Some(Event::Paste(text)) => {
-                state.handle_paste(&text);
-                self.dirty = true;
-                None
-            }
-            Some(Event::Key(key)) if key.kind != KeyEventKind::Release => {
-                self.dirty = true;
-                Some(state.handle_key_at(key.code, key.modifiers, self.page_size, now))
-            }
-            _ => None,
+        let event = event?;
+        let is_resize = matches!(event, Event::Resize(_, _));
+        let is_paste = matches!(event, Event::Paste(_));
+        let ignore_paste_dirty =
+            is_paste && (state.is_busy_without_ask() || state.launch_ask().is_some());
+        let outcome = state.handle_event(event, self.page_size, now);
+        if is_resize {
+            self.dirty = true;
+        } else if (is_paste && !ignore_paste_dirty) || outcome.is_some() {
+            self.dirty = true;
+            self.dirty_from_input = true;
         }
+        outcome
     }
 }
 
@@ -1338,7 +1355,7 @@ fn run_terminal(
             &saved_theme
         };
         let (drew, preview_needed) =
-            driver.draw_if_dirty(&mut terminal, &mut state, active_theme)?;
+            driver.draw_if_dirty_at(&mut terminal, &mut state, active_theme, Some(now))?;
         if driver.defer_first_refresh {
             driver.defer_first_refresh = false;
             let (changed, snapshot) = refresh(&mut state, &mut reader, ctx);
