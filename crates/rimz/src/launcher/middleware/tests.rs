@@ -1816,6 +1816,7 @@ fn ctx_agents_exposes_list_json_rows_without_content_fields() {
         since: now - jiff::SignedDuration::from_secs(15),
         extra_questions: 0,
         permission_tool: None,
+        plan_excerpt: None,
     });
     root_agent.pending_waits = vec![crate::agents::state::PendingWait {
         name: "secret-wait".to_owned(),

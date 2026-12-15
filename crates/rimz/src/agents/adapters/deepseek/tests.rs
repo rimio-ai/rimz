@@ -4305,6 +4305,7 @@ fn hook_asks_decode_permission_plan_approval_question_and_survive_sibling_tools(
                 name: "bash".to_owned(),
                 target: None,
             }),
+            plan_excerpt: None,
         }
     );
 
@@ -4402,6 +4403,7 @@ fn hook_asks_decode_permission_plan_approval_question_and_survive_sibling_tools(
             native_key: Some("q-1".to_owned()),
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         }
     );
 
@@ -4426,6 +4428,7 @@ fn hook_asks_decode_permission_plan_approval_question_and_survive_sibling_tools(
             native_key: Some("plan-1".to_owned()),
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         }
     );
 

@@ -415,6 +415,7 @@ fn card_open_ask_round_trips_and_follows_display_status() {
         since: now,
         granted_mode: None,
         permission_tool: None,
+        plan_excerpt: None,
     });
     let card = AgentCard::from_agent(&agent, now);
     assert_eq!(
@@ -2061,6 +2062,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         CardValue::QueuedQuestion,
         CardValue::CurrentTool,
         CardValue::PermissionTool,
+        CardValue::PlanBody,
     ];
     let bare_row = |kind: &str| SidebarRow {
         id: format!("agent:{kind}"),
@@ -2094,6 +2096,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Unsupported,
             ValueState::Unsupported,
             ValueState::Unsupported,
+            ValueState::Unsupported,
         ],
         "absent amp"
     );
@@ -2112,6 +2115,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Unsupported,
             ValueState::Unsupported,
             ValueState::Pending,
+            ValueState::Unsupported,
         ],
         "absent qoder"
     );
@@ -2133,6 +2137,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
                 ValueState::Unsupported,
                 ValueState::Pending,
                 ValueState::Pending,
+                ValueState::Unsupported,
             ],
             "absent {kind}"
         );
@@ -2152,6 +2157,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Unsupported,
             ValueState::Pending,
             ValueState::Pending,
+            ValueState::Pending,
         ],
         "absent claude"
     );
@@ -2161,7 +2167,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         let row = bare_row(kind);
         assert_eq!(
             all_classes.map(|class| row.value_state(class, now)),
-            [ValueState::Pending; 11],
+            [ValueState::Pending; 12],
             "absent {kind}"
         );
     }
@@ -2207,6 +2213,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Reported,
             ValueState::Reported,
             ValueState::Reported,
+            ValueState::Unsupported,
             ValueState::Unsupported,
         ],
         "stored running values override unsupported"
@@ -2529,7 +2536,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
     process.card = RowCard::Process(ProcessCard::default());
     assert_eq!(
         all_classes.map(|class| process.value_state(class, now)),
-        [ValueState::Unsupported; 11]
+        [ValueState::Unsupported; 12]
     );
 }
 
@@ -2793,6 +2800,7 @@ fn card_permission_tool_gates_auto_review_and_round_trips() {
         since: now,
         granted_mode: None,
         permission_tool: Some(sample_tool()),
+        plan_excerpt: None,
     });
     let card = AgentCard::from_agent(&waiting_agent, now);
     assert_eq!(card.permission_tool(), Some(&sample_tool()));
@@ -2827,6 +2835,143 @@ fn card_permission_tool_gates_auto_review_and_round_trips() {
         AgentCard::from_agent(&question, now).permission_tool,
         None,
         "non-permission ask must not surface permission_tool"
+    );
+}
+
+#[test]
+fn card_plan_excerpt_projects_three_states_and_round_trips() {
+    use crate::agents::{AskKind, CardValue, OpenAsk, ValueState};
+
+    let now = row_time();
+    let make_row = |kind: &str, status: AgentStatus, plan: Option<&str>| SidebarRow {
+        id: format!("agent:{kind}"),
+        name: kind.to_owned(),
+        pane: None,
+        worktree_path: None,
+        checkout: None,
+        worktree_branch: None,
+        channel: None,
+        lane: None,
+        unread: false,
+        inactive: false,
+        archived: false,
+        attention_score: 0,
+        attention_at_ms: None,
+        last_activity: now,
+        card: RowCard::Agent(Arc::new(AgentCard {
+            status,
+            plan_excerpt: plan.map(str::to_owned),
+            ..AgentCard::default()
+        })),
+    };
+
+    for kind in [
+        "amp",
+        "antigravity",
+        "copilot",
+        "deepseek",
+        "droid",
+        "grok",
+        "hermes",
+        "kimi",
+        "kiro",
+        "minimax",
+        "muse",
+        "omp",
+        "opencode",
+        "pi",
+        "qoder",
+    ] {
+        let row = make_row(kind, AgentStatus::Waiting, None);
+        assert_eq!(
+            row.value_state(CardValue::PlanBody, now),
+            ValueState::Unsupported,
+            "{kind} absent plan_excerpt"
+        );
+    }
+
+    for kind in ["claude", "codex", "qwen"] {
+        let absent = make_row(kind, AgentStatus::Waiting, None);
+        assert_eq!(
+            absent.value_state(CardValue::PlanBody, now),
+            ValueState::Pending,
+            "{kind} absent plan_excerpt"
+        );
+        let waiting = make_row(kind, AgentStatus::Waiting, Some("# Plan Step 1"));
+        assert_eq!(
+            waiting.value_state(CardValue::PlanBody, now),
+            ValueState::Reported,
+            "{kind} waiting plan_excerpt"
+        );
+        assert_eq!(
+            waiting.value_state(CardValue::Description, now),
+            ValueState::Reported,
+            "{kind} plan_excerpt satisfies Description even without ask_detail"
+        );
+        assert_eq!(
+            waiting.as_agent().unwrap().plan_excerpt(),
+            Some("# Plan Step 1")
+        );
+    }
+
+    for status in [
+        AgentStatus::Running,
+        AgentStatus::Idle,
+        AgentStatus::Success,
+        AgentStatus::Failed,
+        AgentStatus::Paused,
+    ] {
+        let row = make_row("claude", status, Some("# Plan Step 1"));
+        assert_eq!(row.as_agent().unwrap().plan_excerpt(), None, "{status:?}");
+        assert_eq!(
+            row.value_state(CardValue::PlanBody, now),
+            ValueState::Pending,
+            "{status:?}"
+        );
+    }
+
+    let mut delegated = make_row("claude", AgentStatus::Waiting, Some("# Plan Step 1"));
+    delegated.as_agent_mut().unwrap().delegated_wait = Some(crate::agents::DelegatedWait {
+        child_id: "child-1".to_owned(),
+        kind: crate::ids::AgentKind::new_unchecked("claude"),
+        handle: "@worker".to_owned(),
+        pane: None,
+        start: crate::agents::DelegatedWaitStart::default(),
+        detail: None,
+        own_turn_running: false,
+    });
+    assert_eq!(delegated.as_agent().unwrap().plan_excerpt(), None);
+
+    let bare_json = serde_json::to_value(AgentCard::default()).unwrap();
+    assert!(bare_json.get("plan_excerpt").is_none());
+
+    let bounded_excerpt = "# Plan detailed step 1".to_owned();
+    let mut waiting_agent = AgentState::stub("claude", "sess-plan", AgentStatus::Waiting);
+    waiting_agent.waiting_since = Some(now);
+    waiting_agent.open_ask = Some(OpenAsk {
+        id: "ask_0123456789abcdef".parse().unwrap(),
+        kind: AskKind::PlanApproval,
+        detail: Some("Requesting plan approval:".to_owned()),
+        extra_questions: 0,
+        native_key: Some("toolu_plan".to_owned()),
+        since: now,
+        granted_mode: None,
+        permission_tool: None,
+        plan_excerpt: Some(bounded_excerpt.clone()),
+    });
+    let card = AgentCard::from_agent(&waiting_agent, now);
+    let excerpt = card.plan_excerpt().expect("projected plan excerpt");
+    assert_eq!(excerpt, bounded_excerpt);
+    let encoded = serde_json::to_value(&card).unwrap();
+    assert_eq!(encoded["plan_excerpt"], serde_json::json!(excerpt));
+    assert_eq!(serde_json::from_value::<AgentCard>(encoded).unwrap(), card);
+
+    let mut question = waiting_agent;
+    question.open_ask.as_mut().unwrap().kind = AskKind::Question;
+    assert_eq!(
+        AgentCard::from_agent(&question, now).plan_excerpt,
+        None,
+        "non-plan ask must not surface plan_excerpt"
     );
 }
 

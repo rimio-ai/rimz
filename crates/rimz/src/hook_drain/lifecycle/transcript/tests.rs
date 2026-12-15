@@ -378,6 +378,7 @@ fn conversation_entries_follow_confirmed_message_turn_causality() {
             native_key: None,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         }),
         conversation_input(
             Some(" \n "),
@@ -437,6 +438,7 @@ fn conversation_entries_follow_confirmed_message_turn_causality() {
                 native_key: None,
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             },
             Some("ignored without questions"),
         ),
@@ -1820,6 +1822,7 @@ fn replay_does_not_count_a_queued_ask_as_the_blocking_ask() {
         native_key: None,
         granted_mode: None,
         permission_tool: None,
+        plan_excerpt: None,
     });
     waiting.observation.ask_queue = Some(crate::agents::AskQueueEdit {
         queued: vec![crate::agents::QueuedQuestion {
@@ -2083,6 +2086,7 @@ fn claimed_auto_approve_ask_keeps_harness_origin_when_hook_fires_first() {
             native_key: None,
             granted_mode: Some(crate::agents::PermissionMode::Auto),
             permission_tool: None,
+            plan_excerpt: None,
         },
     );
     ask_obs.launch.mode = Some(crate::agents::PermissionMode::AutoApprove);
@@ -2173,6 +2177,7 @@ fn unsent_auto_approve_claim_leaves_user_answer_as_human() {
             native_key: None,
             granted_mode: Some(crate::agents::PermissionMode::Auto),
             permission_tool: None,
+            plan_excerpt: None,
         },
     );
     ask_obs.launch.mode = Some(crate::agents::PermissionMode::AutoApprove);
@@ -2258,6 +2263,7 @@ fn claimed_auto_approve_ask_deduplicates_without_restamping_when_helper_writes_f
             native_key: None,
             granted_mode: Some(crate::agents::PermissionMode::Auto),
             permission_tool: None,
+            plan_excerpt: None,
         },
     );
     ask_obs.launch.mode = Some(crate::agents::PermissionMode::AutoApprove);
@@ -2353,6 +2359,7 @@ fn record_native_answer_skips_store_read_when_hook_has_no_answers() {
             native_key: None,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         },
     );
     store

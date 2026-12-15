@@ -847,6 +847,7 @@ fn an_antigravity_rest_report_rests_a_waiting_row_and_closes_its_ask() {
             native_key: None,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         },
     );
     store

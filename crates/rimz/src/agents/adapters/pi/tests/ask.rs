@@ -91,6 +91,7 @@ fn questionnaire_opens_only_with_ui_and_closes_on_tool_end() {
             native_key: Some("ask-call".to_owned()),
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         })
     );
     assert_eq!(
@@ -487,6 +488,7 @@ fn extension_dialog_waits_until_its_own_prompt_end() {
             native_key: Some("ui_prompt:1".to_owned()),
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         }
     );
 

@@ -129,6 +129,7 @@ static COPILOT_DESCRIPTOR: AgentSpec = AgentSpec {
             pre_tool_activity: true,
             current_tool: false,
             permission_tool: true,
+            plan_body: false,
             plan_approval_ask: false,
             question_ask: true,
             queued_questions: false,
@@ -541,6 +542,7 @@ impl crate::agents::capabilities::HookCapability for CopilotAdapter {
             native_key,
             granted_mode: None,
             permission_tool,
+            plan_excerpt: None,
         };
         let signal = match (event_name, ask_kind) {
             ("sessionStart", _)

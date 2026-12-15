@@ -136,6 +136,7 @@ static KIMI_DESCRIPTOR: AgentSpec = AgentSpec {
             pre_tool_activity: true,
             current_tool: true,
             permission_tool: true,
+            plan_body: false,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
@@ -432,6 +433,7 @@ fn kimi_root_signal(
                 native_key: parsed.tool_call_id.clone(),
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             })
         }
         "PermissionRequest" => {
@@ -456,6 +458,7 @@ fn kimi_root_signal(
                 native_key: parsed.tool_call_id.clone(),
                 granted_mode: None,
                 permission_tool,
+                plan_excerpt: None,
             })
         }
         "PermissionResult" => Some(LifecycleSignal::AskResolved {

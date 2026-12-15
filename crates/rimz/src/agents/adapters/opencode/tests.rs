@@ -1395,6 +1395,7 @@ fn opencode_observes_lifecycle_enrichment_and_boundaries() {
             native_key: None,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         }
     );
     let error = hook_lifecycle(
@@ -1486,6 +1487,7 @@ fn opencode_observes_native_questions() {
             native_key: None,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         }
     );
 }
@@ -1688,6 +1690,7 @@ fn opencode_asks_carry_native_request_ids() {
                 native_key: Some("request-1".to_owned()),
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             }
         })
     );
@@ -2336,6 +2339,7 @@ fn permission_ask_emits_permission_tool_from_tool_name_and_patterns() {
                 name: "bash".to_owned(),
                 target: Some("echo hello-permission".to_owned()),
             }),
+            plan_excerpt: None,
         })
     );
 

@@ -194,6 +194,7 @@ enum CanonicalHookFact {
     },
     NativeAnswers(Vec<AskAnswer>),
     FinalOutput(String),
+    PlanBody(String),
     Error(AgentTurnError),
     Context(Box<ContextObservation>),
     ProviderRest(ProviderRest),
@@ -305,8 +306,10 @@ impl HookOutput {
         match self.event.facts.remove(index) {
             CanonicalHookFact::Lifecycle(mut observation) => {
                 if let LifecycleSignal::AwaitingInput {
+                    kind,
                     detail,
                     extra_questions,
+                    plan_excerpt,
                     ..
                 } = &mut observation.signal
                 {
@@ -329,6 +332,9 @@ impl HookOutput {
                         detail.as_deref(),
                         fallback,
                     );
+                    if *kind == AskKind::PlanApproval && plan_excerpt.is_none() {
+                        *plan_excerpt = self.plan_body().and_then(super::question::plan_excerpt);
+                    }
                 }
                 Some(*observation)
             }
@@ -430,6 +436,13 @@ impl HookOutput {
     pub fn final_message(&self) -> Option<&str> {
         self.event.facts.iter().find_map(|fact| match fact {
             CanonicalHookFact::FinalOutput(message) => Some(message.as_str()),
+            _ => None,
+        })
+    }
+
+    pub(super) fn plan_body(&self) -> Option<&str> {
+        self.event.facts.iter().find_map(|fact| match fact {
+            CanonicalHookFact::PlanBody(body) => Some(body.as_str()),
             _ => None,
         })
     }
@@ -598,6 +611,16 @@ impl HookOutput {
         self.replace_fact(
             |fact| matches!(fact, CanonicalHookFact::FinalOutput(_)),
             message.map(CanonicalHookFact::FinalOutput),
+        );
+    }
+
+    pub(super) fn set_plan_body(&mut self, body: Option<String>) {
+        let normalized = body
+            .as_deref()
+            .and_then(super::question::normalize_plan_body);
+        self.replace_fact(
+            |fact| matches!(fact, CanonicalHookFact::PlanBody(_)),
+            normalized.map(CanonicalHookFact::PlanBody),
         );
     }
 

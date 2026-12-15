@@ -39,6 +39,7 @@ fn completed_permission_cell_allows_unforced_steer_and_interrupt() {
         since: receiver.last_activity,
         granted_mode: None,
         permission_tool: None,
+        plan_excerpt: None,
     });
     receiver.context = Some(crate::agents::AgentContext {
         permission_settle: Some(crate::agents::context::PermissionSettle {

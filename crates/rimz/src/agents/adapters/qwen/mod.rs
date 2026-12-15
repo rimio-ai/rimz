@@ -128,6 +128,7 @@ static QWEN_DESCRIPTOR: AgentSpec = AgentSpec {
             pre_tool_activity: true,
             current_tool: false,
             permission_tool: true,
+            plan_body: true,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
@@ -678,6 +679,9 @@ impl crate::agents::capabilities::HookCapability for QwenAdapter {
                     .flatten()
             });
         decoded.set_ask(questions, ask_detail);
+        decoded.set_plan_body(tool.as_ref().and_then(|tool| {
+            ask::plan_body(tool.tool_name.as_deref()?, tool.tool_input.as_ref()?)
+        }));
         if event_name == "StopFailure" {
             let failure = parse_stop_failure(payload);
             let label = failure
@@ -861,6 +865,7 @@ fn lifecycle_signal(
                     native_key: tool.tool_use_id,
                     granted_mode: None,
                     permission_tool: None,
+                    plan_excerpt: None,
                 })
         }
         "PermissionRequest" => {
@@ -885,6 +890,7 @@ fn lifecycle_signal(
                 native_key: tool.tool_use_id,
                 granted_mode: None,
                 permission_tool,
+                plan_excerpt: None,
             })
         }
         "Stop" => {

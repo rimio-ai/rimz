@@ -105,6 +105,7 @@ static KIRO_DESCRIPTOR: AgentSpec = AgentSpec {
             pre_tool_activity: true,
             current_tool: false,
             permission_tool: false,
+            plan_body: false,
             plan_approval_ask: false,
             question_ask: true,
             queued_questions: false,

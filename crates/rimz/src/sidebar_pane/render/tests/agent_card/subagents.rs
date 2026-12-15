@@ -1060,6 +1060,7 @@ fn waiting_child_shows_question_glyph_and_names_subagent_on_running_parent() {
         since: fixed_now() - Duration::from_secs(120),
         granted_mode: None,
         permission_tool: None,
+        plan_excerpt: None,
     });
     let mut child = agent(
         "child",

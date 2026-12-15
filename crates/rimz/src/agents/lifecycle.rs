@@ -229,6 +229,8 @@ pub enum LifecycleSignal {
         granted_mode: Option<crate::agents::PermissionMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         permission_tool: Option<crate::agent_activity::ToolUse>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan_excerpt: Option<String>,
     },
     /// The native prompt behind a waiting row was answered or dismissed. It
     /// closes the wait whose key it carries and is no proof of activity: on any

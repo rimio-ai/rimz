@@ -24963,6 +24963,7 @@ fn inbox_test_snapshot(now: jiff::Timestamp) -> SidebarSnapshot {
         granted_mode: None,
         since: inbox_sub_mins(now, 4),
         permission_tool: None,
+        plan_excerpt: None,
     });
 
     let (mut witty_row, witty_agent) = inbox_agent_row(
@@ -25439,6 +25440,7 @@ fn inbox_ages_and_fallback_tilde_reflect_wait_clock_provenance() {
         granted_mode: None,
         since: inbox_sub_mins(now, 4),
         permission_tool: None,
+        plan_excerpt: None,
     });
 
     let raised_at = inbox_sub_mins(now, 7);
@@ -26054,6 +26056,7 @@ fn details_pane_waiting_observed_and_fallback_ages_asks_and_clock_note() {
         granted_mode: None,
         since: inbox_sub_mins(now, 4),
         permission_tool: None,
+        plan_excerpt: None,
     });
 
     let (mut tidy_row, tidy_agent) = inbox_agent_row(
@@ -31252,6 +31255,7 @@ fn pane_backed_asking_child_is_sole_needs_you_row_and_enter_targets_child_pane()
             granted_mode: None,
             since: inbox_sub_mins(now, 4),
             permission_tool: None,
+            plan_excerpt: None,
         });
 
         let child_ask_at = inbox_sub_mins(now, 6);
@@ -31278,6 +31282,7 @@ fn pane_backed_asking_child_is_sole_needs_you_row_and_enter_targets_child_pane()
             granted_mode: None,
             since: child_ask_at,
             permission_tool: None,
+            plan_excerpt: None,
         });
 
         let explore_sub = SidebarSubAgent {
@@ -31661,6 +31666,7 @@ fn parent_own_ask_and_pane_backed_child_ask_both_stay_in_needs_you() {
         granted_mode: None,
         since: child_ask_at,
         permission_tool: None,
+        plan_excerpt: None,
     });
 
     let child_sub = SidebarSubAgent {
@@ -31724,6 +31730,7 @@ fn parent_own_ask_and_pane_backed_child_ask_both_stay_in_needs_you() {
         granted_mode: None,
         since: parent_ask_at,
         permission_tool: None,
+        plan_excerpt: None,
     });
 
     let mut g_engine = inbox_group(

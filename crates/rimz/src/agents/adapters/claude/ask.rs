@@ -60,6 +60,13 @@ pub(super) fn question_detail(tool_name: &str, tool_input: &Value) -> Option<Vec
     }
 }
 
+pub(super) fn plan_body(tool_name: &str, tool_input: &Value) -> Option<String> {
+    if tool_name != "ExitPlanMode" {
+        return None;
+    }
+    super::super::question::normalize_plan_body(tool_input.get("plan")?.as_str()?)
+}
+
 pub(super) fn answer_detail(tool_name: &str, tool_response: &Value) -> Option<Vec<AskAnswer>> {
     match tool_name {
         "AskUserQuestion" => ask_user_question_answer(tool_response),

@@ -501,6 +501,7 @@ fn codex_auto_permission_wait() -> (Vec<AgentState>, RunRecord, Timestamp) {
         since: ask_at,
         granted_mode: None,
         permission_tool: None,
+        plan_excerpt: None,
     });
     (agents, run, ask_at)
 }

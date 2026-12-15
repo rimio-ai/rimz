@@ -384,6 +384,7 @@ pub(crate) fn all_signals() -> Vec<LifecycleSignal> {
             native_key: None,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         });
     }
     for auto in [None, Some(false), Some(true)] {

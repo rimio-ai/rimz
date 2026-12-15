@@ -319,6 +319,7 @@ fn native_questions_and_permissions_use_distinct_hooks() {
         Some(LifecycleSignal::AwaitingInput {
             kind: super::super::AskKind::PlanApproval,
             permission_tool: None,
+            plan_excerpt: None,
             ..
         })
     ));

@@ -124,6 +124,7 @@ fn a_recently_ended_agent_keeps_its_prior_status_on_return() {
                     native_key: None,
                     granted_mode: None,
                     permission_tool: None,
+                    plan_excerpt: None,
                 },
                 AgentStatus::Waiting,
                 active_status,
@@ -277,6 +278,7 @@ fn snapshots_update_live_and_replayed_state_without_emitting_edges_or_changing_t
                             native_key: Some("call".into()),
                             granted_mode: None,
                             permission_tool: None,
+                            plan_excerpt: None,
                         },
                         AgentStatus::Paused | AgentStatus::Sleeping => {
                             unreachable!("fixture uses durable lifecycle statuses")
@@ -567,6 +569,7 @@ fn adapter_ask_without_id_does_not_hold_a_sibling_tool_waiting() {
             native_key: Some("ask-call".to_owned()),
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         },
     );
     append(

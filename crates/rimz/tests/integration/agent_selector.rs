@@ -1093,6 +1093,7 @@ fn message_steer_prints_misses_beside_a_skip() {
             native_key: None,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         },
     );
     let out = rimz(

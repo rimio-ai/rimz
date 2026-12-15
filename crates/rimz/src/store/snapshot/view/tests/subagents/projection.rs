@@ -25,6 +25,7 @@ fn turn_ended_waiting_pair(wait_age_secs: i64, class: TurnErrorClass) -> (AgentS
         since: child.last_activity,
         granted_mode: None,
         permission_tool: None,
+        plan_excerpt: None,
     });
     let error_at = ago(wait_age_secs - 7);
     child.context = Some(crate::agents::AgentContext {

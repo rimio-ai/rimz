@@ -132,10 +132,39 @@ pub(super) fn summary(
     (lifecycle_detail.or(ask_detail).map(ToOwned::to_owned), 0)
 }
 
+const PLAN_PREAMBLE: &str = "Requesting plan approval:\n\n";
+
+pub(super) const PLAN_EXCERPT_CHARS: usize = 160;
+
+pub(super) fn normalize_plan_body(plan: &str) -> Option<String> {
+    non_empty(Some(plan))
+}
+
+pub(super) fn plan_excerpt(plan: &str) -> Option<String> {
+    let collapsed = super::single_line_description(plan)?;
+    if collapsed.chars().count() <= PLAN_EXCERPT_CHARS {
+        return Some(collapsed);
+    }
+    let head = collapsed
+        .chars()
+        .take(PLAN_EXCERPT_CHARS - 1)
+        .collect::<String>();
+    let mut trimmed = head.trim_end().to_owned();
+    trimmed.push('…');
+    Some(trimmed)
+}
+
+pub(super) fn strip_plan_preamble(question: &str) -> Option<&str> {
+    question
+        .strip_prefix(PLAN_PREAMBLE)
+        .map(str::trim)
+        .filter(|body| !body.is_empty())
+}
+
 pub(super) fn plan_question(plan: &str, options: Vec<AskOption>) -> Option<Vec<AskQuestion>> {
-    let plan = non_empty(Some(plan))?;
+    let plan = normalize_plan_body(plan)?;
     Some(vec![AskQuestion {
-        question: format!("Requesting plan approval:\n\n{plan}"),
+        question: format!("{PLAN_PREAMBLE}{plan}"),
         options,
         multi_select: false,
         has_option_previews: false,
@@ -750,5 +779,52 @@ mod tests {
         let long = join_tool_targets(&["a".repeat(100), "b".repeat(100)]).expect("bounded");
         assert_eq!(long.chars().count(), 160);
         assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn plan_excerpt_collapses_whitespace_caps_and_preserves_multibyte_boundaries() {
+        assert_eq!(plan_excerpt(""), None);
+        assert_eq!(plan_excerpt("  \n\t \r\n "), None);
+        assert_eq!(
+            plan_excerpt("  # Plan:\n\n1. Add\tcolumn\n2. Backfill   rows  "),
+            Some("# Plan: 1. Add column 2. Backfill rows".to_owned())
+        );
+        assert_eq!(
+            plan_excerpt("  # Plan\x07:\n\t1.\x1b Add  "),
+            Some("# Plan: 1. Add".to_owned())
+        );
+
+        let exact = "a".repeat(PLAN_EXCERPT_CHARS);
+        assert_eq!(plan_excerpt(&exact), Some(exact));
+
+        let over = format!("{} beta", "a".repeat(PLAN_EXCERPT_CHARS));
+        let capped = plan_excerpt(&over).expect("capped excerpt");
+        assert_eq!(capped.chars().count(), PLAN_EXCERPT_CHARS);
+        assert!(capped.ends_with('…'));
+        assert!(!capped.ends_with(" …"));
+
+        let space_at_cap = format!("{} tail", "a".repeat(PLAN_EXCERPT_CHARS - 2));
+        let trimmed = plan_excerpt(&space_at_cap).expect("trimmed trailing space before ellipsis");
+        assert!(trimmed.ends_with('…'));
+        assert!(!trimmed.ends_with(" …"));
+
+        let multibyte = "計".repeat(PLAN_EXCERPT_CHARS + 10);
+        let capped_mb = plan_excerpt(&multibyte).expect("multibyte capped excerpt");
+        assert_eq!(capped_mb.chars().count(), PLAN_EXCERPT_CHARS);
+        assert!(capped_mb.ends_with('…'));
+    }
+
+    #[test]
+    fn strip_plan_preamble_matches_only_plan_approval_preamble() {
+        assert_eq!(
+            strip_plan_preamble("Requesting plan approval:\n\n# Plan\n\nStep 1"),
+            Some("# Plan\n\nStep 1")
+        );
+        assert_eq!(
+            strip_plan_preamble("Requesting plan approval:\n\n   "),
+            None
+        );
+        assert_eq!(strip_plan_preamble("Requesting plan approval:"), None);
+        assert_eq!(strip_plan_preamble("Approve this plan?\n\nDetails"), None);
     }
 }

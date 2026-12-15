@@ -68,6 +68,7 @@ fn snapshot_replay_and_cacheless_fold_agree_on_the_transition() {
                 native_key: None,
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             },
             false,
             AgentStatus::Waiting,
@@ -484,6 +485,7 @@ fn pre_tool_use_with_a_script_report_reaches_the_fold_and_a_plain_one_stays_drop
         native_key: Some("repl_e3d5".to_owned()),
         granted_mode: None,
         permission_tool: None,
+        plan_excerpt: None,
     });
     script_asks.script_ask = true;
     append(&script_asks, "PreToolUse");
@@ -1121,6 +1123,7 @@ fn read_only_tool_uses_latest_durable_waiting_state() {
                 native_key: None,
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             },
         ),
     ] {
@@ -2565,6 +2568,23 @@ fn unfinished_spawned_child_adopts_preserving_status_and_leaves_already_adopted_
             native_key: Some("tool_1".into()),
             granted_mode: None,
             permission_tool: Some(waiting_tool.clone()),
+            plan_excerpt: None,
+        },
+        &[],
+    );
+    let plan_ask_id = crate::ids::AskId::new();
+    append(
+        "child-plan-waiting",
+        "PreToolUse",
+        LifecycleSignal::AwaitingInput {
+            kind: lifecycle::AskKind::PlanApproval,
+            ask_id: Some(plan_ask_id.clone()),
+            detail: Some("Requesting plan approval:".into()),
+            extra_questions: 0,
+            native_key: Some("toolu_plan".into()),
+            granted_mode: None,
+            permission_tool: None,
+            plan_excerpt: Some("# Plan Step 1".into()),
         },
         &[],
     );
@@ -2626,6 +2646,7 @@ fn unfinished_spawned_child_adopts_preserving_status_and_leaves_already_adopted_
         unfinished("child-acting"),
         unfinished("child-parked"),
         unfinished("child-waiting"),
+        unfinished("child-plan-waiting"),
         unfinished("child-idle"),
         unfinished("child-done"),
         unfinished("child-failed"),
@@ -2684,6 +2705,14 @@ fn unfinished_spawned_child_adopts_preserving_status_and_leaves_already_adopted_
     assert_eq!(open_ask.extra_questions, 1);
     assert_eq!(open_ask.native_key.as_deref(), Some("tool_1"));
     assert_eq!(open_ask.permission_tool, Some(waiting_tool));
+
+    let plan_ask = row("child-plan-waiting")
+        .open_ask
+        .as_ref()
+        .expect("waiting child keeps its plan excerpt across adoption");
+    assert_eq!(plan_ask.id, plan_ask_id);
+    assert_eq!(plan_ask.kind, lifecycle::AskKind::PlanApproval);
+    assert_eq!(plan_ask.plan_excerpt.as_deref(), Some("# Plan Step 1"));
 
     assert_eq!(row("child-idle").parent_agent_id.as_deref(), Some("parent"));
     assert_eq!(row("child-idle").status, AgentStatus::Idle);
@@ -2880,6 +2909,7 @@ fn parent_unparked_turn_end_closes_returned_children_and_leaves_unreturned_open(
             native_key: None,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         },
     );
     waiting.parent_agent_id = Some(AgentSessionId::from("parent"));
@@ -3367,6 +3397,7 @@ fn plan_lifecycle_events_matches_store_writer_for_primary_derived_and_side_event
             native_key: Some("toolu_key".to_owned()),
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         },
     );
     parent_ask.pane_id = Some(pane.clone());

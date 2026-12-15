@@ -31,6 +31,17 @@ pub struct OpenAskDetail {
     pub pane_actions: Option<&'static str>,
 }
 
+impl OpenAskDetail {
+    pub fn plan_body(&self) -> Option<&str> {
+        if self.open.kind != AskKind::PlanApproval || self.open.plan_excerpt.is_none() {
+            return None;
+        }
+        self.questions
+            .first()
+            .and_then(|question| crate::agents::question::strip_plan_preamble(&question.question))
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum OpenAskReadErr {
     #[error(transparent)]
@@ -252,6 +263,7 @@ mod tests {
             since: agent.last_activity,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         });
         if asynchronous {
             let open = agent.open_ask.take().unwrap();
@@ -289,6 +301,7 @@ mod tests {
             since: agent.last_activity,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         });
         let ask = read_open_ask(&paths, &agent, None).unwrap().unwrap();
         assert_eq!(ask.route, AskRoute::Pane);
@@ -348,6 +361,7 @@ mod tests {
             since: agent.last_activity,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         });
         let ask = read_open_ask(&paths, &agent, None).unwrap().unwrap();
         assert_eq!(ask.route, AskRoute::Shell);
@@ -380,6 +394,7 @@ mod tests {
                     since: now,
                     granted_mode: None,
                     permission_tool: None,
+                    plan_excerpt: None,
                 });
                 let mut blocking_entry = crate::transcript::TranscriptEntry::new(
                     now,
@@ -460,5 +475,80 @@ mod tests {
                 assert!(queued.questions[0].multi_select);
             }
         }
+    }
+
+    #[test]
+    fn read_open_ask_at_extracts_full_plan_body_by_exact_ask_id_and_ignores_plain_prose() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = crate::ids::WorkspaceId::from_project_root(root.path());
+        let paths = StatePaths::under(workspace, root.path()).unwrap();
+        let now = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+        let plan_id = crate::ids::AskId::parse("ask_0123456789abcdef").unwrap();
+        let other_id = crate::ids::AskId::parse("ask_fedcba9876543210").unwrap();
+        let full_plan = format!("# Plan\n\n{}", "Step details ".repeat(30));
+
+        let mut agent =
+            AgentState::stub("claude", "sess-plan", crate::agents::AgentStatus::Waiting);
+        agent.last_activity = now;
+        agent.waiting_since = Some(now);
+        agent.open_ask = Some(OpenAsk {
+            extra_questions: 0,
+            id: plan_id.clone(),
+            kind: AskKind::PlanApproval,
+            detail: Some("Requesting plan approval:".to_owned()),
+            native_key: Some("toolu_plan".to_owned()),
+            since: now,
+            granted_mode: None,
+            permission_tool: None,
+            plan_excerpt: Some("# Plan Step details…".to_owned()),
+        });
+
+        let mut wrong_entry = crate::transcript::TranscriptEntry::new(
+            now,
+            agent.kind.clone(),
+            agent.agent_id.clone(),
+            TranscriptKind::Ask,
+            String::new(),
+        );
+        wrong_entry.id = Some(other_id);
+        wrong_entry.questions = vec![AskQuestion {
+            question: "Requesting plan approval:\n\n# Wrong plan".to_owned(),
+            options: Vec::new(),
+            multi_select: false,
+            has_option_previews: false,
+        }];
+        crate::transcript::append(&paths, &wrong_entry).unwrap();
+
+        let mismatched = read_open_ask_at(&paths, &agent, Some(&plan_id), now)
+            .unwrap()
+            .expect("synthetic fallback when ask id does not match");
+        assert_eq!(mismatched.plan_body(), None);
+
+        let mut matching_entry = crate::transcript::TranscriptEntry::new(
+            now,
+            agent.kind.clone(),
+            agent.agent_id.clone(),
+            TranscriptKind::Ask,
+            String::new(),
+        );
+        matching_entry.id = Some(plan_id.clone());
+        matching_entry.questions = vec![AskQuestion {
+            question: format!("Requesting plan approval:\n\n{full_plan}"),
+            options: Vec::new(),
+            multi_select: false,
+            has_option_previews: false,
+        }];
+        crate::transcript::append(&paths, &matching_entry).unwrap();
+
+        let detail = read_open_ask_at(&paths, &agent, Some(&plan_id), now)
+            .unwrap()
+            .expect("matched plan ask");
+        assert_eq!(detail.plan_body(), Some(full_plan.trim()));
+
+        agent.open_ask.as_mut().unwrap().plan_excerpt = None;
+        let untyped = read_open_ask_at(&paths, &agent, Some(&plan_id), now)
+            .unwrap()
+            .expect("untyped plan ask");
+        assert_eq!(untyped.plan_body(), None);
     }
 }

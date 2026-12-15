@@ -84,6 +84,7 @@ static MUSE_DESCRIPTOR: AgentSpec = AgentSpec {
             pre_tool_activity: true,
             current_tool: true,
             permission_tool: true,
+            plan_body: false,
             plan_approval_ask: false,
             question_ask: false,
             queued_questions: false,
@@ -410,6 +411,7 @@ impl HookCapability for MuseAdapter {
                 native_key: None,
                 granted_mode: None,
                 permission_tool: crate::agent_activity::ToolUse::from_payload(payload),
+                plan_excerpt: None,
             },
             "Stop" | "StopFailure" => LifecycleSignal::TurnEnded {
                 errored: event_name == "StopFailure",

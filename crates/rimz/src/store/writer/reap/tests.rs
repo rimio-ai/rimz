@@ -413,6 +413,7 @@ fn on_screen_switches_and_background_asks_survive_durable_reap_and_rotation() {
                         native_key: None,
                         granted_mode: None,
                         permission_tool: None,
+                        plan_excerpt: None,
                     },
                     false,
                     false,

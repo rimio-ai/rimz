@@ -242,6 +242,7 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
             pre_tool_activity: true,
             current_tool: true,
             permission_tool: true,
+            plan_body: true,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: true,
@@ -1021,6 +1022,14 @@ impl crate::agents::capabilities::HookCapability for CodexAdapter {
             _ => Vec::new(),
         };
         decoded.set_ask(questions, None);
+        if matches!(hook, CodexHook::Stop(_)) {
+            decoded.set_plan_body(
+                transcript
+                    .plan_proposed
+                    .as_ref()
+                    .map(|plan| plan.text.clone()),
+            );
+        }
         if ask_kind.is_none()
             && let CodexHook::PreToolUse(pre) = &hook
         {
@@ -2385,6 +2394,7 @@ fn map_codex_lifecycle_signal(
         native_key: None,
         granted_mode: None,
         permission_tool,
+        plan_excerpt: None,
     };
     Some(match hook {
         CodexHook::SessionStart(start) => start.source.session_start_compaction_echo(),

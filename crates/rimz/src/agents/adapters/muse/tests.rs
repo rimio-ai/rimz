@@ -37,6 +37,7 @@ fn native_events_keep_turn_identity_and_map_without_tool_fallbacks() {
                     name: "ask_user".to_owned(),
                     target: None,
                 }),
+                plan_excerpt: None,
             },
         ),
         (

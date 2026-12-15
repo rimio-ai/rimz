@@ -529,6 +529,7 @@ fn assign_ask_ids_mints_blocking_reuses_queued_and_stays_lazy() {
             native_key: None,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         },
     );
     blocking.assign_ask_ids(|_| -> Option<&AgentState> {
@@ -651,6 +652,7 @@ fn resolved_keyed_ask_releases_only_root_proven_resolved_waiting_asks() {
         since: Timestamp::UNIX_EPOCH,
         granted_mode: None,
         permission_tool: None,
+        plan_excerpt: None,
     });
 
     let sibling_tool = AgentLifecycleObservation::new(
@@ -785,6 +787,7 @@ fn shared_transcript_ask_and_answer_entry_decisions_cover_blocking_queued_and_na
             native_key: Some("toolu_1".to_owned()),
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         },
     );
     let questions = vec![AskQuestion {

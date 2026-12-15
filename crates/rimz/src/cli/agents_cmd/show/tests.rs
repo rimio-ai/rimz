@@ -302,6 +302,7 @@ fn permission_ask_visibility_uses_the_show_snapshot_clock() {
         since,
         granted_mode: None,
         permission_tool: None,
+        plan_excerpt: None,
     });
     let mut pane = rimz::pane::PaneRef::from_id(PaneId::from_parts(rimz::MuxName::Tmux, "%1"));
     pane.command = Some("codex".to_owned());
@@ -554,6 +555,7 @@ fn card_projection_show_ask_next_step_uses_supported_or_pane_route() {
             since: state.last_activity,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         });
         let next_step = show_ask_next_step(&paths, &state, "@coder").unwrap();
         assert!(

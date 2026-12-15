@@ -123,6 +123,7 @@ fn permission_ask_visibility_uses_the_list_snapshot_clock() {
         since,
         granted_mode: None,
         permission_tool: None,
+        plan_excerpt: None,
     });
     let mut pane = rimz::pane::PaneRef::from_id(PaneId::from_parts(rimz::MuxName::Tmux, "%1"));
     pane.command = Some("codex".to_owned());

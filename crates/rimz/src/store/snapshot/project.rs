@@ -2208,6 +2208,7 @@ fn fold_lifecycle(
             native_key,
             granted_mode,
             permission_tool,
+            plan_excerpt,
         } => Some(crate::agents::OpenAsk {
             extra_questions: *extra_questions,
             id: id.clone(),
@@ -2216,6 +2217,7 @@ fn fold_lifecycle(
             native_key: native_key.clone(),
             granted_mode: *granted_mode,
             permission_tool: permission_tool.clone(),
+            plan_excerpt: plan_excerpt.clone(),
             since: timestamp,
         }),
         lifecycle::LifecycleSignal::AwaitingInput { ask_id: None, .. } => None,
