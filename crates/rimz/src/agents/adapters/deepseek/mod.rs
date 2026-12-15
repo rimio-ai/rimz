@@ -118,6 +118,7 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
+            live_permission_mode: false,
             native_child_lifecycle: true,
             native_child_outcome: true,
             native_child_cost: false,

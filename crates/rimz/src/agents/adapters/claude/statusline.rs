@@ -580,6 +580,9 @@ fn context_from_fields(
         model_display_name: model.and_then(|model| map_str(model, "display_name")),
         effort: map_obj(fields, "effort").and_then(|effort| map_str(effort, "level")),
         fast: map_bool(fields, "fast_mode"),
+        permission_mode: map_str(fields, "permission_mode")
+            .as_deref()
+            .and_then(super::payloads::decode_live_mode),
         thinking_enabled: map_obj(fields, "thinking").and_then(|t| map_bool(t, "enabled")),
         output_style: map_obj(fields, "output_style").and_then(|o| map_str(o, "name")),
         vim_mode: map_obj(fields, "vim").and_then(|vim| map_str(vim, "mode")),

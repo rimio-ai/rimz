@@ -52,6 +52,16 @@ fn split_qualifier(label: &str) -> Option<(&str, Qualifier)> {
     (!base.is_empty()).then_some((base, qualifier))
 }
 
+pub(super) fn decode_live_mode(raw: &str) -> Option<crate::agents::LivePermissionMode> {
+    use crate::agents::LivePermissionMode;
+    match raw {
+        "plan" => Some(LivePermissionMode::Plan),
+        "accept-edits" => Some(LivePermissionMode::AcceptEdits),
+        "auto" => Some(LivePermissionMode::Auto),
+        _ => None,
+    }
+}
+
 impl<'a> StatuslinePayload<'a> {
     pub(super) fn from_value(payload: &'a Value) -> Option<Self> {
         payload.as_object().map(Self)
@@ -74,9 +84,45 @@ impl<'a> StatuslinePayload<'a> {
             && !self.has_live_subagent()
     }
 
+    fn is_startup_frame(self) -> bool {
+        str_field(self.0, "agent_state").is_some_and(|state| {
+            let state = state.trim();
+            state.eq_ignore_ascii_case("authenticating")
+                || state.eq_ignore_ascii_case("initializing")
+        })
+    }
+
+    fn is_settled_mode_frame(self) -> bool {
+        if self.is_startup_frame() {
+            return false;
+        }
+        str_field(self.0, "agent_state")
+            .and_then(non_empty_trimmed)
+            .is_some()
+            || self.0.get("quota").is_some_and(Value::is_object)
+            || str_field(self.0, "plan_tier")
+                .and_then(non_empty_trimmed)
+                .is_some()
+    }
+
+    pub(super) fn live_mode_observation(self) -> (bool, Option<crate::agents::LivePermissionMode>) {
+        if let Some(raw) = str_field(self.0, "cycle_mode").filter(|raw| !raw.trim().is_empty()) {
+            return (true, decode_live_mode(raw));
+        }
+        if self.is_settled_mode_frame() {
+            return (true, Some(crate::agents::LivePermissionMode::Ask));
+        }
+        (false, None)
+    }
+
+    pub(super) fn live_mode(self) -> Option<crate::agents::LivePermissionMode> {
+        self.live_mode_observation().1
+    }
+
     pub(super) fn permission_granted_mode(self) -> Option<crate::agents::PermissionMode> {
-        (str_field(self.0, "cycle_mode") == Some("auto"))
-            .then_some(crate::agents::PermissionMode::Auto)
+        (str_field(self.0, "cycle_mode").and_then(decode_live_mode)
+            == Some(crate::agents::LivePermissionMode::Auto))
+        .then_some(crate::agents::PermissionMode::Auto)
     }
 
     /// agy reads `idle` with no background task (`task_count` absent, `null`, or `0`)
@@ -206,6 +252,7 @@ impl<'a> StatuslinePayload<'a> {
             model_id: base_id.or(model_id),
             model_display_name,
             effort,
+            permission_mode: self.live_mode(),
             thinking_enabled,
             agent_version,
             tokens,

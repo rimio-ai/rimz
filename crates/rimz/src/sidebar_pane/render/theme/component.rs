@@ -240,6 +240,11 @@ pub(crate) enum Component {
     CompactionPoint,
     /// Provider fast mode: a scheme-derived amber, independent of lifecycle state.
     FastMode,
+    PermissionModePlan,
+    PermissionModeAsk,
+    PermissionModeAcceptEdits,
+    PermissionModeAuto,
+    PermissionModeYolo,
     /// Due-message glyph on an agent card.
     MessageQueued,
     /// Active per-pane typing hold on an agent card.
@@ -371,6 +376,11 @@ impl Component {
         Component::ContextCompacted,
         Component::CompactionPoint,
         Component::FastMode,
+        Component::PermissionModePlan,
+        Component::PermissionModeAsk,
+        Component::PermissionModeAcceptEdits,
+        Component::PermissionModeAuto,
+        Component::PermissionModeYolo,
         Component::MessageQueued,
         Component::Typing,
         Component::CardUnloaded,
@@ -441,12 +451,21 @@ impl Component {
             | NoticeUpdatesHeld | NoticeStartsHeld => palette.caution,
             ProcMem | CacheRead | RemoteControl | PipelinePassed | LaunchedSuccess => palette.good,
             Compaction | PipelineRevisited | WorkflowParked | BookingFix | PermissionTool
-            | PlanBody => palette.warn,
+            | PlanBody | PermissionModeAuto => palette.warn,
             WorktreePrBadge | StoreLabel | TokenTotal | ProcCpu | WindowLarge | MessageQueued
-            | CardUnloaded => palette.cool,
-            TeamLabel | SubagentHeader | WaitHeader | BookedHeader | LaunchedHeader | ProcIo
-            | CacheWrite | CompactionPoint | WorkflowBadge | EntryTeamName => palette.meta,
-            RemoteControlDown | FooterAlarm | LaunchedFailed => palette.alarm,
+            | CardUnloaded | PermissionModePlan => palette.cool,
+            TeamLabel
+            | SubagentHeader
+            | WaitHeader
+            | BookedHeader
+            | LaunchedHeader
+            | ProcIo
+            | CacheWrite
+            | CompactionPoint
+            | WorkflowBadge
+            | EntryTeamName
+            | PermissionModeAcceptEdits => palette.meta,
+            RemoteControlDown | FooterAlarm | LaunchedFailed | PermissionModeYolo => palette.alarm,
             Input => palette.expense,
             CacheExpired => palette.cache_expired,
             BudgetExhausted => palette.budget_exhausted,
@@ -458,7 +477,7 @@ impl Component {
             | NotTrackedTip | NeedsYouFilter | BookingWaiting | BookingEnded | LaunchedEnded
             | LaunchedStarting | EntryLane | EntryTeamTag | EntryStage | CardClosing
             | DelegationPager | DelegationDone | SubagentReopening | CurrentTool
-            | SubagentCancelled => palette.muted,
+            | SubagentCancelled | PermissionModeAsk => palette.muted,
         })
     }
 }

@@ -25,6 +25,7 @@ fn ctx(observed_at: Timestamp) -> AgentContext {
         sub_provider: None,
         effort: None,
         fast: None,
+        permission_mode: None,
         thinking_enabled: None,
         output_style: None,
         vim_mode: None,
@@ -568,6 +569,7 @@ fn write_observation_tracks_permission_ask_pending_independently_of_native_wait(
             provider_at_rest: false,
             provider_permission_pending: permission_pending,
             turn_error_observed: false,
+            permission_mode_observed: false,
         }
     };
     let push = |observation: &ContextObservation, accept: bool| {

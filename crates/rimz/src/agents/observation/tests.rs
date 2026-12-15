@@ -189,6 +189,7 @@ fn context_observation_evidence_is_presence_based() {
         "model",
         "provider",
         "effort",
+        "permission_mode",
         "rate_limits",
         "total_cost_usd",
         "context_window",

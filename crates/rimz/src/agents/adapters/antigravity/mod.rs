@@ -292,6 +292,7 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
             plan_approval_ask: false,
             question_ask: true,
             queued_questions: false,
+            live_permission_mode: true,
             native_child_lifecycle: true,
             native_child_outcome: true,
             native_child_cost: false,
@@ -1134,12 +1135,14 @@ impl crate::agents::capabilities::ContextCapability for AntigravityAdapter {
         let agent_id = parsed.conversation_id()?;
         let at_rest = parsed.at_rest();
         let permission_pending = parsed.root_permission_ask_pending();
+        let (permission_mode_observed, _) = parsed.live_mode_observation();
         let mut observation = super::ContextObservation::new(
             agent_id,
             parsed.into_context(source, crate::agents::account::probe_now()),
         )?;
         observation.provider_at_rest = at_rest;
         observation.provider_permission_pending = Some(permission_pending);
+        observation.permission_mode_observed = permission_mode_observed;
         Some(observation)
     }
 

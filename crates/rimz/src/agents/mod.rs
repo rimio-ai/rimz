@@ -115,10 +115,10 @@ pub use background_shell::{BackgroundShell, BackgroundShellReport};
 pub use capabilities::{ManualSkill, ProjectSkills};
 pub use context::{
     AgentAccount, AgentContext, AgentCost, AgentCurrentUsage, AgentRateLimits, AgentSessionUsage,
-    AgentTokenUsage, AgentTurnError, CacheHealth, CostCoverage, FieldPatch, LocalContextPatch,
-    LocalTokenPatch, ProviderAccountScope, RateLimitWindow, RateLimitWindowScope,
-    SessionContextInput, SubagentContext, SubagentUsageCursor, TurnErrorClass, TurnSettle,
-    TurnSettleOutcome,
+    AgentTokenUsage, AgentTurnError, CacheHealth, CostCoverage, FieldPatch, LivePermissionMode,
+    LocalContextPatch, LocalTokenPatch, ProviderAccountScope, RateLimitWindow,
+    RateLimitWindowScope, SessionContextInput, SubagentContext, SubagentUsageCursor,
+    TurnErrorClass, TurnSettle, TurnSettleOutcome,
 };
 use context::{ContextObservation, ModReport, SessionContextRefresh};
 use credits::HttpErrKind;

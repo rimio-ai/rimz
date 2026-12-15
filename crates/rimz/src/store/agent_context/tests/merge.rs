@@ -1175,6 +1175,7 @@ fn observed_context() -> AgentContext {
         sub_provider: None,
         effort: Some("high".to_owned()),
         fast: None,
+        permission_mode: None,
         thinking_enabled: None,
         output_style: None,
         vim_mode: None,

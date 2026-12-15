@@ -350,6 +350,7 @@ fn parked_agent(activity: i64, error_at: i64, class: TurnErrorClass, label: &str
         sub_provider: None,
         effort: None,
         fast: None,
+        permission_mode: None,
         thinking_enabled: None,
         output_style: None,
         vim_mode: None,

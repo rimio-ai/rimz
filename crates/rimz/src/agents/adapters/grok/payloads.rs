@@ -49,15 +49,31 @@ pub(super) struct HookPayload {
     pub session_crons: Option<Vec<Value>>,
 }
 
+pub(super) fn decode_live_mode(raw: &str) -> Option<crate::agents::LivePermissionMode> {
+    use crate::agents::LivePermissionMode;
+    match raw.trim() {
+        "plan" => Some(LivePermissionMode::Plan),
+        "default" => Some(LivePermissionMode::Ask),
+        "acceptEdits" => Some(LivePermissionMode::AcceptEdits),
+        "auto" => Some(LivePermissionMode::Auto),
+        "bypassPermissions" => Some(LivePermissionMode::Yolo),
+        _ => None,
+    }
+}
+
 impl HookPayload {
+    pub(super) fn live_mode(&self) -> Option<crate::agents::LivePermissionMode> {
+        decode_live_mode(self.permission_mode.as_deref()?)
+    }
+
     pub(super) fn granted_mode(&self) -> Option<crate::agents::PermissionMode> {
-        use crate::agents::PermissionMode;
-        match self.permission_mode.as_deref()?.trim() {
-            "auto" => Some(PermissionMode::Auto),
-            "default" => Some(PermissionMode::Ask),
-            "plan" => Some(PermissionMode::Plan),
-            "bypassPermissions" => Some(PermissionMode::Yolo),
-            _ => None,
+        use crate::agents::{LivePermissionMode, PermissionMode};
+        match self.live_mode()? {
+            LivePermissionMode::Auto => Some(PermissionMode::Auto),
+            LivePermissionMode::Ask => Some(PermissionMode::Ask),
+            LivePermissionMode::Plan => Some(PermissionMode::Plan),
+            LivePermissionMode::Yolo => Some(PermissionMode::Yolo),
+            LivePermissionMode::AcceptEdits => None,
         }
     }
 

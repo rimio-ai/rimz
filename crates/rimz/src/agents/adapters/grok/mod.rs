@@ -141,6 +141,7 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
+            live_permission_mode: true,
             native_child_lifecycle: true,
             native_child_outcome: true,
             native_child_cost: false,
@@ -764,25 +765,54 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
             }),
         );
         let root_id = parsed.session_id.as_deref().and_then(non_empty_trimmed);
-        if canonical == "Notification"
+        let child_id = parsed.subagent_id.as_deref().and_then(non_empty_trimmed);
+        let is_child = parsed.subagent_type.is_some()
+            || child_id.is_some()
+            || matches!(canonical.as_str(), "SubagentStart" | "SubagentStop");
+        let settle = (canonical == "Notification"
             && parsed.notification_type.as_deref() == Some("idle_prompt")
-            && parsed.subagent_type.is_none()
-            && let Some(agent_id) = root_id.as_deref()
-            && let Some(at) = parsed.timestamp.as_deref().and_then(|raw| raw.parse().ok())
+            && parsed.subagent_type.is_none())
+        .then(|| parsed.timestamp.as_deref().and_then(|raw| raw.parse().ok()))
+        .flatten()
+        .map(|at| super::TurnSettle {
+            at,
+            outcome: super::TurnSettleOutcome::Interrupted,
+        });
+        let raw_permission_mode = (!is_child)
+            .then(|| {
+                parsed
+                    .permission_mode
+                    .as_deref()
+                    .and_then(non_empty_trimmed)
+                    .or_else(|| {
+                        payload
+                            .get("permission_mode")
+                            .and_then(Value::as_str)
+                            .and_then(non_empty_trimmed)
+                    })
+            })
+            .flatten();
+        let permission_mode_observed = raw_permission_mode.is_some();
+        let permission_mode = raw_permission_mode
+            .as_deref()
+            .and_then(payloads::decode_live_mode);
+        if let Some(agent_id) = root_id.as_deref()
+            && (settle.is_some() || permission_mode_observed)
         {
-            decoded.set_observed_context(super::ContextObservation::new(
+            let mut observation = super::ContextObservation::new(
                 agent_id,
                 super::AgentContext {
                     source: self.spec().kind.to_owned(),
-                    settle: Some(super::TurnSettle {
-                        at,
-                        outcome: super::TurnSettleOutcome::Interrupted,
-                    }),
+                    settle,
+                    permission_mode,
                     ..Default::default()
                 },
-            ));
+            );
+            if let Some(entry) = observation.as_mut() {
+                entry.permission_mode_observed = permission_mode_observed;
+            }
+            decoded.set_observed_context(observation);
         }
-        let child_id = parsed.subagent_id.as_deref().and_then(non_empty_trimmed);
         let Some(signal) = lifecycle_signal(self.spec(), &canonical, &parsed) else {
             return Ok(decoded);
         };

@@ -63,7 +63,9 @@ use super::definition::{
 };
 use super::hook_types::{BackgroundTask, HookEventSpec, SessionSource, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
-use super::observation::{payload_has_context_observation, payload_total_tokens};
+use super::observation::{
+    payload_has_context_observation, payload_has_non_mode_context_observation, payload_total_tokens,
+};
 use super::pricing::PriceBook;
 use super::{
     AgentHookClass, AgentLifecycleObservation, AgentTurnError, BackgroundScript,
@@ -191,6 +193,7 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
+            live_permission_mode: true,
             native_child_lifecycle: true,
             native_child_outcome: false,
             native_child_cost: true,
@@ -1445,12 +1448,19 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
                 cwd.as_deref(),
             ));
         }
-        if payload_has_context_observation(payload) {
+        let is_child = is_claude_child_hook(payload, &hook);
+        let has_context = if is_child {
+            payload_has_non_mode_context_observation(payload)
+        } else {
+            payload_has_context_observation(payload)
+        };
+        if has_context {
             decoded.set_observed_context(observe_context_with_resting(
                 self.spec().kind,
                 payload,
                 is_stop.then_some(terminal_resting),
                 true,
+                !is_child,
             ));
         }
         let final_message = decoded
@@ -1588,7 +1598,7 @@ impl crate::agents::capabilities::ContextCapability for ClaudeAdapter {
     }
 
     fn observe_context(&self, source: &str, payload: &Value) -> Option<super::ContextObservation> {
-        observe_context_with_resting(source, payload, None, false)
+        observe_context_with_resting(source, payload, None, false, true)
     }
 
     fn observe_mod_report(&self, payload: &Value) -> Option<super::ModReport> {
@@ -1904,6 +1914,25 @@ type ObservationIdentity = (
     Option<crate::ids::AgentSessionId>,
 );
 
+fn is_claude_child_hook(payload: &Value, hook: &ClaudeHook) -> bool {
+    if hook.subagent_common().is_some() {
+        return true;
+    }
+    let payload_agent_id = optional_payload_string(payload, &["agent_id"]);
+    let payload_session_id = optional_payload_string(payload, &["session_id"]);
+    payload_agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .zip(
+            payload_session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty()),
+        )
+        .is_some_and(|(child, parent)| child != parent)
+}
+
 fn resolve_claude_observation_identity(
     kind: &str,
     event_name: &str,
@@ -2139,14 +2168,28 @@ fn observe_context_with_resting(
     payload: &Value,
     prefetched_resting: Option<Option<Option<statusline::RestingTurnOutcome>>>,
     require_fields: bool,
+    include_permission_mode: bool,
 ) -> Option<super::ContextObservation> {
     let (agent_id, mut context) = statusline::parse_context(payload, source, Timestamp::now())?;
-    if require_fields && context == crate::agents::AgentContext::new(source, context.observed_at) {
+    let permission_mode_observed = include_permission_mode
+        && payload
+            .get("permission_mode")
+            .and_then(Value::as_str)
+            .is_some_and(|raw| !raw.trim().is_empty());
+    let live_mode = context
+        .permission_mode
+        .take()
+        .filter(|_| include_permission_mode);
+    let has_non_mode_fields =
+        context != crate::agents::AgentContext::new(source, context.observed_at);
+    context.permission_mode = live_mode;
+    if require_fields && !permission_mode_observed && !has_non_mode_fields {
         return None;
     }
     let (turn_error_observed, resting) = match prefetched_resting {
         Some(Some(resting)) => (true, resting),
         Some(None) => (false, None),
+        None if require_fields && !has_non_mode_fields => (false, None),
         None => match transcript_tail_from_payload(payload) {
             Some(tail) => (true, statusline::detect_resting_turn(&tail)),
             None => (false, None),
@@ -2161,6 +2204,7 @@ fn observe_context_with_resting(
     }
     let mut observation = super::ContextObservation::new(agent_id, context)?;
     observation.turn_error_observed = turn_error_observed;
+    observation.permission_mode_observed = permission_mode_observed;
     Some(observation)
 }
 
