@@ -463,7 +463,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn require_script_refuses_escaping_and_dangling_entry_symlinks_and_resolves_contained_target() {
+    fn require_script_refuses_escaping_and_dangling_entry_symlinks_and_accepts_contained_entry() {
         use std::os::unix::fs::symlink;
 
         let outer = tempfile::tempdir().unwrap();
