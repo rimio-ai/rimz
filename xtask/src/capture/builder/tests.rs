@@ -25,6 +25,7 @@ fn test_recipe() -> (Recipe, ScenarioRecipe) {
         replace_default_args: false,
         extra_env: BTreeMap::new(),
         config_json_merge: None,
+        fault_stub: None,
         workspace_files: BTreeMap::new(),
         seed_files: Vec::new(),
         extra_workspaces: Vec::new(),

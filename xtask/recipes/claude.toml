@@ -944,3 +944,7 @@ reason = "Claude Code SubagentStop omits a child error outcome field and interru
 [[skip]]
 slug = "child_clears_wait"
 reason = "Claude Code child permissions clear delegated_wait rather than a parent keyed ask via SubagentAskAnswered"
+
+[[skip]]
+slug = "request_retry"
+reason = "Claude Code hooks and statusline expose no mid-turn request retry event"

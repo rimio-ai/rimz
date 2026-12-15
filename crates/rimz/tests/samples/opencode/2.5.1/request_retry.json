@@ -1,0 +1,185 @@
+{
+  "adapter": "opencode",
+  "version": "2.5.1",
+  "scenario": "request_retry",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 live capture dated 2026-12-15 (openai/gpt-5.4-mini via local fault_stub HTTP 503 + Retry-After: 1 then 200 SSE).",
+  "clock_epoch": "2026-12-15T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "d15042be735cef49",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 100,
+      "channel": {
+        "type": "sqlite",
+        "root": "home",
+        "path": ".local/share/opencode/opencode.db",
+        "tables": {}
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 101,
+      "channel": {
+        "type": "hook",
+        "event": "session_created",
+        "payload": {
+          "agent_version": "2.5.1",
+          "context_capacity": 400000,
+          "context_window": 272000,
+          "cwd": "/workspace/sample",
+          "hook_event_name": "session_created",
+          "model": "gpt-5.4-mini",
+          "model_display_name": "GPT-5.4 mini",
+          "session_id": "ses_sample_0001",
+          "worktree_path": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 226,
+      "channel": {
+        "type": "hook",
+        "event": "chat_message",
+        "payload": {
+          "agent_version": "2.5.1",
+          "context_capacity": 400000,
+          "context_window": 272000,
+          "cwd": "/workspace/sample",
+          "effort": "default",
+          "hook_event_name": "chat_message",
+          "model": "gpt-5.4-mini",
+          "model_display_name": "GPT-5.4 mini",
+          "prompt": "Reply with the single word OK.",
+          "session_id": "ses_sample_0001",
+          "worktree_path": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 358,
+      "channel": {
+        "type": "hook",
+        "event": "session_updated",
+        "payload": {
+          "agent_version": "2.5.1",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "session_updated",
+          "model_display_name": "GPT-5.4 mini",
+          "session_id": "ses_sample_0001",
+          "session_name": "OK",
+          "worktree_path": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 481,
+      "channel": {
+        "type": "hook",
+        "event": "session_retry",
+        "payload": {
+          "agent_version": "2.5.1",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "session_retry",
+          "model_display_name": "GPT-5.4 mini",
+          "retry_attempt": 2,
+          "retry_wait_ms": 2398,
+          "session_id": "ses_sample_0001",
+          "session_name": "OK",
+          "worktree_path": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2661,
+      "channel": {
+        "type": "sqlite",
+        "root": "home",
+        "path": ".local/share/opencode/opencode.db",
+        "tables": {
+          "session_message": {
+            "ddl": "CREATE TABLE `session_message` (\n          `id` text PRIMARY KEY,\n          `session_id` text NOT NULL,\n          `type` text NOT NULL,\n          `seq` integer NOT NULL,\n          `time_created` integer NOT NULL,\n          `time_updated` integer NOT NULL,\n          `data` text NOT NULL,\n          CONSTRAINT `fk_session_message_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE\n        )",
+            "rows": [
+              {
+                "data": {
+                  "model": {
+                    "id": "gpt-5.4-mini",
+                    "providerID": "openai"
+                  },
+                  "time": {
+                    "created": 1797374635803
+                  }
+                },
+                "id": "msg_sample_0003",
+                "seq": 0,
+                "session_id": "ses_sample_0001",
+                "time_created": 1797374635803,
+                "time_updated": 0,
+                "type": "assistant"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "request_retry": {
+        "attempt": 2,
+        "wait_ms": 2398
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2662,
+      "channel": {
+        "type": "hook",
+        "event": "session_retry_cleared",
+        "payload": {
+          "agent_version": "2.5.1",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "session_retry_cleared",
+          "model_display_name": "GPT-5.4 mini",
+          "session_id": "ses_sample_0001",
+          "session_name": "OK",
+          "worktree_path": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2790,
+      "channel": {
+        "type": "hook",
+        "event": "session_idle",
+        "payload": {
+          "agent_version": "2.5.1",
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_capacity": 400000,
+          "context_window": 272000,
+          "cwd": "/workspace/sample",
+          "effort": "default",
+          "hook_event_name": "session_idle",
+          "input_tokens": 120,
+          "is_error": false,
+          "model": "gpt-5.4-mini",
+          "model_display_name": "GPT-5.4 mini",
+          "output_tokens": 4,
+          "session_id": "ses_sample_0001",
+          "session_name": "OK",
+          "worktree_path": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success"
+    }
+  ]
+}

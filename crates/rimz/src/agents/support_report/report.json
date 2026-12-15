@@ -812,6 +812,26 @@
       "not_replay_provable": null
     },
     {
+      "id": "state.request_retry",
+      "row": "S73",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card request retry (AgentCard::request_retry and CardDescription::Retrying) surfaces transient provider retry state while running without a turn error and clears when the request proceeds or the turn settles.",
+      "check": {
+        "scenario": "request_retry",
+        "witnesses": [
+          {
+            "request_retry": true
+          },
+          {
+            "status": "success"
+          }
+        ]
+      },
+      "not_replay_provable": null
+    },
+    {
       "id": "live_figures.context_fill",
       "row": "F1",
       "area": "live_figures",
@@ -2653,7 +2673,7 @@
       "progress": {
         "state": {
           "supplied": 30,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 13,
@@ -3279,6 +3299,10 @@
               "scenario": "clean_exit",
               "provenance": "captured"
             },
+            "state.request_retry": {
+              "state": "unsupported",
+              "reason": "no_request_retry"
+            },
             "live_figures.context_fill": {
               "state": "observed",
               "scenario": "context_fill",
@@ -3703,7 +3727,7 @@
       "progress": {
         "state": {
           "supplied": 3,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 8,
@@ -4063,6 +4087,10 @@
             "state.session_end_reason": {
               "state": "unsupported",
               "reason": "no_session_end_reason"
+            },
+            "state.request_retry": {
+              "state": "unsupported",
+              "reason": "no_request_retry"
             },
             "live_figures.context_fill": {
               "state": "observed",
@@ -4426,7 +4454,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -4688,7 +4716,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -4945,7 +4973,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -5189,7 +5217,7 @@
       "progress": {
         "state": {
           "supplied": 9,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -5590,6 +5618,10 @@
               "scenario": "clean_exit",
               "provenance": "captured"
             },
+            "state.request_retry": {
+              "state": "unsupported",
+              "reason": "no_request_retry"
+            },
             "live_figures.context_fill": {
               "state": "untested"
             },
@@ -5903,8 +5935,8 @@
       ],
       "progress": {
         "state": {
-          "supplied": 18,
-          "applicable": 41
+          "supplied": 19,
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 5,
@@ -6265,6 +6297,11 @@
               "unmet": []
             },
             {
+              "scenario": "request_retry",
+              "provenance": "captured",
+              "unmet": []
+            },
+            {
               "scenario": "same_pane_fork",
               "provenance": "captured",
               "unmet": []
@@ -6486,6 +6523,11 @@
             "state.session_end_reason": {
               "state": "observed",
               "scenario": "clean_exit",
+              "provenance": "captured"
+            },
+            "state.request_retry": {
+              "state": "observed",
+              "scenario": "request_retry",
               "provenance": "captured"
             },
             "live_figures.context_fill": {
@@ -6853,7 +6895,7 @@
       "progress": {
         "state": {
           "supplied": 18,
-          "applicable": 40
+          "applicable": 41
         },
         "live_figures": {
           "supplied": 5,
@@ -7228,6 +7270,10 @@
             "state.session_end_reason": {
               "state": "unsupported",
               "reason": "no_session_end_reason"
+            },
+            "state.request_retry": {
+              "state": "unsupported",
+              "reason": "no_request_retry"
             },
             "live_figures.context_fill": {
               "state": "observed",
@@ -7880,6 +7926,10 @@
               "state": "unsupported",
               "reason": "no_session_end_reason"
             },
+            "state.request_retry": {
+              "state": "unsupported",
+              "reason": "no_request_retry"
+            },
             "live_figures.context_fill": {
               "state": "observed",
               "scenario": "context_fill",
@@ -8272,7 +8322,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -8528,7 +8578,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -8787,7 +8837,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -9008,7 +9058,7 @@
       "progress": {
         "state": {
           "supplied": 22,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 5,
@@ -9567,6 +9617,10 @@
               "scenario": "clean_exit",
               "provenance": "captured"
             },
+            "state.request_retry": {
+              "state": "unsupported",
+              "reason": "no_request_retry"
+            },
             "live_figures.context_fill": {
               "state": "observed",
               "scenario": "context_fill",
@@ -9966,7 +10020,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -10225,7 +10279,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -10481,7 +10535,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -10736,7 +10790,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -10995,7 +11049,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 0,
@@ -11221,7 +11275,7 @@
       "progress": {
         "state": {
           "supplied": 22,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 8,
@@ -11794,6 +11848,10 @@
             "state.session_end_reason": {
               "state": "unsupported",
               "reason": "no_session_end_reason"
+            },
+            "state.request_retry": {
+              "state": "unsupported",
+              "reason": "no_request_retry"
             },
             "live_figures.context_fill": {
               "state": "observed",

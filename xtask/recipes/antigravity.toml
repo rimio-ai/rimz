@@ -735,3 +735,7 @@ reason = "Antigravity has no code-mode REPL background script primitive"
 [[skip]]
 slug = "child_clears_wait"
 reason = "Antigravity child waits use relayed confirmation state rather than a parent keyed ask cleared by child PostToolUse"
+
+[[skip]]
+slug = "request_retry"
+reason = "Antigravity hooks and statusline expose no mid-turn request retry event"

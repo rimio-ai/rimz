@@ -501,6 +501,7 @@ opencode 2.5.1 element state.model_live_switches
 opencode 2.5.1 element state.non_edit_progress
 opencode 2.5.1 element state.prompt_shown
 opencode 2.5.1 element state.reasoning_effort
+opencode 2.5.1 element state.request_retry
 opencode 2.5.1 element state.rewind_updates_card
 opencode 2.5.1 element state.session_end_reason
 opencode 2.5.1 element state.session_title_description
@@ -545,6 +546,7 @@ opencode 2.5.1 scenario permission_waiting
 opencode 2.5.1 scenario plan_approval
 opencode 2.5.1 scenario pre_tool_progress
 opencode 2.5.1 scenario question_waiting
+opencode 2.5.1 scenario request_retry
 opencode 2.5.1 scenario same_pane_fork
 opencode 2.5.1 scenario session_title
 opencode 2.5.1 scenario signed_out

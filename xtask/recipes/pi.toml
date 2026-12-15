@@ -435,3 +435,7 @@ reason = "Pi has no code-mode REPL background script primitive"
 [[skip]]
 slug = "child_clears_wait"
 reason = "native Pi has no child permission/question wait clearing a parent ask"
+
+[[skip]]
+slug = "request_retry"
+reason = "Pi request retry decoder is deferred to a follow-up (auto_retry_start/auto_retry_end live on RPC/JSON mode rather than extension hooks)"

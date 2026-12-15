@@ -127,6 +127,8 @@
 //! - `predecessor_end_reason` ([`SessionEndReason`](crate::agents::SessionEndReason)):
 //!   `AgentCard::predecessor_end_reason()` while `AgentCard::description` renders
 //!   `CardDescription::PredecessorEnded`.
+//! - `request_retry` ([`RequestRetry`](crate::agents::RequestRetry)): `AgentCard::request_retry()`
+//!   while `AgentCard::description` renders `CardDescription::Retrying`.
 //! - `last_activity_offset_ms` (`i64`): `SidebarRow::last_activity - clock_epoch` in milliseconds.
 //! - `registered_at_offset_ms` (`i64`): `AgentCard::registered_at - clock_epoch` in milliseconds.
 //! - `reported_context_window` (`{ size, capacity }`): adapter-reported window size from
@@ -1202,6 +1204,8 @@ pub(crate) struct Checkpoint {
     pub session_end_reason: Option<crate::agents::SessionEndReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub predecessor_end_reason: Option<crate::agents::SessionEndReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_retry: Option<crate::agents::RequestRetry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_offset_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

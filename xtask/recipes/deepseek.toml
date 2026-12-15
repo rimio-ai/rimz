@@ -929,3 +929,7 @@ reason = "DeepSeek has no code-mode REPL background script primitive"
 [[skip]]
 slug = "child_clears_wait"
 reason = "DeepSeek subagents cannot raise a child permission or question wait"
+
+[[skip]]
+slug = "request_retry"
+reason = "DeepSeek Cordis events expose no mid-turn request retry signal"

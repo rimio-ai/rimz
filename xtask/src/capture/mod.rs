@@ -14,6 +14,7 @@ use crate::{files, gates};
 
 pub(crate) mod builder;
 pub(crate) mod driver;
+pub(crate) mod fault_stub;
 pub(crate) mod isolation;
 pub(crate) mod recipe;
 pub(crate) mod recorder;

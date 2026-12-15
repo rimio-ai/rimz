@@ -403,6 +403,7 @@ pub(super) struct CheckpointProjected {
     pub(super) permission_mode: Option<crate::agents::LivePermissionMode>,
     pub(super) session_end_reason: Option<crate::agents::SessionEndReason>,
     pub(super) predecessor_end_reason: Option<crate::agents::SessionEndReason>,
+    pub(super) request_retry: Option<crate::agents::RequestRetry>,
     pub(super) last_activity_offset_ms: Option<i64>,
     pub(super) registered_at_offset_ms: Option<i64>,
     pub(super) reported_context_window: Option<CheckpointReportedContextWindow>,
@@ -526,6 +527,7 @@ pub(super) struct TracedContextObservation {
     pub(super) provider_at_rest: bool,
     pub(super) provider_permission_pending: Option<bool>,
     pub(super) turn_error_observed: bool,
+    pub(super) request_retry_observed: bool,
     pub(super) permission_mode_observed: bool,
 }
 
@@ -824,6 +826,7 @@ impl TraceNormalizer {
             provider_at_rest: obs.provider_at_rest,
             provider_permission_pending: obs.provider_permission_pending,
             turn_error_observed: obs.turn_error_observed,
+            request_retry_observed: obs.request_retry_observed,
             permission_mode_observed: obs.permission_mode_observed,
         })
     }
@@ -1374,6 +1377,9 @@ fn replay_sample_inner(
                                     &mut context_records,
                                 );
                             }
+                            let sets_retry = decoded
+                                .observed_context()
+                                .is_some_and(|obs| obs.context.request_retry.is_some());
                             if let Some(mut obs) = decoded.take_observed_context() {
                                 normalize_context_observation(&mut obs, step_time);
                                 if let (Some(trace), Some(step_trace)) =
@@ -1388,6 +1394,16 @@ fn replay_sample_inner(
                                     step_time,
                                     &mut context_records,
                                 );
+                            }
+                            if !sets_retry
+                                && recorded
+                                    .as_ref()
+                                    .is_some_and(|r| r.observation.signal.clears_request_retry())
+                                && let Some(agent_id) = context_agent_id.as_ref()
+                                && let Some(record) = context_records
+                                    .get_mut(&(agent.spec().kind_id(), agent_id.clone()))
+                            {
+                                record.clear_request_retry(step_time);
                             }
                         }
                         let mut step_transcript = trace.as_ref().map(|_| Vec::new());
@@ -2149,6 +2165,11 @@ fn project_checkpoint<'a>(
         .then(|| card.predecessor_end_reason())
         .flatten()
     });
+    let request_retry = card.and_then(|card| {
+        matches!(card.description(snapshot.now), CardDescription::Retrying(_))
+            .then(|| card.request_retry())
+            .flatten()
+    });
     let interrupted_native_children =
         agent_state.map(|state| ask_tracker.interrupted_native_children(state));
     let turn_interrupted = agent_state.map(|state| ask_tracker.turn_interrupted(state));
@@ -2209,6 +2230,7 @@ fn project_checkpoint<'a>(
         permission_mode: card.and_then(AgentCard::live_permission_mode),
         session_end_reason,
         predecessor_end_reason,
+        request_retry,
         last_activity_offset_ms: row
             .map(|row| row.last_activity.as_millisecond() - clock_epoch.as_millisecond()),
         registered_at_offset_ms: card
@@ -4127,6 +4149,9 @@ fn checkpoint_met(checkpoint: &Checkpoint, projected: &CheckpointProjected) -> b
         && checkpoint
             .predecessor_end_reason
             .is_none_or(|expected| projected.predecessor_end_reason == Some(expected))
+        && checkpoint
+            .request_retry
+            .is_none_or(|expected| projected.request_retry == Some(expected))
         && checkpoint
             .last_activity_offset_ms
             .is_none_or(|expected| projected.last_activity_offset_ms == Some(expected))

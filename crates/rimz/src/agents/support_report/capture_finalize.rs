@@ -881,6 +881,9 @@ fn populate_witness_fields(
         CheckWitness::SessionEndReason => {
             cp.session_end_reason = projected.session_end_reason;
         }
+        CheckWitness::RequestRetry => {
+            cp.request_retry = projected.request_retry;
+        }
         CheckWitness::LastActivityOffsetMs => {
             cp.last_activity_offset_ms = projected.last_activity_offset_ms;
         }

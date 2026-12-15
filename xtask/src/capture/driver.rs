@@ -12,6 +12,7 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::{Value, json};
 
 use super::builder::{RawEvent, RawMeta, RawProbe, scrub_diagnostic_text};
+use super::fault_stub::FaultStubServer;
 use super::isolation::{
     CleanupPgidGuard, IsolatedHome, create_dir_0700, register_cleanup_tmux,
     unregister_cleanup_tmux, write_file_with_mode,
@@ -752,7 +753,17 @@ pub(crate) fn run_scenario(
             )?;
         }
 
-        apply_scenario_config_overlays(&isolated, recipe, scenario)?;
+        let _fault_stub = scenario
+            .fault_stub
+            .clone()
+            .map(FaultStubServer::start)
+            .transpose()?;
+        let fault_stub_url = _fault_stub.as_ref().map(FaultStubServer::base_url);
+        let mut overlay_vars = BTreeMap::new();
+        if let Some(url) = fault_stub_url.as_ref() {
+            overlay_vars.insert("fault_stub_url".to_owned(), url.clone());
+        }
+        apply_scenario_config_overlays(&isolated, recipe, scenario, &overlay_vars)?;
 
         if scenario.requires_credentials {
             let Some(source) = cred_source else {
@@ -783,6 +794,9 @@ pub(crate) fn run_scenario(
                 "rimz_bin".to_owned(),
                 rimz_bin.to_string_lossy().into_owned(),
             );
+            if let Some(url) = fault_stub_url.as_ref() {
+                vars.insert("fault_stub_url".to_owned(), url.clone());
+            }
             if let Some(sid) = latest_session_id(raw_dir, isolated, recipe) {
                 vars.insert("session_id".to_owned(), sid);
             }
@@ -1288,6 +1302,9 @@ fn start_tmux_for_scenario(
         shim_path,
         false,
     );
+    for value in plain_env.values_mut() {
+        *value = isolated.render_template(value, tpl_vars);
+    }
     let empty_secrets = BTreeMap::new();
     let secret_env = if scenario.requires_credentials {
         for key in isolated.cred_env.keys() {
@@ -1371,6 +1388,7 @@ fn apply_scenario_config_overlays(
     isolated: &IsolatedHome,
     recipe: &Recipe,
     scenario: &ScenarioRecipe,
+    extra_vars: &BTreeMap<String, String>,
 ) -> Result<()> {
     let Some(rel_cfg) = recipe.isolation.config_path.as_deref() else {
         return Ok(());
@@ -1388,29 +1406,32 @@ fn apply_scenario_config_overlays(
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_else(|| json!({}));
         let overlay = serde_json::to_value(merge_toml)?;
-        let rendered_overlay = render_json_templates(&overlay, isolated);
+        let rendered_overlay = render_json_templates(&overlay, isolated, extra_vars);
         merge_json(&mut base, rendered_overlay);
         fs::write(&target, serde_json::to_string_pretty(&base)?)?;
     }
     Ok(())
 }
 
-fn render_json_templates(val: &Value, isolated: &IsolatedHome) -> Value {
-    let empty = BTreeMap::new();
+fn render_json_templates(
+    val: &Value,
+    isolated: &IsolatedHome,
+    extra_vars: &BTreeMap<String, String>,
+) -> Value {
     match val {
-        Value::String(s) => Value::String(isolated.render_template(s, &empty)),
+        Value::String(s) => Value::String(isolated.render_template(s, extra_vars)),
         Value::Array(items) => Value::Array(
             items
                 .iter()
-                .map(|i| render_json_templates(i, isolated))
+                .map(|i| render_json_templates(i, isolated, extra_vars))
                 .collect(),
         ),
         Value::Object(map) => {
             let mut out = serde_json::Map::new();
             for (k, v) in map {
                 out.insert(
-                    isolated.render_template(k, &empty),
-                    render_json_templates(v, isolated),
+                    isolated.render_template(k, extra_vars),
+                    render_json_templates(v, isolated, extra_vars),
                 );
             }
             Value::Object(out)
