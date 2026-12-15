@@ -260,6 +260,93 @@ impl std::fmt::Display for TierSkipReason {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MiddlewareValue {
+    String(String),
+    Number(u64),
+    Bool(bool),
+}
+
+impl std::fmt::Display for MiddlewareValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::String(value) => f.write_str(value),
+            Self::Number(value) => write!(f, "{value}"),
+            Self::Bool(value) => write!(f, "{value}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MiddlewareFieldChange {
+    pub field: String,
+    #[serde(default)]
+    pub before: Option<MiddlewareValue>,
+    #[serde(default)]
+    pub after: Option<MiddlewareValue>,
+}
+
+impl MiddlewareFieldChange {
+    pub fn before_display(&self) -> String {
+        self.before
+            .as_ref()
+            .map_or_else(|| "unset".to_owned(), ToString::to_string)
+    }
+
+    pub fn after_display(&self) -> String {
+        self.after
+            .as_ref()
+            .map_or_else(|| "unset".to_owned(), ToString::to_string)
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, Serialize, Deserialize)]
+pub struct MiddlewareStamp {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<MiddlewareFieldChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    #[serde(skip)]
+    assist_pending: bool,
+}
+
+impl PartialEq for MiddlewareStamp {
+    fn eq(&self, other: &Self) -> bool {
+        self.changes == other.changes && self.notes == other.notes
+    }
+}
+
+impl MiddlewareStamp {
+    pub fn new(changes: Vec<MiddlewareFieldChange>, notes: Vec<String>) -> Self {
+        Self {
+            changes,
+            notes,
+            assist_pending: false,
+        }
+    }
+
+    pub(crate) fn from_evaluation(changes: Vec<MiddlewareFieldChange>, notes: Vec<String>) -> Self {
+        Self {
+            changes,
+            notes,
+            assist_pending: true,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.notes.is_empty()
+    }
+
+    pub fn changed(&self) -> bool {
+        !self.changes.is_empty()
+    }
+
+    pub fn records_assist(&self) -> bool {
+        self.assist_pending && self.changed()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowTier {
@@ -379,6 +466,8 @@ pub struct LaunchParams {
     pub record: Option<Box<LaunchRecord>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<Box<TierStamp>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub middleware: Option<Box<MiddlewareStamp>>,
     /// Parent launch id for a pane-backed `rimz subagents` child.
     ///
     /// Fall back to the parent session id when no launch id exists.

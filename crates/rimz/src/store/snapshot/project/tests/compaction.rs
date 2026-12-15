@@ -166,6 +166,7 @@ fn linked_compaction_end_seeds_and_carries_the_continuation() {
             login: None,
             record: None,
             tier: None,
+            middleware: None,
             mode: None,
             effective_isolation: None,
             agent_id: AgentSessionId::from("predecessor"),

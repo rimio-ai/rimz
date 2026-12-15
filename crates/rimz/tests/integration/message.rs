@@ -6861,6 +6861,7 @@ fn resume_in_second_launch(env: &Env, pane: &str) -> std::process::Child {
             rimz::store::event::AgentAttachPayload {
                 record: None,
                 tier: None,
+                middleware: None,
                 mode: None,
                 agent_id: "shared-session".into(),
                 isolation: None,

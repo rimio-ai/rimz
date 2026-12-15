@@ -621,6 +621,68 @@ fn list_json_carries_each_row_flat_beside_its_detail() {
 }
 
 #[test]
+fn agent_list_json_includes_middleware_stamp_only_when_present() {
+    let now = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let mut stamped = test_agent("stamped");
+    stamped.pane = Some(rimz::pane::PaneRef::from_id(rimz::ids::PaneId::from_parts(
+        rimz::MuxName::Tmux,
+        "%1",
+    )));
+    stamped.middleware = Some(Box::new(rimz::agents::MiddlewareStamp::new(
+        vec![rimz::agents::MiddlewareFieldChange {
+            field: "model".into(),
+            before: None,
+            after: Some(rimz::agents::MiddlewareValue::String("sonnet".into())),
+        }],
+        vec!["routed".into()],
+    )));
+    let mut plain = test_agent("plain");
+    plain.pane = Some(rimz::pane::PaneRef::from_id(rimz::ids::PaneId::from_parts(
+        rimz::MuxName::Tmux,
+        "%2",
+    )));
+    let mut snapshot = SidebarSnapshot::build_with_agents(
+        rimz::WorkspaceId::parse("ws_000000000000000000000000").expect("workspace id"),
+        vec![stamped, plain],
+        now,
+    );
+    snapshot.agent_panes = vec![
+        test_pane_agent("stamped", "terminal_1"),
+        test_pane_agent("plain", "terminal_2"),
+    ]
+    .into();
+    let demotion = Default::default();
+    let reader = crate::cli::CurrentChannel::Unscoped.address_context();
+    let rows = selector::live_rows(&snapshot, &demotion, &reader, now);
+    let rows: Vec<_> = rows.iter().collect();
+    let report = build_list_report(
+        &demotion,
+        &snapshot,
+        &rows,
+        now,
+        None,
+        &[],
+        &Default::default(),
+        None,
+    );
+    let json = serde_json::to_value(AgentListJson::new(&report).unwrap()).unwrap();
+    let entries = json["agents"].as_array().unwrap();
+    let stamped_entry = entries
+        .iter()
+        .find(|entry| entry["id"] == "stamped")
+        .unwrap();
+    let plain_entry = entries.iter().find(|entry| entry["id"] == "plain").unwrap();
+    assert_eq!(
+        stamped_entry["middleware"],
+        serde_json::json!({
+            "changes": [{"field": "model", "before": null, "after": "sonnet"}],
+            "notes": ["routed"]
+        })
+    );
+    assert!(plain_entry.get("middleware").is_none(), "{plain_entry:#}");
+}
+
+#[test]
 fn filter_help_lists_every_field_with_its_type() {
     let mut out = anstream::StripStream::new(Vec::new());
     render::filter_help(&mut out, FILTER_DEFAULTS).unwrap();

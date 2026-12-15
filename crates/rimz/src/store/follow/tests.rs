@@ -615,6 +615,7 @@ fn resume_attach(follower: &EventFollower, epoch: u32) -> crate::store::event::E
             login: None,
             record: None,
             tier: None,
+            middleware: None,
             mode: None,
             effective_isolation: None,
             agent_id: AgentSessionId::from("s1"),

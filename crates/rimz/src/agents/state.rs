@@ -1667,6 +1667,8 @@ pub struct AgentState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<Box<super::TierStamp>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub middleware: Option<Box<super::MiddlewareStamp>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<Box<super::LaunchRecord>>,
     /// The requested permission mode after the kind's mapping, not the provider's granted mode.
     /// `None` means unknown: a legacy launch, a kind without a default, or raw permission flags.
@@ -2530,6 +2532,7 @@ impl AgentState {
             profile: None,
             login: None,
             tier: None,
+            middleware: None,
             record: None,
             mode: None,
             isolation: None,

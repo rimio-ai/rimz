@@ -527,6 +527,7 @@ impl ReducerState {
         if payload.record.is_some() {
             state.record = payload.record.clone().map(Box::new);
             state.tier = payload.tier.clone().map(Box::new);
+            state.middleware = payload.middleware.clone().map(Box::new);
         }
         if payload.record.is_some() || payload.mode.is_some() {
             state.mode = payload.mode;
@@ -839,6 +840,7 @@ impl ReducerState {
             }
             existing.record.clone_from(&provisional.record);
             existing.tier.clone_from(&provisional.tier);
+            existing.middleware.clone_from(&provisional.middleware);
             existing.mode = provisional.mode;
             existing.isolation = provisional.isolation;
             existing.effective_isolation = provisional
@@ -1246,6 +1248,9 @@ fn fold_launch_params(state: &mut AgentState, launch: &LaunchParams, registratio
     if let Some(tier) = &launch.tier {
         state.tier = Some(tier.clone());
     }
+    if let Some(middleware) = &launch.middleware {
+        state.middleware = Some(middleware.clone());
+    }
     if let Some(mode) = launch.mode {
         state.mode = Some(mode);
     }
@@ -1348,6 +1353,7 @@ fn strip_root_launch_identity(state: &mut AgentState) {
     state.profile_scope = None;
     state.login = None;
     state.tier = None;
+    state.middleware = None;
     state.record = None;
     state.mode = None;
     state.isolation = None;
@@ -1770,6 +1776,7 @@ fn inherit_launch_identity(
     successor.profile_scope = predecessor.profile_scope;
     successor.login.clone_from(&predecessor.login);
     successor.tier.clone_from(&predecessor.tier);
+    successor.middleware.clone_from(&predecessor.middleware);
     successor.record.clone_from(&predecessor.record);
     successor.mode = predecessor.mode;
     successor.isolation = predecessor.isolation;

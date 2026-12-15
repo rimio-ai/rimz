@@ -632,6 +632,7 @@ pub fn relaunch_request(
         profile_scope: agent.profile_scope,
         login: fresh_identity.map_or(login, |identity| identity.launch.login.clone()),
         tier: posture.launch.tier.clone(),
+        middleware: None,
         role: agent.role.clone(),
         team: agent.team.clone(),
         loop_task: agent.loop_task.clone(),
@@ -772,6 +773,7 @@ pub fn restart_cell(agent: &AgentState, posture: &ResumePosture) -> Cell {
             untrusted_checkout: agent.untrusted_checkout,
             profile: agent.profile.clone(),
             tier: posture.launch.tier.clone(),
+            middleware: None,
             record: Some(crate::agents::LaunchRecord::replay_or_new(
                 posture.launch.record.as_deref(),
                 posture.launch.model.as_deref(),

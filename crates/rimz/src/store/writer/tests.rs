@@ -134,6 +134,7 @@ fn launch_event_builder_preserves_serialized_state_shapes() {
             profile_scope: None,
             login: None,
             tier: None,
+            middleware: None,
             mode: Some(crate::agents::PermissionMode::Yolo),
             isolation: Some(crate::config::Isolation::Scoped),
             role: Some("coder".to_owned()),

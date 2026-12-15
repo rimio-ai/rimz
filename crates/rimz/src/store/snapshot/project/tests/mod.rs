@@ -312,6 +312,7 @@ fn attach_event(
             login: None,
             record: None,
             tier: None,
+            middleware: None,
             mode: None,
             effective_isolation: None,
             agent_id: AgentSessionId::from(agent_id),
@@ -1441,6 +1442,73 @@ fn resume_attach_replaces_launch_record_and_can_clear_tier() {
 }
 
 #[test]
+fn middleware_stamp_survives_hooks_and_attach_can_replace_or_clear_it() {
+    let initial = json!({
+        "changes": [{"field": "model", "before": null, "after": "sonnet"}],
+        "notes": ["pinned sonnet"]
+    });
+    let mut payload = serde_json::to_value(launch_payload("launch_a", "lucid-atlas")).unwrap();
+    payload["record"] = json!({"model": "sonnet", "effort": null, "agent": null});
+    payload["middleware"] = initial.clone();
+    let launch = launch_event("claude", serde_json::from_value(payload).unwrap());
+    let hook = raw_lifecycle_at(
+        "claude",
+        1,
+        json!({
+            "agent_id": "sess-1", "agent_name": "lucid-atlas",
+            "signal": {"signal": "registered"}, "model": "observed-model"
+        }),
+    );
+    let agents = reduce_agent_states(&[launch.clone(), hook.clone()]);
+    let wire = serde_json::to_value(&agents[0]).unwrap();
+    assert_eq!(wire["middleware"], initial);
+    let decoded: crate::agents::AgentState = serde_json::from_value(wire).unwrap();
+    assert_eq!(
+        serde_json::to_value(decoded).unwrap()["middleware"],
+        initial
+    );
+
+    let mut attach = attach_event(
+        "claude",
+        "sess-1",
+        Some("launch_a"),
+        "tmux:%1",
+        Some(42),
+        42,
+    );
+    let mut params = attach.params_value();
+    params["record"] = json!({"model": "haiku", "effort": null, "agent": null});
+    let legacy_attach = attach_event(
+        "claude",
+        "sess-1",
+        Some("launch_a"),
+        "tmux:%2",
+        Some(43),
+        43,
+    );
+    for replacement in [
+        serde_json::Value::Null,
+        json!({"notes": ["kept on replay"]}),
+    ] {
+        params["middleware"] = replacement.clone();
+        attach.params = serde_json::value::to_raw_value(&params).unwrap();
+        for events in [
+            vec![launch.clone(), hook.clone(), attach.clone()],
+            vec![
+                launch.clone(),
+                hook.clone(),
+                attach.clone(),
+                legacy_attach.clone(),
+            ],
+        ] {
+            let agents = reduce_agent_states(&events);
+            let wire = serde_json::to_value(&agents[0]).unwrap();
+            assert_eq!(wire["middleware"], replacement);
+        }
+    }
+}
+
+#[test]
 fn automation_stamps_round_trip_and_survive_launch_identity_changes() {
     let stamps = [
         json!({"by": "loop"}),
@@ -1899,6 +1967,7 @@ fn resumed_fork_events(provider_pane: &str) -> Vec<EventEnvelope> {
                 login: None,
                 record: None,
                 tier: None,
+                middleware: None,
                 mode: None,
                 effective_isolation: None,
                 agent_id: AgentSessionId::from("primary"),
@@ -2175,6 +2244,7 @@ fn launch_identity_retry_inspects_only_same_instance_candidates() {
             login: None,
             record: None,
             tier: None,
+            middleware: None,
             mode: None,
             effective_isolation: None,
             agent_id: AgentSessionId::from("conversation-a"),
@@ -2756,6 +2826,7 @@ fn absorbed_and_inherited_sessions_ignore_duplicate_bound() {
                 login: None,
                 record: None,
                 tier: None,
+                middleware: None,
                 mode: None,
                 effective_isolation: None,
                 agent_id: "hand-sess".into(),

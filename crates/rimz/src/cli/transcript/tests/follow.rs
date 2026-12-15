@@ -865,6 +865,7 @@ fn follow_stays_with_agent_across_picker_revive_restart_and_molt() {
             rimz::store::event::AgentAttachPayload {
                 record: None,
                 tier: None,
+                middleware: None,
                 mode: None,
                 agent_id: "sess-1".into(),
                 isolation: None,
