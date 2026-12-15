@@ -3916,6 +3916,11 @@ fn home_workflow_name_call_isolates_from_repo_while_repo_and_doorway_resolve_rep
 
 #[test]
 fn workflow_room_book_writes_booked_tier_for_machine_scopes_and_validates_by_tier() {
+    if crate::harness::schedule::test_homes::reexec_with_private_homes(
+        "launcher::workflow_host::tests::workflow_room_book_writes_booked_tier_for_machine_scopes_and_validates_by_tier",
+    ) {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
@@ -3941,61 +3946,54 @@ fn workflow_room_book_writes_booked_tier_for_machine_scopes_and_validates_by_tie
     };
     crate::workspace::record::write(&state, &ws_record).unwrap();
     let home = crate::disk::paths::rimz_home();
-    let _cleanup = PathCleanup(vec![
-        state.root.clone(),
-        home.join("agents/bt_worker.md"),
-        home.join("teams/bt_forge.md"),
-        home.join("workflows/bt_child"),
-        home.join("loop.toml"),
-    ]);
 
     write_fixture_file(
         &home,
-        "agents/bt_worker.md",
+        "agents/worker.md",
         "---\ndescription: Home worker\nharness: claude\n---\nHome worker.\n",
     );
     write_fixture_file(
         &home,
-        "teams/bt_forge.md",
-        "---\ndescription: Home forge\nleader: lead\nstages: [HomeStage]\nroles:\n  - role: lead\n    profile: bt_worker\n    owns: [HomeStage]\n---\nHome forge.\n",
+        "teams/forge.md",
+        "---\ndescription: Home forge\nleader: lead\nstages: [HomeStage]\nroles:\n  - role: lead\n    profile: worker\n    owns: [HomeStage]\n---\nHome forge.\n",
     );
     write_fixture_file(
         &home,
-        "workflows/bt_child/workflow.js",
-        "export const meta = { name: 'bt_child', description: 'home child', args: '{ homeOnly: string }' }\n\
+        "workflows/child/workflow.js",
+        "export const meta = { name: 'child', description: 'home child', args: '{ homeOnly: string }' }\n\
          export default async function () { return 'home' }\n",
     );
 
     write_fixture_file(
         &project,
-        ".rimz/agents/bt_worker.md",
+        ".rimz/agents/worker.md",
         "---\ndescription: Repo worker\nharness: codex\n---\nRepo worker.\n",
     );
     write_fixture_file(
         &project,
-        ".rimz/teams/bt_forge.md",
-        "---\ndescription: Repo forge\nleader: lead\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: bt_worker\n    owns: [RepoStage]\n---\nRepo forge.\n",
+        ".rimz/teams/forge.md",
+        "---\ndescription: Repo forge\nleader: lead\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: worker\n    owns: [RepoStage]\n---\nRepo forge.\n",
     );
     write_fixture_file(
         &project,
-        ".rimz/workflows/bt_child/workflow.js",
-        "export const meta = { name: 'bt_child', description: 'repo child', args: '{ repoOnly: string }' }\n\
+        ".rimz/workflows/child/workflow.js",
+        "export const meta = { name: 'child', description: 'repo child', args: '{ repoOnly: string }' }\n\
          export default async function () { return 'repo' }\n",
     );
     write_fixture_file(
         &project,
-        ".rimz/agents/bt_repo_only_agent.md",
+        ".rimz/agents/repo_only_agent.md",
         "---\ndescription: Repo only agent\nharness: codex\n---\nRepo only.\n",
     );
     write_fixture_file(
         &project,
-        ".rimz/teams/bt_repo_only_team.md",
-        "---\ndescription: Repo only team\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: bt_repo_only_agent\n    owns: [Build]\n---\nRepo only team.\n",
+        ".rimz/teams/repo_only_team.md",
+        "---\ndescription: Repo only team\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: repo_only_agent\n    owns: [Build]\n---\nRepo only team.\n",
     );
     write_fixture_file(
         &project,
-        ".rimz/workflows/bt_repo_only_wf/workflow.js",
-        "export const meta = { name: 'bt_repo_only_wf', description: 'repo only wf' }\n\
+        ".rimz/workflows/repo_only_wf/workflow.js",
+        "export const meta = { name: 'repo_only_wf', description: 'repo only wf' }\n\
          export default async function () { return 'repo-only' }\n",
     );
 
@@ -4007,11 +4005,11 @@ fn workflow_room_book_writes_booked_tier_for_machine_scopes_and_validates_by_tie
     let room = WorkflowRoom::new(&state, &run_id);
 
     let path_under_machine = StepScope::PathUnder {
-        name: "bt_owner".to_owned(),
+        name: "owner".to_owned(),
         tier: WorkflowTier::Machine,
     };
-    let wf_machine = machine_scope("bt_owner");
-    let wf_repo = repo_scope("bt_repo_owner");
+    let wf_machine = machine_scope("owner");
+    let wf_repo = repo_scope("repo_owner");
 
     for (scope, prefix) in [(&wf_machine, "m-wf"), (&path_under_machine, "m-path")] {
         let standing = serde_json::json!({
@@ -4019,7 +4017,7 @@ fn workflow_room_book_writes_booked_tier_for_machine_scopes_and_validates_by_tie
             "trigger": "cron",
             "value": "0 * * * *",
             "tool": "agent",
-            "arguments": { "profile": "bt_worker", "prompt": "go" },
+            "arguments": { "profile": "worker", "prompt": "go" },
         });
         let res = room.book(&run_id, &standing, &project, scope);
         assert!(
@@ -4033,7 +4031,7 @@ fn workflow_room_book_writes_booked_tier_for_machine_scopes_and_validates_by_tie
             "value": "5m",
             "worktree": "wt-team",
             "tool": "team",
-            "arguments": { "team": "bt_forge", "prompt": "go" },
+            "arguments": { "team": "forge", "prompt": "go" },
         });
         let res = room.book(&run_id, &ephemeral_team, &project, scope);
         assert!(
@@ -4046,7 +4044,7 @@ fn workflow_room_book_writes_booked_tier_for_machine_scopes_and_validates_by_tie
             "trigger": "cron",
             "value": "0 * * * *",
             "tool": "workflow",
-            "arguments": { "name": "bt_child", "args": { "homeOnly": "yes" } },
+            "arguments": { "name": "child", "args": { "homeOnly": "yes" } },
         });
         let res = room.book(&run_id, &wf_ok, &project, scope);
         assert!(
@@ -4059,7 +4057,7 @@ fn workflow_room_book_writes_booked_tier_for_machine_scopes_and_validates_by_tie
             "trigger": "cron",
             "value": "0 * * * *",
             "tool": "workflow",
-            "arguments": { "name": "bt_child", "args": { "repoOnly": "wrong" } },
+            "arguments": { "name": "child", "args": { "repoOnly": "wrong" } },
         });
         let err = room
             .book(&run_id, &wf_bad_args, &project, scope)
@@ -4092,33 +4090,42 @@ fn workflow_room_book_writes_booked_tier_for_machine_scopes_and_validates_by_tie
     }
 
     for scope in [&wf_repo, &StepScope::Doorway] {
-        for obj in [
-            serde_json::json!({
-                "name": "held-agent",
-                "trigger": "cron",
-                "value": "0 * * * *",
-                "tool": "agent",
-                "arguments": { "profile": "bt_worker", "prompt": "go" },
-            }),
-            serde_json::json!({
-                "name": "held-team",
-                "trigger": "cron",
-                "value": "0 * * * *",
-                "worktree": "wt-team",
-                "tool": "team",
-                "arguments": { "team": "bt_forge", "prompt": "go" },
-            }),
-            serde_json::json!({
-                "name": "held-wf",
-                "trigger": "cron",
-                "value": "0 * * * *",
-                "tool": "workflow",
-                "arguments": { "name": "bt_child", "args": { "repoOnly": "yes" } },
-            }),
+        for (obj, expected) in [
+            (
+                serde_json::json!({
+                    "name": "held-agent",
+                    "trigger": "cron",
+                    "value": "0 * * * *",
+                    "tool": "agent",
+                    "arguments": { "profile": "worker", "prompt": "go" },
+                }),
+                "repository item agent:worker is held (new); run `rimz trust grant agent:worker`",
+            ),
+            (
+                serde_json::json!({
+                    "name": "held-team",
+                    "trigger": "cron",
+                    "value": "0 * * * *",
+                    "worktree": "wt-team",
+                    "tool": "team",
+                    "arguments": { "team": "forge", "prompt": "go" },
+                }),
+                "repository item team:forge is held (new); run `rimz trust grant team:forge`",
+            ),
+            (
+                serde_json::json!({
+                    "name": "held-wf",
+                    "trigger": "cron",
+                    "value": "0 * * * *",
+                    "tool": "workflow",
+                    "arguments": { "name": "child", "args": { "repoOnly": "yes" } },
+                }),
+                "repository item workflow:child is held (new); run `rimz trust grant workflow:child`",
+            ),
         ] {
             let err = room.book(&run_id, &obj, &project, scope).unwrap_err();
-            assert!(
-                err.contains("rimz trust grant"),
+            assert_eq!(
+                err, expected,
                 "repo/doorway booking must refuse held repo namesake ({scope:?}): {err}"
             );
         }
@@ -4130,17 +4137,17 @@ fn workflow_room_book_writes_booked_tier_for_machine_scopes_and_validates_by_tie
         (
             "agent",
             None,
-            serde_json::json!({ "profile": "bt_repo_only_agent", "prompt": "go" }),
+            serde_json::json!({ "profile": "repo_only_agent", "prompt": "go" }),
         ),
         (
             "team",
             Some("wt-team"),
-            serde_json::json!({ "team": "bt_repo_only_team", "prompt": "go" }),
+            serde_json::json!({ "team": "repo_only_team", "prompt": "go" }),
         ),
         (
             "workflow",
             None,
-            serde_json::json!({ "name": "bt_repo_only_wf" }),
+            serde_json::json!({ "name": "repo_only_wf" }),
         ),
     ] {
         let mut obj = serde_json::json!({
@@ -4168,7 +4175,7 @@ fn workflow_room_book_writes_booked_tier_for_machine_scopes_and_validates_by_tie
             "trigger": "cron",
             "value": "0 * * * *",
             "tool": "workflow",
-            "arguments": { "name": "bt_child", "args": { "repoOnly": "yes" } },
+            "arguments": { "name": "child", "args": { "repoOnly": "yes" } },
         });
         room.book(&run_id, &obj, &project, scope).unwrap();
     }

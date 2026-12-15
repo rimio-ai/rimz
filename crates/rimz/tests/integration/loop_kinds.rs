@@ -1546,6 +1546,7 @@ fn script_booked_agent_launch_keeps_harness_model_and_effort_to_fire() {
 }
 
 #[cfg(unix)]
+#[track_caller]
 fn run_workflow_to_end(env: &Env, name: &str) -> String {
     let started = env
         .rimz()
@@ -1559,16 +1560,14 @@ fn run_workflow_to_end(env: &Env, name: &str) -> String {
         String::from_utf8_lossy(&started.stdout),
         String::from_utf8_lossy(&started.stderr)
     );
-    let run_id = String::from_utf8_lossy(&started.stdout)
+    let stdout = String::from_utf8_lossy(&started.stdout);
+    let Some(run_id) = stdout
         .split_whitespace()
         .find(|word| word.starts_with("wf_"))
-        .unwrap_or_else(|| {
-            panic!(
-                "workflow run receipt must name run id: {}",
-                String::from_utf8_lossy(&started.stdout)
-            )
-        })
-        .to_owned();
+    else {
+        panic!("workflow run receipt must name run id: {stdout}");
+    };
+    let run_id = run_id.to_owned();
     let waited = env
         .rimz()
         .current_dir(&env.project_root)
@@ -1587,6 +1586,7 @@ fn run_workflow_to_end(env: &Env, name: &str) -> String {
 }
 
 #[cfg(unix)]
+#[track_caller]
 fn run_loop_traced(
     env: &Env,
     session_name: &str,
