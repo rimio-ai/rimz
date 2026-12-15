@@ -266,6 +266,7 @@ pub(crate) enum Component {
     /// The share of a paste upload's progress bar still to arrive.
     UploadTrack,
     ValueUnsupported,
+    CurrentTool,
 }
 
 #[cfg(test)]
@@ -380,6 +381,7 @@ impl Component {
         Component::UploadProgress,
         Component::UploadTrack,
         Component::ValueUnsupported,
+        Component::CurrentTool,
     ];
 }
 
@@ -448,7 +450,7 @@ impl Component {
             | NoticeKeyRefused | NoticeSkipped | NoticeOverflow | NotTrackedSuffix
             | NotTrackedTip | NeedsYouFilter | BookingWaiting | BookingEnded | LaunchedEnded
             | LaunchedStarting | EntryLane | EntryTeamTag | EntryStage | CardClosing
-            | DelegationPager | DelegationDone | SubagentReopening => palette.muted,
+            | DelegationPager | DelegationDone | SubagentReopening | CurrentTool => palette.muted,
         })
     }
 }

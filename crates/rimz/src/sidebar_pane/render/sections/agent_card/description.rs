@@ -30,11 +30,9 @@ pub(super) fn description_lines(
     else {
         let mut spans = vec![Span::raw("  ")];
         spans.extend(description_spans(ctx, row, attention));
-        return vec![pin_right(
-            spans,
-            message_marks(ctx, row, width.saturating_sub(3), 0),
-            width,
-        )];
+        let marks = message_marks(ctx, row, width.saturating_sub(3), 0);
+        let right = current_tool_right_spans(ctx, row, &spans, marks, width);
+        return vec![pin_right(spans, right, width)];
     };
     // A raised ask, the one open ask beside an overlay stamp, already chose its card line
     // (`RaisedAsk::detail`), so its brief shows whole.
@@ -96,6 +94,72 @@ pub(super) fn description_lines(
         *last = pin_right(std::mem::take(&mut last.spans), marks, width);
     }
     rendered
+}
+
+fn current_tool_right_spans(
+    ctx: &RowCtx<'_>,
+    row: &SidebarRow,
+    left: &[Span<'static>],
+    marks: Vec<Span<'static>>,
+    width: usize,
+) -> Vec<Span<'static>> {
+    const MIN_TOOL_NAME_STEM: usize = 4;
+    const MIN_TOOL_TARGET_STEM: usize = 3;
+
+    let Some(tool) = row
+        .as_agent()
+        .and_then(crate::store::snapshot::AgentCard::current_tool)
+    else {
+        return marks;
+    };
+    let full_marks_w = full_message_marks_width(ctx, row);
+    let marks_w = if full_marks_w == 0 {
+        0
+    } else {
+        spans_width(&marks).max(full_marks_w + GAUGE_AGE_WIDTH)
+    };
+    let marks_gap = usize::from(marks_w > 0);
+    let avail = width.saturating_sub(marks_w + marks_gap);
+    let left_full_w = spans_width(left);
+    let desc_floor = left_full_w.min(width.div_ceil(2));
+    let tool_budget = avail.saturating_sub(desc_floor + 1);
+    let name = tool.name.as_str();
+    let name_w = text_width(name);
+    let shown_name = if name_w <= tool_budget {
+        name.to_owned()
+    } else if tool_budget >= name_w.min(MIN_TOOL_NAME_STEM) {
+        ellipsize(name, tool_budget)
+    } else {
+        return marks;
+    };
+    let shown_name_w = text_width(&shown_name);
+    let shown_target = (shown_name == name)
+        .then_some(tool.target.as_deref())
+        .flatten()
+        .and_then(|target| {
+            let target_room = tool_budget.saturating_sub(shown_name_w + 1);
+            let target_w = text_width(target);
+            if target_w <= target_room {
+                Some(target.to_owned())
+            } else if target_room >= MIN_TOOL_TARGET_STEM {
+                Some(ellipsize(target, target_room))
+            } else {
+                None
+            }
+        });
+    let tool_text = match shown_target {
+        Some(target) => format!("{shown_name} {target}"),
+        None => shown_name,
+    };
+    let mut right = vec![Span::styled(
+        tool_text,
+        ctx.theme.styled(Component::CurrentTool, Modifier::empty()),
+    )];
+    if !marks.is_empty() {
+        right.push(Span::raw(" "));
+        right.extend(marks);
+    }
+    right
 }
 
 fn body_spans(

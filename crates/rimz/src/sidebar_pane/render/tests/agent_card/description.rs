@@ -833,3 +833,300 @@ fn unread_turn_error_label_pulses_and_stays_italic() {
         "the error-label branch keeps the soft italic style throughout"
     );
 }
+
+fn running_with_tool(
+    kind: &str,
+    description: &str,
+    tool: Option<(&str, Option<&str>)>,
+) -> AgentState {
+    let mut state = agent(
+        &format!("{kind}-tool"),
+        kind,
+        AgentStatus::Running,
+        Some("/repo/main"),
+        Some("main"),
+        Some(description),
+    );
+    state.role = Some("seat".to_owned());
+    state.current_tool = tool.map(|(name, target)| crate::agent_activity::ToolUse {
+        name: name.to_owned(),
+        target: target.map(str::to_owned),
+    });
+    state
+}
+
+#[test]
+fn running_card_renders_current_tool_pinned_right_with_muted_tone_and_zero_height_delta() {
+    use crate::config::CardDensityMode;
+    use crate::sidebar_pane::render::theme::Component;
+
+    let theme = Theme::fixed(false);
+    let with_target = snapshot_with(vec![running_with_tool(
+        "claude",
+        "implement the fix",
+        Some(("Read", Some("src/main.rs"))),
+    )]);
+    let lines = group_lines_at_width(&with_target, &theme, 0, 54);
+    let texts = line_texts(&lines);
+    let desc_line = &texts[2];
+    assert!(desc_line.contains("implement the fix"), "{texts:?}");
+    assert!(desc_line.contains("Read src/main.rs"), "{texts:?}");
+    assert_eq!(
+        span_for(&lines, "Read src/main.rs").style.fg,
+        Some(theme.component(Component::CurrentTool))
+    );
+
+    let name_only = snapshot_with(vec![running_with_tool(
+        "deepseek",
+        "implement the fix",
+        Some(("Bash", None)),
+    )]);
+    let name_lines = group_lines_at_width(&name_only, &theme, 0, 54);
+    let name_texts = line_texts(&name_lines);
+    assert!(name_texts[2].contains("Bash"), "{name_texts:?}");
+    assert!(!name_texts[2].contains("Bash  ▐"), "{name_texts:?}");
+    assert_eq!(
+        span_for(&name_lines, "Bash").style.fg,
+        Some(theme.component(Component::CurrentTool))
+    );
+
+    for status in [
+        AgentStatus::Waiting,
+        AgentStatus::Idle,
+        AgentStatus::Success,
+        AgentStatus::Failed,
+        AgentStatus::Paused,
+    ] {
+        let mut state = running_with_tool(
+            "claude",
+            "implement the fix",
+            Some(("Read", Some("src/main.rs"))),
+        );
+        state.status = status;
+        let snap = snapshot_with(vec![state]);
+        let rendered = line_texts(&group_lines_at_width(&snap, &theme, 0, 54)).join("\n");
+        assert!(
+            !rendered.contains("Read src/main.rs"),
+            "status {status:?} must hide current_tool:\n{rendered}"
+        );
+    }
+
+    for modifier in ["stalled", "compacting", "parked", "delegated"] {
+        let mut snap = with_target.clone();
+        let card = snap.rows_mut().next().unwrap().as_agent_mut().unwrap();
+        match modifier {
+            "stalled" => card.stalled = true,
+            "compacting" => card.compacting = true,
+            "parked" => card.phase = crate::agents::TurnPhase::Parked,
+            "delegated" => {
+                card.delegated_wait = Some(crate::agents::DelegatedWait {
+                    child_id: "child-1".to_owned(),
+                    kind: crate::ids::AgentKind::new_unchecked("claude"),
+                    handle: "@worker".to_owned(),
+                    pane: None,
+                    start: crate::agents::DelegatedWaitStart::default(),
+                    detail: None,
+                    own_turn_running: true,
+                });
+            }
+            _ => unreachable!(),
+        }
+        let rendered = line_texts(&group_lines_at_width(&snap, &theme, 0, 54)).join("\n");
+        assert!(
+            !rendered.contains("Read src/main.rs"),
+            "{modifier} must hide current_tool:\n{rendered}"
+        );
+    }
+
+    let without_tool = snapshot_with(vec![running_with_tool("claude", "implement the fix", None)]);
+    for density in [
+        CardDensityMode::Compact,
+        CardDensityMode::Auto,
+        CardDensityMode::Expanded,
+    ] {
+        let mut base = without_tool.clone();
+        base.theme.display.card_density = density;
+        let mut active = with_target.clone();
+        active.theme.display.card_density = density;
+        for selected in [0, usize::MAX] {
+            for width in 12..=80 {
+                let base_lines = group_lines_at_width(&base, &theme, selected, width);
+                let active_lines = group_lines_at_width(&active, &theme, selected, width);
+                assert_eq!(
+                    base_lines.len(),
+                    active_lines.len(),
+                    "height mismatch at density={density:?} selected={selected} width={width}"
+                );
+            }
+        }
+        let view = selected_ui();
+        let mut ui = fixed_theme_ui(&active, &UiState::default());
+        let theme_rc = ui.theme(&active.theme);
+        let composed_base = compose_lines(&base, None, &view, &ui, theme_rc.as_ref(), 44, 24);
+        let composed_active = compose_lines(&active, None, &view, &ui, theme_rc.as_ref(), 44, 24);
+        assert_eq!(
+            composed_base.lines.len(),
+            composed_active.lines.len(),
+            "compose_lines height mismatch at density={density:?}"
+        );
+    }
+}
+
+#[test]
+fn current_tool_width_walk_is_monotonic_and_preserves_description_half_and_message_marks() {
+    use crate::sidebar_pane::render::theme::Component;
+
+    let theme = Theme::fixed(false);
+    let snap = snapshot_with(vec![running_with_tool(
+        "claude",
+        "implement the authentication timeout fix across handlers",
+        Some(("WebFetch", Some("https://example.com/docs/spec"))),
+    )]);
+    let tool_color = Some(theme.component(Component::CurrentTool));
+    let tool_text_at = |snapshot: &SidebarSnapshot, width: usize| -> Option<String> {
+        let lines = group_lines_at_width(snapshot, &theme, 0, width);
+        lines[2]
+            .spans
+            .iter()
+            .find(|span| span.style.fg == tool_color)
+            .map(|span| span.content.to_string())
+    };
+    let mut prev_stage = 0usize;
+    let mut prev_len = 0usize;
+    let mut seen_stages = std::collections::BTreeSet::new();
+    for width in 10usize..=90 {
+        let content_w = width.saturating_sub(2);
+        let lines = group_lines_at_width(&snap, &theme, 0, width);
+        let desc_plain = line_texts(&lines)[2].clone();
+        assert!(
+            text_width(&desc_plain) <= width,
+            "width {width}: {desc_plain:?}"
+        );
+        let tool = tool_text_at(&snap, width);
+        let (stage, len) = match tool.as_deref() {
+            None => (0, 0),
+            Some(text) if text == "WebFetch https://example.com/docs/spec" => (4, text_width(text)),
+            Some(text) if text.starts_with("WebFetch ") => (3, text_width(text)),
+            Some("WebFetch") => (2, text_width("WebFetch")),
+            Some(text) => {
+                assert!(
+                    text_width(text) >= 4,
+                    "width {width} cut tool name below stem 4: {text:?}"
+                );
+                (1, text_width(text))
+            }
+        };
+        if let Some(text) = tool.as_deref() {
+            let desc_kept = content_w.saturating_sub(text_width(text) + 1);
+            assert!(
+                desc_kept >= content_w.div_ceil(2),
+                "width {width} left only {desc_kept} cells for description (< half of {content_w}): {desc_plain:?}"
+            );
+        }
+        assert!(
+            stage >= prev_stage,
+            "non-monotonic stage drop at width {width}: {prev_stage} -> {stage} ({tool:?})"
+        );
+        if stage == prev_stage {
+            assert!(
+                len >= prev_len,
+                "non-monotonic length shrink at width {width}: {prev_len} -> {len} ({tool:?})"
+            );
+        }
+        seen_stages.insert(stage);
+        prev_stage = stage;
+        prev_len = len;
+    }
+    assert_eq!(
+        seen_stages,
+        std::collections::BTreeSet::from([0, 1, 2, 3, 4]),
+        "walk must exercise every tier: dropped, name stem, full name, ellipsized target, full target"
+    );
+
+    let mut with_marks = snapshot_with(vec![running_with_tool(
+        "claude",
+        "implement the fix",
+        Some(("Bash", Some("cargo test"))),
+    )]);
+    with_marks
+        .rows_mut()
+        .next()
+        .unwrap()
+        .as_agent_mut()
+        .unwrap()
+        .due_messages = 3;
+    let mut prev_marks_tool_len = 0usize;
+    for width in 16..=64 {
+        let lines = group_lines_at_width(&with_marks, &theme, 0, width);
+        let desc_plain = line_texts(&lines)[2].clone();
+        assert!(
+            desc_plain.contains('↧'),
+            "width {width} clipped message mark: {desc_plain:?}"
+        );
+        let len = tool_text_at(&with_marks, width)
+            .as_deref()
+            .map_or(0, text_width);
+        assert!(
+            len >= prev_marks_tool_len,
+            "non-monotonic tool width with marks at width {width}: {prev_marks_tool_len} -> {len}"
+        );
+        prev_marks_tool_len = len;
+    }
+    assert!(
+        tool_text_at(&with_marks, 64).as_deref() == Some("Bash cargo test"),
+        "wide card draws both current_tool and message marks"
+    );
+}
+
+#[test]
+fn current_tool_equal_card_inputs_render_alike_across_kinds() {
+    use crate::agents::{CardValue, ValueState};
+
+    let theme = Theme::fixed(false);
+    let desc_line = |snapshot: &SidebarSnapshot| {
+        line_texts(&group_lines_at_width(snapshot, &theme, 0, 54))[2].clone()
+    };
+
+    let claude_pending =
+        snapshot_with(vec![running_with_tool("claude", "implement the fix", None)]);
+    let amp_unsupported = snapshot_with(vec![running_with_tool("amp", "implement the fix", None)]);
+    assert_eq!(
+        claude_pending
+            .rows()
+            .next()
+            .unwrap()
+            .value_state(CardValue::CurrentTool, fixed_now()),
+        ValueState::Pending
+    );
+    assert_eq!(
+        amp_unsupported
+            .rows()
+            .next()
+            .unwrap()
+            .value_state(CardValue::CurrentTool, fixed_now()),
+        ValueState::Unsupported
+    );
+    assert_eq!(
+        desc_line(&claude_pending),
+        desc_line(&amp_unsupported),
+        "pending and unsupported current_tool both draw nothing on the description line"
+    );
+
+    let claude_reported = snapshot_with(vec![running_with_tool(
+        "claude",
+        "implement the fix",
+        Some(("Read", Some("src/lib.rs"))),
+    )]);
+    let deepseek_reported = snapshot_with(vec![running_with_tool(
+        "deepseek",
+        "implement the fix",
+        Some(("Read", Some("src/lib.rs"))),
+    )]);
+    let amp_reported = snapshot_with(vec![running_with_tool(
+        "amp",
+        "implement the fix",
+        Some(("Read", Some("src/lib.rs"))),
+    )]);
+    assert_eq!(desc_line(&claude_reported), desc_line(&deepseek_reported));
+    assert_eq!(desc_line(&claude_reported), desc_line(&amp_reported));
+}
