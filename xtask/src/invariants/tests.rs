@@ -3367,7 +3367,7 @@ fn trust_review_shows_privilege_in_human_and_json_without_refusing_or_leaking_en
     std::fs::remove_dir_all(root).unwrap();
 }
 
-fn seed_display_kind_adapters(root: &Path) {
+fn seed_display_kind_adapters(root: &Path) -> Vec<PathBuf> {
     let specs = [
         ("codex", "codex", "&[]"),
         ("claude", "claude", "&[]"),
@@ -3375,6 +3375,7 @@ fn seed_display_kind_adapters(root: &Path) {
         ("opencode", "opencode", "&[]"),
         ("antigravity", "antigravity", "&[\"agy\"]"),
     ];
+    let mut paths = Vec::new();
     for (dir, kind, aliases) in specs {
         let path = root.join(format!("crates/rimz/src/agents/adapters/{dir}/mod.rs"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3385,13 +3386,15 @@ fn seed_display_kind_adapters(root: &Path) {
             ),
         )
         .unwrap();
+        paths.push(path);
     }
+    paths
 }
 
 #[test]
 fn display_agent_kind_decisions_reject_new_branches_and_skip_non_runtime() {
     let root = temp_repo_root("display-kind-decisions");
-    seed_display_kind_adapters(&root);
+    let adapters = seed_display_kind_adapters(&root);
 
     let sidebar_mod = root.join("crates/rimz/src/sidebar/mod.rs");
     let test_support = root.join("crates/rimz/src/sidebar/test_support.rs");
@@ -3452,7 +3455,8 @@ fn display_agent_kind_decisions_reject_new_branches_and_skip_non_runtime() {
     )
     .unwrap();
 
-    let clean_files = vec![
+    let mut clean_files = adapters;
+    clean_files.extend([
         sidebar_mod.clone(),
         test_support.clone(),
         scenario_presets.clone(),
@@ -3460,7 +3464,7 @@ fn display_agent_kind_decisions_reject_new_branches_and_skip_non_runtime() {
         app_rs.clone(),
         play_live.clone(),
         benign.clone(),
-    ];
+    ]);
     ensure_no_display_agent_kind_decisions_with(&root, &clean_files, &[]).unwrap();
 
     for (label, target, body) in [
@@ -3478,6 +3482,26 @@ fn display_agent_kind_decisions_reject_new_branches_and_skip_non_runtime() {
             "sidebar alias literal",
             &bad_sidebar,
             "fn decide(kind: &str) -> bool { kind == \"agy\" }\n",
+        ),
+        (
+            "sidebar byte string kind literal",
+            &bad_sidebar,
+            "fn decide(kind: &[u8]) -> bool { kind == b\"codex\" }\n",
+        ),
+        (
+            "sidebar C string kind literal",
+            &bad_sidebar,
+            "fn decide(kind: &std::ffi::CStr) -> bool { kind == c\"claude\" }\n",
+        ),
+        (
+            "renderer byte string kind literal in macro",
+            &bad_renderer,
+            "fn label(kind: &[u8]) -> bool { matches!(kind, b\"pi\") }\n",
+        ),
+        (
+            "sidebar raw provider ident",
+            &bad_sidebar,
+            "fn r#codex_helper() {}\n",
         ),
         (
             "sidebar snake_case provider ident",
@@ -3530,10 +3554,11 @@ fn display_agent_kind_decisions_reject_new_branches_and_skip_non_runtime() {
 #[test]
 fn display_agent_kind_decisions_fail_when_allowlist_entry_is_stale() {
     let root = temp_repo_root("display-kind-stale-allowlist");
-    seed_display_kind_adapters(&root);
+    let mut files = seed_display_kind_adapters(&root);
 
     let file = root.join("crates/rimz/src/sidebar/enrich.rs");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    files.push(file.clone());
     let allowlist = [DisplayKindAllowlistEntry {
         relative_path: "crates/rimz/src/sidebar/enrich.rs",
         item: "RemoteControlServerHealth::for_kind",
@@ -3548,8 +3573,7 @@ fn display_agent_kind_decisions_fail_when_allowlist_entry_is_stale() {
          }\n",
     )
     .unwrap();
-    ensure_no_display_agent_kind_decisions_with(&root, std::slice::from_ref(&file), &allowlist)
-        .unwrap();
+    ensure_no_display_agent_kind_decisions_with(&root, &files, &allowlist).unwrap();
 
     std::fs::write(
         &file,
@@ -3560,10 +3584,9 @@ fn display_agent_kind_decisions_fail_when_allowlist_entry_is_stale() {
          }\n",
     )
     .unwrap();
-    let outside =
-        ensure_no_display_agent_kind_decisions_with(&root, std::slice::from_ref(&file), &allowlist)
-            .expect_err("hit outside allowlisted item must fail")
-            .to_string();
+    let outside = ensure_no_display_agent_kind_decisions_with(&root, &files, &allowlist)
+        .expect_err("hit outside allowlisted item must fail")
+        .to_string();
     assert!(outside.contains(&file.display().to_string()), "{outside}");
 
     std::fs::write(
@@ -3574,14 +3597,101 @@ fn display_agent_kind_decisions_fail_when_allowlist_entry_is_stale() {
          }\n",
     )
     .unwrap();
-    let stale =
-        ensure_no_display_agent_kind_decisions_with(&root, std::slice::from_ref(&file), &allowlist)
-            .expect_err("stale allowlist entry must fail")
-            .to_string();
+    let stale = ensure_no_display_agent_kind_decisions_with(&root, &files, &allowlist)
+        .expect_err("stale allowlist entry must fail")
+        .to_string();
     assert!(
         stale.contains("stale display kind-decision allowlist entry")
             && stale.contains("RemoteControlServerHealth::for_kind"),
         "{stale}"
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn display_agent_kind_allowlist_entry_does_not_cover_inline_module_items() {
+    let root = temp_repo_root("display-kind-inline-module");
+    let mut files = seed_display_kind_adapters(&root);
+
+    let file = root.join("crates/rimz/src/sidebar/enrich.rs");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    files.push(file.clone());
+    let allowlist = [DisplayKindAllowlistEntry {
+        relative_path: "crates/rimz/src/sidebar/enrich.rs",
+        item: "claude_host_serving",
+        reason: "remote-control host liveness predicate for Claude",
+    }];
+
+    std::fs::write(
+        &file,
+        "fn claude_host_serving(kind: &str) -> bool { kind == \"claude\" }\n\
+         mod inner {\n\
+             fn claude_host_serving(kind: &str) -> bool { kind == \"codex\" }\n\
+         }\n",
+    )
+    .unwrap();
+    let shadowed = ensure_no_display_agent_kind_decisions_with(&root, &files, &allowlist)
+        .expect_err("same-named item in an inline module must not be exempt")
+        .to_string();
+    assert!(
+        shadowed.contains(&format!("{}:3:", file.display()))
+            && !shadowed.contains("stale display kind-decision allowlist entry"),
+        "{shadowed}"
+    );
+
+    std::fs::write(
+        &file,
+        "mod inner {\n\
+             fn claude_host_serving(kind: &str) -> bool { kind == \"codex\" }\n\
+         }\n",
+    )
+    .unwrap();
+    let stale = ensure_no_display_agent_kind_decisions_with(&root, &files, &allowlist)
+        .expect_err("an inline-module match must not keep the entry fresh")
+        .to_string();
+    assert!(
+        stale.contains("stale display kind-decision allowlist entry")
+            && stale.contains(&format!("{}:2:", file.display())),
+        "{stale}"
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn display_agent_kind_derivation_reads_tracked_specs_and_rejects_non_literal_kinds() {
+    let root = temp_repo_root("display-kind-derivation");
+    let mut files = seed_display_kind_adapters(&root);
+
+    let untracked = root.join("crates/rimz/src/agents/adapters/ghost/mod.rs");
+    std::fs::create_dir_all(untracked.parent().unwrap()).unwrap();
+    std::fs::write(
+        &untracked,
+        "static SPEC: AgentSpec = AgentSpec { kind: \"ghost\", aliases: &[] };\n",
+    )
+    .unwrap();
+    let sidebar = root.join("crates/rimz/src/sidebar/label.rs");
+    std::fs::create_dir_all(sidebar.parent().unwrap()).unwrap();
+    std::fs::write(&sidebar, "fn label() -> &'static str { \"ghost\" }\n").unwrap();
+    files.push(sidebar.clone());
+    ensure_no_display_agent_kind_decisions_with(&root, &files, &[]).unwrap();
+
+    let computed = root.join("crates/rimz/src/agents/adapters/computed/mod.rs");
+    std::fs::create_dir_all(computed.parent().unwrap()).unwrap();
+    std::fs::write(
+        &computed,
+        "const KIND: &str = \"computed\";\n\
+         static SPEC: AgentSpec = AgentSpec { kind: KIND, aliases: &[] };\n",
+    )
+    .unwrap();
+    files.push(computed.clone());
+    let err = ensure_no_display_agent_kind_decisions_with(&root, &files, &[])
+        .expect_err("a spec kind that is not a string literal must fail")
+        .to_string();
+    assert!(
+        err.contains(&computed.display().to_string()) && err.contains("not a string literal"),
+        "{err}"
     );
 
     let _ = std::fs::remove_dir_all(root);
