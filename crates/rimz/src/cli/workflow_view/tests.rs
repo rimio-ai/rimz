@@ -192,10 +192,48 @@ fn assert_no_raw_json(text: &str, label: &str) {
 
 #[test]
 fn pipe_width_defaults_to_100_when_stdout_is_not_a_tty() {
-    assert_eq!(width_for_tty(false, Some(72)), 100);
-    assert_eq!(width_for_tty(false, Some(160)), 100);
-    assert_eq!(width_for_tty(true, Some(72)), 72);
-    assert_eq!(width_for_tty(true, None), 100);
+    assert_eq!(width_for_tty(false, Some(72), None), 100);
+    assert_eq!(width_for_tty(false, Some(160), None), 100);
+    assert_eq!(width_for_tty(false, Some(160), Some(58)), 58);
+    assert_eq!(width_for_tty(true, Some(72), Some(58)), 72);
+    assert_eq!(width_for_tty(true, None, Some(58)), 100);
+}
+
+#[test]
+fn workflow_stdout_width_reads_columns_env_without_tty() {
+    const REEXEC_ENV: &str = "RIMZ_TEST_WORKFLOW_STDOUT_WIDTH_ENV";
+    const TEST_NAME: &str =
+        "cli::workflow_view::tests::workflow_stdout_width_reads_columns_env_without_tty";
+
+    if let Some(expected) = std::env::var_os(REEXEC_ENV) {
+        let expected: usize = expected.to_str().unwrap().parse().unwrap();
+        assert_eq!(super::render::stdout_width(), expected);
+        return;
+    }
+
+    for (columns, expected) in [(Some("58"), "58"), (Some("0"), "100"), (None, "100")] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", TEST_NAME, "--nocapture"])
+            .env(REEXEC_ENV, expected)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        match columns {
+            Some(value) => {
+                command.env("COLUMNS", value);
+            }
+            None => {
+                command.env_remove("COLUMNS");
+            }
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "COLUMNS={columns:?} expected {expected}: stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]

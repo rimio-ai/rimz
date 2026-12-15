@@ -1209,3 +1209,48 @@ fn needs_you_and_held_view_for_unreadable_item_direct_to_fix_readability() {
         "unreadable blocked task must not emit a bare grant hint:\n{rendered}"
     );
 }
+
+#[test]
+fn loop_list_width_reads_columns_env_without_tty() {
+    assert_eq!(list_width(false, Some(72), None), None);
+    assert_eq!(list_width(false, Some(72), Some(58)), Some(58));
+    assert_eq!(list_width(true, Some(72), Some(58)), Some(72));
+    assert_eq!(list_width(true, None, Some(58)), Some(100));
+
+    const REEXEC_ENV: &str = "RIMZ_TEST_LOOP_LIST_WIDTH_ENV";
+    const TEST_NAME: &str =
+        "cli::loop_cmd::list::tests::loop_list_width_reads_columns_env_without_tty";
+
+    if let Some(expected) = std::env::var_os(REEXEC_ENV) {
+        let expected = match expected.to_str().unwrap() {
+            "none" => None,
+            raw => Some(raw.parse::<usize>().unwrap()),
+        };
+        assert_eq!(list_width_for_stdout(), expected);
+        return;
+    }
+
+    for (columns, expected) in [(Some("58"), "58"), (Some("0"), "none"), (None, "none")] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", TEST_NAME, "--nocapture"])
+            .env(REEXEC_ENV, expected)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        match columns {
+            Some(value) => {
+                command.env("COLUMNS", value);
+            }
+            None => {
+                command.env_remove("COLUMNS");
+            }
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "COLUMNS={columns:?} expected {expected}: stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

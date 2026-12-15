@@ -598,6 +598,42 @@ fn table_max_width_limits_trailing_column() {
 }
 
 #[test]
+fn table_max_width_shrinks_multiple_columns_to_fit_narrow_width() {
+    let build = |max_width: Option<usize>| {
+        let mut table = Table::new(["WORKTREE", "BRANCH", "AGENTS", "PATH"]).indent(2);
+        if let Some(w) = max_width {
+            table = table.max_width(w);
+        }
+        table.row([
+            cell("feature-palette-mouse"),
+            cell("feat/palette-mouse-narrow-tables"),
+            cell("2"),
+            cell("/workspace/rimio-ai/rimz-worktrees/palette-mouse"),
+        ]);
+        table.row([
+            cell("alpha-long-name")
+                .suffix("·", palette::body())
+                .suffix("working", palette::body()),
+            cell("main"),
+            cell("1"),
+            cell("/workspace/rimio-ai/rimz"),
+        ]);
+        strip(|w| table.render(w))
+    };
+
+    let narrow = build(Some(58));
+    assert!(
+        narrow.lines().all(|line| line.width() <= 58),
+        "every row must fit within 58 columns:\n{narrow}"
+    );
+    assert_eq!(
+        build(Some(140)),
+        build(None),
+        "wide terminal max_width must remain byte-identical to unconstrained table"
+    );
+}
+
+#[test]
 fn table_card_detail_wraps_with_an_aligned_indent() {
     let mut table = Table::new(["NAME"]).indent(2).max_width(20);
     table.card([cell("agent")], Some(cell("one two three four five")));

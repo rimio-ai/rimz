@@ -1278,6 +1278,17 @@ pub(crate) fn terminal_columns(fallback: usize) -> usize {
     terminal_columns_from(probed, columns.as_deref(), fallback)
 }
 
+pub(crate) fn columns_env() -> Option<usize> {
+    parse_columns_env(std::env::var_os("COLUMNS").as_deref())
+}
+
+fn parse_columns_env(columns_env: Option<&std::ffi::OsStr>) -> Option<usize> {
+    columns_env
+        .and_then(|value| value.to_str())
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|&width| width > 0)
+}
+
 fn terminal_columns_from(
     probed: Option<usize>,
     columns_env: Option<&std::ffi::OsStr>,
@@ -1285,12 +1296,7 @@ fn terminal_columns_from(
 ) -> usize {
     probed
         .filter(|&width| width > 0)
-        .or_else(|| {
-            columns_env
-                .and_then(|value| value.to_str())
-                .and_then(|value| value.trim().parse::<usize>().ok())
-                .filter(|&width| width > 0)
-        })
+        .or_else(|| parse_columns_env(columns_env))
         .unwrap_or(fallback)
 }
 
@@ -1380,15 +1386,28 @@ impl Cell {
     }
 
     fn clipped(&self, width: usize) -> Self {
-        let suffix_width = self
-            .suffixes
-            .iter()
-            .map(|(text, _)| 1 + text.width())
-            .sum::<usize>();
+        if self.width() <= width {
+            return self.clone();
+        }
+        let suffix_width: usize = self.suffixes.iter().map(|(text, _)| 1 + text.width()).sum();
+        if width > suffix_width {
+            return Cell {
+                text: clip_to_width(&self.text, width - suffix_width),
+                style: self.style,
+                suffixes: self.suffixes.clone(),
+            };
+        }
+        let mut flat = self.text.clone();
+        for (text, _) in &self.suffixes {
+            if !flat.is_empty() {
+                flat.push(' ');
+            }
+            flat.push_str(text);
+        }
         Cell {
-            text: clip_to_width(&self.text, width.saturating_sub(suffix_width)),
+            text: clip_to_width(&flat, width),
             style: self.style,
-            suffixes: self.suffixes.clone(),
+            suffixes: Vec::new(),
         }
     }
 
@@ -1515,8 +1534,6 @@ impl Table {
         });
     }
 
-    /// Bound every rendered line to `max_total_width` where the table shape
-    /// permits it. Plain rows clip their trailing column; card details wrap.
     pub(crate) fn max_width(mut self, max_total_width: usize) -> Self {
         self.max_width = Some(max_total_width);
         self
@@ -1566,13 +1583,7 @@ impl Table {
         if let Some(max_total_width) = self.max_width
             && cols > 0
         {
-            let last = cols - 1;
-            let gaps = 2 * last;
-            let fixed: usize = widths.iter().take(last).sum::<usize>() + gaps + self.indent;
-            let available = max_total_width.saturating_sub(fixed);
-            if available < widths[last] {
-                widths[last] = available.max(1).min(widths[last]);
-            }
+            fit_column_widths(&mut widths, self.indent, max_total_width);
         }
         widths
     }
@@ -1667,7 +1678,7 @@ impl Table {
             }
             let c = cells.get(col).unwrap_or(&blank);
             let clipped;
-            let c = if self.max_width.is_some() && col + 1 == cols {
+            let c = if self.max_width.is_some() && c.width() > width {
                 clipped = c.clipped(width);
                 &clipped
             } else {
@@ -1681,6 +1692,31 @@ impl Table {
             }
         }
         writeln!(w)
+    }
+}
+
+fn fit_column_widths(widths: &mut [usize], indent: usize, max_total_width: usize) {
+    let active_cols = widths
+        .iter()
+        .rposition(|&w| w > 0)
+        .map_or(0, |last| last + 1);
+    let active = &mut widths[..active_cols];
+    if active.is_empty() {
+        return;
+    }
+    let gaps = 2 * (active.len() - 1);
+    let total: usize = active.iter().sum::<usize>() + gaps + indent;
+    if total <= max_total_width {
+        return;
+    }
+    let mut excess = total - max_total_width;
+    for width in active.iter_mut().rev() {
+        if excess == 0 {
+            break;
+        }
+        let shrink = (*width).saturating_sub(1).min(excess);
+        *width -= shrink;
+        excess -= shrink;
     }
 }
 
