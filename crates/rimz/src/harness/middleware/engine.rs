@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -22,18 +22,24 @@ use super::loader::{
     extract_caught, extract_exception, find_location, make_module_key, parse_module_key, pump_jobs,
 };
 use super::{
-    AcceptedPlan, Chain, ChainError, EntrySpec, EvalOutcome, FactKey, FactReader, HoldOutcome,
-    Limits, LogEntry, MiddlewareChange, PlanFields, RefusalOutcome, RejectOutcome, RequestField,
-    ResolvedPlan, build_plan_json, changed_fields,
+    AcceptedPlan, Chain, ChainError, EntrySpec, EvalOutcome, EvalTrace, Evaluation, FactKey,
+    FactReader, HoldOutcome, Limits, LogEntry, MiddlewareChange, NextCallTrace, PlanFields,
+    PlanPassReason, RefusalOutcome, RejectOutcome, RequestField, ResolvedPlan, TraceOutcome,
+    TracePlan, build_plan_json, changed_fields,
 };
 use crate::harness::seat::{SeatRequest, normalized_preset_value};
 use crate::harness::workflow_script::heap::Heap;
 use crate::harness::workflow_script::{json_of, json_value, resolve_relative};
 
+struct WorkerResult {
+    outcome: Result<JsRunOutcome, ChainError>,
+    trace: EvalTrace,
+}
+
 enum WorkerMsg {
     Resolve(Box<SeatRequest>),
     Fact(Box<FactKey>),
-    Done(Box<Result<JsRunOutcome, ChainError>>),
+    Done(Box<WorkerResult>),
 }
 
 enum HostReply {
@@ -54,8 +60,6 @@ enum JsRunOutcome {
         request: SeatRequest,
         fields: Box<PlanFields>,
         notes: Vec<String>,
-        logs: Vec<LogEntry>,
-        facts: Vec<FactKey>,
     },
     Reject(RejectOutcome),
     Hold(HoldOutcome),
@@ -63,8 +67,6 @@ enum JsRunOutcome {
         err_id: usize,
         request: SeatRequest,
         changes: Vec<MiddlewareChange>,
-        logs: Vec<LogEntry>,
-        facts: Vec<FactKey>,
     },
 }
 
@@ -73,11 +75,23 @@ struct InvocationFrame {
     stem: String,
     file: PathBuf,
     req_in: SeatRequest,
+    enclosing_next_call: Option<u64>,
     active_next_req: Option<SeatRequest>,
+    active_next_call: Option<usize>,
+}
+
+struct PendingNextCall {
+    id: u64,
+    parent: Option<u64>,
+    stem: String,
+    file: PathBuf,
+    request: SeatRequest,
+    outcome: Option<TraceOutcome>,
 }
 
 struct StoredPlan {
     owner_inv_id: u64,
+    origin_next_call: u64,
     handle_id: usize,
     request: SeatRequest,
     fields: Box<PlanFields>,
@@ -117,8 +131,10 @@ struct EvalState {
     loading_entry: Option<(String, PathBuf)>,
     next_inv_id: u64,
     next_plan_id: u64,
+    next_call_seq: u64,
     next_calls: usize,
     invocations: Vec<InvocationFrame>,
+    next_call_traces: Vec<PendingNextCall>,
     plans: BTreeMap<u64, StoredPlan>,
     logs: Vec<LogEntry>,
     facts: Vec<FactKey>,
@@ -294,28 +310,60 @@ pub(super) fn evaluate_chain<H, E, F>(
     facts: &mut dyn FactReader,
     limits: Limits,
     mut next: F,
-) -> Result<EvalOutcome<H, E>, ChainError>
+) -> Evaluation<H, E>
 where
     E: fmt::Display,
     F: FnMut(&SeatRequest) -> Result<ResolvedPlan<H>, E>,
 {
     if chain.entries.is_empty() {
         return match next(base) {
-            Ok(resolved) => Ok(EvalOutcome::Plan(Box::new(AcceptedPlan {
-                handle: resolved.handle,
-                request: base.clone(),
-                fields: resolved.fields,
-                notes: Vec::new(),
-                logs: Vec::new(),
-                facts: Vec::new(),
-            }))),
-            Err(error) => Ok(EvalOutcome::Refusal(RefusalOutcome {
-                error,
-                request: base.clone(),
-                changes: Vec::new(),
-                logs: Vec::new(),
-                facts: Vec::new(),
-            })),
+            Ok(resolved) => {
+                let fields = resolved.fields;
+                let trace = EvalTrace {
+                    chain: Vec::new(),
+                    next_calls: Vec::new(),
+                    result: TraceOutcome::Plan {
+                        plan: Box::new(TracePlan {
+                            request: base.clone(),
+                            fields: fields.clone(),
+                            notes: Vec::new(),
+                        }),
+                    },
+                    logs: Vec::new(),
+                    facts: Vec::new(),
+                };
+                Evaluation {
+                    outcome: Ok(EvalOutcome::Plan(Box::new(AcceptedPlan {
+                        handle: resolved.handle,
+                        request: base.clone(),
+                        fields,
+                        notes: Vec::new(),
+                    }))),
+                    trace,
+                }
+            }
+            Err(error) => {
+                let message = error.to_string();
+                let trace = EvalTrace {
+                    chain: Vec::new(),
+                    next_calls: Vec::new(),
+                    result: TraceOutcome::Refusal {
+                        message,
+                        request: base.clone(),
+                        changes: Vec::new(),
+                    },
+                    logs: Vec::new(),
+                    facts: Vec::new(),
+                };
+                Evaluation {
+                    outcome: Ok(EvalOutcome::Refusal(RefusalOutcome {
+                        error,
+                        request: base.clone(),
+                        changes: Vec::new(),
+                    })),
+                    trace,
+                }
+            }
         };
     }
 
@@ -325,9 +373,9 @@ where
     let mut handles: Vec<Option<H>> = Vec::new();
     let mut refusals: Vec<Option<E>> = Vec::new();
 
-    let run_result = thread::scope(|scope| {
+    let worker_result = thread::scope(|scope| {
         let worker = scope.spawn(move || {
-            let outcome = run_worker(
+            let result = run_worker(
                 chain,
                 base,
                 ctx_value,
@@ -336,10 +384,10 @@ where
                 to_host_tx.clone(),
                 to_worker_rx,
             );
-            let _ = to_host_tx.send(WorkerMsg::Done(Box::new(outcome)));
+            let _ = to_host_tx.send(WorkerMsg::Done(Box::new(result)));
         });
 
-        let final_outcome = loop {
+        let final_result = loop {
             match to_host_rx.recv() {
                 Ok(WorkerMsg::Resolve(request)) => {
                     let reply = match next(&request) {
@@ -359,27 +407,39 @@ where
                         }
                     };
                     if to_worker_tx.send(reply).is_err() {
-                        break Err(fallback_chain_error(
+                        let err = fallback_chain_error(
                             chain,
                             "middleware evaluator stopped unexpectedly".to_owned(),
-                        ));
+                        );
+                        break WorkerResult {
+                            trace: fallback_fault_trace(chain, &err),
+                            outcome: Err(err),
+                        };
                     }
                 }
                 Ok(WorkerMsg::Fact(fact)) => {
                     let reply = HostReply::Fact(facts.read(&fact));
                     if to_worker_tx.send(reply).is_err() {
-                        break Err(fallback_chain_error(
+                        let err = fallback_chain_error(
                             chain,
                             "middleware evaluator stopped unexpectedly".to_owned(),
-                        ));
+                        );
+                        break WorkerResult {
+                            trace: fallback_fault_trace(chain, &err),
+                            outcome: Err(err),
+                        };
                     }
                 }
                 Ok(WorkerMsg::Done(result)) => break *result,
                 Err(_) => {
-                    break Err(fallback_chain_error(
+                    let err = fallback_chain_error(
                         chain,
                         "middleware evaluator stopped unexpectedly".to_owned(),
-                    ));
+                    );
+                    break WorkerResult {
+                        trace: fallback_fault_trace(chain, &err),
+                        outcome: Err(err),
+                    };
                 }
             }
         };
@@ -387,13 +447,25 @@ where
         drop(to_worker_tx);
         drop(to_host_rx);
         if worker.join().is_err() {
-            return Err(fallback_chain_error(
-                chain,
-                "middleware evaluator panicked".to_owned(),
-            ));
+            let err = fallback_chain_error(chain, "middleware evaluator panicked".to_owned());
+            return WorkerResult {
+                trace: fallback_fault_trace(chain, &err),
+                outcome: Err(err),
+            };
         }
-        final_outcome
-    })?;
+        final_result
+    });
+
+    let WorkerResult { outcome, mut trace } = worker_result;
+    let run_result = match outcome {
+        Ok(ok) => ok,
+        Err(err) => {
+            return Evaluation {
+                outcome: Err(err),
+                trace,
+            };
+        }
+    };
 
     match run_result {
         JsRunOutcome::Plan {
@@ -401,49 +473,58 @@ where
             request,
             fields,
             notes,
-            logs,
-            facts,
         } => {
-            let handle = handles
-                .get_mut(handle_id)
-                .and_then(Option::take)
-                .ok_or_else(|| {
-                    fallback_chain_error(
-                        chain,
-                        "middleware returned a missing plan handle".to_owned(),
-                    )
-                })?;
-            Ok(EvalOutcome::Plan(Box::new(AcceptedPlan {
-                handle,
-                request,
-                fields: *fields,
-                notes,
-                logs,
-                facts,
-            })))
+            let Some(handle) = handles.get_mut(handle_id).and_then(Option::take) else {
+                let err = fallback_chain_error(
+                    chain,
+                    "middleware returned a missing plan handle".to_owned(),
+                );
+                trace.result = fault_trace_outcome(&err);
+                return Evaluation {
+                    outcome: Err(err),
+                    trace,
+                };
+            };
+            Evaluation {
+                outcome: Ok(EvalOutcome::Plan(Box::new(AcceptedPlan {
+                    handle,
+                    request,
+                    fields: *fields,
+                    notes,
+                }))),
+                trace,
+            }
         }
-        JsRunOutcome::Reject(rejected) => Ok(EvalOutcome::Reject(rejected)),
-        JsRunOutcome::Hold(held) => Ok(EvalOutcome::Hold(held)),
+        JsRunOutcome::Reject(outcome) => Evaluation {
+            outcome: Ok(EvalOutcome::Reject(outcome)),
+            trace,
+        },
+        JsRunOutcome::Hold(outcome) => Evaluation {
+            outcome: Ok(EvalOutcome::Hold(outcome)),
+            trace,
+        },
         JsRunOutcome::Refusal {
             err_id,
             request,
             changes,
-            logs,
-            facts,
         } => {
-            let error = refusals
-                .get_mut(err_id)
-                .and_then(Option::take)
-                .ok_or_else(|| {
-                    fallback_chain_error(chain, "middleware returned a missing refusal".to_owned())
-                })?;
-            Ok(EvalOutcome::Refusal(RefusalOutcome {
-                error,
-                request,
-                changes,
-                logs,
-                facts,
-            }))
+            let Some(error) = refusals.get_mut(err_id).and_then(Option::take) else {
+                let err =
+                    fallback_chain_error(chain, "middleware returned a missing refusal".to_owned());
+                trace.result = fault_trace_outcome(&err);
+                return Evaluation {
+                    outcome: Err(err),
+                    trace,
+                };
+            };
+            Evaluation {
+                outcome: Ok(EvalOutcome::Refusal(RefusalOutcome {
+                    error,
+                    request,
+                    changes,
+                })),
+                trace,
+            }
         }
     }
 }
@@ -561,6 +642,204 @@ fn fallback_chain_error(chain: &Chain, message: String) -> ChainError {
             location: None,
             message,
         },
+    }
+}
+
+fn fault_trace_outcome(err: &ChainError) -> TraceOutcome {
+    TraceOutcome::Fault {
+        stem: err.stem.clone(),
+        file: err.file.clone(),
+        location: err.location.clone(),
+        message: err.message.clone(),
+    }
+}
+
+fn latched_trace_outcome(latched: &LatchedOutcome) -> TraceOutcome {
+    match latched {
+        LatchedOutcome::Reject {
+            stem,
+            file,
+            reason,
+            fixes,
+        } => TraceOutcome::Reject {
+            stem: stem.clone(),
+            file: file.clone(),
+            reason: reason.clone(),
+            fixes: fixes.clone(),
+        },
+        LatchedOutcome::Hold {
+            stem,
+            file,
+            reason,
+            key,
+        } => TraceOutcome::Hold {
+            stem: stem.clone(),
+            file: file.clone(),
+            reason: reason.clone(),
+            key: key.clone(),
+        },
+        LatchedOutcome::Refusal {
+            message,
+            request,
+            changes,
+            ..
+        } => TraceOutcome::Refusal {
+            message: message.clone(),
+            request: request.clone(),
+            changes: changes.clone(),
+        },
+    }
+}
+
+fn seat_request_heap_bytes(req: &SeatRequest) -> usize {
+    req.profile.as_ref().map_or(0, String::len)
+        + req.model.as_ref().map_or(0, String::len)
+        + req.effort.as_ref().map_or(0, String::len)
+        + req.account.as_ref().map_or(0, |a| a.as_str().len())
+}
+
+fn plan_fields_heap_bytes(fields: &PlanFields) -> usize {
+    fields.kind.len()
+        + fields.harness.len()
+        + fields.model.as_ref().map_or(0, String::len)
+        + fields.tier.as_ref().map_or(0, String::len)
+        + fields.account.len()
+        + fields.mode.as_ref().map_or(0, String::len)
+        + fields.isolation.len()
+        + fields.budget.as_ref().map_or(0, String::len)
+        + fields.read_at.as_ref().map_or(0, String::len)
+        + fields
+            .passes
+            .iter()
+            .map(|pass| {
+                pass.model.len()
+                    + match &pass.reason {
+                        PlanPassReason::Unavailable(_) => 0,
+                        PlanPassReason::Unbuildable { error } => error.len(),
+                    }
+            })
+            .sum::<usize>()
+}
+
+fn trace_outcome_heap_bytes(outcome: &TraceOutcome) -> usize {
+    std::mem::size_of::<TraceOutcome>()
+        + match outcome {
+            TraceOutcome::Plan { plan } => {
+                std::mem::size_of::<TracePlan>()
+                    + seat_request_heap_bytes(&plan.request)
+                    + plan_fields_heap_bytes(&plan.fields)
+                    + plan.notes.iter().map(String::len).sum::<usize>()
+            }
+            TraceOutcome::Reject {
+                stem,
+                file,
+                reason,
+                fixes,
+            } => {
+                stem.len()
+                    + file.as_os_str().len()
+                    + reason.len()
+                    + fixes.iter().map(String::len).sum::<usize>()
+            }
+            TraceOutcome::Hold {
+                stem,
+                file,
+                reason,
+                key,
+            } => stem.len() + file.as_os_str().len() + reason.len() + key.len(),
+            TraceOutcome::Refusal {
+                message,
+                request,
+                changes,
+            } => {
+                message.len()
+                    + seat_request_heap_bytes(request)
+                    + changes
+                        .iter()
+                        .map(|change| {
+                            std::mem::size_of::<MiddlewareChange>()
+                                + change.stem.len()
+                                + change.file.as_os_str().len()
+                                + change.fields.len() * std::mem::size_of::<RequestField>()
+                        })
+                        .sum::<usize>()
+            }
+            TraceOutcome::Fault {
+                stem,
+                file,
+                location,
+                message,
+            } => {
+                stem.as_ref().map_or(0, String::len)
+                    + file.as_os_str().len()
+                    + location.as_ref().map_or(0, |loc| loc.file.len())
+                    + message.len()
+            }
+        }
+}
+
+fn fallback_fault_trace(chain: &Chain, err: &ChainError) -> EvalTrace {
+    EvalTrace {
+        chain: chain.trace_middlewares(),
+        next_calls: Vec::new(),
+        result: fault_trace_outcome(err),
+        logs: Vec::new(),
+        facts: Vec::new(),
+    }
+}
+
+fn build_eval_trace(
+    chain: &Chain,
+    pending_calls: Vec<PendingNextCall>,
+    mut logs: Vec<LogEntry>,
+    facts: Vec<FactKey>,
+    result: TraceOutcome,
+    accepted_origin: Option<u64>,
+) -> EvalTrace {
+    let mut returned_calls = BTreeSet::new();
+    let mut cursor = accepted_origin;
+    while let Some(call_id) = cursor {
+        if !returned_calls.insert(call_id) {
+            break;
+        }
+        cursor = call_id
+            .checked_sub(1)
+            .and_then(|idx| usize::try_from(idx).ok())
+            .and_then(|idx| pending_calls.get(idx))
+            .filter(|call| call.id == call_id)
+            .and_then(|call| call.parent);
+    }
+
+    let next_calls = pending_calls
+        .into_iter()
+        .map(|call| {
+            let returned = returned_calls.contains(&call.id);
+            NextCallTrace {
+                id: call.id,
+                parent: call.parent,
+                stem: call.stem,
+                file: call.file,
+                request: call.request,
+                outcome: call.outcome.unwrap_or_else(|| result.clone()),
+                returned,
+            }
+        })
+        .collect();
+
+    let accepted = accepted_origin.is_some();
+    for entry in &mut logs {
+        entry.returned = accepted
+            && entry
+                .next_call
+                .is_none_or(|call_id| returned_calls.contains(&call_id));
+    }
+
+    EvalTrace {
+        chain: chain.trace_middlewares(),
+        next_calls,
+        result,
+        logs,
+        facts,
     }
 }
 
@@ -834,15 +1113,17 @@ fn install_eval_prelude<'js>(
                 });
                 return status_simple(&ctx, "fault");
             };
-            let req_in = if index == 0 {
-                held.base.clone()
+            let (req_in, enclosing_next_call) = if index == 0 {
+                (held.base.clone(), None)
             } else {
-                match held
-                    .invocations
-                    .last()
-                    .and_then(|frame| frame.active_next_req.clone())
-                {
-                    Some(req) => req,
+                let parent_frame = held.invocations.last();
+                let req = parent_frame.and_then(|frame| frame.active_next_req.clone());
+                let enclosing = parent_frame
+                    .and_then(|frame| frame.active_next_call)
+                    .and_then(|idx| held.next_call_traces.get(idx))
+                    .map(|call| call.id);
+                match req {
+                    Some(req) => (req, enclosing),
                     None => {
                         held.fault.get_or_insert(ChainError {
                             stem: Some(entry.stem),
@@ -861,7 +1142,9 @@ fn install_eval_prelude<'js>(
                 stem: entry.stem,
                 file: entry.file,
                 req_in,
+                enclosing_next_call,
                 active_next_req: None,
+                active_next_call: None,
             });
             let obj = Object::new(ctx)?;
             obj.set("status", "ok")?;
@@ -1057,9 +1340,12 @@ fn install_eval_prelude<'js>(
                     {
                         return status_fault(&ctx, false);
                     }
-                    if let Some(frame) = held.invocations.last_mut().filter(|f| f.id == inv_id) {
-                        frame.active_next_req = Some(decoded);
-                    } else {
+                    let Some((parent, stem, file)) = held
+                        .invocations
+                        .last()
+                        .filter(|f| f.id == inv_id)
+                        .map(|f| (f.enclosing_next_call, f.stem.clone(), f.file.clone()))
+                    else {
                         let (stem, file) = held.target_for_invocation(inv_id);
                         held.fault.get_or_insert(ChainError {
                             stem,
@@ -1068,6 +1354,29 @@ fn install_eval_prelude<'js>(
                             message: "middleware invocation stack corrupted".to_owned(),
                         });
                         return status_fault(&ctx, false);
+                    };
+                    let pending_bytes = std::mem::size_of::<PendingNextCall>()
+                        + stem.len()
+                        + file.as_os_str().len()
+                        + seat_request_heap_bytes(&decoded);
+                    if !heap.hold(pending_bytes) {
+                        record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id));
+                        return status_fault(&ctx, false);
+                    }
+                    held.next_call_seq += 1;
+                    let call_id = held.next_call_seq;
+                    let trace_idx = held.next_call_traces.len();
+                    held.next_call_traces.push(PendingNextCall {
+                        id: call_id,
+                        parent,
+                        stem,
+                        file,
+                        request: decoded.clone(),
+                        outcome: None,
+                    });
+                    if let Some(frame) = held.invocations.last_mut().filter(|f| f.id == inv_id) {
+                        frame.active_next_req = Some(decoded);
+                        frame.active_next_call = Some(trace_idx);
                     }
                 }
 
@@ -1081,10 +1390,42 @@ fn install_eval_prelude<'js>(
 
     host.set("afterNext", {
         let state = Rc::clone(state);
+        let heap = Rc::clone(heap);
+        let interrupted = Rc::clone(interrupted);
         Function::new(ctx.clone(), move |inv_id: u64| {
             let mut held = state.borrow_mut();
-            if let Some(frame) = held.invocations.last_mut().filter(|f| f.id == inv_id) {
-                frame.active_next_req = None;
+            let trace_idx =
+                if let Some(frame) = held.invocations.last_mut().filter(|f| f.id == inv_id) {
+                    frame.active_next_req = None;
+                    frame.active_next_call.take()
+                } else {
+                    None
+                };
+            let Some(idx) = trace_idx else {
+                return;
+            };
+            if held
+                .next_call_traces
+                .get(idx)
+                .is_none_or(|call| call.outcome.is_some())
+            {
+                return;
+            }
+            let outcome = if let Some(err) = held.fault.as_ref() {
+                Some(fault_trace_outcome(err))
+            } else {
+                held.latched.as_ref().map(latched_trace_outcome)
+            };
+            if let Some(outcome) = outcome {
+                if !heap.hold(trace_outcome_heap_bytes(&outcome)) {
+                    record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id));
+                    if let Some(err) = held.fault.as_ref() {
+                        let fault_outcome = fault_trace_outcome(err);
+                        held.next_call_traces[idx].outcome = Some(fault_outcome);
+                    }
+                } else {
+                    held.next_call_traces[idx].outcome = Some(outcome);
+                }
             }
         })?
     })?;
@@ -1096,7 +1437,7 @@ fn install_eval_prelude<'js>(
         Function::new(
             ctx.clone(),
             move |ctx: Ctx<'js>, inv_id: u64, inner_plan_id: u64| {
-                let (plan_json, cloned) = {
+                let (plan_json, cloned, trace_outcome) = {
                     let mut held = state.borrow_mut();
                     if held.fault.is_some()
                         || record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id))
@@ -1114,7 +1455,18 @@ fn install_eval_prelude<'js>(
                         return status_simple(&ctx, "fault");
                     };
                     let notes_bytes: usize = inner.notes.iter().map(String::len).sum();
-                    if !heap.hold(std::mem::size_of::<StoredPlan>() + notes_bytes) {
+                    let trace_outcome = TraceOutcome::Plan {
+                        plan: Box::new(TracePlan {
+                            request: inner.request.clone(),
+                            fields: (*inner.fields).clone(),
+                            notes: inner.notes.clone(),
+                        }),
+                    };
+                    if !heap.hold(
+                        std::mem::size_of::<StoredPlan>()
+                            + notes_bytes
+                            + trace_outcome_heap_bytes(&trace_outcome),
+                    ) {
                         record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id));
                         return status_simple(&ctx, "fault");
                     }
@@ -1136,11 +1488,13 @@ fn install_eval_prelude<'js>(
                         plan_json,
                         StoredPlan {
                             owner_inv_id: inv_id,
+                            origin_next_call: inner.origin_next_call,
                             handle_id: inner.handle_id,
                             request: inner.request.clone(),
                             fields: inner.fields.clone(),
                             notes: inner.notes.clone(),
                         },
+                        trace_outcome,
                     )
                 };
 
@@ -1170,6 +1524,15 @@ fn install_eval_prelude<'js>(
                     held.next_plan_id += 1;
                     let id = held.next_plan_id;
                     held.plans.insert(id, cloned);
+                    if let Some(idx) = held
+                        .invocations
+                        .last()
+                        .filter(|frame| frame.id == inv_id)
+                        .and_then(|frame| frame.active_next_call)
+                        && let Some(pending) = held.next_call_traces.get_mut(idx)
+                    {
+                        pending.outcome = Some(trace_outcome);
+                    }
                     id
                 };
 
@@ -1297,7 +1660,17 @@ fn install_eval_prelude<'js>(
                             return status_fault(&ctx, false);
                         }
                     };
-                    if !heap.hold(std::mem::size_of::<StoredPlan>()) {
+                    let trace_outcome = TraceOutcome::Plan {
+                        plan: Box::new(TracePlan {
+                            request: req.clone(),
+                            fields: (*fields).clone(),
+                            notes: Vec::new(),
+                        }),
+                    };
+                    if !heap.hold(
+                        std::mem::size_of::<StoredPlan>()
+                            + trace_outcome_heap_bytes(&trace_outcome),
+                    ) {
                         let mut held = state.borrow_mut();
                         record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id));
                         return status_fault(&ctx, false);
@@ -1324,12 +1697,26 @@ fn install_eval_prelude<'js>(
                     };
                     let plan_id = {
                         let mut held = state.borrow_mut();
+                        let active_trace_idx = held
+                            .invocations
+                            .last()
+                            .filter(|frame| frame.id == inv_id)
+                            .and_then(|frame| frame.active_next_call);
+                        let origin_next_call = active_trace_idx
+                            .and_then(|idx| held.next_call_traces.get(idx))
+                            .map_or(0, |call| call.id);
+                        if let Some(idx) = active_trace_idx
+                            && let Some(pending) = held.next_call_traces.get_mut(idx)
+                        {
+                            pending.outcome = Some(trace_outcome);
+                        }
                         held.next_plan_id += 1;
                         let id = held.next_plan_id;
                         held.plans.insert(
                             id,
                             StoredPlan {
                                 owner_inv_id: inv_id,
+                                origin_next_call,
                                 handle_id,
                                 request: req,
                                 fields,
@@ -1464,6 +1851,7 @@ fn install_eval_prelude<'js>(
                         plan_json,
                         StoredPlan {
                             owner_inv_id: inv_id,
+                            origin_next_call: existing.origin_next_call,
                             handle_id: existing.handle_id,
                             request: existing.request.clone(),
                             fields: existing.fields.clone(),
@@ -1524,10 +1912,16 @@ fn install_eval_prelude<'js>(
                 return false;
             }
             let (stem, file) = held.current_target();
+            let next_call = held
+                .invocations
+                .last()
+                .and_then(|frame| frame.enclosing_next_call);
             held.logs.push(LogEntry {
                 stem: stem.unwrap_or_default(),
                 file,
                 message: line,
+                next_call,
+                returned: false,
             });
             true
         })?
@@ -1770,9 +2164,18 @@ fn run_worker(
     limits: Limits,
     to_host_tx: SyncSender<WorkerMsg>,
     to_worker_rx: Receiver<HostReply>,
-) -> Result<JsRunOutcome, ChainError> {
+) -> WorkerResult {
     let deadline = Instant::now() + limits.wall_time;
-    let env = build_runtime(limits, deadline).map_err(|msg| fallback_chain_error(chain, msg))?;
+    let env = match build_runtime(limits, deadline) {
+        Ok(env) => env,
+        Err(msg) => {
+            let err = fallback_chain_error(chain, msg);
+            return WorkerResult {
+                trace: fallback_fault_trace(chain, &err),
+                outcome: Err(err),
+            };
+        }
+    };
     let heap = Rc::clone(&env.heap);
     let interrupted = Rc::clone(&env.interrupted);
 
@@ -1789,8 +2192,10 @@ fn run_worker(
         loading_entry: None,
         next_inv_id: 0,
         next_plan_id: 0,
+        next_call_seq: 0,
         next_calls: 0,
         invocations: Vec::new(),
+        next_call_traces: Vec::new(),
         plans: BTreeMap::new(),
         logs: Vec::new(),
         facts: Vec::new(),
@@ -2175,8 +2580,22 @@ fn run_worker(
         &fallback_file,
     );
 
-    if let Some(err) = state.borrow_mut().fault.take() {
-        return Err(err);
+    let finish_fault = |err: ChainError| -> WorkerResult {
+        let mut final_state = state.borrow_mut();
+        let pending_calls = std::mem::take(&mut final_state.next_call_traces);
+        let logs = std::mem::take(&mut final_state.logs);
+        let facts = std::mem::take(&mut final_state.facts);
+        let result = fault_trace_outcome(&err);
+        let trace = build_eval_trace(chain, pending_calls, logs, facts, result, None);
+        WorkerResult {
+            outcome: Err(err),
+            trace,
+        }
+    };
+
+    let pending_fault = state.borrow_mut().fault.take();
+    if let Some(err) = pending_fault {
+        return finish_fault(err);
     }
     if let Some(err) = cap_error(
         &heap,
@@ -2187,32 +2606,57 @@ fn run_worker(
         fallback_file,
         None,
     ) {
-        return Err(err);
+        return finish_fault(err);
     }
     if let Some(err) = pump_err {
-        return Err(err);
+        return finish_fault(err);
     }
 
-    let chain_return = chain_return?;
+    let chain_return = match chain_return {
+        Ok(ret) => ret,
+        Err(err) => return finish_fault(err),
+    };
+
     let mut final_state = state.borrow_mut();
+    let pending_calls = std::mem::take(&mut final_state.next_call_traces);
     let logs = std::mem::take(&mut final_state.logs);
     let facts = std::mem::take(&mut final_state.facts);
     match chain_return {
         ChainReturn::Plan(plan_id) => {
             let Some(plan) = final_state.plans.remove(&plan_id) else {
-                return Err(fallback_chain_error(
-                    chain,
-                    "middleware returned a missing plan".to_owned(),
-                ));
+                let err =
+                    fallback_chain_error(chain, "middleware returned a missing plan".to_owned());
+                let result = fault_trace_outcome(&err);
+                let trace = build_eval_trace(chain, pending_calls, logs, facts, result, None);
+                return WorkerResult {
+                    outcome: Err(err),
+                    trace,
+                };
             };
-            Ok(JsRunOutcome::Plan {
-                handle_id: plan.handle_id,
-                request: plan.request,
-                fields: plan.fields,
-                notes: plan.notes,
+            let result = TraceOutcome::Plan {
+                plan: Box::new(TracePlan {
+                    request: plan.request.clone(),
+                    fields: (*plan.fields).clone(),
+                    notes: plan.notes.clone(),
+                }),
+            };
+            let trace = build_eval_trace(
+                chain,
+                pending_calls,
                 logs,
                 facts,
-            })
+                result,
+                Some(plan.origin_next_call),
+            );
+            WorkerResult {
+                outcome: Ok(JsRunOutcome::Plan {
+                    handle_id: plan.handle_id,
+                    request: plan.request,
+                    fields: plan.fields,
+                    notes: plan.notes,
+                }),
+                trace,
+            }
         }
         ChainReturn::Latched => match final_state.latched.take() {
             Some(LatchedOutcome::Reject {
@@ -2220,47 +2664,89 @@ fn run_worker(
                 file,
                 reason,
                 fixes,
-            }) => Ok(JsRunOutcome::Reject(RejectOutcome {
-                stem,
-                file,
-                reason,
-                fixes,
-                logs,
-                facts,
-            })),
+            }) => {
+                let result = TraceOutcome::Reject {
+                    stem: stem.clone(),
+                    file: file.clone(),
+                    reason: reason.clone(),
+                    fixes: fixes.clone(),
+                };
+                let trace = build_eval_trace(chain, pending_calls, logs, facts, result, None);
+                WorkerResult {
+                    outcome: Ok(JsRunOutcome::Reject(RejectOutcome {
+                        stem,
+                        file,
+                        reason,
+                        fixes,
+                    })),
+                    trace,
+                }
+            }
             Some(LatchedOutcome::Hold {
                 stem,
                 file,
                 reason,
                 key,
-            }) => Ok(JsRunOutcome::Hold(HoldOutcome {
-                stem,
-                file,
-                reason,
-                key,
-                logs,
-                facts,
-            })),
+            }) => {
+                let result = TraceOutcome::Hold {
+                    stem: stem.clone(),
+                    file: file.clone(),
+                    reason: reason.clone(),
+                    key: key.clone(),
+                };
+                let trace = build_eval_trace(chain, pending_calls, logs, facts, result, None);
+                WorkerResult {
+                    outcome: Ok(JsRunOutcome::Hold(HoldOutcome {
+                        stem,
+                        file,
+                        reason,
+                        key,
+                    })),
+                    trace,
+                }
+            }
             Some(LatchedOutcome::Refusal {
                 err_id,
+                message,
                 request,
                 changes,
-                ..
-            }) => Ok(JsRunOutcome::Refusal {
-                err_id,
-                request,
-                changes,
-                logs,
-                facts,
-            }),
-            None => Err(fallback_chain_error(
-                chain,
-                "middleware ended without a recorded outcome".to_owned(),
-            )),
+            }) => {
+                let result = TraceOutcome::Refusal {
+                    message,
+                    request: request.clone(),
+                    changes: changes.clone(),
+                };
+                let trace = build_eval_trace(chain, pending_calls, logs, facts, result, None);
+                WorkerResult {
+                    outcome: Ok(JsRunOutcome::Refusal {
+                        err_id,
+                        request,
+                        changes,
+                    }),
+                    trace,
+                }
+            }
+            None => {
+                let err = fallback_chain_error(
+                    chain,
+                    "middleware ended without a recorded outcome".to_owned(),
+                );
+                let result = fault_trace_outcome(&err);
+                let trace = build_eval_trace(chain, pending_calls, logs, facts, result, None);
+                WorkerResult {
+                    outcome: Err(err),
+                    trace,
+                }
+            }
         },
-        ChainReturn::Fault => Err(fallback_chain_error(
-            chain,
-            "middleware evaluation failed".to_owned(),
-        )),
+        ChainReturn::Fault => {
+            let err = fallback_chain_error(chain, "middleware evaluation failed".to_owned());
+            let result = fault_trace_outcome(&err);
+            let trace = build_eval_trace(chain, pending_calls, logs, facts, result, None);
+            WorkerResult {
+                outcome: Err(err),
+                trace,
+            }
+        }
     }
 }
