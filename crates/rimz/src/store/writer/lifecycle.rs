@@ -966,6 +966,7 @@ fn unfinished_adoption_signal(child_state: Option<&AgentState>) -> LifecycleSign
                 native_key: ask.native_key.clone(),
                 granted_mode: ask.granted_mode,
                 permission_tool: ask.permission_tool.clone(),
+                plan_excerpt: ask.plan_excerpt.clone(),
             },
             None => LifecycleSignal::AwaitingInput {
                 kind: lifecycle::AskKind::Permission,
@@ -975,6 +976,7 @@ fn unfinished_adoption_signal(child_state: Option<&AgentState>) -> LifecycleSign
                 native_key: None,
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             },
         },
         (AgentStatus::Success, _) => LifecycleSignal::SubagentStopped { errored: false },

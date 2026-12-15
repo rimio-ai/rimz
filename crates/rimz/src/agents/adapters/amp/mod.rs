@@ -91,6 +91,7 @@ static AMP_DESCRIPTOR: AgentSpec = AgentSpec {
             pre_tool_activity: false,
             current_tool: false,
             permission_tool: false,
+            plan_body: false,
             plan_approval_ask: false,
             question_ask: false,
             queued_questions: false,
@@ -382,6 +383,7 @@ impl crate::agents::capabilities::HookCapability for AmpAdapter {
                 native_key: None,
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             },
             _ => return Ok(decoded),
         };

@@ -187,6 +187,7 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
             pre_tool_activity: true,
             current_tool: true,
             permission_tool: true,
+            plan_body: true,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
@@ -1388,6 +1389,19 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
             .then(|| super::question::permission_detail(payload))
             .flatten();
         decoded.set_ask(questions, ask_detail);
+        if !is_cursor
+            && let ClaudeHook::PreToolUse {
+                tool_name,
+                tool_input,
+            } = &hook
+        {
+            decoded.set_plan_body(
+                tool_name
+                    .as_deref()
+                    .zip(tool_input.as_ref())
+                    .and_then(|(name, input)| ask::plan_body(name, input)),
+            );
+        }
         decoded.set_native_answers(match &hook {
             ClaudeHook::PostToolUse(parsed) => parsed
                 .tool_name
@@ -1817,6 +1831,7 @@ fn map_claude_lifecycle_signal(
             native_key,
             granted_mode,
             permission_tool,
+            plan_excerpt: None,
         };
     let tool_use_id = optional_payload_string(payload, &["tool_use_id"]);
     match hook {

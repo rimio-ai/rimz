@@ -13,3 +13,10 @@ pub(super) fn question_detail(tool_name: &str, input: &Value) -> Option<Vec<AskQ
         _ => None,
     }
 }
+
+pub(super) fn plan_body(tool_name: &str, input: &Value) -> Option<String> {
+    if tool_name != "exit_plan_mode" {
+        return None;
+    }
+    super::super::question::normalize_plan_body(input.get("plan")?.as_str()?)
+}

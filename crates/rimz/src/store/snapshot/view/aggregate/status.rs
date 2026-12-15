@@ -61,6 +61,7 @@ pub(super) fn project_display_status(
             &mut agent.ask_detail,
             &mut agent.extra_questions,
             &mut agent.permission_tool,
+            &mut agent.plan_excerpt,
             &mut agent.delegated_wait,
             agent.context.as_ref(),
             last_activity,

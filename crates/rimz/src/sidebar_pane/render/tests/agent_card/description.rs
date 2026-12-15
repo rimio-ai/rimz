@@ -24,6 +24,7 @@ fn waiting_asker() -> AgentState {
         since: asker.last_activity,
         granted_mode: None,
         permission_tool: None,
+        plan_excerpt: None,
     });
     asker
 }
@@ -1161,6 +1162,7 @@ fn waiting_permission_asker(
             name: name.to_owned(),
             target: target.map(str::to_owned),
         }),
+        plan_excerpt: None,
     });
     asker
 }

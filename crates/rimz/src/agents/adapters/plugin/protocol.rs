@@ -219,6 +219,7 @@ impl CanonicalEvent {
                         native_key: None,
                         granted_mode: None,
                         permission_tool: None,
+                        plan_excerpt: None,
                     }),
                     questions,
                     ask_detail: detail,

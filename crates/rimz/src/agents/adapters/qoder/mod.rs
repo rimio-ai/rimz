@@ -102,6 +102,7 @@ static QODER_DESCRIPTOR: AgentSpec = AgentSpec {
             pre_tool_activity: true,
             current_tool: false,
             permission_tool: true,
+            plan_body: false,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
@@ -477,6 +478,7 @@ fn lifecycle(
                 native_key: hook.tool_use_id.clone(),
                 granted_mode: None,
                 permission_tool,
+                plan_excerpt: None,
             }
         }
         "SubagentStart" => LifecycleSignal::SubagentStarted,

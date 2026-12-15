@@ -574,6 +574,7 @@ mod tests {
                     since: jiff::Timestamp::from_second(0).unwrap(),
                     granted_mode: None,
                     permission_tool: None,
+                    plan_excerpt: None,
                 },
                 delivery: AskDelivery::Blocking,
                 context: None,

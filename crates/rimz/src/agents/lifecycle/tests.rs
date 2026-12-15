@@ -63,6 +63,7 @@ fn terminal_disposition_table_pins_every_signal() {
                 native_key: None,
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             },
             None,
         ),
@@ -1310,6 +1311,7 @@ fn lifecycle_wire_tags_and_legacy_defaults_are_stable() {
                 native_key: None,
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             },
             "awaiting_input",
         ),
@@ -1860,6 +1862,7 @@ fn awaiting_input_permission_tool_serde_roundtrip_and_legacy_compat() {
         native_key: None,
         granted_mode: None,
         permission_tool: None,
+        plan_excerpt: None,
     };
     let bare_wire = serde_json::to_value(&bare).unwrap();
     assert!(bare_wire.get("permission_tool").is_none());
@@ -1882,6 +1885,7 @@ fn awaiting_input_permission_tool_serde_roundtrip_and_legacy_compat() {
             name: "Bash".to_owned(),
             target: Some("cargo test".to_owned()),
         }),
+        plan_excerpt: None,
     };
     let wire = serde_json::to_value(&with_tool).unwrap();
     assert_eq!(
@@ -1902,5 +1906,45 @@ fn awaiting_input_permission_tool_serde_roundtrip_and_legacy_compat() {
     assert_eq!(
         serde_json::from_value::<ToolUse>(tool_only_wire).unwrap(),
         tool_only
+    );
+}
+
+#[test]
+fn awaiting_input_plan_excerpt_serde_roundtrip_and_legacy_compat() {
+    let bare = LifecycleSignal::AwaitingInput {
+        extra_questions: 0,
+        kind: AskKind::PlanApproval,
+        ask_id: None,
+        detail: None,
+        native_key: None,
+        granted_mode: None,
+        permission_tool: None,
+        plan_excerpt: None,
+    };
+    let bare_wire = serde_json::to_value(&bare).unwrap();
+    assert!(bare_wire.get("plan_excerpt").is_none());
+
+    let legacy_decoded: LifecycleSignal = serde_json::from_value(serde_json::json!({
+        "signal": "awaiting_input",
+        "kind": "plan_approval",
+    }))
+    .unwrap();
+    assert_eq!(legacy_decoded, bare);
+
+    let with_plan = LifecycleSignal::AwaitingInput {
+        extra_questions: 0,
+        kind: AskKind::PlanApproval,
+        ask_id: None,
+        detail: Some("Requesting plan approval:".to_owned()),
+        native_key: Some("toolu_plan".to_owned()),
+        granted_mode: None,
+        permission_tool: None,
+        plan_excerpt: Some("# Plan Step 1".to_owned()),
+    };
+    let wire = serde_json::to_value(&with_plan).unwrap();
+    assert_eq!(wire["plan_excerpt"], serde_json::json!("# Plan Step 1"));
+    assert_eq!(
+        serde_json::from_value::<LifecycleSignal>(wire).unwrap(),
+        with_plan
     );
 }

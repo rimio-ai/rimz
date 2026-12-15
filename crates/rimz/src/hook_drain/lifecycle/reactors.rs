@@ -149,6 +149,7 @@ mod tests {
                 native_key: None,
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             },
             LifecycleSignal::Compacting,
             LifecycleSignal::CompactionEnded {

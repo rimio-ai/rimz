@@ -33,6 +33,7 @@ fn codex_auto_review_hides_list_but_preserves_explicit_ask() {
                 native_key: None,
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             },
         );
         observation.launch.mode = Some(PermissionMode::Auto);
@@ -1259,6 +1260,7 @@ fn read_open_ask_rejects_ineligible_state_before_external_reads() {
         since: jiff::Timestamp::now(),
         granted_mode: None,
         permission_tool: None,
+        plan_excerpt: None,
     });
     assert_eq!(
         rimz::agents::read_open_ask(store.paths(), &not_waiting, None).expect("eligible read"),

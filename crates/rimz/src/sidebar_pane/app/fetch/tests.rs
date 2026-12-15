@@ -5074,6 +5074,7 @@ fn auto_approve_test_snapshot(
         native_key: None,
         granted_mode: Some(crate::agents::PermissionMode::Auto),
         permission_tool: None,
+        plan_excerpt: None,
     });
     let mut snapshot = SidebarSnapshot::build_with_agents(workspace_id.clone(), vec![agent], now);
     Arc::make_mut(&mut snapshot.agent_panes).push(crate::store::snapshot::PaneAgent {

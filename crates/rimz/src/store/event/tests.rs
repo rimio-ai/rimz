@@ -932,6 +932,7 @@ fn lifecycle_awaiting_input_encodes_diff_review_for_three_kind_downgrade() {
                 native_key: Some("prompt-1".to_owned()),
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             },
         ),
     );
@@ -976,6 +977,7 @@ fn lifecycle_awaiting_input_encodes_diff_review_for_three_kind_downgrade() {
                     native_key: None,
                     granted_mode: None,
                     permission_tool: None,
+                    plan_excerpt: None,
                 },
             ),
         );

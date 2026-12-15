@@ -3229,6 +3229,7 @@ fn permission_ask_frame_decodes_open_close_and_cycle_mode_auto_proof() {
             native_key: None,
             granted_mode: Some(PermissionMode::Auto),
             permission_tool: None,
+            plan_excerpt: None,
         }
     );
 
@@ -3265,6 +3266,7 @@ fn permission_ask_frame_decodes_open_close_and_cycle_mode_auto_proof() {
                 native_key: None,
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             },
             "{label}: non-auto cycle_mode must leave granted_mode None"
         );
@@ -3462,6 +3464,7 @@ fn permission_ask_key_rule_table() {
                 native_key: expected_key,
                 granted_mode: Some(PermissionMode::Auto),
                 permission_tool: None,
+                plan_excerpt: None,
             },
             "{label}"
         );
@@ -3707,6 +3710,7 @@ fn permission_ask_requires_tool_use_and_no_active_subagent_on_agy_1_5_28_frames(
             native_key: None,
             granted_mode: Some(PermissionMode::Auto),
             permission_tool: None,
+            plan_excerpt: None,
         }
     );
 

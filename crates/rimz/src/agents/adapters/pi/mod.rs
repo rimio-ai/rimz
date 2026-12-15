@@ -150,6 +150,7 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
             pre_tool_activity: true,
             current_tool: true,
             permission_tool: false,
+            plan_body: false,
             plan_approval_ask: false,
             question_ask: true,
             queued_questions: false,
@@ -996,6 +997,7 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
                 native_key: optional_payload_string(payload, &["tool_call_id"]),
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             }),
             "ui_prompt_start" => ask_kind.map(|kind| LifecycleSignal::AwaitingInput {
                 extra_questions: 0,
@@ -1005,6 +1007,7 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
                 native_key: optional_payload_string(payload, &["ui_prompt_id"]),
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             }),
             // Unnamed, so the closed dialog clears only its own keyed wait and
             // never counts as a tool call.

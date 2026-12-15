@@ -517,6 +517,7 @@ fn agents_show_ambiguity_excludes_ended_matches() {
                     native_key: None,
                     granted_mode: None,
                     permission_tool: None,
+                    plan_excerpt: None,
                 }
             } else {
                 rimz::agents::LifecycleSignal::TurnStarted { turn_id: None }

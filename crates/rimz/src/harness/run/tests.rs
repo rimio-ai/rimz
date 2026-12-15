@@ -207,6 +207,7 @@ fn session_exit_fails_a_registered_session_that_was_not_at_rest() {
                     native_key: None,
                     granted_mode: None,
                     permission_tool: None,
+                    plan_excerpt: None,
                 },
             ],
         ),
@@ -2359,6 +2360,7 @@ fn parked_run_resumes_at_a_blocking_prompt() {
         native_key: None,
         granted_mode: None,
         permission_tool: None,
+        plan_excerpt: None,
     });
 }
 
@@ -3334,6 +3336,7 @@ fn live_status_keeps_raw_waiting_with_permission_review_evidence() {
         since,
         granted_mode: None,
         permission_tool: None,
+        plan_excerpt: None,
     });
     for mode in [
         Some(PermissionMode::Auto),
@@ -4426,6 +4429,7 @@ fn an_in_turn_signal_ends_a_hold_and_an_early_resume_gives_back_the_rest() {
             native_key: None,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         },
     ];
     for signal in in_turn {

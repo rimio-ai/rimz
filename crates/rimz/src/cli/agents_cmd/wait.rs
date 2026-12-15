@@ -1186,6 +1186,7 @@ mod tests {
             since,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         });
         for mode in [
             Some(PermissionMode::Auto),

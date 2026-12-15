@@ -508,6 +508,7 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
                 pre_tool_activity: true,
                 current_tool: true,
                 permission_tool: true,
+                plan_body: true,
                 plan_approval_ask: true,
                 question_ask: true,
                 queued_questions: true,

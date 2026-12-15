@@ -1352,6 +1352,7 @@ fn workflow_room_launches_attaches_raised_asks_and_reports_ask_time() {
             extra_questions: 0,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         },
     );
     let mut await_env = crate::store::event::EventEnvelope::agent_lifecycle(
@@ -1830,6 +1831,7 @@ fn step_facts_records_agent_metadata_timeout_states_heartbeats_and_live_children
             native_key: None,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         },
     );
     asking.launch_id = Some(ask_launch.clone());
@@ -2230,6 +2232,7 @@ fn step_facts_team_timeout_takes_asking_seat_while_keeping_leader_identity() {
             native_key: None,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         },
     );
     rev_ask.launch_id = Some(AgentSessionId::from("launch_rev"));

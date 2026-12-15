@@ -1252,6 +1252,7 @@ fn waiting_dwell_starts_when_permission_review_becomes_visible() {
         since: at,
         granted_mode: None,
         permission_tool: None,
+        plan_excerpt: None,
     });
     let condition = WhenCondition {
         kind: watched.kind.clone(),

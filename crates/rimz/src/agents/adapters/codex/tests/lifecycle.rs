@@ -249,16 +249,29 @@ fn stop_on_resting_plan_becomes_plan_approval_with_detail() {
             native_key: None,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         }
     );
-    let questions = hook_output(&CodexAdapter, "Stop", &payload)
-        .questions()
-        .to_vec();
+    let mut output = hook_output(&CodexAdapter, "Stop", &payload);
+    let questions = output.questions().to_vec();
     assert_eq!(
         questions[0].question,
         "Requesting plan approval:\n\n# Ship\n\nImplement it."
     );
     assert_eq!(questions[0].options[0].label, "implement");
+    assert_eq!(
+        output.take_lifecycle().unwrap().signal,
+        LifecycleSignal::AwaitingInput {
+            extra_questions: 0,
+            kind: AskKind::PlanApproval,
+            ask_id: None,
+            detail: Some("Requesting plan approval:".to_owned()),
+            native_key: None,
+            granted_mode: None,
+            permission_tool: None,
+            plan_excerpt: Some("# Ship Implement it.".to_owned()),
+        }
+    );
 }
 
 #[test]
@@ -400,6 +413,7 @@ fn root_and_child_lifecycle_events_keep_identity_boundaries() {
                 name: "shell".to_owned(),
                 target: None,
             }),
+            plan_excerpt: None,
         }
     );
     assert_eq!(permission.task.as_deref(), Some("review"));
@@ -426,6 +440,7 @@ fn root_and_child_lifecycle_events_keep_identity_boundaries() {
             native_key: None,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         }
     );
     assert_eq!(question.task.as_deref(), Some("review"));
@@ -1405,6 +1420,7 @@ fn permission_request_emits_permission_tool_with_target_and_keeps_detail_none() 
                 name: "Bash".to_owned(),
                 target: Some("echo ok".to_owned()),
             }),
+            plan_excerpt: None,
         }
     );
 
@@ -1418,4 +1434,56 @@ fn permission_request_emits_permission_tool_with_target_and_keeps_detail_none() 
         }),
     );
     assert_eq!(question.permission_tool(), None);
+}
+
+#[test]
+fn stop_plan_proposal_emits_full_plan_body_and_bounded_signal_excerpt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rollout-long-plan.jsonl");
+    let full_plan = format!("# Ship Plan\n\n{}", "Verify step ".repeat(25));
+    let record = serde_json::json!({
+        "timestamp": "2026-07-13T10:00:01Z",
+        "type": "event_msg",
+        "payload": {
+            "type": "item_completed",
+            "turn_id": "turn-plan",
+            "item": { "type": "Plan", "text": full_plan }
+        }
+    });
+    let done = serde_json::json!({
+        "timestamp": "2026-07-13T10:00:03Z",
+        "type": "event_msg",
+        "payload": {
+            "type": "task_complete",
+            "turn_id": "turn-plan",
+            "last_agent_message": "Codex says:"
+        }
+    });
+    std::fs::write(&path, format!("{record}\n{done}\n")).unwrap();
+    let payload = json!({
+        "session_id": "sess-plan",
+        "turn_id": "turn-plan",
+        "transcript_path": path,
+        "last_assistant_message": "Codex says:"
+    });
+
+    let mut output = hook_output(&CodexAdapter, "Stop", &payload);
+    assert_eq!(output.plan_body(), Some(full_plan.trim()));
+    assert_eq!(
+        output.questions()[0].question,
+        format!("Requesting plan approval:\n\n{}", full_plan.trim())
+    );
+    match output.take_lifecycle().expect("lifecycle").signal {
+        LifecycleSignal::AwaitingInput {
+            kind: AskKind::PlanApproval,
+            plan_excerpt,
+            ..
+        } => {
+            let excerpt = plan_excerpt.expect("bounded plan excerpt");
+            assert_eq!(excerpt.chars().count(), 160);
+            assert!(excerpt.starts_with("# Ship Plan Verify step"));
+            assert!(excerpt.ends_with('…'));
+        }
+        other => panic!("expected PlanApproval awaiting input, got {other:?}"),
+    }
 }

@@ -389,6 +389,7 @@ fn maps_prompts_and_permission_requests_to_lifecycle_signals() {
                 native_key: None,
                 granted_mode: None,
                 permission_tool,
+                plan_excerpt: None,
             }
         );
     }
@@ -406,6 +407,7 @@ fn maps_prompts_and_permission_requests_to_lifecycle_signals() {
             native_key: Some("ask-1".to_owned()),
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         }
     );
     for (tool_name, kind, native_key) in [
@@ -432,6 +434,7 @@ fn maps_prompts_and_permission_requests_to_lifecycle_signals() {
                 native_key: native_key.map(ToOwned::to_owned),
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             })
         );
     }
@@ -1670,4 +1673,41 @@ fn permission_request_emits_permission_tool_with_target() {
         })
     );
     assert_eq!(decoded.ask_detail(), Some("run_shell_command: cargo check"));
+}
+
+#[test]
+fn exit_plan_mode_emits_full_plan_body_and_bounded_signal_excerpt() {
+    let full_plan = format!("# Qwen Plan\n\n{}", "Do work ".repeat(30));
+    for event in ["PreToolUse", "PermissionRequest"] {
+        let mut decoded = hook_output(
+            &QwenAdapter,
+            event,
+            &json!({
+                "session_id": "s1",
+                "tool_name": "exit_plan_mode",
+                "tool_use_id": "plan-1",
+                "tool_input": { "plan": full_plan }
+            }),
+        );
+        assert_eq!(decoded.plan_body(), Some(full_plan.trim()), "{event}");
+        assert_eq!(
+            decoded.questions()[0].question,
+            format!("Requesting plan approval:\n\n{}", full_plan.trim()),
+            "{event}"
+        );
+        match decoded.take_lifecycle().expect("lifecycle").signal {
+            LifecycleSignal::AwaitingInput {
+                kind: AskKind::PlanApproval,
+                plan_excerpt,
+                ..
+            } => {
+                let excerpt = plan_excerpt.expect("bounded plan excerpt");
+                assert!(excerpt.chars().count() <= 160, "{event}");
+                assert!(excerpt.starts_with("# Qwen Plan Do work"), "{event}");
+                assert!(excerpt.ends_with('…'), "{event}");
+                assert!(!excerpt.ends_with(" …"), "{event}");
+            }
+            other => panic!("{event}: expected PlanApproval, got {other:?}"),
+        }
+    }
 }

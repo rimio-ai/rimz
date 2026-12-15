@@ -137,6 +137,7 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
             pre_tool_activity: true,
             current_tool: false,
             permission_tool: false,
+            plan_body: false,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
@@ -1177,6 +1178,7 @@ fn lifecycle_signal(
                     .then(|| payload.granted_mode())
                     .flatten(),
                 permission_tool: None,
+                plan_excerpt: None,
             }
         }
         "Stop" => match payload.reason.as_deref() {

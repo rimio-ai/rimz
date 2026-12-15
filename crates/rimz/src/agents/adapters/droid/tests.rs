@@ -677,6 +677,7 @@ fn notification_types_drive_asks_and_interrupts_through_step() {
                 native_key: None,
                 granted_mode: None,
                 permission_tool: None,
+                plan_excerpt: None,
             }
         );
         let waiting = step(Some(&running), None, PriorTurnIds::default(), &signal).next;

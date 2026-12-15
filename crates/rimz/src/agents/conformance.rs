@@ -1902,6 +1902,7 @@ fn awaiting_input_projects_to_waiting() {
                     native_key: None,
                     granted_mode: None,
                     permission_tool: None,
+                    plan_excerpt: None,
                 },
             );
 

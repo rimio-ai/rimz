@@ -1877,3 +1877,51 @@ fn permission_request_emits_permission_tool_and_leaves_detail_and_non_permission
     );
     assert_eq!(cursor.permission_tool(), None);
 }
+
+#[test]
+fn exit_plan_mode_emits_full_plan_body_and_bounded_signal_excerpt() {
+    let full_plan = format!("# Plan: Append delta\n\n{}", "Step details ".repeat(25));
+    let mut output = hook_output(
+        &ClaudeAdapter,
+        "PreToolUse",
+        &json!({
+            "session_id": "sess-1",
+            "tool_name": "ExitPlanMode",
+            "tool_use_id": "toolu_plan",
+            "tool_input": { "plan": format!("  {full_plan}  ") }
+        }),
+    );
+    assert_eq!(output.plan_body(), Some(full_plan.trim()));
+    assert_eq!(
+        output.questions()[0].question,
+        format!("Requesting plan approval:\n\n{}", full_plan.trim())
+    );
+    let signal = output.take_lifecycle().expect("lifecycle").signal;
+    match signal {
+        LifecycleSignal::AwaitingInput {
+            kind: AskKind::PlanApproval,
+            detail,
+            plan_excerpt,
+            ..
+        } => {
+            assert_eq!(detail.as_deref(), Some("Requesting plan approval:"));
+            let excerpt = plan_excerpt.expect("bounded plan excerpt");
+            assert_eq!(excerpt.chars().count(), 160);
+            assert!(excerpt.starts_with("# Plan: Append delta Step details"));
+            assert!(excerpt.ends_with('…'));
+        }
+        other => panic!("expected PlanApproval awaiting input, got {other:?}"),
+    }
+
+    let cursor = hook_output(
+        &ClaudeAdapter,
+        "PreToolUse",
+        &json!({
+            "cursor_version": "1.7.0",
+            "session_id": "sess-1",
+            "tool_name": "ExitPlanMode",
+            "tool_input": { "plan": "# Ignored" }
+        }),
+    );
+    assert_eq!(cursor.plan_body(), None);
+}

@@ -89,6 +89,7 @@ fn classifies_native_asks_and_lifecycle_events() {
                 name: "bash".to_owned(),
                 target: None,
             }),
+            plan_excerpt: None,
         })
     );
     assert_eq!(
@@ -106,6 +107,7 @@ fn classifies_native_asks_and_lifecycle_events() {
             native_key: None,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         })
     );
     assert_eq!(
@@ -615,6 +617,7 @@ fn elicitation_notifications_raise_questions_only() {
             native_key: None,
             granted_mode: None,
             permission_tool: None,
+            plan_excerpt: None,
         }
     );
     for notification in [
