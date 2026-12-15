@@ -14,11 +14,15 @@ fn resolve_molt_test_posture(
     let spec = replacement_spec(agent, peers, machine, effective)?;
     let seat = replacement_seat_request(spec.spec.clone(), agent, overrides)?;
     let availability = room.map(|(runtime, state)| {
-        std::sync::Arc::new(crate::harness::plan::LaunchAvailability::read(
+        std::sync::Arc::new(crate::harness::plan::LaunchAvailability::read_for(
             runtime,
             state,
             machine,
             jiff::Timestamp::now(),
+            [crate::ids::LoginKey::new(
+                agent.kind.clone(),
+                agent.login.clone().unwrap_or_default(),
+            )],
         ))
     });
     let finalized = resolve_molt_seat_cell(
@@ -1405,5 +1409,212 @@ fn override_molt_builds_seat_request_and_preserves_harness_refusal() {
             )
         }),
         "{inner:#}"
+    );
+}
+
+#[test]
+fn override_molt_checks_source_account_on_same_kind_and_room_default_on_other_kind() {
+    use crate::agents::account::{
+        AccountsCache, ProviderRecord, RateLimitCacheEntry, RateLimitsCache, RecordedLogin,
+    };
+    use crate::agents::{AgentRateLimits, RateLimitWindow, RateLimitWindowScope};
+    use crate::harness::middleware::{PlanReadiness, PlanUnavailableReason};
+    use crate::harness::seat::SeatRequest;
+    use crate::ids::LoginKey;
+
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    let home = root.path().join("rimz-home");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    std::fs::write(
+        home.join("agents/senior-worker.md"),
+        "---\ndescription: Senior worker\ntier: senior\nmode: ask\ntools: []\n---\nWork.\n",
+    )
+    .unwrap();
+    let config_toml = format!(
+        "[accounts.claude.work]\nhome = {:?}\nhistory = 'standalone'\n\
+         [accounts.claude.personal]\nhome = {:?}\nhistory = 'standalone'\n\
+         [accounts.codex.team]\nhome = {:?}\n\
+         [accounts.codex.personal]\nhome = {:?}\n\
+         [accounts.use]\nclaude = 'work'\ncodex = 'team'\n\
+         [tiers]\njunior = ['sol']\nsenior = ['opus', 'astra', 'sonnet']\n",
+        root.path().join("claude-work"),
+        root.path().join("claude-personal"),
+        root.path().join("codex-team"),
+        root.path().join("codex-personal"),
+    );
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.join("config.toml"), &config_toml, &home)
+            .unwrap();
+    let effective = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
+    let state = crate::StatePaths::for_project_root_under(&project, root.path()).unwrap();
+    let runtime = crate::RuntimePaths::for_state_under(&state, root.path());
+    let now = jiff::Timestamp::now();
+    let now_ms = u64::try_from(now.as_millisecond()).unwrap();
+    let resets_at = now + jiff::SignedDuration::from_secs(3600);
+
+    let logged_in = || ProviderRecord {
+        probed_at_ms: now_ms,
+        ok: true,
+        login: Some(RecordedLogin::LoggedIn),
+        login_at_ms: Some(now_ms),
+        ..Default::default()
+    };
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &runtime.shared_accounts_path(),
+        &AccountsCache {
+            logins: [
+                ("claude@default", logged_in()),
+                ("claude@work", logged_in()),
+                ("claude@personal", logged_in()),
+                ("codex@team", logged_in()),
+                ("codex@personal", logged_in()),
+            ]
+            .into_iter()
+            .map(|(key, record)| (key.parse::<LoginKey>().unwrap(), record))
+            .collect(),
+        },
+    )
+    .unwrap();
+
+    let exhausted = |model_id: &str, label: &str| RateLimitCacheEntry {
+        limits: AgentRateLimits {
+            windows: vec![RateLimitWindow {
+                scope: Some(RateLimitWindowScope {
+                    id: model_id.into(),
+                    label: label.into(),
+                }),
+                used_percentage: Some(100),
+                resets_at: Some(resets_at),
+                duration_mins: Some(10080),
+                ..Default::default()
+            }],
+        },
+        ..Default::default()
+    };
+    let write_limits = |entries: Vec<(&str, RateLimitCacheEntry)>| {
+        crate::disk::atomic::write_temp_then_rename_cache(
+            &RateLimitsCache::shared_path(&runtime),
+            &RateLimitsCache {
+                entries: entries
+                    .into_iter()
+                    .map(|(key, entry)| (key.parse::<LoginKey>().unwrap().into(), entry))
+                    .collect(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+
+    let mut source = crate::testkit::agent_state("claude", "molt-avail", now);
+    source.profile = Some("senior-worker".into());
+    source.login = Some("personal".parse().unwrap());
+    let overrides = MoltOverrides {
+        effort: Some("high".into()),
+        ..Default::default()
+    };
+    let spec = replacement_spec(&source, &[], &machine, &effective).unwrap();
+    let base_request = replacement_seat_request(spec.spec.clone(), &source, &overrides).unwrap();
+
+    let run = |agent: &AgentState, request: &SeatRequest| {
+        let facts = seat_resolver::ResolveFacts::read(&runtime, &state, &project, &machine, now);
+        resolve_molt_seat(
+            request,
+            &base_request,
+            agent,
+            &spec,
+            &machine,
+            &effective,
+            &facts,
+        )
+        .unwrap()
+    };
+
+    write_limits(vec![("claude@work", exhausted("model:opus", "opus"))]);
+    let (kept, kept_fields) = run(&source, &base_request);
+    assert_eq!(kept.kind.as_str(), "claude");
+    assert_eq!(kept.login.name().as_str(), "personal");
+    assert_eq!(kept.posture.launch.model.as_deref(), Some("opus"));
+    assert!(
+        kept.posture
+            .launch
+            .tier
+            .as_ref()
+            .unwrap()
+            .skipped
+            .is_empty(),
+        "room default exhaustion must not skip source's healthy account: {:?}",
+        kept.posture.launch.tier
+    );
+    assert!(kept_fields.passes.is_empty(), "{kept_fields:?}");
+
+    let mut default_source = source.clone();
+    default_source.login = None;
+    let (default_kept, _) = run(&default_source, &base_request);
+    assert_eq!(default_kept.kind.as_str(), "claude");
+    assert!(default_kept.login.is_default());
+    assert_eq!(default_kept.posture.launch.model.as_deref(), Some("opus"));
+    assert!(
+        default_kept
+            .posture
+            .launch
+            .tier
+            .as_ref()
+            .unwrap()
+            .skipped
+            .is_empty()
+    );
+
+    write_limits(vec![("claude@personal", exhausted("model:opus", "opus"))]);
+    let (walked, walked_fields) = run(&source, &base_request);
+    assert_eq!(walked.kind.as_str(), "codex");
+    assert_eq!(walked.login.name().as_str(), "team");
+    assert_eq!(walked.posture.launch.model.as_deref(), Some("astra"));
+    let walked_tier = walked.posture.launch.tier.as_ref().unwrap();
+    assert_eq!(walked_tier.skipped.len(), 1, "{walked_tier:?}");
+    assert_eq!(walked_tier.skipped[0].model, "opus");
+    assert_eq!(walked_fields.passes.len(), 1, "{walked_fields:?}");
+
+    write_limits(vec![
+        ("claude@personal", exhausted("model:opus", "opus")),
+        ("codex@team", exhausted("model:astra", "astra")),
+    ]);
+    let (crossed, _) = run(&source, &base_request);
+    assert_eq!(crossed.kind.as_str(), "claude");
+    assert_eq!(crossed.login.name().as_str(), "personal");
+    assert_eq!(crossed.posture.launch.model.as_deref(), Some("sonnet"));
+    let crossed_skipped: Vec<&str> = crossed
+        .posture
+        .launch
+        .tier
+        .as_ref()
+        .unwrap()
+        .skipped
+        .iter()
+        .map(|entry| entry.model.as_str())
+        .collect();
+    assert_eq!(crossed_skipped, vec!["opus", "astra"]);
+
+    write_limits(vec![("claude@personal", exhausted("model:opus", "opus"))]);
+    let mut explicit_account = base_request.clone();
+    explicit_account.account = Some("personal".parse().unwrap());
+    let (pinned, pinned_fields) = run(&source, &explicit_account);
+    assert_eq!(pinned.kind.as_str(), "claude");
+    assert_eq!(pinned.login.name().as_str(), "personal");
+    assert_eq!(pinned.posture.launch.model.as_deref(), Some("opus"));
+    assert!(
+        pinned
+            .posture
+            .launch
+            .tier
+            .as_ref()
+            .unwrap()
+            .skipped
+            .is_empty()
+    );
+    assert_eq!(
+        pinned_fields.readiness,
+        PlanReadiness::No(PlanUnavailableReason::Exhausted)
     );
 }

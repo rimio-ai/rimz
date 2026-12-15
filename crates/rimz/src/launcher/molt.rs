@@ -783,7 +783,16 @@ fn resolve_molt_seat_cell(
             selection_harness: request.harness,
             default_mode: None,
             check_subagent_spec: false,
-            availability: request.account.is_none().then_some(availability).flatten(),
+            availability: request
+                .account
+                .is_none()
+                .then_some(availability)
+                .flatten()
+                .map(|availability| seat_resolver::SingleCellAvailability {
+                    availability,
+                    source_kind: &source.kind,
+                    source_login: source.login.clone().unwrap_or_default(),
+                }),
             machine,
             effective,
         },

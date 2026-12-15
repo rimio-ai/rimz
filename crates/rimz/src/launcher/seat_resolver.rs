@@ -623,13 +623,19 @@ fn take_single_agent_cell(layout: LayoutSpec) -> std::result::Result<AgentCell, 
     Ok(cell)
 }
 
+pub(super) struct SingleCellAvailability<'a> {
+    pub(super) availability: &'a Arc<LaunchAvailability>,
+    pub(super) source_kind: &'a AgentKind,
+    pub(super) source_login: LoginName,
+}
+
 pub(super) struct SingleCellParams<'a> {
     pub(super) scope: ProfileScope,
     pub(super) embedded: EmbeddedAdmission<'a>,
     pub(super) selection_harness: Option<crate::agents::Runtime>,
     pub(super) default_mode: Option<PermissionMode>,
     pub(super) check_subagent_spec: bool,
-    pub(super) availability: Option<&'a Arc<LaunchAvailability>>,
+    pub(super) availability: Option<SingleCellAvailability<'a>>,
     pub(super) machine: &'a MachineConfig,
     pub(super) effective: &'a LaunchAgents,
 }
@@ -690,10 +696,18 @@ pub(super) fn resolve_single_cell(
         .harness(params.selection_harness)
         .model(inputs.overrides.preset.model.as_deref())
         .tier(inputs.overrides.tier);
-    if let Some(availability) = params.availability {
+    if let Some(SingleCellAvailability {
+        availability,
+        source_kind,
+        source_login,
+    }) = params.availability
+    {
         let availability = Arc::clone(availability);
-        selection = selection
-            .availability(move |kind, model| availability.unavailable_for(kind, None, model));
+        let source_kind = source_kind.clone();
+        selection = selection.availability(move |kind, model| {
+            let login = (source_kind.as_str() == kind).then_some(&source_login);
+            availability.unavailable_for(kind, login, model)
+        });
     }
     let resolved = crate::harness::plan::resolve_launch(
         params.effective,
