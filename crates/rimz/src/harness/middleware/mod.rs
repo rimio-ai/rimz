@@ -184,6 +184,50 @@ pub struct ResolvedPlan<H> {
     pub handle: H,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FactKey {
+    Property(String),
+    Reading {
+        key: String,
+        provider: Option<String>,
+        account: Option<String>,
+    },
+}
+
+impl FactKey {
+    pub(super) fn heap_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + match self {
+                Self::Property(name) => name.len(),
+                Self::Reading {
+                    key,
+                    provider,
+                    account,
+                } => {
+                    key.len()
+                        + provider.as_ref().map_or(0, String::len)
+                        + account.as_ref().map_or(0, String::len)
+                }
+            }
+    }
+}
+
+pub trait FactReader {
+    fn properties(&self) -> &'static [&'static str];
+
+    fn read(&mut self, fact: &FactKey) -> Result<(FactKey, Value), String>;
+}
+
+impl FactReader for () {
+    fn properties(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn read(&mut self, fact: &FactKey) -> Result<(FactKey, Value), String> {
+        Ok((fact.clone(), Value::Null))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogEntry {
     pub stem: String,
@@ -198,6 +242,7 @@ pub struct AcceptedPlan<H> {
     pub fields: PlanFields,
     pub notes: Vec<String>,
     pub logs: Vec<LogEntry>,
+    pub facts: Vec<FactKey>,
 }
 
 impl<H> AcceptedPlan<H> {
@@ -213,6 +258,7 @@ pub struct RejectOutcome {
     pub reason: String,
     pub fixes: Vec<String>,
     pub logs: Vec<LogEntry>,
+    pub facts: Vec<FactKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,6 +268,7 @@ pub struct HoldOutcome {
     pub reason: String,
     pub key: String,
     pub logs: Vec<LogEntry>,
+    pub facts: Vec<FactKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,6 +284,7 @@ pub struct RefusalOutcome<E> {
     pub request: SeatRequest,
     pub changes: Vec<MiddlewareChange>,
     pub logs: Vec<LogEntry>,
+    pub facts: Vec<FactKey>,
 }
 
 #[derive(Debug)]
@@ -301,13 +349,14 @@ impl Chain {
         &self,
         base: &SeatRequest,
         ctx: &Value,
+        facts: &mut dyn FactReader,
         next: F,
     ) -> Result<EvalOutcome<H, E>, ChainError>
     where
         E: fmt::Display,
         F: FnMut(&SeatRequest) -> Result<ResolvedPlan<H>, E>,
     {
-        engine::evaluate_chain(self, base, ctx, Limits::DEFAULT, next)
+        engine::evaluate_chain(self, base, ctx, facts, Limits::DEFAULT, next)
     }
 }
 

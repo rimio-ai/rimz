@@ -1,9 +1,12 @@
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use anyhow::Result;
 
 use super::middleware::{
-    self, LaunchCtxInput, LaunchCtxParams, LaunchCtxPaths, SeatCtxBuilder, SeatEvalOutcome,
+    self, AttemptFactMemo, LaunchCtxInput, LaunchCtxParams, LaunchCtxPaths, LaunchFactScope,
+    SeatCtxBuilder, SeatEvalOutcome,
 };
 use super::seat_resolver::{
     self, LayoutSeatBase, LayoutSeatContext, LayoutSeatSlot, LayoutSlotSource, ResolveFacts,
@@ -86,10 +89,11 @@ pub(super) struct OffKernelAttempt<'a> {
     fire_env: Option<&'a crate::harness::loop_task::FireEnv>,
     has_loop_fire: bool,
     now: jiff::Timestamp,
+    fact_memo: Rc<RefCell<AttemptFactMemo>>,
 }
 
 impl OffKernelAttempt<'_> {
-    pub(super) fn ctx_input(&self, checkout: &Path) -> Result<Option<LaunchCtxInput>> {
+    pub(super) fn ctx_input(&self, checkout: &Path) -> Result<Option<LaunchCtxInput<'_>>> {
         let worktree_name = settled_worktree_name(&self.start.workspace.project_root, checkout);
         middleware::build_launch_ctx_input(
             &self.chain,
@@ -104,6 +108,13 @@ impl OffKernelAttempt<'_> {
                     checkout,
                     worktree_name: worktree_name.as_deref(),
                 },
+                facts: LaunchFactScope {
+                    runtime: self.start.store.runtime_paths(),
+                    state: self.start.store.paths(),
+                    workspace: self.start.workspace,
+                    machine: self.start.machine,
+                },
+                fact_memo: Some(Rc::clone(&self.fact_memo)),
                 now: self.now,
             },
         )
@@ -121,19 +132,25 @@ impl OffKernelAttempt<'_> {
         let ctx_input = self
             .ctx_input(meta.checkout)
             .map_err(ResolveSeatError::plain)?;
-        let seat_ctx = match ctx_input.as_ref() {
-            Some(ctx_input) => {
-                let builder =
-                    SeatCtxBuilder::new(ctx_input, meta.team, std::slice::from_ref(base_request))
-                        .map_err(ResolveSeatError::plain)?;
-                builder.seat_ctx(0, meta.role, meta.prompt, Some(meta.source))
-            }
-            None => serde_json::Value::Null,
-        };
+        let mut builder = ctx_input
+            .as_ref()
+            .map(|ctx_input| {
+                SeatCtxBuilder::new(ctx_input, meta.team, std::slice::from_ref(base_request))
+            })
+            .transpose()
+            .map_err(ResolveSeatError::plain)?;
+        let seat_ctx = builder.as_ref().map_or(serde_json::Value::Null, |builder| {
+            builder.seat_ctx(0, meta.role, meta.prompt, Some(meta.source))
+        });
         let label = middleware::seat_label(0, 1, meta.role, base_request.profile.as_deref());
-        match middleware::evaluate_seat(&self.chain, &label, base_request, &seat_ctx, |request| {
-            resolve(request, &self.facts)
-        })? {
+        match middleware::evaluate_seat(
+            &self.chain,
+            &label,
+            base_request,
+            &seat_ctx,
+            builder.as_mut().map(SeatCtxBuilder::facts_mut),
+            |request| resolve(request, &self.facts),
+        )? {
             SeatEvalOutcome::Hold { reason, key } => Ok(OffKernelOutcome::Hold { reason, key }),
             SeatEvalOutcome::Accepted {
                 handle,
@@ -197,6 +214,7 @@ pub(super) fn run_off_kernel_chain<T>(
                 fire_env: fire_env.as_ref(),
                 has_loop_fire,
                 now: attempt_now,
+                fact_memo: Rc::new(RefCell::new(AttemptFactMemo::default())),
             };
             match evaluate(&attempt).map_err(|err| {
                 for warning in &err.warnings {
@@ -374,7 +392,7 @@ fn evaluate_refill_tab(
     effective: &LaunchAgents,
     facts: &ResolveFacts,
     chain: &Chain,
-    ctx_input: Option<&LaunchCtxInput>,
+    ctx_input: Option<&LaunchCtxInput<'_>>,
     after_wait: bool,
 ) -> std::result::Result<OffKernelOutcome<ResolvedRefillPass>, ResolveSeatError> {
     let layout = tab.source.layout;
@@ -448,8 +466,13 @@ fn evaluate_refill_tab(
                     None,
                 )
             });
-        let outcome =
-            middleware::evaluate_seat(chain, &label, base_request, &seat_ctx, |request| {
+        let outcome = middleware::evaluate_seat(
+            chain,
+            &label,
+            base_request,
+            &seat_ctx,
+            ctx_builder.as_mut().map(SeatCtxBuilder::facts_mut),
+            |request| {
                 let seat = seat_resolver::resolve_seat(
                     request,
                     SeatContext::Layout(LayoutSeatContext {
@@ -477,14 +500,15 @@ fn evaluate_refill_tab(
                 )?;
                 let fields = middleware::build_plan_fields(&seat);
                 Ok((seat, fields))
-            })
-            .map_err(|err| {
-                warnings.extend(err.warnings);
-                ResolveSeatError {
-                    source: err.source,
-                    warnings: std::mem::take(&mut warnings),
-                }
-            })?;
+            },
+        )
+        .map_err(|err| {
+            warnings.extend(err.warnings);
+            ResolveSeatError {
+                source: err.source,
+                warnings: std::mem::take(&mut warnings),
+            }
+        })?;
         match outcome {
             SeatEvalOutcome::Hold { reason, key } => {
                 return Ok(OffKernelOutcome::Hold { reason, key });

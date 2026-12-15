@@ -1,5 +1,7 @@
 pub mod host_pass;
 pub mod opencode;
+#[cfg(test)]
+pub(crate) mod read_only;
 pub mod sandbox;
 
 pub use crate::config::trust_review::task_tail_value_flags;

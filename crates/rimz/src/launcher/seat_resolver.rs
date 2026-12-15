@@ -1314,7 +1314,7 @@ pub(super) fn resolve_layout_pass_with_chain(
     effective: &LaunchAgents,
     facts: &ResolveFacts,
     chain: &crate::harness::middleware::Chain,
-    ctx_input: Option<&super::middleware::LaunchCtxInput>,
+    ctx_input: Option<&super::middleware::LaunchCtxInput<'_>>,
 ) -> std::result::Result<LayoutPassOutcome, ResolveSeatError> {
     let inputs = pass.seat.to_seat_inputs_with_knobs(Some(pass.knobs));
     let mut selection = super::resolve::selection_of(machine, &inputs.overrides);
@@ -1458,8 +1458,15 @@ pub(super) fn resolve_layout_pass_with_chain(
         let default_mode = pass
             .leader_default_mode
             .filter(|_| Some(slot_index) == prompt_seat_index);
-        let outcome =
-            super::middleware::evaluate_seat(chain, &label, base_request, &seat_ctx, |request| {
+        let outcome = super::middleware::evaluate_seat(
+            chain,
+            &label,
+            base_request,
+            &seat_ctx,
+            ctx_builder
+                .as_mut()
+                .map(super::middleware::SeatCtxBuilder::facts_mut),
+            |request| {
                 let seat = resolve_seat(
                     request,
                     SeatContext::Layout(LayoutSeatContext {
@@ -1487,14 +1494,15 @@ pub(super) fn resolve_layout_pass_with_chain(
                 )?;
                 let fields = super::middleware::build_plan_fields(&seat);
                 Ok((seat, fields))
-            })
-            .map_err(|err| {
-                warnings.extend(err.warnings);
-                ResolveSeatError {
-                    source: err.source,
-                    warnings: std::mem::take(&mut warnings),
-                }
-            })?;
+            },
+        )
+        .map_err(|err| {
+            warnings.extend(err.warnings);
+            ResolveSeatError {
+                source: err.source,
+                warnings: std::mem::take(&mut warnings),
+            }
+        })?;
         match outcome {
             super::middleware::SeatEvalOutcome::Hold { reason, key } => {
                 return Ok(LayoutPassOutcome::Hold { reason, key });
