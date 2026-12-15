@@ -42,7 +42,10 @@ use super::super::prompt_editor::PromptHistoryId;
 use super::super::settings::PendingSettingWrite;
 use super::super::tab_select::{self, TabSelectEndpoint};
 use super::super::ui::PaletteTheme;
-use super::super::{LoopDriver, Mode, PaletteArgs, SeedMode, open_palette_state, reopen_tab};
+use super::super::{
+    LoopDriver, Mode, PaletteArgs, SeedMode, accepted_opener, open_palette_state, reopen_tab,
+    resolve_palette_panes,
+};
 use super::fixtures;
 use crate::cli::complete::Candidate as CompleteCandidate;
 
@@ -4672,6 +4675,59 @@ fn tab_select_endpoint_round_trip_stale_clear_live_no_clobber_and_absent_send() 
     assert_eq!(rebound.take_latest(), Some(Mode::New));
     drop(rebound);
     assert!(!sock_path.exists());
+}
+
+#[test]
+fn zellij_plugin_pane_is_ignored_as_palette_opener() {
+    let plugin = PaneId::from_parts(MuxName::Zellij, "plugin_3");
+    let terminal = PaneId::from_parts(MuxName::Zellij, "terminal_3");
+    let tmux = PaneId::from_parts(MuxName::Tmux, "%1");
+
+    assert_eq!(accepted_opener(None), None);
+    assert_eq!(
+        accepted_opener(Some(plugin)),
+        None,
+        "Zellij plugin panes must be dropped as palette opener"
+    );
+    assert_eq!(accepted_opener(Some(terminal.clone())), Some(terminal));
+    assert_eq!(accepted_opener(Some(tmux.clone())), Some(tmux));
+}
+
+#[test]
+fn popup_child_without_from_pane_does_not_take_own_pane_as_opener() {
+    let own = PaneId::from_parts(MuxName::Zellij, "terminal_9");
+    let card = PaneId::from_parts(MuxName::Zellij, "terminal_2");
+    let child_without_opener = PaletteArgs {
+        mode: SeedMode::Keys,
+        session_name: Some("room".to_owned()),
+        from_pane: None,
+        focus_pane: None,
+        popup: false,
+        popup_child: true,
+        client: None,
+        new_worktree: false,
+        repeat: false,
+    };
+    let (opener, _) = resolve_palette_panes(&child_without_opener, Some(own.clone()));
+    assert_eq!(
+        opener, None,
+        "popup child launched without --from-pane must keep no opener instead of taking its own pane"
+    );
+
+    let child_with_opener = PaletteArgs {
+        from_pane: Some(card.clone()),
+        ..child_without_opener
+    };
+    let (opener_with, _) = resolve_palette_panes(&child_with_opener, Some(own.clone()));
+    assert_eq!(opener_with, Some(card));
+
+    let in_terminal = PaletteArgs {
+        popup_child: false,
+        from_pane: None,
+        ..child_with_opener
+    };
+    let (in_terminal_opener, _) = resolve_palette_panes(&in_terminal, Some(own.clone()));
+    assert_eq!(in_terminal_opener, Some(own));
 }
 
 #[test]

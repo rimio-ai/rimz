@@ -789,7 +789,7 @@ fn resolve_palette_panes(
     args: &PaletteArgs,
     own_pane: Option<PaneId>,
 ) -> (Option<PaneId>, Option<PaneId>) {
-    let opener_source = if args.focus_pane.is_some() {
+    let opener_source = if args.popup_child || args.focus_pane.is_some() {
         args.from_pane.clone()
     } else {
         args.from_pane.clone().or_else(|| own_pane.clone())
@@ -799,7 +799,16 @@ fn resolve_palette_panes(
         .clone()
         .or_else(|| args.from_pane.clone())
         .or(own_pane);
-    (opener_source, focus_source)
+    (accepted_opener(opener_source), focus_source)
+}
+
+fn accepted_opener(pane: Option<PaneId>) -> Option<PaneId> {
+    pane.filter(|pane| {
+        !matches!(
+            rimz::mux::zellij::pane_topology::ZellijPaneId::try_from(pane),
+            Ok(rimz::mux::zellij::pane_topology::ZellijPaneId::Plugin(_))
+        )
+    })
 }
 
 fn require_terminal(terminal: bool, popup: bool) -> Result<()> {
