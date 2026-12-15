@@ -1390,3 +1390,335 @@ fn waiting_permission_tool_preserves_height_cache_and_equal_card_inputs_across_k
     let second = compose_lines(&claude_tool, None, &view, &ui, theme_rc.as_ref(), 44, 24);
     assert_eq!(first.lines.len(), second.lines.len());
 }
+
+fn waiting_plan_asker(kind: &str, detail: Option<&str>, plan_excerpt: Option<&str>) -> AgentState {
+    let mut asker = agent(
+        &format!("{kind}-plan"),
+        kind,
+        AgentStatus::Waiting,
+        Some("/repo/main"),
+        Some("main"),
+        Some("pricing cache"),
+    );
+    asker.context = Some(claude_context(fixed_now()));
+    asker.turn_started_at = Some(fixed_now() - Duration::from_secs(120));
+    asker.waiting_since = Some(fixed_now() - Duration::from_secs(60));
+    asker.last_activity = asker.waiting_since.unwrap();
+    asker.open_ask = Some(crate::agents::OpenAsk {
+        extra_questions: 0,
+        id: "ask_0123456789abcdef".parse().unwrap(),
+        kind: crate::agents::AskKind::PlanApproval,
+        detail: detail.map(str::to_owned),
+        native_key: None,
+        since: asker.last_activity,
+        granted_mode: None,
+        permission_tool: None,
+        plan_excerpt: plan_excerpt.map(str::to_owned),
+    });
+    asker
+}
+
+#[test]
+fn waiting_plan_card_leads_with_plan_label_and_excerpt_in_two_row_budget() {
+    use crate::sidebar_pane::render::theme::Component;
+
+    let theme = Theme::fixed(false);
+    let plan_color = Some(theme.component(Component::PlanBody));
+
+    let with_excerpt = snapshot_with(vec![waiting_plan_asker(
+        "claude",
+        Some("Requesting plan approval:"),
+        Some("1. Update store schema 2. Render excerpt"),
+    )]);
+    let lines = group_lines_at_width(&with_excerpt, &theme, 0, 56);
+    let texts = line_texts(&lines);
+    let identity = texts.iter().position(|l| l.contains("? claude")).unwrap();
+    assert!(
+        texts[identity + 1].contains("plan 1. Update store schema 2. Render excerpt"),
+        "{texts:?}"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|l| l.contains("Requesting plan approval:")),
+        "{texts:?}"
+    );
+    assert!(texts[identity + 2].contains('%'), "{texts:?}");
+    assert_eq!(span_for(&lines, "plan").style.fg, plan_color);
+    assert_ne!(
+        span_for(&lines, " 1. Update store schema 2. Render excerpt")
+            .style
+            .fg,
+        plan_color
+    );
+
+    let question_mark_in_excerpt = snapshot_with(vec![waiting_plan_asker(
+        "codex",
+        Some("Requesting plan approval:"),
+        Some("Check cache? Keep existing fallback path"),
+    )]);
+    let qm_texts = line_texts(&group_lines_at_width(
+        &question_mark_in_excerpt,
+        &theme,
+        0,
+        64,
+    ));
+    assert!(
+        qm_texts
+            .iter()
+            .any(|line| line.contains("plan Check cache? Keep existing fallback path")),
+        "{qm_texts:?}"
+    );
+
+    let no_detail = snapshot_with(vec![waiting_plan_asker(
+        "qwen",
+        None,
+        Some("Split handler into read and apply passes"),
+    )]);
+    let no_detail_lines = group_lines_at_width(&no_detail, &theme, 0, 56);
+    let no_detail_texts = line_texts(&no_detail_lines);
+    assert!(
+        no_detail_texts
+            .iter()
+            .any(|l| l.contains("plan Split handler into read and apply passes")),
+        "{no_detail_texts:?}"
+    );
+    assert!(
+        !no_detail_texts.iter().any(|l| l.contains("store refactor")),
+        "{no_detail_texts:?}"
+    );
+    assert_eq!(span_for(&no_detail_lines, "plan").style.fg, plan_color);
+
+    let mut long_plan = waiting_plan_asker(
+        "claude",
+        Some("Requesting plan approval:"),
+        Some(
+            "Migrate the durable ask payload, rebuild the snapshot projection, and verify sidebar and palette rendering across narrow widths",
+        ),
+    );
+    long_plan.open_ask.as_mut().unwrap().extra_questions = 2;
+    let mut long_snap = snapshot_with(vec![long_plan]);
+    long_snap
+        .rows_mut()
+        .next()
+        .unwrap()
+        .as_agent_mut()
+        .unwrap()
+        .due_messages = 3;
+    let long_lines = group_lines_at_width(&long_snap, &theme, 0, 32);
+    let long_texts = line_texts(&long_lines);
+    let id_idx = long_texts
+        .iter()
+        .position(|l| l.contains("? claude"))
+        .unwrap();
+    assert!(long_texts[id_idx + 1].contains("plan"), "{long_texts:?}");
+    assert!(long_texts[id_idx + 2].contains("… +2"), "{long_texts:?}");
+    assert!(long_texts[id_idx + 2].contains("↧ 3"), "{long_texts:?}");
+    assert!(long_texts[id_idx + 3].contains('%'), "{long_texts:?}");
+    assert_eq!(span_for(&long_lines, "plan").style.fg, plan_color);
+
+    let mut narrow_plan = waiting_plan_asker("claude", None, Some("Refactor auth"));
+    narrow_plan.open_ask.as_mut().unwrap().extra_questions = 2;
+    let narrow_snap = snapshot_with(vec![narrow_plan]);
+    for width in 10..=24 {
+        let narrow_lines = group_lines_at_width(&narrow_snap, &theme, 0, width);
+        let narrow_texts = line_texts(&narrow_lines);
+        assert!(
+            narrow_texts.iter().all(|l| text_width(l) <= width),
+            "width {width}: {narrow_texts:?}"
+        );
+        let ask_row = &narrow_lines[2];
+        assert!(
+            ask_row.spans.iter().any(|span| span.style.fg == plan_color),
+            "width {width} should keep PlanBody style: {ask_row:?}"
+        );
+    }
+
+    for status in [
+        AgentStatus::Running,
+        AgentStatus::Idle,
+        AgentStatus::Success,
+        AgentStatus::Failed,
+        AgentStatus::Paused,
+    ] {
+        let mut snap = with_excerpt.clone();
+        snap.rows_mut()
+            .next()
+            .unwrap()
+            .as_agent_mut()
+            .unwrap()
+            .status = status;
+        let rendered = line_texts(&group_lines_at_width(&snap, &theme, 0, 56)).join("\n");
+        assert!(
+            !rendered.contains("plan 1. Update"),
+            "status {status:?} must hide plan_excerpt:\n{rendered}"
+        );
+    }
+
+    let mut delegated = with_excerpt.clone();
+    delegated
+        .rows_mut()
+        .next()
+        .unwrap()
+        .as_agent_mut()
+        .unwrap()
+        .delegated_wait = Some(crate::agents::DelegatedWait {
+        child_id: "child-1".to_owned(),
+        kind: crate::ids::AgentKind::new_unchecked("claude"),
+        handle: "@worker".to_owned(),
+        pane: None,
+        start: crate::agents::DelegatedWaitStart::default(),
+        detail: None,
+        own_turn_running: false,
+    });
+    assert!(
+        !line_texts(&group_lines_at_width(&delegated, &theme, 0, 56))
+            .join("\n")
+            .contains("plan 1. Update")
+    );
+
+    let mut overlay_asker = waiting_plan_asker(
+        "claude",
+        Some("Requesting plan approval:"),
+        Some("1. Update store schema 2. Render excerpt"),
+    );
+    overlay_asker.status = AgentStatus::Idle;
+    overlay_asker.waiting_since = None;
+    overlay_asker.raised_ask = Some(crate::agents::state::RaisedAsk {
+        ask_id: "ask_0123456789abcdef".parse().unwrap(),
+        state: crate::agents::state::RaisedAskState::Open,
+        raised_at: fixed_now(),
+        basis_at: fixed_now(),
+        opened_at: Some(fixed_now()),
+        raised_by: None,
+        text: Some("Raised brief".to_owned()),
+        brief: Some("Raised brief".to_owned()),
+    });
+    let overlay = snapshot_with(vec![overlay_asker]);
+    let overlay_rendered = line_texts(&group_lines_at_width(&overlay, &theme, 0, 56)).join("\n");
+    assert!(
+        overlay_rendered.contains("Raised brief"),
+        "{overlay_rendered}"
+    );
+    assert!(
+        !overlay_rendered.contains("plan 1. Update"),
+        "{overlay_rendered}"
+    );
+}
+
+#[test]
+fn waiting_plan_body_preserves_height_cache_and_equal_card_inputs_across_kinds() {
+    use crate::agents::{CardValue, ValueState};
+    use crate::config::CardDensityMode;
+
+    let theme = Theme::fixed(false);
+    let claude_no_plan = snapshot_with(vec![waiting_plan_asker(
+        "claude",
+        Some("Requesting plan approval:"),
+        None,
+    )]);
+    let deepseek_no_plan = snapshot_with(vec![waiting_plan_asker(
+        "deepseek",
+        Some("Requesting plan approval:"),
+        None,
+    )]);
+    assert_eq!(
+        claude_no_plan
+            .rows()
+            .next()
+            .unwrap()
+            .value_state(CardValue::PlanBody, fixed_now()),
+        ValueState::Pending
+    );
+    assert_eq!(
+        deepseek_no_plan
+            .rows()
+            .next()
+            .unwrap()
+            .value_state(CardValue::PlanBody, fixed_now()),
+        ValueState::Unsupported
+    );
+    let ask_row_plain =
+        |snap: &SidebarSnapshot| line_texts(&group_lines_at_width(snap, &theme, 0, 44))[2].clone();
+    assert_eq!(
+        ask_row_plain(&claude_no_plan),
+        ask_row_plain(&deepseek_no_plan)
+    );
+    assert!(
+        ask_row_plain(&claude_no_plan).contains("Requesting plan approval:"),
+        "{}",
+        ask_row_plain(&claude_no_plan)
+    );
+
+    let claude_plan = snapshot_with(vec![waiting_plan_asker(
+        "claude",
+        Some("Requesting plan approval:"),
+        Some("Refactor store and render excerpt"),
+    )]);
+    let codex_plan = snapshot_with(vec![waiting_plan_asker(
+        "codex",
+        Some("Requesting plan approval:"),
+        Some("Refactor store and render excerpt"),
+    )]);
+    let deepseek_plan = snapshot_with(vec![waiting_plan_asker(
+        "deepseek",
+        Some("Requesting plan approval:"),
+        Some("Refactor store and render excerpt"),
+    )]);
+    let grok_plan = snapshot_with(vec![waiting_plan_asker(
+        "grok",
+        Some("Requesting plan approval:"),
+        Some("Refactor store and render excerpt"),
+    )]);
+    assert_eq!(ask_row_plain(&claude_plan), ask_row_plain(&codex_plan));
+    assert_eq!(ask_row_plain(&claude_plan), ask_row_plain(&deepseek_plan));
+    assert_eq!(ask_row_plain(&claude_plan), ask_row_plain(&grok_plan));
+
+    let plain_equiv = snapshot_with(vec![waiting_plan_asker(
+        "claude",
+        Some("plan Refactor store and render excerpt"),
+        None,
+    )]);
+    for density in [
+        CardDensityMode::Compact,
+        CardDensityMode::Auto,
+        CardDensityMode::Expanded,
+    ] {
+        let mut plain = plain_equiv.clone();
+        plain.theme.display.card_density = density;
+        let mut typed = claude_plan.clone();
+        typed.theme.display.card_density = density;
+        for width in 14..=64 {
+            assert_eq!(
+                group_lines_at_width(&plain, &theme, 0, width).len(),
+                group_lines_at_width(&typed, &theme, 0, width).len(),
+                "height mismatch at density={density:?} width={width}"
+            );
+        }
+    }
+
+    let view = selected_ui();
+    let mut ui = fixed_theme_ui(&claude_plan, &UiState::default());
+    let theme_rc = ui.theme(&claude_plan.theme);
+    let first = compose_lines(&claude_plan, None, &view, &ui, theme_rc.as_ref(), 44, 24);
+    let _ = draw_to_terminal(
+        &mut Terminal::new(TestBackend::new(44, 24)).unwrap(),
+        &claude_plan,
+        None,
+        &mut selected_ui(),
+        &mut ui,
+    );
+    let _ = draw_to_terminal(
+        &mut Terminal::new(TestBackend::new(44, 24)).unwrap(),
+        &claude_plan,
+        None,
+        &mut selected_ui(),
+        &mut ui,
+    );
+    assert!(
+        !ui.card_heights.hits.is_empty(),
+        "second draw must hit CardHeights cache"
+    );
+    let second = compose_lines(&claude_plan, None, &view, &ui, theme_rc.as_ref(), 44, 24);
+    assert_eq!(first.lines.len(), second.lines.len());
+}

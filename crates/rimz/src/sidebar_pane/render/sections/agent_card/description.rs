@@ -3,9 +3,10 @@ use crate::agents::state::question_sentence;
 use crate::sidebar_pane::render::layout::wrap_words;
 use crate::store::snapshot::CardDescription;
 
-/// The open ask while waiting, led by its permission tool and target (or first
-/// question, or a raised ask's line whole) and word-wrapped over at most two lines
-/// with an ellipsis for omitted text, then ` +N` for extra questions.
+/// The open ask while waiting, led by its permission tool and target, or its
+/// plan excerpt, or first question (or a raised ask's line whole), word-wrapped
+/// over at most two lines with an ellipsis for omitted text, then ` +N` for
+/// extra questions.
 /// Other descriptions keep their single full-width line. Rich context metadata
 /// wins the fallback; for Codex that is thread `name`, then app-server `preview`.
 /// Named sessions and live task/prompt fallbacks keep the row labelled when
@@ -24,13 +25,23 @@ pub(super) fn description_lines(
     attention: CardAttention,
 ) -> Vec<Line<'static>> {
     let width = content_width(ctx.width);
-    let Some((agent, text, permission_tool_name)) = row.as_agent().and_then(|agent| {
+    let Some((agent, text, ask_lead)) = row.as_agent().and_then(|agent| {
         if let Some(tool) = agent.permission_tool() {
             let text = match tool.target.as_deref() {
                 Some(target) => format!("{} {target}", tool.name),
                 None => tool.name.clone(),
             };
-            Some((agent, text, Some(tool.name.clone())))
+            Some((
+                agent,
+                text,
+                Some((Component::PermissionTool, tool.name.clone())),
+            ))
+        } else if let Some(excerpt) = agent.plan_excerpt() {
+            Some((
+                agent,
+                format!("plan {excerpt}"),
+                Some((Component::PlanBody, "plan".to_owned())),
+            ))
         } else {
             agent.open_ask().map(|ask| {
                 // A raised ask, the one open ask beside an overlay stamp, already chose its card
@@ -98,12 +109,11 @@ pub(super) fn description_lines(
         .map(|(index, line)| {
             let mut spans = vec![Span::raw("  ")];
             if index == 0
-                && let Some(tool_name) = permission_tool_name.as_deref()
+                && let Some((component, lead)) = ask_lead.as_ref()
             {
-                let (tool_part, rest) =
-                    split_permission_tool_line(&line, tool_name, &suffix, only_line);
-                if !tool_part.is_empty() {
-                    spans.extend(permission_tool_spans(ctx.theme, attention, tool_part));
+                let (lead_part, rest) = split_ask_lead_line(&line, lead, &suffix, only_line);
+                if !lead_part.is_empty() {
+                    spans.extend(ask_lead_spans(ctx.theme, *component, attention, lead_part));
                 }
                 if !rest.is_empty() {
                     spans.extend(body_spans(ctx.theme, attention, rest, false));
@@ -120,16 +130,16 @@ pub(super) fn description_lines(
     rendered
 }
 
-fn split_permission_tool_line<'a>(
+fn split_ask_lead_line<'a>(
     line: &'a str,
-    tool_name: &str,
+    lead: &str,
     suffix: &str,
     only_line: bool,
 ) -> (&'a str, &'a str) {
-    if let Some(rest) = line.strip_prefix(tool_name)
+    if let Some(rest) = line.strip_prefix(lead)
         && (rest.is_empty() || rest.starts_with([' ', '…']))
     {
-        return (&line[..tool_name.len()], rest);
+        return (&line[..lead.len()], rest);
     }
     let (head, tail) = if only_line && !suffix.is_empty() {
         if line == suffix.trim_start() {
@@ -141,24 +151,25 @@ fn split_permission_tool_line<'a>(
         (line, "")
     };
     let stem = head.strip_suffix('…').unwrap_or(head);
-    if !head.is_empty() && tool_name.starts_with(stem) {
+    if !head.is_empty() && lead.starts_with(stem) {
         (head, tail)
     } else {
         ("", line)
     }
 }
 
-fn permission_tool_spans(
+fn ask_lead_spans(
     theme: &Theme,
+    component: Component,
     attention: CardAttention,
     text: &str,
 ) -> Vec<Span<'static>> {
-    let color = theme.component(Component::PermissionTool);
+    let color = theme.component(component);
     match attention.emphasis {
         CardEmphasis::Blink => unread_run_spans(theme, Some(color), attention.anim, text),
         CardEmphasis::Normal => vec![Span::styled(
             text.to_owned(),
-            theme.styled(Component::PermissionTool, Modifier::empty()),
+            theme.styled(component, Modifier::empty()),
         )],
         CardEmphasis::Soft => vec![Span::styled(text.to_owned(), theme.body_brand(color))],
     }

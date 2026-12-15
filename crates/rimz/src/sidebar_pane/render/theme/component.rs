@@ -268,6 +268,7 @@ pub(crate) enum Component {
     ValueUnsupported,
     CurrentTool,
     PermissionTool,
+    PlanBody,
 }
 
 #[cfg(test)]
@@ -384,6 +385,7 @@ impl Component {
         Component::ValueUnsupported,
         Component::CurrentTool,
         Component::PermissionTool,
+        Component::PlanBody,
     ];
 }
 
@@ -436,9 +438,8 @@ impl Component {
             | NoticeUploadFailed | NoticeDrainerDown | NoticeDrainLag | NoticePanesStale
             | NoticeUpdatesHeld | NoticeStartsHeld => palette.caution,
             ProcMem | CacheRead | RemoteControl | PipelinePassed | LaunchedSuccess => palette.good,
-            Compaction | PipelineRevisited | WorkflowParked | BookingFix | PermissionTool => {
-                palette.warn
-            }
+            Compaction | PipelineRevisited | WorkflowParked | BookingFix | PermissionTool
+            | PlanBody => palette.warn,
             WorktreePrBadge | StoreLabel | TokenTotal | ProcCpu | WindowLarge | MessageQueued
             | CardUnloaded => palette.cool,
             TeamLabel | SubagentHeader | WaitHeader | BookedHeader | LaunchedHeader | ProcIo
