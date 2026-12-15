@@ -74,8 +74,8 @@ use super::launch::{
     same_path, split_new_query, worktree_flag_text,
 };
 use super::mouse::{
-    BreadcrumbTarget, DOUBLE_CLICK_WINDOW, FormRowTarget, FrameHits, HitTarget, LastClick,
-    RowHitId, TabMemory, TabSnapshot, WheelZoneKind,
+    BreadcrumbTarget, CLICK_GUARD, ClickGuard, DOUBLE_CLICK_WINDOW, FormRowTarget, FrameHits,
+    HitTarget, LastClick, RowHitId, TabMemory, TabSnapshot, WheelZoneKind,
 };
 use super::new_draft::{
     CachedWorktreeClass, DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary,
@@ -2687,6 +2687,7 @@ pub(super) struct PaletteState {
     now: Timestamp,
     initial_selection_pending: bool,
     frame_hits: FrameHits,
+    click_guard: Option<ClickGuard>,
     last_click: Option<LastClick>,
     tab_memory: TabMemory,
 }
@@ -2755,6 +2756,7 @@ impl PaletteState {
             now: Timestamp::now(),
             initial_selection_pending: matches!(mode, Mode::Cards | Mode::Commands | Mode::New),
             frame_hits: FrameHits::default(),
+            click_guard: None,
             last_click: None,
             tab_memory: TabMemory::default(),
         }
@@ -2772,15 +2774,51 @@ impl PaletteState {
     pub(super) fn commit_frame_hits(
         &mut self,
         hits: FrameHits,
-        _now: Option<Instant>,
-        _user_input: bool,
+        now: Option<Instant>,
+        user_input: bool,
     ) {
-        self.frame_hits = hits;
+        if user_input || self.frame_hits.size != hits.size {
+            self.click_guard = None;
+            self.frame_hits = hits;
+            return;
+        }
+        let guard_active = now.is_some_and(|at| {
+            self.click_guard
+                .as_ref()
+                .is_some_and(|guard| at < guard.until)
+        });
+        if guard_active {
+            self.frame_hits = hits;
+            return;
+        }
+        self.click_guard = None;
+        if let Some(at) = now
+            && self.frame_hits.size != (0, 0)
+            && self.frame_hits.content_moved_before(&hits)
+        {
+            let prev = std::mem::replace(&mut self.frame_hits, hits);
+            self.click_guard = Some(ClickGuard {
+                until: at + CLICK_GUARD,
+                hits: prev,
+            });
+        } else {
+            self.frame_hits = hits;
+        }
     }
 
     pub(super) fn clear_frame_hits(&mut self) {
         self.frame_hits = FrameHits::default();
+        self.click_guard = None;
         self.last_click = None;
+    }
+
+    fn active_hits_for_click(&self, now: Option<Instant>) -> &FrameHits {
+        if let (Some(at), Some(guard)) = (now, self.click_guard.as_ref())
+            && at < guard.until
+        {
+            return &guard.hits;
+        }
+        &self.frame_hits
     }
 
     pub(super) fn handle_event(
@@ -2848,7 +2886,9 @@ impl PaletteState {
         }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                let target = self.frame_hits.hit_at(mouse.column, mouse.row);
+                let target = self
+                    .active_hits_for_click(now)
+                    .hit_at(mouse.column, mouse.row);
                 if in_launch_ask {
                     return match target {
                         Some(HitTarget::Row(id @ RowHitId::LaunchAsk(_))) => {
@@ -2894,7 +2934,10 @@ impl PaletteState {
                 if in_launch_ask {
                     return None;
                 }
-                match self.frame_hits.hit_at(mouse.column, mouse.row) {
+                match self
+                    .active_hits_for_click(now)
+                    .hit_at(mouse.column, mouse.row)
+                {
                     Some(HitTarget::Row(row_id)) => self.handle_right_click_row(row_id, now),
                     _ => None,
                 }
