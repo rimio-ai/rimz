@@ -480,6 +480,10 @@ fn components_resolve_concretely_and_collapse_under_no_color() {
             theme.component(Component::WorktreePrConflict),
             tone_color(theme.palette.caution)
         );
+        assert_eq!(
+            theme.component(Component::ValueUnsupported),
+            tone_color(theme.palette.faint)
+        );
         for &component in Component::ALL {
             let tone = theme.component(component);
             assert!(

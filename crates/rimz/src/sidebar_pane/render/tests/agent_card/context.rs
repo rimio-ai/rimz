@@ -1,4 +1,5 @@
 use super::*;
+use crate::agents::AgentUsageSummary;
 use crate::agents::context::reading::ContextFill;
 use crate::config::GlyphRole;
 use crate::sidebar_pane::pixel::meter::MeterRaster;
@@ -3453,4 +3454,451 @@ fn plugin_tokens_with_provider_percent_and_no_window_renders_count_and_gauge() {
         line_texts(&group_lines_at_width(&windowed_snapshot, &theme, 0, 58)).join("\n");
     assert!(windowed_rendered.contains("35.0%"), "{windowed_rendered}");
     assert!(windowed_rendered.contains("▤ 70k"), "{windowed_rendered}");
+}
+
+#[test]
+fn unsupported_context_card_draws_dim_dash_without_changing_height() {
+    for kind in ["amp", "minimax", "muse", "qoder"] {
+        let state = agent(
+            &format!("{kind}-1"),
+            kind,
+            AgentStatus::Running,
+            Some("/repo/main"),
+            Some("main"),
+            Some("implement the fix"),
+        );
+        let snapshot = snapshot_with(vec![state]);
+        for (no_color, glyph_set) in [(false, "unicode"), (true, "unicode"), (false, "nerd_font")] {
+            let mut config = crate::config::ThemeConfig::default();
+            config.glyphs.set = Some(glyph_set.to_owned());
+            let theme = Theme::fixed_for_theme(no_color, &config);
+            let lines = group_lines_at_width(&snapshot, &theme, 0, 54);
+            let texts = line_texts(&lines);
+            assert_eq!(texts.len(), 5, "{kind} {no_color} {glyph_set}:\n{texts:?}");
+            let gauge = &lines[3];
+            let tokens = &lines[4];
+            let expected_style =
+                theme.styled(Component::ValueUnsupported, theme.faint().add_modifier);
+            let mark = theme.glyph(GlyphRole::ValueUnsupported);
+            let empty_glyph = theme.glyph(GlyphRole::MeterContextEmpty);
+            let filled_glyph = theme.glyph(GlyphRole::TokensFilled);
+
+            assert!(
+                !gauge.to_string().contains("0.0%"),
+                "{kind} gauge must not draw 0.0%: {gauge}"
+            );
+            assert!(
+                gauge.to_string().contains(mark),
+                "{kind} gauge must draw unsupported mark: {gauge}"
+            );
+            let gauge_lead = gauge
+                .spans
+                .iter()
+                .find(|span| span.content.as_ref() == empty_glyph)
+                .expect("gauge empty lead");
+            let gauge_mark = gauge
+                .spans
+                .iter()
+                .find(|span| span.content.contains(mark))
+                .expect("gauge unsupported mark");
+            assert_eq!(gauge_lead.style.fg, expected_style.fg, "{kind} {no_color}");
+            assert_eq!(gauge_mark.style.fg, expected_style.fg, "{kind} {no_color}");
+            if no_color {
+                assert!(gauge_lead.style.add_modifier.contains(Modifier::DIM));
+                assert!(gauge_mark.style.add_modifier.contains(Modifier::DIM));
+            }
+
+            assert!(
+                tokens
+                    .to_string()
+                    .contains(&format!("{filled_glyph} {mark}")),
+                "{kind} tokens must draw dim dash: {tokens}"
+            );
+            assert!(
+                !tokens.to_string().contains(&format!("{filled_glyph} 0")),
+                "{kind} tokens must not draw zero: {tokens}"
+            );
+            let tokens_lead = tokens
+                .spans
+                .iter()
+                .find(|span| span.content.as_ref() == filled_glyph)
+                .expect("tokens lead");
+            let tokens_mark = tokens
+                .spans
+                .iter()
+                .find(|span| span.content.contains(mark))
+                .expect("tokens unsupported mark");
+            assert_eq!(tokens_lead.style.fg, expected_style.fg, "{kind} {no_color}");
+            assert_eq!(tokens_mark.style.fg, expected_style.fg, "{kind} {no_color}");
+        }
+
+        let theme = truecolor_sidebar_theme();
+        let rolls = CostRolls::default();
+        let ctx = test_row_ctx(&snapshot, &theme, 54, 0, 0, &rolls);
+        let mut pixels = MeterPixels::new(0x120000);
+        pixels.begin_frame();
+        let mut lines =
+            worktree_group_block(&ctx, &snapshot.worktree_groups[0], false, Some(&mut pixels))
+                .lines;
+        pixels.observe_frame(&mut lines, 54, u16::MAX);
+        assert_eq!(
+            pixels.visible_rasters().count(),
+            0,
+            "{kind} unsupported gauge must not intern a pixel bar"
+        );
+        assert!(
+            lines[3]
+                .to_string()
+                .contains(theme.glyph(GlyphRole::ValueUnsupported)),
+            "{kind} pixel-enabled frame keeps unsupported dash"
+        );
+    }
+
+    let mut reported_amp = agent(
+        "amp-reported",
+        "amp",
+        AgentStatus::Running,
+        Some("/repo/main"),
+        Some("main"),
+        Some("implement the fix"),
+    );
+    reported_amp.usage = AgentUsageSummary::from_tokens(50_000).with_context_window(Some(200_000));
+    let snapshot = snapshot_with(vec![reported_amp]);
+    let theme = Theme::fixed(false);
+    let rendered = line_texts(&group_lines_at_width(&snapshot, &theme, 0, 54)).join("\n");
+    assert!(rendered.contains("25.0%"), "{rendered}");
+    assert!(rendered.contains("▤ 50k"), "{rendered}");
+}
+
+#[test]
+fn equal_card_inputs_render_alike_across_kinds_and_unsupported_differs_only_in_context() {
+    use crate::agents::context::{ModelContextLimits, ResolvedContextLimits};
+    use crate::agents::model_display::RenderedModel;
+    use crate::agents::{CardValue, LaunchRecord, ValueState};
+    use crate::config::ContextMeterScale;
+
+    let theme = Theme::fixed(false);
+    let build_snapshot = |kind: &str,
+                          model: &str,
+                          window: Option<u64>,
+                          auto_compact: Option<u64>,
+                          codex_limits: bool,
+                          with_reading: bool| {
+        let mut state = agent(
+            &format!("{kind}-parity"),
+            kind,
+            AgentStatus::Running,
+            Some("/repo/main"),
+            Some("main"),
+            Some("implement the fix"),
+        );
+        state.role = Some("seat".to_owned());
+        state.model = Some(model.to_owned());
+        state.effort = Some("high".to_owned());
+        if let Some(point) = auto_compact {
+            state.record = Some(Box::new(LaunchRecord {
+                auto_compact: Some(point),
+                ..Default::default()
+            }));
+        }
+        if let Some(window) = window {
+            state.usage = state.usage.with_context_window(Some(window));
+        }
+        if codex_limits || with_reading {
+            let mut ctx = AgentContext::new(kind, fixed_now());
+            ctx.model_id = Some(model.to_owned());
+            if codex_limits {
+                ctx.model_context_limits = Some(ModelContextLimits {
+                    model: model.to_owned(),
+                    max_window: window,
+                    usable_percent: Some(100),
+                    own_compact_limit: None,
+                });
+            }
+            if with_reading {
+                ctx.effort = Some("high".to_owned());
+                ctx.cost = Some(AgentCost {
+                    total_cost_usd: Some(1.25),
+                    ..Default::default()
+                });
+                ctx.tokens = Some(AgentTokenUsage::from_tokens(50_000).with_context_window(window));
+            }
+            state.context = Some(ctx);
+        }
+        snapshot_with(vec![state])
+    };
+    let normalized = |snapshot: &SidebarSnapshot| {
+        let row = snapshot.rows().next().expect("agent row");
+        let card = row.as_agent().expect("agent card");
+        let context = card.context.as_ref();
+        let limits = ResolvedContextLimits::for_kind(
+            row.name.as_str(),
+            card.context_window(),
+            card.auto_compact,
+            card.usage.context_capacity,
+            context,
+        );
+        let model = RenderedModel::from_observation(
+            row.name.as_str(),
+            context.and_then(|context| context.model_display_name.as_deref()),
+            context.and_then(|context| context.model_id.as_deref()),
+            card.model.as_deref(),
+        );
+        assert_eq!(model, row.display_model());
+        (
+            limits.window,
+            limits.compaction,
+            row.context_meter(ContextMeterScale::Compaction),
+            row.context_meter(ContextMeterScale::Window),
+            row.context_fill(),
+            model,
+        )
+    };
+    let context_states = |snapshot: &SidebarSnapshot| {
+        let row = snapshot.rows().next().expect("agent row");
+        (
+            row.value_state(CardValue::ContextGauge, fixed_now()),
+            row.value_state(CardValue::ContextTokens, fixed_now()),
+        )
+    };
+    let render_card = |snapshot: &SidebarSnapshot| {
+        line_texts(&group_lines_at_width(snapshot, &theme, 0, 54))
+            .into_iter()
+            .skip(1)
+            .collect::<Vec<_>>()
+    };
+
+    for with_reading in [false, true] {
+        let expected_state = if with_reading {
+            ValueState::Reported
+        } else {
+            ValueState::Pending
+        };
+
+        let claude_compacted = build_snapshot(
+            "claude",
+            "claude-sonnet-4-6",
+            with_reading.then_some(200_000),
+            Some(170_000),
+            false,
+            with_reading,
+        );
+        let codex_compacted = build_snapshot(
+            "codex",
+            "Sonnet 4.6",
+            Some(200_000),
+            Some(170_000),
+            true,
+            with_reading,
+        );
+        let opencode_compacted = build_snapshot(
+            "opencode",
+            "Sonnet 4.6",
+            Some(200_000),
+            None,
+            false,
+            with_reading,
+        );
+        for (label, left, right) in [
+            ("claude vs codex", &claude_compacted, &codex_compacted),
+            ("codex vs opencode", &codex_compacted, &opencode_compacted),
+            ("claude vs opencode", &claude_compacted, &opencode_compacted),
+        ] {
+            assert_eq!(
+                context_states(left),
+                (expected_state, expected_state),
+                "{label} left with_reading={with_reading}"
+            );
+            assert_eq!(
+                context_states(right),
+                (expected_state, expected_state),
+                "{label} right with_reading={with_reading}"
+            );
+            assert_eq!(
+                normalized(left),
+                normalized(right),
+                "{label} normalized inputs with_reading={with_reading}"
+            );
+            assert_eq!(
+                render_card(left),
+                render_card(right),
+                "{label} card parity with_reading={with_reading}"
+            );
+        }
+
+        let claude_window_only = build_snapshot(
+            "claude",
+            "claude-sonnet-4-6",
+            with_reading.then_some(200_000),
+            None,
+            false,
+            with_reading,
+        );
+        let pi_window_only =
+            build_snapshot("pi", "Sonnet 4.6", Some(200_000), None, false, with_reading);
+        assert_eq!(
+            context_states(&claude_window_only),
+            (expected_state, expected_state)
+        );
+        assert_eq!(
+            context_states(&pi_window_only),
+            (expected_state, expected_state)
+        );
+        assert_eq!(
+            normalized(&claude_window_only),
+            normalized(&pi_window_only),
+            "claude vs pi normalized inputs with_reading={with_reading}"
+        );
+        assert_eq!(
+            render_card(&claude_window_only),
+            render_card(&pi_window_only),
+            "claude vs pi window-only parity with_reading={with_reading}"
+        );
+    }
+
+    let claude_reported = build_snapshot(
+        "claude",
+        "claude-sonnet-4-6",
+        Some(200_000),
+        None,
+        false,
+        true,
+    );
+    let amp_reported = build_snapshot("amp", "Sonnet 4.6", Some(200_000), None, false, true);
+    assert_eq!(
+        context_states(&claude_reported),
+        (ValueState::Reported, ValueState::Reported)
+    );
+    assert_eq!(
+        context_states(&amp_reported),
+        (ValueState::Reported, ValueState::Reported)
+    );
+    assert_eq!(normalized(&claude_reported), normalized(&amp_reported));
+    assert_eq!(
+        render_card(&claude_reported),
+        render_card(&amp_reported),
+        "a stored reading on an unsupported-gauge kind renders like a reads-context kind"
+    );
+
+    let codex_pending = build_snapshot("codex", "deepseek-r1", None, None, false, false);
+    let opencode_pending = build_snapshot("opencode", "deepseek-r1", None, None, false, false);
+    let amp_unsupported = build_snapshot("amp", "deepseek-r1", None, None, false, false);
+    let qoder_unsupported = build_snapshot("qoder", "deepseek-r1", None, None, false, false);
+
+    assert_eq!(
+        context_states(&codex_pending),
+        (ValueState::Pending, ValueState::Pending)
+    );
+    assert_eq!(
+        context_states(&opencode_pending),
+        (ValueState::Pending, ValueState::Pending)
+    );
+    assert_eq!(normalized(&codex_pending), normalized(&opencode_pending));
+    assert_eq!(
+        render_card(&codex_pending),
+        render_card(&opencode_pending),
+        "windowless pending codex and opencode cards render alike"
+    );
+
+    assert_eq!(
+        context_states(&amp_unsupported),
+        (ValueState::Unsupported, ValueState::Unsupported)
+    );
+    assert_eq!(
+        context_states(&qoder_unsupported),
+        (ValueState::Unsupported, ValueState::Unsupported)
+    );
+    assert_eq!(normalized(&amp_unsupported), normalized(&qoder_unsupported));
+    assert_eq!(
+        render_card(&amp_unsupported),
+        render_card(&qoder_unsupported),
+        "unsupported-gauge kinds with equal inputs render alike apart from identity and art"
+    );
+
+    assert_eq!(normalized(&codex_pending), normalized(&amp_unsupported));
+    let pending = render_card(&codex_pending);
+    let unsupported = render_card(&amp_unsupported);
+    assert_eq!(
+        pending,
+        vec![
+            "▌⣾ seat · DeepSeek R1 · high                         ▐",
+            "▌  implement the fix                                 ▐",
+            "▌  ▢ ────────────────────────────────────  0.0%      ▐",
+            "▌  ▤ 0                                               ▐",
+        ]
+    );
+    assert_eq!(
+        unsupported,
+        vec![
+            "▌⣾ seat · DeepSeek R1 · high                         ▐",
+            "▌  implement the fix                                 ▐",
+            "▌  ▢ ────────────────────────────────────     –      ▐",
+            "▌  ▤ –                                               ▐",
+        ]
+    );
+}
+
+#[test]
+fn minimal_plugin_card_context_is_pending_then_reported_after_turn_end() {
+    use crate::agents::registry::{find_definition, overlay_standard_test_plugins};
+    use crate::agents::{CardValue, ValueState};
+
+    let _plugins = overlay_standard_test_plugins();
+    let plugin = find_definition("minimalbot").expect("minimalbot plugin");
+    assert!(!plugin.spec().capabilities.reads_live_context);
+    assert!(!plugin.spec().capabilities.account_login_surface);
+
+    let theme = Theme::fixed(false);
+    let pending_state = agent(
+        "minimal-root",
+        "minimalbot",
+        AgentStatus::Running,
+        Some("/repo/main"),
+        Some("main"),
+        Some("implement the fix"),
+    );
+    let pending_snapshot = snapshot_with(vec![pending_state.clone()]);
+    let pending_row = pending_snapshot.rows().next().expect("minimalbot row");
+    assert_eq!(
+        pending_row.value_state(CardValue::ContextGauge, fixed_now()),
+        ValueState::Pending
+    );
+    assert_eq!(
+        pending_row.value_state(CardValue::ContextTokens, fixed_now()),
+        ValueState::Pending
+    );
+    let pending_text =
+        line_texts(&group_lines_at_width(&pending_snapshot, &theme, 0, 54)).join("\n");
+    assert!(pending_text.contains("0.0%"), "{pending_text}");
+    assert!(pending_text.contains("▤ 0"), "{pending_text}");
+
+    let payload = serde_json::json!({
+        "protocol": 1,
+        "hook_event_name": "turn_end",
+        "session_id": "minimal-root",
+        "total_tokens": 70_000,
+        "context_window": 100_000
+    });
+    let obs = plugin
+        .decode_hook("turn_end", &payload, &std::collections::BTreeMap::new())
+        .expect("minimalbot turn_end decodes")
+        .lifecycle()
+        .cloned()
+        .expect("lifecycle observation");
+    let mut reported_state = pending_state;
+    reported_state.usage = obs.usage;
+    let reported_snapshot = snapshot_with(vec![reported_state]);
+    let reported_row = reported_snapshot.rows().next().expect("minimalbot row");
+    assert_eq!(
+        reported_row.value_state(CardValue::ContextGauge, fixed_now()),
+        ValueState::Reported
+    );
+    assert_eq!(
+        reported_row.value_state(CardValue::ContextTokens, fixed_now()),
+        ValueState::Reported
+    );
+    let reported_text =
+        line_texts(&group_lines_at_width(&reported_snapshot, &theme, 0, 54)).join("\n");
+    assert!(reported_text.contains("70.0%"), "{reported_text}");
+    assert!(reported_text.contains("▤ 70k"), "{reported_text}");
 }

@@ -86,6 +86,24 @@ fn entry_spine_resolves_in_both_sets_and_accepts_overrides() {
 }
 
 #[test]
+fn value_unsupported_resolves_in_both_sets_and_accepts_overrides() {
+    let role = GlyphRole::from_namespaced("value", "unsupported");
+    assert_eq!(role, Some(GlyphRole::ValueUnsupported));
+    let role = role.unwrap();
+    for set in ["unicode", "nerd_font"] {
+        let mut theme = ThemeConfig {
+            glyphs: toml::from_str(&format!("set = '{set}'")).unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(GlyphSet::resolve(&theme).glyph(role), "–");
+        theme.glyphs =
+            toml::from_str(&format!("set = '{set}'\n[{set}.value]\nunsupported = '-'")).unwrap();
+        assert_eq!(GlyphSet::resolve(&theme).glyph(role), "-");
+    }
+    assert_eq!(nerd_font_glyph(role), None);
+}
+
+#[test]
 fn search_role_has_configurable_presets() {
     let role = GlyphRole::from_namespaced("chrome", "search");
     assert!(

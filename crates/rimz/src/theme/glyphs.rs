@@ -70,6 +70,7 @@ const GLYPH_CATALOG: &[GlyphCatalogRow] = &[
     glyph!(ClockOver, "◉", None),
     glyph!(ValueApprox, "≈", None),
     glyph!(Seam, "·", None),
+    glyph!(ValueUnsupported, "–", None),
     glyph!(WorktreeBranch, "⑂", Some("\u{e0a0}")),
     glyph!(WorktreeMerge, "↩", Some("\u{f17f}")),
     glyph!(WorktreeAhead, "⇡", None),
