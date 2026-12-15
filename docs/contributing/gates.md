@@ -55,7 +55,7 @@ Escalate when the change touches the matching surface:
 
 After a change to the presence plugin, run `cargo xtask plugin-refresh` before a live Zellij verification. The `backend::zellij::presence::` tests that load `presence_wasm_artifact` read the vendored `crates/rimz/presence/rimz-presence-zellij.wasm`. `cargo xtask build-plugin` compiles the plugin and leaves that file as it is.
 
-`cargo xtask capture <adapter> [--scenario <slug>]... --out <dir> [--dry-run] [--allow-real-login]` drives a recipe under `xtask/recipes/<adapter>.toml` in isolated homes to produce sanitized, minimized samples in `<dir>` ([Capturing samples](./probes.md#capturing-samples)); `cargo xtask support-report` regenerates the checked-in adapter support report and appends new keys to its baseline; `cargo xtask support-diff <adapter> --from <version> --to <version|dir>` compares two sample sets of one adapter (corpus version or external corpus-shaped directory) and exits non-zero if any observed element is lost; when to run them and how to accept a loss live in [agent-adapters.md](./agent-adapters.md#coverage-and-conformance). The drift and loss tests run in `cargo xtask gate` (`agents::support_report`), alongside the sample `trim_stamp` check (`checked_in_samples_carry_valid_trim_stamps`), which rejects checked-in samples added or edited without `cargo xtask sample-trim`. Run `cargo xtask sample-trim --check [<adapter>[/<version>]]` for the full delete-and-replay no-op check, which also runs on the nightly `coverage.yml` schedule.
+`cargo xtask capture <adapter> [--scenario <slug>]... --out <dir> [--dry-run] [--allow-real-login]` drives a recipe under `xtask/recipes/<adapter>.toml` in isolated homes to produce sanitized, minimized samples in `<dir>` ([Capturing samples](./probes.md#capturing-samples)); `cargo xtask support-report` regenerates the checked-in adapter support report and appends new keys to its baseline; `cargo xtask support-diff <adapter> --from <version> --to <version|dir>` compares two sample sets of one adapter (corpus version or external corpus-shaped directory) and exits non-zero if any observed element is lost; when to run them and how to accept a loss live in [agent-adapters.md](./agent-adapters.md#coverage-and-conformance). The drift and loss tests run in `cargo xtask gate` (`agents::support_report`), alongside the sample `trim_stamp` check (`checked_in_samples_carry_valid_trim_stamps`), which rejects checked-in samples added or edited without `cargo xtask sample-trim`. Run `cargo xtask sample-trim --check [<adapter>[/<version>]]` for the full delete-and-replay no-op check (enforced in CI's `tests` group: from the `nextest-archive` in GitHub's merge queue and as a `tests` step on Gitea), or `cargo xtask sample-trim --dry-run [<adapter>[/<version>]]` to list every deletion and replacement a trim would make without writing.
 
 ## Run budgets
 
@@ -121,7 +121,7 @@ In CI `deny` runs offline: `RIMZ_DENY_OFFLINE=1` adds the global `--offline` opt
 
 ### Coverage
 
-The nightly and dispatch `coverage.yml` workflow runs two jobs off the PR path: `coverage` (which uploads `target/ci/coverage/lcov.info` and exercises the live-backend tests in the CI image with tmux and Zellij) and `sample-trim` (which runs `cargo xtask sample-trim --check` to catch checked-in samples that fail the minimality check).
+The nightly and dispatch `coverage.yml` workflow runs `coverage` off the PR path, uploading `target/ci/coverage/lcov.info` and exercising the live-backend tests in the CI image with tmux and Zellij.
 
 ## The pre-commit hook
 
