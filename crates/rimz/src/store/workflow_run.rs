@@ -485,6 +485,8 @@ pub struct Record {
     pub created_at: Timestamp,
     #[serde(default)]
     pub starter: Starter,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub booked_tier: Option<crate::agents::WorkflowTier>,
     /// The run whose step command started this run, when one did. A nested run carries the
     /// calling run's starter for standing and reports its ending to nobody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2027,6 +2029,7 @@ impl Record {
             ended: None,
             created_at: Timestamp::UNIX_EPOCH,
             starter: Starter::Hand,
+            booked_tier: None,
             parent_run: None,
             depth: 0,
             report: false,

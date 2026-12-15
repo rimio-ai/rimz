@@ -506,6 +506,7 @@ mod tests {
                 ended: None,
                 created_at: jiff::Timestamp::UNIX_EPOCH,
                 starter,
+                booked_tier: None,
                 parent_run: None,
                 depth,
                 report: false,

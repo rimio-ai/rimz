@@ -42,6 +42,10 @@ pub fn record(name: &str, checkout: &Path, starter: Starter) -> Record {
         ended: None,
         created_at: jiff::Timestamp::now(),
         report: matches!(starter, Starter::Task { .. }),
+        booked_tier: match &starter {
+            Starter::Task { booked_tier, .. } => *booked_tier,
+            Starter::Hand | Starter::Agent { .. } => None,
+        },
         starter,
         parent_run: None,
         depth: 0,
