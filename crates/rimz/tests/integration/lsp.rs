@@ -7793,16 +7793,7 @@ fn lsp_admit_non_table_lsp_stops_sibling_broker_and_emits_ignored_notice() {
         rimz::launcher::lsp_admission::admit(&env.project_root, &empty_machine, &mut recorder)
             .unwrap();
 
-        let exit_deadline = Instant::now() + Duration::from_secs(1);
-        let broker_exited = loop {
-            if in_proc_broker.broker.try_wait().unwrap().is_some() {
-                break true;
-            }
-            if Instant::now() >= exit_deadline {
-                break false;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        wait_broker_exit(&mut in_proc_broker.broker, label);
         let sock_removed = !in_proc_dir.join("sock").exists();
         let entry: Value =
             serde_json::from_slice(&std::fs::read(in_proc_dir.join("entry.json")).unwrap())
@@ -7825,16 +7816,9 @@ fn lsp_admit_non_table_lsp_stops_sibling_broker_and_emits_ignored_notice() {
             "project config declares language server rust: project entry ignored (unreadable: {}: {expected_reason}); fix readability, then run `rimz trust grant lsp:rust`",
             root.join(".rimz/config.toml").display()
         );
-        actual.push((
-            label,
-            broker_exited,
-            sock_removed,
-            dormant_reason,
-            recorder.0,
-        ));
+        actual.push((label, sock_removed, dormant_reason, recorder.0));
         expected.push((
             label,
-            true,
             true,
             Some("untrusted".to_owned()),
             vec![expected_notice],
