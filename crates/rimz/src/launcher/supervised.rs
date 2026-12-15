@@ -841,21 +841,24 @@ pub(super) fn prepare(
                         seat_traces.clone(),
                     )
                 })?;
-                let ((resolved, deadline_ladder), accepted_seat, change_notice) = match outcome {
-                    middleware::SeatEvalOutcome::Hold { reason, key } => {
-                        return Ok(start_gate::AttemptStep::Hold {
-                            reason,
-                            key,
-                            traces: seat_traces,
-                        });
-                    }
-                    middleware::SeatEvalOutcome::Accepted {
-                        handle,
-                        request,
-                        change_notice,
-                        ..
-                    } => (handle, request, change_notice),
-                };
+                let ((mut resolved, deadline_ladder), accepted_seat, change_notice, stamp) =
+                    match outcome {
+                        middleware::SeatEvalOutcome::Hold { reason, key } => {
+                            return Ok(start_gate::AttemptStep::Hold {
+                                reason,
+                                key,
+                                traces: seat_traces,
+                            });
+                        }
+                        middleware::SeatEvalOutcome::Accepted {
+                            handle,
+                            request,
+                            change_notice,
+                            stamp,
+                            ..
+                        } => (handle, request, change_notice, stamp),
+                    };
+                resolved.cell.launch.middleware = stamp;
                 let post_pass = (|| -> anyhow::Result<_> {
                     if matches!(starter, Starter::Workflow) && !skip_capacity {
                         let headroom_checkout = cwd.as_deref().unwrap_or(&workspace.project_root);

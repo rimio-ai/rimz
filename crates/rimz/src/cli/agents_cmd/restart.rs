@@ -177,6 +177,9 @@ pub(in crate::cli) fn restart_resolved(
     let machine_config = crate::cli::machine_config();
     let (posture, warning) =
         restart_posture(agent, agents, &workspace.project_root, &machine_config)?;
+    let flag_account = restart
+        .as_ref()
+        .and_then(|restart| restart.account.as_ref());
     if let Some(warning) = warning {
         writeln!(render::err(), "{warning}")?;
     }
@@ -219,9 +222,6 @@ pub(in crate::cli) fn restart_resolved(
         &cwd,
     )?;
 
-    let flag_account = restart
-        .as_ref()
-        .and_then(|restart| restart.account.as_ref());
     let (action, fresh_reason) = relaunch_plan(agent, &cwd)?;
     // The replacement launches with the posture's prompt sources, which `restart_cell` drops.
     if fresh_reason.is_some() {

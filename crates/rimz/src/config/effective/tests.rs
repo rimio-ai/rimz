@@ -4208,6 +4208,7 @@ fn project_subagent_validation_isolates_machine_definitions_and_legacy_replay() 
             kind: &crate::ids::AgentKind::new_unchecked("claude"),
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &launch.profiles,
         None,

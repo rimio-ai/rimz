@@ -304,6 +304,7 @@ fn restart_cell_carries_the_current_postures_auto_compact_count() {
             kind: &agent.kind,
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -325,6 +326,61 @@ fn restart_cell_carries_the_current_postures_auto_compact_count() {
             .windows(2)
             .any(|args| args == ["--autocompact", "372000"])
     );
+}
+
+#[test]
+fn restart_cell_and_relaunch_request_carry_replayed_middleware_stamp() {
+    let mut agent =
+        crate::testkit::agent_state("claude", "a1", jiff::Timestamp::from_second(1).unwrap());
+    agent.profile = Some("worker".into());
+    agent.record = Some(Box::new(crate::agents::LaunchRecord {
+        model: Some("sonnet".into()),
+        ..Default::default()
+    }));
+    let stamp = crate::agents::MiddlewareStamp::new(
+        vec![crate::agents::MiddlewareFieldChange {
+            field: "model".into(),
+            before: None,
+            after: Some(crate::agents::MiddlewareValue::String("sonnet".into())),
+        }],
+        vec!["pinned".into()],
+    );
+    agent.middleware = Some(Box::new(stamp.clone()));
+    let profiles = serde_json::from_value(serde_json::json!({
+        "worker": {"agent": "claude", "model": "sonnet"}
+    }))
+    .unwrap();
+    let posture = member_posture(&agent, &profiles, None, &Default::default());
+    assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
+    let Cell::Agent(cell) = restart_cell(&agent, &posture) else {
+        panic!("agent cell")
+    };
+    let cell_stamp = cell
+        .launch
+        .middleware
+        .as_deref()
+        .expect("restart_cell preserves middleware stamp");
+    assert_eq!(cell_stamp, &stamp);
+    assert!(!cell_stamp.records_assist());
+
+    let exec = relaunch_request(
+        &agent,
+        &posture,
+        crate::harness::launch::ExecAction::Resume {
+            session_id: "a1".into(),
+            extra_args: Vec::new(),
+        },
+        None,
+        None,
+    );
+    let exec_stamp = exec
+        .identity
+        .params
+        .middleware
+        .as_deref()
+        .expect("relaunch_request preserves middleware stamp");
+    assert_eq!(exec_stamp, &stamp);
+    assert!(!exec_stamp.records_assist());
 }
 
 #[test]

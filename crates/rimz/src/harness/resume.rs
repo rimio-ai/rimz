@@ -602,6 +602,7 @@ impl ResumePosture {
                 let discarded_legacy_agent =
                     replay.and_then(|replay| replay.discarded_legacy_agent);
                 let mut launch = bare_posture(request.stamped_mode, request.kind);
+                launch.middleware = request.stamped_middleware.cloned().map(Box::new);
                 if let Some(harness) = effective_harness {
                     harness.apply_variant_args(&mut launch.args);
                 }
@@ -764,6 +765,7 @@ pub struct PostureRequest<'a> {
     /// The permission mode recorded on the original launch event.
     pub stamped_mode: Option<PermissionMode>,
     pub stamped_tier: Option<&'a crate::agents::TierStamp>,
+    pub stamped_middleware: Option<&'a crate::agents::MiddlewareStamp>,
 }
 
 /// Resolve a stored profile name back into the posture it launches with.
@@ -901,6 +903,7 @@ pub fn check_recorded_seat_config(
     let record = agent.and_then(|row| row.record.as_deref());
     let stamped_mode = agent.and_then(|row| row.mode);
     let stamped_tier = agent.and_then(|row| row.tier.as_deref());
+    let stamped_middleware = agent.and_then(|row| row.middleware.as_deref());
     let solo_profile_ok = |profile: &str| {
         if effective.has_profile_failure(profile) {
             return false;
@@ -918,6 +921,7 @@ pub fn check_recorded_seat_config(
                 kind,
                 stamped_mode,
                 stamped_tier,
+                stamped_middleware,
             },
             own_profiles,
             fallback,
@@ -956,6 +960,7 @@ pub fn check_recorded_seat_config(
                         kind,
                         stamped_mode,
                         stamped_tier,
+                        stamped_middleware,
                     },
                     own_profiles,
                     fallback,
@@ -1051,6 +1056,7 @@ fn resolve_posture_with_role(
     let discarded_legacy_agent = replay.and_then(|replay| replay.discarded_legacy_agent);
     if request.profile.is_none() && request.record.is_none() {
         let mut posture = bare_posture(request.stamped_mode, request.kind);
+        posture.middleware = request.stamped_middleware.cloned().map(Box::new);
         if let Some(harness) = effective_harness {
             if let Some(reason) =
                 crate::config::engine::cross_kind_resume(request.kind.as_str(), harness)
@@ -1137,6 +1143,7 @@ fn resolve_posture_with_role(
         cell.launch.tier = request.stamped_tier.cloned().map(Box::new);
         cell.tier_passes.clear();
     }
+    cell.launch.middleware = request.stamped_middleware.cloned().map(Box::new);
     if let Some(record) = request.record {
         let mut record = record.clone();
         record.harness = effective_harness.map(|rt| rt.name().to_owned());
@@ -1826,6 +1833,7 @@ impl ResumeCandidate {
                 add_dirs: Vec::new(),
                 untrusted_checkout: false,
                 tier: None,
+                middleware: None,
                 loop_fire: None,
                 loop_booked_by: Vec::new(),
                 loop_on: None,
@@ -3447,6 +3455,7 @@ fn plan_resume_candidates_detailed<'a>(
             kind: &candidate.identity.kind,
             stamped_mode: candidate.stamped_mode,
             stamped_tier: candidate.identity.tier.as_deref(),
+            stamped_middleware: candidate.identity.middleware.as_deref(),
         };
         let seat_login = candidate.identity.login.clone().unwrap_or_default();
         let single_harness = single
@@ -4098,6 +4107,7 @@ pub fn restore_routed_cells(
                 kind: &kind,
                 stamped_mode: agent.mode,
                 stamped_tier: agent.tier.as_deref(),
+                stamped_middleware: agent.middleware.as_deref(),
             },
             CohortSeed::Fresh => PostureRequest {
                 record: None,
@@ -4105,6 +4115,7 @@ pub fn restore_routed_cells(
                 kind: &kind,
                 stamped_mode: cell.launch.mode,
                 stamped_tier: None,
+                stamped_middleware: None,
             },
         };
         match seed {
@@ -4226,6 +4237,9 @@ fn restore_resume_cell(
         )?
     } else {
         let mut posture = ResumeLaunchPosture::from(&*cell);
+        if is_resume {
+            posture.middleware = request.stamped_middleware.cloned().map(Box::new);
+        }
         if let Some(harness) = explicit_harness {
             harness.apply_variant_args(&mut posture.args);
         }
@@ -4332,6 +4346,7 @@ fn restore_resume_cell(
     cell.launch.code_mode = posture.code_mode;
     cell.launch.mode = posture.mode;
     cell.launch.tier = posture.tier;
+    cell.launch.middleware = posture.middleware;
     cell.tier_passes.clear();
     cell.launch.record = posture.record;
     let mut warnings = Vec::new();

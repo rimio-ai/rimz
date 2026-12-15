@@ -284,6 +284,7 @@ fn team_restore_warns_when_a_recorded_seat_profile_is_gone() {
             kind: &planner.kind,
             stamped_mode: planner.mode,
             stamped_tier: planner.tier.as_deref(),
+            stamped_middleware: planner.middleware.as_deref(),
         },
         &profiles,
         None,
@@ -669,6 +670,7 @@ fn member_posture_keeps_role_layers_for_a_restart() {
         kind: &planner.kind,
         stamped_mode: planner.mode,
         stamped_tier: None,
+        stamped_middleware: None,
     };
 
     let posture = resolve_member_posture(
@@ -760,6 +762,7 @@ fn member_posture_carries_the_fresh_team_prompt_layer() {
         kind: &kind,
         stamped_mode: None,
         stamped_tier: None,
+        stamped_middleware: None,
     };
     let posture = resolve_member_posture(
         request,
@@ -823,6 +826,7 @@ fn member_posture_keeps_the_fresh_team_prompt_layer_and_discards_legacy_agent() 
             kind: &AgentKind::new_unchecked("claude"),
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -869,6 +873,7 @@ fn member_posture_omits_inapplicable_team_layers() {
             kind: &kind,
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         };
         let posture = resolve_member_posture(
             request,
@@ -914,6 +919,7 @@ fn member_posture_rejects_undeliverable_team_layers() {
             kind: &AgentKind::new_unchecked("claude"),
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -949,6 +955,7 @@ fn member_posture_degrades_when_team_prompt_files_are_missing() {
             kind: &AgentKind::new_unchecked("claude"),
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -1444,6 +1451,7 @@ fn resume_overrides_keep_provider_args_and_record_in_sync() {
                         kind: &cell.kind,
                         stamped_mode: cell.launch.mode,
                         stamped_tier: cell.launch.tier.as_deref(),
+                        stamped_middleware: cell.launch.middleware.as_deref(),
                         record: Some(record),
                     },
                     &profiles,
@@ -4175,6 +4183,7 @@ fn degraded_stamped_seat_refuses_its_cohort_restore() {
                 kind: &seat.kind,
                 stamped_mode: seat.mode,
                 stamped_tier: seat.tier.as_deref(),
+                stamped_middleware: seat.middleware.as_deref(),
             },
             &profiles,
             None,
@@ -4245,6 +4254,7 @@ fn invalid_record_effort_refuses_its_cohort_restore() {
             kind: &seat.kind,
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         },
         &profiles,
         None,
@@ -4582,6 +4592,7 @@ fn a_relaunch_on_the_built_in_kind_base_keeps_the_prompt_rule_of_its_launch() {
             kind: &kind,
             stamped_mode: None,
             stamped_tier: None,
+            stamped_middleware: None,
         };
         let posture = resolve_member_posture(
             request,

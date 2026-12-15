@@ -2398,6 +2398,7 @@ fn cell_posture_projection_covers_every_agent_cell_field() {
             notices,
             record: None,
             tier: None,
+            middleware: None,
             isolation_default,
             isolation: launch.isolation,
             args,

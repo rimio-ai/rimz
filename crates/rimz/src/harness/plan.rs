@@ -606,6 +606,7 @@ pub(super) struct ResumeLaunchIdentity {
     pub report_to: crate::agents::ReportTo,
     pub isolation: Option<crate::config::Isolation>,
     pub tier: Option<Box<crate::agents::TierStamp>>,
+    pub middleware: Option<Box<crate::agents::MiddlewareStamp>>,
     /// The loop fire the resumed launch is, with its booking chain: the row's own, or a new
     /// fire's when that fire resumes it.
     pub loop_fire: Option<crate::ids::FireId>,
@@ -657,6 +658,7 @@ impl From<&crate::agents::AgentState> for ResumeLaunchIdentity {
             report_to: agent.report_to,
             isolation: agent.isolation,
             tier: agent.tier.clone(),
+            middleware: agent.middleware.clone(),
             loop_fire: agent.loop_fire.clone(),
             loop_booked_by: agent.loop_booked_by.clone(),
             loop_on: agent.loop_on,
@@ -671,6 +673,7 @@ pub struct ResumeLaunchPosture {
     pub notices: Vec<crate::harness::spec::CellNotice>,
     pub resume_model_override: bool,
     pub tier: Option<Box<crate::agents::TierStamp>>,
+    pub middleware: Option<Box<crate::agents::MiddlewareStamp>>,
     pub record: Option<Box<crate::agents::LaunchRecord>>,
     pub isolation_default: Option<crate::config::Isolation>,
     pub isolation: Option<crate::config::Isolation>,
@@ -733,6 +736,7 @@ impl ResumeLaunchPosture {
             launch: crate::agents::LaunchParams {
                 profile,
                 tier: self.tier,
+                middleware: self.middleware,
                 record: self.record,
                 isolation: self.isolation,
                 mode: self.mode,
@@ -796,6 +800,7 @@ impl From<&AgentCell> for ResumeLaunchPosture {
             notices: cell.notices.clone(),
             resume_model_override: cell.resume_model_override,
             tier: cell.launch.tier.clone(),
+            middleware: cell.launch.middleware.clone(),
             record: cell.launch.record.clone(),
             isolation: cell.launch.isolation,
             args: cell.args.clone(),
@@ -3116,6 +3121,7 @@ pub(super) fn resume_command(
         code_mode: posture.code_mode,
         budget: posture.budget.clone(),
         tier: posture.tier.clone(),
+        middleware: posture.middleware.clone(),
         record: posture.record.clone(),
         epoch: (identity.epoch > 0).then_some(identity.epoch),
         loop_fire: identity.loop_fire.clone(),
