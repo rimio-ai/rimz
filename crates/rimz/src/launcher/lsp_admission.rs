@@ -14,16 +14,18 @@ pub fn admit(
 ) -> Result<()> {
     let workspace = crate::workspace::WorkspaceResolver::resolve(checkout, None)?;
     let no_project_servers = machine.lsp.servers.is_empty()
-        && match std::fs::read_to_string(workspace.launch_repo_root().join(".rimz/config.toml")) {
-            Ok(text) => !toml::from_str::<toml::Value>(&text).map_or(true, |value| {
-                value
-                    .get("lsp")
-                    .and_then(|lsp| lsp.get("servers"))
-                    .is_some_and(|servers| {
-                        servers.as_table().is_none_or(|servers| !servers.is_empty())
+        && match crate::trust::project_config_text(workspace.launch_repo_root()) {
+            Ok(Some(text)) => toml::from_str::<toml::Value>(&text).is_ok_and(|value| {
+                value.get("lsp").is_none_or(|lsp| {
+                    lsp.as_table().is_some_and(|lsp| {
+                        lsp.get("servers").is_none_or(|servers| {
+                            servers.as_table().is_some_and(toml::Table::is_empty)
+                        })
                     })
+                })
             }),
-            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            Ok(None) => true,
+            Err(_) => false,
         };
     let effective = if no_project_servers {
         None
