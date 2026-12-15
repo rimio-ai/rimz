@@ -246,8 +246,13 @@ enum Source {
     Text(String),
 }
 
-fn classify_source(read_path: &Path, display_path: &Path) -> Result<PathSource, String> {
+fn classify_source(
+    read_path: &Path,
+    display_path: &Path,
+    installed_name: Option<&str>,
+) -> Result<PathSource, String> {
     if read_path.is_dir() {
+        crate::packs::refuse_embedded_trees(read_path, installed_name)?;
         match crate::packs::find_script(read_path)? {
             Some(script) => Ok(PathSource::Dir {
                 dir: read_path.to_path_buf(),
@@ -450,9 +455,8 @@ fn read_called(
             }
         }
     };
-    let (script, dir, origin) = match classify_source(&path, &path)? {
+    let (script, dir, origin) = match classify_source(&path, &path, installed_name)? {
         PathSource::Dir { dir, script } => {
-            crate::packs::refuse_embedded_trees(&dir, installed_name)?;
             let origin = CalledOrigin {
                 dir: Some(dir.clone()),
                 repo_item: next_repo_item,
@@ -491,9 +495,8 @@ fn seal_path_source(
     own_key: Option<String>,
     tier: Option<WorkflowTier>,
 ) -> Result<(Sealed, Source), String> {
-    match classify_source(read_path, origin_path)? {
+    match classify_source(read_path, origin_path, installed_name)? {
         PathSource::Dir { dir: path, .. } => {
-            crate::packs::refuse_embedded_trees(&path, installed_name)?;
             let (sealed_root, sealed_rel) = match inherited {
                 Some((root_key, rel)) => (Some(root_key.to_owned()), Some(rel.to_path_buf())),
                 None => match own_key {

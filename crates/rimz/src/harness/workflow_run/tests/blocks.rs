@@ -1215,6 +1215,7 @@ fn seal_allows_name_call_with_embedded_trees_and_refuses_path_or_unsafe_name() {
          for (const call of [\n\
            { path: 'child-rel' },\n\
            { name: 'pr.child' },\n\
+           { path: 'child-empty-embedded' },\n\
          ]) {\n\
            try { await workflow(call) } catch (e) { refused.push([e.cause, e.reason]) }\n\
          }\n\
@@ -1226,6 +1227,8 @@ fn seal_allows_name_call_with_embedded_trees_and_refuses_path_or_unsafe_name() {
     let child_rel = root.join("child-rel");
     std::fs::create_dir_all(child_rel.join("subagents")).unwrap();
     std::fs::write(child_rel.join("workflow.js"), module("return 'rel'")).unwrap();
+    let child_empty = root.join("child-empty-embedded");
+    std::fs::create_dir_all(child_empty.join("agents")).unwrap();
     let unsafe_child = h.workflow("pr.child", "return 'unsafe'");
     std::fs::create_dir_all(unsafe_child.join("agents")).unwrap();
     h.fake.install("land", &root);
@@ -1235,7 +1238,7 @@ fn seal_allows_name_call_with_embedded_trees_and_refuses_path_or_unsafe_name() {
     let done = h.done();
     assert_eq!(done["installed"], json!("child"), "{done}");
     let refused = done["refused"].as_array().unwrap();
-    assert_eq!(refused.len(), 2, "{done}");
+    assert_eq!(refused.len(), 3, "{done}");
     assert_eq!(refused[0][0], json!("invalid"), "{done}");
     let rel_reason = refused[0][1].as_str().unwrap();
     assert!(
@@ -1255,6 +1258,34 @@ fn seal_allows_name_call_with_embedded_trees_and_refuses_path_or_unsafe_name() {
             && unsafe_reason.contains("rename")
             && !unsafe_reason.contains("started directly"),
         "unexpected nested unsafe-name refusal: {unsafe_reason}"
+    );
+
+    let expected_empty_reason =
+        crate::packs::refuse_embedded_trees(&child_empty, None).unwrap_err();
+    let replay = super::super::files::replay_reader(
+        Some(root.clone()),
+        crate::agents::WorkflowTier::Doorway,
+        |_name, _allow_repo| Ok(None),
+    );
+    let replay_empty_reason = replay(&crate::harness::workflow_script::Calling {
+        number: 1,
+        parent: None,
+        target: crate::harness::block::WorkflowTarget::Path("child-empty-embedded"),
+        cwd: None,
+    })
+    .err()
+    .expect("entry-less embedded-tree dir must refuse in replay");
+    assert_eq!(
+        vec![
+            ("seal_cause", refused[2][0].as_str().unwrap_or_default()),
+            ("seal_reason", refused[2][1].as_str().unwrap_or_default()),
+            ("replay_reason", replay_empty_reason.as_str()),
+        ],
+        vec![
+            ("seal_cause", "invalid"),
+            ("seal_reason", expected_empty_reason.as_str()),
+            ("replay_reason", expected_empty_reason.as_str()),
+        ]
     );
 }
 
