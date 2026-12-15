@@ -442,14 +442,24 @@ pub(super) fn render(
             kind: WheelZoneKind::List,
         });
         list_wheel_active = true;
-    } else if let Some(outcome) = state.continue_outcome_mut() {
-        list::render_continue_outcome(buf, layout.list_area, outcome, theme, &mut hits);
+    } else if state.continue_outcome().is_some() {
+        let suppress_header_snap = state.suppress_leading_header_snap();
+        if let Some(outcome) = state.continue_outcome_mut() {
+            list::render_continue_outcome(
+                buf,
+                layout.list_area,
+                outcome,
+                suppress_header_snap,
+                theme,
+                &mut hits,
+            );
+        }
         hits.wheel_zones.push(WheelZone {
             rect: layout.list_area,
             kind: WheelZoneKind::List,
         });
         list_wheel_active = true;
-    } else if let Some(actions) = state.card_actions() {
+    } else if let Some(actions) = state.card_actions_mut() {
         list::render_card_actions(buf, layout.list_area, actions, theme, &mut hits);
         hits.wheel_zones.push(WheelZone {
             rect: layout.list_area,

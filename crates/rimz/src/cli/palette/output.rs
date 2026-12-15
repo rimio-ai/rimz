@@ -218,15 +218,23 @@ impl OutputViewState {
         self.handle_reading_key(code, modifiers, page_size)
     }
 
+    pub(super) fn clear_find(&mut self) -> bool {
+        if !self.find_active {
+            return false;
+        }
+        if !self.find_query.is_empty() {
+            self.last_find_query = std::mem::take(&mut self.find_query);
+        }
+        self.find_active = false;
+        self.matches.clear();
+        self.current_match = 0;
+        true
+    }
+
     fn handle_find_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> OutputKeyAction {
         match code {
             KeyCode::Esc => {
-                if !self.find_query.is_empty() {
-                    self.last_find_query = std::mem::take(&mut self.find_query);
-                }
-                self.find_active = false;
-                self.matches.clear();
-                self.current_match = 0;
+                self.clear_find();
                 OutputKeyAction::Continue
             }
             KeyCode::Enter => {
