@@ -6336,6 +6336,7 @@ fn middleware_machine_log_records_launch_outcomes_load_errors_and_dedupes_repeat
             },
             fact_memo: None,
             now,
+            context_override: None,
         },
     )
     .unwrap();
@@ -6352,6 +6353,7 @@ fn middleware_machine_log_records_launch_outcomes_load_errors_and_dedupes_repeat
         embedded: crate::harness::plan::EmbeddedAdmission::None,
         teams_scene: false,
         one_seat: false,
+        single_agent_only: false,
         call: None,
         leader_default_mode: None,
         disallow_team: false,

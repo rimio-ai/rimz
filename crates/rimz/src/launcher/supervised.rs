@@ -432,6 +432,7 @@ pub(super) fn prepare(
             embedded: run_embedded,
             teams_scene: args.launch.teams_scene,
             one_seat: args.launch.one_seat,
+            single_agent_only: false,
             call: args.launch.call.as_ref(),
             leader_default_mode: Some(PermissionMode::Auto),
             disallow_team: true,
@@ -498,6 +499,7 @@ pub(super) fn prepare(
                         },
                         fact_memo: None,
                         now: attempt_now,
+                        context_override: None,
                     },
                 )?;
                 let mut pass = match seat_resolver::resolve_layout_pass_with_chain(
@@ -729,6 +731,7 @@ pub(super) fn prepare(
                         },
                         fact_memo: None,
                         now: attempt_now,
+                        context_override: None,
                     },
                 )?;
                 let mut builder = ctx_input

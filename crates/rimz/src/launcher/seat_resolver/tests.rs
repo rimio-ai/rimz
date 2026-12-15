@@ -717,6 +717,7 @@ fn resolve_layout_pass_stops_at_first_seat_refusal_including_unsupported_max_tur
             embedded: EmbeddedAdmission::None,
             teams_scene: false,
             one_seat: false,
+            single_agent_only: false,
             call: None,
             leader_default_mode: None,
             disallow_team: false,
@@ -769,6 +770,7 @@ fn resolve_layout_pass_stops_at_first_seat_refusal_including_unsupported_max_tur
             embedded: EmbeddedAdmission::None,
             teams_scene: false,
             one_seat: false,
+            single_agent_only: false,
             call: None,
             leader_default_mode: None,
             disallow_team: false,
@@ -957,6 +959,7 @@ fn resolve_seat_writes_nothing_and_starts_nothing() {
                     embedded: EmbeddedAdmission::None,
                     teams_scene: false,
                     one_seat: false,
+                    single_agent_only: false,
                     call: None,
                     leader_default_mode: None,
                     disallow_team: false,
@@ -3072,6 +3075,7 @@ fn all_unavailable_tier_seat_carries_non_durable_walk_trace_without_recording_a_
             embedded: EmbeddedAdmission::None,
             teams_scene: false,
             one_seat: true,
+            single_agent_only: false,
             call: None,
             leader_default_mode: None,
             disallow_team: false,
@@ -3356,6 +3360,7 @@ fn team_layout_cell_effort_rewrite_preserves_owning_team_lookup_scope() {
             },
             fact_memo: None,
             now,
+            context_override: None,
         },
     )
     .unwrap();
@@ -3375,6 +3380,7 @@ fn team_layout_cell_effort_rewrite_preserves_owning_team_lookup_scope() {
                 embedded: EmbeddedAdmission::None,
                 teams_scene: false,
                 one_seat: false,
+                single_agent_only: false,
                 call: None,
                 leader_default_mode: None,
                 disallow_team: false,
@@ -3494,6 +3500,7 @@ fn one_seat_profile_rewrite_updates_qualified_spec_and_inferred_lane_in_both_dir
             },
             fact_memo: None,
             now,
+            context_override: None,
         },
     )
     .unwrap();
@@ -3522,6 +3529,7 @@ fn one_seat_profile_rewrite_updates_qualified_spec_and_inferred_lane_in_both_dir
                 embedded: EmbeddedAdmission::None,
                 teams_scene: false,
                 one_seat: false,
+                single_agent_only: false,
                 call: None,
                 leader_default_mode: None,
                 disallow_team: false,

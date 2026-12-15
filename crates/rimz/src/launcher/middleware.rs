@@ -422,6 +422,57 @@ pub(super) struct LaunchFactReader<'a> {
     memo: Rc<RefCell<AttemptFactMemo>>,
     windows: crate::harness::when::WindowReadings<'a>,
     machine_host: Box<dyn MachineHost + 'a>,
+    overrides: Option<&'a ContextOverride>,
+}
+
+struct CanonicalReading {
+    key: crate::harness::when::WhenKey,
+    is_window: bool,
+    provider: Option<crate::ids::AgentKind>,
+    account: Option<crate::ids::LoginName>,
+    fact: FactKey,
+}
+
+fn canonicalize_reading(
+    raw_key: &str,
+    raw_provider: Option<&str>,
+    raw_account: Option<&str>,
+) -> std::result::Result<CanonicalReading, String> {
+    let key = crate::harness::when::WhenKey::parse(raw_key)
+        .map_err(|err| format!("invalid reading key `{raw_key}`: {}", err.fix()))?;
+    let is_window = key.as_str().starts_with("window.");
+    let (provider, account) = if is_window {
+        let provider = match raw_provider {
+            Some(raw) => {
+                let def = crate::agents::find_definition(raw)
+                    .ok_or_else(|| format!("unknown provider `{raw}` in `ctx.reading`"))?;
+                Some(crate::ids::AgentKind::new_unchecked(def.spec().kind))
+            }
+            None => None,
+        };
+        let account = match raw_account {
+            Some(raw) => Some(
+                raw.parse::<crate::ids::LoginName>()
+                    .map_err(|err| format!("invalid account `{raw}` in `ctx.reading`: {err}"))?,
+            ),
+            None => None,
+        };
+        (provider, account)
+    } else {
+        (None, None)
+    };
+    let fact = FactKey::Reading {
+        key: key.as_str().to_owned(),
+        provider: provider.as_ref().map(|kind| kind.as_str().to_owned()),
+        account: account.as_ref().map(|login| login.as_str().to_owned()),
+    };
+    Ok(CanonicalReading {
+        key,
+        is_window,
+        provider,
+        account,
+        fact,
+    })
 }
 
 impl<'a> LaunchFactReader<'a> {
@@ -445,7 +496,13 @@ impl<'a> LaunchFactReader<'a> {
             memo,
             windows,
             machine_host: Box::new(SystemMachineHost),
+            overrides: None,
         }
+    }
+
+    pub(super) fn with_overrides(mut self, overrides: Option<&'a ContextOverride>) -> Self {
+        self.overrides = overrides;
+        self
     }
 
     #[cfg(test)]
@@ -593,46 +650,28 @@ impl<'a> LaunchFactReader<'a> {
         raw_provider: Option<&str>,
         raw_account: Option<&str>,
     ) -> std::result::Result<(FactKey, Value), String> {
-        let key = crate::harness::when::WhenKey::parse(raw_key)
-            .map_err(|err| format!("invalid reading key `{raw_key}`: {}", err.fix()))?;
-        let is_window = key.as_str().starts_with("window.");
-        let (provider, account) = if is_window {
-            let provider = match raw_provider {
-                Some(raw) => {
-                    let def = crate::agents::find_definition(raw)
-                        .ok_or_else(|| format!("unknown provider `{raw}` in `ctx.reading`"))?;
-                    Some(crate::ids::AgentKind::new_unchecked(def.spec().kind))
-                }
-                None => None,
-            };
-            let account =
-                match raw_account {
-                    Some(raw) => Some(raw.parse::<crate::ids::LoginName>().map_err(|err| {
-                        format!("invalid account `{raw}` in `ctx.reading`: {err}")
-                    })?),
-                    None => None,
-                };
-            (provider, account)
-        } else {
-            (None, None)
-        };
-        let canonical_key = key.as_str().to_owned();
-        let canonical_provider = provider.as_ref().map(|kind| kind.as_str().to_owned());
-        let canonical_account = account.as_ref().map(|login| login.as_str().to_owned());
-        let canonical_fact = FactKey::Reading {
-            key: canonical_key.clone(),
-            provider: canonical_provider.clone(),
-            account: canonical_account.clone(),
-        };
+        let canonical = canonicalize_reading(raw_key, raw_provider, raw_account)?;
+        if let Some(value) = self
+            .overrides
+            .and_then(|overrides| overrides.lookup_reading(&canonical))
+        {
+            return Ok((canonical.fact, value));
+        }
         let memo_key = ReadingMemoKey {
-            checkout: (!is_window).then(|| self.checkout.clone()),
-            key: canonical_key,
-            provider: canonical_provider,
-            account: canonical_account,
+            checkout: (!canonical.is_window).then(|| self.checkout.clone()),
+            key: canonical.key.as_str().to_owned(),
+            provider: canonical
+                .provider
+                .as_ref()
+                .map(|kind| kind.as_str().to_owned()),
+            account: canonical
+                .account
+                .as_ref()
+                .map(|login| login.as_str().to_owned()),
         };
         if let Some(cached) = self.memo.borrow().readings.get(&memo_key) {
             return Ok((
-                canonical_fact,
+                canonical.fact,
                 match cached {
                     Some(value) => Value::String(value.clone()),
                     None => Value::Null,
@@ -641,7 +680,7 @@ impl<'a> LaunchFactReader<'a> {
         }
         let reading = {
             let mut memo = self.memo.borrow_mut();
-            let ci_source = if key.reads_forge() {
+            let ci_source = if canonical.key.reads_forge() {
                 Some(memo.ci_source.get_or_insert_with(|| {
                     crate::harness::when::CiSource::read(self.scope.runtime)
                 }))
@@ -650,11 +689,11 @@ impl<'a> LaunchFactReader<'a> {
             };
             let ci_ref = ci_source.map(|source| &*source);
             crate::harness::when::read_key_cached(
-                &key,
+                &canonical.key,
                 &self.checkout,
                 ci_ref,
-                provider.as_ref(),
-                account.as_ref(),
+                canonical.provider.as_ref(),
+                canonical.account.as_ref(),
                 &self.windows,
             )
         };
@@ -663,7 +702,7 @@ impl<'a> LaunchFactReader<'a> {
             .readings
             .insert(memo_key, reading.clone());
         Ok((
-            canonical_fact,
+            canonical.fact,
             match reading {
                 Some(value) => Value::String(value),
                 None => Value::Null,
@@ -679,13 +718,212 @@ impl FactReader for LaunchFactReader<'_> {
 
     fn read(&mut self, fact: &FactKey) -> std::result::Result<(FactKey, Value), String> {
         match fact {
-            FactKey::Property(name) => Ok((fact.clone(), self.read_property(name)?)),
+            FactKey::Property(name) => {
+                if let Some(overlay) = self
+                    .overrides
+                    .and_then(|overrides| overrides.properties.get(name))
+                {
+                    if overlay.is_object() {
+                        let base = self.read_property(name)?;
+                        return Ok((fact.clone(), merge_json(base, overlay)));
+                    }
+                    return Ok((fact.clone(), overlay.clone()));
+                }
+                Ok((fact.clone(), self.read_property(name)?))
+            }
             FactKey::Reading {
                 key,
                 provider,
                 account,
             } => self.read_reading(key, provider.as_deref(), account.as_deref()),
         }
+    }
+}
+
+const VALID_CONTEXT_KEYS: &[&str] = &[
+    "origin", "loop", "workflow", "caller", "launch", "seat", "now", "accounts", "agents",
+    "machine", "reading",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ReadingOverride {
+    Scalar(Option<String>),
+    ByWindowTarget(BTreeMap<(String, Option<String>), Option<String>>),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct ContextOverride {
+    eager: serde_json::Map<String, Value>,
+    properties: BTreeMap<String, Value>,
+    readings: BTreeMap<String, ReadingOverride>,
+    now: Option<jiff::Timestamp>,
+}
+
+impl ContextOverride {
+    pub(super) fn parse(map: &serde_json::Map<String, Value>) -> std::result::Result<Self, String> {
+        let mut eager = serde_json::Map::new();
+        let mut properties = BTreeMap::new();
+        let mut readings = BTreeMap::new();
+        let mut now = None;
+        for (key, value) in map {
+            if !VALID_CONTEXT_KEYS.contains(&key.as_str()) {
+                return Err(format!(
+                    "unknown context key `{key}`; valid keys are: {}",
+                    VALID_CONTEXT_KEYS.join(", ")
+                ));
+            }
+            match key.as_str() {
+                "now" => {
+                    let raw = value.as_str().ok_or_else(|| {
+                        "context `now` must be an RFC 3339 timestamp string".to_owned()
+                    })?;
+                    let ts = raw.parse::<jiff::Timestamp>().map_err(|err| {
+                        format!("context `now` must be an RFC 3339 timestamp string: {err}")
+                    })?;
+                    now = Some(ts);
+                    eager.insert(key.clone(), value.clone());
+                }
+                "reading" => {
+                    let obj = value
+                        .as_object()
+                        .ok_or_else(|| "context `reading` must be a JSON object".to_owned())?;
+                    for (raw_key, raw_value) in obj {
+                        let parsed =
+                            crate::harness::when::WhenKey::parse(raw_key).map_err(|err| {
+                                format!("invalid context reading key `{raw_key}`: {}", err.fix())
+                            })?;
+                        let canonical = parsed.as_str().to_owned();
+                        if readings.contains_key(&canonical) {
+                            return Err(format!("duplicate context reading key `{canonical}`"));
+                        }
+                        let is_window = canonical.starts_with("window.");
+                        let entry = match raw_value {
+                            Value::Null => ReadingOverride::Scalar(None),
+                            Value::String(text) => ReadingOverride::Scalar(Some(text.clone())),
+                            Value::Object(targets) if is_window => {
+                                let mut by_target = BTreeMap::new();
+                                for (target_key, target_value) in targets {
+                                    let pair = parse_window_override_target(raw_key, target_key)?;
+                                    if by_target.contains_key(&pair) {
+                                        return Err(format!(
+                                            "duplicate target `{target_key}` in context reading `{raw_key}`"
+                                        ));
+                                    }
+                                    let mapped = match target_value {
+                                        Value::Null => None,
+                                        Value::String(text) => Some(text.clone()),
+                                        _ => {
+                                            return Err(format!(
+                                                "context reading `{raw_key}` target `{target_key}` must be a string or null"
+                                            ));
+                                        }
+                                    };
+                                    by_target.insert(pair, mapped);
+                                }
+                                ReadingOverride::ByWindowTarget(by_target)
+                            }
+                            _ if is_window => {
+                                return Err(format!(
+                                    "context reading `{raw_key}` must be a string, null, or object of provider targets"
+                                ));
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "context reading `{raw_key}` must be a string or null"
+                                ));
+                            }
+                        };
+                        readings.insert(canonical, entry);
+                    }
+                }
+                name if PROPERTY_FACTS.contains(&name) => {
+                    properties.insert(key.clone(), value.clone());
+                }
+                _ => {
+                    eager.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        Ok(Self {
+            eager,
+            properties,
+            readings,
+            now,
+        })
+    }
+
+    pub(super) fn now(&self) -> Option<jiff::Timestamp> {
+        self.now
+    }
+
+    fn apply_eager(&self, base: Value) -> Value {
+        if self.eager.is_empty() {
+            return base;
+        }
+        merge_json(base, &Value::Object(self.eager.clone()))
+    }
+
+    fn lookup_reading(&self, canonical: &CanonicalReading) -> Option<Value> {
+        let entry = self.readings.get(canonical.key.as_str())?;
+        match entry {
+            ReadingOverride::Scalar(value) => Some(match value {
+                Some(text) => Value::String(text.clone()),
+                None => Value::Null,
+            }),
+            ReadingOverride::ByWindowTarget(targets) => {
+                let provider = canonical.provider.as_ref()?.as_str().to_owned();
+                let account = canonical
+                    .account
+                    .as_ref()
+                    .map(|login| login.as_str().to_owned());
+                let value = targets.get(&(provider, account))?;
+                Some(match value {
+                    Some(text) => Value::String(text.clone()),
+                    None => Value::Null,
+                })
+            }
+        }
+    }
+}
+
+fn parse_window_override_target(
+    raw_key: &str,
+    target_key: &str,
+) -> std::result::Result<(String, Option<String>), String> {
+    match target_key.split_once('@') {
+        Some((raw_provider, raw_account)) => {
+            let def = crate::agents::find_definition(raw_provider).ok_or_else(|| {
+                format!("unknown provider `{raw_provider}` in context reading `{raw_key}`")
+            })?;
+            let login = raw_account
+                .parse::<crate::ids::LoginName>()
+                .map_err(|err| {
+                    format!("invalid account `{raw_account}` in context reading `{raw_key}`: {err}")
+                })?;
+            Ok((def.spec().kind.to_owned(), Some(login.as_str().to_owned())))
+        }
+        None => {
+            let def = crate::agents::find_definition(target_key).ok_or_else(|| {
+                format!("unknown provider `{target_key}` in context reading `{raw_key}`")
+            })?;
+            Ok((def.spec().kind.to_owned(), None))
+        }
+    }
+}
+
+fn merge_json(base: Value, overlay: &Value) -> Value {
+    match (base, overlay) {
+        (Value::Object(mut base_map), Value::Object(overlay_map)) => {
+            for (key, value) in overlay_map {
+                let merged = match base_map.remove(key) {
+                    Some(existing) => merge_json(existing, value),
+                    None => value.clone(),
+                };
+                base_map.insert(key.clone(), merged);
+            }
+            Value::Object(base_map)
+        }
+        (_, other) => other.clone(),
     }
 }
 
@@ -696,6 +934,7 @@ pub(super) struct LaunchCtxParams<'a, 'f> {
     pub(super) facts: LaunchFactScope<'f>,
     pub(super) fact_memo: Option<Rc<RefCell<AttemptFactMemo>>>,
     pub(super) now: jiff::Timestamp,
+    pub(super) context_override: Option<&'f ContextOverride>,
 }
 
 pub(super) struct LaunchCtxInput<'f> {
@@ -709,6 +948,7 @@ pub(super) struct LaunchCtxInput<'f> {
     now: jiff::Timestamp,
     fact_scope: LaunchFactScope<'f>,
     fact_memo: Rc<RefCell<AttemptFactMemo>>,
+    context_override: Option<&'f ContextOverride>,
 }
 
 pub(super) fn build_launch_ctx_input<'f>(
@@ -753,6 +993,7 @@ pub(super) fn build_launch_ctx_input<'f>(
         now: params.now,
         fact_scope: params.facts,
         fact_memo,
+        context_override: params.context_override,
     }))
 }
 
@@ -778,7 +1019,8 @@ impl<'a> SeatCtxBuilder<'a> {
             input.checkout.clone(),
             input.now,
             Rc::clone(&input.fact_memo),
-        );
+        )
+        .with_overrides(input.context_override);
         Ok(Self {
             input,
             team: team.map(str::to_owned),
@@ -809,7 +1051,7 @@ impl<'a> SeatCtxBuilder<'a> {
             .iter()
             .map(|(request, plan)| json!({ "request": request, "plan": plan }))
             .collect();
-        json!({
+        let ctx = json!({
             "origin": self.input.origin.as_str(),
             "loop": self.input.loop_task.as_deref().map(|task| json!({ "task": task })),
             "workflow": self.input.workflow.as_ref().map(|workflow| json!({
@@ -842,7 +1084,11 @@ impl<'a> SeatCtxBuilder<'a> {
                 })),
             },
             "now": self.input.now.to_string(),
-        })
+        });
+        match self.input.context_override {
+            Some(overrides) => overrides.apply_eager(ctx),
+            None => ctx,
+        }
     }
 }
 
