@@ -317,6 +317,16 @@ fn record_team_under(
     origin: LaunchOrigin,
     now: Timestamp,
 ) -> Result<(), LaunchHistoryErr> {
+    record_team_under_with_timeout(home, team, origin, now, Some(RECORD_LOCK_TIMEOUT))
+}
+
+fn record_team_under_with_timeout(
+    home: &Path,
+    team: &str,
+    origin: LaunchOrigin,
+    now: Timestamp,
+    lock_timeout: Option<Duration>,
+) -> Result<(), LaunchHistoryErr> {
     let path = paths::team_launch_history_path_under(home);
     if !is_valid_team_name(team) {
         return Err(LaunchHistoryErr::Invalid {
@@ -324,35 +334,29 @@ fn record_team_under(
             reason: format!("invalid team name `{team}`"),
         });
     }
-    mutate_file_under(
-        home,
-        &path,
-        Some(RECORD_LOCK_TIMEOUT),
-        load_teams_from,
-        |file| {
-            if let Some(entry) = file.teams.iter_mut().find(|entry| entry.team == team) {
-                entry.usage.record_hit(origin, now);
-            } else {
-                file.teams.push(TeamRecord {
-                    team: team.to_owned(),
-                    usage: UsageFields::first_hit(origin, now),
-                });
-            }
-            while file.teams.len() > MAX_COMBINATIONS {
-                let Some((victim, _)) = file
-                    .teams
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, entry)| entry.team != team)
-                    .min_by(|(_, left), (_, right)| team_eviction_order(left, right, now))
-                else {
-                    break;
-                };
-                file.teams.remove(victim);
-            }
-            ((), true)
-        },
-    )
+    mutate_file_under(home, &path, lock_timeout, load_teams_from, |file| {
+        if let Some(entry) = file.teams.iter_mut().find(|entry| entry.team == team) {
+            entry.usage.record_hit(origin, now);
+        } else {
+            file.teams.push(TeamRecord {
+                team: team.to_owned(),
+                usage: UsageFields::first_hit(origin, now),
+            });
+        }
+        while file.teams.len() > MAX_COMBINATIONS {
+            let Some((victim, _)) = file
+                .teams
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.team != team)
+                .min_by(|(_, left), (_, right)| team_eviction_order(left, right, now))
+            else {
+                break;
+            };
+            file.teams.remove(victim);
+        }
+        ((), true)
+    })
 }
 
 fn view_teams_under(
@@ -383,7 +387,17 @@ fn record_under(
     origin: LaunchOrigin,
     now: Timestamp,
 ) -> Result<(), LaunchHistoryErr> {
-    mutate_under(home, Some(RECORD_LOCK_TIMEOUT), |file| {
+    record_under_with_timeout(home, key, origin, now, Some(RECORD_LOCK_TIMEOUT))
+}
+
+fn record_under_with_timeout(
+    home: &Path,
+    key: &CombinationKey,
+    origin: LaunchOrigin,
+    now: Timestamp,
+    lock_timeout: Option<Duration>,
+) -> Result<(), LaunchHistoryErr> {
+    mutate_under(home, lock_timeout, |file| {
         if let Some(entry) = file.combinations.iter_mut().find(|entry| entry.key == *key) {
             entry.usage.record_hit(origin, now);
         } else {

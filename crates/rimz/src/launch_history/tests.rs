@@ -822,8 +822,8 @@ fn concurrent_records_serialize_under_lock_without_lost_updates() {
                 LaunchOrigin::Shell
             };
             barrier.wait();
-            record_under(&home_path, &shared, origin, now).unwrap();
-            record_under(&home_path, &unique, origin, now).unwrap();
+            record_under_with_timeout(&home_path, &shared, origin, now, None).unwrap();
+            record_under_with_timeout(&home_path, &unique, origin, now, None).unwrap();
         }));
     }
     for handle in handles {
@@ -1360,8 +1360,8 @@ fn team_history_shares_history_lock_with_one_second_timeout_and_concurrent_seria
                 LaunchOrigin::Shell
             };
             barrier.wait();
-            record_team_under(&home_path, "shared", origin, now).unwrap();
-            record_team_under(&home_path, &unique, origin, now).unwrap();
+            record_team_under_with_timeout(&home_path, "shared", origin, now, None).unwrap();
+            record_team_under_with_timeout(&home_path, &unique, origin, now, None).unwrap();
         }));
     }
     for handle in handles {

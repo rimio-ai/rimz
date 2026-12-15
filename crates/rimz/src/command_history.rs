@@ -178,6 +178,16 @@ fn record_under(
     target: Option<&str>,
     now: Timestamp,
 ) -> Result<(), CommandHistoryErr> {
+    record_under_with_timeout(home, argv, target, now, Some(RECORD_LOCK_TIMEOUT))
+}
+
+fn record_under_with_timeout(
+    home: &Path,
+    argv: &[String],
+    target: Option<&str>,
+    now: Timestamp,
+    lock_timeout: Option<Duration>,
+) -> Result<(), CommandHistoryErr> {
     if !is_valid_argv(argv) {
         return Err(CommandHistoryErr::Invalid {
             path: paths::command_history_path_under(home),
@@ -185,7 +195,7 @@ fn record_under(
         });
     }
     let normalized = normalize_argv(argv, target);
-    mutate_under(home, Some(RECORD_LOCK_TIMEOUT), |file| {
+    mutate_under(home, lock_timeout, |file| {
         if let Some(entry) = file
             .commands
             .iter_mut()
