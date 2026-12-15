@@ -207,8 +207,6 @@ fn reject_hold_and_refusal_formatting_preserve_cause_chain() {
         file: PathBuf::from("/mw/gate.js"),
         reason: "denied".to_owned(),
         fixes: vec!["fix one".to_owned(), "fix two".to_owned()],
-        logs: Vec::new(),
-        facts: Vec::new(),
     };
     let rejected = reject_error("claude", &reject);
     assert_eq!(
@@ -234,8 +232,6 @@ fn reject_hold_and_refusal_formatting_preserve_cause_chain() {
         file: PathBuf::from("/mw/gate.js"),
         reason: "wait".to_owned(),
         key: "k".to_owned(),
-        logs: Vec::new(),
-        facts: Vec::new(),
     };
     assert_eq!(
         hold_reason("claude", &hold),
@@ -714,19 +710,18 @@ fn ctx_machine_exposes_psi_memory_and_checkout_disk_without_fallback() {
         calls: Rc::clone(&calls),
     });
 
-    let EvalOutcome::Plan(plan) = chain
-        .evaluate(&base, &json!({}), &mut reader, |_| {
-            Ok::<_, String>(ResolvedPlan {
-                fields: plan_fields_with_posture(Some("ask"), "host"),
-                handle: (),
-            })
+    let eval = chain.evaluate(&base, &json!({}), &mut reader, |_| {
+        Ok::<_, String>(ResolvedPlan {
+            fields: plan_fields_with_posture(Some("ask"), "host"),
+            handle: (),
         })
-        .unwrap()
-    else {
-        panic!("expected plan");
-    };
+    });
+    assert!(matches!(eval.outcome.unwrap(), EvalOutcome::Plan(_)));
     assert_eq!(calls.get(), 1);
-    assert_eq!(plan.facts, vec![FactKey::Property("machine".to_owned())]);
+    assert_eq!(
+        eval.trace.facts,
+        vec![FactKey::Property("machine".to_owned())]
+    );
 
     let missing_checkout = project_root.join("new-wt-not-created");
     assert_eq!(SystemMachineHost.disk_free_bytes(&missing_checkout), None);
@@ -950,19 +945,15 @@ fn ctx_reading_reads_every_when_key_enforces_no_git_and_uses_launch_config_and_c
         now,
         Rc::new(RefCell::new(AttemptFactMemo::default())),
     );
-    let EvalOutcome::Plan(plan) = chain
-        .evaluate(&base, &json!({}), &mut reader, ok_plan)
-        .unwrap()
-    else {
-        panic!("expected plan");
-    };
-    assert_eq!(plan.facts.len(), 14);
-    assert!(plan.facts.contains(&FactKey::Reading {
+    let eval = chain.evaluate(&base, &json!({}), &mut reader, ok_plan);
+    assert!(matches!(eval.outcome.unwrap(), EvalOutcome::Plan(_)));
+    assert_eq!(eval.trace.facts.len(), 14);
+    assert!(eval.trace.facts.contains(&FactKey::Reading {
         key: "ci[main]".to_owned(),
         provider: None,
         account: None,
     }));
-    assert!(!plan.facts.contains(&FactKey::Reading {
+    assert!(!eval.trace.facts.contains(&FactKey::Reading {
         key: "ci [main]".to_owned(),
         provider: None,
         account: None,
@@ -989,13 +980,9 @@ fn ctx_reading_reads_every_when_key_enforces_no_git_and_uses_launch_config_and_c
             now,
             Rc::new(RefCell::new(AttemptFactMemo::default())),
         );
-        let EvalOutcome::Plan(plan) = ci_chain
-            .evaluate(&base, &json!({}), &mut reader, ok_plan)
-            .unwrap()
-        else {
-            panic!("expected plan");
-        };
-        assert_eq!(plan.logs[0].message, expected);
+        let eval = ci_chain.evaluate(&base, &json!({}), &mut reader, ok_plan);
+        assert!(matches!(eval.outcome.unwrap(), EvalOutcome::Plan(_)));
+        assert_eq!(eval.trace.logs[0].message, expected);
     }
 
     let later = now + jiff::SignedDuration::from_hours(2);
@@ -1009,6 +996,7 @@ fn ctx_reading_reads_every_when_key_enforces_no_git_and_uses_launch_config_and_c
     assert!(matches!(
         later_chain
             .evaluate(&base, &json!({}), &mut later_reader, ok_plan)
+            .outcome
             .unwrap(),
         EvalOutcome::Plan(_)
     ));
@@ -1027,6 +1015,7 @@ fn ctx_reading_reads_every_when_key_enforces_no_git_and_uses_launch_config_and_c
         );
         let err = bad_chain
             .evaluate(&base, &json!({}), &mut bad_reader, ok_plan)
+            .outcome
             .expect_err(stem);
         assert!(err.to_string().contains(expected_substr), "{stem}: {err}");
     }
@@ -1118,25 +1107,21 @@ fn per_attempt_memo_shares_facts_across_seats_and_next_calls_and_refreshes_on_ne
             .with_machine_host(make_host());
     let board_path = crate::harness::scratch::board_path(&project_root);
     let mut seat0_next_calls = 0usize;
-    let EvalOutcome::Plan(seat0) = chain
-        .evaluate(&base, &json!({}), &mut seat0_reader, |_| {
-            seat0_next_calls += 1;
-            if seat0_next_calls == 1 {
-                std::fs::write(&board_path, "Stage: Verify (@verifier)\n").unwrap();
-            }
-            Ok::<_, String>(ResolvedPlan {
-                fields: plan_fields_with_posture(Some("ask"), "host"),
-                handle: (),
-            })
+    let seat0 = chain.evaluate(&base, &json!({}), &mut seat0_reader, |_| {
+        seat0_next_calls += 1;
+        if seat0_next_calls == 1 {
+            std::fs::write(&board_path, "Stage: Verify (@verifier)\n").unwrap();
+        }
+        Ok::<_, String>(ResolvedPlan {
+            fields: plan_fields_with_posture(Some("ask"), "host"),
+            handle: (),
         })
-        .unwrap()
-    else {
-        panic!("expected plan for seat 0");
-    };
-    assert_eq!(seat0.logs[0].message, "1000:Build");
+    });
+    assert!(matches!(seat0.outcome.unwrap(), EvalOutcome::Plan(_)));
+    assert_eq!(seat0.trace.logs[0].message, "1000:Build");
     assert_eq!(calls.get(), 1);
     assert_eq!(
-        seat0.facts,
+        seat0.trace.facts,
         vec![
             FactKey::Property("machine".to_owned()),
             FactKey::Reading {
@@ -1153,19 +1138,15 @@ fn per_attempt_memo_shares_facts_across_seats_and_next_calls_and_refreshes_on_ne
     let mut seat1_reader =
         LaunchFactReader::new(scope, project_root.clone(), now, Rc::clone(&attempt1_memo))
             .with_machine_host(make_host());
-    let EvalOutcome::Plan(seat1) = seat1_chain
-        .evaluate(&base, &json!({}), &mut seat1_reader, ok_plan)
-        .unwrap()
-    else {
-        panic!("expected plan for seat 1");
-    };
+    let seat1 = seat1_chain.evaluate(&base, &json!({}), &mut seat1_reader, ok_plan);
+    assert!(matches!(seat1.outcome.unwrap(), EvalOutcome::Plan(_)));
     assert_eq!(
-        seat1.logs[0].message, "1000:Build",
+        seat1.trace.logs[0].message, "1000:Build",
         "seat 1 in the same attempt must reuse seat 0's memoized facts"
     );
     assert_eq!(calls.get(), 1);
     assert_eq!(
-        seat1.facts,
+        seat1.trace.facts,
         vec![
             FactKey::Property("machine".to_owned()),
             FactKey::Reading {
@@ -1195,14 +1176,10 @@ fn per_attempt_memo_shares_facts_across_seats_and_next_calls_and_refreshes_on_ne
     let attempt2_memo = Rc::new(RefCell::new(AttemptFactMemo::default()));
     let mut retry_reader = LaunchFactReader::new(scope, project_root.clone(), now, attempt2_memo)
         .with_machine_host(make_host());
-    let EvalOutcome::Plan(retry) = chain
-        .evaluate(&base, &json!({}), &mut retry_reader, ok_plan)
-        .unwrap()
-    else {
-        panic!("expected plan for retry attempt");
-    };
+    let retry = chain.evaluate(&base, &json!({}), &mut retry_reader, ok_plan);
+    assert!(matches!(retry.outcome.unwrap(), EvalOutcome::Plan(_)));
     assert_eq!(
-        retry.logs[0].message, "2000:Verify",
+        retry.trace.logs[0].message, "2000:Verify",
         "a fresh attempt must read fresh facts"
     );
     assert_eq!(calls.get(), 2);
@@ -1225,6 +1202,7 @@ fn per_attempt_memo_shares_facts_across_seats_and_next_calls_and_refreshes_on_ne
     assert!(matches!(
         Chain::empty()
             .evaluate(&base, &json!({}), &mut empty_reader, ok_plan)
+            .outcome
             .unwrap(),
         EvalOutcome::Plan(_)
     ));
@@ -1512,26 +1490,21 @@ claude = "missing"
         now,
         Rc::new(RefCell::new(AttemptFactMemo::default())),
     );
-    let EvalOutcome::Plan(untouched) = untouched_chain
-        .evaluate(&base, &json!({}), &mut untouched_reader, ok_plan)
-        .unwrap()
-    else {
-        panic!("expected plan");
-    };
-    assert!(untouched.facts.is_empty());
+    let untouched = untouched_chain.evaluate(&base, &json!({}), &mut untouched_reader, ok_plan);
+    assert!(matches!(untouched.outcome.unwrap(), EvalOutcome::Plan(_)));
+    assert!(untouched.trace.facts.is_empty());
 
     let chain = Chain::load(&mw_dir, &["accounts".to_owned()]).unwrap();
     let attempt1_memo = Rc::new(RefCell::new(AttemptFactMemo::default()));
     let mut seat0_reader =
         LaunchFactReader::new(scope, project_root.clone(), now, Rc::clone(&attempt1_memo));
-    let EvalOutcome::Plan(seat0) = chain
-        .evaluate(&base, &json!({}), &mut seat0_reader, ok_plan)
-        .unwrap()
-    else {
-        panic!("expected plan for seat 0");
-    };
-    assert_eq!(seat0.facts, vec![FactKey::Property("accounts".to_owned())]);
-    assert_eq!(seat0.logs[0].message, "logged_in:70");
+    let seat0 = chain.evaluate(&base, &json!({}), &mut seat0_reader, ok_plan);
+    assert!(matches!(seat0.outcome.unwrap(), EvalOutcome::Plan(_)));
+    assert_eq!(
+        seat0.trace.facts,
+        vec![FactKey::Property("accounts".to_owned())]
+    );
+    assert_eq!(seat0.trace.logs[0].message, "logged_in:70");
 
     crate::disk::atomic::write_temp_then_rename_cache(
         &crate::agents::account::RateLimitsCache::shared_path(&runtime),
@@ -1573,14 +1546,10 @@ claude = "missing"
         now,
         Rc::clone(&attempt1_memo),
     );
-    let EvalOutcome::Plan(seat1) = chain
-        .evaluate(&base, &json!({}), &mut seat1_reader, ok_plan)
-        .unwrap()
-    else {
-        panic!("expected plan for seat 1");
-    };
+    let seat1 = chain.evaluate(&base, &json!({}), &mut seat1_reader, ok_plan);
+    assert!(matches!(seat1.outcome.unwrap(), EvalOutcome::Plan(_)));
     assert_eq!(
-        seat1.logs[0].message, "logged_in:70",
+        seat1.trace.logs[0].message, "logged_in:70",
         "seat 1 in same attempt must reuse memoized ctx.accounts"
     );
 
@@ -1602,13 +1571,9 @@ claude = "missing"
         now,
         Rc::new(RefCell::new(AttemptFactMemo::default())),
     );
-    let EvalOutcome::Plan(retry) = retry_chain
-        .evaluate(&base, &json!({}), &mut retry_reader, ok_plan)
-        .unwrap()
-    else {
-        panic!("expected plan for retry");
-    };
-    assert_eq!(retry.logs[0].message, "20");
+    let retry = retry_chain.evaluate(&base, &json!({}), &mut retry_reader, ok_plan);
+    assert!(matches!(retry.outcome.unwrap(), EvalOutcome::Plan(_)));
+    assert_eq!(retry.trace.logs[0].message, "20");
     assert_eq!(
         crate::testkit::WORK_COUNTERS
             .machine_config_loads
@@ -1670,14 +1635,10 @@ fn ctx_agents_exposes_list_json_rows_without_content_fields() {
         now,
         Rc::new(RefCell::new(AttemptFactMemo::default())),
     );
-    let EvalOutcome::Plan(empty_plan) = empty_chain
-        .evaluate(&base, &json!({}), &mut empty_reader, ok_plan)
-        .unwrap()
-    else {
-        panic!("expected plan");
-    };
+    let empty_eval = empty_chain.evaluate(&base, &json!({}), &mut empty_reader, ok_plan);
+    assert!(matches!(empty_eval.outcome.unwrap(), EvalOutcome::Plan(_)));
     assert_eq!(
-        empty_plan.facts,
+        empty_eval.trace.facts,
         vec![FactKey::Property("agents".to_owned())]
     );
 
@@ -1872,14 +1833,13 @@ fn ctx_agents_exposes_list_json_rows_without_content_fields() {
     let attempt1_memo = Rc::new(RefCell::new(AttemptFactMemo::default()));
     let mut seat0_reader =
         LaunchFactReader::new(scope, project_root.clone(), now, Rc::clone(&attempt1_memo));
-    let EvalOutcome::Plan(seat0) = chain
-        .evaluate(&base, &json!({}), &mut seat0_reader, ok_plan)
-        .unwrap()
-    else {
-        panic!("expected plan for seat 0");
-    };
-    assert_eq!(seat0.facts, vec![FactKey::Property("agents".to_owned())]);
-    assert_eq!(seat0.logs[0].message, "bright-fox:running");
+    let seat0 = chain.evaluate(&base, &json!({}), &mut seat0_reader, ok_plan);
+    assert!(matches!(seat0.outcome.unwrap(), EvalOutcome::Plan(_)));
+    assert_eq!(
+        seat0.trace.facts,
+        vec![FactKey::Property("agents".to_owned())]
+    );
+    assert_eq!(seat0.trace.logs[0].message, "bright-fox:running");
 
     let (_, ctx_agents_json) = seat0_reader
         .read(&FactKey::Property("agents".to_owned()))
@@ -1966,14 +1926,10 @@ fn ctx_agents_exposes_list_json_rows_without_content_fields() {
         now,
         Rc::clone(&attempt1_memo),
     );
-    let EvalOutcome::Plan(seat1) = chain
-        .evaluate(&base, &json!({}), &mut seat1_reader, ok_plan)
-        .unwrap()
-    else {
-        panic!("expected plan for seat 1");
-    };
+    let seat1 = chain.evaluate(&base, &json!({}), &mut seat1_reader, ok_plan);
+    assert!(matches!(seat1.outcome.unwrap(), EvalOutcome::Plan(_)));
     assert_eq!(
-        seat1.logs[0].message, "bright-fox:running",
+        seat1.trace.logs[0].message, "bright-fox:running",
         "seat 1 in same attempt must reuse memoized ctx.agents"
     );
 
@@ -1994,13 +1950,9 @@ fn ctx_agents_exposes_list_json_rows_without_content_fields() {
         now,
         Rc::new(RefCell::new(AttemptFactMemo::default())),
     );
-    let EvalOutcome::Plan(retry) = retry_chain
-        .evaluate(&base, &json!({}), &mut retry_reader, ok_plan)
-        .unwrap()
-    else {
-        panic!("expected plan for retry");
-    };
-    assert_eq!(retry.logs[0].message, "idle");
+    let retry = retry_chain.evaluate(&base, &json!({}), &mut retry_reader, ok_plan);
+    assert!(matches!(retry.outcome.unwrap(), EvalOutcome::Plan(_)));
+    assert_eq!(retry.trace.logs[0].message, "idle");
     assert_eq!(
         crate::testkit::WORK_COUNTERS
             .machine_config_loads
@@ -2056,18 +2008,17 @@ fn ctx_agents_returns_null_when_snapshot_is_unreadable() {
         Rc::new(RefCell::new(AttemptFactMemo::default())),
     );
     let base = SeatRequest::for_profile("claude");
-    let EvalOutcome::Plan(plan) = chain
-        .evaluate(&base, &json!({}), &mut reader, |_| {
-            Ok::<_, String>(ResolvedPlan {
-                fields: plan_fields_with_posture(Some("ask"), "host"),
-                handle: (),
-            })
+    let eval = chain.evaluate(&base, &json!({}), &mut reader, |_| {
+        Ok::<_, String>(ResolvedPlan {
+            fields: plan_fields_with_posture(Some("ask"), "host"),
+            handle: (),
         })
-        .unwrap()
-    else {
-        panic!("expected plan");
-    };
-    assert_eq!(plan.facts, vec![FactKey::Property("agents".to_owned())]);
+    });
+    assert!(matches!(eval.outcome.unwrap(), EvalOutcome::Plan(_)));
+    assert_eq!(
+        eval.trace.facts,
+        vec![FactKey::Property("agents".to_owned())]
+    );
 }
 
 #[test]
@@ -2443,6 +2394,7 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
                                 handle: (),
                             })
                         })
+                        .outcome
                         .unwrap(),
                     EvalOutcome::Plan(_)
                 ));

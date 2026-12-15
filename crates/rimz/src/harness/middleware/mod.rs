@@ -3,7 +3,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 
 use crate::harness::seat::SeatRequest;
 
@@ -25,7 +26,8 @@ impl Limits {
     };
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum RequestField {
     Profile,
     Harness,
@@ -102,7 +104,8 @@ pub fn changed_fields(before: &SeatRequest, after: &SeatRequest) -> Vec<RequestF
     fields
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PlanUnavailableReason {
     LoggedOut,
     Exhausted,
@@ -119,7 +122,8 @@ impl PlanUnavailableReason {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PlanUnknownReason {
     NoRecord,
     AmbiguousLogin,
@@ -144,7 +148,8 @@ impl PlanUnknownReason {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "ready", content = "reason", rename_all = "snake_case")]
 pub enum PlanReadiness {
     Yes,
     No(PlanUnavailableReason),
@@ -157,13 +162,55 @@ pub enum PlanPassReason {
     Unbuildable { error: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize)]
+struct PlanPassReasonWire {
+    reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+impl Serialize for PlanPassReason {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let wire = match self {
+            Self::Unavailable(reason) => PlanPassReasonWire {
+                reason: reason.as_str().to_owned(),
+                error: None,
+            },
+            Self::Unbuildable { error } => PlanPassReasonWire {
+                reason: "unbuildable".to_owned(),
+                error: Some(error.clone()),
+            },
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for PlanPassReason {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = PlanPassReasonWire::deserialize(deserializer)?;
+        match wire.reason.as_str() {
+            "logged_out" => Ok(Self::Unavailable(PlanUnavailableReason::LoggedOut)),
+            "exhausted" => Ok(Self::Unavailable(PlanUnavailableReason::Exhausted)),
+            "daily_cap" => Ok(Self::Unavailable(PlanUnavailableReason::DailyCap)),
+            "unbuildable" => Ok(Self::Unbuildable {
+                error: wire.error.unwrap_or_default(),
+            }),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["logged_out", "exhausted", "daily_cap", "unbuildable"],
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanPass {
     pub model: String,
+    #[serde(flatten)]
     pub reason: PlanPassReason,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanFields {
     pub kind: String,
     pub harness: String,
@@ -173,8 +220,10 @@ pub struct PlanFields {
     pub mode: Option<String>,
     pub isolation: String,
     pub budget: Option<String>,
+    #[serde(flatten)]
     pub readiness: PlanReadiness,
     pub passes: Vec<PlanPass>,
+    #[serde(rename = "readAt")]
     pub read_at: Option<String>,
 }
 
@@ -194,8 +243,58 @@ pub enum FactKey {
     },
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum FactKeyWire {
+    Property {
+        name: String,
+    },
+    Reading {
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+    },
+}
+
+impl Serialize for FactKey {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let wire = match self {
+            Self::Property(name) => FactKeyWire::Property { name: name.clone() },
+            Self::Reading {
+                key,
+                provider,
+                account,
+            } => FactKeyWire::Reading {
+                key: key.clone(),
+                provider: provider.clone(),
+                account: account.clone(),
+            },
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for FactKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match FactKeyWire::deserialize(deserializer)? {
+            FactKeyWire::Property { name } => Self::Property(name),
+            FactKeyWire::Reading {
+                key,
+                provider,
+                account,
+            } => Self::Reading {
+                key,
+                provider,
+                account,
+            },
+        })
+    }
+}
+
 impl FactKey {
-    pub(super) fn heap_bytes(&self) -> usize {
+    fn heap_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + match self {
                 Self::Property(name) => name.len(),
@@ -228,11 +327,91 @@ impl FactReader for () {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogEntry {
     pub stem: String,
     pub file: PathBuf,
     pub message: String,
+    #[serde(default)]
+    pub next_call: Option<u64>,
+    pub returned: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceMiddleware {
+    pub stem: String,
+    pub file: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TracePlan {
+    pub request: SeatRequest,
+    #[serde(flatten)]
+    pub fields: PlanFields,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TraceOutcome {
+    Plan {
+        plan: Box<TracePlan>,
+    },
+    Reject {
+        stem: String,
+        file: PathBuf,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fixes: Vec<String>,
+    },
+    Hold {
+        stem: String,
+        file: PathBuf,
+        reason: String,
+        key: String,
+    },
+    Refusal {
+        message: String,
+        request: SeatRequest,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changes: Vec<MiddlewareChange>,
+    },
+    Fault {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stem: Option<String>,
+        file: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        location: Option<SourceLocation>,
+        message: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NextCallTrace {
+    pub id: u64,
+    #[serde(default)]
+    pub parent: Option<u64>,
+    pub stem: String,
+    pub file: PathBuf,
+    pub request: SeatRequest,
+    pub outcome: TraceOutcome,
+    pub returned: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EvalTrace {
+    pub chain: Vec<TraceMiddleware>,
+    pub next_calls: Vec<NextCallTrace>,
+    pub result: TraceOutcome,
+    pub logs: Vec<LogEntry>,
+    pub facts: Vec<FactKey>,
+}
+
+#[derive(Debug)]
+pub struct Evaluation<H, E> {
+    pub outcome: Result<EvalOutcome<H, E>, ChainError>,
+    pub trace: EvalTrace,
 }
 
 #[derive(Debug)]
@@ -241,8 +420,6 @@ pub struct AcceptedPlan<H> {
     pub request: SeatRequest,
     pub fields: PlanFields,
     pub notes: Vec<String>,
-    pub logs: Vec<LogEntry>,
-    pub facts: Vec<FactKey>,
 }
 
 impl<H> AcceptedPlan<H> {
@@ -257,8 +434,6 @@ pub struct RejectOutcome {
     pub file: PathBuf,
     pub reason: String,
     pub fixes: Vec<String>,
-    pub logs: Vec<LogEntry>,
-    pub facts: Vec<FactKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -267,11 +442,9 @@ pub struct HoldOutcome {
     pub file: PathBuf,
     pub reason: String,
     pub key: String,
-    pub logs: Vec<LogEntry>,
-    pub facts: Vec<FactKey>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MiddlewareChange {
     pub stem: String,
     pub file: PathBuf,
@@ -283,8 +456,6 @@ pub struct RefusalOutcome<E> {
     pub error: E,
     pub request: SeatRequest,
     pub changes: Vec<MiddlewareChange>,
-    pub logs: Vec<LogEntry>,
-    pub facts: Vec<FactKey>,
 }
 
 #[derive(Debug)]
@@ -295,17 +466,19 @@ pub enum EvalOutcome<H, E> {
     Refusal(RefusalOutcome<E>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceLocation {
     pub file: String,
     pub line: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[error("{}", format_chain_error(self))]
 pub struct ChainError {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stem: Option<String>,
     pub file: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<SourceLocation>,
     pub message: String,
 }
@@ -351,12 +524,22 @@ impl Chain {
         ctx: &Value,
         facts: &mut dyn FactReader,
         next: F,
-    ) -> Result<EvalOutcome<H, E>, ChainError>
+    ) -> Evaluation<H, E>
     where
         E: fmt::Display,
         F: FnMut(&SeatRequest) -> Result<ResolvedPlan<H>, E>,
     {
         engine::evaluate_chain(self, base, ctx, facts, Limits::DEFAULT, next)
+    }
+
+    fn trace_middlewares(&self) -> Vec<TraceMiddleware> {
+        self.entries
+            .iter()
+            .map(|entry| TraceMiddleware {
+                stem: entry.stem.clone(),
+                file: entry.file.clone(),
+            })
+            .collect()
     }
 }
 
@@ -380,53 +563,24 @@ fn format_chain_error(error: &ChainError) -> String {
     }
 }
 
-pub(super) fn build_plan_json(
+fn build_plan_json(
     request: &SeatRequest,
     fields: &PlanFields,
     notes: &[String],
 ) -> Result<Value, String> {
-    let req_value = serde_json::to_value(request).map_err(|err| err.to_string())?;
-    let (ready, reason) = match fields.readiness {
-        PlanReadiness::Yes => ("yes", None),
-        PlanReadiness::No(reason) => ("no", Some(reason.as_str())),
-        PlanReadiness::Unknown(reason) => ("unknown", Some(reason.as_str())),
-    };
-    let passes: Vec<Value> = fields
-        .passes
-        .iter()
-        .map(|pass| match &pass.reason {
-            PlanPassReason::Unavailable(reason) => json!({
-                "model": pass.model,
-                "reason": reason.as_str(),
-            }),
-            PlanPassReason::Unbuildable { error } => json!({
-                "model": pass.model,
-                "reason": "unbuildable",
-                "error": error,
-            }),
-        })
-        .collect();
-    let mut plan = json!({
-        "request": req_value,
-        "kind": fields.kind,
-        "harness": fields.harness,
-        "model": fields.model,
-        "tier": fields.tier,
-        "account": fields.account,
-        "mode": fields.mode,
-        "isolation": fields.isolation,
-        "budget": fields.budget,
-        "ready": ready,
-        "passes": passes,
-        "readAt": fields.read_at,
-        "notes": notes,
-    });
-    if let Some(reason) = reason
-        && let Some(obj) = plan.as_object_mut()
-    {
-        obj.insert("reason".to_owned(), json!(reason));
+    #[derive(Serialize)]
+    struct PlanView<'a> {
+        request: &'a SeatRequest,
+        #[serde(flatten)]
+        fields: &'a PlanFields,
+        notes: &'a [String],
     }
-    Ok(plan)
+    serde_json::to_value(PlanView {
+        request,
+        fields,
+        notes,
+    })
+    .map_err(|err| err.to_string())
 }
 
 #[cfg(test)]

@@ -1103,6 +1103,7 @@ where
             }
             Ok(ResolvedPlan { fields, handle })
         })
+        .outcome
         .map_err(|err| ResolveSeatError::plain(anyhow::Error::new(MiddlewareError::Chain(err))))?;
     match outcome {
         EvalOutcome::Plan(accepted) => {
