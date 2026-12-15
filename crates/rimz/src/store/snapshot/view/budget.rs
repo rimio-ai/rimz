@@ -173,6 +173,46 @@ impl SidebarProviderPanel {
         });
         ProviderBudget::Bars(bars)
     }
+
+    pub(super) fn has_reported_usage_windows(&self, now: Timestamp) -> bool {
+        let ProviderBudget::Bars(bars) = self.budget(now) else {
+            return false;
+        };
+        bars.iter().any(|bar| {
+            matches!(
+                bar,
+                ProviderBar::Window {
+                    reading: WindowReading::Lifted | WindowReading::Draining { .. },
+                    ..
+                }
+            )
+        })
+    }
+
+    pub(super) fn has_reported_credits(&self) -> bool {
+        self.extra_credits.as_ref().is_some_and(|credits| {
+            matches!(
+                credits,
+                ExtraCredits::Unlimited
+                    | ExtraCredits::Disabled
+                    | ExtraCredits::Known {
+                        used_usd: Some(_),
+                        ..
+                    }
+                    | ExtraCredits::Known {
+                        remaining_usd: Some(_),
+                        ..
+                    }
+            )
+        }) || self
+            .reset_credits
+            .as_ref()
+            .is_some_and(|credits| credits.count > 0)
+            || self
+                .balance
+                .as_ref()
+                .is_some_and(|wallets| !wallets.is_empty())
+    }
 }
 
 /// Normal and positive bonus wallet bars in the order supplied by the adapter.

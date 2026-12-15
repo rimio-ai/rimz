@@ -435,6 +435,29 @@ impl SidebarProviderPanel {
             name: self.account.clone(),
         }
     }
+
+    pub fn value_state(
+        &self,
+        value: crate::agents::ProviderPanelValue,
+        now: jiff::Timestamp,
+    ) -> crate::agents::ValueState {
+        let reported = match value {
+            crate::agents::ProviderPanelValue::Version => self
+                .version
+                .as_deref()
+                .is_some_and(|version| !version.is_empty()),
+            crate::agents::ProviderPanelValue::Plan => self.plan.is_some(),
+            crate::agents::ProviderPanelValue::UsageWindows => self.has_reported_usage_windows(now),
+            crate::agents::ProviderPanelValue::Credits => self.has_reported_credits(),
+            crate::agents::ProviderPanelValue::SpendingStats => self.spending.is_some(),
+            crate::agents::ProviderPanelValue::ResetForecast => self.redeem_forecast.is_some(),
+        };
+        crate::agents::value_state_for_kind(
+            self.kind.as_str(),
+            crate::agents::ValueClass::Panel(value),
+            reported,
+        )
+    }
 }
 
 pub(super) fn kind_reads_unmetered_usage(kind: &str) -> bool {
@@ -977,6 +1000,33 @@ impl SidebarWorktreeGroup {
     /// Process-only groups stay open.
     pub fn collapses(&self) -> bool {
         self.inactive.is_some() && self.rows.iter().any(SidebarRow::is_agent)
+    }
+
+    pub(crate) fn row_cost_usd(&self, row: &SidebarRow) -> Option<f64> {
+        let session = row
+            .as_agent()
+            .and_then(crate::store::snapshot::AgentCard::cost_usd);
+        if self.collapses() {
+            self.cohort_effort
+                .as_ref()
+                .and_then(|effort| effort.seats.get(row.id.as_str()))
+                .and_then(|seat| seat.cost_usd)
+                .or(session)
+        } else {
+            session
+        }
+    }
+
+    pub fn row_value_state(
+        &self,
+        row: &SidebarRow,
+        value: crate::agents::CardValue,
+        now: jiff::Timestamp,
+    ) -> crate::agents::ValueState {
+        if value == crate::agents::CardValue::Cost {
+            return row.card_value_state(value, self.row_cost_usd(row).is_some());
+        }
+        row.value_state(value, now)
     }
 
     pub fn pr_marker(&self) -> Option<WorktreeMarker> {
@@ -1536,6 +1586,46 @@ mod tests {
         );
         assert_eq!(cohort_team([Some("forge"), Some("docs")]), None);
         assert_eq!(cohort_team([None, Some("")]), None);
+    }
+
+    #[test]
+    fn group_row_value_state_counts_cohort_seat_cost_only_when_collapsed() {
+        use crate::agents::{CardValue, ValueState};
+
+        let now = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+        let row = collapse_test_row("agent-one", true);
+        let mut seats = BTreeMap::new();
+        seats.insert(
+            row.id.clone(),
+            SidebarSeatEffort {
+                cost_usd: Some(0.45),
+                tokens: Default::default(),
+            },
+        );
+        let mut group = collapse_test_group(vec![row]);
+        group.cohort_effort = Some(SidebarCohortEffort {
+            cost_usd: Some(0.45),
+            tokens: Default::default(),
+            seats,
+        });
+        assert!(group.collapses());
+        assert_eq!(group.row_cost_usd(&group.rows[0]), Some(0.45));
+        assert_eq!(
+            group.row_value_state(&group.rows[0], CardValue::Cost, now),
+            ValueState::Reported
+        );
+        assert_eq!(
+            group.rows[0].value_state(CardValue::Cost, now),
+            ValueState::Pending
+        );
+
+        group.inactive = None;
+        assert!(!group.collapses());
+        assert_eq!(group.row_cost_usd(&group.rows[0]), None);
+        assert_eq!(
+            group.row_value_state(&group.rows[0], CardValue::Cost, now),
+            ValueState::Pending
+        );
     }
 
     #[test]

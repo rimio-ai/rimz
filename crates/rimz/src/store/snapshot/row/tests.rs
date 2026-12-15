@@ -2042,3 +2042,445 @@ fn context_meter_and_window_pin_every_adapter() {
         );
     }
 }
+
+#[test]
+fn card_value_states_cover_every_class_constructor_and_version_rule() {
+    use crate::agents::{AgentSessionUsage, CardValue, ValueState};
+
+    let now = row_time();
+    let all_classes = [
+        CardValue::ContextGauge,
+        CardValue::ContextTokens,
+        CardValue::Model,
+        CardValue::Effort,
+        CardValue::ContextWindow,
+        CardValue::Cost,
+        CardValue::Description,
+        CardValue::CacheGuidance,
+    ];
+    let bare_row = |kind: &str| SidebarRow {
+        id: format!("agent:{kind}"),
+        name: kind.to_owned(),
+        pane: None,
+        worktree_path: None,
+        checkout: None,
+        worktree_branch: None,
+        channel: None,
+        lane: None,
+        unread: false,
+        inactive: false,
+        archived: false,
+        attention_score: 0,
+        attention_at_ms: None,
+        last_activity: now,
+        card: RowCard::Agent(Arc::new(AgentCard::default())),
+    };
+
+    for kind in ["amp", "minimax", "muse", "qoder"] {
+        let row = bare_row(kind);
+        let actual = all_classes.map(|class| row.value_state(class, now));
+        assert_eq!(
+            actual,
+            [
+                ValueState::Unsupported,
+                ValueState::Unsupported,
+                ValueState::Pending,
+                ValueState::Pending,
+                ValueState::Pending,
+                ValueState::Pending,
+                ValueState::Pending,
+                ValueState::Pending,
+            ],
+            "absent {kind}"
+        );
+    }
+
+    for kind in ["claude", "codex", "unknown-agent"] {
+        let row = bare_row(kind);
+        assert_eq!(
+            all_classes.map(|class| row.value_state(class, now)),
+            [ValueState::Pending; 8],
+            "absent {kind}"
+        );
+    }
+
+    let mut reported_amp = bare_row("amp");
+    {
+        let card = reported_amp.as_agent_mut().unwrap();
+        card.model = Some("opus".to_owned());
+        card.effort = Some("high".to_owned());
+        card.task = Some("ship fix".to_owned());
+        card.delegated_cost_usd = Some(0.25);
+        card.cache = Some(CacheClock {
+            ceiling_secs: 3_600,
+            last_request_at: Some(now),
+            warm_until: None,
+            rewarm_cost_usd: None,
+            recorded: true,
+            assumed: false,
+        });
+        card.usage = AgentUsageSummary::from_tokens(40_000).with_context_window(Some(200_000));
+    }
+    assert_eq!(
+        all_classes.map(|class| reported_amp.value_state(class, now)),
+        [ValueState::Reported; 8],
+        "stored values override unsupported"
+    );
+
+    let mut model_only = bare_row("claude");
+    model_only.as_agent_mut().unwrap().model = Some("opus".to_owned());
+    assert_eq!(
+        (
+            model_only.value_state(CardValue::Model, now),
+            model_only.value_state(CardValue::Effort, now),
+            model_only.value_state(CardValue::ContextWindow, now),
+        ),
+        (
+            ValueState::Reported,
+            ValueState::Pending,
+            ValueState::Pending
+        )
+    );
+
+    let mut empty_effort = bare_row("claude");
+    empty_effort.as_agent_mut().unwrap().effort = Some(String::new());
+    assert_eq!(
+        empty_effort.value_state(CardValue::Effort, now),
+        ValueState::Pending
+    );
+
+    let mut thinking_only = bare_row("claude");
+    let mut thinking_ctx = AgentContext::new("claude", now);
+    thinking_ctx.thinking_enabled = Some(true);
+    thinking_only.as_agent_mut().unwrap().context = Some(thinking_ctx);
+    assert_eq!(
+        thinking_only.value_state(CardValue::Effort, now),
+        ValueState::Reported
+    );
+
+    let mut context_effort = bare_row("codex");
+    let mut effort_ctx = AgentContext::new("codex", now);
+    effort_ctx.effort = Some("xhigh".to_owned());
+    context_effort.as_agent_mut().unwrap().context = Some(effort_ctx);
+    assert_eq!(
+        context_effort.value_state(CardValue::Effort, now),
+        ValueState::Reported
+    );
+
+    let mut sidecar_window = bare_row("codex");
+    let mut window_ctx = AgentContext::new("codex", now);
+    window_ctx.tokens = Some(AgentTokenUsage::default().with_context_window(Some(272_000)));
+    sidecar_window.as_agent_mut().unwrap().context = Some(window_ctx);
+    assert_eq!(
+        sidecar_window.value_state(CardValue::ContextWindow, now),
+        ValueState::Reported
+    );
+
+    let mut tokens_only_with_auto_compact = bare_row("amp");
+    {
+        let card = tokens_only_with_auto_compact.as_agent_mut().unwrap();
+        card.usage = AgentUsageSummary::from_tokens(40_000);
+        card.auto_compact = Some(100_000);
+    }
+    assert!(
+        !tokens_only_with_auto_compact
+            .context_meter(ContextMeterScale::Compaction)
+            .has_percent()
+    );
+    assert!(
+        !tokens_only_with_auto_compact
+            .context_meter(ContextMeterScale::Window)
+            .has_percent()
+    );
+    assert_eq!(
+        tokens_only_with_auto_compact.value_state(CardValue::ContextGauge, now),
+        ValueState::Unsupported
+    );
+
+    let mut compaction_with_window = bare_row("amp");
+    {
+        let card = compaction_with_window.as_agent_mut().unwrap();
+        card.usage = AgentUsageSummary::from_tokens(50_000).with_context_window(Some(200_000));
+        card.auto_compact = Some(100_000);
+    }
+    let compaction_meter = compaction_with_window.context_meter(ContextMeterScale::Compaction);
+    assert!(compaction_meter.has_percent());
+    assert_eq!(
+        compaction_with_window
+            .card_value_state(CardValue::ContextGauge, compaction_meter.has_percent()),
+        ValueState::Reported
+    );
+    assert_eq!(
+        compaction_with_window.value_state(CardValue::ContextGauge, now),
+        ValueState::Reported
+    );
+
+    let mut measured_zero = bare_row("amp");
+    measured_zero.as_agent_mut().unwrap().usage =
+        AgentUsageSummary::from_tokens(0).with_context_window(Some(200_000));
+    assert_eq!(
+        (
+            measured_zero.value_state(CardValue::ContextGauge, now),
+            measured_zero.value_state(CardValue::ContextTokens, now),
+        ),
+        (ValueState::Reported, ValueState::Reported)
+    );
+
+    let mut pct_only = bare_row("amp");
+    pct_only.as_agent_mut().unwrap().usage = AgentUsageSummary::from_percent(42);
+    assert_eq!(
+        (
+            pct_only.value_state(CardValue::ContextGauge, now),
+            pct_only.value_state(CardValue::ContextTokens, now),
+        ),
+        (ValueState::Reported, ValueState::Unsupported)
+    );
+
+    let mut session_only = bare_row("amp");
+    let mut ctx = AgentContext::new("amp", now);
+    ctx.tokens = Some(
+        AgentTokenUsage::default().with_session_usage(Some(AgentSessionUsage {
+            input_tokens: Some(1_200),
+            output_tokens: Some(300),
+            ..Default::default()
+        })),
+    );
+    session_only.as_agent_mut().unwrap().context = Some(ctx);
+    assert_eq!(
+        (
+            session_only.value_state(CardValue::ContextGauge, now),
+            session_only.value_state(CardValue::ContextTokens, now),
+        ),
+        (ValueState::Unsupported, ValueState::Reported)
+    );
+
+    let mut assumed_cache = bare_row("claude");
+    {
+        let card = assumed_cache.as_agent_mut().unwrap();
+        card.usage = AgentUsageSummary::from_tokens(40_000).with_context_window(Some(200_000));
+        card.cache = Some(CacheClock {
+            ceiling_secs: 3_600,
+            last_request_at: Some(now),
+            warm_until: None,
+            rewarm_cost_usd: None,
+            recorded: false,
+            assumed: true,
+        });
+    }
+    assert_eq!(
+        assumed_cache.value_state(CardValue::CacheGuidance, now),
+        ValueState::Pending
+    );
+
+    let mut unrequested_empty_cache = bare_row("claude");
+    unrequested_empty_cache.as_agent_mut().unwrap().cache = Some(CacheClock {
+        ceiling_secs: 300,
+        last_request_at: None,
+        warm_until: None,
+        rewarm_cost_usd: None,
+        recorded: false,
+        assumed: false,
+    });
+    assert_eq!(
+        unrequested_empty_cache.value_state(CardValue::CacheGuidance, now),
+        ValueState::Pending
+    );
+
+    let mut compacted_cache = bare_row("claude");
+    {
+        let card = compacted_cache.as_agent_mut().unwrap();
+        card.usage = AgentUsageSummary::from_tokens(40_000).with_context_window(Some(200_000));
+        card.compacted_since_prompt = true;
+        card.cache = Some(CacheClock {
+            ceiling_secs: 300,
+            last_request_at: Some(now),
+            warm_until: None,
+            rewarm_cost_usd: None,
+            recorded: true,
+            assumed: false,
+        });
+    }
+    assert_eq!(
+        compacted_cache.value_state(CardValue::CacheGuidance, now),
+        ValueState::Pending
+    );
+
+    let mut empty_meter_cache = bare_row("claude");
+    empty_meter_cache.as_agent_mut().unwrap().cache = Some(CacheClock {
+        ceiling_secs: 300,
+        last_request_at: Some(now),
+        warm_until: None,
+        rewarm_cost_usd: None,
+        recorded: true,
+        assumed: false,
+    });
+    assert_eq!(
+        empty_meter_cache.value_state(CardValue::CacheGuidance, now),
+        ValueState::Pending
+    );
+
+    let mut ask_only = bare_row("claude");
+    {
+        let card = ask_only.as_agent_mut().unwrap();
+        card.status = AgentStatus::Waiting;
+        card.ask_detail = Some("Approve edit?".to_owned());
+    }
+    assert_eq!(
+        ask_only.value_state(CardValue::Description, now),
+        ValueState::Reported
+    );
+
+    for kind in ["amp", "claude"] {
+        let baseline = bare_row(kind);
+        let expected = all_classes.map(|class| baseline.value_state(class, now));
+        for version in [None, Some("0.0.1"), Some("99.99.99"), Some("unparseable")] {
+            let mut row = bare_row(kind);
+            let mut ctx = AgentContext::new(kind, now);
+            ctx.agent_version = version.map(str::to_owned);
+            row.as_agent_mut().unwrap().context = Some(ctx);
+            assert_eq!(
+                all_classes.map(|class| row.value_state(class, now)),
+                expected,
+                "{kind} version={version:?}"
+            );
+        }
+    }
+
+    let workspace = crate::WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap();
+    let pane = |raw: &str, kind: &str| PaneRef {
+        pane_id: PaneId::from_parts(crate::ids::MuxName::Tmux, raw),
+        session_name: "rimz-test".to_owned(),
+        view_id: Some("@0".to_owned()),
+        view_kind: Some(crate::ids::ViewKind::Window),
+        view_name: None,
+        title: None,
+        is_floating: false,
+        command: Some(kind.to_owned()),
+        foreground_cmdline: None,
+        spawn_command: None,
+        cwd: Some("/repo/main".to_owned()),
+        pane_pid: None,
+        pane_process_start: None,
+        hosted_agent_kind: Some(crate::ids::AgentKind::new_unchecked(kind)),
+        hosted_agent_process_start: None,
+        resumed_session_id: None,
+        elevated_agent: None,
+        first_seen_at_ms: None,
+    };
+    let mut bound_amp = AgentState::stub("amp", "amp-1", AgentStatus::Running);
+    bound_amp.pane = Some(pane("%1", "amp"));
+    bound_amp.worktree_path = Some("/repo/main".to_owned());
+    let mut snap = crate::store::snapshot::SidebarSnapshot::build_with_carryover(
+        workspace,
+        Vec::new(),
+        vec![bound_amp],
+        now,
+    );
+    snap.wired_kinds = vec!["amp".to_owned(), "claude".to_owned()];
+    let snap = snap.with_live_panes(
+        vec![pane("%1", "amp"), pane("%2", "amp"), pane("%3", "claude")],
+        None,
+    );
+    let rows: Vec<&SidebarRow> = snap.rows().filter(|row| row.is_agent()).collect();
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        let expected_ctx = if row.name == "amp" {
+            ValueState::Unsupported
+        } else {
+            ValueState::Pending
+        };
+        assert_eq!(
+            (
+                row.value_state(CardValue::ContextGauge, now),
+                row.value_state(CardValue::ContextTokens, now),
+            ),
+            (expected_ctx, expected_ctx),
+            "projected row {}",
+            row.id
+        );
+    }
+
+    let mut process = bare_row("cargo");
+    process.card = RowCard::Process(ProcessCard::default());
+    assert_eq!(
+        all_classes.map(|class| process.value_state(class, now)),
+        [ValueState::Unsupported; 8]
+    );
+}
+
+#[test]
+fn subagent_value_states_cover_every_class_and_kind() {
+    use crate::agents::{SubAgentValue, ValueState};
+
+    let now = row_time();
+    let all_classes = [
+        SubAgentValue::Model,
+        SubAgentValue::Effort,
+        SubAgentValue::Tokens,
+        SubAgentValue::Cost,
+    ];
+    let bare = |kind: &str| SidebarSubAgent {
+        id: "child".to_owned(),
+        kind: AgentKind::new_unchecked(kind),
+        pane: None,
+        prior_turn: false,
+        reopenable: false,
+        name: "Explore".to_owned(),
+        petname: None,
+        provider_native: true,
+        status: AgentStatus::Running,
+        stalled: false,
+        compacting: false,
+        phase: TurnPhase::Acting,
+        turn_error_label: None,
+        task: None,
+        first_prompt: None,
+        profile: None,
+        lane: None,
+        model: None,
+        fast: false,
+        effort: None,
+        description: None,
+        tokens: None,
+        context_window: None,
+        compaction_count: 0,
+        cost_usd: None,
+        elapsed_secs: None,
+        started_at: None,
+        finished_at: None,
+        rested_at: None,
+        last_activity: now,
+        quiet_since: None,
+        registered_at: None,
+    };
+
+    for kind in ["claude", "amp", "unknown-agent"] {
+        let mut child = bare(kind);
+        assert_eq!(
+            all_classes.map(|class| child.value_state(class)),
+            [ValueState::Pending; 4],
+            "absent child {kind}"
+        );
+        child.effort = Some(String::new());
+        assert_eq!(
+            child.value_state(SubAgentValue::Effort),
+            ValueState::Pending,
+            "empty effort child {kind}"
+        );
+        child.model = Some("claude-opus-4-8".to_owned());
+        child.effort = Some("high".to_owned());
+        child.tokens = Some(SubAgentTokens::Window(12_000));
+        child.cost_usd = Some(0.12);
+        assert_eq!(
+            all_classes.map(|class| child.value_state(class)),
+            [ValueState::Reported; 4],
+            "reported window child {kind}"
+        );
+        child.tokens = Some(SubAgentTokens::Total(24_000));
+        assert_eq!(
+            child.value_state(SubAgentValue::Tokens),
+            ValueState::Reported,
+            "reported total child {kind}"
+        );
+    }
+}
