@@ -1391,6 +1391,9 @@ fn assert_launch_focus_version(args: &[&str], agent: bool, action: &str, version
         env.install_agent_hooks("claude");
     }
     let automation = serde_json::json!({"by": "workflow", "workflow": "land", "step": "triage"});
+    let inherited = serde_json::json!({
+        "by": "workflow", "workflow": "land", "step": "triage", "tier": "doorway"
+    });
     let mut launch: LaunchParams =
         serde_json::from_value(serde_json::json!({"automation": automation})).unwrap();
     // A relaunched caller is the session registered below, so its launch decided
@@ -1816,7 +1819,7 @@ fn assert_launch_focus_version(args: &[&str], agent: bool, action: &str, version
             launched,
             vec![
                 if agent {
-                    automation
+                    inherited
                 } else {
                     serde_json::Value::Null
                 };
