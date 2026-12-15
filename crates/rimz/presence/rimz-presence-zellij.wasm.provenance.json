@@ -1,5 +1,5 @@
 {
   "source_sha256": "498d179290aaec7ee48a0c42f6baa5258c3352a3c05ae311f63c763267c132f1",
-  "wasm_sha256": "4675dd04fa498cc656d134c98fdc86bc2945bf8f866de2aa32c6fa8aa658e903",
+  "wasm_sha256": "c23c905cf559df7bccb8059cc40c2b874f23bb9eed2a24bb604ada14f4102d8f",
   "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)"
 }
