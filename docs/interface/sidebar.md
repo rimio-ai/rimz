@@ -403,7 +403,7 @@ A resting fast-mode card at L2 (54 columns):
                                            ? for help
 ```
 
-A waiting description starts from the first line of the first structured question, not the form title; without questions it keeps the ask's summary. It selects the first sentence ending in `?`, or the whole summary when none does. Sentences end at `.`, `!`, or `?` followed by whitespace or the end of the text; a colon stays with its question. The selected text word-wraps at the description's two-cell indent. Short asks stay one line; text beyond two lines, or a word wider than a line, leaves `…` at the end of the last shown line. When the ask holds more questions, ` +N` follows the text, after any `…`, with its width reserved so it is never cut. N counts the other questions in this same ask, including questions beyond an adapter's stored-question cap. Optional message marks follow that count on the last line, clipping text rather than adding another line. The card does not show options. The separate queued-question line keeps its one-line form and its `+N` counts other queued asks instead.
+A waiting description leads with the tool name (in `warn`) and optional target when the card holds a blocking permission ask with a typed tool, skipping question-sentence extraction so commands and URLs stay whole; otherwise it starts from the first line of the first structured question, not the form title, and without questions keeps the ask's summary. It selects the first sentence ending in `?`, or the whole summary when none does. Sentences end at `.`, `!`, or `?` followed by whitespace or the end of the text; a colon stays with its question. The selected text word-wraps at the description's two-cell indent. Short asks stay one line; text beyond two lines, or a word wider than a line, leaves `…` at the end of the last shown line. When the ask holds more questions, ` +N` follows the text, after any `…`, with its width reserved so it is never cut. N counts the other questions in this same ask, including questions beyond an adapter's stored-question cap. Optional message marks follow that count on the last line, clipping text rather than adding another line. The card does not show options. The separate queued-question line keeps its one-line form and its `+N` counts other queued asks instead.
 
 The [short](../../crates/rimz/src/sidebar_pane/render/snapshots/rimz__sidebar_pane__render__tests__waiting_question_count_short.snap), [wrapped](../../crates/rimz/src/sidebar_pane/render/snapshots/rimz__sidebar_pane__render__tests__waiting_question_count_truncated.snap), and [16-column](../../crates/rimz/src/sidebar_pane/render/snapshots/rimz__sidebar_pane__render__tests__waiting_question_count_narrow.snap) frames show ` +2` intact, including after `…`.
 
@@ -679,6 +679,15 @@ A waiting or failed card looks like any other card with `?` or `!` in the lead. 
 ▌  ▣ ━━━━━━━━━━━━━━━━━━━━━━━━━━╸───────── 75.1% ◑ 40m▐
 ▌  ▤ 193k · ◌ 185k ↘ 7k ↗ 24k                        ▐
 ▌  ◉ cache expired                                   ▐
+```
+
+When a waiting permission ask reports its tool (and optional target), the tool name leads the second line in `warn` followed by the target inside the same two-row budget:
+
+```
+▌? claude · Opus 4.8 · high · 200k              $1.27▐
+▌  Bash cargo test                                   ▐
+▌  ▣ ━━━━━━━━━━━━╺━╺───────────────────── 38.2% ◔  7m▐
+▌  ▤ 76k · ◌ 68k ◍ 6k ↘ 1k ↗ 2k                      ▐
 ```
 
 When a turn dies on a provider API error, the description shows the provider's error text for as long as the `!` holds:
