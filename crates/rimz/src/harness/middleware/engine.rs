@@ -22,9 +22,9 @@ use super::loader::{
     extract_caught, extract_exception, find_location, make_module_key, parse_module_key, pump_jobs,
 };
 use super::{
-    AcceptedPlan, Chain, ChainError, EntrySpec, EvalOutcome, HoldOutcome, Limits, LogEntry,
-    MiddlewareChange, PlanFields, RefusalOutcome, RejectOutcome, RequestField, ResolvedPlan,
-    build_plan_json, changed_fields,
+    AcceptedPlan, Chain, ChainError, EntrySpec, EvalOutcome, FactKey, FactReader, HoldOutcome,
+    Limits, LogEntry, MiddlewareChange, PlanFields, RefusalOutcome, RejectOutcome, RequestField,
+    ResolvedPlan, build_plan_json, changed_fields,
 };
 use crate::harness::seat::{SeatRequest, normalized_preset_value};
 use crate::harness::workflow_script::heap::Heap;
@@ -32,6 +32,7 @@ use crate::harness::workflow_script::{json_of, json_value, resolve_relative};
 
 enum WorkerMsg {
     Resolve(Box<SeatRequest>),
+    Fact(Box<FactKey>),
     Done(Box<Result<JsRunOutcome, ChainError>>),
 }
 
@@ -44,6 +45,7 @@ enum HostReply {
         err_id: usize,
         message: String,
     },
+    Fact(Result<(FactKey, Value), String>),
 }
 
 enum JsRunOutcome {
@@ -53,6 +55,7 @@ enum JsRunOutcome {
         fields: Box<PlanFields>,
         notes: Vec<String>,
         logs: Vec<LogEntry>,
+        facts: Vec<FactKey>,
     },
     Reject(RejectOutcome),
     Hold(HoldOutcome),
@@ -61,6 +64,7 @@ enum JsRunOutcome {
         request: SeatRequest,
         changes: Vec<MiddlewareChange>,
         logs: Vec<LogEntry>,
+        facts: Vec<FactKey>,
     },
 }
 
@@ -117,6 +121,7 @@ struct EvalState {
     invocations: Vec<InvocationFrame>,
     plans: BTreeMap<u64, StoredPlan>,
     logs: Vec<LogEntry>,
+    facts: Vec<FactKey>,
     latched: Option<LatchedOutcome>,
     fault: Option<ChainError>,
 }
@@ -286,6 +291,7 @@ pub(super) fn evaluate_chain<H, E, F>(
     chain: &Chain,
     base: &SeatRequest,
     ctx_value: &Value,
+    facts: &mut dyn FactReader,
     limits: Limits,
     mut next: F,
 ) -> Result<EvalOutcome<H, E>, ChainError>
@@ -301,16 +307,19 @@ where
                 fields: resolved.fields,
                 notes: Vec::new(),
                 logs: Vec::new(),
+                facts: Vec::new(),
             }))),
             Err(error) => Ok(EvalOutcome::Refusal(RefusalOutcome {
                 error,
                 request: base.clone(),
                 changes: Vec::new(),
                 logs: Vec::new(),
+                facts: Vec::new(),
             })),
         };
     }
 
+    let lazy_props = facts.properties();
     let (to_host_tx, to_host_rx) = mpsc::sync_channel::<WorkerMsg>(0);
     let (to_worker_tx, to_worker_rx) = mpsc::sync_channel::<HostReply>(0);
     let mut handles: Vec<Option<H>> = Vec::new();
@@ -322,6 +331,7 @@ where
                 chain,
                 base,
                 ctx_value,
+                lazy_props,
                 limits,
                 to_host_tx.clone(),
                 to_worker_rx,
@@ -348,6 +358,15 @@ where
                             HostReply::Refusal { err_id, message }
                         }
                     };
+                    if to_worker_tx.send(reply).is_err() {
+                        break Err(fallback_chain_error(
+                            chain,
+                            "middleware evaluator stopped unexpectedly".to_owned(),
+                        ));
+                    }
+                }
+                Ok(WorkerMsg::Fact(fact)) => {
+                    let reply = HostReply::Fact(facts.read(&fact));
                     if to_worker_tx.send(reply).is_err() {
                         break Err(fallback_chain_error(
                             chain,
@@ -383,6 +402,7 @@ where
             fields,
             notes,
             logs,
+            facts,
         } => {
             let handle = handles
                 .get_mut(handle_id)
@@ -399,6 +419,7 @@ where
                 fields: *fields,
                 notes,
                 logs,
+                facts,
             })))
         }
         JsRunOutcome::Reject(rejected) => Ok(EvalOutcome::Reject(rejected)),
@@ -408,6 +429,7 @@ where
             request,
             changes,
             logs,
+            facts,
         } => {
             let error = refusals
                 .get_mut(err_id)
@@ -420,6 +442,7 @@ where
                 request,
                 changes,
                 logs,
+                facts,
             }))
         }
     }
@@ -635,6 +658,125 @@ fn latched_to_js_value(outcome: &LatchedOutcome) -> Value {
             }
         }),
     }
+}
+
+fn read_fact_js<'js>(
+    ctx: &Ctx<'js>,
+    state: &Rc<RefCell<EvalState>>,
+    heap: &Rc<Heap>,
+    interrupted: &Rc<Cell<bool>>,
+    to_host: &Rc<SyncSender<WorkerMsg>>,
+    to_worker: &Rc<Receiver<HostReply>>,
+    fact: FactKey,
+) -> rquickjs::Result<Object<'js>> {
+    {
+        let mut held = state.borrow_mut();
+        if held.fault.is_some() || record_cap_if_hit(&mut held, heap, interrupted, None) {
+            return status_fault(ctx, false);
+        }
+        if held.latched.is_some() {
+            return status_simple(ctx, "latched");
+        }
+    }
+
+    if to_host
+        .send(WorkerMsg::Fact(Box::new(fact.clone())))
+        .is_err()
+    {
+        let mut held = state.borrow_mut();
+        let (stem, file) = held.current_target();
+        held.fault.get_or_insert(ChainError {
+            stem,
+            file,
+            location: None,
+            message: "fact channel closed".to_owned(),
+        });
+        return status_fault(ctx, false);
+    }
+
+    let reply = match to_worker.recv() {
+        Ok(HostReply::Fact(result)) => result,
+        Ok(_) | Err(_) => {
+            let mut held = state.borrow_mut();
+            let (stem, file) = held.current_target();
+            held.fault.get_or_insert(ChainError {
+                stem,
+                file,
+                location: None,
+                message: "fact channel closed".to_owned(),
+            });
+            return status_fault(ctx, false);
+        }
+    };
+
+    {
+        let mut held = state.borrow_mut();
+        if held.fault.is_some() || record_cap_if_hit(&mut held, heap, interrupted, None) {
+            return status_fault(ctx, false);
+        }
+    }
+
+    let (canonical_fact, value) = match reply {
+        Ok(pair) => pair,
+        Err(message) => {
+            let mut held = state.borrow_mut();
+            let (stem, file) = held.current_target();
+            held.fault.get_or_insert(ChainError {
+                stem,
+                file,
+                location: None,
+                message,
+            });
+            return status_fault(ctx, true);
+        }
+    };
+
+    {
+        let mut held = state.borrow_mut();
+        if !held.facts.contains(&canonical_fact) {
+            if !heap.hold(canonical_fact.heap_bytes()) {
+                record_cap_if_hit(&mut held, heap, interrupted, None);
+                return status_fault(ctx, false);
+            }
+            held.facts.push(canonical_fact.clone());
+        }
+    }
+
+    let js_val = match json_value(ctx, Some(&value)).catch(ctx) {
+        Ok(js) => js,
+        Err(caught) => {
+            let mut held = state.borrow_mut();
+            if record_cap_if_hit(&mut held, heap, interrupted, None) {
+                return status_fault(ctx, false);
+            }
+            let display = held.display.clone();
+            let (stem, file) = held.current_target();
+            drop(held);
+            let (message, location) = extract_caught(ctx, caught, &display, heap);
+            state.borrow_mut().fault.get_or_insert(ChainError {
+                stem,
+                file,
+                location,
+                message,
+            });
+            return status_fault(ctx, false);
+        }
+    };
+
+    let obj = Object::new(ctx.clone())?;
+    obj.set("status", "ok")?;
+    obj.set("value", js_val)?;
+    if let FactKey::Reading {
+        key,
+        provider,
+        account,
+    } = canonical_fact
+    {
+        obj.set("key", key)?;
+        obj.set("provider", provider)?;
+        obj.set("account", account)?;
+    }
+    Ok(obj)
 }
 
 fn install_eval_prelude<'js>(
@@ -1202,8 +1344,64 @@ fn install_eval_prelude<'js>(
                     obj.set("plan", plan_js)?;
                     Ok(obj)
                 }
+                HostReply::Fact(_) => {
+                    let mut held = state.borrow_mut();
+                    let (stem, file) = held.target_for_invocation(inv_id);
+                    held.fault.get_or_insert(ChainError {
+                        stem,
+                        file,
+                        location: None,
+                        message: "unexpected fact reply for resolver call".to_owned(),
+                    });
+                    status_fault(&ctx, false)
+                }
             }
         })?
+    })?;
+
+    host.set("readProperty", {
+        let state = Rc::clone(state);
+        let heap = Rc::clone(heap);
+        let interrupted = Rc::clone(interrupted);
+        let to_host = Rc::clone(to_host);
+        let to_worker = Rc::clone(to_worker);
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, name: String| {
+            read_fact_js(
+                &ctx,
+                &state,
+                &heap,
+                &interrupted,
+                &to_host,
+                &to_worker,
+                FactKey::Property(name),
+            )
+        })?
+    })?;
+
+    host.set("readReading", {
+        let state = Rc::clone(state);
+        let heap = Rc::clone(heap);
+        let interrupted = Rc::clone(interrupted);
+        let to_host = Rc::clone(to_host);
+        let to_worker = Rc::clone(to_worker);
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, key: String, provider: Option<String>, account: Option<String>| {
+                read_fact_js(
+                    &ctx,
+                    &state,
+                    &heap,
+                    &interrupted,
+                    &to_host,
+                    &to_worker,
+                    FactKey::Reading {
+                        key,
+                        provider,
+                        account,
+                    },
+                )
+            },
+        )?
     })?;
 
     host.set("addNote", {
@@ -1568,6 +1766,7 @@ fn run_worker(
     chain: &Chain,
     base: &SeatRequest,
     ctx_value: &Value,
+    lazy_props: &'static [&'static str],
     limits: Limits,
     to_host_tx: SyncSender<WorkerMsg>,
     to_worker_rx: Receiver<HostReply>,
@@ -1594,6 +1793,7 @@ fn run_worker(
         invocations: Vec::new(),
         plans: BTreeMap::new(),
         logs: Vec::new(),
+        facts: Vec::new(),
         latched: None,
         fault: None,
     }));
@@ -1898,7 +2098,30 @@ fn run_worker(
                 }
             })?;
 
-        let result_obj: Object = match run_chain.call((middlewares, base_js, ctx_js)).catch(&ctx) {
+        let lazy_props_js = (|| -> rquickjs::Result<Array<'_>> {
+            let arr = Array::new(ctx.clone())?;
+            for (idx, prop) in lazy_props.iter().enumerate() {
+                arr.set(idx, *prop)?;
+            }
+            Ok(arr)
+        })()
+        .catch(&ctx)
+        .map_err(|caught| {
+            let (stem, file) = state.borrow().current_target();
+            let display = state.borrow().display.clone();
+            let (message, location) = extract_caught(&ctx, caught, &display, &heap);
+            ChainError {
+                stem,
+                file,
+                location,
+                message,
+            }
+        })?;
+
+        let result_obj: Object = match run_chain
+            .call((middlewares, base_js, ctx_js, lazy_props_js))
+            .catch(&ctx)
+        {
             Ok(obj) => obj,
             Err(caught) => {
                 let (stem, file) = state.borrow().current_target();
@@ -1973,6 +2196,7 @@ fn run_worker(
     let chain_return = chain_return?;
     let mut final_state = state.borrow_mut();
     let logs = std::mem::take(&mut final_state.logs);
+    let facts = std::mem::take(&mut final_state.facts);
     match chain_return {
         ChainReturn::Plan(plan_id) => {
             let Some(plan) = final_state.plans.remove(&plan_id) else {
@@ -1987,6 +2211,7 @@ fn run_worker(
                 fields: plan.fields,
                 notes: plan.notes,
                 logs,
+                facts,
             })
         }
         ChainReturn::Latched => match final_state.latched.take() {
@@ -2001,6 +2226,7 @@ fn run_worker(
                 reason,
                 fixes,
                 logs,
+                facts,
             })),
             Some(LatchedOutcome::Hold {
                 stem,
@@ -2013,6 +2239,7 @@ fn run_worker(
                 reason,
                 key,
                 logs,
+                facts,
             })),
             Some(LatchedOutcome::Refusal {
                 err_id,
@@ -2024,6 +2251,7 @@ fn run_worker(
                 request,
                 changes,
                 logs,
+                facts,
             }),
             None => Err(fallback_chain_error(
                 chain,

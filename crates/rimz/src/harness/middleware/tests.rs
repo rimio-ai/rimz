@@ -83,7 +83,7 @@ fn empty_chain_reads_no_files_and_forwards_outcome() {
     let base = SeatRequest::for_profile("claude");
     let non_send_handle = Rc::new(Cell::new(7usize));
     let outcome = chain
-        .evaluate(&base, &sample_ctx(), |req| {
+        .evaluate(&base, &sample_ctx(), &mut (), |req| {
             non_send_handle.set(non_send_handle.get() + 1);
             Ok::<_, String>(ResolvedPlan {
                 fields: sample_fields(req),
@@ -100,7 +100,7 @@ fn empty_chain_reads_no_files_and_forwards_outcome() {
     assert!(plan.logs.is_empty());
 
     let refused = chain
-        .evaluate(&base, &sample_ctx(), |_| {
+        .evaluate(&base, &sample_ctx(), &mut (), |_| {
             Err::<ResolvedPlan<()>, _>("resolver refused")
         })
         .unwrap();
@@ -142,7 +142,9 @@ fn chain_order_is_outermost_first() {
 
     let chain = Chain::load(tmp.path(), &stems(&["outer", "inner"])).unwrap();
     let base = SeatRequest::for_profile("claude");
-    let outcome = chain.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+    let outcome = chain
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .unwrap();
     let EvalOutcome::Plan(plan) = outcome else {
         panic!("expected plan, got {outcome:?}");
     };
@@ -199,7 +201,7 @@ fn helpers_and_frozen_plan_shape_work() {
     let chain = Chain::load(tmp.path(), &stems(&["inspect"])).unwrap();
     let base = SeatRequest::for_profile("claude");
     let outcome = chain
-        .evaluate(&base, &sample_ctx(), |req| {
+        .evaluate(&base, &sample_ctx(), &mut (), |req| {
             let mut fields = sample_fields(req);
             fields.passes = vec![
                 PlanPass {
@@ -260,7 +262,7 @@ fn plan_readiness_no_and_unknown_wire_shapes() {
     let chain = Chain::load(tmp.path(), &stems(&["check_ready"])).unwrap();
     let base = SeatRequest::for_profile("claude");
     let outcome = chain
-        .evaluate(&base, &sample_ctx(), |req| {
+        .evaluate(&base, &sample_ctx(), &mut (), |req| {
             let mut fields = sample_fields(req);
             match req.account.as_ref().map(|login| login.as_str()) {
                 Some("spent") => {
@@ -303,7 +305,7 @@ fn reject_and_hold_outcomes_carry_metadata() {
     let base = SeatRequest::for_profile("claude");
     let reject_chain = Chain::load(tmp.path(), &stems(&["rejector"])).unwrap();
     let outcome = reject_chain
-        .evaluate(&base, &sample_ctx(), ok_next)
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
         .unwrap();
     let EvalOutcome::Reject(rejected) = outcome else {
         panic!("expected reject, got {outcome:?}");
@@ -317,7 +319,9 @@ fn reject_and_hold_outcomes_carry_metadata() {
     );
 
     let hold_chain = Chain::load(tmp.path(), &stems(&["holder"])).unwrap();
-    let outcome = hold_chain.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+    let outcome = hold_chain
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .unwrap();
     let EvalOutcome::Hold(held) = outcome else {
         panic!("expected hold, got {outcome:?}");
     };
@@ -413,7 +417,9 @@ fn inner_reject_hold_and_refusal_survive_outer_try_catch_and_attempt_takes_them(
 
     for outer in ["swallow_return_undef", "swallow_return_plan"] {
         let chain = Chain::load(tmp.path(), &stems(&[outer, "inner_reject"])).unwrap();
-        let outcome = chain.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+        let outcome = chain
+            .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+            .unwrap();
         let EvalOutcome::Reject(rejected) = outcome else {
             panic!("{outer}: expected reject to survive try/catch, got {outcome:?}");
         };
@@ -421,7 +427,9 @@ fn inner_reject_hold_and_refusal_survive_outer_try_catch_and_attempt_takes_them(
         assert_eq!(rejected.reason, "blocked by policy");
 
         let hold_chain = Chain::load(tmp.path(), &stems(&[outer, "inner_hold"])).unwrap();
-        let outcome = hold_chain.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+        let outcome = hold_chain
+            .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+            .unwrap();
         let EvalOutcome::Hold(held) = outcome else {
             panic!("{outer}: expected hold to survive try/catch, got {outcome:?}");
         };
@@ -431,7 +439,7 @@ fn inner_reject_hold_and_refusal_survive_outer_try_catch_and_attempt_takes_them(
 
     let refusal_chain = Chain::load(tmp.path(), &stems(&["swallow_return_plan"])).unwrap();
     let outcome = refusal_chain
-        .evaluate(&base, &sample_ctx(), |req| {
+        .evaluate(&base, &sample_ctx(), &mut (), |req| {
             if req.model.as_deref() == Some("bad") {
                 return Err("resolver said no");
             }
@@ -451,7 +459,7 @@ fn inner_reject_hold_and_refusal_survive_outer_try_catch_and_attempt_takes_them(
 
     let balancer = Chain::load(tmp.path(), &stems(&["attempt_balancer", "inner_mixed"])).unwrap();
     let outcome = balancer
-        .evaluate(&base, &sample_ctx(), |req| {
+        .evaluate(&base, &sample_ctx(), &mut (), |req| {
             if req.model.as_deref() == Some("refuse-me") {
                 return Err("model refused by resolver");
             }
@@ -495,7 +503,7 @@ fn refusal_attributes_every_middleware_that_changed_refused_request() {
 
     let unchanged_chain = Chain::load(tmp.path(), &stems(&["pass"])).unwrap();
     let outcome = unchanged_chain
-        .evaluate(&base, &sample_ctx(), |_| {
+        .evaluate(&base, &sample_ctx(), &mut (), |_| {
             Err::<ResolvedPlan<()>, _>("base refused")
         })
         .unwrap();
@@ -507,7 +515,7 @@ fn refusal_attributes_every_middleware_that_changed_refused_request() {
 
     let chain = Chain::load(tmp.path(), &stems(&["set_model", "pass", "set_account"])).unwrap();
     let outcome = chain
-        .evaluate(&base, &sample_ctx(), |req| {
+        .evaluate(&base, &sample_ctx(), &mut (), |req| {
             if req.effort.as_deref() == Some("low") {
                 return Err("dropped candidate refusal");
             }
@@ -574,7 +582,7 @@ fn script_fault_survives_outer_try_catch_and_attempt() {
     for outer in ["outer_catch", "outer_attempt"] {
         let throw_chain = Chain::load(tmp.path(), &stems(&[outer, "inner_throw"])).unwrap();
         let err = throw_chain
-            .evaluate(&base, &sample_ctx(), ok_next)
+            .evaluate(&base, &sample_ctx(), &mut (), ok_next)
             .expect_err("inner throw must survive outer catch/attempt");
         let rendered = err.to_string();
         assert!(rendered.contains("inner_throw.js"), "{rendered}");
@@ -583,7 +591,7 @@ fn script_fault_survives_outer_try_catch_and_attempt() {
 
         let decode_chain = Chain::load(tmp.path(), &stems(&[outer, "inner_decode_error"])).unwrap();
         let err = decode_chain
-            .evaluate(&base, &sample_ctx(), ok_next)
+            .evaluate(&base, &sample_ctx(), &mut (), ok_next)
             .expect_err("decode error must survive outer catch/attempt");
         let rendered = err.to_string();
         assert!(rendered.contains("inner_decode_error.js"), "{rendered}");
@@ -666,7 +674,7 @@ fn returning_another_invocations_plan_or_fake_object_is_chain_error() {
     ] {
         let chain = Chain::load(tmp.path(), &stems(&chain_stems)).unwrap();
         let err = chain
-            .evaluate(&base, &sample_ctx(), ok_next)
+            .evaluate(&base, &sample_ctx(), &mut (), ok_next)
             .expect_err("invalid plan return must fail");
         let rendered = err.to_string();
         assert!(rendered.contains(offender), "{rendered}");
@@ -691,7 +699,9 @@ fn note_on_dropped_candidate_is_absent_from_accepted_plan() {
 
     let chain = Chain::load(tmp.path(), &stems(&["pick"])).unwrap();
     let base = SeatRequest::for_profile("claude");
-    let outcome = chain.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+    let outcome = chain
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .unwrap();
     let EvalOutcome::Plan(plan) = outcome else {
         panic!("expected plan, got {outcome:?}");
     };
@@ -793,7 +803,7 @@ fn purity_promise_clock_random_and_weak_collections_are_refused() {
         "random_mw",
     ] {
         let chain = Chain::load(tmp.path(), &stems(&[name])).unwrap();
-        let Err(err) = chain.evaluate(&base, &sample_ctx(), ok_next) else {
+        let Err(err) = chain.evaluate(&base, &sample_ctx(), &mut (), ok_next) else {
             panic!("{name} must be refused");
         };
         let rendered = err.to_string();
@@ -801,7 +811,9 @@ fn purity_promise_clock_random_and_weak_collections_are_refused() {
     }
 
     let ok_chain = Chain::load(tmp.path(), &stems(&["zoned_date_ok"])).unwrap();
-    let outcome = ok_chain.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+    let outcome = ok_chain
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .unwrap();
     assert!(matches!(outcome, EvalOutcome::Plan(_)));
 }
 
@@ -876,12 +888,14 @@ fn heap_cap_wall_limit_and_next_call_cap_fail_naming_file() {
     let base = SeatRequest::for_profile("claude");
 
     let passthrough = Chain::load(tmp.path(), &stems(&["passthrough"])).unwrap();
-    let outcome = passthrough.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+    let outcome = passthrough
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .unwrap();
     assert!(matches!(outcome, EvalOutcome::Plan(_)));
 
     let oom_chain = Chain::load(tmp.path(), &stems(&["oom"])).unwrap();
     let oom_err = oom_chain
-        .evaluate(&base, &sample_ctx(), ok_next)
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
         .expect_err("heap cap must fail even if caught");
     assert!(oom_err.to_string().contains("oom.js"), "{oom_err}");
     assert!(oom_err.to_string().contains("memory limit"), "{oom_err}");
@@ -892,8 +906,15 @@ fn heap_cap_wall_limit_and_next_call_cap_fail_naming_file() {
     };
 
     let spin_chain = Chain::load(tmp.path(), &stems(&["spin"])).unwrap();
-    let spin_err = engine::evaluate_chain(&spin_chain, &base, &sample_ctx(), short_wall, ok_next)
-        .expect_err("JS spin loop must hit wall limit");
+    let spin_err = engine::evaluate_chain(
+        &spin_chain,
+        &base,
+        &sample_ctx(),
+        &mut (),
+        short_wall,
+        ok_next,
+    )
+    .expect_err("JS spin loop must hit wall limit");
     assert!(spin_err.to_string().contains("spin.js"), "{spin_err}");
     assert!(
         spin_err.to_string().contains("wall-time limit"),
@@ -901,10 +922,17 @@ fn heap_cap_wall_limit_and_next_call_cap_fail_naming_file() {
     );
 
     let slow_chain = Chain::load(tmp.path(), &stems(&["slow_next"])).unwrap();
-    let slow_err = engine::evaluate_chain(&slow_chain, &base, &sample_ctx(), short_wall, |req| {
-        std::thread::sleep(Duration::from_millis(60));
-        ok_next(req)
-    })
+    let slow_err = engine::evaluate_chain(
+        &slow_chain,
+        &base,
+        &sample_ctx(),
+        &mut (),
+        short_wall,
+        |req| {
+            std::thread::sleep(Duration::from_millis(60));
+            ok_next(req)
+        },
+    )
     .expect_err("host time inside next must count toward wall limit");
     assert!(slow_err.to_string().contains("slow_next.js"), "{slow_err}");
     assert!(
@@ -915,7 +943,7 @@ fn heap_cap_wall_limit_and_next_call_cap_fail_naming_file() {
     let sixteen = Chain::load(tmp.path(), &stems(&["sixteen"])).unwrap();
     let mut sixteen_calls = 0usize;
     let outcome = sixteen
-        .evaluate(&base, &sample_ctx(), |req| {
+        .evaluate(&base, &sample_ctx(), &mut (), |req| {
             sixteen_calls += 1;
             ok_next(req)
         })
@@ -926,7 +954,7 @@ fn heap_cap_wall_limit_and_next_call_cap_fail_naming_file() {
     let seventeen = Chain::load(tmp.path(), &stems(&["seventeen"])).unwrap();
     let mut seventeen_calls = 0usize;
     let seventeen_err = seventeen
-        .evaluate(&base, &sample_ctx(), |req| {
+        .evaluate(&base, &sample_ctx(), &mut (), |req| {
             seventeen_calls += 1;
             ok_next(req)
         })
@@ -1031,7 +1059,9 @@ fn imports_confined_symlinks_checked_dynamic_import_refused_and_snapshot_cached(
     )
     .unwrap();
     fs::remove_file(mw_dir.join("good.js")).unwrap();
-    let outcome = good.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+    let outcome = good
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .unwrap();
     let EvalOutcome::Plan(plan) = outcome else {
         panic!("expected cached snapshot plan, got {outcome:?}");
     };
@@ -1065,7 +1095,7 @@ fn imports_confined_symlinks_checked_dynamic_import_refused_and_snapshot_cached(
 
     for dyn_name in ["dyn_return", "dyn_swallowed"] {
         let chain = Chain::load(&mw_dir, &stems(&[dyn_name])).unwrap();
-        let Err(err) = chain.evaluate(&base, &sample_ctx(), ok_next) else {
+        let Err(err) = chain.evaluate(&base, &sample_ctx(), &mut (), ok_next) else {
             panic!("{dyn_name} must refuse dynamic import");
         };
         assert!(err.to_string().contains(&format!("{dyn_name}.js")), "{err}");
@@ -1090,10 +1120,16 @@ fn module_state_does_not_carry_from_seat_zero_to_seat_one() {
     let chain = Chain::load(tmp.path(), &stems(&["stateful"])).unwrap();
     let base = SeatRequest::for_profile("claude");
 
-    let EvalOutcome::Plan(seat0) = chain.evaluate(&base, &sample_ctx(), ok_next).unwrap() else {
+    let EvalOutcome::Plan(seat0) = chain
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .unwrap()
+    else {
         panic!("expected seat 0 plan");
     };
-    let EvalOutcome::Plan(seat1) = chain.evaluate(&base, &sample_ctx(), ok_next).unwrap() else {
+    let EvalOutcome::Plan(seat1) = chain
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .unwrap()
+    else {
         panic!("expected seat 1 plan");
     };
     assert_eq!(seat0.request.max_turns, Some(1));
@@ -1251,7 +1287,7 @@ fn invalid_helper_arguments_and_top_level_restrictions_fail_cleanly() {
         "bad_attempt_arg",
     ] {
         let chain = Chain::load(tmp.path(), &stems(&[bad])).unwrap();
-        let Err(err) = chain.evaluate(&base, &sample_ctx(), ok_next) else {
+        let Err(err) = chain.evaluate(&base, &sample_ctx(), &mut (), ok_next) else {
             panic!("{bad} must fail");
         };
         assert!(err.to_string().contains(&format!("{bad}.js")), "{err}");
@@ -1262,7 +1298,9 @@ fn invalid_helper_arguments_and_top_level_restrictions_fail_cleanly() {
         &stems(&["swallow_then_attempt", "inner_reject"]),
     )
     .unwrap();
-    let outcome = steal_chain.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+    let outcome = steal_chain
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .unwrap();
     let EvalOutcome::Reject(rejected) = outcome else {
         panic!("pre-latched reject must not be stolen by later attempt, got {outcome:?}");
     };
@@ -1286,7 +1324,7 @@ fn invalid_helper_arguments_and_top_level_restrictions_fail_cleanly() {
     fs::remove_file(tmp.path().join("helpers/link.js")).unwrap();
     fs::remove_file(tmp.path().join("helpers/real.js")).unwrap();
     let EvalOutcome::Plan(plan) = internal_link
-        .evaluate(&base, &sample_ctx(), ok_next)
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
         .unwrap()
     else {
         panic!("internal symlink must evaluate from cached snapshot");
@@ -1313,7 +1351,7 @@ fn bootstrap_and_passthrough_heap_have_fourfold_headroom_under_default_cap() {
             memory: mid,
             ..Limits::DEFAULT
         };
-        if engine::evaluate_chain(&chain, &base, &sample_ctx(), limits, ok_next).is_ok() {
+        if engine::evaluate_chain(&chain, &base, &sample_ctx(), &mut (), limits, ok_next).is_ok() {
             hi = mid;
         } else {
             lo = mid + 1;
@@ -1350,14 +1388,14 @@ fn unbounded_recursion_returns_chain_error_without_aborting() {
 
     let chain = Chain::load(tmp.path(), &stems(&["recurse"])).unwrap();
     let err = chain
-        .evaluate(&base, &sample_ctx(), ok_next)
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
         .expect_err("unbounded recursion must return a chain error");
     assert!(err.to_string().contains("recurse.js"), "{err}");
     assert!(err.message.to_ascii_lowercase().contains("stack"), "{err}");
 
     let attempt_chain = Chain::load(tmp.path(), &stems(&["recurse_attempt"])).unwrap();
     let attempt_err = attempt_chain
-        .evaluate(&base, &sample_ctx(), ok_next)
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
         .expect_err("unbounded recursion through attempt must return a chain error");
     assert!(
         attempt_err.to_string().contains("recurse_attempt.js"),
@@ -1427,7 +1465,7 @@ fn async_callback_or_middleware_over_latched_outcome_fails_as_promise_error() {
 
     let attempt_refusal = Chain::load(tmp.path(), &stems(&["attempt_async"])).unwrap();
     let err = attempt_refusal
-        .evaluate(&base, &sample_ctx(), |_| {
+        .evaluate(&base, &sample_ctx(), &mut (), |_| {
             Err::<ResolvedPlan<String>, _>("resolver refused")
         })
         .expect_err("async attempt over refusal must fail as chain error");
@@ -1437,21 +1475,21 @@ fn async_callback_or_middleware_over_latched_outcome_fails_as_promise_error() {
     let attempt_reject =
         Chain::load(tmp.path(), &stems(&["attempt_async", "inner_reject"])).unwrap();
     let err = attempt_reject
-        .evaluate(&base, &sample_ctx(), ok_next)
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
         .expect_err("async attempt over inner reject must fail as chain error");
     assert!(err.to_string().contains("attempt_async.js"), "{err}");
     assert!(err.to_string().contains("promise"), "{err}");
 
     let async_hold = Chain::load(tmp.path(), &stems(&["async_outer", "inner_hold"])).unwrap();
     let err = async_hold
-        .evaluate(&base, &sample_ctx(), ok_next)
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
         .expect_err("async middleware over inner hold must fail as chain error");
     assert!(err.to_string().contains("async_outer.js"), "{err}");
     assert!(err.to_string().contains("promise"), "{err}");
 
     let async_refusal = Chain::load(tmp.path(), &stems(&["async_outer"])).unwrap();
     let err = async_refusal
-        .evaluate(&base, &sample_ctx(), |_| {
+        .evaluate(&base, &sample_ctx(), &mut (), |_| {
             Err::<ResolvedPlan<String>, _>("resolver refused")
         })
         .expect_err("async middleware over refusal must fail as chain error");
@@ -1461,7 +1499,7 @@ fn async_callback_or_middleware_over_latched_outcome_fails_as_promise_error() {
     let thenable_reject =
         Chain::load(tmp.path(), &stems(&["thenable_outer", "inner_reject"])).unwrap();
     let err = thenable_reject
-        .evaluate(&base, &sample_ctx(), ok_next)
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
         .expect_err("thenable returned over inner reject must fail as chain error");
     assert!(err.to_string().contains("thenable_outer.js"), "{err}");
     assert!(err.to_string().contains("promise"), "{err}");
@@ -1568,7 +1606,7 @@ fn invalid_next_request_field_types_fail_as_chain_errors() {
     for (stem, _, expected_parts) in cases {
         let chain = Chain::load(tmp.path(), &stems(&[stem])).unwrap();
         let err = chain
-            .evaluate(&base, &sample_ctx(), ok_next)
+            .evaluate(&base, &sample_ctx(), &mut (), ok_next)
             .expect_err(&format!("{stem} must fail request decode as chain error"));
         let rendered = err.to_string();
         assert!(rendered.contains(&format!("{stem}.js")), "{rendered}");
@@ -1582,20 +1620,29 @@ fn invalid_next_request_field_types_fail_as_chain_errors() {
 
     for stem in ["sym_key", "proto_req"] {
         let chain = Chain::load(tmp.path(), &stems(&[stem])).unwrap();
-        let EvalOutcome::Plan(plan) = chain.evaluate(&base, &sample_ctx(), ok_next).unwrap() else {
+        let EvalOutcome::Plan(plan) = chain
+            .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+            .unwrap()
+        else {
             panic!("{stem} must succeed with stringify-ignored properties");
         };
         assert_eq!(plan.request, base);
     }
 
     let clear = Chain::load(tmp.path(), &stems(&["clear_account"])).unwrap();
-    let EvalOutcome::Plan(plan) = clear.evaluate(&base, &sample_ctx(), ok_next).unwrap() else {
+    let EvalOutcome::Plan(plan) = clear
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .unwrap()
+    else {
         panic!("clearing account with null must still succeed");
     };
     assert_eq!(plan.request.account, None);
 
     let big = Chain::load(tmp.path(), &stems(&["big_turns"])).unwrap();
-    let EvalOutcome::Plan(plan) = big.evaluate(&base, &sample_ctx(), ok_next).unwrap() else {
+    let EvalOutcome::Plan(plan) = big
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .unwrap()
+    else {
         panic!("large u32 maxTurns must succeed");
     };
     assert_eq!(plan.request.max_turns, Some(3_000_000_000));
@@ -1618,7 +1665,10 @@ fn blank_and_padded_model_or_effort_normalize_on_decode() {
     let base = SeatRequest::for_profile("claude");
 
     let blank = Chain::load(tmp.path(), &stems(&["blank_preset"])).unwrap();
-    let EvalOutcome::Plan(plan) = blank.evaluate(&base, &sample_ctx(), ok_next).unwrap() else {
+    let EvalOutcome::Plan(plan) = blank
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .unwrap()
+    else {
         panic!("blank preset must decode as unset");
     };
     assert_eq!(plan.request.model, None);
@@ -1626,7 +1676,7 @@ fn blank_and_padded_model_or_effort_normalize_on_decode() {
     assert!(changed_fields(&base, &plan.request).is_empty());
 
     let EvalOutcome::Refusal(refusal) = blank
-        .evaluate(&base, &sample_ctx(), |_| {
+        .evaluate(&base, &sample_ctx(), &mut (), |_| {
             Err::<ResolvedPlan<String>, _>("nope")
         })
         .unwrap()
@@ -1640,7 +1690,10 @@ fn blank_and_padded_model_or_effort_normalize_on_decode() {
     );
 
     let padded = Chain::load(tmp.path(), &stems(&["padded_preset"])).unwrap();
-    let EvalOutcome::Plan(plan) = padded.evaluate(&base, &sample_ctx(), ok_next).unwrap() else {
+    let EvalOutcome::Plan(plan) = padded
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .unwrap()
+    else {
         panic!("padded preset must decode cleanly");
     };
     assert_eq!(plan.request.model.as_deref(), Some("opus"));
@@ -1650,7 +1703,7 @@ fn blank_and_padded_model_or_effort_normalize_on_decode() {
     same_base.model = Some("opus".to_owned());
     same_base.effort = Some("high".to_owned());
     let EvalOutcome::Refusal(refusal) = padded
-        .evaluate(&same_base, &sample_ctx(), |_| {
+        .evaluate(&same_base, &sample_ctx(), &mut (), |_| {
             Err::<ResolvedPlan<String>, _>("nope")
         })
         .unwrap()
@@ -1662,4 +1715,516 @@ fn blank_and_padded_model_or_effort_normalize_on_decode() {
         "padded same model/effort must not blame middleware: {:?}",
         refusal.changes
     );
+}
+
+type FactResponder = Box<dyn FnMut(&FactKey) -> Result<(FactKey, Value), String>>;
+
+struct RecordingFacts {
+    props: &'static [&'static str],
+    calls: Vec<FactKey>,
+    responder: FactResponder,
+}
+
+impl RecordingFacts {
+    fn new(
+        props: &'static [&'static str],
+        mut responder: impl FnMut(&FactKey) -> Result<Value, String> + 'static,
+    ) -> Self {
+        Self::with_canonical(props, move |fact| {
+            responder(fact).map(|val| (fact.clone(), val))
+        })
+    }
+
+    fn with_canonical(
+        props: &'static [&'static str],
+        responder: impl FnMut(&FactKey) -> Result<(FactKey, Value), String> + 'static,
+    ) -> Self {
+        Self {
+            props,
+            calls: Vec::new(),
+            responder: Box::new(responder),
+        }
+    }
+}
+
+impl FactReader for RecordingFacts {
+    fn properties(&self) -> &'static [&'static str] {
+        self.props
+    }
+
+    fn read(&mut self, fact: &FactKey) -> Result<(FactKey, Value), String> {
+        self.calls.push(fact.clone());
+        (self.responder)(fact)
+    }
+}
+
+#[test]
+fn lazy_properties_do_not_fire_on_inspect_and_return_same_frozen_value() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "inspect_only.js",
+        r#"
+        export default function (req, ctx, next) {
+            if (!Object.isFrozen(ctx)) throw new Error("ctx not frozen");
+            if (!("machine" in ctx)) throw new Error("machine property missing");
+            if (Object.keys(ctx).includes("machine")) throw new Error("machine must be non-enumerable");
+            if (Object.keys(ctx).includes("reading")) throw new Error("reading must be non-enumerable");
+            const serialized = JSON.stringify(ctx);
+            if (serialized.includes("machine")) throw new Error("JSON.stringify serialized machine");
+            const spread = { ...ctx };
+            if ("machine" in spread) throw new Error("spread copied machine");
+            log(ctx);
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "outer.js",
+        r#"
+        export default function (req, ctx, next) {
+            const first = ctx.machine;
+            const second = ctx.machine;
+            if (first !== second) throw new Error("second touch returned different reference");
+            if (!Object.isFrozen(first) || !Object.isFrozen(first.pressure) || !Object.isFrozen(first.pressure.cpu)) {
+                throw new Error("machine fact not deeply frozen");
+            }
+            let threwWrite = false;
+            try { ctx.machine = {}; } catch { threwWrite = true; }
+            if (!threwWrite) throw new Error("ctx.machine was writable");
+            let threwNested = false;
+            try { first.pressure.cpu.avg10 = 99; } catch { threwNested = true; }
+            if (!threwNested) throw new Error("nested machine field was writable");
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "inner.js",
+        r#"
+        export default function (req, ctx, next) {
+            if (ctx.machine.pressure.cpu.avg10 !== 1.5) {
+                throw new Error("unexpected avg10: " + ctx.machine.pressure.cpu.avg10);
+            }
+            return next(req);
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+    let inspect_chain = Chain::load(tmp.path(), &stems(&["inspect_only"])).unwrap();
+    let mut inspect_facts = RecordingFacts::new(&["machine"], |_| {
+        panic!("lazy property must not fire when untouched or inspected")
+    });
+    let EvalOutcome::Plan(plan) = inspect_chain
+        .evaluate(&base, &sample_ctx(), &mut inspect_facts, ok_next)
+        .unwrap()
+    else {
+        panic!("expected plan");
+    };
+    assert!(inspect_facts.calls.is_empty());
+    assert!(plan.facts.is_empty());
+
+    let touch_chain = Chain::load(tmp.path(), &stems(&["outer", "inner"])).unwrap();
+    let mut touch_facts = RecordingFacts::new(&["machine"], |fact| match fact {
+        FactKey::Property(name) if name == "machine" => Ok(json!({
+            "pressure": { "cpu": { "avg10": 1.5, "avg60": 2.0 }, "io": null, "memory": null },
+            "memory_available_bytes": 1024,
+            "disk_free_bytes": 2048,
+        })),
+        other => Err(format!("unexpected fact {other:?}")),
+    });
+    let EvalOutcome::Plan(plan) = touch_chain
+        .evaluate(&base, &sample_ctx(), &mut touch_facts, ok_next)
+        .unwrap()
+    else {
+        panic!("expected plan");
+    };
+    assert_eq!(
+        touch_facts.calls,
+        vec![FactKey::Property("machine".to_owned())]
+    );
+    assert_eq!(plan.facts, vec![FactKey::Property("machine".to_owned())]);
+}
+
+#[test]
+fn ctx_reading_is_frozen_caches_distinct_tuples_and_validates_arguments() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "readings.js",
+        r#"
+        export default function (req, ctx, next) {
+            if (typeof ctx.reading !== "function") throw new Error("ctx.reading missing");
+            if (!Object.isFrozen(ctx.reading)) throw new Error("ctx.reading not frozen");
+            let threwMutate = false;
+            try { ctx.reading.extra = 1; } catch { threwMutate = true; }
+            if (!threwMutate) throw new Error("ctx.reading accepted extra property");
+
+            const r1 = ctx.reading("ci");
+            const r2 = ctx.reading("ci", {});
+            const r3 = ctx.reading("ci", { provider: undefined, account: undefined });
+            const r4 = ctx.reading("ci", { provider: "claude", account: "work" });
+            if (r1 !== "passed" || r2 !== "passed" || r3 !== "passed" || r4 !== "passed") {
+                throw new Error("unexpected ci readings");
+            }
+            const c1 = ctx.reading("ci [main]", { provider: "claude" });
+            const c2 = ctx.reading("ci[main]");
+            if (c1 !== "failed" || c2 !== "failed") {
+                throw new Error("unexpected canonical branch readings");
+            }
+            const w1 = ctx.reading("window.5h.left", { provider: "claude" });
+            const w2 = ctx.reading("window.5h.left", { provider: "claude", account: "work" });
+            const w3 = ctx.reading("window.5h.left", { provider: "claude", account: "work" });
+            const missing = ctx.reading("pr");
+            const missingAgain = ctx.reading("pr");
+            if (w1 !== "80" || w2 !== "25" || w3 !== "25" || missing !== null || missingAgain !== null) {
+                throw new Error("unexpected readings");
+            }
+
+            for (const bad of [
+                () => ctx.reading(123),
+                () => ctx.reading("ci", null),
+                () => ctx.reading("ci", []),
+                () => ctx.reading("ci", { bogus: "x" }),
+                () => ctx.reading("ci", { provider: 42 }),
+                () => ctx.reading("ci", { account: false }),
+            ]) {
+                let caught = false;
+                try { bad(); } catch (err) {
+                    if (err instanceof TypeError) caught = true;
+                }
+                if (!caught) throw new Error("expected TypeError for bad reading args");
+            }
+            return next(req);
+        }
+        "#,
+    );
+
+    let chain = Chain::load(tmp.path(), &stems(&["readings"])).unwrap();
+    let base = SeatRequest::for_profile("claude");
+    let mut facts = RecordingFacts::with_canonical(&[], |fact| match fact {
+        FactKey::Reading {
+            key,
+            provider,
+            account,
+        } => match (key.as_str(), provider.as_deref(), account.as_deref()) {
+            ("ci", None, None) => Ok((fact.clone(), json!("passed"))),
+            ("ci [main]", None, None) => Ok((
+                FactKey::Reading {
+                    key: "ci[main]".to_owned(),
+                    provider: None,
+                    account: None,
+                },
+                json!("failed"),
+            )),
+            ("window.5h.left", Some("claude"), None) => Ok((fact.clone(), json!("80"))),
+            ("window.5h.left", Some("claude"), Some("work")) => Ok((fact.clone(), json!("25"))),
+            ("pr", None, None) => Ok((fact.clone(), Value::Null)),
+            _ => Err(format!("unexpected reading {fact:?}")),
+        },
+        other => Err(format!("unexpected fact {other:?}")),
+    });
+    let EvalOutcome::Plan(plan) = chain
+        .evaluate(&base, &sample_ctx(), &mut facts, ok_next)
+        .unwrap()
+    else {
+        panic!("expected plan");
+    };
+    let expected_calls = vec![
+        FactKey::Reading {
+            key: "ci".to_owned(),
+            provider: None,
+            account: None,
+        },
+        FactKey::Reading {
+            key: "ci [main]".to_owned(),
+            provider: None,
+            account: None,
+        },
+        FactKey::Reading {
+            key: "window.5h.left".to_owned(),
+            provider: Some("claude".to_owned()),
+            account: None,
+        },
+        FactKey::Reading {
+            key: "window.5h.left".to_owned(),
+            provider: Some("claude".to_owned()),
+            account: Some("work".to_owned()),
+        },
+        FactKey::Reading {
+            key: "pr".to_owned(),
+            provider: None,
+            account: None,
+        },
+    ];
+    let expected_trace = vec![
+        FactKey::Reading {
+            key: "ci".to_owned(),
+            provider: None,
+            account: None,
+        },
+        FactKey::Reading {
+            key: "ci[main]".to_owned(),
+            provider: None,
+            account: None,
+        },
+        FactKey::Reading {
+            key: "window.5h.left".to_owned(),
+            provider: Some("claude".to_owned()),
+            account: None,
+        },
+        FactKey::Reading {
+            key: "window.5h.left".to_owned(),
+            provider: Some("claude".to_owned()),
+            account: Some("work".to_owned()),
+        },
+        FactKey::Reading {
+            key: "pr".to_owned(),
+            provider: None,
+            account: None,
+        },
+    ];
+    assert_eq!(facts.calls, expected_calls);
+    assert_eq!(plan.facts, expected_trace);
+}
+
+#[test]
+fn fact_trace_records_touch_order_once_across_all_four_outcomes_and_empty_chain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let touch_snippet = r#"
+        void ctx.reading("team.stage");
+        void ctx.machine;
+        void ctx.reading("window.5h.left", { provider: "claude", account: "work" });
+        void ctx.machine;
+        void ctx.reading("team.stage");
+    "#;
+    write_file(
+        tmp.path(),
+        "plan.js",
+        &format!("export default (req, ctx, next) => {{ {touch_snippet} return next(req); }};\n"),
+    );
+    write_file(
+        tmp.path(),
+        "reject.js",
+        &format!(
+            "export default (req, ctx, next) => {{ {touch_snippet} return reject('nope'); }};\n"
+        ),
+    );
+    write_file(
+        tmp.path(),
+        "hold.js",
+        &format!(
+            "export default (req, ctx, next) => {{ {touch_snippet} return hold('wait', {{ key: 'k' }}); }};\n"
+        ),
+    );
+    write_file(
+        tmp.path(),
+        "refusal.js",
+        &format!("export default (req, ctx, next) => {{ {touch_snippet} return next(req); }};\n"),
+    );
+
+    let expected = vec![
+        FactKey::Reading {
+            key: "team.stage".to_owned(),
+            provider: None,
+            account: None,
+        },
+        FactKey::Property("machine".to_owned()),
+        FactKey::Reading {
+            key: "window.5h.left".to_owned(),
+            provider: Some("claude".to_owned()),
+            account: Some("work".to_owned()),
+        },
+    ];
+
+    let base = SeatRequest::for_profile("claude");
+    let make_facts = || RecordingFacts::new(&["machine"], |_| Ok(json!({ "ok": true })));
+
+    let EvalOutcome::Plan(plan) = Chain::load(tmp.path(), &stems(&["plan"]))
+        .unwrap()
+        .evaluate(&base, &sample_ctx(), &mut make_facts(), ok_next)
+        .unwrap()
+    else {
+        panic!("expected plan");
+    };
+    assert_eq!(plan.facts, expected);
+
+    let EvalOutcome::Reject(reject) = Chain::load(tmp.path(), &stems(&["reject"]))
+        .unwrap()
+        .evaluate(&base, &sample_ctx(), &mut make_facts(), ok_next)
+        .unwrap()
+    else {
+        panic!("expected reject");
+    };
+    assert_eq!(reject.facts, expected);
+
+    let EvalOutcome::Hold(hold) = Chain::load(tmp.path(), &stems(&["hold"]))
+        .unwrap()
+        .evaluate(&base, &sample_ctx(), &mut make_facts(), ok_next)
+        .unwrap()
+    else {
+        panic!("expected hold");
+    };
+    assert_eq!(hold.facts, expected);
+
+    let EvalOutcome::Refusal(refusal) = Chain::load(tmp.path(), &stems(&["refusal"]))
+        .unwrap()
+        .evaluate(&base, &sample_ctx(), &mut make_facts(), |_| {
+            Err::<ResolvedPlan<String>, _>("resolver failed")
+        })
+        .unwrap()
+    else {
+        panic!("expected refusal");
+    };
+    assert_eq!(refusal.facts, expected);
+
+    let mut empty_facts = RecordingFacts::new(&["machine"], |_| {
+        panic!("empty chain must never read facts")
+    });
+    let EvalOutcome::Plan(empty_plan) = Chain::empty()
+        .evaluate(&base, &sample_ctx(), &mut empty_facts, ok_next)
+        .unwrap()
+    else {
+        panic!("expected plan");
+    };
+    assert!(empty_plan.facts.is_empty());
+    assert!(empty_facts.calls.is_empty());
+}
+
+#[test]
+fn fact_reader_errors_are_uncatchable_and_wall_time_applies() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "swallow.js",
+        r#"
+        export default function (req, ctx, next) {
+            try {
+                ctx.reading("bogus");
+            } catch {}
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "attempt_swallow.js",
+        r#"
+        export default function (req, ctx, next) {
+            attempt(() => {
+                ctx.reading("bogus");
+                return next(req);
+            });
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "slow_fact.js",
+        r#"
+        export default function (req, ctx, next) {
+            void ctx.machine;
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "after_latch.js",
+        r#"
+        export default function (req, ctx, next) {
+            try { next(req); } catch {}
+            void ctx.machine;
+            return next(req);
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+    for stem in ["swallow", "attempt_swallow"] {
+        let chain = Chain::load(tmp.path(), &stems(&[stem])).unwrap();
+        let mut failing = RecordingFacts::new(&[], |_| Err("unknown key `bogus`".to_owned()));
+        let err = chain
+            .evaluate(&base, &sample_ctx(), &mut failing, ok_next)
+            .expect_err("host fact error must not be catchable");
+        assert!(err.to_string().contains(&format!("{stem}.js")), "{err}");
+        assert!(err.location.is_some(), "expected source location: {err:?}");
+        assert!(err.message.contains("unknown key `bogus`"), "{err}");
+    }
+
+    let short_wall = Limits {
+        wall_time: Duration::from_millis(40),
+        ..Limits::DEFAULT
+    };
+    let slow_chain = Chain::load(tmp.path(), &stems(&["slow_fact"])).unwrap();
+    let mut slow_facts = RecordingFacts::new(&["machine"], |_| {
+        std::thread::sleep(Duration::from_millis(60));
+        Ok(json!({}))
+    });
+    let slow_err = engine::evaluate_chain(
+        &slow_chain,
+        &base,
+        &sample_ctx(),
+        &mut slow_facts,
+        short_wall,
+        ok_next,
+    )
+    .expect_err("slow fact read must hit wall-time cap");
+    assert!(slow_err.to_string().contains("slow_fact.js"), "{slow_err}");
+    assert!(
+        slow_err.to_string().contains("wall-time limit"),
+        "{slow_err}"
+    );
+
+    let latch_chain = Chain::load(tmp.path(), &stems(&["after_latch"])).unwrap();
+    let mut latch_facts = RecordingFacts::new(&["machine"], |_| {
+        panic!("fact read after latched refusal must not execute")
+    });
+    let EvalOutcome::Refusal(refusal) = latch_chain
+        .evaluate(&base, &sample_ctx(), &mut latch_facts, |_| {
+            Err::<ResolvedPlan<String>, _>("refused")
+        })
+        .unwrap()
+    else {
+        panic!("expected latched refusal");
+    };
+    assert!(refusal.facts.is_empty());
+    assert!(latch_facts.calls.is_empty());
+}
+
+#[test]
+fn custom_fact_properties_register_without_engine_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "custom.js",
+        r#"
+        export default function (req, ctx, next) {
+            if ("agents" in ctx !== true) throw new Error("agents not registered");
+            if (ctx.accounts.length !== 1 || ctx.accounts[0].account !== "work") {
+                throw new Error("unexpected accounts");
+            }
+            return next(req);
+        }
+        "#,
+    );
+
+    let chain = Chain::load(tmp.path(), &stems(&["custom"])).unwrap();
+    let base = SeatRequest::for_profile("claude");
+    let mut facts = RecordingFacts::new(&["accounts", "agents", "machine"], |fact| match fact {
+        FactKey::Property(name) if name == "accounts" => Ok(json!([{ "account": "work" }])),
+        other => Err(format!("untouched fact fired: {other:?}")),
+    });
+    let EvalOutcome::Plan(plan) = chain
+        .evaluate(&base, &sample_ctx(), &mut facts, ok_next)
+        .unwrap()
+    else {
+        panic!("expected plan");
+    };
+    assert_eq!(facts.calls, vec![FactKey::Property("accounts".to_owned())]);
+    assert_eq!(plan.facts, vec![FactKey::Property("accounts".to_owned())]);
 }

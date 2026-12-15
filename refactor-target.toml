@@ -258,7 +258,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1547
+surface-budget = 1558
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -455,7 +455,7 @@ surface-budget = 28
 
 [[module]]
 path = "crates/rimz/src/worktree"
-surface-budget = 109
+surface-budget = 110
 
 # Ratchet CLI-to-CLI surfaces for future workflow rehomes out of the CLI.
 [[module]]
@@ -961,7 +961,7 @@ allowed-dependencies = [
     # Reuses QuickJS capped heap, JSON bridge, relative import resolution, and stack frame lookup.
     "harness::workflow_script",
 ]
-surface-budget = 30
+surface-budget = 35
 
 [[module]]
 path = "crates/rimz/src/harness/workflow_run"
@@ -1119,7 +1119,7 @@ allowed-dependencies = [
     "utils::suggest",
     "worktree",
 ]
-surface-budget = 54
+surface-budget = 60
 
 [[module]]
 path = "crates/rimz/src/harness/schedule/runner.rs"

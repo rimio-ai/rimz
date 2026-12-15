@@ -1,5 +1,8 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -11,12 +14,12 @@ use super::seat_resolver::{
 };
 use crate::agents::{AgentState, TierSkipReason};
 use crate::config::tiers::TierWalkPass;
-use crate::config::{MiddlewareConfig, WorktreeConfig};
+use crate::config::{MachineConfig, MiddlewareConfig, WorktreeConfig};
 use crate::harness::ancestry;
 use crate::harness::middleware::{
-    Chain, ChainError, EvalOutcome, HoldOutcome, MiddlewareChange, PlanFields, PlanPass,
-    PlanPassReason, PlanReadiness, PlanUnavailableReason, PlanUnknownReason, RejectOutcome,
-    RequestField, ResolvedPlan, changed_fields,
+    Chain, ChainError, EvalOutcome, FactKey, FactReader, HoldOutcome, MiddlewareChange, PlanFields,
+    PlanPass, PlanPassReason, PlanReadiness, PlanUnavailableReason, PlanUnknownReason,
+    RejectOutcome, RequestField, ResolvedPlan, changed_fields,
 };
 use crate::harness::seat::SeatRequest;
 
@@ -289,7 +292,266 @@ pub(super) enum LaunchCtxPaths<'a> {
     },
 }
 
-pub(super) struct LaunchCtxParams<'a> {
+#[derive(Clone, Copy)]
+pub(super) struct LaunchFactScope<'a> {
+    pub(super) runtime: &'a crate::RuntimePaths,
+    pub(super) state: &'a crate::StatePaths,
+    pub(super) workspace: &'a crate::ResolvedWorkspace,
+    pub(super) machine: &'a MachineConfig,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ReadingMemoKey {
+    checkout: Option<PathBuf>,
+    key: String,
+    provider: Option<String>,
+    account: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct AttemptFactMemo {
+    properties: BTreeMap<(Option<PathBuf>, String), Value>,
+    readings: BTreeMap<ReadingMemoKey, Option<String>>,
+    ci_source: Option<crate::harness::when::CiSource>,
+}
+
+trait MachineHost {
+    fn pressure(
+        &self,
+        resource: crate::proc::pressure::Resource,
+    ) -> Option<crate::proc::pressure::Pressure>;
+    fn memory_available_bytes(&self) -> Option<u64>;
+    fn disk_free_bytes(&self, checkout: &Path) -> Option<u64>;
+}
+
+struct SystemMachineHost;
+
+impl MachineHost for SystemMachineHost {
+    fn pressure(
+        &self,
+        resource: crate::proc::pressure::Resource,
+    ) -> Option<crate::proc::pressure::Pressure> {
+        crate::proc::pressure::read(resource).ok()
+    }
+
+    fn memory_available_bytes(&self) -> Option<u64> {
+        crate::proc::memory::sample()
+            .ok()
+            .map(|mem| mem.available_bytes)
+    }
+
+    fn disk_free_bytes(&self, checkout: &Path) -> Option<u64> {
+        if !checkout.exists() {
+            return None;
+        }
+        crate::disk::usage::disk_space(checkout)
+            .ok()
+            .map(|space| space.free)
+    }
+}
+
+const PROPERTY_FACTS: &[&str] = &["machine"];
+
+fn pressure_number(value: f32) -> serde_json::Number {
+    let normalized = if value == 0.0 { 0.0 } else { value };
+    normalized
+        .to_string()
+        .parse()
+        .expect("proc::pressure::parse_pressure rejects non-finite PSI values")
+}
+
+fn pressure_json(reading: Option<crate::proc::pressure::Pressure>) -> Value {
+    let Some(pressure) = reading else {
+        return Value::Null;
+    };
+    json!({
+        "avg10": pressure_number(pressure.avg10),
+        "avg60": pressure_number(pressure.avg60),
+    })
+}
+
+pub(super) struct LaunchFactReader<'a> {
+    scope: LaunchFactScope<'a>,
+    checkout: PathBuf,
+    memo: Rc<RefCell<AttemptFactMemo>>,
+    windows: crate::harness::when::WindowReadings<'a>,
+    machine_host: Box<dyn MachineHost + 'a>,
+}
+
+impl<'a> LaunchFactReader<'a> {
+    pub(super) fn new(
+        scope: LaunchFactScope<'a>,
+        checkout: PathBuf,
+        now: jiff::Timestamp,
+        memo: Rc<RefCell<AttemptFactMemo>>,
+    ) -> Self {
+        let windows = crate::harness::when::WindowReadings::with_config(
+            Some(scope.runtime),
+            scope.state,
+            Some(&scope.workspace.project_root),
+            scope.machine,
+            now,
+        );
+        Self {
+            scope,
+            checkout,
+            memo,
+            windows,
+            machine_host: Box::new(SystemMachineHost),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_machine_host(mut self, host: impl MachineHost + 'a) -> Self {
+        self.machine_host = Box::new(host);
+        self
+    }
+
+    fn memo_property(
+        &mut self,
+        checkout: Option<PathBuf>,
+        name: &str,
+        compute: impl FnOnce(&mut Self) -> std::result::Result<Value, String>,
+    ) -> std::result::Result<Value, String> {
+        let key = (checkout, name.to_owned());
+        if let Some(cached) = self.memo.borrow().properties.get(&key) {
+            return Ok(cached.clone());
+        }
+        let value = compute(self)?;
+        self.memo.borrow_mut().properties.insert(key, value.clone());
+        Ok(value)
+    }
+
+    fn read_property(&mut self, name: &str) -> std::result::Result<Value, String> {
+        match name {
+            "machine" => {
+                let checkout = self.checkout.clone();
+                self.memo_property(
+                    Some(checkout),
+                    "machine",
+                    |reader| Ok(reader.read_machine()),
+                )
+            }
+            other => Err(format!("unknown context fact `{other}`")),
+        }
+    }
+
+    fn read_machine(&self) -> Value {
+        use crate::proc::pressure::Resource;
+        json!({
+            "pressure": {
+                "cpu": pressure_json(self.machine_host.pressure(Resource::Cpu)),
+                "io": pressure_json(self.machine_host.pressure(Resource::Io)),
+                "memory": pressure_json(self.machine_host.pressure(Resource::Memory)),
+            },
+            "memory_available_bytes": self.machine_host.memory_available_bytes(),
+            "disk_free_bytes": self.machine_host.disk_free_bytes(&self.checkout),
+        })
+    }
+
+    fn read_reading(
+        &mut self,
+        raw_key: &str,
+        raw_provider: Option<&str>,
+        raw_account: Option<&str>,
+    ) -> std::result::Result<(FactKey, Value), String> {
+        let key = crate::harness::when::WhenKey::parse(raw_key)
+            .map_err(|err| format!("invalid reading key `{raw_key}`: {}", err.fix()))?;
+        let is_window = key.as_str().starts_with("window.");
+        let (provider, account) = if is_window {
+            let provider = match raw_provider {
+                Some(raw) => {
+                    let def = crate::agents::find_definition(raw)
+                        .ok_or_else(|| format!("unknown provider `{raw}` in `ctx.reading`"))?;
+                    Some(crate::ids::AgentKind::new_unchecked(def.spec().kind))
+                }
+                None => None,
+            };
+            let account =
+                match raw_account {
+                    Some(raw) => Some(raw.parse::<crate::ids::LoginName>().map_err(|err| {
+                        format!("invalid account `{raw}` in `ctx.reading`: {err}")
+                    })?),
+                    None => None,
+                };
+            (provider, account)
+        } else {
+            (None, None)
+        };
+        let canonical_key = key.as_str().to_owned();
+        let canonical_provider = provider.as_ref().map(|kind| kind.as_str().to_owned());
+        let canonical_account = account.as_ref().map(|login| login.as_str().to_owned());
+        let canonical_fact = FactKey::Reading {
+            key: canonical_key.clone(),
+            provider: canonical_provider.clone(),
+            account: canonical_account.clone(),
+        };
+        let memo_key = ReadingMemoKey {
+            checkout: (!is_window).then(|| self.checkout.clone()),
+            key: canonical_key,
+            provider: canonical_provider,
+            account: canonical_account,
+        };
+        if let Some(cached) = self.memo.borrow().readings.get(&memo_key) {
+            return Ok((
+                canonical_fact,
+                match cached {
+                    Some(value) => Value::String(value.clone()),
+                    None => Value::Null,
+                },
+            ));
+        }
+        let reading = {
+            let mut memo = self.memo.borrow_mut();
+            let ci_source = if key.reads_forge() {
+                Some(memo.ci_source.get_or_insert_with(|| {
+                    crate::harness::when::CiSource::read(self.scope.runtime)
+                }))
+            } else {
+                None
+            };
+            let ci_ref = ci_source.map(|source| &*source);
+            crate::harness::when::read_key_cached(
+                &key,
+                &self.checkout,
+                ci_ref,
+                provider.as_ref(),
+                account.as_ref(),
+                &self.windows,
+            )
+        };
+        self.memo
+            .borrow_mut()
+            .readings
+            .insert(memo_key, reading.clone());
+        Ok((
+            canonical_fact,
+            match reading {
+                Some(value) => Value::String(value),
+                None => Value::Null,
+            },
+        ))
+    }
+}
+
+impl FactReader for LaunchFactReader<'_> {
+    fn properties(&self) -> &'static [&'static str] {
+        PROPERTY_FACTS
+    }
+
+    fn read(&mut self, fact: &FactKey) -> std::result::Result<(FactKey, Value), String> {
+        match fact {
+            FactKey::Property(name) => Ok((fact.clone(), self.read_property(name)?)),
+            FactKey::Reading {
+                key,
+                provider,
+                account,
+            } => self.read_reading(key, provider.as_deref(), account.as_deref()),
+        }
+    }
+}
+
+pub(super) struct LaunchCtxParams<'a, 'f> {
     pub(super) starter: Starter,
     pub(super) workflow_pin: Option<&'a crate::store::workflow_run::Pin>,
     pub(super) loop_task: Option<&'a str>,
@@ -297,10 +559,12 @@ pub(super) struct LaunchCtxParams<'a> {
     pub(super) has_loop_fire: bool,
     pub(super) caller: Option<&'a AgentState>,
     pub(super) paths: LaunchCtxPaths<'a>,
+    pub(super) facts: LaunchFactScope<'f>,
+    pub(super) fact_memo: Option<Rc<RefCell<AttemptFactMemo>>>,
     pub(super) now: jiff::Timestamp,
 }
 
-pub(super) struct LaunchCtxInput {
+pub(super) struct LaunchCtxInput<'f> {
     origin: LaunchOrigin,
     loop_task: Option<String>,
     workflow: Option<WorkflowContext>,
@@ -309,12 +573,14 @@ pub(super) struct LaunchCtxInput {
     checkout: PathBuf,
     worktree: Option<String>,
     now: jiff::Timestamp,
+    fact_scope: LaunchFactScope<'f>,
+    fact_memo: Rc<RefCell<AttemptFactMemo>>,
 }
 
-pub(super) fn build_launch_ctx_input(
+pub(super) fn build_launch_ctx_input<'f>(
     chain: &Chain,
-    params: LaunchCtxParams<'_>,
-) -> Result<Option<LaunchCtxInput>> {
+    params: LaunchCtxParams<'_, 'f>,
+) -> Result<Option<LaunchCtxInput<'f>>> {
     if chain.is_empty() {
         return Ok(None);
     }
@@ -332,7 +598,7 @@ pub(super) fn build_launch_ctx_input(
             let checkout =
                 std::fs::canonicalize(checkout).unwrap_or_else(|_| checkout.to_path_buf());
             let worktree = worktree_name.map(str::to_owned).or_else(|| {
-                crate::worktree::read_marker_for_worktree(&checkout)
+                crate::worktree::read_marker_from_checkout_metadata(&checkout)
                     .ok()
                     .flatten()
                     .map(|marker| marker.name)
@@ -352,6 +618,7 @@ pub(super) fn build_launch_ctx_input(
         params.caller.is_some(),
     );
     let caller = params.caller.map(caller_context);
+    let fact_memo = params.fact_memo.unwrap_or_default();
     Ok(Some(LaunchCtxInput {
         origin,
         loop_task,
@@ -361,18 +628,21 @@ pub(super) fn build_launch_ctx_input(
         checkout,
         worktree,
         now: params.now,
+        fact_scope: params.facts,
+        fact_memo,
     }))
 }
 
 pub(super) struct SeatCtxBuilder<'a> {
-    input: &'a LaunchCtxInput,
+    input: &'a LaunchCtxInput<'a>,
     team: Option<String>,
     seats: Vec<(Value, Value)>,
+    facts: LaunchFactReader<'a>,
 }
 
 impl<'a> SeatCtxBuilder<'a> {
     pub(super) fn new(
-        input: &'a LaunchCtxInput,
+        input: &'a LaunchCtxInput<'a>,
         team: Option<&str>,
         base_requests: &[SeatRequest],
     ) -> Result<Self> {
@@ -380,11 +650,22 @@ impl<'a> SeatCtxBuilder<'a> {
         for request in base_requests {
             seats.push((serde_json::to_value(request)?, Value::Null));
         }
+        let facts = LaunchFactReader::new(
+            input.fact_scope,
+            input.checkout.clone(),
+            input.now,
+            Rc::clone(&input.fact_memo),
+        );
         Ok(Self {
             input,
             team: team.map(str::to_owned),
             seats,
+            facts,
         })
+    }
+
+    pub(super) fn facts_mut(&mut self) -> &mut dyn FactReader {
+        &mut self.facts
     }
 
     pub(super) fn record_plan(&mut self, index: usize, plan: Value) {
@@ -700,6 +981,7 @@ pub(super) fn evaluate_seat<H, F>(
     seat: &str,
     base: &SeatRequest,
     ctx: &Value,
+    facts: Option<&mut dyn FactReader>,
     mut resolve: F,
 ) -> std::result::Result<SeatEvalOutcome<H>, ResolveSeatError>
 where
@@ -714,9 +996,14 @@ where
             change_notice: None,
         });
     }
+    let mut no_facts = ();
+    let facts: &mut dyn FactReader = match facts {
+        Some(facts) => facts,
+        None => &mut no_facts,
+    };
     let mut base_fields: Option<PlanFields> = None;
     let outcome = chain
-        .evaluate(base, ctx, |request| {
+        .evaluate(base, ctx, facts, |request| {
             let (handle, fields) = resolve(request)?;
             if base_fields.is_none() && changed_fields(base, request).is_empty() {
                 base_fields = Some(fields.clone());

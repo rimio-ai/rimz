@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -194,34 +193,6 @@ fn plan_one(request: &SupervisedRunRequest, machine: &MachineConfig, root: &Path
     }
     .run(root);
     planned.expect("supervised launch plan")
-}
-
-fn snapshot_tree(roots: &[&Path]) -> BTreeMap<PathBuf, Vec<u8>> {
-    fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        let mut paths: Vec<PathBuf> = entries
-            .filter_map(|entry| entry.ok().map(|e| e.path()))
-            .collect();
-        paths.sort();
-        for path in paths {
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.is_dir() {
-                walk(&path, out);
-            } else if meta.is_file() {
-                let bytes = std::fs::read(&path).expect("snapshot read");
-                out.insert(path, bytes);
-            }
-        }
-    }
-    let mut out = BTreeMap::new();
-    for root in roots {
-        walk(root, &mut out);
-    }
-    out
 }
 
 #[test]
@@ -838,351 +809,273 @@ fn resolve_layout_pass_stops_at_first_seat_refusal_including_unsupported_max_tur
 
 #[test]
 fn resolve_seat_writes_nothing_and_starts_nothing() {
-    const CHILD_ENV: &str = "RIMZ_TEST_RESOLVE_SEAT_READ_ONLY";
-    const SENTINEL_ENV: &str = "RIMZ_TEST_RESOLVE_SEAT_SENTINEL";
-    if std::env::var_os(CHILD_ENV).is_none() {
-        let sandbox = tempfile::tempdir().unwrap();
-        let home = sandbox.path().join("home");
-        let rimz_dir = home.join(".rimz");
-        let xdg_state = sandbox.path().join("xdg-state");
-        let xdg_cache = sandbox.path().join("xdg-cache");
-        let xdg_runtime = sandbox.path().join("xdg-runtime");
-        let stub_bin = sandbox.path().join("stub-bin");
-        let sentinel = sandbox.path().join("spawned.sentinel");
-        for dir in [
-            &home,
-            &rimz_dir,
-            &xdg_state,
-            &xdg_cache,
-            &xdg_runtime,
-            &stub_bin,
-        ] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$0\" >> {:?}\nexit 99\n",
-            sentinel
-        );
-        for bin in [
-            "bwrap",
-            "claude",
-            "codex",
-            "antigravity",
-            "pi",
-            "opencode",
-            "hermes",
-            "amp",
-            "grok",
-            "droid",
-            "minimax",
-            "kiro",
-            "copilot",
-            "qwen",
-            "qoder",
-            "kimi",
-            "muse",
-            "omp",
-            "deepseek",
-        ] {
-            let path = stub_bin.join(bin);
-            std::fs::write(&path, &script).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testkit::read_only::run_in_sandbox(
+        "RIMZ_TEST_RESOLVE_SEAT_READ_ONLY",
+        "launcher::seat_resolver::tests::resolve_seat_writes_nothing_and_starts_nothing",
+        |env| {
+            let sentinel = env.sentinel;
+            let home = env.home;
+            let rimz_home = env.rimz_home;
+            let xdg_state = env.xdg_state;
+            let xdg_cache = env.xdg_cache;
+            let xdg_runtime = env.xdg_runtime;
+            let project_root = home.join("repo");
+            std::fs::create_dir_all(&project_root).unwrap();
+            let project_root = std::fs::canonicalize(&project_root).unwrap();
+            for dir in ["agents", "subagents", "teams"] {
+                std::fs::create_dir_all(rimz_home.join(dir)).unwrap();
             }
-        }
-        let orig_path = std::env::var_os("PATH").unwrap_or_default();
-        let mut paths = vec![stub_bin];
-        paths.extend(std::env::split_paths(&orig_path));
-        let path_env = std::env::join_paths(paths).unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "launcher::seat_resolver::tests::resolve_seat_writes_nothing_and_starts_nothing",
-                "--nocapture",
-            ])
-            .env("HOME", &home)
-            .env("RIMZ_HOME", &rimz_dir)
-            .env("RIMZ_AGENTS_HOME", &rimz_dir)
-            .env("RIMZ_UNIT_TEST_RIMZ_HOME", &rimz_dir)
-            .env("XDG_STATE_HOME", &xdg_state)
-            .env("XDG_CACHE_HOME", &xdg_cache)
-            .env("XDG_RUNTIME_DIR", &xdg_runtime)
-            .env("PATH", path_env)
-            .env(SENTINEL_ENV, &sentinel)
-            .env(CHILD_ENV, "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "stdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            !sentinel.exists(),
-            "stub binary ran: {}",
-            std::fs::read_to_string(&sentinel).unwrap_or_default()
-        );
-        return;
-    }
-
-    let sentinel = PathBuf::from(std::env::var_os(SENTINEL_ENV).unwrap());
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
-    let rimz_home = PathBuf::from(std::env::var_os("RIMZ_HOME").unwrap());
-    let xdg_state = PathBuf::from(std::env::var_os("XDG_STATE_HOME").unwrap());
-    let xdg_cache = PathBuf::from(std::env::var_os("XDG_CACHE_HOME").unwrap());
-    let xdg_runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
-    let project_root = home.join("repo");
-    std::fs::create_dir_all(&project_root).unwrap();
-    for dir in ["agents", "subagents", "teams"] {
-        std::fs::create_dir_all(rimz_home.join(dir)).unwrap();
-    }
-    for (rel, content) in [
-        (
-            "agents/claude.md",
-            "---\ndescription: Claude base\n---\nBase.",
-        ),
-        (
-            "agents/codex.md",
-            "---\ndescription: Codex base\n---\nBase.",
-        ),
-        (
-            "agents/worker.md",
-            "---\ndescription: Worker\ntier: junior\ntools: [Read]\n---\nCraft.",
-        ),
-        (
-            "agents/reviewer.md",
-            "---\ndescription: Reviewer\nharness: codex\ntools: [Read]\n---\nReview.",
-        ),
-        (
-            "subagents/helper.md",
-            "---\ndescription: Helper\nharness: claude\nisolation: host\ntools: [Read]\n---\nHelp.",
-        ),
-        (
-            "teams/pair.md",
-            "---\ndescription: Pair\nleader: lead\nstages: [Work]\nroles:\n  - profile: worker\n    role: lead\n    owns: [Work]\n  - profile: reviewer\n    role: reviewer\n---\nTeam.",
-        ),
-    ] {
-        std::fs::write(rimz_home.join(rel), content).unwrap();
-    }
-    let config_toml = format!(
-        "[tiers]\njunior = [\"sonnet\", \"sol\"]\n[accounts.claude.rimio]\nhome = {:?}\n[accounts.codex.rimio]\nhome = {:?}\n[accounts.use]\nclaude = \"rimio\"\ncodex = \"rimio\"\n",
-        home.join("claude-rimio"),
-        home.join("codex-rimio"),
-    );
-    let config_path = rimz_home.join("config.toml");
-    std::fs::write(&config_path, &config_toml).unwrap();
-
-    let machine = MachineConfig::parse_text(&config_path, &config_toml, &rimz_home).unwrap();
-    let workspace = crate::workspace::WorkspaceResolver::resolve(&project_root, None).unwrap();
-    let runtime = RuntimePaths::for_project_root(&workspace.project_root).unwrap();
-    let state = StatePaths::for_project_root(&workspace.project_root).unwrap();
-    let effective =
-        crate::config::effective::load_with_roots(&machine, &workspace.project_root, &rimz_home)
-            .unwrap();
-
-    let probed_ms: u64 = 1_700_000_000_000;
-    let now = Timestamp::from_millisecond(probed_ms as i64 + 10_000).unwrap();
-    let claude_rimio: LoginKey = "claude@rimio".parse().unwrap();
-    let codex_rimio: LoginKey = "codex@rimio".parse().unwrap();
-    crate::disk::atomic::write_temp_then_rename_cache(
-        &runtime.shared_accounts_path(),
-        &crate::agents::account::AccountsCache {
-            logins: [
+            for (rel, content) in [
                 (
-                    claude_rimio.clone(),
-                    provider_record(
-                        Some(crate::agents::account::RecordedLogin::LoggedOut),
-                        probed_ms,
-                        true,
-                        Some(probed_ms),
-                    ),
+                    "agents/claude.md",
+                    "---\ndescription: Claude base\n---\nBase.",
                 ),
                 (
-                    codex_rimio.clone(),
-                    provider_record(
-                        Some(crate::agents::account::RecordedLogin::LoggedIn),
-                        probed_ms,
-                        true,
-                        Some(probed_ms),
-                    ),
+                    "agents/codex.md",
+                    "---\ndescription: Codex base\n---\nBase.",
                 ),
-            ]
-            .into(),
-        },
-    )
-    .unwrap();
-    crate::disk::atomic::write_temp_then_rename_cache(
-        &crate::agents::account::RateLimitsCache::shared_path(&runtime),
-        &crate::agents::account::RateLimitsCache {
-            entries: [(
-                codex_rimio.clone().into(),
-                crate::agents::account::RateLimitCacheEntry::default(),
-            )]
-            .into(),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    crate::disk::atomic::write_temp_then_rename_cache(
-        &runtime.shared_credits_path(),
-        &crate::agents::credits::CreditsCache {
-            logins: [(
-                codex_rimio,
-                crate::agents::credits::ProviderCreditsEntry {
-                    ok: true,
-                    observed_at_ms: probed_ms,
+                (
+                    "agents/worker.md",
+                    "---\ndescription: Worker\ntier: junior\ntools: [Read]\n---\nCraft.",
+                ),
+                (
+                    "agents/reviewer.md",
+                    "---\ndescription: Reviewer\nharness: codex\ntools: [Read]\n---\nReview.",
+                ),
+                (
+                    "subagents/helper.md",
+                    "---\ndescription: Helper\nharness: claude\nisolation: host\ntools: [Read]\n---\nHelp.",
+                ),
+                (
+                    "teams/pair.md",
+                    "---\ndescription: Pair\nleader: lead\nstages: [Work]\nroles:\n  - profile: worker\n    role: lead\n    owns: [Work]\n  - profile: reviewer\n    role: reviewer\n---\nTeam.",
+                ),
+            ] {
+                std::fs::write(rimz_home.join(rel), content).unwrap();
+            }
+            let config_toml = format!(
+                "[tiers]\njunior = [\"sonnet\", \"sol\"]\n[accounts.claude.rimio]\nhome = {:?}\n[accounts.codex.rimio]\nhome = {:?}\n[accounts.use]\nclaude = \"rimio\"\ncodex = \"rimio\"\n",
+                home.join("claude-rimio"),
+                home.join("codex-rimio"),
+            );
+            let config_path = rimz_home.join("config.toml");
+            std::fs::write(&config_path, &config_toml).unwrap();
+
+            let machine =
+                MachineConfig::parse_text(&config_path, &config_toml, &rimz_home).unwrap();
+            let runtime = RuntimePaths::for_project_root(&project_root).unwrap();
+            let state = StatePaths::for_project_root(&project_root).unwrap();
+            let effective =
+                crate::config::effective::load_with_roots(&machine, &project_root, &rimz_home)
+                    .unwrap();
+
+            let probed_ms: u64 = 1_700_000_000_000;
+            let now = Timestamp::from_millisecond(probed_ms as i64 + 10_000).unwrap();
+            let claude_rimio: LoginKey = "claude@rimio".parse().unwrap();
+            let codex_rimio: LoginKey = "codex@rimio".parse().unwrap();
+            crate::disk::atomic::write_temp_then_rename_cache(
+                &runtime.shared_accounts_path(),
+                &crate::agents::account::AccountsCache {
+                    logins: [
+                        (
+                            claude_rimio.clone(),
+                            provider_record(
+                                Some(crate::agents::account::RecordedLogin::LoggedOut),
+                                probed_ms,
+                                true,
+                                Some(probed_ms),
+                            ),
+                        ),
+                        (
+                            codex_rimio.clone(),
+                            provider_record(
+                                Some(crate::agents::account::RecordedLogin::LoggedIn),
+                                probed_ms,
+                                true,
+                                Some(probed_ms),
+                            ),
+                        ),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+            crate::disk::atomic::write_temp_then_rename_cache(
+                &crate::agents::account::RateLimitsCache::shared_path(&runtime),
+                &crate::agents::account::RateLimitsCache {
+                    entries: [(
+                        codex_rimio.clone().into(),
+                        crate::agents::account::RateLimitCacheEntry::default(),
+                    )]
+                    .into(),
                     ..Default::default()
                 },
-            )]
-            .into(),
-            ..Default::default()
+            )
+            .unwrap();
+            crate::disk::atomic::write_temp_then_rename_cache(
+                &runtime.shared_credits_path(),
+                &crate::agents::credits::CreditsCache {
+                    logins: [(
+                        codex_rimio,
+                        crate::agents::credits::ProviderCreditsEntry {
+                            ok: true,
+                            observed_at_ms: probed_ms,
+                            ..Default::default()
+                        },
+                    )]
+                    .into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            crate::agents::spending::write_provider_spending_cache(
+                &runtime.shared_provider_spending_path(),
+                &Default::default(),
+            );
+
+            let roots = [
+                home.as_path(),
+                xdg_state.as_path(),
+                xdg_cache.as_path(),
+                xdg_runtime.as_path(),
+                state.root.as_path(),
+                runtime.root.as_path(),
+            ];
+
+            let caller = AgentState::stub("claude", "parent", AgentStatus::Running);
+            let knobs = LaunchKnobs::default();
+            let run_cases = |facts: &ResolveFacts| {
+                let team_seat = SeatRequest::for_profile("pair");
+                let team_pass = LayoutPassRequest {
+                    seat: &team_seat,
+                    knobs: &knobs,
+                    scope: ProfileScope::Agents,
+                    prompt: None,
+                    budget: None,
+                    lane: None,
+                    enforce_name_cardinality: false,
+                    embedded: EmbeddedAdmission::None,
+                    teams_scene: false,
+                    one_seat: false,
+                    call: None,
+                    leader_default_mode: None,
+                    disallow_team: false,
+                };
+                let team_first = resolve_layout_pass(&team_pass, None, &machine, &effective, facts)
+                    .expect("team pass 1");
+                let team_second =
+                    resolve_layout_pass(&team_pass, None, &machine, &effective, facts)
+                        .expect("team pass 2");
+                assert_eq!(team_first.seats, team_second.seats);
+                assert_eq!(team_first.warnings, team_second.warnings);
+
+                let mut pinned_req = SeatRequest::for_profile("worker");
+                pinned_req.account = Some("rimio".parse().unwrap());
+                let pinned_ctx = || {
+                    SeatContext::Supervised(SupervisedSeatContext {
+                        prompt: "work",
+                        subagent: false,
+                        subagent_profile: false,
+                        background: false,
+                        team_seat_alone: false,
+                        call: None,
+                        knobs: &knobs,
+                        caller: None,
+                        lane: None,
+                        parent_isolation: None,
+                        machine: &machine,
+                        effective: &effective,
+                        embedded: EmbeddedAdmission::None,
+                    })
+                };
+                let pinned_first =
+                    resolve_seat(&pinned_req, pinned_ctx(), facts).expect("pinned 1");
+                let pinned_second =
+                    resolve_seat(&pinned_req, pinned_ctx(), facts).expect("pinned 2");
+                assert_eq!(pinned_first, pinned_second);
+                assert_eq!(pinned_first.cell.kind.as_str(), "claude");
+                assert_eq!(pinned_first.login.name().as_str(), "rimio");
+
+                let fallback_req = SeatRequest::for_profile("worker");
+                let fallback_first =
+                    resolve_seat(&fallback_req, pinned_ctx(), facts).expect("fallback 1");
+                let fallback_second =
+                    resolve_seat(&fallback_req, pinned_ctx(), facts).expect("fallback 2");
+                assert_eq!(fallback_first, fallback_second);
+
+                let sub_req = SeatRequest::for_profile("helper");
+                let sub_ctx = || {
+                    SeatContext::Supervised(SupervisedSeatContext {
+                        prompt: "help",
+                        subagent: true,
+                        subagent_profile: false,
+                        background: false,
+                        team_seat_alone: false,
+                        call: None,
+                        knobs: &knobs,
+                        caller: Some(&caller),
+                        lane: None,
+                        parent_isolation: Some(Isolation::Sandbox),
+                        machine: &machine,
+                        effective: &effective,
+                        embedded: EmbeddedAdmission::None,
+                    })
+                };
+                let sub_first = resolve_seat(&sub_req, sub_ctx(), facts).expect("subagent 1");
+                let sub_second = resolve_seat(&sub_req, sub_ctx(), facts).expect("subagent 2");
+                assert_eq!(sub_first, sub_second);
+                assert_eq!(sub_first.isolation, Isolation::Sandbox);
+                assert!(sub_first.isolation_clamp.is_some());
+
+                (team_first, pinned_first, fallback_first, sub_first)
+            };
+
+            let before_valid = crate::testkit::read_only::snapshot_tree(&roots);
+            let valid_facts = ResolveFacts::read(&runtime, &state, &project_root, &machine, now);
+            let (team_valid, pinned_valid, fallback_valid, _sub_valid) = run_cases(&valid_facts);
+            assert_eq!(team_valid.seats.len(), 2);
+            assert_eq!(team_valid.seats[0].cell.kind.as_str(), "codex");
+            assert_eq!(
+                team_valid.seats[0].cell.launch.model.as_deref(),
+                Some("sol")
+            );
+            assert_eq!(
+                pinned_valid.readiness.status,
+                SeatReadinessStatus::No(TierSkipReason::LoggedOut)
+            );
+            assert_eq!(fallback_valid.cell.kind.as_str(), "codex");
+            assert_eq!(fallback_valid.cell.launch.model.as_deref(), Some("sol"));
+            assert_eq!(fallback_valid.readiness.status, SeatReadinessStatus::Yes);
+            let after_valid = crate::testkit::read_only::snapshot_tree(&roots);
+            assert_eq!(before_valid, after_valid, "valid pass must write nothing");
+            assert!(!sentinel.exists(), "valid pass must start nothing");
+
+            let accounts_path = runtime.shared_accounts_path();
+            let corrupt_tmp = accounts_path.with_extension("corrupt.tmp");
+            std::fs::write(&corrupt_tmp, b"{corrupt json").unwrap();
+            std::fs::rename(&corrupt_tmp, &accounts_path).unwrap();
+
+            let before_corrupt = crate::testkit::read_only::snapshot_tree(&roots);
+            let corrupt_facts = ResolveFacts::read(&runtime, &state, &project_root, &machine, now);
+            let (_team_corrupt, pinned_corrupt, fallback_corrupt, _sub_corrupt) =
+                run_cases(&corrupt_facts);
+            assert!(matches!(
+                pinned_corrupt.readiness.status,
+                SeatReadinessStatus::Unknown(AccountUnknownReason::CacheCorrupt(_))
+            ));
+            assert_eq!(fallback_corrupt.cell.kind.as_str(), "claude");
+            assert!(matches!(
+                fallback_corrupt.readiness.status,
+                SeatReadinessStatus::Unknown(AccountUnknownReason::CacheCorrupt(_))
+            ));
+            let after_corrupt = crate::testkit::read_only::snapshot_tree(&roots);
+            assert_eq!(
+                before_corrupt, after_corrupt,
+                "corrupt pass must write nothing"
+            );
+            assert!(!sentinel.exists(), "corrupt pass must start nothing");
         },
-    )
-    .unwrap();
-    crate::agents::spending::write_provider_spending_cache(
-        &runtime.shared_provider_spending_path(),
-        &Default::default(),
     );
-
-    let roots = [
-        home.as_path(),
-        xdg_state.as_path(),
-        xdg_cache.as_path(),
-        xdg_runtime.as_path(),
-        state.root.as_path(),
-        runtime.root.as_path(),
-    ];
-
-    let caller = AgentState::stub("claude", "parent", AgentStatus::Running);
-    let knobs = LaunchKnobs::default();
-    let run_cases = |facts: &ResolveFacts| {
-        let team_seat = SeatRequest::for_profile("pair");
-        let team_pass = LayoutPassRequest {
-            seat: &team_seat,
-            knobs: &knobs,
-            scope: ProfileScope::Agents,
-            prompt: None,
-            budget: None,
-            lane: None,
-            enforce_name_cardinality: false,
-            embedded: EmbeddedAdmission::None,
-            teams_scene: false,
-            one_seat: false,
-            call: None,
-            leader_default_mode: None,
-            disallow_team: false,
-        };
-        let team_first = resolve_layout_pass(&team_pass, None, &machine, &effective, facts)
-            .expect("team pass 1");
-        let team_second = resolve_layout_pass(&team_pass, None, &machine, &effective, facts)
-            .expect("team pass 2");
-        assert_eq!(team_first.seats, team_second.seats);
-        assert_eq!(team_first.warnings, team_second.warnings);
-
-        let mut pinned_req = SeatRequest::for_profile("worker");
-        pinned_req.account = Some("rimio".parse().unwrap());
-        let pinned_ctx = || {
-            SeatContext::Supervised(SupervisedSeatContext {
-                prompt: "work",
-                subagent: false,
-                subagent_profile: false,
-                background: false,
-                team_seat_alone: false,
-                call: None,
-                knobs: &knobs,
-                caller: None,
-                lane: None,
-                parent_isolation: None,
-                machine: &machine,
-                effective: &effective,
-                embedded: EmbeddedAdmission::None,
-            })
-        };
-        let pinned_first = resolve_seat(&pinned_req, pinned_ctx(), facts).expect("pinned 1");
-        let pinned_second = resolve_seat(&pinned_req, pinned_ctx(), facts).expect("pinned 2");
-        assert_eq!(pinned_first, pinned_second);
-        assert_eq!(pinned_first.cell.kind.as_str(), "claude");
-        assert_eq!(pinned_first.login.name().as_str(), "rimio");
-
-        let fallback_req = SeatRequest::for_profile("worker");
-        let fallback_first = resolve_seat(&fallback_req, pinned_ctx(), facts).expect("fallback 1");
-        let fallback_second = resolve_seat(&fallback_req, pinned_ctx(), facts).expect("fallback 2");
-        assert_eq!(fallback_first, fallback_second);
-
-        let sub_req = SeatRequest::for_profile("helper");
-        let sub_ctx = || {
-            SeatContext::Supervised(SupervisedSeatContext {
-                prompt: "help",
-                subagent: true,
-                subagent_profile: false,
-                background: false,
-                team_seat_alone: false,
-                call: None,
-                knobs: &knobs,
-                caller: Some(&caller),
-                lane: None,
-                parent_isolation: Some(Isolation::Sandbox),
-                machine: &machine,
-                effective: &effective,
-                embedded: EmbeddedAdmission::None,
-            })
-        };
-        let sub_first = resolve_seat(&sub_req, sub_ctx(), facts).expect("subagent 1");
-        let sub_second = resolve_seat(&sub_req, sub_ctx(), facts).expect("subagent 2");
-        assert_eq!(sub_first, sub_second);
-        assert_eq!(sub_first.isolation, Isolation::Sandbox);
-        assert!(sub_first.isolation_clamp.is_some());
-
-        (team_first, pinned_first, fallback_first, sub_first)
-    };
-
-    let before_valid = snapshot_tree(&roots);
-    let valid_facts = ResolveFacts::read(&runtime, &state, &workspace.project_root, &machine, now);
-    let (team_valid, pinned_valid, fallback_valid, _sub_valid) = run_cases(&valid_facts);
-    assert_eq!(team_valid.seats.len(), 2);
-    assert_eq!(team_valid.seats[0].cell.kind.as_str(), "codex");
-    assert_eq!(
-        team_valid.seats[0].cell.launch.model.as_deref(),
-        Some("sol")
-    );
-    assert_eq!(
-        pinned_valid.readiness.status,
-        SeatReadinessStatus::No(TierSkipReason::LoggedOut)
-    );
-    assert_eq!(fallback_valid.cell.kind.as_str(), "codex");
-    assert_eq!(fallback_valid.cell.launch.model.as_deref(), Some("sol"));
-    assert_eq!(fallback_valid.readiness.status, SeatReadinessStatus::Yes);
-    let after_valid = snapshot_tree(&roots);
-    assert_eq!(before_valid, after_valid, "valid pass must write nothing");
-    assert!(!sentinel.exists(), "valid pass must start nothing");
-
-    let accounts_path = runtime.shared_accounts_path();
-    let corrupt_tmp = accounts_path.with_extension("corrupt.tmp");
-    std::fs::write(&corrupt_tmp, b"{corrupt json").unwrap();
-    std::fs::rename(&corrupt_tmp, &accounts_path).unwrap();
-
-    let before_corrupt = snapshot_tree(&roots);
-    let corrupt_facts =
-        ResolveFacts::read(&runtime, &state, &workspace.project_root, &machine, now);
-    let (_team_corrupt, pinned_corrupt, fallback_corrupt, _sub_corrupt) = run_cases(&corrupt_facts);
-    assert!(matches!(
-        pinned_corrupt.readiness.status,
-        SeatReadinessStatus::Unknown(AccountUnknownReason::CacheCorrupt(_))
-    ));
-    assert_eq!(fallback_corrupt.cell.kind.as_str(), "claude");
-    assert!(matches!(
-        fallback_corrupt.readiness.status,
-        SeatReadinessStatus::Unknown(AccountUnknownReason::CacheCorrupt(_))
-    ));
-    let after_corrupt = snapshot_tree(&roots);
-    assert_eq!(
-        before_corrupt, after_corrupt,
-        "corrupt pass must write nothing"
-    );
-    assert!(!sentinel.exists(), "corrupt pass must start nothing");
 }
 
 #[test]
@@ -3451,6 +3344,13 @@ fn team_layout_cell_effort_rewrite_preserves_owning_team_lookup_scope() {
                 worktree_config: &machine.agents.worktree,
                 worktree_name: None,
             },
+            facts: super::super::middleware::LaunchFactScope {
+                runtime: &runtime,
+                state: &state,
+                workspace: &workspace,
+                machine: &machine,
+            },
+            fact_memo: None,
             now,
         },
     )
@@ -3578,6 +3478,13 @@ fn one_seat_profile_rewrite_updates_qualified_spec_and_inferred_lane_in_both_dir
                 worktree_config: &machine.agents.worktree,
                 worktree_name: None,
             },
+            facts: super::super::middleware::LaunchFactScope {
+                runtime: &runtime,
+                state: &state,
+                workspace: &workspace,
+                machine: &machine,
+            },
+            fact_memo: None,
             now,
         },
     )

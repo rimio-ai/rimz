@@ -7,11 +7,18 @@
   const NativeMap = Map
   const NativeArray = Array
   const NativeString = String
-  const { get: mapGet, set: mapSet } = NativeMap.prototype
+  const { get: mapGet, set: mapSet, has: mapHas } = NativeMap.prototype
   const { isArray } = NativeArray
-  const { freeze, isFrozen, getOwnPropertyNames, defineProperty, keys: objectKeys } = Object
+  const {
+    freeze,
+    isFrozen,
+    getOwnPropertyNames,
+    getOwnPropertyDescriptor,
+    defineProperty,
+    keys: objectKeys,
+  } = Object
   const { stringify: jsonStringify } = JSON
-  const { trim } = NativeString.prototype
+  const { trim, startsWith } = NativeString.prototype
 
   const fail = sentence => {
     throw new NativeError(sentence)
@@ -203,7 +210,10 @@
       freeze(value)
       const names = getOwnPropertyNames(value)
       for (let i = 0; i < names.length; i++) {
-        deepFreeze(value[names[i]])
+        const desc = getOwnPropertyDescriptor(value, names[i])
+        if (desc !== undefined && 'value' in desc) {
+          deepFreeze(desc.value)
+        }
       }
     }
     return value
@@ -394,7 +404,123 @@
   defineProperty(globalThis, 'log', hidden(log))
   defineProperty(globalThis, 'attempt', hidden(attempt))
 
-  const runChain = (middlewares, initialReq, rawCtx) => {
+  const installLazyProperty = (target, propName) => {
+    let loaded = false
+    let cached
+    defineProperty(target, propName, {
+      enumerable: false,
+      configurable: false,
+      get() {
+        if (loaded) return cached
+        const res = host.readProperty(propName)
+        if (res.status === 'fault') {
+          if (res.needsStack) {
+            host.attachFaultStack((new NativeError()).stack || '')
+          }
+          throw FAULT_SENTINEL
+        }
+        if (res.status === 'latched') throw OUTCOME_SENTINEL
+        cached = deepFreeze(res.value)
+        loaded = true
+        return cached
+      },
+    })
+  }
+
+  const installReadingHelper = target => {
+    const readingCache = new NativeMap()
+    const readCached = (key, provider, account) => {
+      const byProvider = apply(mapGet, readingCache, [key])
+      if (byProvider === undefined) return undefined
+      const byAccount = apply(mapGet, byProvider, [provider])
+      if (byAccount === undefined) return undefined
+      if (!apply(mapHas, byAccount, [account])) return undefined
+      return { value: apply(mapGet, byAccount, [account]) }
+    }
+    const writeCached = (key, provider, account, value) => {
+      let byProvider = apply(mapGet, readingCache, [key])
+      if (byProvider === undefined) {
+        byProvider = new NativeMap()
+        apply(mapSet, readingCache, [key, byProvider])
+      }
+      let byAccount = apply(mapGet, byProvider, [provider])
+      if (byAccount === undefined) {
+        byAccount = new NativeMap()
+        apply(mapSet, byProvider, [provider, byAccount])
+      }
+      apply(mapSet, byAccount, [account, value])
+    }
+    const reading = (key, options) => {
+      if (typeof key !== 'string') {
+        throw new NativeTypeError('`ctx.reading` requires a string key')
+      }
+      let provider = null
+      let account = null
+      if (options !== undefined) {
+        if (options === null || typeof options !== 'object' || isArray(options)) {
+          throw new NativeTypeError('`ctx.reading` options must be an object `{ provider, account }`')
+        }
+        const ks = objectKeys(options)
+        for (let i = 0; i < ks.length; i++) {
+          if (ks[i] !== 'provider' && ks[i] !== 'account') {
+            throw new NativeTypeError(`\`ctx.reading\` received unknown option \`${ks[i]}\``)
+          }
+        }
+        const rawProvider = options.provider
+        if (rawProvider !== undefined) {
+          if (typeof rawProvider !== 'string') {
+            throw new NativeTypeError('`ctx.reading` option `provider` must be a string')
+          }
+          provider = rawProvider
+        }
+        const rawAccount = options.account
+        if (rawAccount !== undefined) {
+          if (typeof rawAccount !== 'string') {
+            throw new NativeTypeError('`ctx.reading` option `account` must be a string')
+          }
+          account = rawAccount
+        }
+      }
+      if (!apply(startsWith, key, ['window.'])) {
+        provider = null
+        account = null
+      }
+      const hit = readCached(key, provider, account)
+      if (hit !== undefined) return hit.value
+      const res = host.readReading(key, provider, account)
+      if (res.status === 'fault') {
+        if (res.needsStack) {
+          host.attachFaultStack((new NativeError()).stack || '')
+        }
+        throw FAULT_SENTINEL
+      }
+      if (res.status === 'latched') throw OUTCOME_SENTINEL
+      const frozen = deepFreeze(res.value)
+      const canonKey = res.key !== undefined ? res.key : key
+      const canonProvider = res.provider ?? null
+      const canonAccount = res.account ?? null
+      writeCached(key, provider, account, frozen)
+      if (canonKey !== key || canonProvider !== provider || canonAccount !== account) {
+        writeCached(canonKey, canonProvider, canonAccount, frozen)
+      }
+      return frozen
+    }
+    freeze(reading)
+    defineProperty(target, 'reading', {
+      value: reading,
+      enumerable: false,
+      writable: false,
+      configurable: false,
+    })
+  }
+
+  const runChain = (middlewares, initialReq, rawCtx, lazyProps) => {
+    if (rawCtx !== null && typeof rawCtx === 'object') {
+      for (let i = 0; i < lazyProps.length; i++) {
+        installLazyProperty(rawCtx, lazyProps[i])
+      }
+      installReadingHelper(rawCtx)
+    }
     const frozenCtx = deepFreeze(rawCtx)
     const frozenInitialReq = deepFreeze(initialReq)
 

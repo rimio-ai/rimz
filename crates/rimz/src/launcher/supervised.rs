@@ -477,6 +477,13 @@ pub(super) fn prepare(
                             worktree_config: &machine_config.agents.worktree,
                             worktree_name: worktree_name.as_deref(),
                         },
+                        facts: middleware::LaunchFactScope {
+                            runtime: store.runtime_paths(),
+                            state: store.paths(),
+                            workspace: &workspace,
+                            machine: &machine_config,
+                        },
+                        fact_memo: None,
                         now: attempt_now,
                     },
                 )?;
@@ -659,20 +666,29 @@ pub(super) fn prepare(
                             worktree_config: &machine_config.agents.worktree,
                             worktree_name: worktree_name.as_deref(),
                         },
+                        facts: middleware::LaunchFactScope {
+                            runtime: store.runtime_paths(),
+                            state: store.paths(),
+                            workspace: &workspace,
+                            machine: &machine_config,
+                        },
+                        fact_memo: None,
                         now: attempt_now,
                     },
                 )?;
-                let seat_ctx = match ctx_input.as_ref() {
-                    Some(input) => {
-                        let builder = middleware::SeatCtxBuilder::new(
+                let mut builder = ctx_input
+                    .as_ref()
+                    .map(|input| {
+                        middleware::SeatCtxBuilder::new(
                             input,
                             seat_team.as_deref(),
                             std::slice::from_ref(&base_request),
-                        )?;
-                        builder.seat_ctx(0, seat_role.as_deref(), non_empty_prompt, None)
-                    }
-                    None => serde_json::Value::Null,
-                };
+                        )
+                    })
+                    .transpose()?;
+                let seat_ctx = builder.as_ref().map_or(serde_json::Value::Null, |builder| {
+                    builder.seat_ctx(0, seat_role.as_deref(), non_empty_prompt, None)
+                });
                 let label = middleware::seat_label(
                     0,
                     1,
@@ -684,6 +700,7 @@ pub(super) fn prepare(
                     &label,
                     &base_request,
                     &seat_ctx,
+                    builder.as_mut().map(middleware::SeatCtxBuilder::facts_mut),
                     |seat_req| {
                         if !request.subagent && seat_req.timeout != base_request.timeout {
                             return Err(seat_resolver::launch_context_error(

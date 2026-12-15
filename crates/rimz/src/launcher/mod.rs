@@ -820,6 +820,13 @@ fn prepare_layout_with_clock(
                                 worktree_config: &machine_config.agents.worktree,
                                 worktree_name: explicit_worktree_name.as_deref(),
                             },
+                            facts: middleware::LaunchFactScope {
+                                runtime: store.runtime_paths(),
+                                state: store.paths(),
+                                workspace,
+                                machine: &machine_config,
+                            },
+                            fact_memo: None,
                             now: attempt_now,
                         },
                     )?;

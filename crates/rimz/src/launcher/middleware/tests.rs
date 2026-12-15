@@ -208,6 +208,7 @@ fn reject_hold_and_refusal_formatting_preserve_cause_chain() {
         reason: "denied".to_owned(),
         fixes: vec!["fix one".to_owned(), "fix two".to_owned()],
         logs: Vec::new(),
+        facts: Vec::new(),
     };
     let rejected = reject_error("claude", &reject);
     assert_eq!(
@@ -234,6 +235,7 @@ fn reject_hold_and_refusal_formatting_preserve_cause_chain() {
         reason: "wait".to_owned(),
         key: "k".to_owned(),
         logs: Vec::new(),
+        facts: Vec::new(),
     };
     assert_eq!(
         hold_reason("claude", &hold),
@@ -343,6 +345,20 @@ fn seat_ctx_builder_populates_seats_and_updates_plans() {
         mode: Some("auto".to_owned()),
         isolation: Some("scoped".to_owned()),
     };
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = crate::ResolvedWorkspace {
+        workspace_id: crate::ids::WorkspaceId::from_project_root(dir.path()),
+        project_root: dir.path().to_path_buf(),
+        cwd_project_root: None,
+        root_class: crate::workspace::RootClass::Directory,
+        worktree_root: dir.path().to_path_buf(),
+        worktree_branch: None,
+        session_name: "room".to_owned(),
+        mux_hint: None,
+    };
+    let state = crate::StatePaths::for_project_root_under(dir.path(), dir.path()).unwrap();
+    let runtime = crate::RuntimePaths::for_state_under(&state, dir.path());
+    let machine = MachineConfig::default();
     let input = LaunchCtxInput {
         origin: LaunchOrigin::Workflow,
         loop_task: Some("nightly".to_owned()),
@@ -352,6 +368,13 @@ fn seat_ctx_builder_populates_seats_and_updates_plans() {
         checkout: PathBuf::from("/repo"),
         worktree: Some("wt-1".to_owned()),
         now: jiff::Timestamp::from_millisecond(1_700_000_000_000).unwrap(),
+        fact_scope: LaunchFactScope {
+            runtime: &runtime,
+            state: &state,
+            workspace: &workspace,
+            machine: &machine,
+        },
+        fact_memo: Rc::new(RefCell::new(AttemptFactMemo::default())),
     };
     let base = vec![
         SeatRequest::for_profile("duo.lead"),
@@ -406,6 +429,9 @@ fn build_launch_ctx_input_skips_launch_paths_on_empty_chain() {
         session_name: "room".to_owned(),
         mux_hint: None,
     };
+    let state = crate::StatePaths::for_project_root_under(dir.path(), dir.path()).unwrap();
+    let runtime = crate::RuntimePaths::for_state_under(&state, dir.path());
+    let machine = MachineConfig::default();
     let worktree_config = WorktreeConfig::default();
     let now = jiff::Timestamp::from_millisecond(1_700_000_000_000).unwrap();
     let make_params = |worktree_name: Option<&'static str>| LaunchCtxParams {
@@ -421,6 +447,13 @@ fn build_launch_ctx_input_skips_launch_paths_on_empty_chain() {
             worktree_config: &worktree_config,
             worktree_name,
         },
+        facts: LaunchFactScope {
+            runtime: &runtime,
+            state: &state,
+            workspace: &workspace,
+            machine: &machine,
+        },
+        fact_memo: None,
         now,
     };
 
@@ -487,7 +520,7 @@ fn evaluate_seat_notice_names_posture_change_from_profile_switch() {
         "export default (req, _ctx, next) => { next(req); return next({ ...req, profile: 'fast_yolo' }); };\n",
     );
     let SeatEvalOutcome::Accepted { change_notice, .. } =
-        evaluate_seat(&probe_then_switch, "safe", &base, &ctx, resolve).unwrap()
+        evaluate_seat(&probe_then_switch, "safe", &base, &ctx, None, resolve).unwrap()
     else {
         panic!("expected accepted outcome");
     };
@@ -503,7 +536,7 @@ fn evaluate_seat_notice_names_posture_change_from_profile_switch() {
         "export default (req, _ctx, next) => next({ ...req, profile: 'fast_yolo' });\n",
     );
     let SeatEvalOutcome::Accepted { change_notice, .. } =
-        evaluate_seat(&direct_switch, "safe", &base, &ctx, resolve).unwrap()
+        evaluate_seat(&direct_switch, "safe", &base, &ctx, None, resolve).unwrap()
     else {
         panic!("expected accepted outcome");
     };
@@ -517,7 +550,7 @@ fn evaluate_seat_notice_names_posture_change_from_profile_switch() {
         "export default (req, _ctx, next) => { next(req); return next({ ...req, profile: 'also_safe' }); };\n",
     );
     let SeatEvalOutcome::Accepted { change_notice, .. } =
-        evaluate_seat(&same_posture, "safe", &base, &ctx, resolve).unwrap()
+        evaluate_seat(&same_posture, "safe", &base, &ctx, None, resolve).unwrap()
     else {
         panic!("expected accepted outcome");
     };
@@ -531,7 +564,7 @@ fn evaluate_seat_notice_names_posture_change_from_profile_switch() {
         "export default (req, _ctx, next) => next({ ...req, budget: '$5' });\n",
     );
     let SeatEvalOutcome::Accepted { change_notice, .. } =
-        evaluate_seat(&budget_only, "safe", &base, &ctx, resolve).unwrap()
+        evaluate_seat(&budget_only, "safe", &base, &ctx, None, resolve).unwrap()
     else {
         panic!("expected accepted outcome");
     };
@@ -565,4 +598,907 @@ fn launch_paths_new_worktree_uses_launch_repo_root() {
     assert_eq!(checkout, expected);
     assert_eq!(launch_cwd, expected);
     assert_eq!(wt.as_deref(), Some("new-wt"));
+}
+
+struct FakeMachineHost {
+    cpu: Option<crate::proc::pressure::Pressure>,
+    io: Option<crate::proc::pressure::Pressure>,
+    memory_psi: Option<crate::proc::pressure::Pressure>,
+    memory_available: Rc<std::cell::Cell<Option<u64>>>,
+    disk_free: Option<u64>,
+    calls: Rc<std::cell::Cell<usize>>,
+}
+
+impl MachineHost for FakeMachineHost {
+    fn pressure(
+        &self,
+        resource: crate::proc::pressure::Resource,
+    ) -> Option<crate::proc::pressure::Pressure> {
+        match resource {
+            crate::proc::pressure::Resource::Cpu => {
+                self.calls.set(self.calls.get() + 1);
+                self.cpu
+            }
+            crate::proc::pressure::Resource::Io => self.io,
+            crate::proc::pressure::Resource::Memory => self.memory_psi,
+        }
+    }
+
+    fn memory_available_bytes(&self) -> Option<u64> {
+        self.memory_available.get()
+    }
+
+    fn disk_free_bytes(&self, _checkout: &Path) -> Option<u64> {
+        self.disk_free
+    }
+}
+
+fn dir_workspace(project_root: &Path) -> crate::ResolvedWorkspace {
+    crate::ResolvedWorkspace {
+        workspace_id: crate::ids::WorkspaceId::from_project_root(project_root),
+        project_root: project_root.to_path_buf(),
+        cwd_project_root: None,
+        root_class: crate::workspace::RootClass::Directory,
+        worktree_root: project_root.to_path_buf(),
+        worktree_branch: None,
+        session_name: "room".to_owned(),
+        mux_hint: None,
+    }
+}
+
+#[test]
+fn ctx_machine_exposes_psi_memory_and_checkout_disk_without_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("repo");
+    let mw_dir = dir.path().join("mw");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    let workspace = dir_workspace(&project_root);
+    let state = crate::StatePaths::for_project_root_under(&project_root, dir.path()).unwrap();
+    let runtime = crate::RuntimePaths::for_state_under(&state, dir.path());
+    let machine = MachineConfig::default();
+    let now = jiff::Timestamp::from_second(2_000_000_000).unwrap();
+
+    std::fs::write(
+        mw_dir.join("machine.js"),
+        r#"
+        export default function (req, ctx, next) {
+            const m = ctx.machine;
+            if (!Object.isFrozen(m) || !Object.isFrozen(m.pressure) || !Object.isFrozen(m.pressure.cpu)) {
+                throw new Error("machine not frozen");
+            }
+            if (m.pressure.cpu.avg10 !== 22.92 || m.pressure.cpu.avg60 !== 0.1) {
+                throw new Error("bad cpu pressure: " + JSON.stringify(m.pressure.cpu));
+            }
+            if (m.pressure.io !== null) {
+                throw new Error("missing io pressure must read null");
+            }
+            if (m.pressure.memory !== null) {
+                throw new Error("missing memory pressure must read null");
+            }
+            if (m.memory_available_bytes !== 4096) {
+                throw new Error("bad memory_available_bytes: " + m.memory_available_bytes);
+            }
+            if (m.disk_free_bytes !== 8192) {
+                throw new Error("bad disk_free_bytes: " + m.disk_free_bytes);
+            }
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+
+    let chain = Chain::load(&mw_dir, &["machine".to_owned()]).unwrap();
+    let base = SeatRequest::for_profile("claude");
+    let calls = Rc::new(std::cell::Cell::new(0usize));
+    let mut reader = LaunchFactReader::new(
+        LaunchFactScope {
+            runtime: &runtime,
+            state: &state,
+            workspace: &workspace,
+            machine: &machine,
+        },
+        project_root.clone(),
+        now,
+        Rc::new(RefCell::new(AttemptFactMemo::default())),
+    )
+    .with_machine_host(FakeMachineHost {
+        cpu: Some(crate::proc::pressure::Pressure {
+            avg10: 22.92,
+            avg60: 0.10,
+        }),
+        io: None,
+        memory_psi: None,
+        memory_available: Rc::new(std::cell::Cell::new(Some(4096))),
+        disk_free: Some(8192),
+        calls: Rc::clone(&calls),
+    });
+
+    let EvalOutcome::Plan(plan) = chain
+        .evaluate(&base, &json!({}), &mut reader, |_| {
+            Ok::<_, String>(ResolvedPlan {
+                fields: plan_fields_with_posture(Some("ask"), "host"),
+                handle: (),
+            })
+        })
+        .unwrap()
+    else {
+        panic!("expected plan");
+    };
+    assert_eq!(calls.get(), 1);
+    assert_eq!(plan.facts, vec![FactKey::Property("machine".to_owned())]);
+
+    let missing_checkout = project_root.join("new-wt-not-created");
+    assert_eq!(SystemMachineHost.disk_free_bytes(&missing_checkout), None);
+    assert!(SystemMachineHost.disk_free_bytes(&project_root).is_some());
+}
+
+#[test]
+fn ctx_reading_reads_every_when_key_enforces_no_git_and_uses_launch_config_and_clock() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("repo");
+    let merged_root = dir.path().join("merged");
+    let branch_ci_root = dir.path().join("branch-ci");
+    let config_home = dir.path().join("home");
+    let claude_work_home = dir.path().join("claude-work");
+    let mw_dir = dir.path().join("mw");
+    for path in [
+        project_root.join(".rimz/team"),
+        merged_root.clone(),
+        branch_ci_root.clone(),
+        config_home.clone(),
+        claude_work_home.clone(),
+        mw_dir.clone(),
+    ] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    std::fs::write(
+        crate::harness::scratch::board_path(&project_root),
+        "Stage: Review (@reviewer)\n",
+    )
+    .unwrap();
+
+    let workspace = dir_workspace(&project_root);
+    let state = crate::StatePaths::for_project_root_under(&project_root, dir.path()).unwrap();
+    let runtime = crate::RuntimePaths::for_state_under(&state, dir.path());
+
+    let toml = format!(
+        "[accounts.claude.work]\nhome = {:?}\n[accounts.use]\nclaude = \"work\"\n",
+        claude_work_home
+    );
+    let machine =
+        MachineConfig::parse_text(&config_home.join("config.toml"), &toml, &config_home).unwrap();
+
+    let now = jiff::Timestamp::from_second(2_000_000_000).unwrap();
+    let pr_cache = json!({
+        "path_repos": {
+            project_root.to_string_lossy().to_string(): "org/repo",
+            merged_root.to_string_lossy().to_string(): "org/repo",
+            branch_ci_root.to_string_lossy().to_string(): "org/repo",
+        },
+        "repos": {
+            "org/repo": { "ok": true, "refreshed_at_ms": 2_000_000_000_000u64 }
+        },
+        "states": {
+            project_root.to_string_lossy().to_string(): {
+                "state": "open",
+                "number": 12,
+                "ci": "passing",
+                "ci_sha": "abc1234",
+                "open": {
+                    "head": "abc1234",
+                    "auto_merge": true,
+                    "mergeability": { "state": "mergeable", "head": "abc1234" },
+                    "review": "approved",
+                }
+            },
+            merged_root.to_string_lossy().to_string(): {
+                "state": "merged",
+                "number": 13,
+                "ci": "passing",
+            },
+        },
+        "branch_ci": {
+            branch_ci_root.to_string_lossy().to_string(): "failing",
+        },
+        "branches": {
+            "org/repo": {
+                "main": {
+                    "pr": { "state": "open", "number": 99, "ci": "passing" },
+                    "ci": "passing"
+                }
+            }
+        }
+    });
+    std::fs::create_dir_all(runtime.pr_state_path().parent().unwrap()).unwrap();
+    std::fs::write(
+        runtime.pr_state_path(),
+        serde_json::to_string(&pr_cache).unwrap(),
+    )
+    .unwrap();
+
+    let claude_work: crate::ids::LoginKey = "claude@work".parse().unwrap();
+    let claude_default: crate::ids::LoginKey = "claude@default".parse().unwrap();
+    let agy_default: crate::ids::LoginKey = "antigravity@default".parse().unwrap();
+    let make_entry = |used_5h: u8, used_7d: Option<u8>| {
+        let mut windows = vec![crate::agents::RateLimitWindow {
+            duration_mins: Some(300),
+            used_percentage: Some(used_5h),
+            observed_at: Some(now - jiff::SignedDuration::from_mins(5)),
+            resets_at: Some(now + jiff::SignedDuration::from_hours(1)),
+            ..Default::default()
+        }];
+        if let Some(used) = used_7d {
+            windows.push(crate::agents::RateLimitWindow {
+                duration_mins: Some(10_080),
+                used_percentage: Some(used),
+                observed_at: Some(now - jiff::SignedDuration::from_mins(5)),
+                resets_at: Some(now + jiff::SignedDuration::from_hours(24)),
+                ..Default::default()
+            });
+        }
+        crate::agents::RateLimitCacheEntry {
+            limits: crate::agents::AgentRateLimits { windows },
+            ..Default::default()
+        }
+    };
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &crate::agents::account::RateLimitsCache::shared_path(&runtime),
+        &crate::agents::account::RateLimitsCache {
+            entries: [
+                (claude_work.into(), make_entry(80, Some(35))),
+                (claude_default.into(), make_entry(10, None)),
+                (agy_default.into(), make_entry(60, None)),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    std::fs::write(
+        mw_dir.join("check_all.js"),
+        r#"
+        export default function (req, ctx, next) {
+            const assertEq = (label, got, want) => {
+                if (got !== want) throw new Error(`${label}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+            };
+            assertEq("team.stage", ctx.reading("team.stage"), "Review");
+            assertEq("team.stage[feat]", ctx.reading("team.stage[feat]"), null);
+            assertEq("ci", ctx.reading("ci"), null);
+            assertEq("ci[main]", ctx.reading("ci[main]"), "passed");
+            assertEq("ci [main]", ctx.reading("ci [main]"), "passed");
+            assertEq("pr", ctx.reading("pr"), "open");
+            assertEq("pr[main]", ctx.reading("pr[main]"), "open");
+            assertEq("pr.queue", ctx.reading("pr.queue"), "armed");
+            assertEq("pr.mergeable", ctx.reading("pr.mergeable"), "mergeable");
+            assertEq("pr.review", ctx.reading("pr.review"), "approved");
+            assertEq("window.5h.left no provider", ctx.reading("window.5h.left"), null);
+            assertEq("window.5h.left claude room", ctx.reading("window.5h.left", { provider: "claude" }), "20");
+            assertEq("window.5h.left claude default", ctx.reading("window.5h.left", { provider: "claude", account: "default" }), "90");
+            assertEq("window.7d.left claude room", ctx.reading("window.7d.left", { provider: "claude" }), "65");
+            assertEq("window.5h.left agy alias", ctx.reading("window.5h.left", { provider: "agy" }), "40");
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("ci_only.js"),
+        r#"
+        export default function (req, ctx, next) {
+            log(String(ctx.reading("ci")));
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("later_window.js"),
+        r#"
+        export default function (req, ctx, next) {
+            if (ctx.reading("window.5h.left", { provider: "claude" }) !== "100") {
+                throw new Error("expected reset projection at later ctx.now");
+            }
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("bad_key.js"),
+        "export default (req, ctx, next) => { try { ctx.reading('bogus'); } catch {} return next(req); };\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("bad_provider.js"),
+        "export default (req, ctx, next) => { ctx.reading('window.5h.left', { provider: 'nope' }); return next(req); };\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("bad_account.js"),
+        "export default (req, ctx, next) => { ctx.reading('window.5h.left', { provider: 'claude', account: 'bad/name' }); return next(req); };\n",
+    )
+    .unwrap();
+
+    let scope = LaunchFactScope {
+        runtime: &runtime,
+        state: &state,
+        workspace: &workspace,
+        machine: &machine,
+    };
+    let base = SeatRequest::for_profile("claude");
+    let ok_plan = |_: &SeatRequest| {
+        Ok::<_, String>(ResolvedPlan {
+            fields: plan_fields_with_posture(Some("ask"), "host"),
+            handle: (),
+        })
+    };
+
+    let loads_before = crate::testkit::WORK_COUNTERS
+        .machine_config_loads
+        .load(Relaxed);
+    let spawns_before = crate::proc::testkit::spawn_count();
+
+    let chain = Chain::load(&mw_dir, &["check_all".to_owned()]).unwrap();
+    let mut reader = LaunchFactReader::new(
+        scope,
+        project_root.clone(),
+        now,
+        Rc::new(RefCell::new(AttemptFactMemo::default())),
+    );
+    let EvalOutcome::Plan(plan) = chain
+        .evaluate(&base, &json!({}), &mut reader, ok_plan)
+        .unwrap()
+    else {
+        panic!("expected plan");
+    };
+    assert_eq!(plan.facts.len(), 14);
+    assert!(plan.facts.contains(&FactKey::Reading {
+        key: "ci[main]".to_owned(),
+        provider: None,
+        account: None,
+    }));
+    assert!(!plan.facts.contains(&FactKey::Reading {
+        key: "ci [main]".to_owned(),
+        provider: None,
+        account: None,
+    }));
+    assert_eq!(
+        crate::testkit::WORK_COUNTERS
+            .machine_config_loads
+            .load(Relaxed)
+            - loads_before,
+        0,
+        "ctx.reading must not call MachineConfig::load_lenient()"
+    );
+    assert_eq!(
+        crate::proc::testkit::spawn_count() - spawns_before,
+        0,
+        "ctx.reading must not spawn processes"
+    );
+
+    let ci_chain = Chain::load(&mw_dir, &["ci_only".to_owned()]).unwrap();
+    for (checkout, expected) in [(&merged_root, "passed"), (&branch_ci_root, "failed")] {
+        let mut reader = LaunchFactReader::new(
+            scope,
+            checkout.clone(),
+            now,
+            Rc::new(RefCell::new(AttemptFactMemo::default())),
+        );
+        let EvalOutcome::Plan(plan) = ci_chain
+            .evaluate(&base, &json!({}), &mut reader, ok_plan)
+            .unwrap()
+        else {
+            panic!("expected plan");
+        };
+        assert_eq!(plan.logs[0].message, expected);
+    }
+
+    let later = now + jiff::SignedDuration::from_hours(2);
+    let later_chain = Chain::load(&mw_dir, &["later_window".to_owned()]).unwrap();
+    let mut later_reader = LaunchFactReader::new(
+        scope,
+        project_root.clone(),
+        later,
+        Rc::new(RefCell::new(AttemptFactMemo::default())),
+    );
+    assert!(matches!(
+        later_chain
+            .evaluate(&base, &json!({}), &mut later_reader, ok_plan)
+            .unwrap(),
+        EvalOutcome::Plan(_)
+    ));
+
+    for (stem, expected_substr) in [
+        ("bad_key", "invalid reading key `bogus`"),
+        ("bad_provider", "unknown provider `nope`"),
+        ("bad_account", "invalid account `bad/name`"),
+    ] {
+        let bad_chain = Chain::load(&mw_dir, &[stem.to_owned()]).unwrap();
+        let mut bad_reader = LaunchFactReader::new(
+            scope,
+            project_root.clone(),
+            now,
+            Rc::new(RefCell::new(AttemptFactMemo::default())),
+        );
+        let err = bad_chain
+            .evaluate(&base, &json!({}), &mut bad_reader, ok_plan)
+            .expect_err(stem);
+        assert!(err.to_string().contains(expected_substr), "{stem}: {err}");
+    }
+}
+
+#[test]
+fn per_attempt_memo_shares_facts_across_seats_and_next_calls_and_refreshes_on_new_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("repo");
+    let mw_dir = dir.path().join("mw");
+    std::fs::create_dir_all(project_root.join(".rimz/team")).unwrap();
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    std::fs::write(
+        crate::harness::scratch::board_path(&project_root),
+        "Stage: Build (@builder)\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        mw_dir.join("multi.js"),
+        r#"
+        export default function (req, ctx, next) {
+            const m1 = ctx.machine;
+            const s1 = ctx.reading("team.stage");
+            next(req);
+            const m2 = ctx.machine;
+            const s2 = ctx.reading("team.stage");
+            const s3 = ctx.reading("team.stage", { provider: "claude", account: "work" });
+            if (m1 !== m2 || s1 !== s2 || s1 !== s3) {
+                throw new Error(`fact changed across next calls: s1=${s1}, s2=${s2}, s3=${s3}`);
+            }
+            log(String(m1.memory_available_bytes) + ":" + s1);
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("seat_opts.js"),
+        r#"
+        export default function (req, ctx, next) {
+            const m1 = ctx.machine;
+            const s1 = ctx.reading("team.stage", { provider: "claude", account: "work" });
+            const s2 = ctx.reading("team.stage");
+            if (s1 !== s2) {
+                throw new Error(`fact changed across options: s1=${s1}, s2=${s2}`);
+            }
+            log(String(m1.memory_available_bytes) + ":" + s1);
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+
+    let workspace = dir_workspace(&project_root);
+    let state = crate::StatePaths::for_project_root_under(&project_root, dir.path()).unwrap();
+    let runtime = crate::RuntimePaths::for_state_under(&state, dir.path());
+    let machine = MachineConfig::default();
+    let now = jiff::Timestamp::from_second(2_000_000_000).unwrap();
+    let scope = LaunchFactScope {
+        runtime: &runtime,
+        state: &state,
+        workspace: &workspace,
+        machine: &machine,
+    };
+    let chain = Chain::load(&mw_dir, &["multi".to_owned()]).unwrap();
+    let base = SeatRequest::for_profile("claude");
+    let ok_plan = |_: &SeatRequest| {
+        Ok::<_, String>(ResolvedPlan {
+            fields: plan_fields_with_posture(Some("ask"), "host"),
+            handle: (),
+        })
+    };
+
+    let calls = Rc::new(std::cell::Cell::new(0usize));
+    let mem_value = Rc::new(std::cell::Cell::new(Some(1000u64)));
+    let make_host = || FakeMachineHost {
+        cpu: None,
+        io: None,
+        memory_psi: None,
+        memory_available: Rc::clone(&mem_value),
+        disk_free: None,
+        calls: Rc::clone(&calls),
+    };
+
+    let attempt1_memo = Rc::new(RefCell::new(AttemptFactMemo::default()));
+    let mut seat0_reader =
+        LaunchFactReader::new(scope, project_root.clone(), now, Rc::clone(&attempt1_memo))
+            .with_machine_host(make_host());
+    let board_path = crate::harness::scratch::board_path(&project_root);
+    let mut seat0_next_calls = 0usize;
+    let EvalOutcome::Plan(seat0) = chain
+        .evaluate(&base, &json!({}), &mut seat0_reader, |_| {
+            seat0_next_calls += 1;
+            if seat0_next_calls == 1 {
+                std::fs::write(&board_path, "Stage: Verify (@verifier)\n").unwrap();
+            }
+            Ok::<_, String>(ResolvedPlan {
+                fields: plan_fields_with_posture(Some("ask"), "host"),
+                handle: (),
+            })
+        })
+        .unwrap()
+    else {
+        panic!("expected plan for seat 0");
+    };
+    assert_eq!(seat0.logs[0].message, "1000:Build");
+    assert_eq!(calls.get(), 1);
+    assert_eq!(
+        seat0.facts,
+        vec![
+            FactKey::Property("machine".to_owned()),
+            FactKey::Reading {
+                key: "team.stage".to_owned(),
+                provider: None,
+                account: None,
+            },
+        ]
+    );
+
+    mem_value.set(Some(2000));
+
+    let seat1_chain = Chain::load(&mw_dir, &["seat_opts".to_owned()]).unwrap();
+    let mut seat1_reader =
+        LaunchFactReader::new(scope, project_root.clone(), now, Rc::clone(&attempt1_memo))
+            .with_machine_host(make_host());
+    let EvalOutcome::Plan(seat1) = seat1_chain
+        .evaluate(&base, &json!({}), &mut seat1_reader, ok_plan)
+        .unwrap()
+    else {
+        panic!("expected plan for seat 1");
+    };
+    assert_eq!(
+        seat1.logs[0].message, "1000:Build",
+        "seat 1 in the same attempt must reuse seat 0's memoized facts"
+    );
+    assert_eq!(calls.get(), 1);
+    assert_eq!(
+        seat1.facts,
+        vec![
+            FactKey::Property("machine".to_owned()),
+            FactKey::Reading {
+                key: "team.stage".to_owned(),
+                provider: None,
+                account: None,
+            },
+        ]
+    );
+    let (direct_key, direct_val) = seat1_reader
+        .read(&FactKey::Reading {
+            key: "team.stage".to_owned(),
+            provider: Some("claude".to_owned()),
+            account: Some("work".to_owned()),
+        })
+        .unwrap();
+    assert_eq!(
+        direct_key,
+        FactKey::Reading {
+            key: "team.stage".to_owned(),
+            provider: None,
+            account: None,
+        }
+    );
+    assert_eq!(direct_val, json!("Build"));
+
+    let attempt2_memo = Rc::new(RefCell::new(AttemptFactMemo::default()));
+    let mut retry_reader = LaunchFactReader::new(scope, project_root.clone(), now, attempt2_memo)
+        .with_machine_host(make_host());
+    let EvalOutcome::Plan(retry) = chain
+        .evaluate(&base, &json!({}), &mut retry_reader, ok_plan)
+        .unwrap()
+    else {
+        panic!("expected plan for retry attempt");
+    };
+    assert_eq!(
+        retry.logs[0].message, "2000:Verify",
+        "a fresh attempt must read fresh facts"
+    );
+    assert_eq!(calls.get(), 2);
+
+    let empty_calls = Rc::new(std::cell::Cell::new(0usize));
+    let mut empty_reader = LaunchFactReader::new(
+        scope,
+        project_root,
+        now,
+        Rc::new(RefCell::new(AttemptFactMemo::default())),
+    )
+    .with_machine_host(FakeMachineHost {
+        cpu: None,
+        io: None,
+        memory_psi: None,
+        memory_available: Rc::clone(&mem_value),
+        disk_free: None,
+        calls: Rc::clone(&empty_calls),
+    });
+    assert!(matches!(
+        Chain::empty()
+            .evaluate(&base, &json!({}), &mut empty_reader, ok_plan)
+            .unwrap(),
+        EvalOutcome::Plan(_)
+    ));
+    assert_eq!(empty_calls.get(), 0);
+}
+
+#[test]
+fn reading_ctx_machine_and_ctx_reading_writes_nothing_and_starts_nothing() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    crate::testkit::read_only::run_in_sandbox(
+        "RIMZ_TEST_MW_CONTEXT_READ_ONLY",
+        "launcher::middleware::tests::reading_ctx_machine_and_ctx_reading_writes_nothing_and_starts_nothing",
+        |env| {
+            let project_root = env.home.join("repo");
+            let mw_dir = env.rimz_home.join("middleware");
+            let pressure_root = env.home.join("fake-proc");
+            std::fs::create_dir_all(project_root.join(".git")).unwrap();
+            std::fs::create_dir_all(project_root.join(".rimz/team")).unwrap();
+            std::fs::create_dir_all(&mw_dir).unwrap();
+            std::fs::create_dir_all(pressure_root.join("proc/pressure")).unwrap();
+            std::fs::write(
+                crate::harness::scratch::board_path(&project_root),
+                "Stage: Review (@reviewer)\n",
+            )
+            .unwrap();
+            std::fs::write(
+                pressure_root.join("proc/pressure/cpu"),
+                "some avg10=1.25 avg60=2.50 avg300=3.00 total=10\n",
+            )
+            .unwrap();
+            std::fs::write(
+                pressure_root.join("proc/pressure/io"),
+                "some avg10=NaN avg60=0.00 avg300=0.00 total=0\n",
+            )
+            .unwrap();
+            let project_root = std::fs::canonicalize(&project_root).unwrap();
+
+            let workspace = dir_workspace(&project_root);
+            let runtime = crate::RuntimePaths::for_project_root(&project_root).unwrap();
+            let state = crate::StatePaths::for_project_root(&project_root).unwrap();
+
+            let config_toml = format!(
+                "[accounts.claude.work]\nhome = {:?}\n[accounts.use]\nclaude = \"work\"\n",
+                env.home.join("claude-work")
+            );
+            let config_path = env.rimz_home.join("config.toml");
+            std::fs::write(&config_path, &config_toml).unwrap();
+            let machine =
+                MachineConfig::parse_text(&config_path, &config_toml, &env.rimz_home).unwrap();
+
+            let now = jiff::Timestamp::from_second(2_000_000_000).unwrap();
+            let pr_cache = json!({
+                "path_repos": { project_root.to_string_lossy().to_string(): "org/repo" },
+                "repos": { "org/repo": { "ok": true, "refreshed_at_ms": 2_000_000_000_000u64 } },
+                "states": {
+                    project_root.to_string_lossy().to_string(): {
+                        "state": "open",
+                        "number": 7,
+                        "ci": "passing",
+                        "ci_sha": "abc1234",
+                        "open": {
+                            "head": "abc1234",
+                            "auto_merge": false,
+                            "mergeability": { "state": "mergeable", "head": "abc1234" },
+                            "review": "approved",
+                        }
+                    }
+                },
+                "branch_ci": {},
+                "branches": {
+                    "org/repo": {
+                        "main": { "pr": { "state": "open", "number": 1, "ci": "passing" }, "ci": "passing" }
+                    }
+                }
+            });
+            std::fs::create_dir_all(runtime.pr_state_path().parent().unwrap()).unwrap();
+            std::fs::write(
+                runtime.pr_state_path(),
+                serde_json::to_string(&pr_cache).unwrap(),
+            )
+            .unwrap();
+
+            let claude_work: crate::ids::LoginKey = "claude@work".parse().unwrap();
+            crate::disk::atomic::write_temp_then_rename_cache(
+                &crate::agents::account::RateLimitsCache::shared_path(&runtime),
+                &crate::agents::account::RateLimitsCache {
+                    entries: [(
+                        claude_work.into(),
+                        crate::agents::RateLimitCacheEntry {
+                            limits: crate::agents::AgentRateLimits {
+                                windows: vec![
+                                    crate::agents::RateLimitWindow {
+                                        duration_mins: Some(300),
+                                        used_percentage: Some(25),
+                                        observed_at: Some(now - jiff::SignedDuration::from_mins(5)),
+                                        resets_at: Some(now + jiff::SignedDuration::from_hours(3)),
+                                        ..Default::default()
+                                    },
+                                    crate::agents::RateLimitWindow {
+                                        duration_mins: Some(10_080),
+                                        used_percentage: Some(40),
+                                        observed_at: Some(now - jiff::SignedDuration::from_mins(5)),
+                                        resets_at: Some(now + jiff::SignedDuration::from_hours(48)),
+                                        ..Default::default()
+                                    },
+                                ],
+                            },
+                            ..Default::default()
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+            std::fs::write(
+                mw_dir.join("read_all.js"),
+                r#"
+                export default function (req, ctx, next) {
+                    const m = ctx.machine;
+                    if (m.pressure.cpu.avg10 !== 1.25 || m.pressure.cpu.avg60 !== 2.5) {
+                        throw new Error("unexpected cpu pressure");
+                    }
+                    if (m.pressure.io !== null || m.pressure.memory !== null) {
+                        throw new Error("expected null io/memory pressure");
+                    }
+                    if (m.disk_free_bytes !== 987654) {
+                        throw new Error("unexpected disk_free_bytes: " + m.disk_free_bytes);
+                    }
+                    if (ctx.reading("team.stage") !== "Review") throw new Error("bad team.stage");
+                    if (ctx.reading("team.stage[feat]") !== null) throw new Error("cold team.stage[feat] must be null");
+                    if (ctx.reading("ci") !== null) throw new Error("bare ci on open PR must be null");
+                    if (ctx.reading("ci[main]") !== "passed") throw new Error("bad ci[main]");
+                    if (ctx.reading("pr") !== "open") throw new Error("bad pr");
+                    if (ctx.reading("pr.queue") !== "none") throw new Error("bad pr.queue");
+                    if (ctx.reading("pr.mergeable") !== "mergeable") throw new Error("bad pr.mergeable");
+                    if (ctx.reading("pr.review") !== "approved") throw new Error("bad pr.review");
+                    if (ctx.reading("window.5h.left", { provider: "claude" }) !== "75") throw new Error("bad 5h");
+                    if (ctx.reading("window.7d.left", { provider: "claude" }) !== "60") throw new Error("bad 7d");
+                    return next(req);
+                }
+                "#,
+            )
+            .unwrap();
+            std::fs::write(
+                mw_dir.join("missing_disk.js"),
+                r#"
+                export default function (req, ctx, next) {
+                    if (ctx.machine.disk_free_bytes !== null) {
+                        throw new Error("nonexistent checkout must yield disk_free_bytes: null");
+                    }
+                    return next(req);
+                }
+                "#,
+            )
+            .unwrap();
+
+            let mut frame_env = crate::utils::env::snapshot();
+            frame_env.insert(
+                "RIMZ_TEST_PRESSURE_ROOT".to_owned(),
+                pressure_root.to_string_lossy().into_owned(),
+            );
+            frame_env.insert(
+                "RIMZ_TEST_DISK_SPACE".to_owned(),
+                "987654,2000000".to_owned(),
+            );
+            crate::utils::env::with_frame(frame_env, project_root.clone(), || {
+                let chain = Chain::load(&mw_dir, &["read_all".to_owned()]).unwrap();
+                let missing_chain = Chain::load(&mw_dir, &["missing_disk".to_owned()]).unwrap();
+                let roots = [
+                    env.home.as_path(),
+                    env.xdg_state.as_path(),
+                    env.xdg_cache.as_path(),
+                    env.xdg_runtime.as_path(),
+                    state.root.as_path(),
+                    runtime.root.as_path(),
+                ];
+                let before = crate::testkit::read_only::snapshot_tree(&roots);
+                let spawns_before = crate::proc::testkit::spawn_count();
+                let loads_before = crate::testkit::WORK_COUNTERS
+                    .machine_config_loads
+                    .load(Relaxed);
+
+                let input = build_launch_ctx_input(
+                    &chain,
+                    LaunchCtxParams {
+                        starter: Starter::Human,
+                        workflow_pin: None,
+                        loop_task: None,
+                        fire_env: None,
+                        has_loop_fire: false,
+                        caller: None,
+                        paths: LaunchCtxPaths::Settled {
+                            checkout: &project_root,
+                            worktree_name: None,
+                        },
+                        facts: LaunchFactScope {
+                            runtime: &runtime,
+                            state: &state,
+                            workspace: &workspace,
+                            machine: &machine,
+                        },
+                        fact_memo: None,
+                        now,
+                    },
+                )
+                .unwrap()
+                .unwrap();
+                let base = vec![
+                    SeatRequest::for_profile("claude"),
+                    SeatRequest::for_profile("claude"),
+                ];
+                let mut builder = SeatCtxBuilder::new(&input, None, &base).unwrap();
+                for (seat_idx, seat_request) in base.iter().enumerate() {
+                    let seat_ctx = builder.seat_ctx(seat_idx, None, None, None);
+                    let SeatEvalOutcome::Accepted { .. } = evaluate_seat(
+                        &chain,
+                        "claude",
+                        seat_request,
+                        &seat_ctx,
+                        Some(builder.facts_mut()),
+                        |_| Ok(((), plan_fields_with_posture(Some("ask"), "host"))),
+                    )
+                    .unwrap() else {
+                        panic!("expected accepted outcome");
+                    };
+                }
+
+                let mut missing_reader = LaunchFactReader::new(
+                    LaunchFactScope {
+                        runtime: &runtime,
+                        state: &state,
+                        workspace: &workspace,
+                        machine: &machine,
+                    },
+                    project_root.join("does-not-exist-yet"),
+                    now,
+                    Rc::new(RefCell::new(AttemptFactMemo::default())),
+                );
+                assert!(matches!(
+                    missing_chain
+                        .evaluate(&base[0], &json!({}), &mut missing_reader, |_| {
+                            Ok::<_, String>(ResolvedPlan {
+                                fields: plan_fields_with_posture(Some("ask"), "host"),
+                                handle: (),
+                            })
+                        })
+                        .unwrap(),
+                    EvalOutcome::Plan(_)
+                ));
+
+                let after = crate::testkit::read_only::snapshot_tree(&roots);
+                assert_eq!(before, after, "reading ctx facts must write nothing");
+                assert!(
+                    !env.sentinel.exists(),
+                    "reading ctx facts must start no stubbed binary"
+                );
+                assert_eq!(
+                    crate::proc::testkit::spawn_count() - spawns_before,
+                    0,
+                    "reading ctx facts must spawn no process"
+                );
+                assert_eq!(
+                    crate::testkit::WORK_COUNTERS
+                        .machine_config_loads
+                        .load(Relaxed)
+                        - loads_before,
+                    0,
+                    "reading ctx facts must not reload machine config"
+                );
+            });
+        },
+    );
 }
