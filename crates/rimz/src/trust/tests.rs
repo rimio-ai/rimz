@@ -4893,6 +4893,62 @@ fn in_folder_workflow_entry_symlink_claims_hashes_target_and_non_file_stays_uncl
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn regular_workflow_entry_beside_self_loop_entry_reads_unreadable() {
+    use std::os::unix::fs::symlink;
+
+    for (name, regular_file, regular_body, loop_file) in [
+        (
+            "js_with_looped_toml",
+            "workflow.js",
+            "export default () => 1;\n",
+            "workflow.toml",
+        ),
+        (
+            "toml_with_looped_js",
+            "workflow.toml",
+            "name = 'toml_with_looped_js'\n",
+            "workflow.js",
+        ),
+    ] {
+        let project = tempdir().expect("project");
+        let home = tempdir().expect("home");
+        write_workflow_file(project.path(), name, regular_file, regular_body);
+        let wf_dir = project.path().join(".rimz/workflows").join(name);
+        symlink(loop_file, wf_dir.join(loop_file)).expect("self-looping sibling entry");
+
+        let wf_id = ItemId::new(ItemKind::Workflow, name);
+        let report = status_with_roots(project.path(), home.path()).expect("status");
+        assert_eq!(
+            find_item(&report, &wf_id).state,
+            ItemState::Unreadable,
+            "{name}: expected unreadable workflow, got {report:?}"
+        );
+        assert!(report.workflows.is_empty(), "{name}: {report:?}");
+        assert_eq!(report.unreadable_files.len(), 1, "{name}: {report:?}");
+        assert_eq!(report.unreadable_files[0].path, wf_dir);
+        assert_eq!(report.unreadable_files[0].workflow.as_deref(), Some(name));
+
+        let listed =
+            repo_workflow_scan_with_roots(project.path(), home.path()).expect("repo workflows");
+        match listed.entries.get(name) {
+            Some(RepoWorkflowEntry::Held(refusal)) => {
+                assert_eq!(refusal.held(), &wf_id);
+                assert_eq!(refusal.state(), ItemState::Unreadable);
+            }
+            other => panic!("{name}: expected held unreadable workflow, got {other:?}"),
+        }
+
+        let err = grant_item_with_roots(project.path(), home.path(), &wf_id)
+            .expect_err("unreadable sibling entry must block grant");
+        assert!(
+            matches!(err, TrustErr::UnreadableItem { ref item, .. } if item == &wf_id),
+            "{name}: expected UnreadableItem, got {err:?}"
+        );
+    }
+}
+
 #[test]
 fn grant_record_filename_mismatch_reads_as_corrupt() {
     let project = tempdir().expect("project");
