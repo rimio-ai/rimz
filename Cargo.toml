@@ -44,7 +44,7 @@ log = "0.4"
 
 # Serialization
 serde = { version = "1", features = ["derive", "rc"] }
-serde-saphyr = { version = "2.0", default-features = false, features = ["deserialize"] }
+serde-saphyr = { version = "3.0", default-features = false, features = ["deserialize"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # Workflow schemas are derived from the same types as the TOML loader.
 schemars = "1"
