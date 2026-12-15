@@ -3,10 +3,13 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use super::middleware::MiddlewareError;
+use super::middleware::{
+    AttemptMiddlewareLogger, MiddlewareError, MiddlewareHoldKey, SeatTraceEntry,
+};
 use super::{Interaction, Notice, Starter};
 use crate::agents::AgentState;
 use crate::config::{ThrottleConfig, WorktreeConfig};
+use crate::harness::middleware::ChainError;
 use crate::harness::throttle::{
     AdmitOutcome, POLL_INTERVAL, StartRequest, ThrottleError, Turn, admit_once, try_admit,
 };
@@ -123,11 +126,70 @@ pub(super) enum AttemptStep<T> {
     Ready {
         value: T,
         admission: Option<MachineAdmission>,
+        traces: Vec<SeatTraceEntry>,
     },
     Hold {
         reason: String,
         key: String,
+        traces: Vec<SeatTraceEntry>,
     },
+}
+
+pub(super) struct AttemptError {
+    pub(super) error: anyhow::Error,
+    pub(super) traces: Vec<SeatTraceEntry>,
+    pub(super) load_error: Option<Box<ChainError>>,
+}
+
+impl AttemptError {
+    pub(super) fn plain(error: impl Into<anyhow::Error>) -> Self {
+        Self {
+            error: error.into(),
+            traces: Vec::new(),
+            load_error: None,
+        }
+    }
+
+    pub(super) fn load(err: MiddlewareError) -> Self {
+        let load_error = match &err {
+            MiddlewareError::Chain(chain_err) => Some(Box::new(chain_err.clone())),
+            _ => None,
+        };
+        Self {
+            error: err.into(),
+            traces: Vec::new(),
+            load_error,
+        }
+    }
+
+    pub(super) fn with_traces(
+        error: impl Into<anyhow::Error>,
+        traces: Vec<SeatTraceEntry>,
+    ) -> Self {
+        Self {
+            error: error.into(),
+            traces,
+            load_error: None,
+        }
+    }
+}
+
+impl From<anyhow::Error> for AttemptError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::plain(error)
+    }
+}
+
+impl From<crate::store::StoreErr> for AttemptError {
+    fn from(error: crate::store::StoreErr) -> Self {
+        Self::plain(error)
+    }
+}
+
+impl From<crate::harness::spec::LayoutErr> for AttemptError {
+    fn from(error: crate::harness::spec::LayoutErr) -> Self {
+        Self::plain(error)
+    }
 }
 
 enum AdmissionCall {
@@ -206,13 +268,18 @@ pub(super) fn run_attempts<T>(
     ctx: &GateContext<'_>,
     interaction: &mut dyn Interaction,
     clock: &dyn GateClock,
-    attempt: impl FnMut(jiff::Timestamp, &mut dyn Interaction) -> Result<AttemptStep<T>>,
+    logger: &mut AttemptMiddlewareLogger,
+    attempt: impl FnMut(
+        jiff::Timestamp,
+        &mut dyn Interaction,
+    ) -> std::result::Result<AttemptStep<T>, AttemptError>,
 ) -> Result<(T, Option<Turn>)> {
     run_attempts_with(
         class,
         ctx,
         interaction,
         clock,
+        Some(logger),
         |config, request, call| match call {
             AdmissionCall::WorkflowOnce { skip } => {
                 admit_once(config, request, skip).map(AdmissionResult::Turn)
@@ -233,12 +300,16 @@ fn run_attempts_with<T>(
     ctx: &GateContext<'_>,
     interaction: &mut dyn Interaction,
     clock: &dyn GateClock,
+    mut logger: Option<&mut AttemptMiddlewareLogger>,
     mut admit: impl FnMut(
         &ThrottleConfig,
         &StartRequest<'_>,
         AdmissionCall,
     ) -> std::result::Result<AdmissionResult, ThrottleError>,
-    mut attempt: impl FnMut(jiff::Timestamp, &mut dyn Interaction) -> Result<AttemptStep<T>>,
+    mut attempt: impl FnMut(
+        jiff::Timestamp,
+        &mut dyn Interaction,
+    ) -> std::result::Result<AttemptStep<T>, AttemptError>,
 ) -> Result<(T, Option<Turn>)> {
     let wait = ctx.throttle.wait_timeout();
     let mut attempt_ms = clock.now_ms();
@@ -246,14 +317,46 @@ fn run_attempts_with<T>(
     let mut last_reported: Option<HeldBy> = None;
     let mut last_hold: Option<HeldBy> = None;
     loop {
-        let held = match attempt(timestamp_from_ms(attempt_ms), interaction)? {
-            AttemptStep::Hold { reason, key } => {
+        let attempt_now = timestamp_from_ms(attempt_ms);
+        let held = match attempt(attempt_now, interaction) {
+            Err(err) => {
+                if let Some(logger) = logger.as_deref_mut() {
+                    if let Some(load_error) = &err.load_error {
+                        logger.record_load_error(load_error, attempt_now);
+                    } else if !err.traces.is_empty() {
+                        logger.record_traces(&err.traces, attempt_now);
+                    }
+                }
+                return Err(err.error);
+            }
+            Ok(AttemptStep::Hold {
+                reason,
+                key,
+                traces,
+            }) => {
+                if let Some(logger) = logger.as_deref_mut() {
+                    logger.record_hold(
+                        &traces,
+                        MiddlewareHoldKey {
+                            reason: reason.clone(),
+                            key: key.clone(),
+                        },
+                        attempt_now,
+                    );
+                }
                 if class == StartClass::WorkflowStep {
                     return Err(MiddlewareError::Hold { reason, key }.into());
                 }
                 HeldBy::Middleware { reason, key }
             }
-            AttemptStep::Ready { value, admission } => {
+            Ok(AttemptStep::Ready {
+                value,
+                admission,
+                traces,
+            }) => {
+                if let Some(logger) = logger.as_deref_mut() {
+                    logger.record_accepted(&traces, attempt_now);
+                }
                 if let Some(held) = last_hold.as_ref()
                     && clock.now_ms() >= deadline_ms
                 {

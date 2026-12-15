@@ -488,6 +488,7 @@ fn a_session_leader_on_a_team_of_tiered_seats_is_resident() {
                 workflow_scope: crate::harness::workflow_run::StepScope::Doorway,
                 skip_capacity: false,
                 workflow_base: None,
+                prior_middleware_hold: None,
             };
             crate::launcher::resident_leader(&request, &leader)
         }));

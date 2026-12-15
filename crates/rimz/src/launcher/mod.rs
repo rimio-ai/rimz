@@ -85,6 +85,7 @@ pub struct LayoutRequest {
     pub(crate) workflow_scope: crate::harness::workflow_run::StepScope,
     skip_capacity: bool,
     workflow_base: Option<PathBuf>,
+    prior_middleware_hold: Option<middleware::MiddlewareHoldKey>,
 }
 
 #[derive(Clone, Debug)]
@@ -796,12 +797,29 @@ fn prepare_layout_with_clock(
                 automation_stamped: automation.is_some(),
                 skip_capacity: args.skip_capacity,
             };
+            let origin = middleware::LaunchOriginContext::resolve(
+                args.starter,
+                args.leader_run
+                    .as_ref()
+                    .and_then(|run| run.workflow_step.as_ref()),
+                loop_task.as_deref().or(args.launch.loop_task.as_deref()),
+                fire_env.as_ref(),
+                has_loop_fire,
+                prepared_caller.is_some(),
+            );
+            let mut mw_logger = middleware::AttemptMiddlewareLogger::new(
+                store.paths().workspace_id.clone(),
+                workspace.project_root.clone(),
+                origin.as_str(),
+                args.prior_middleware_hold.clone(),
+            );
             let mut initial_projection = Some(projection);
             let ((pass, projection), throttle_turn) = start_gate::run_attempts(
                 start_class,
                 &gate_ctx,
                 interaction,
                 clock,
+                &mut mw_logger,
                 |attempt_now, interaction| {
                     let projection = match initial_projection.take() {
                         Some(projection) => projection,
@@ -812,7 +830,8 @@ fn prepare_layout_with_clock(
                     } else {
                         None
                     };
-                    let chain = middleware::load_launch_chain(&machine_config.middleware)?;
+                    let chain = middleware::load_launch_chain(&machine_config.middleware)
+                        .map_err(start_gate::AttemptError::load)?;
                     let facts = seat_resolver::ResolveFacts::read(
                         store.runtime_paths(),
                         store.paths(),
@@ -823,14 +842,7 @@ fn prepare_layout_with_clock(
                     let ctx_input = middleware::build_launch_ctx_input(
                         &chain,
                         middleware::LaunchCtxParams {
-                            starter: args.starter,
-                            workflow_pin: args
-                                .leader_run
-                                .as_ref()
-                                .and_then(|run| run.workflow_step.as_ref()),
-                            loop_task: loop_task.as_deref().or(args.launch.loop_task.as_deref()),
-                            fire_env: fire_env.as_ref(),
-                            has_loop_fire,
+                            origin: &origin,
                             caller: prepared_caller.as_ref(),
                             paths: middleware::LaunchCtxPaths::Pending {
                                 cwd: cwd.as_deref().or(args.workflow_base.as_deref()),
@@ -848,7 +860,7 @@ fn prepare_layout_with_clock(
                             now: attempt_now,
                         },
                     )?;
-                    let pass = match seat_resolver::resolve_layout_pass_with_chain(
+                    let mut pass = match seat_resolver::resolve_layout_pass_with_chain(
                         &pass_request,
                         snapshot.as_ref(),
                         &machine_config,
@@ -858,7 +870,7 @@ fn prepare_layout_with_clock(
                         ctx_input.as_ref(),
                     )
                     .map_err(|err| {
-                        for warning in &err.warnings {
+                        for warning in &err.error.warnings {
                             let _ = emit_launch_warning(
                                 fresh_launch,
                                 warning,
@@ -866,29 +878,41 @@ fn prepare_layout_with_clock(
                                 &mut reported_warnings,
                             );
                         }
-                        err.source
+                        start_gate::AttemptError::with_traces(err.error.source, err.traces)
                     })? {
                         seat_resolver::LayoutPassOutcome::Ready(pass) => *pass,
-                        seat_resolver::LayoutPassOutcome::Hold { reason, key } => {
-                            return Ok(start_gate::AttemptStep::Hold { reason, key });
+                        seat_resolver::LayoutPassOutcome::Hold {
+                            reason,
+                            key,
+                            traces,
+                        } => {
+                            return Ok(start_gate::AttemptStep::Hold {
+                                reason,
+                                key,
+                                traces,
+                            });
                         }
                     };
-                    if matches!(args.starter, Starter::Workflow) && !args.skip_capacity {
-                        let headroom_checkout = args
-                            .workflow_base
-                            .as_deref()
-                            .or(cwd.as_deref())
-                            .unwrap_or(&workspace.project_root);
-                        workflow_host::check_accepted_headroom(
-                            &pass.seats,
-                            &effective,
-                            args.launch.profile_scope(),
-                            headroom_checkout,
-                            store.runtime_paths(),
-                            attempt_now,
-                        )?;
-                    }
-                    let admission = if start_gate::should_gate(start_class) {
+                    let traces = std::mem::take(&mut pass.traces);
+                    let post_pass = (|| -> anyhow::Result<_> {
+                        if matches!(args.starter, Starter::Workflow) && !args.skip_capacity {
+                            let headroom_checkout = args
+                                .workflow_base
+                                .as_deref()
+                                .or(cwd.as_deref())
+                                .unwrap_or(&workspace.project_root);
+                            workflow_host::check_accepted_headroom(
+                                &pass.seats,
+                                &effective,
+                                args.launch.profile_scope(),
+                                headroom_checkout,
+                                store.runtime_paths(),
+                                attempt_now,
+                            )?;
+                        }
+                        if !start_gate::should_gate(start_class) {
+                            return Ok(None);
+                        }
                         let pass_cells = cohort_cells(&pass.layout);
                         let pass_inputs = reconcile::reconcile_inputs(
                             &args.launch,
@@ -916,36 +940,36 @@ fn prepare_layout_with_clock(
                             )
                         });
                         if reconciles_only {
-                            None
-                        } else {
-                            crate::harness::lanes::admit_launch_worktree_name(
-                                workspace,
-                                &machine_config.agents.worktree,
-                                &projection.agents,
-                                explicit_worktree_name.as_deref(),
-                            )?;
-                            let groups = start_gate::group_seat_kinds(
-                                pass.seats.iter().map(|seat| &seat.cell.kind),
-                            );
-                            if groups.is_empty() {
-                                None
-                            } else {
-                                let checkout = start_gate::existing_checkout(
-                                    cwd.as_deref().or(args.workflow_base.as_deref()),
-                                    workspace,
-                                    &machine_config.agents.worktree,
-                                    explicit_worktree_name.as_deref(),
-                                )?;
-                                Some(start_gate::MachineAdmission { checkout, groups })
-                            }
+                            return Ok(None);
                         }
-                    } else {
-                        None
-                    };
-                    Ok(start_gate::AttemptStep::Ready {
-                        value: (pass, projection),
-                        admission,
-                    })
+                        crate::harness::lanes::admit_launch_worktree_name(
+                            workspace,
+                            &machine_config.agents.worktree,
+                            &projection.agents,
+                            explicit_worktree_name.as_deref(),
+                        )?;
+                        let groups = start_gate::group_seat_kinds(
+                            pass.seats.iter().map(|seat| &seat.cell.kind),
+                        );
+                        if groups.is_empty() {
+                            return Ok(None);
+                        }
+                        let checkout = start_gate::existing_checkout(
+                            cwd.as_deref().or(args.workflow_base.as_deref()),
+                            workspace,
+                            &machine_config.agents.worktree,
+                            explicit_worktree_name.as_deref(),
+                        )?;
+                        Ok(Some(start_gate::MachineAdmission { checkout, groups }))
+                    })();
+                    match post_pass {
+                        Ok(admission) => Ok(start_gate::AttemptStep::Ready {
+                            value: (pass, projection),
+                            admission,
+                            traces,
+                        }),
+                        Err(err) => Err(start_gate::AttemptError::with_traces(err, traces)),
+                    }
                 },
             )?;
             (

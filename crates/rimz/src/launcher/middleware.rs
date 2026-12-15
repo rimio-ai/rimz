@@ -17,11 +17,16 @@ use crate::config::tiers::TierWalkPass;
 use crate::config::{MachineConfig, MiddlewareConfig, WorktreeConfig};
 use crate::harness::ancestry;
 use crate::harness::middleware::{
-    Chain, ChainError, EvalOutcome, FactKey, FactReader, HoldOutcome, MiddlewareChange, PlanFields,
-    PlanPass, PlanPassReason, PlanReadiness, PlanUnavailableReason, PlanUnknownReason,
+    Chain, ChainError, EvalOutcome, EvalTrace, FactKey, FactReader, HoldOutcome, MiddlewareChange,
+    PlanFields, PlanPass, PlanPassReason, PlanReadiness, PlanUnavailableReason, PlanUnknownReason,
     RejectOutcome, RequestField, ResolvedPlan, changed_fields,
 };
 use crate::harness::seat::SeatRequest;
+
+mod log;
+pub(super) use log::{AttemptMiddlewareLogger, MiddlewareHoldKey, SeatTraceEntry};
+#[cfg(test)]
+pub(super) use log::{MiddlewareLogRecord, capped_record, log_path};
 
 #[derive(Debug)]
 pub enum MiddlewareError {
@@ -168,6 +173,44 @@ impl LaunchOrigin {
             Self::Loop => "loop",
             Self::Workflow => "workflow",
         }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct LaunchOriginContext {
+    origin: LaunchOrigin,
+    workflow: Option<WorkflowContext>,
+    loop_task: Option<String>,
+}
+
+impl LaunchOriginContext {
+    pub(super) fn resolve(
+        starter: Starter,
+        workflow_pin: Option<&crate::store::workflow_run::Pin>,
+        loop_task: Option<&str>,
+        fire_env: Option<&crate::harness::loop_task::FireEnv>,
+        has_loop_fire: bool,
+        has_caller: bool,
+    ) -> Self {
+        let workflow = resolve_workflow_context(workflow_pin);
+        let loop_task = loop_task
+            .or_else(|| fire_env.map(|fire| fire.task.as_str()))
+            .map(str::to_owned);
+        let origin = LaunchOrigin::resolve(
+            starter,
+            workflow.is_some(),
+            has_loop_fire || loop_task.is_some(),
+            has_caller,
+        );
+        Self {
+            origin,
+            workflow,
+            loop_task,
+        }
+    }
+
+    pub(super) const fn as_str(&self) -> &'static str {
+        self.origin.as_str()
     }
 }
 
@@ -645,11 +688,7 @@ impl FactReader for LaunchFactReader<'_> {
 }
 
 pub(super) struct LaunchCtxParams<'a, 'f> {
-    pub(super) starter: Starter,
-    pub(super) workflow_pin: Option<&'a crate::store::workflow_run::Pin>,
-    pub(super) loop_task: Option<&'a str>,
-    pub(super) fire_env: Option<&'a crate::harness::loop_task::FireEnv>,
-    pub(super) has_loop_fire: bool,
+    pub(super) origin: &'a LaunchOriginContext,
     pub(super) caller: Option<&'a AgentState>,
     pub(super) paths: LaunchCtxPaths<'a>,
     pub(super) facts: LaunchFactScope<'f>,
@@ -699,23 +738,12 @@ pub(super) fn build_launch_ctx_input<'f>(
             (checkout.clone(), checkout, worktree)
         }
     };
-    let workflow = resolve_workflow_context(params.workflow_pin);
-    let loop_task = params
-        .loop_task
-        .or_else(|| params.fire_env.map(|fire| fire.task.as_str()))
-        .map(str::to_owned);
-    let origin = LaunchOrigin::resolve(
-        params.starter,
-        workflow.is_some(),
-        params.has_loop_fire || loop_task.is_some(),
-        params.caller.is_some(),
-    );
     let caller = params.caller.map(caller_context);
     let fact_memo = params.fact_memo.unwrap_or_default();
     Ok(Some(LaunchCtxInput {
-        origin,
-        loop_task,
-        workflow,
+        origin: params.origin.origin,
+        loop_task: params.origin.loop_task.clone(),
+        workflow: params.origin.workflow.clone(),
         caller,
         cwd,
         checkout,
@@ -1069,6 +1097,11 @@ pub(super) enum SeatEvalOutcome<H> {
     },
 }
 
+pub(super) struct SeatEvalReport<H> {
+    pub(super) result: std::result::Result<SeatEvalOutcome<H>, ResolveSeatError>,
+    pub(super) trace: Option<EvalTrace>,
+}
+
 pub(super) fn evaluate_seat<H, F>(
     chain: &Chain,
     seat: &str,
@@ -1076,18 +1109,21 @@ pub(super) fn evaluate_seat<H, F>(
     ctx: &Value,
     facts: Option<&mut dyn FactReader>,
     mut resolve: F,
-) -> std::result::Result<SeatEvalOutcome<H>, ResolveSeatError>
+) -> SeatEvalReport<H>
 where
     F: FnMut(&SeatRequest) -> std::result::Result<(H, PlanFields), ResolveSeatError>,
 {
     if chain.is_empty() {
-        let (handle, _) = resolve(base)?;
-        return Ok(SeatEvalOutcome::Accepted {
+        let result = resolve(base).map(|(handle, _)| SeatEvalOutcome::Accepted {
             handle,
             request: base.clone(),
             plan_json: Value::Null,
             change_notice: None,
         });
+        return SeatEvalReport {
+            result,
+            trace: None,
+        };
     }
     let mut no_facts = ();
     let facts: &mut dyn FactReader = match facts {
@@ -1095,35 +1131,44 @@ where
         None => &mut no_facts,
     };
     let mut base_fields: Option<PlanFields> = None;
-    let outcome = chain
-        .evaluate(base, ctx, facts, |request| {
-            let (handle, fields) = resolve(request)?;
-            if base_fields.is_none() && changed_fields(base, request).is_empty() {
-                base_fields = Some(fields.clone());
-            }
-            Ok(ResolvedPlan { fields, handle })
-        })
-        .outcome
-        .map_err(|err| ResolveSeatError::plain(anyhow::Error::new(MiddlewareError::Chain(err))))?;
-    match outcome {
-        EvalOutcome::Plan(accepted) => {
-            let plan_json = accepted
-                .plan_json()
-                .map_err(|err| ResolveSeatError::plain(anyhow::anyhow!("{err}")))?;
-            let change_notice = format_change_notice(
-                seat,
-                base,
-                &accepted.request,
-                base_fields.as_ref(),
-                &accepted.fields,
-            );
-            Ok(SeatEvalOutcome::Accepted {
-                handle: accepted.handle,
-                request: accepted.request,
-                plan_json,
-                change_notice,
-            })
+    let evaluation = chain.evaluate(base, ctx, facts, |request| {
+        let (handle, fields) = resolve(request)?;
+        if base_fields.is_none() && changed_fields(base, request).is_empty() {
+            base_fields = Some(fields.clone());
         }
+        Ok(ResolvedPlan { fields, handle })
+    });
+    let trace = Some(evaluation.trace);
+    let outcome = match evaluation.outcome {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            return SeatEvalReport {
+                result: Err(ResolveSeatError::plain(anyhow::Error::new(
+                    MiddlewareError::Chain(err),
+                ))),
+                trace,
+            };
+        }
+    };
+    let result = match outcome {
+        EvalOutcome::Plan(accepted) => match accepted.plan_json() {
+            Ok(plan_json) => {
+                let change_notice = format_change_notice(
+                    seat,
+                    base,
+                    &accepted.request,
+                    base_fields.as_ref(),
+                    &accepted.fields,
+                );
+                Ok(SeatEvalOutcome::Accepted {
+                    handle: accepted.handle,
+                    request: accepted.request,
+                    plan_json,
+                    change_notice,
+                })
+            }
+            Err(err) => Err(ResolveSeatError::plain(anyhow::anyhow!("{err}"))),
+        },
         EvalOutcome::Reject(reject) => Err(ResolveSeatError::plain(reject_error(seat, &reject))),
         EvalOutcome::Hold(hold) => Ok(SeatEvalOutcome::Hold {
             reason: hold_reason(seat, &hold),
@@ -1137,7 +1182,8 @@ where
                 warnings: if unchanged { warnings } else { Vec::new() },
             })
         }
-    }
+    };
+    SeatEvalReport { result, trace }
 }
 
 #[cfg(test)]

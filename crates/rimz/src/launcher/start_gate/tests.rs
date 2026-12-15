@@ -369,6 +369,7 @@ impl TestRoom {
             workflow_scope: crate::harness::workflow_run::StepScope::Doorway,
             skip_capacity: false,
             workflow_base: None,
+            prior_middleware_hold: None,
         }
     }
 
@@ -2478,6 +2479,7 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
             &pin,
             false,
             &crate::harness::workflow_run::StepScope::Doorway,
+            None,
         );
         assert!(
             matches!(
@@ -2535,6 +2537,7 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
         &oversized_pin,
         false,
         &crate::harness::workflow_run::StepScope::Doorway,
+        None,
     );
     assert!(
         matches!(oversized, Launched::Refused(ref reason) if reason.contains("max-parallel-agents")),
@@ -2776,6 +2779,7 @@ fn attempt_loop_retries_until_holds_clear_and_reports_hold_changes() {
         &ctx,
         &mut interaction,
         &clock,
+        None,
         |_cfg, req, call| {
             assert!(
                 matches!(call, AdmissionCall::AutomatedShot { gives_up_ms } if gives_up_ms == 1_700_000_010_000),
@@ -2807,6 +2811,7 @@ fn attempt_loop_retries_until_holds_clear_and_reports_hold_changes() {
                     checkout: PathBuf::from("/repo"),
                     groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                 }),
+                traces: Vec::new(),
             })
         },
     )
@@ -2853,6 +2858,7 @@ fn attempt_loop_fails_at_wait_timeout_naming_the_last_hold() {
         &ctx,
         &mut interaction,
         &clock,
+        None,
         |_cfg, _req, _call| {
             Ok(AdmissionResult::Held {
                 kind: HoldKind::Queue,
@@ -2866,6 +2872,7 @@ fn attempt_loop_fails_at_wait_timeout_naming_the_last_hold() {
                     checkout: PathBuf::from("/repo"),
                     groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                 }),
+                traces: Vec::new(),
             })
         },
     )
@@ -2914,6 +2921,7 @@ fn attempt_loop_refuses_hard_throttle_errors_at_once() {
         &ctx,
         &mut interaction,
         &clock,
+        None,
         |_cfg, _req, _call| {
             Err(crate::harness::throttle::ThrottleError::Oversized {
                 agents: 3,
@@ -2929,6 +2937,7 @@ fn attempt_loop_refuses_hard_throttle_errors_at_once() {
                     checkout: PathBuf::from("/repo"),
                     groups: vec![(AgentKind::new_unchecked("claude"), 3)],
                 }),
+                traces: Vec::new(),
             })
         },
     )
@@ -2965,6 +2974,7 @@ fn attempt_loop_handles_non_machine_holds_by_start_class() {
         &ctx,
         &mut interaction,
         &clock,
+        None,
         |_cfg, _req, _call| {
             admit_calls += 1;
             Ok(AdmissionResult::Turn(None))
@@ -2974,6 +2984,7 @@ fn attempt_loop_handles_non_machine_holds_by_start_class() {
                 Ok(AttemptStep::Hold {
                     reason: "policy.js: maintenance window".to_owned(),
                     key: "maint".to_owned(),
+                    traces: Vec::new(),
                 })
             } else {
                 Ok(AttemptStep::Ready {
@@ -2982,6 +2993,7 @@ fn attempt_loop_handles_non_machine_holds_by_start_class() {
                         checkout: PathBuf::from("/repo"),
                         groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                     }),
+                    traces: Vec::new(),
                 })
             }
         },
@@ -3006,11 +3018,13 @@ fn attempt_loop_handles_non_machine_holds_by_start_class() {
         &ctx,
         &mut interaction_to,
         &clock_to,
+        None,
         |_cfg, _req, _call| panic!("typed launch must never call machine admission"),
         |_now, _| {
-            Ok::<AttemptStep<()>, anyhow::Error>(AttemptStep::Hold {
+            Ok::<AttemptStep<()>, AttemptError>(AttemptStep::Hold {
                 reason: "policy.js: still closed".to_owned(),
                 key: "maint".to_owned(),
+                traces: Vec::new(),
             })
         },
     )
@@ -3038,11 +3052,13 @@ fn attempt_loop_handles_non_machine_holds_by_start_class() {
         &ctx,
         &mut interaction_wf,
         &clock_wf,
+        None,
         |_cfg, _req, _call| panic!("held workflow attempt must not call machine admission"),
         |_now, _| {
-            Ok::<AttemptStep<()>, anyhow::Error>(AttemptStep::Hold {
+            Ok::<AttemptStep<()>, AttemptError>(AttemptStep::Hold {
                 reason: "policy.js: hold step".to_owned(),
                 key: "wf-maint".to_owned(),
+                traces: Vec::new(),
             })
         },
     )
@@ -3080,6 +3096,7 @@ fn attempt_loop_workflow_step_machine_hold_and_bypass_follow_single_shot_rules()
         &ctx,
         &mut interaction,
         &clock,
+        None,
         |_cfg, _req, call| {
             assert!(matches!(call, AdmissionCall::WorkflowOnce { skip: false }));
             Err(crate::harness::throttle::ThrottleError::Held {
@@ -3094,6 +3111,7 @@ fn attempt_loop_workflow_step_machine_hold_and_bypass_follow_single_shot_rules()
                     checkout: PathBuf::from("/repo"),
                     groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                 }),
+                traces: Vec::new(),
             })
         },
     )
@@ -3114,11 +3132,13 @@ fn attempt_loop_workflow_step_machine_hold_and_bypass_follow_single_shot_rules()
         &ctx,
         &mut interaction_bypass,
         &clock_bypass,
+        None,
         |_cfg, _req, _call| panic!("bypassed admission must not call machine admitter"),
         |_now, _| {
             Ok(AttemptStep::Ready {
                 value: "reconcile-only",
                 admission: None,
+                traces: Vec::new(),
             })
         },
     )
@@ -3147,6 +3167,7 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
         &ctx,
         &mut interaction_typed,
         &clock_typed,
+        None,
         |_cfg, _req, _call| panic!("typed launch must not call machine admission"),
         |_now, _| {
             typed_attempts += 1;
@@ -3154,6 +3175,7 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
                 Ok(AttemptStep::Hold {
                     reason: "policy.js: maintenance".to_owned(),
                     key: "maint".to_owned(),
+                    traces: Vec::new(),
                 })
             } else {
                 clock_typed.advance_ms(2_000);
@@ -3163,6 +3185,7 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
                         checkout: PathBuf::from("/repo"),
                         groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                     }),
+                    traces: Vec::new(),
                 })
             }
         },
@@ -3190,6 +3213,7 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
         &ctx,
         &mut interaction_auto,
         &clock_auto,
+        None,
         |_cfg, _req, _call| {
             admit_calls += 1;
             Ok(AdmissionResult::Held {
@@ -3203,6 +3227,7 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
                 Ok(AttemptStep::Hold {
                     reason: "policy.js: maintenance".to_owned(),
                     key: "maint".to_owned(),
+                    traces: Vec::new(),
                 })
             } else {
                 clock_auto.advance_ms(2_000);
@@ -3212,6 +3237,7 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
                         checkout: PathBuf::from("/repo"),
                         groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                     }),
+                    traces: Vec::new(),
                 })
             }
         },
@@ -3233,6 +3259,346 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
             ..
         }) if hold == "policy.js: maintenance" && key == "maint"
     ));
+}
+
+#[test]
+fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_hold_once() {
+    use crate::harness::middleware::{
+        EvalTrace, LogEntry, PlanFields, PlanReadiness, TraceMiddleware, TraceOutcome, TracePlan,
+    };
+    use crate::launcher::middleware::{
+        AttemptMiddlewareLogger, MiddlewareLogRecord, SeatTraceEntry,
+    };
+
+    let throttle = throttle_config_from_toml("wait-timeout = '2s'\n");
+    let ctx = GateContext {
+        throttle: &throttle,
+        root: Path::new("/repo"),
+        task: "loop-task",
+        automation_stamped: false,
+        skip_capacity: false,
+    };
+    let workspace_id = crate::ids::WorkspaceId::from_project_root(Path::new("/repo"));
+    let mw_file = PathBuf::from("/mw/policy.js");
+    let logged_ready = |msg: &str| {
+        vec![SeatTraceEntry {
+            seat: "claude".to_owned(),
+            trace: EvalTrace {
+                chain: vec![TraceMiddleware {
+                    stem: "policy".to_owned(),
+                    file: mw_file.clone(),
+                }],
+                next_calls: Vec::new(),
+                result: TraceOutcome::Plan {
+                    plan: Box::new(TracePlan {
+                        request: crate::harness::seat::SeatRequest::for_profile("claude"),
+                        fields: PlanFields {
+                            kind: "claude".to_owned(),
+                            harness: "claude".to_owned(),
+                            model: Some("sonnet".to_owned()),
+                            tier: None,
+                            account: "claude@default".to_owned(),
+                            mode: Some("ask".to_owned()),
+                            isolation: "host".to_owned(),
+                            budget: None,
+                            readiness: PlanReadiness::Yes,
+                            passes: Vec::new(),
+                            read_at: None,
+                        },
+                        notes: Vec::new(),
+                    }),
+                },
+                logs: vec![LogEntry {
+                    stem: "policy".to_owned(),
+                    file: mw_file.clone(),
+                    message: msg.to_owned(),
+                    next_call: None,
+                    returned: true,
+                }],
+                facts: Vec::new(),
+            },
+        }]
+    };
+    let hold_traces = || {
+        vec![SeatTraceEntry {
+            seat: "claude".to_owned(),
+            trace: EvalTrace {
+                chain: vec![TraceMiddleware {
+                    stem: "policy".to_owned(),
+                    file: mw_file.clone(),
+                }],
+                next_calls: Vec::new(),
+                result: TraceOutcome::Hold {
+                    stem: "policy".to_owned(),
+                    file: mw_file.clone(),
+                    reason: "maintenance".to_owned(),
+                    key: "maint".to_owned(),
+                },
+                logs: Vec::new(),
+                facts: Vec::new(),
+            },
+        }]
+    };
+    let read_log = |path: &Path| -> Vec<MiddlewareLogRecord> {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        raw.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str::<MiddlewareLogRecord>(line).unwrap())
+            .collect()
+    };
+    let admission = || {
+        Some(MachineAdmission {
+            checkout: PathBuf::from("/repo"),
+            groups: vec![(AgentKind::new_unchecked("claude"), 1)],
+        })
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+
+    let admit_err_log = dir.path().join("admit-err.jsonl");
+    let mut logger = AttemptMiddlewareLogger::new(
+        workspace_id.clone(),
+        PathBuf::from("/repo"),
+        "automated",
+        None,
+    )
+    .with_path(admit_err_log.clone());
+    let err = run_attempts_with(
+        StartClass::Automated,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &FakeGateClock::now(),
+        Some(&mut logger),
+        |_cfg, _req, _call| {
+            Err(ThrottleError::Oversized {
+                agents: 3,
+                key: "max-parallel-agents",
+                cap: 2,
+                fix: "raise it in ~/.rimz/config.toml".into(),
+            })
+        },
+        |_now, _| {
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: admission(),
+                traces: logged_ready("before admit error"),
+            })
+        },
+    )
+    .expect_err("oversized admit must fail");
+    assert!(matches!(
+        err.downcast_ref::<ThrottleError>(),
+        Some(ThrottleError::Oversized { .. })
+    ));
+    let records = read_log(&admit_err_log);
+    assert_eq!(
+        records.len(),
+        1,
+        "admit error must still log accepted trace: {records:#?}"
+    );
+    assert_eq!(
+        records[0].trace.as_ref().unwrap().logs[0].message,
+        "before admit error"
+    );
+
+    let deadline_log = dir.path().join("deadline.jsonl");
+    let clock_deadline = FakeGateClock::now();
+    let mut logger =
+        AttemptMiddlewareLogger::new(workspace_id.clone(), PathBuf::from("/repo"), "typed", None)
+            .with_path(deadline_log.clone());
+    let mut deadline_attempts = 0usize;
+    let _ = run_attempts_with(
+        StartClass::Typed,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &clock_deadline,
+        Some(&mut logger),
+        |_cfg, _req, _call| panic!("typed launch does not call admit"),
+        |_now, _| {
+            deadline_attempts += 1;
+            if deadline_attempts == 1 {
+                Ok(AttemptStep::Hold {
+                    reason: "maintenance".to_owned(),
+                    key: "maint".to_owned(),
+                    traces: hold_traces(),
+                })
+            } else {
+                clock_deadline.advance_ms(2_000);
+                Ok(AttemptStep::Ready {
+                    value: (),
+                    admission: admission(),
+                    traces: logged_ready("late ready"),
+                })
+            }
+        },
+    )
+    .expect_err("ready past deadline must time out");
+    let records = read_log(&deadline_log);
+    assert_eq!(
+        records.len(),
+        2,
+        "deadline return in Ready arm must record the accepted trace: {records:#?}"
+    );
+    assert!(matches!(
+        records[0].trace.as_ref().unwrap().result,
+        TraceOutcome::Hold { .. }
+    ));
+    assert_eq!(
+        records[1].trace.as_ref().unwrap().logs[0].message,
+        "late ready"
+    );
+
+    let timeout_log = dir.path().join("machine-hold-timeout.jsonl");
+    let mut logger = AttemptMiddlewareLogger::new(
+        workspace_id.clone(),
+        PathBuf::from("/repo"),
+        "automated",
+        None,
+    )
+    .with_path(timeout_log.clone());
+    let mut timeout_attempts = 0usize;
+    let err = run_attempts_with(
+        StartClass::Automated,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &FakeGateClock::now(),
+        Some(&mut logger),
+        |_cfg, _req, _call| {
+            Ok(AdmissionResult::Held {
+                kind: HoldKind::Capacity,
+                text: "at cap".to_owned(),
+            })
+        },
+        |_now, _| {
+            timeout_attempts += 1;
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: admission(),
+                traces: logged_ready("held on capacity"),
+            })
+        },
+    )
+    .expect_err("persistent machine hold must time out");
+    assert!(matches!(
+        err.downcast_ref::<ThrottleError>(),
+        Some(ThrottleError::TimedOut { .. })
+    ));
+    assert!(timeout_attempts >= 3);
+    let records = read_log(&timeout_log);
+    assert_eq!(
+        records.len(),
+        1,
+        "machine hold to timeout must write one accepted record, not zero or one per retry: {records:#?}"
+    );
+
+    let retry_ok_log = dir.path().join("machine-hold-then-ok.jsonl");
+    let mut logger = AttemptMiddlewareLogger::new(
+        workspace_id.clone(),
+        PathBuf::from("/repo"),
+        "automated",
+        None,
+    )
+    .with_path(retry_ok_log.clone());
+    let retry_attempts = std::cell::Cell::new(0usize);
+    let ((), turn) = run_attempts_with(
+        StartClass::Automated,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &FakeGateClock::now(),
+        Some(&mut logger),
+        |_cfg, _req, _call| {
+            if retry_attempts.get() < 3 {
+                Ok(AdmissionResult::Held {
+                    kind: HoldKind::Capacity,
+                    text: "at cap".to_owned(),
+                })
+            } else {
+                Ok(AdmissionResult::Turn(None))
+            }
+        },
+        |_now, _| {
+            retry_attempts.set(retry_attempts.get() + 1);
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: admission(),
+                traces: logged_ready("retry ok"),
+            })
+        },
+    )
+    .expect("machine hold clearing must succeed");
+    assert!(turn.is_none());
+    assert_eq!(retry_attempts.get(), 3);
+    let records = read_log(&retry_ok_log);
+    assert_eq!(
+        records.len(),
+        1,
+        "machine-held retries then success must write one accepted record: {records:#?}"
+    );
+
+    let interleaved_log = dir.path().join("interleaved-hold.jsonl");
+    let mut logger =
+        AttemptMiddlewareLogger::new(workspace_id, PathBuf::from("/repo"), "automated", None)
+            .with_path(interleaved_log.clone());
+    let interleaved_attempts = std::cell::Cell::new(0usize);
+    let _ = run_attempts_with(
+        StartClass::Automated,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &FakeGateClock::now(),
+        Some(&mut logger),
+        |_cfg, _req, _call| {
+            if interleaved_attempts.get() == 1 {
+                Ok(AdmissionResult::Held {
+                    kind: HoldKind::Capacity,
+                    text: "at cap".to_owned(),
+                })
+            } else {
+                Ok(AdmissionResult::Turn(None))
+            }
+        },
+        |_now, _| {
+            let n = interleaved_attempts.get() + 1;
+            interleaved_attempts.set(n);
+            match n {
+                1 => Ok(AttemptStep::Ready {
+                    value: (),
+                    admission: admission(),
+                    traces: logged_ready("first accept"),
+                }),
+                2 => Ok(AttemptStep::Hold {
+                    reason: "maintenance".to_owned(),
+                    key: "maint".to_owned(),
+                    traces: hold_traces(),
+                }),
+                _ => Ok(AttemptStep::Ready {
+                    value: (),
+                    admission: admission(),
+                    traces: logged_ready("second accept"),
+                }),
+            }
+        },
+    )
+    .expect("interleaved middleware hold clearing must succeed");
+    let records = read_log(&interleaved_log);
+    assert_eq!(
+        records.len(),
+        3,
+        "intervening middleware hold must reset accepted dedupe: {records:#?}"
+    );
+    assert_eq!(
+        records[0].trace.as_ref().unwrap().logs[0].message,
+        "first accept"
+    );
+    assert!(matches!(
+        records[1].trace.as_ref().unwrap().result,
+        TraceOutcome::Hold { .. }
+    ));
+    assert_eq!(
+        records[2].trace.as_ref().unwrap().logs[0].message,
+        "second accept"
+    );
 }
 
 #[test]
@@ -5030,6 +5396,7 @@ fn workflow_room_maps_middleware_holds_and_policy_refusals_for_agent_and_team_st
             &pin,
             true,
             &crate::harness::workflow_run::StepScope::Doorway,
+            None,
         );
         assert!(
             matches!(
@@ -5075,6 +5442,7 @@ fn workflow_room_maps_middleware_holds_and_policy_refusals_for_agent_and_team_st
             &pin,
             false,
             &crate::harness::workflow_run::StepScope::Doorway,
+            None,
         );
         assert!(
             matches!(
@@ -5109,6 +5477,7 @@ fn workflow_room_maps_middleware_holds_and_policy_refusals_for_agent_and_team_st
         &fault_pin,
         false,
         &crate::harness::workflow_run::StepScope::Doorway,
+        None,
     );
     assert!(
         matches!(
@@ -5140,6 +5509,7 @@ fn workflow_room_maps_middleware_holds_and_policy_refusals_for_agent_and_team_st
         &rewrite_pin,
         false,
         &crate::harness::workflow_run::StepScope::Doorway,
+        None,
     );
     assert!(
         matches!(
@@ -5165,6 +5535,7 @@ fn workflow_room_maps_middleware_holds_and_policy_refusals_for_agent_and_team_st
         &unchanged_pin,
         false,
         &crate::harness::workflow_run::StepScope::Doorway,
+        None,
     );
     assert!(
         matches!(unchanged, Launched::Refused(_)),
@@ -5189,8 +5560,6 @@ fn workflow_room_maps_middleware_holds_and_policy_refusals_for_agent_and_team_st
 
 #[test]
 fn workflow_step_held_by_middleware_persists_key_and_launches_once_chain_passes() {
-    use std::rc::Rc;
-
     let name = concat!(
         module_path!(),
         "::workflow_step_held_by_middleware_persists_key_and_launches_once_chain_passes"
@@ -5220,7 +5589,8 @@ fn workflow_step_held_by_middleware_persists_key_and_launches_once_chain_passes(
     room.setup_provider("claude", "default", &machine);
 
     let wf_run = WorkflowRunId::new();
-    let wf_room: Rc<dyn Room> = Rc::new(WorkflowRoom::new(room.store.paths(), &wf_run));
+    let wf_room: std::rc::Rc<dyn Room> =
+        std::rc::Rc::new(WorkflowRoom::new(room.store.paths(), &wf_run));
     let start = crate::harness::workflow_run::Start {
         id: wf_run.clone(),
         origin: crate::store::workflow_run::Origin::Script(
@@ -5455,6 +5825,7 @@ fn workflow_agent_headroom_runs_on_middleware_accepted_account_and_profile() {
         &spare_pin,
         false,
         &crate::harness::workflow_run::StepScope::Doorway,
+        None,
     );
     assert!(
         matches!(spare_outcome, Launched::Started { .. }),
@@ -5570,6 +5941,7 @@ fn workflow_agent_headroom_runs_on_middleware_accepted_account_and_profile() {
         &loose_pin,
         false,
         &crate::harness::workflow_run::StepScope::Doorway,
+        None,
     );
     assert!(
         matches!(loose_outcome, Launched::Started { .. }),
@@ -5604,6 +5976,7 @@ fn workflow_agent_headroom_runs_on_middleware_accepted_account_and_profile() {
         &gated_pin,
         false,
         &crate::harness::workflow_run::StepScope::Doorway,
+        None,
     );
     assert!(
         matches!(
@@ -5629,6 +6002,7 @@ fn workflow_agent_headroom_runs_on_middleware_accepted_account_and_profile() {
         &skip_pin,
         true,
         &crate::harness::workflow_run::StepScope::Doorway,
+        None,
     );
     assert!(
         matches!(skip_outcome, Launched::Started { .. }),
@@ -5659,6 +6033,7 @@ fn workflow_agent_headroom_runs_on_middleware_accepted_account_and_profile() {
         &bad_pin,
         false,
         &crate::harness::workflow_run::StepScope::Doorway,
+        None,
     );
     assert!(
         matches!(bad_outcome, Launched::Refused(ref reason) if reason.contains("headroom")),
@@ -5802,6 +6177,7 @@ fn workflow_team_headroom_runs_on_middleware_accepted_seats() {
         &hold_pin,
         false,
         &crate::harness::workflow_run::StepScope::Doorway,
+        None,
     );
     assert!(
         matches!(
@@ -5823,4 +6199,592 @@ fn workflow_team_headroom_runs_on_middleware_accepted_seats() {
             .unwrap();
     assert!(!wt_path.exists());
     assert!(room.store.snapshot_cached().unwrap().agents.is_empty());
+}
+
+fn read_middleware_log_records() -> Vec<super::super::middleware::MiddlewareLogRecord> {
+    let path = super::super::middleware::log_path();
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn middleware_machine_log_records_launch_outcomes_load_errors_and_dedupes_repeated_holds() {
+    let name = concat!(
+        module_path!(),
+        "::middleware_machine_log_records_launch_outcomes_load_errors_and_dedupes_repeated_holds"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_MACHINE_LOG_OUTCOMES", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    std::fs::create_dir_all(room.rimz_home.join("agents")).unwrap();
+    std::fs::create_dir_all(room.rimz_home.join("teams")).unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/lead_log.md"),
+        "---\ndescription: Lead\nmodel: sonnet\n---\nLead.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/worker_log.md"),
+        "---\ndescription: Worker\nmodel: sonnet\n---\nWorker.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("teams/duo_log.md"),
+        "---\ndescription: Log test team\nstages: [Plan, Build]\nroles:\n  - role: lead\n    profile: lead_log\n    owns: [Plan]\n  - role: worker\n    profile: worker_log\n    owns: [Build]\nleader: lead\nlayout: lead,worker\n---\nDuo.\n",
+    )
+    .unwrap();
+
+    room.write_middleware(
+        "quiet-pass",
+        "export default (req, _ctx, next) => next(req);\n",
+    );
+    room.write_middleware(
+        "logged-pass",
+        r#"
+        export default function (req, _ctx, next) {
+            log("accepted after check");
+            return next(req);
+        }
+        "#,
+    );
+    room.write_middleware(
+        "deny-all",
+        r#"
+        export default function () {
+            log("about to reject");
+            return reject("blocked by policy", ["pick another profile"]);
+        }
+        "#,
+    );
+    room.write_middleware(
+        "fault-after-log",
+        r#"
+        export default function () {
+            log("before crash");
+            throw new Error("boom in chain");
+        }
+        "#,
+    );
+
+    let clock = FakeGateClock::now();
+    let t_phase_b = timestamp_from_ms(clock.now_ms() + 2_000);
+    let t_release = timestamp_from_ms(clock.now_ms() + 3_000);
+    room.write_middleware(
+        "team-hold-then-release",
+        &format!(
+            r#"
+            export default function (req, ctx, next) {{
+                log("evaluating " + (ctx.seat && ctx.seat.role ? ctx.seat.role : "solo"));
+                if (ctx.seat && ctx.seat.role === "worker") {{
+                    const now = Date.parse(ctx.now);
+                    if (now < Date.parse("{t_phase_b}")) {{
+                        return hold("busy A", {{ key: "maint" }});
+                    }}
+                    if (now < Date.parse("{t_release}")) {{
+                        return hold("busy B", {{ key: "maint" }});
+                    }}
+                }}
+                return next(req);
+            }}
+            "#
+        ),
+    );
+
+    let machine_logged = room.write_config("[middleware]\nlaunch = [\"logged-pass\"]\n");
+    room.setup_provider("claude", "default", &machine_logged);
+    let effective = crate::config::effective::load(&machine_logged, &room.repo).unwrap();
+    let chain = super::super::middleware::load_launch_chain(&machine_logged.middleware).unwrap();
+    let now = timestamp_from_ms(clock.now_ms());
+    let facts = super::super::seat_resolver::ResolveFacts::read(
+        room.store.runtime_paths(),
+        room.store.paths(),
+        &room.repo,
+        &machine_logged,
+        now,
+    );
+    let origin = super::super::middleware::LaunchOriginContext::resolve(
+        Starter::Human,
+        None,
+        None,
+        None,
+        false,
+        false,
+    );
+    let ctx_input = super::super::middleware::build_launch_ctx_input(
+        &chain,
+        super::super::middleware::LaunchCtxParams {
+            origin: &origin,
+            caller: None,
+            paths: super::super::middleware::LaunchCtxPaths::Pending {
+                cwd: None,
+                workspace: &room.workspace,
+                worktree_config: &machine_logged.agents.worktree,
+                worktree_name: None,
+            },
+            facts: super::super::middleware::LaunchFactScope {
+                runtime: room.store.runtime_paths(),
+                state: room.store.paths(),
+                workspace: &room.workspace,
+                machine: &machine_logged,
+            },
+            fact_memo: None,
+            now,
+        },
+    )
+    .unwrap();
+    let base_seat = crate::harness::seat::SeatRequest::for_profile("claude");
+    let knobs = LaunchKnobs::default();
+    let pass_req = super::super::seat_resolver::LayoutPassRequest {
+        seat: &base_seat,
+        knobs: &knobs,
+        scope: crate::config::effective::ProfileScope::Agents,
+        prompt: None,
+        budget: None,
+        lane: None,
+        enforce_name_cardinality: false,
+        embedded: crate::harness::plan::EmbeddedAdmission::None,
+        teams_scene: false,
+        one_seat: false,
+        call: None,
+        leader_default_mode: None,
+        disallow_team: false,
+    };
+    let pass_outcome = match super::super::seat_resolver::resolve_layout_pass_with_chain(
+        &pass_req,
+        None,
+        &machine_logged,
+        &effective,
+        &facts,
+        &chain,
+        ctx_input.as_ref(),
+    ) {
+        Ok(outcome) => outcome,
+        Err(err) => panic!("expected ready layout pass: {:#}", err.error.source),
+    };
+    assert!(matches!(
+        pass_outcome,
+        super::super::seat_resolver::LayoutPassOutcome::Ready(ref pass) if pass.traces.len() == 1
+    ));
+    assert!(
+        !super::super::middleware::log_path().exists(),
+        "write-free evaluation seam must not create middleware.log.jsonl"
+    );
+
+    let machine_quiet = room.write_config("[middleware]\nlaunch = [\"quiet-pass\"]\n");
+    let _ = super::super::prepare_layout_with_clock(
+        room.layout_request(
+            machine_quiet,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+        &clock,
+    )
+    .unwrap();
+    assert!(read_middleware_log_records().is_empty());
+
+    let _ = super::super::prepare_layout_with_clock(
+        room.layout_request(
+            machine_logged,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+        &clock,
+    )
+    .unwrap();
+    let records = read_middleware_log_records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].origin, "typed");
+    assert_eq!(records[0].seat.as_deref(), Some("claude"));
+    assert!(matches!(
+        records[0].trace.as_ref().unwrap().result,
+        crate::harness::middleware::TraceOutcome::Plan { .. }
+    ));
+    assert!(records[0].load_error.is_none());
+    assert_eq!(records[0].trace.as_ref().unwrap().logs.len(), 1);
+
+    let machine_reject = room.write_config("[middleware]\nlaunch = [\"deny-all\"]\n");
+    let _ = super::super::prepare_layout_with_clock(
+        room.layout_request(
+            machine_reject.clone(),
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+        &clock,
+    )
+    .err()
+    .expect("deny-all must reject");
+    let records = read_middleware_log_records();
+    assert_eq!(records.len(), 2);
+    assert!(matches!(
+        &records[1].trace.as_ref().unwrap().result,
+        crate::harness::middleware::TraceOutcome::Reject { reason, fixes, .. }
+            if reason == "blocked by policy" && fixes == &vec!["pick another profile".to_owned()]
+    ));
+
+    let machine_fault = room.write_config("[middleware]\nlaunch = [\"fault-after-log\"]\n");
+    let _ = super::super::prepare_layout_with_clock(
+        room.layout_request(
+            machine_fault,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+        &clock,
+    )
+    .err()
+    .expect("fault-after-log must fail");
+    let records = read_middleware_log_records();
+    assert_eq!(records.len(), 3);
+    assert!(matches!(
+        &records[2].trace.as_ref().unwrap().result,
+        crate::harness::middleware::TraceOutcome::Fault { message, .. }
+            if message.contains("boom in chain")
+    ));
+    assert_eq!(
+        records[2].trace.as_ref().unwrap().logs[0].message,
+        "before crash"
+    );
+
+    let machine_missing = room.write_config("[middleware]\nlaunch = [\"does-not-exist\"]\n");
+    let _ = super::super::prepare_layout_with_clock(
+        room.layout_request(
+            machine_missing,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+        &clock,
+    )
+    .err()
+    .expect("missing middleware must fail");
+    let records = read_middleware_log_records();
+    assert_eq!(records.len(), 4);
+    assert_eq!(records[3].seat, None);
+    assert_eq!(records[3].trace, None);
+    assert!(matches!(
+        &records[3].load_error,
+        Some(err) if err.stem.as_deref() == Some("does-not-exist")
+    ));
+
+    let machine_hold = room.write_config(
+        "[throttle]\nwait-timeout = \"60s\"\n[middleware]\nlaunch = [\"team-hold-then-release\"]\n",
+    );
+    let _ = super::super::prepare_layout_with_clock(
+        room.layout_request(
+            machine_hold,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("duo_log"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(clock.elapsed_ms(), 3_000);
+    let records = read_middleware_log_records();
+    assert_eq!(
+        records.len(),
+        10,
+        "7 attempts (4 busy A, 2 busy B, 1 ready) must write 2 seats x 3 distinct phases = 6 records: {records:#?}"
+    );
+    assert_eq!(records[4].seat.as_deref(), Some("seat 0 (duo_log.lead)"));
+    assert!(matches!(
+        records[4].trace.as_ref().unwrap().result,
+        crate::harness::middleware::TraceOutcome::Plan { .. }
+    ));
+    assert_eq!(records[5].seat.as_deref(), Some("seat 1 (duo_log.worker)"));
+    assert!(matches!(
+        &records[5].trace.as_ref().unwrap().result,
+        crate::harness::middleware::TraceOutcome::Hold { reason, key, .. }
+            if reason == "busy A" && key == "maint"
+    ));
+    assert_eq!(records[6].seat.as_deref(), Some("seat 0 (duo_log.lead)"));
+    assert_eq!(records[7].seat.as_deref(), Some("seat 1 (duo_log.worker)"));
+    assert!(matches!(
+        &records[7].trace.as_ref().unwrap().result,
+        crate::harness::middleware::TraceOutcome::Hold { reason, key, .. }
+            if reason == "busy B" && key == "maint"
+    ));
+    assert_eq!(records[8].seat.as_deref(), Some("seat 0 (duo_log.lead)"));
+    assert!(matches!(
+        records[8].trace.as_ref().unwrap().result,
+        crate::harness::middleware::TraceOutcome::Plan { .. }
+    ));
+    assert_eq!(records[9].seat.as_deref(), Some("seat 1 (duo_log.worker)"));
+    assert!(matches!(
+        records[9].trace.as_ref().unwrap().result,
+        crate::harness::middleware::TraceOutcome::Plan { .. }
+    ));
+
+    let sup_req = SupervisedRunRequest::new(
+        crate::harness::seat::SeatRequest::for_profile("claude"),
+        "do work".into(),
+        crate::agents::ManagedLaunchState::PendingResolution,
+    );
+    let _ = prepare_supervised(
+        &sup_req,
+        room.supervised_context(machine_reject.clone()),
+        None,
+        &mut RecordingInteraction::default(),
+    )
+    .err()
+    .expect("supervised deny-all must reject");
+    let records = read_middleware_log_records();
+    assert_eq!(records.len(), 11);
+    assert!(matches!(
+        records[10].trace.as_ref().unwrap().result,
+        crate::harness::middleware::TraceOutcome::Reject { .. }
+    ));
+
+    let off_start = super::super::refill::OffKernelStart::human(
+        &room.workspace,
+        &room.store,
+        &machine_reject,
+        None,
+    );
+    room.seed_agent(
+        "claude",
+        "src-1",
+        "src",
+        LaunchLogin::RoomDefault,
+        LaunchParams::default(),
+    );
+    let snapshot = room.store.snapshot_cached().unwrap();
+    let source_meta = super::super::middleware::seat_source_context(&snapshot.agents[0], &[]);
+    let _ = super::super::refill::run_off_kernel_chain(
+        &off_start,
+        &mut RecordingInteraction::default(),
+        |attempt| {
+            let meta = super::super::refill::SingleSeatMeta {
+                checkout: &room.repo,
+                team: None,
+                role: None,
+                prompt: None,
+                source: &source_meta,
+            };
+            attempt.evaluate_single_seat::<()>(&base_seat, &meta, |_, _| {
+                unreachable!("deny-all rejects before next")
+            })
+        },
+    )
+    .expect_err("off-kernel deny-all must reject");
+    let records = read_middleware_log_records();
+    assert_eq!(records.len(), 12);
+    assert!(matches!(
+        records[11].trace.as_ref().unwrap().result,
+        crate::harness::middleware::TraceOutcome::Reject { .. }
+    ));
+
+    let machine_logged_post_pass = room.write_config("[middleware]\nlaunch = [\"logged-pass\"]\n");
+    let mut bad_wt_layout = room.layout_request(
+        machine_logged_post_pass.clone(),
+        LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("claude"),
+                LaunchKnobs::default(),
+            ),
+            cohort: super::super::CohortRequest {
+                worktree: Some("root".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    bad_wt_layout.starter = Starter::Agent;
+    let _ = super::super::prepare_layout_with_clock(
+        bad_wt_layout,
+        &mut RecordingInteraction::default(),
+        &clock,
+    )
+    .err()
+    .expect("post-pass worktree admission must refuse `root`");
+    let records = read_middleware_log_records();
+    assert_eq!(
+        records.len(),
+        13,
+        "post-pass layout error with a log line must still write one record: {records:#?}"
+    );
+    assert!(matches!(
+        records[12].trace.as_ref().unwrap().result,
+        crate::harness::middleware::TraceOutcome::Plan { .. }
+    ));
+    assert_eq!(
+        records[12].trace.as_ref().unwrap().logs[0].message,
+        "accepted after check"
+    );
+
+    let mut bad_wt_sup = SupervisedRunRequest::new(
+        crate::harness::seat::SeatRequest::for_profile("claude"),
+        "do work".into(),
+        crate::agents::ManagedLaunchState::PendingResolution,
+    );
+    bad_wt_sup.worktree = Some("root".into());
+    let _ = prepare_supervised(
+        &bad_wt_sup,
+        room.supervised_context(machine_logged_post_pass),
+        None,
+        &mut RecordingInteraction::default(),
+    )
+    .err()
+    .expect("post-pass supervised worktree admission must refuse `root`");
+    let records = read_middleware_log_records();
+    assert_eq!(
+        records.len(),
+        14,
+        "post-pass supervised error with a log line must still write one record: {records:#?}"
+    );
+    assert!(matches!(
+        records[13].trace.as_ref().unwrap().result,
+        crate::harness::middleware::TraceOutcome::Plan { .. }
+    ));
+    assert_eq!(
+        records[13].trace.as_ref().unwrap().logs[0].message,
+        "accepted after check"
+    );
+}
+
+#[test]
+fn workflow_step_machine_log_dedupes_unchanged_hold_across_advances() {
+    let name = concat!(
+        module_path!(),
+        "::workflow_step_machine_log_dedupes_unchanged_hold_across_advances"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_WF_HOLD_DEDUPE", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    let write_mw = |body: &str| {
+        room.write_middleware("wf-gate", body);
+        let machine = room.write_config("[middleware]\nlaunch = [\"wf-gate\"]\n");
+        crate::config::forget_loop_memos();
+        machine
+    };
+    let machine = write_mw(
+        r#"
+        export default function () {
+            return hold("window closed", { key: "maint" });
+        }
+        "#,
+    );
+    room.setup_provider("claude", "default", &machine);
+
+    let wf_run = WorkflowRunId::new();
+    let wf_room: std::rc::Rc<dyn Room> =
+        std::rc::Rc::new(WorkflowRoom::new(room.store.paths(), &wf_run));
+    let start = crate::harness::workflow_run::Start {
+        id: wf_run.clone(),
+        origin: crate::store::workflow_run::Origin::Script(
+            "export const meta = { name: 'mw-hold-dedupe', description: 'test' }\n\
+             export default async function () { return await agent({ profile: 'claude', prompt: 'p' }); }"
+                .to_owned(),
+        ),
+        args: None,
+        checkout: room.repo.clone(),
+        max_launches: None,
+        timeout: None,
+        give_up: Some("1h".to_owned()),
+        skip_capacity: false,
+        starter: crate::store::workflow_run::Starter::Hand,
+        parent_run: None,
+        depth: 0,
+        check_loads: true,
+    };
+    crate::harness::workflow_run::create(room.store.paths(), &wf_room, start).unwrap();
+
+    let _ = crate::harness::workflow_run::advance(room.store.paths(), &wf_room, &wf_run).unwrap();
+    let records = read_middleware_log_records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].origin, "workflow");
+    assert!(matches!(
+        &records[0].trace.as_ref().unwrap().result,
+        crate::harness::middleware::TraceOutcome::Hold { reason, key, .. }
+            if reason == "window closed" && key == "maint"
+    ));
+
+    let _ = crate::harness::workflow_run::advance(room.store.paths(), &wf_room, &wf_run).unwrap();
+    assert_eq!(
+        read_middleware_log_records().len(),
+        1,
+        "unchanged workflow hold across advances must not write a duplicate record"
+    );
+
+    let _ = write_mw(
+        r#"
+        export default function () {
+            return hold("window reopening", { key: "maint" });
+        }
+        "#,
+    );
+    let _ = crate::harness::workflow_run::advance(room.store.paths(), &wf_room, &wf_run).unwrap();
+    let records = read_middleware_log_records();
+    assert_eq!(records.len(), 2);
+    assert!(matches!(
+        &records[1].trace.as_ref().unwrap().result,
+        crate::harness::middleware::TraceOutcome::Hold { reason, key, .. }
+            if reason == "window reopening" && key == "maint"
+    ));
+
+    let _ = crate::harness::workflow_run::advance(room.store.paths(), &wf_room, &wf_run).unwrap();
+    assert_eq!(read_middleware_log_records().len(), 2);
+
+    let _ = write_mw(
+        r#"
+        export default function (req, _ctx, next) {
+            log("released");
+            return next(req);
+        }
+        "#,
+    );
+    let _ = crate::harness::workflow_run::advance(room.store.paths(), &wf_room, &wf_run).unwrap();
+    let records = read_middleware_log_records();
+    assert_eq!(records.len(), 3);
+    assert!(matches!(
+        records[2].trace.as_ref().unwrap().result,
+        crate::harness::middleware::TraceOutcome::Plan { .. }
+    ));
+    assert_eq!(
+        records[2].trace.as_ref().unwrap().logs[0].message,
+        "released"
+    );
 }

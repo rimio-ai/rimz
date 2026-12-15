@@ -1090,9 +1090,13 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
                 .get(&number)
                 .is_some_and(|open| open.attempt == attempt && open.work == starting)
     };
+    let prior_hold = match &step.work {
+        Work::Held { hold, .. } => Some(hold),
+        _ => None,
+    };
     match run
         .room
-        .launch(block, &step.object, &base, &pin, skip, &scope)
+        .launch(block, &step.object, &base, &pin, skip, &scope, prior_hold)
     {
         Launched::Held { reason, kind, key } => {
             let restored = run.publish(|on_disk, change| {

@@ -5,14 +5,15 @@ use std::rc::Rc;
 use anyhow::Result;
 
 use super::middleware::{
-    self, AttemptFactMemo, LaunchCtxInput, LaunchCtxParams, LaunchCtxPaths, LaunchFactScope,
-    SeatCtxBuilder, SeatEvalOutcome,
+    self, AttemptFactMemo, AttemptMiddlewareLogger, LaunchCtxInput, LaunchCtxParams,
+    LaunchCtxPaths, LaunchFactScope, LaunchOriginContext, SeatCtxBuilder, SeatEvalOutcome,
+    SeatTraceEntry,
 };
 use super::seat_resolver::{
     self, LayoutSeatBase, LayoutSeatContext, LayoutSeatSlot, LayoutSlotSource, ResolveFacts,
     ResolveSeatError, ResolvedSeat, SeatContext, SingleCellParams,
 };
-use super::start_gate::{self, AttemptStep, GateContext, SystemClock};
+use super::start_gate::{self, AttemptError, AttemptStep, GateContext, SystemClock};
 use super::{Interaction, Notice, Starter};
 use crate::agents::{AgentState, LaunchPreset, PresetField, ProviderLogin};
 use crate::config::effective::{LaunchAgents, ProfileScope};
@@ -86,23 +87,30 @@ pub(super) struct OffKernelAttempt<'a> {
     pub(super) facts: ResolveFacts,
     pub(super) after_wait: bool,
     start: &'a OffKernelStart<'a>,
-    fire_env: Option<&'a crate::harness::loop_task::FireEnv>,
-    has_loop_fire: bool,
+    origin: &'a LaunchOriginContext,
     now: jiff::Timestamp,
     fact_memo: Rc<RefCell<AttemptFactMemo>>,
+    traces: RefCell<Vec<SeatTraceEntry>>,
 }
 
 impl OffKernelAttempt<'_> {
+    fn record_trace(&self, seat: String, trace: Option<crate::harness::middleware::EvalTrace>) {
+        if let Some(trace) = trace {
+            self.traces
+                .borrow_mut()
+                .push(SeatTraceEntry { seat, trace });
+        }
+    }
+
+    fn take_traces(&self) -> Vec<SeatTraceEntry> {
+        std::mem::take(&mut *self.traces.borrow_mut())
+    }
     pub(super) fn ctx_input(&self, checkout: &Path) -> Result<Option<LaunchCtxInput<'_>>> {
         let worktree_name = settled_worktree_name(&self.start.workspace.project_root, checkout);
         middleware::build_launch_ctx_input(
             &self.chain,
             LaunchCtxParams {
-                starter: self.start.starter,
-                workflow_pin: self.start.workflow_pin,
-                loop_task: self.start.loop_task,
-                fire_env: self.fire_env,
-                has_loop_fire: self.has_loop_fire,
+                origin: self.origin,
                 caller: self.start.caller,
                 paths: LaunchCtxPaths::Settled {
                     checkout,
@@ -143,14 +151,16 @@ impl OffKernelAttempt<'_> {
             builder.seat_ctx(0, meta.role, meta.prompt, Some(meta.source))
         });
         let label = middleware::seat_label(0, 1, meta.role, base_request.profile.as_deref());
-        match middleware::evaluate_seat(
+        let report = middleware::evaluate_seat(
             &self.chain,
             &label,
             base_request,
             &seat_ctx,
             builder.as_mut().map(SeatCtxBuilder::facts_mut),
             |request| resolve(request, &self.facts),
-        )? {
+        );
+        self.record_trace(label, report.trace);
+        match report.result? {
             SeatEvalOutcome::Hold { reason, key } => Ok(OffKernelOutcome::Hold { reason, key }),
             SeatEvalOutcome::Accepted {
                 handle,
@@ -190,15 +200,31 @@ pub(super) fn run_off_kernel_chain<T>(
         automation_stamped: start.automation_stamped,
         skip_capacity: start.skip_capacity,
     };
+    let origin = LaunchOriginContext::resolve(
+        start.starter,
+        start.workflow_pin,
+        start.loop_task,
+        fire_env.as_ref(),
+        has_loop_fire,
+        start.caller.is_some(),
+    );
+    let mut mw_logger = AttemptMiddlewareLogger::new(
+        start.store.paths().workspace_id.clone(),
+        start.workspace.project_root.clone(),
+        origin.as_str(),
+        None,
+    );
     let mut attempts = 0usize;
     let (value, _) = start_gate::run_attempts(
         start_class,
         &gate_ctx,
         interaction,
         &SystemClock,
+        &mut mw_logger,
         |attempt_now, interaction| {
             attempts += 1;
-            let chain = middleware::load_launch_chain(&start.machine.middleware)?;
+            let chain = middleware::load_launch_chain(&start.machine.middleware)
+                .map_err(AttemptError::load)?;
             let facts = ResolveFacts::read(
                 start.store.runtime_paths(),
                 start.store.paths(),
@@ -211,22 +237,27 @@ pub(super) fn run_off_kernel_chain<T>(
                 facts,
                 after_wait: attempts > 1,
                 start,
-                fire_env: fire_env.as_ref(),
-                has_loop_fire,
+                origin: &origin,
                 now: attempt_now,
                 fact_memo: Rc::new(RefCell::new(AttemptFactMemo::default())),
+                traces: RefCell::new(Vec::new()),
             };
             match evaluate(&attempt).map_err(|err| {
                 for warning in &err.warnings {
                     let _ = interaction.notice(Notice::LaunchWarning(warning));
                 }
-                err.source
+                AttemptError::with_traces(err.source, attempt.take_traces())
             })? {
                 OffKernelOutcome::Ready(value) => Ok(AttemptStep::Ready {
                     value,
                     admission: None,
+                    traces: attempt.take_traces(),
                 }),
-                OffKernelOutcome::Hold { reason, key } => Ok(AttemptStep::Hold { reason, key }),
+                OffKernelOutcome::Hold { reason, key } => Ok(AttemptStep::Hold {
+                    reason,
+                    key,
+                    traces: attempt.take_traces(),
+                }),
             }
         },
     )?;
@@ -266,15 +297,7 @@ pub(super) fn resolve_refill_layout(
 ) -> Result<(ResolvedRefillPass, bool)> {
     run_off_kernel_chain(start, interaction, |attempt| {
         let ctx_input = attempt.ctx_input(cwd).map_err(ResolveSeatError::plain)?;
-        evaluate_refill_tab(
-            tab,
-            start.machine,
-            effective,
-            &attempt.facts,
-            &attempt.chain,
-            ctx_input.as_ref(),
-            attempt.after_wait,
-        )
+        evaluate_refill_tab(tab, start.machine, effective, attempt, ctx_input.as_ref())
     })
 }
 
@@ -331,10 +354,8 @@ pub fn resolve_lane_fresh_seats(
                     &eval_tab,
                     machine,
                     &effective,
-                    &attempt.facts,
-                    &attempt.chain,
+                    attempt,
                     ctx_input.as_ref(),
-                    attempt.after_wait,
                 )? {
                     OffKernelOutcome::Ready(pass) => tab_passes.push(pass),
                     OffKernelOutcome::Hold { reason, key } => {
@@ -390,11 +411,12 @@ fn evaluate_refill_tab(
     tab: &RefillTab<'_>,
     machine: &MachineConfig,
     effective: &LaunchAgents,
-    facts: &ResolveFacts,
-    chain: &Chain,
+    attempt: &OffKernelAttempt<'_>,
     ctx_input: Option<&LaunchCtxInput<'_>>,
-    after_wait: bool,
 ) -> std::result::Result<OffKernelOutcome<ResolvedRefillPass>, ResolveSeatError> {
+    let facts = &attempt.facts;
+    let chain = &attempt.chain;
+    let after_wait = attempt.after_wait;
     let layout = tab.source.layout;
     let cohort_cells: Vec<(Option<String>, Option<String>)> = layout
         .agent_cells()
@@ -466,7 +488,7 @@ fn evaluate_refill_tab(
                     None,
                 )
             });
-        let outcome = middleware::evaluate_seat(
+        let report = middleware::evaluate_seat(
             chain,
             &label,
             base_request,
@@ -501,8 +523,9 @@ fn evaluate_refill_tab(
                 let fields = middleware::build_plan_fields(&seat);
                 Ok((seat, fields))
             },
-        )
-        .map_err(|err| {
+        );
+        attempt.record_trace(label, report.trace);
+        let outcome = report.result.map_err(|err| {
             warnings.extend(err.warnings);
             ResolveSeatError {
                 source: err.source,

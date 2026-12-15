@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::room::{Admit, Ending, Launched, Look, Pin, Room, Seen, StepFacts, StepScope};
 use crate::harness::block::BlockName;
 use crate::ids::WorkflowRunId;
-use crate::store::workflow_run::{Process, Record, StepAgent, StepSeat, TimeoutSnapshot};
+use crate::store::workflow_run::{Hold, Process, Record, StepAgent, StepSeat, TimeoutSnapshot};
 
 /// Fake processes are numbered from here, past any real process id.
 pub(super) const FAKE_PID: u32 = 10_000_000;
@@ -536,6 +536,7 @@ impl Room for Fake {
         pin: &Pin,
         skip: bool,
         scope: &StepScope,
+        _prior_hold: Option<&Hold>,
     ) -> Launched {
         self.at("launch", false);
         let profile = object

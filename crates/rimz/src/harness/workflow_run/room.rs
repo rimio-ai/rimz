@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::harness::block::BlockName;
 use crate::ids::WorkflowRunId;
 pub(crate) use crate::store::workflow_run::Pin;
-use crate::store::workflow_run::{Process, Record, StepAgent, StepSeat, TimeoutSnapshot};
+use crate::store::workflow_run::{Hold, Process, Record, StepAgent, StepSeat, TimeoutSnapshot};
 
 /// Whether the room would launch a step now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,6 +104,7 @@ pub(crate) trait Room {
     fn me(&self) -> Process;
     fn alive(&self, process: &Process) -> bool;
     fn admit(&self) -> Admit;
+    #[allow(clippy::too_many_arguments)]
     fn launch(
         &self,
         block: BlockName,
@@ -112,6 +113,7 @@ pub(crate) trait Room {
         pin: &Pin,
         skip: bool,
         scope: &StepScope,
+        prior_hold: Option<&Hold>,
     ) -> Launched;
     /// Every launch under a pin of `run`: each that carries the pin, and each seat of a team
     /// whose leader carries it.

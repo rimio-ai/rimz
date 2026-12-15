@@ -264,6 +264,7 @@ impl Room for InspectRoom {
         pin: &Pin,
         skip: bool,
         scope: &StepScope,
+        _prior_hold: Option<&crate::store::workflow_run::Hold>,
     ) -> Launched {
         let label = object
             .get("prompt")
@@ -459,7 +460,7 @@ fn resolve_call_layout_seats(
         &chain,
         None,
     )
-    .map_err(|err| err.source)?
+    .map_err(|err| err.error.source)?
     {
         crate::launcher::seat_resolver::LayoutPassOutcome::Ready(pass) => *pass,
         crate::launcher::seat_resolver::LayoutPassOutcome::Hold { reason, .. } => {

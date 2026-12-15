@@ -1110,11 +1110,30 @@ pub(super) struct ResolvedLayoutPass {
     pub(super) accepted_requests: Vec<SeatRequest>,
     pub(super) change_notices: Vec<String>,
     pub(super) warnings: Vec<LaunchFinalizeWarning>,
+    pub(super) traces: Vec<super::middleware::SeatTraceEntry>,
+}
+
+pub(super) struct LayoutPassError {
+    pub(super) error: ResolveSeatError,
+    pub(super) traces: Vec<super::middleware::SeatTraceEntry>,
+}
+
+impl From<ResolveSeatError> for LayoutPassError {
+    fn from(error: ResolveSeatError) -> Self {
+        Self {
+            error,
+            traces: Vec::new(),
+        }
+    }
 }
 
 pub(super) enum LayoutPassOutcome {
     Ready(Box<ResolvedLayoutPass>),
-    Hold { reason: String, key: String },
+    Hold {
+        reason: String,
+        key: String,
+        traces: Vec<super::middleware::SeatTraceEntry>,
+    },
 }
 
 pub(super) struct LayoutSlotSource<'a> {
@@ -1299,7 +1318,9 @@ pub(super) fn resolve_layout_pass(
     facts: &ResolveFacts,
 ) -> std::result::Result<ResolvedLayoutPass, ResolveSeatError> {
     let empty = crate::harness::middleware::Chain::empty();
-    match resolve_layout_pass_with_chain(pass, snapshot, machine, effective, facts, &empty, None)? {
+    match resolve_layout_pass_with_chain(pass, snapshot, machine, effective, facts, &empty, None)
+        .map_err(|err| err.error)?
+    {
         LayoutPassOutcome::Ready(resolved) => Ok(*resolved),
         LayoutPassOutcome::Hold { .. } => {
             unreachable!("empty middleware chain never returns a hold")
@@ -1315,7 +1336,7 @@ pub(super) fn resolve_layout_pass_with_chain(
     facts: &ResolveFacts,
     chain: &crate::harness::middleware::Chain,
     ctx_input: Option<&super::middleware::LaunchCtxInput<'_>>,
-) -> std::result::Result<LayoutPassOutcome, ResolveSeatError> {
+) -> std::result::Result<LayoutPassOutcome, LayoutPassError> {
     let inputs = pass.seat.to_seat_inputs_with_knobs(Some(pass.knobs));
     let mut selection = super::resolve::selection_of(machine, &inputs.overrides);
     if pass.seat.account.is_none() {
@@ -1351,14 +1372,10 @@ pub(super) fn resolve_layout_pass_with_chain(
     .map_err(ResolveSeatError::plain)?;
     let raw_spec = pass.seat.profile.as_deref().unwrap_or_default();
     if pass.teams_scene && resolved.team_name.is_none() {
-        return Err(ResolveSeatError::plain(anyhow::anyhow!(
-            "unknown team `{raw_spec}`"
-        )));
+        return Err(ResolveSeatError::plain(anyhow::anyhow!("unknown team `{raw_spec}`")).into());
     }
     if pass.disallow_team && resolved.team_name.is_some() {
-        return Err(ResolveSeatError::plain(anyhow::anyhow!(
-            "{RUN_BEARING_TEAM_REFUSAL}"
-        )));
+        return Err(ResolveSeatError::plain(anyhow::anyhow!("{RUN_BEARING_TEAM_REFUSAL}")).into());
     }
     if pass.one_seat {
         super::require_one_seat(raw_spec, &resolved.layout, resolved.team_name.as_deref())
@@ -1370,7 +1387,8 @@ pub(super) fn resolve_layout_pass_with_chain(
                 spec: raw_spec.to_owned(),
             }
             .into(),
-        ));
+        )
+        .into());
     }
     let cohort_cells: Vec<(Option<String>, Option<String>)> = resolved
         .layout
@@ -1436,6 +1454,7 @@ pub(super) fn resolve_layout_pass_with_chain(
     let mut accepted_requests = Vec::with_capacity(cohort_cells.len());
     let mut change_notices = Vec::new();
     let mut warnings = Vec::new();
+    let mut traces = Vec::new();
     let total_seats = slots.len();
     for (slot_index, (slot, base_request)) in slots.iter().zip(&base_requests).enumerate() {
         let role = roles.get(slot_index).and_then(Option::as_deref);
@@ -1458,7 +1477,7 @@ pub(super) fn resolve_layout_pass_with_chain(
         let default_mode = pass
             .leader_default_mode
             .filter(|_| Some(slot_index) == prompt_seat_index);
-        let outcome = super::middleware::evaluate_seat(
+        let report = super::middleware::evaluate_seat(
             chain,
             &label,
             base_request,
@@ -1495,17 +1514,30 @@ pub(super) fn resolve_layout_pass_with_chain(
                 let fields = super::middleware::build_plan_fields(&seat);
                 Ok((seat, fields))
             },
-        )
-        .map_err(|err| {
-            warnings.extend(err.warnings);
-            ResolveSeatError {
-                source: err.source,
-                warnings: std::mem::take(&mut warnings),
+        );
+        if let Some(trace) = report.trace {
+            traces.push(super::middleware::SeatTraceEntry { seat: label, trace });
+        }
+        let outcome = match report.result {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                warnings.extend(err.warnings);
+                return Err(LayoutPassError {
+                    error: ResolveSeatError {
+                        source: err.source,
+                        warnings: std::mem::take(&mut warnings),
+                    },
+                    traces,
+                });
             }
-        })?;
+        };
         match outcome {
             super::middleware::SeatEvalOutcome::Hold { reason, key } => {
-                return Ok(LayoutPassOutcome::Hold { reason, key });
+                return Ok(LayoutPassOutcome::Hold {
+                    reason,
+                    key,
+                    traces,
+                });
             }
             super::middleware::SeatEvalOutcome::Accepted {
                 handle: seat,
@@ -1544,6 +1576,7 @@ pub(super) fn resolve_layout_pass_with_chain(
         accepted_requests,
         change_notices,
         warnings,
+        traces,
     })))
 }
 

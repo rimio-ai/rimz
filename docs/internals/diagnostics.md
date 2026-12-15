@@ -32,9 +32,10 @@ Diagnostic logs live in persistent state because an investigation starts after t
 | `focus-repairs.log.jsonl` | machine `~/.rimz/logs/`, beside the assist history | automatic focus-repair evidence and outcomes | [state.md](./sidebar/state.md) |
 | `hook-feed.log.jsonl` | machine `~/.rimz/logs/` | returned hook-feed errors, including errors before workspace resolution: `at`, `source`, nullable `event`, and the full `error` chain | [`diag/hook_feed.rs`](../../crates/rimz/src/diag/hook_feed.rs) |
 | `lsp.log.jsonl` | machine `~/.rimz/logs/` | shared-server events: refusals, queue timeouts, kills, evictions, recycles, crashes, retirements, and unreadable registry rows | [lsp.md](./lsp.md#visibility) |
+| `middleware.log.jsonl` | machine `~/.rimz/logs/` | launch middleware evaluation traces for rejections, holds, faults, middleware-changed refusals, `log(...)` runs, and chain load errors, capped at 64 KiB per record | [middleware.md](./harness/middleware.md#lazy-context-facts-memo-and-trace) |
 | `lanes/topology-writer-conflict.json` | workspace runtime dir | latest Zellij topology writer conflict | [multiplexers.md](./multiplexers.md#the-zellij-presence-plugin) |
 
-Every JSONL surface appends through [`disk::rotating`](../../crates/rimz/src/disk/rotating.rs). A log rotates to one kept generation (`<name>.1.jsonl`). The workspace logs rotate at the shared 1 MiB cap (`disk::retention::ROTATING_LOG_MAX_BYTES`), and the three machine logs at 4 MiB.
+Every JSONL surface appends through [`disk::rotating`](../../crates/rimz/src/disk/rotating.rs). A log rotates to one kept generation (`<name>.1.jsonl`). The workspace logs rotate at the shared 1 MiB cap (`disk::retention::ROTATING_LOG_MAX_BYTES`), and the four machine logs at 4 MiB.
 
 `DiagSink` carries the room's identity (workspace, session name, and the sidebar instance when a renderer writes) into the main log, its frame captures, the focus trace, and the notification trace. A disabled sink keeps the same methods and does nothing, so an emitting callsite needs no `#[cfg]` or branch. The other surfaces belong to the subsystems that write them and share only the rotating helper. The rest of this page up to [the focus trace](#the-focus-trace) is the main log, `audit/diag.log.jsonl`.
 
