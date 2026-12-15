@@ -69,7 +69,8 @@ use crate::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
 use crate::store::event_log;
 use crate::store::runtime::RuntimeProjection;
 use crate::store::snapshot::{
-    AgentCard, RollupCursor, SidebarRow, SidebarSnapshot, SidebarSubAgent, SubAgentTokens,
+    AgentCard, CardDescription, RollupCursor, SidebarRow, SidebarSnapshot, SidebarSubAgent,
+    SubAgentTokens,
 };
 use crate::store::subagent_context;
 use crate::store::writer::{
@@ -400,6 +401,8 @@ pub(super) struct CheckpointProjected {
     pub(super) thinking_enabled: Option<bool>,
     pub(super) fast: Option<bool>,
     pub(super) permission_mode: Option<crate::agents::LivePermissionMode>,
+    pub(super) session_end_reason: Option<crate::agents::SessionEndReason>,
+    pub(super) predecessor_end_reason: Option<crate::agents::SessionEndReason>,
     pub(super) last_activity_offset_ms: Option<i64>,
     pub(super) registered_at_offset_ms: Option<i64>,
     pub(super) reported_context_window: Option<CheckpointReportedContextWindow>,
@@ -1723,6 +1726,7 @@ fn replay_sample_inner(
                 let projected = project_checkpoint(
                     agent,
                     &snapshot,
+                    rollup.iter(),
                     &paths,
                     &kind_id,
                     &synthetic_pane_id(),
@@ -1855,9 +1859,10 @@ fn replay_sample_inner(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn project_checkpoint(
+fn project_checkpoint<'a>(
     agent: &AgentDefinition,
     snapshot: &SidebarSnapshot,
+    rollup_agents: impl IntoIterator<Item = &'a AgentState>,
     paths: &StatePaths,
     kind_id: &AgentKind,
     pane_id: &PaneId,
@@ -2117,6 +2122,33 @@ fn project_checkpoint(
             .collect()
     });
     let yielding_scripts = agent_state.map(|state| count_yielding_scripts(state, snapshot.now));
+    let session_end_reason = rollup_agents
+        .into_iter()
+        .filter(|state| {
+            state.kind == *kind_id
+                && !state.is_provider_subagent()
+                && state.ended_at.is_some()
+                && state
+                    .pane
+                    .as_ref()
+                    .is_some_and(|pane| pane.pane_id == *pane_id)
+        })
+        .max_by(|a, b| {
+            (a.ended_at, a.last_activity, a.agent_id.as_str()).cmp(&(
+                b.ended_at,
+                b.last_activity,
+                b.agent_id.as_str(),
+            ))
+        })
+        .and_then(|state| state.end_reason);
+    let predecessor_end_reason = card.and_then(|card| {
+        matches!(
+            card.description(snapshot.now),
+            CardDescription::PredecessorEnded(_)
+        )
+        .then(|| card.predecessor_end_reason())
+        .flatten()
+    });
     let interrupted_native_children =
         agent_state.map(|state| ask_tracker.interrupted_native_children(state));
     let turn_interrupted = agent_state.map(|state| ask_tracker.turn_interrupted(state));
@@ -2175,6 +2207,8 @@ fn project_checkpoint(
             .and_then(|card| card.context.as_ref().and_then(|ctx| ctx.thinking_enabled)),
         fast: card.map(|card| card.fast),
         permission_mode: card.and_then(AgentCard::live_permission_mode),
+        session_end_reason,
+        predecessor_end_reason,
         last_activity_offset_ms: row
             .map(|row| row.last_activity.as_millisecond() - clock_epoch.as_millisecond()),
         registered_at_offset_ms: card
@@ -4087,6 +4121,12 @@ fn checkpoint_met(checkpoint: &Checkpoint, projected: &CheckpointProjected) -> b
         && checkpoint
             .permission_mode
             .is_none_or(|expected| projected.permission_mode == Some(expected))
+        && checkpoint
+            .session_end_reason
+            .is_none_or(|expected| projected.session_end_reason == Some(expected))
+        && checkpoint
+            .predecessor_end_reason
+            .is_none_or(|expected| projected.predecessor_end_reason == Some(expected))
         && checkpoint
             .last_activity_offset_ms
             .is_none_or(|expected| projected.last_activity_offset_ms == Some(expected))

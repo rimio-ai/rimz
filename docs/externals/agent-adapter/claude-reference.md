@@ -1100,6 +1100,7 @@ One row per catalog observation element that applies to Claude Code, in catalog 
 | `state.safety_outage_pauses` | the turn-ending denial line ([Turn-ending tool denial](#turn-ending-tool-denial)) | untested: no trigger |
 | `state.side_question_isolated` | the `SubagentStop` a `/btw` answer fires inside the running session ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `side_question` |
 | `state.live_permission_mode` | `permission_mode` ([Common input](#common-input)) | `turn_ends` |
+| `state.session_end_reason` | `SessionEnd` `reason` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `clean_exit` |
 | `live_figures.context_fill` | the input counts of `context_window.current_usage` and `context_window.context_window_size` ([Field reference](#field-reference)) | `context_fill` |
 | `live_figures.context_window_size` | `context_window.context_window_size` ([Field reference](#field-reference)) and `context_window` on tool and stop hooks ([Common input](#common-input)) | `context_fill` |
 | `live_figures.compaction_point_scale` | the window a launch sets with `--autocompact` ([Auto-compaction window](#auto-compaction-window)) and `context_window.context_window_size` ([Field reference](#field-reference)) | untested: not captured |

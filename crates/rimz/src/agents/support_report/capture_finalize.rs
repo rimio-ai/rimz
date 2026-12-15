@@ -878,6 +878,9 @@ fn populate_witness_fields(
         CheckWitness::PermissionMode => {
             cp.permission_mode = projected.permission_mode;
         }
+        CheckWitness::SessionEndReason => {
+            cp.session_end_reason = projected.session_end_reason;
+        }
         CheckWitness::LastActivityOffsetMs => {
             cp.last_activity_offset_ms = projected.last_activity_offset_ms;
         }

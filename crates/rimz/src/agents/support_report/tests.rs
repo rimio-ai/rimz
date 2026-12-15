@@ -1389,8 +1389,8 @@ fn progress_excludes_not_applicable_and_treats_unverified_fallback_as_untested()
     let amp = find_adapter(&report, "amp");
 
     // Excepted observations shrink the applicable denominator.
-    assert_eq!(codex.summary.progress.state.applicable, 40);
-    assert_eq!(antigravity.summary.progress.state.applicable, 39);
+    assert_eq!(codex.summary.progress.state.applicable, 41);
+    assert_eq!(antigravity.summary.progress.state.applicable, 40);
     assert_eq!(codex.summary.progress.asks.applicable, 29);
     assert_eq!(claude.summary.progress.asks.applicable, 27);
     assert_eq!(antigravity.summary.progress.asks.applicable, 27);
@@ -1557,7 +1557,7 @@ fn sampleless_adapter_resolves_typed_unsupported_and_not_applicable() {
     let antigravity = find_adapter(&empty_report, "antigravity");
     assert_eq!(antigravity.summary.tested_version, None);
     assert_eq!(antigravity.summary.level, SupportLevel::NotYetUsable);
-    assert_eq!(antigravity.summary.progress.state.applicable, 39);
+    assert_eq!(antigravity.summary.progress.state.applicable, 40);
     assert_eq!(antigravity.summary.progress.asks.applicable, 27);
     assert_eq!(
         antigravity.summary.missing,
@@ -2269,6 +2269,75 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                     "kind": "checkpoint",
                     "status": "success",
                     "permission_mode": "accept-edits"
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.345",
+            scenario: "clean_exit",
+            expected_observed: &["state.clean_session_exit", "state.session_end_reason"],
+            steps: json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001072",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "startup"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "card_present": true,
+                    "agent_row_count": 1
+                },
+                claude_hook(1000, "SessionEnd", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001072",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionEnd",
+                    "reason": "prompt_input_exit"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "card_present": false,
+                    "agent_row_count": 0,
+                    "session_end_reason": "user_exit"
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.345",
+            scenario: "fresh_clear",
+            expected_observed: &["state.follows_fresh_clear"],
+            steps: json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001073",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "startup"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "row_id": "00000000-0000-4000-8000-000000001073",
+                    "agent_row_count": 1
+                },
+                claude_hook(900, "SessionEnd", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001073",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionEnd",
+                    "reason": "clear"
+                })),
+                claude_hook(1000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001074",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "clear"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "row_id": "00000000-0000-4000-8000-000000001074",
+                    "agent_row_count": 1,
+                    "session_end_reason": "cleared",
+                    "predecessor_end_reason": "cleared"
                 }
             ]),
         },

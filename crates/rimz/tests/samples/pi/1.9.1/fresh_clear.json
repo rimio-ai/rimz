@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/pi-reference.md (#extension-events, #events-the-adapter-wires, #session-jsonl); Pi 1.9.1 live capture dated 2026-12-12 (interactive startup followed by /new emitting session_shutdown reason=new then session_start reason=new with a fresh session_id in a new extension instance).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "6d1e8dcaa7e17fff",
+  "trim_stamp": "3bfe5b93bd3e2792",
   "steps": [
     {
       "kind": "input",
@@ -23,6 +23,7 @@
           "model": "claude-haiku-4-5",
           "model_provider": "anthropic",
           "provider": "anthropic",
+          "reason": "startup",
           "session_id": "00000000-0000-4000-8000-000000000004",
           "total_tokens": 0
         }
@@ -49,6 +50,7 @@
           "model": "claude-haiku-4-5",
           "model_provider": "anthropic",
           "provider": "anthropic",
+          "reason": "new",
           "session_id": "00000000-0000-4000-8000-000000000004",
           "total_tokens": 0
         }
@@ -69,6 +71,7 @@
           "model": "claude-haiku-4-5",
           "model_provider": "anthropic",
           "provider": "anthropic",
+          "reason": "new",
           "session_id": "00000000-0000-4000-8000-000000000005",
           "total_tokens": 0
         }
@@ -78,7 +81,9 @@
       "kind": "checkpoint",
       "status": "idle",
       "row_id": "00000000-0000-4000-8000-000000000005",
-      "agent_row_count": 1
+      "agent_row_count": 1,
+      "session_end_reason": "cleared",
+      "predecessor_end_reason": "cleared"
     }
   ]
 }

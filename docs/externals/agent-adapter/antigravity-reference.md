@@ -1027,6 +1027,7 @@ Mapping from each catalog observation element applicable to Antigravity to the u
 | `state.safety_outage_pauses` | no upstream surface ([Events](#events), [Payload](#payload), [Transcripts](#transcripts)) | |
 | `state.side_question_isolated` | [Command hooks](#command-hooks), [Common input](#common-input), [Events](#events), [Payload](#payload), [Transcripts](#transcripts) | untested: not captured |
 | `state.live_permission_mode` | `cycle_mode` ([Payload](#payload)) | `turn_ends` |
+| `state.session_end_reason` | no upstream surface ([Events](#events), [hooks](https://antigravity.google/docs/hooks/)) | |
 | `live_figures.context_fill` | [Payload](#payload), [Transcripts](#transcripts) | `context_fill` |
 | `live_figures.context_window_size` | [Payload](#payload) | `context_fill` |
 | `live_figures.compaction_point_scale` | [Compaction (`/compact`)](#compaction-compact), [Payload](#payload) | untested: not captured |

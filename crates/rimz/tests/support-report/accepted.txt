@@ -176,6 +176,7 @@ claude 2.1.345 element state.prompt_shown
 claude 2.1.345 element state.reasoning_effort
 claude 2.1.345 element state.resumed_session_attaches
 claude 2.1.345 element state.rewind_updates_card
+claude 2.1.345 element state.session_end_reason
 claude 2.1.345 element state.session_title_description
 claude 2.1.345 element state.side_question_isolated
 claude 2.1.345 element state.thinking_label
@@ -411,6 +412,7 @@ grok 2.0.15 element state.prompt_shown
 grok 2.0.15 element state.reasoning_effort
 grok 2.0.15 element state.resumed_session_attaches
 grok 2.0.15 element state.rewind_updates_card
+grok 2.0.15 element state.session_end_reason
 grok 2.0.15 element state.session_title_description
 grok 2.0.15 element state.tool_call_counted
 grok 2.0.15 element state.tool_effect_phase
@@ -500,6 +502,7 @@ opencode 2.5.1 element state.non_edit_progress
 opencode 2.5.1 element state.prompt_shown
 opencode 2.5.1 element state.reasoning_effort
 opencode 2.5.1 element state.rewind_updates_card
+opencode 2.5.1 element state.session_end_reason
 opencode 2.5.1 element state.session_title_description
 opencode 2.5.1 element state.tool_call_counted
 opencode 2.5.1 element state.tool_effect_phase
@@ -560,6 +563,7 @@ pi 1.9.1 element state.follows_fresh_clear
 pi 1.9.1 element state.model_live_switches
 pi 1.9.1 element state.prompt_shown
 pi 1.9.1 element state.resumed_session_attaches
+pi 1.9.1 element state.session_end_reason
 pi 1.9.1 element state.session_title_description
 pi 1.9.1 element state.turn_starts
 pi 1.9.1 scenario clean_exit
