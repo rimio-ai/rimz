@@ -52,6 +52,11 @@ pub(crate) fn reexec_with_private_homes(name: &str) -> bool {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("running 1 test"),
+        "{name} ran no test in its re-exec (a stale or misspelled test path?)\nstdout: {stdout}",
+    );
     true
 }
 
