@@ -7147,19 +7147,18 @@ fn seed_bound_agent_row(env: &Env, launch_id: &str, name: &str) {
         .unwrap();
 }
 
-/// Rule 5 bullet 1: a scoped caller whose view rewrote skill `issue` to user-only
-/// launches a host profile listing `issue`, both through the CLI and through MCP `agent`.
-#[test]
 #[cfg(target_os = "linux")]
-fn scoped_caller_launches_host_profile_listing_rewritten_skill_via_cli_and_mcp() {
-    if !available() {
-        return;
-    }
-    let env = Env::new();
+#[track_caller]
+fn run_scoped_caller_host_profile_launch(
+    env: &Env,
+    shim_body: &str,
+    extra_env: &[(&str, &Path)],
+    timeout: std::time::Duration,
+) {
     env.record(&env.project_root);
-    enable(&env);
+    enable(env);
     env.install_agent_hooks("claude");
-    crate::common::trust_claude_project(&env, &env.project_root);
+    crate::common::trust_claude_project(env, &env.project_root);
     let claude_skills = env.home_root.join(".claude/skills");
     for (skill, body) in [
         (
@@ -7176,35 +7175,23 @@ fn scoped_caller_launches_host_profile_listing_rewritten_skill_via_cli_and_mcp()
         std::fs::write(dir.join("SKILL.md"), body).unwrap();
     }
     crate::common::write_definition(
-        &env,
+        env,
         "agents",
         "target-host",
         "description: Host target\nharness: claude\nisolation: host\ntools: [Skill]\nskills: [issue]",
         "Target.",
     );
-    seed_bound_agent_row(&env, "caller-launch", "caller-agent");
+    seed_bound_agent_row(env, "caller-launch", "caller-agent");
 
     let shims = env.home_root.join("host-launch-shims");
-    let cli_out = env.project_root.join("cli.out");
-    let cli_err = env.project_root.join("cli.err");
-    let cli_code = env.project_root.join("cli.code");
-    let mcp_out = env.project_root.join("mcp.out");
-    let mcp_err = env.project_root.join("mcp.err");
     let view_skill = env.project_root.join("view-issue.md");
     crate::common::write_path_shim(
         &shims,
         "claude",
         &format!(
-            r#"
-if [ "$1" = --version ]; then echo 'claude 9.0.0'; exit 0; fi
-{mcp_call}
-cat "$HOME/.claude/skills/issue/SKILL.md" > "$RIMZ_TEST_VIEW_SKILL"
-"$RIMZ_TEST_BIN" --mux zellij agents target-host "work from cli" > "$RIMZ_TEST_CLI_OUT" 2> "$RIMZ_TEST_CLI_ERR"
-printf '%s' "$?" > "$RIMZ_TEST_CLI_CODE"
-mcp_call "$RIMZ_TEST_MCP_OUT" "$RIMZ_TEST_MCP_ERR" \
-  '{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"agent","arguments":{{"profile":"target-host","prompt":"work from mcp"}}}}}}'
-"#,
-            mcp_call = crate::common::SHIM_MCP_CALL_FN,
+            "if [ \"$1\" = --version ]; then echo 'claude 9.0.0'; exit 0; fi\n\
+             cat \"$HOME/.claude/skills/issue/SKILL.md\" > \"$RIMZ_TEST_VIEW_SKILL\"\n\
+             {shim_body}\n"
         ),
     );
 
@@ -7214,19 +7201,15 @@ mcp_call "$RIMZ_TEST_MCP_OUT" "$RIMZ_TEST_MCP_ERR" \
     request.skills = Some(vec!["other".parse().unwrap()]);
     let mut command = env.rimz();
     command
-        .args(exec_args(&env, &request))
+        .args(exec_args(env, &request))
         .env("RIMZ_TEST_BIN", env.rimz_bin())
         .env("RIMZ_TEST_VIEW_SKILL", &view_skill)
-        .env("RIMZ_TEST_CLI_OUT", &cli_out)
-        .env("RIMZ_TEST_CLI_ERR", &cli_err)
-        .env("RIMZ_TEST_CLI_CODE", &cli_code)
-        .env("RIMZ_TEST_MCP_OUT", &mcp_out)
-        .env("RIMZ_TEST_MCP_ERR", &mcp_err)
         .env("RIMZ_MUX", "zellij");
-    host_launch_zellij_env(&env, &mut command, &shims);
-    let output = command
-        .bounded_output_within(crate::common::SHIM_MCP_COMMAND_TIMEOUT)
-        .unwrap();
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    host_launch_zellij_env(env, &mut command, &shims);
+    let output = command.bounded_output_within(timeout).unwrap();
     assert!(
         output.status.success(),
         "wrapper failed: stdout={} stderr={}",
@@ -7238,9 +7221,84 @@ mcp_call "$RIMZ_TEST_MCP_OUT" "$RIMZ_TEST_MCP_ERR" \
         rewritten.contains("disable-model-invocation: true"),
         "precondition: caller view must rewrite unlisted skill `issue` to user-only, got:\n{rewritten}"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[track_caller]
+fn assert_target_host_launch_event(env: &Env) {
+    let launches: Vec<_> = env
+        .read_events()
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event.kind(),
+                rimz::store::event::EventKind::AgentLaunch(payload)
+                    if payload.launch.profile.as_deref() == Some("target-host")
+            )
+        })
+        .collect();
+    assert_eq!(
+        launches.len(),
+        1,
+        "expected one launch event for target-host, got {}: {launches:?}",
+        launches.len()
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn scoped_caller_launches_host_profile_listing_rewritten_skill_via_cli() {
+    if !available() {
+        return;
+    }
+    let env = Env::new();
+    let cli_out = env.project_root.join("cli.out");
+    let cli_err = env.project_root.join("cli.err");
+    let cli_code = env.project_root.join("cli.code");
+    run_scoped_caller_host_profile_launch(
+        &env,
+        r#"
+"$RIMZ_TEST_BIN" --mux zellij agents target-host "work from cli" > "$RIMZ_TEST_CLI_OUT" 2> "$RIMZ_TEST_CLI_ERR"
+printf '%s' "$?" > "$RIMZ_TEST_CLI_CODE"
+"#,
+        &[
+            ("RIMZ_TEST_CLI_OUT", &cli_out),
+            ("RIMZ_TEST_CLI_ERR", &cli_err),
+            ("RIMZ_TEST_CLI_CODE", &cli_code),
+        ],
+        crate::common::COMMAND_TIMEOUT,
+    );
     let code = std::fs::read_to_string(&cli_code).unwrap();
     let err = std::fs::read_to_string(&cli_err).unwrap();
     assert_eq!(code, "0", "CLI launch from scoped view refused: {err}");
+    assert_target_host_launch_event(&env);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn scoped_caller_launches_host_profile_listing_rewritten_skill_via_mcp() {
+    if !available() {
+        return;
+    }
+    let env = Env::new();
+    let mcp_out = env.project_root.join("mcp.out");
+    let mcp_err = env.project_root.join("mcp.err");
+    run_scoped_caller_host_profile_launch(
+        &env,
+        &format!(
+            r#"
+{mcp_call}
+mcp_call "$RIMZ_TEST_MCP_OUT" "$RIMZ_TEST_MCP_ERR" \
+  '{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"agent","arguments":{{"profile":"target-host","prompt":"work from mcp"}}}}}}'
+"#,
+            mcp_call = crate::common::SHIM_MCP_CALL_FN,
+        ),
+        &[
+            ("RIMZ_TEST_MCP_OUT", &mcp_out),
+            ("RIMZ_TEST_MCP_ERR", &mcp_err),
+        ],
+        crate::common::SHIM_MCP_COMMAND_TIMEOUT,
+    );
     let mcp_lines = std::fs::read_to_string(&mcp_out).unwrap();
     let mcp_reply = mcp_lines
         .lines()
@@ -7282,23 +7340,7 @@ mcp_call "$RIMZ_TEST_MCP_OUT" "$RIMZ_TEST_MCP_ERR" \
         Some("running"),
         "MCP agent launch receipt must report running status: {mcp_reply}"
     );
-    let launches: Vec<_> = env
-        .read_events()
-        .into_iter()
-        .filter(|event| {
-            matches!(
-                event.kind(),
-                rimz::store::event::EventKind::AgentLaunch(payload)
-                    if payload.launch.profile.as_deref() == Some("target-host")
-            )
-        })
-        .collect();
-    assert_eq!(
-        launches.len(),
-        2,
-        "expected launch events for both CLI and MCP host launches, got {}",
-        launches.len()
-    );
+    assert_target_host_launch_event(&env);
 }
 
 /// A workflow started via CLI `workflow run`, started via MCP `workflow`, or woken via
