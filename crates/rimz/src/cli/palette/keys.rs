@@ -21,6 +21,23 @@ use crate::cli::catalog::{
 pub(super) const PENDING_RELOAD_NOTICE: &str =
     "open rooms still have the old keys: reload applies these";
 
+const TMUX_PREFIX_REPLACES: &[(&str, &str)] =
+    &[("f", "tmux find-window"), ("w", "tmux choose-tree")];
+
+fn tmux_prefix_replaces(
+    mux: MuxName,
+    mode: KeyMode,
+    chord_display: &str,
+    action_id: &str,
+) -> Option<&'static str> {
+    if mux != MuxName::Tmux || mode != KeyMode::Prefix || action_id != "palette.cards" {
+        return None;
+    }
+    TMUX_PREFIX_REPLACES
+        .iter()
+        .find_map(|(chord, replaces)| (*chord == chord_display).then_some(*replaces))
+}
+
 pub(super) const SESSION_NAME_PATHS: &[&[&str]] = &[
     &["codex", "app-server", "serve"],
     &["palette"],
@@ -152,6 +169,7 @@ pub(super) struct KeyRowData {
     pub(super) runs_faint: bool,
     pub(super) details_runs: String,
     pub(super) details_sidebar: Option<String>,
+    pub(super) details_replaces: Option<&'static str>,
     pub(super) also: Vec<String>,
     pub(super) origin: String,
     pub(super) strip_note: Option<String>,
@@ -770,6 +788,7 @@ fn build_room_mode_rows(
                     runs_faint: false,
                     details_runs,
                     details_sidebar: None,
+                    details_replaces: None,
                     also,
                     origin: origin.to_string(),
                     strip_note: None,
@@ -891,6 +910,7 @@ fn build_room_mode_rows(
                     )
                 }
             };
+        let details_replaces = tmux_prefix_replaces(mux, mode, &chord_display, &action_id);
         let display_action_id = if matches!(binding.runs, ActionRuns::Custom(_)) {
             "custom".to_owned()
         } else {
@@ -911,6 +931,7 @@ fn build_room_mode_rows(
                 runs_faint,
                 details_runs,
                 details_sidebar,
+                details_replaces,
                 also,
                 origin: binding.origin.to_string(),
                 strip_note,
@@ -996,6 +1017,7 @@ fn build_sidebar_rows(
                     runs_faint: true,
                     details_runs: "focuses card 1 to 9 in the sidebar".to_owned(),
                     details_sidebar: None,
+                    details_replaces: None,
                     also: collect_sidebar_slot_family_also(by_action),
                     origin: origin.to_string(),
                     strip_note: None,
@@ -1044,6 +1066,7 @@ fn build_sidebar_rows(
             runs_faint,
             details_runs,
             details_sidebar: None,
+            details_replaces: None,
             also,
             origin: entry.origin.to_string(),
             strip_note: None,
@@ -1068,6 +1091,7 @@ fn reload_key_row() -> KeyRowData {
         runs_faint: false,
         details_runs: "rimz reload".to_owned(),
         details_sidebar: None,
+        details_replaces: None,
         also: Vec::new(),
         origin: String::new(),
         strip_note: None,
@@ -1090,6 +1114,7 @@ fn native_room_style_key_row() -> KeyRowData {
         runs_faint: false,
         details_runs: "rimz config set room.style ‹style›".to_owned(),
         details_sidebar: None,
+        details_replaces: None,
         also: Vec::new(),
         origin: String::new(),
         strip_note: None,

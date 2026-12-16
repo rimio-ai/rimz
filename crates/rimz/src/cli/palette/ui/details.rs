@@ -1588,11 +1588,17 @@ fn render_keys_details(
     let sub = format!("{} · {}", row.action_id, row.mode_label);
     cur.text_line(buf, &sub, theme.muted());
     cur.rule(buf, theme);
+    if row.details_replaces.is_some() {
+        cur.set_label_width(["replaces"]);
+    }
     if !row.details_runs.is_empty() {
         cur.kv_wrapped(buf, false, "runs", &row.details_runs, theme.body(), theme);
     }
     if let Some(sidebar) = row.details_sidebar.as_deref() {
         cur.kv_wrapped(buf, false, "sidebar", sidebar, theme.body(), theme);
+    }
+    if let Some(replaces) = row.details_replaces {
+        cur.kv_wrapped(buf, false, "replaces", replaces, theme.muted(), theme);
     }
     if !row.also.is_empty() {
         let also = row.also.join(", ");
