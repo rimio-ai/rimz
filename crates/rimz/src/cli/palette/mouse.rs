@@ -156,11 +156,32 @@ pub(super) struct WheelZone {
     pub(super) kind: WheelZoneKind,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct InputFieldHit {
+    pub(super) rect: Rect,
+    pub(super) text_x: u16,
+    pub(super) cursor_x: Option<u16>,
+    pub(super) scroll: usize,
+    pub(super) nav_trimmed_leading_space: bool,
+}
+
+impl InputFieldHit {
+    pub(super) fn plain(rect: Rect) -> Self {
+        Self {
+            rect,
+            text_x: rect.x,
+            cursor_x: None,
+            scroll: 0,
+            nav_trimmed_leading_space: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum HitTarget {
     Tab(Mode),
     Breadcrumb(BreadcrumbTarget),
-    InputField,
+    InputField { hit: InputFieldHit, x: u16 },
     Row(RowHitId),
     FormRow(FormRowTarget),
     Strip,
@@ -172,7 +193,7 @@ pub(super) struct FrameHits {
     pub(super) size: (u16, u16),
     pub(super) tabs: Vec<TabHit>,
     pub(super) breadcrumbs: Vec<BreadcrumbHit>,
-    pub(super) input_field: Option<Rect>,
+    pub(super) input_field: Option<InputFieldHit>,
     pub(super) list_rows: Vec<ListRowHit>,
     pub(super) form_rows: Vec<FormRowHit>,
     pub(super) strip: Option<StripHit>,
@@ -211,10 +232,10 @@ impl FrameHits {
                 return Some(HitTarget::Breadcrumb(crumb.target));
             }
         }
-        if let Some(rect) = self.input_field
-            && rect_contains(rect, x, y)
+        if let Some(hit) = self.input_field
+            && rect_contains(hit.rect, x, y)
         {
-            return Some(HitTarget::InputField);
+            return Some(HitTarget::InputField { hit, x });
         }
         for row in &self.list_rows {
             if row.y == y && row.columns.contains(&x) {

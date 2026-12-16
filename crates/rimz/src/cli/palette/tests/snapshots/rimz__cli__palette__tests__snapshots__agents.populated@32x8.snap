@@ -2,7 +2,7 @@
 source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
- [Agents]  + New   > Commands
+ [Agents] +  >  ?     rimz-7552
  █                           16
  ⢿ @ux-palette-r1
 ▶⢿ @level-kernel

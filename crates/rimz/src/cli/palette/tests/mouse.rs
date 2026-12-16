@@ -617,7 +617,7 @@ impl Backend for FailingBackend {
 }
 
 #[test]
-fn frame_hits_records_painted_tabs_and_skips_gaps_room_and_clipped_tabs() {
+fn frame_hits_records_tiling_tabs_and_skips_room() {
     let mut state = (fixtures::FIXTURES
         .iter()
         .find(|f| f.name == "agents.populated")
@@ -630,8 +630,13 @@ fn frame_hits_records_painted_tabs_and_skips_gaps_room_and_clipped_tabs() {
     assert_eq!(hits.hit_at(ax, ay), Some(HitTarget::Tab(Mode::Cards)));
     assert_eq!(
         hits.hit_at(ax + 8, ay),
-        None,
-        "gap between tabs must be inert"
+        Some(HitTarget::Tab(Mode::Cards)),
+        "gap after a full-width tab must join the target on its left"
+    );
+    assert_eq!(
+        hits.hit_at(ax + 9, ay),
+        Some(HitTarget::Tab(Mode::New)),
+        "next tab target must start immediately after the gap with no dead cell"
     );
     let (nx, ny) = find_text_cell(&buf, "+ New").expect("New tab");
     assert_eq!(hits.hit_at(nx, ny), Some(HitTarget::Tab(Mode::New)));
@@ -646,8 +651,8 @@ fn frame_hits_records_painted_tabs_and_skips_gaps_room_and_clipped_tabs() {
     let hits_m = state.frame_hits();
     assert_eq!(
         hits_m.tabs.len(),
-        3,
-        "at 32 columns ? Keys is clipped off-screen and must not register a hit"
+        4,
+        "at 32 columns shrunk inactive tabs keep all four tabs clickable"
     );
     assert_eq!(hits_m.hit_at(31, 0), None);
 }
@@ -2118,7 +2123,7 @@ fn input_field_modifiers_releases_drags_and_busy_states() {
 
     let mut nav = fixture_state("agents.nav");
     let _ = fixtures::render_state_buffer(&mut nav, 100, 30, true);
-    let input_rect = nav.frame_hits().input_field.expect("input field rect");
+    let input_rect = nav.frame_hits().input_field.expect("input field rect").rect;
     assert_eq!(nav.input_mode, InputMode::Navigating);
     assert_eq!(
         send_left_click(&mut nav, input_rect.x + 1, input_rect.y, t0),
@@ -3213,10 +3218,22 @@ fn output_view_wheel_scrolls_three_lines_handles_follow_horiz_and_running_guard(
             KeyModifiers::SHIFT,
             t0 + Duration::from_secs(1),
         ),
-        Some(KeyOutcome::Continue),
-        "Shift-modified horizontal wheel must work with wrap off"
+        None,
+        "Shift-modified horizontal wheel must be ignored"
     );
-    assert_eq!(nowrap.output_view().expect("nowrap").horiz_scroll, 16);
+    assert_eq!(
+        send_horiz_wheel(
+            &mut nowrap,
+            nx,
+            ny,
+            true,
+            KeyModifiers::ALT,
+            t0 + Duration::from_secs(1),
+        ),
+        None,
+        "Alt-modified horizontal wheel must be ignored"
+    );
+    assert_eq!(nowrap.output_view().expect("nowrap").horiz_scroll, 8);
     assert_eq!(
         send_horiz_wheel(
             &mut nowrap,
@@ -3228,7 +3245,7 @@ fn output_view_wheel_scrolls_three_lines_handles_follow_horiz_and_running_guard(
         ),
         Some(KeyOutcome::Continue)
     );
-    assert_eq!(nowrap.output_view().expect("nowrap").horiz_scroll, 8);
+    assert_eq!(nowrap.output_view().expect("nowrap").horiz_scroll, 0);
 
     let mut running = fixture_state("output.running");
     let tall_lines: Vec<String> = (1..=45)
@@ -4114,7 +4131,7 @@ fn assert_running_state_ignores_mouse_clicks(
         points.push((strip.rect.x + 1, strip.rect.y));
     }
     if let Some(input) = hits.input_field {
-        points.push((input.x, input.y));
+        points.push((input.rect.x, input.rect.y));
     }
     points.extend([
         (0, 0),
@@ -4944,6 +4961,17 @@ fn tab_select_queued_while_busy_is_discarded_when_busy_ends() {
     assert_discarded_after_busy("launch-ask", ask_state, Mode::Cards, &|state| {
         let _ = state.handle_key_at(KeyCode::Esc, KeyModifiers::NONE, 10, Some(t0));
     });
+
+    let mut small_state = fixture_state("agents.populated");
+    let _ = small_state.handle_event(Event::Resize(30, 6), 10, Some(t0));
+    assert_discarded_after_busy(
+        "viewport-too-small",
+        small_state,
+        Mode::Commands,
+        &|state| {
+            let _ = state.handle_event(Event::Resize(100, 30), 10, Some(t0));
+        },
+    );
 }
 
 #[test]
@@ -5041,4 +5069,583 @@ fn new_picker_double_click_tracks_cursor_across_longer_and_shorter_values() {
         neon_input.contains("+ brain --model neon█"),
         "rendered input line must show cursor after shorter replacement token: {neon_input:?}"
     );
+}
+
+#[test]
+fn tab_row_tiles_gaplessly_and_shrinks_inactive_tabs_below_full_width() {
+    let t0 = Instant::now();
+    let full_widths = [
+        (Mode::Cards, "Agents", "A", 8u16, 9u16),
+        (Mode::New, "+ New", "+", 7u16, 8u16),
+        (Mode::Commands, "> Commands", ">", 12u16, 13u16),
+        (Mode::Keys, "? Keys", "?", 8u16, 8u16),
+    ];
+
+    for width in [100u16, 60, 39] {
+        let mut state = fixture_state("agents.populated");
+        let buf = fixtures::render_state_buffer(&mut state, width, 16, true);
+        let row0: String = (0..39).map(|x| buf[(x, 0)].symbol()).collect();
+        assert_eq!(
+            row0, " [Agents]  + New   > Commands   ? Keys ",
+            "width {width} must draw full-width tab spacing with one gap cell between tabs"
+        );
+        let tabs = &state.frame_hits().tabs;
+        assert_eq!(tabs.len(), 4, "width {width} must draw all 4 tabs");
+        for (hit, (mode, label, _, _, expected_hit_w)) in tabs.iter().zip(full_widths) {
+            assert_eq!(hit.mode, mode);
+            assert_eq!(hit.y, 0);
+            assert_eq!(
+                hit.columns.end - hit.columns.start,
+                expected_hit_w,
+                "width {width} tab {label} must span text + padding + trailing gap (if not last)"
+            );
+            assert!(
+                find_text_cell_on_row(&buf, 0, label).is_some(),
+                "width {width} must render full label {label}"
+            );
+        }
+        for pair in tabs.windows(2) {
+            assert_eq!(
+                pair[0].columns.end, pair[1].columns.start,
+                "width {width} tabs must tile without dead cells: {tabs:?}"
+            );
+        }
+        assert_eq!(
+            state.frame_hits().hit_at(0, 0),
+            None,
+            "width {width} left margin cell must stay inert"
+        );
+        if width > 39 {
+            assert_eq!(
+                state.frame_hits().hit_at(tabs[3].columns.end, 0),
+                None,
+                "width {width} cell after last tab must stay inert"
+            );
+        }
+        let gap_after_agents = tabs[0].columns.end - 1;
+        let gap_after_new = tabs[1].columns.end - 1;
+        let gap_after_commands = tabs[2].columns.end - 1;
+        assert_eq!(
+            state.frame_hits().hit_at(gap_after_agents, 0),
+            Some(HitTarget::Tab(Mode::Cards))
+        );
+        assert_eq!(
+            send_left_click(&mut state, gap_after_new, 0, t0),
+            Some(KeyOutcome::Continue),
+            "width {width} gap after + New must switch to New"
+        );
+        assert_eq!(state.mode(), Mode::New);
+        let _ = fixtures::render_state_buffer(&mut state, width, 16, true);
+        assert_eq!(
+            send_left_click(
+                &mut state,
+                gap_after_agents,
+                0,
+                t0 + Duration::from_millis(50)
+            ),
+            Some(KeyOutcome::Continue),
+            "width {width} gap after Agents must switch to Agents"
+        );
+        assert_eq!(state.mode(), Mode::Cards);
+        let _ = fixtures::render_state_buffer(&mut state, width, 16, true);
+        assert_eq!(
+            send_left_click(
+                &mut state,
+                gap_after_commands,
+                0,
+                t0 + Duration::from_millis(100)
+            ),
+            Some(KeyOutcome::Continue),
+            "width {width} gap after > Commands must switch to Commands"
+        );
+        assert_eq!(state.mode(), Mode::Commands);
+    }
+
+    for width in [38u16, 35, 32] {
+        for (active_mode, active_label, _, active_w, _) in full_widths {
+            let mut state = PaletteState::new(active_mode, Some(pane(1)), "rimz-7552");
+            let buf = fixtures::render_state_buffer(&mut state, width, 8, true);
+            let tabs = &state.frame_hits().tabs;
+            assert_eq!(
+                tabs.len(),
+                4,
+                "width {width} active {active_mode:?} must draw all 4 tabs"
+            );
+            for (hit, (mode, full, short, full_w, _)) in tabs.iter().zip(full_widths) {
+                assert_eq!(hit.mode, mode);
+                let expected_w = if mode == active_mode { full_w } else { 3 };
+                assert_eq!(
+                    hit.columns.end - hit.columns.start,
+                    expected_w,
+                    "width {width} active {active_mode:?} tab {mode:?} target width"
+                );
+                let cell_text: String = (hit.columns.start..hit.columns.end)
+                    .map(|x| buf[(x, 0)].symbol())
+                    .collect();
+                if mode == active_mode {
+                    assert_eq!(cell_text, format!("[{full}]"));
+                } else {
+                    assert_eq!(cell_text, format!(" {short} "));
+                }
+            }
+            for pair in tabs.windows(2) {
+                assert_eq!(
+                    pair[0].columns.end, pair[1].columns.start,
+                    "width {width} active {active_mode:?} shrunk tabs must tile without gaps: {tabs:?}"
+                );
+            }
+            assert!(find_text_cell_on_row(&buf, 0, &format!("[{active_label}]")).is_some());
+            assert_eq!(
+                tabs.iter()
+                    .find(|t| t.mode == active_mode)
+                    .map(|t| t.columns.end - t.columns.start),
+                Some(active_w)
+            );
+        }
+    }
+
+    let mut narrow = fixture_state("agents.populated");
+    let buf32 = fixtures::render_state_buffer(&mut narrow, 32, 8, true);
+    let keys_hit = narrow
+        .frame_hits()
+        .tabs
+        .iter()
+        .find(|t| t.mode == Mode::Keys)
+        .expect("Keys tab hit at 32 columns")
+        .clone();
+    assert_eq!(keys_hit.columns.end - keys_hit.columns.start, 3);
+    assert_eq!(buf32[(keys_hit.columns.start, 0)].symbol(), " ");
+    assert_eq!(buf32[(keys_hit.columns.start + 1, 0)].symbol(), "?");
+    assert_eq!(buf32[(keys_hit.columns.start + 2, 0)].symbol(), " ");
+
+    let active_hit = narrow.frame_hits().tabs[0].clone();
+    assert_eq!(
+        send_left_click(&mut narrow, active_hit.columns.start + 1, 0, t0),
+        None,
+        "clicking active tab at 32 columns must do nothing"
+    );
+    if let Some((rx, ry)) = find_text_cell_on_row(&buf32, 0, "rimz-7552") {
+        assert_eq!(
+            send_left_click(&mut narrow, rx, ry, t0 + Duration::from_millis(50)),
+            None,
+            "room name at 32 columns must remain inert"
+        );
+    }
+    for col in keys_hit.columns.clone() {
+        let mut click_case = fixture_state("agents.populated");
+        let _ = fixtures::render_state_buffer(&mut click_case, 32, 8, true);
+        assert_eq!(
+            send_left_click(&mut click_case, col, 0, t0 + Duration::from_millis(100)),
+            Some(KeyOutcome::Continue),
+            "clicking cell {col} of 3-cell shrunk Keys target at 32 cols must switch to Keys"
+        );
+        assert_eq!(click_case.mode(), Mode::Keys);
+    }
+}
+
+#[test]
+fn input_line_click_places_cursor_at_clicked_cell_and_preserves_non_movable_fields() {
+    let t0 = Instant::now();
+
+    let mut state = fixture_state("agents.populated");
+    state.set_query("alpha beta".to_owned());
+    let buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let (a_x, y) = find_text_cell_on_row(&buf, 1, "alpha beta").expect("query on row 1");
+    assert_eq!(state.cursor, "alpha beta".len());
+
+    assert_eq!(
+        send_left_click(&mut state, a_x, y, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.input_mode, InputMode::Typing);
+    assert_eq!(state.cursor, 0, "click on first char must put cursor at 0");
+
+    let buf_after_zero = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let (p_x, _) = find_text_cell_on_row(&buf_after_zero, 1, "pha").expect("pha after cursor");
+    assert_eq!(
+        send_left_click(&mut state, p_x, y, t0 + Duration::from_millis(50)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        state.cursor, 2,
+        "click after block cursor must account for cursor cell and land before 'p'"
+    );
+
+    let buf_mid = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let (block_x, _) = find_text_cell_on_row(&buf_mid, 1, "█").expect("block cursor");
+    assert_eq!(
+        send_left_click(&mut state, block_x, y, t0 + Duration::from_millis(100)),
+        None,
+        "clicking directly on the current cursor cell while typing must be a no-op"
+    );
+    assert_eq!(state.cursor, 2);
+
+    assert_eq!(
+        send_left_click(&mut state, block_x - 1, y, t0 + Duration::from_millis(150)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        state.cursor, 1,
+        "clicking cell before cursor lands before 'l'"
+    );
+
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    assert_eq!(
+        send_left_click(&mut state, a_x + 30, y, t0 + Duration::from_millis(200)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        state.cursor,
+        state.query.len(),
+        "clicking past end of query must place cursor at end"
+    );
+
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    let nav_buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let (b_x, _) = find_text_cell_on_row(&nav_buf, 1, "beta").expect("beta in nav mode");
+    assert_eq!(
+        send_left_click(&mut state, b_x, y, t0 + Duration::from_millis(250)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.input_mode, InputMode::Typing);
+    assert_eq!(
+        state.cursor, 6,
+        "clicking in navigating mode must enter typing and place cursor at clicked cell"
+    );
+
+    let mut new_state = fixture_state("new.profiles");
+    new_state.set_query("+brain --model neon".to_owned());
+    let new_buf = fixtures::render_state_buffer(&mut new_state, 100, 30, true);
+    let (m_x, _) = find_text_cell_on_row(&new_buf, 1, "model").expect("model token");
+    assert_eq!(
+        send_left_click(&mut new_state, m_x, 1, t0 + Duration::from_millis(300)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        new_state.cursor,
+        "+brain --".len(),
+        "sigil offset must align click on --model to 'm'"
+    );
+    let _ = fixtures::render_state_buffer(&mut new_state, 100, 30, true);
+    let (plus_x, _) = find_text_cell_on_row(&new_buf, 1, "+").expect("+ sigil");
+    assert_eq!(
+        send_left_click(&mut new_state, plus_x, 1, t0 + Duration::from_millis(350)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        new_state.cursor, 1,
+        "clicking sigil must clamp cursor to start of editable text after prefix"
+    );
+
+    let mut wt_nav = fixture_state("new.profiles");
+    wt_nav.seed_new_worktree();
+    assert_eq!(wt_nav.query, "+ -w --from-trunk");
+    assert_eq!(wt_nav.cursor, 1);
+    wt_nav.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(wt_nav.input_mode, InputMode::Navigating);
+    let wt_buf = fixtures::render_state_buffer(&mut wt_nav, 100, 30, true);
+    let (f_x, _) = find_text_cell_on_row(&wt_buf, 1, "from-trunk").expect("from-trunk");
+    assert_eq!(
+        send_left_click(&mut wt_nav, f_x, 1, t0 + Duration::from_millis(400)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(wt_nav.input_mode, InputMode::Typing);
+    assert_eq!(
+        wt_nav.cursor,
+        "+ -w --".len(),
+        "navigating click with trimmed leading space must account for skipped space"
+    );
+
+    let mut wide = fixture_state("agents.populated");
+    wide.set_query("漢a字b".to_owned());
+    let wide_buf = fixtures::render_state_buffer(&mut wide, 100, 30, true);
+    let (han_x, _) = find_text_cell_on_row(&wide_buf, 1, "漢").expect("wide char");
+    assert_eq!(
+        send_left_click(&mut wide, han_x + 1, 1, t0 + Duration::from_millis(450)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        wide.cursor, 0,
+        "clicking second cell of wide char must map to start of cluster"
+    );
+    let wide_buf2 = fixtures::render_state_buffer(&mut wide, 100, 30, true);
+    let (zi_x, _) = find_text_cell_on_row(&wide_buf2, 1, "字").expect("second wide char");
+    assert_eq!(
+        send_left_click(&mut wide, zi_x, 1, t0 + Duration::from_millis(500)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(wide.cursor, "漢a".len());
+
+    let mut scrolled = fixture_state("agents.populated");
+    let long_q = "0123456789abcdefghijklmnopqrstuvwxyz0123456789";
+    scrolled.set_query(long_q.to_owned());
+    let scroll_buf = fixtures::render_state_buffer(&mut scrolled, 32, 8, true);
+    let (ell_x, _) = find_text_cell_on_row(&scroll_buf, 1, "…").expect("scrolled ellipsis");
+    let (z_x, _) = find_text_cell_on_row(&scroll_buf, 1, "z").expect("visible char after scroll");
+    assert_eq!(
+        send_left_click(&mut scrolled, z_x, 1, t0 + Duration::from_millis(550)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        scrolled.cursor,
+        long_q.find('z').expect("z offset"),
+        "clicking visible char in horizontally scrolled query must account for scroll offset and ellipsis"
+    );
+    let _ = fixtures::render_state_buffer(&mut scrolled, 32, 8, true);
+    assert!(scrolled.query.is_char_boundary(scrolled.cursor));
+    assert!(ell_x < z_x);
+
+    let mut picker = fixture_state("new.profiles");
+    picker.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(picker.field.is_some());
+    picker.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(picker.input_mode, InputMode::Navigating);
+    let picker_buf = fixtures::render_state_buffer(&mut picker, 100, 30, true);
+    let (col_x, _) = find_text_cell_on_row(&picker_buf, 1, "model:").expect("model crumb");
+    assert_eq!(
+        send_left_click(&mut picker, col_x + 7, 1, t0 + Duration::from_millis(600)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(picker.input_mode, InputMode::Typing);
+    let _ = fixtures::render_state_buffer(&mut picker, 100, 30, true);
+    assert_eq!(
+        send_left_click(&mut picker, col_x + 7, 1, t0 + Duration::from_millis(650)),
+        None,
+        "non-movable picker field click while typing keeps no-op behaviour"
+    );
+}
+
+#[test]
+fn below_minimum_size_ignores_keys_and_paste_keeps_esc_and_ctrl_c_and_preserves_state_on_grow() {
+    let t0 = Instant::now();
+    let mut state = fixture_state("agents.populated");
+    state.set_query("pal".to_owned());
+    let before_buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let before_screen = fixtures::buffer_text(&before_buf);
+    let before_selected = state.selected;
+    let before_query = state.query.clone();
+    let before_cursor = state.cursor;
+    let before_mode = state.input_mode;
+
+    for (w, h) in [(31u16, 8u16), (32, 7), (30, 6)] {
+        let mut driver = LoopDriver::new(false, t0);
+        driver.dirty = false;
+        driver.dirty_from_input = false;
+        assert_eq!(
+            driver.apply_event_at(Some(Event::Resize(w, h)), &mut state, Some(t0)),
+            None
+        );
+        let _ = fixtures::render_state_buffer(&mut state, w, h, true);
+        driver.dirty = false;
+        driver.dirty_from_input = false;
+
+        for (code, mods) in [
+            (KeyCode::Char('x'), KeyModifiers::NONE),
+            (KeyCode::Tab, KeyModifiers::NONE),
+            (KeyCode::BackTab, KeyModifiers::SHIFT),
+            (KeyCode::Enter, KeyModifiers::NONE),
+            (KeyCode::Down, KeyModifiers::NONE),
+            (KeyCode::Up, KeyModifiers::NONE),
+            (KeyCode::Backspace, KeyModifiers::NONE),
+            (KeyCode::Char('u'), KeyModifiers::CONTROL),
+        ] {
+            let key_event = Event::Key(ratatui::crossterm::event::KeyEvent::new(code, mods));
+            assert_eq!(
+                driver.apply_event_at(Some(key_event), &mut state, Some(t0)),
+                None,
+                "size {w}x{h} must ignore {code:?} {mods:?}"
+            );
+            assert!(
+                !driver.dirty && !driver.dirty_from_input,
+                "ignored key {code:?} below 32x8 must not mark driver dirty"
+            );
+        }
+        assert_eq!(
+            driver.apply_event_at(
+                Some(Event::Paste("injected".to_owned())),
+                &mut state,
+                Some(t0),
+            ),
+            None
+        );
+        assert!(
+            !driver.dirty && !driver.dirty_from_input,
+            "paste below 32x8 must not mark driver dirty"
+        );
+        assert_eq!(send_left_click(&mut state, 2, 0, t0), None);
+        assert_eq!(send_wheel(&mut state, 2, 3, true, t0), None);
+        assert_eq!(
+            driver.apply_palette_event_at(
+                PaletteEvent::SelectTab(Mode::Commands),
+                &mut state,
+                Some(t0),
+            ),
+            None,
+            "size {w}x{h} must drop tab-select requests"
+        );
+        assert!(
+            !driver.dirty && !driver.dirty_from_input,
+            "dropped tab-select below 32x8 must not mark driver dirty"
+        );
+        assert_eq!(
+            state.mode(),
+            Mode::Cards,
+            "size {w}x{h} must not switch tabs"
+        );
+
+        assert_eq!(state.query, before_query, "size {w}x{h} changed query");
+        assert_eq!(state.cursor, before_cursor, "size {w}x{h} changed cursor");
+        assert_eq!(
+            state.selected, before_selected,
+            "size {w}x{h} changed selection"
+        );
+        assert_eq!(
+            state.input_mode, before_mode,
+            "size {w}x{h} changed input_mode"
+        );
+        assert!(state.card_actions().is_none());
+        assert_eq!(state.notice, None);
+    }
+
+    assert_eq!(
+        state.handle_event(Event::Resize(100, 30), 10, Some(t0)),
+        None
+    );
+    let after_grow_buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    assert_eq!(
+        fixtures::buffer_text(&after_grow_buf),
+        before_screen,
+        "growing back from below 32x8 must restore exact frame and state"
+    );
+    assert_eq!(
+        state.handle_event(
+            Event::Key(ratatui::crossterm::event::KeyEvent::new(
+                KeyCode::Char('e'),
+                KeyModifiers::NONE,
+            )),
+            10,
+            Some(t0),
+        ),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.query, "pale");
+    assert_eq!(
+        state.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, Some(t0)),
+        Some(KeyOutcome::Continue),
+        "growing back to 32x8 or larger must accept tab-select requests again"
+    );
+    assert_eq!(state.mode(), Mode::Commands);
+
+    let mut esc_state = fixture_state("agents.populated");
+    esc_state.set_query("pal".to_owned());
+    let _ = fixtures::render_state_buffer(&mut esc_state, 30, 6, true);
+    assert_eq!(
+        esc_state.handle_event(
+            Event::Key(ratatui::crossterm::event::KeyEvent::new(
+                KeyCode::Esc,
+                KeyModifiers::NONE,
+            )),
+            10,
+            Some(t0),
+        ),
+        Some(KeyOutcome::Continue),
+        "first Esc below 32x8 acts as today (enters Navigating)"
+    );
+    assert_eq!(esc_state.input_mode, InputMode::Navigating);
+    assert_eq!(
+        esc_state.handle_event(
+            Event::Key(ratatui::crossterm::event::KeyEvent::new(
+                KeyCode::Char('j'),
+                KeyModifiers::NONE,
+            )),
+            10,
+            Some(t0),
+        ),
+        None,
+        "navigating j must still be ignored below 32x8"
+    );
+    assert_eq!(
+        esc_state.handle_event(
+            Event::Key(ratatui::crossterm::event::KeyEvent::new(
+                KeyCode::Esc,
+                KeyModifiers::NONE,
+            )),
+            10,
+            Some(t0),
+        ),
+        Some(KeyOutcome::Close),
+        "second Esc below 32x8 acts as today (closes palette)"
+    );
+
+    let mut ctrl_c_state = fixture_state("agents.populated");
+    let _ = fixtures::render_state_buffer(&mut ctrl_c_state, 30, 6, true);
+    assert_eq!(
+        ctrl_c_state.handle_event(
+            Event::Key(ratatui::crossterm::event::KeyEvent::new(
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL,
+            )),
+            10,
+            Some(t0),
+        ),
+        Some(KeyOutcome::Close),
+        "Ctrl-c below 32x8 must close palette"
+    );
+
+    let mut act_state = fixture_state("commands.act-running");
+    assert!(act_state.is_act_running());
+    let _ = fixtures::render_state_buffer(&mut act_state, 30, 6, true);
+    assert!(
+        act_state.is_act_running(),
+        "shrinking below 32x8 must not interrupt a running act"
+    );
+    assert_eq!(
+        act_state.handle_event(
+            Event::Key(ratatui::crossterm::event::KeyEvent::new(
+                KeyCode::Char('x'),
+                KeyModifiers::NONE,
+            )),
+            10,
+            Some(t0),
+        ),
+        None
+    );
+    assert!(act_state.is_act_running());
+    assert_eq!(
+        act_state.handle_event(
+            Event::Key(ratatui::crossterm::event::KeyEvent::new(
+                KeyCode::Esc,
+                KeyModifiers::NONE,
+            )),
+            10,
+            Some(t0),
+        ),
+        Some(KeyOutcome::CancelAct),
+        "Esc below 32x8 while act runs must still cancel the act"
+    );
+
+    let mut loading_state = fixture_state("new.loading");
+    assert!(loading_state.launch_state().is_loading());
+    let _ = fixtures::render_state_buffer(&mut loading_state, 30, 6, true);
+    assert!(
+        loading_state.launch_state().is_loading(),
+        "shrinking below 32x8 must not interrupt loading"
+    );
+    assert_eq!(
+        loading_state.handle_event(
+            Event::Key(ratatui::crossterm::event::KeyEvent::new(
+                KeyCode::Char('x'),
+                KeyModifiers::NONE,
+            )),
+            10,
+            Some(t0),
+        ),
+        None
+    );
+    assert_eq!(loading_state.query, "+");
+    assert!(loading_state.launch_state().is_loading());
 }

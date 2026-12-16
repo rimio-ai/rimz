@@ -2,7 +2,7 @@
 source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
-  Agents  [+ New]  > Commands
+  A [+ New] >  ?      rimz-7552
  + █                         45
  RECENT                      6
 ▶★ coder · fable · high claude

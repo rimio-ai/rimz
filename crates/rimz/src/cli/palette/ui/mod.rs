@@ -30,7 +30,9 @@ use super::model::{
     Entry, InputMode, LaunchAskState, ListMessage, NewRowRef, NoticeTone, PaletteState,
     RefusalOption, RowStatusHead,
 };
-use super::mouse::{BreadcrumbHit, BreadcrumbTarget, FrameHits, TabHit, WheelZone, WheelZoneKind};
+use super::mouse::{
+    BreadcrumbHit, BreadcrumbTarget, FrameHits, InputFieldHit, TabHit, WheelZone, WheelZoneKind,
+};
 use super::new_draft::{NewDraftView, PREVIEW_FAILED_TAIL, PreviewRequest, PreviewViewState};
 use super::picker::{FormField, PickerView};
 use super::settings::{SettingPickerView, crumb_label};
@@ -44,6 +46,10 @@ const MIN_HEIGHT: u16 = 8;
 const LARGE_WIDTH: u16 = 80;
 const TOP_RULE_HEIGHT: u16 = 20;
 const MIN_FOOTER_CMD_WIDTH: usize = 24;
+
+pub(super) fn is_too_small(width: u16, height: u16) -> bool {
+    width < MIN_WIDTH || height < MIN_HEIGHT
+}
 
 pub(super) struct PaletteTheme {
     palette: Palette,
@@ -301,7 +307,7 @@ impl FrameLayout {
     }
 
     fn compute_with_takeover(area: Rect, full_width: bool) -> Option<Self> {
-        if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        if is_too_small(area.width, area.height) {
             return None;
         }
         let large = area.width >= LARGE_WIDTH;
@@ -367,6 +373,7 @@ pub(super) fn render(
     theme: &PaletteTheme,
 ) -> RenderOutcome {
     let area = frame.area();
+    state.set_viewport_too_small(is_too_small(area.width, area.height));
     if area.is_empty() {
         return RenderOutcome::default();
     }
@@ -653,31 +660,43 @@ fn render_tabs(
 ) {
     let active_mode = state.mode();
     let tabs = [
-        (Mode::Cards, "Agents"),
-        (Mode::New, "+ New"),
-        (Mode::Commands, "> Commands"),
-        (Mode::Keys, "? Keys"),
+        (Mode::Cards, "Agents", "A"),
+        (Mode::New, "+ New", "+"),
+        (Mode::Commands, "> Commands", ">"),
+        (Mode::Keys, "? Keys", "?"),
     ];
+    let full_width: usize = 1
+        + tabs
+            .iter()
+            .map(|(_, full, _)| UnicodeWidthStr::width(*full) + 2)
+            .sum::<usize>()
+        + tabs.len().saturating_sub(1);
+    let shrink_inactive = usize::from(area.width) < full_width;
     let mut x = area.x + 1;
     let y = area.y;
-    for (idx, (mode, label)) in tabs.into_iter().enumerate() {
-        if idx > 0 {
-            x += 1;
-        }
+    for (idx, (mode, full, short)) in tabs.into_iter().enumerate() {
         let start_x = x;
         let (text, style) = if mode == active_mode {
-            (format!("[{label}]"), theme.active_tab())
+            (format!("[{full}]"), theme.active_tab())
         } else {
+            let label = if shrink_inactive { short } else { full };
             (format!(" {label} "), theme.muted())
         };
         x = put_str(buf, x, y, area.right(), &text, style);
+        let has_trailing_gap = !shrink_inactive && idx + 1 < tabs.len();
+        let hit_end = if has_trailing_gap && x < area.right() {
+            x + 1
+        } else {
+            x
+        };
         if x > start_x + 1 {
             hits.tabs.push(TabHit {
                 y,
-                columns: start_x..x,
+                columns: start_x..hit_end,
                 mode,
             });
         }
+        x = hit_end;
     }
     let room = state.session();
     let room_w = UnicodeWidthStr::width(room);
@@ -966,7 +985,7 @@ fn render_input(
         }
         x = after_crumb;
         if !launching && left_limit > x {
-            hits.input_field = Some(Rect::new(x, y, left_limit - x, 1));
+            hits.input_field = Some(InputFieldHit::plain(Rect::new(x, y, left_limit - x, 1)));
         }
         let field_avail = usize::from(left_limit.saturating_sub(x));
         let typing = !launching && state.input_mode == InputMode::Typing;
@@ -1013,7 +1032,7 @@ fn render_input(
         }
         x = after_crumb;
         if !launching && left_limit > x {
-            hits.input_field = Some(Rect::new(x, y, left_limit - x, 1));
+            hits.input_field = Some(InputFieldHit::plain(Rect::new(x, y, left_limit - x, 1)));
         }
         let field_avail = usize::from(left_limit.saturating_sub(x));
         let typing = !launching && (active_cmd_text || state.input_mode == InputMode::Typing);
@@ -1060,7 +1079,7 @@ fn render_input(
         }
         x = after_crumb;
         if !launching && left_limit > x {
-            hits.input_field = Some(Rect::new(x, y, left_limit - x, 1));
+            hits.input_field = Some(InputFieldHit::plain(Rect::new(x, y, left_limit - x, 1)));
         }
 
         let field_avail = usize::from(left_limit.saturating_sub(x));
@@ -1085,29 +1104,15 @@ fn render_input(
         return;
     }
 
-    if !launching && left_limit > x {
-        hits.input_field = Some(Rect::new(x, y, left_limit - x, 1));
-    }
-
+    let field_start_x = x;
     let mode_sigil = state.input_sigil();
     if let Some(sigil) = mode_sigil {
         x = put_str(buf, x, y, left_limit, sigil, theme.accent());
         x = put_str(buf, x, y, left_limit, " ", theme.body());
     }
-    let prefix_len = mode_sigil.map_or(0, str::len);
-    let editable = if state.query.len() >= prefix_len && state.query.is_char_boundary(prefix_len) {
-        state.query[prefix_len..].to_owned()
-    } else {
-        String::new()
-    };
-    let cursor_in_editable = {
-        let raw = state.cursor.saturating_sub(prefix_len).min(editable.len());
-        if editable.is_char_boundary(raw) {
-            raw
-        } else {
-            editable.len()
-        }
-    };
+    let text_x = x;
+    let (_, editable_ref, cursor_in_editable) = state.editable_query_parts();
+    let editable = editable_ref.to_owned();
     let (before, after) = editable.split_at(cursor_in_editable);
 
     let typing = !launching && state.input_mode == InputMode::Typing;
@@ -1117,7 +1122,7 @@ fn render_input(
     } else {
         theme.body()
     };
-    if typing {
+    let (cursor_x, nav_trimmed_leading_space) = if typing {
         let text_budget = avail.saturating_sub(1);
         state.clamp_input_scroll(before, text_budget);
         x = put_scrolled_text(
@@ -1129,22 +1134,49 @@ fn render_input(
             state.input_scroll,
             text_style,
         );
-        if x < left_limit {
+        let cx = if x < left_limit {
             put_char(buf, x, y, '█', theme.body());
+            let drawn_x = x;
             x += 1;
-        }
+            Some(drawn_x)
+        } else {
+            None
+        };
         if !after.is_empty() && x < left_limit {
             put_truncated(buf, x, y, usize::from(left_limit - x), after, text_style);
         }
+        (cx, false)
     } else {
-        let nav_text = if mode_sigil.is_some() && before.is_empty() && after.starts_with(' ') {
+        let trimmed = mode_sigil.is_some() && before.is_empty() && after.starts_with(' ');
+        let nav_text = if trimmed {
             &editable[1..]
         } else {
             editable.as_str()
         };
         state.clamp_input_scroll(nav_text, avail);
         put_scrolled_text(buf, x, y, avail, nav_text, state.input_scroll, text_style);
+        (None, trimmed)
+    };
+    if !launching && left_limit > field_start_x {
+        hits.input_field = Some(InputFieldHit {
+            rect: Rect::new(field_start_x, y, left_limit - field_start_x, 1),
+            text_x,
+            cursor_x,
+            scroll: state.input_scroll,
+            nav_trimmed_leading_space,
+        });
     }
+}
+
+pub(super) fn scrolled_text_slice(text: &str, scroll: usize) -> &str {
+    if scroll == 0 {
+        return text;
+    }
+    let start = text
+        .char_indices()
+        .nth(scroll)
+        .map_or(text.len(), |(idx, _)| idx);
+    &text[start..]
 }
 
 pub(super) fn put_scrolled_text(
@@ -1161,8 +1193,7 @@ pub(super) fn put_scrolled_text(
     }
     let max_x = x + budget as u16;
     if scroll > 0 {
-        let mut visible = String::from("…");
-        visible.extend(text.chars().skip(scroll));
+        let visible = format!("…{}", scrolled_text_slice(text, scroll));
         put_str(buf, x, y, max_x, &visible, style)
     } else {
         put_str(buf, x, y, max_x, text, style)
