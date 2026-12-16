@@ -38623,6 +38623,152 @@ keymap = \"rimz\"
 }
 
 #[test]
+fn keys_details_shows_tmux_replaces_for_prefix_f_and_w_only_on_tmux() {
+    use rimz::config::MachineConfig;
+    use rimz::config::keys::KeyMode;
+    use rimz::config::keys::sidebar::SidebarKeymap;
+    use rimz::ids::MuxName;
+
+    const TMUX_TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"tmux\"
+";
+    const OVERRIDE_TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"tmux\"
+[keys.bind.prefix]
+f = \"pane.zoom\"
+";
+
+    let select_prefix = |state: &mut PaletteState, chord: &str| {
+        let idx = state
+            .entries()
+            .iter()
+            .position(|entry| {
+                entry.key_row.as_deref().is_some_and(|row| {
+                    matches!(
+                        row.group,
+                        super::keys::KeyGroup::Mode {
+                            mode: KeyMode::Prefix,
+                            ..
+                        }
+                    ) && row.chord_display == chord
+                })
+            })
+            .unwrap_or_else(|| panic!("prefix `{chord}` row missing"));
+        state.selected = idx;
+    };
+
+    let tmux_keymap = toml::from_str::<MachineConfig>(TMUX_TOML)
+        .expect("tmux keymap")
+        .room_keymap();
+    let mut tmux_state = PaletteState::new(Mode::Keys, None, "rimz-7552").with_mux(MuxName::Tmux);
+    tmux_state.with_keys_data(super::keys::KeysData::new(
+        tmux_keymap.clone(),
+        SidebarKeymap::default(),
+        Vec::new(),
+    ));
+
+    select_prefix(&mut tmux_state, "f");
+    let frame_f = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut tmux_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        frame_f.contains("replaces tmux find-window"),
+        "tmux prefix f details must show replaces tmux find-window:\n{frame_f}"
+    );
+    assert!(
+        frame_f.contains("also") && frame_f.contains("from"),
+        "tmux prefix f details must keep also and from rows:\n{frame_f}"
+    );
+
+    select_prefix(&mut tmux_state, "w");
+    let frame_w = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut tmux_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        frame_w.contains("replaces tmux choose-tree"),
+        "tmux prefix w details must show replaces tmux choose-tree:\n{frame_w}"
+    );
+
+    select_prefix(&mut tmux_state, ":");
+    let frame_colon = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut tmux_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        !frame_colon.contains("replaces"),
+        "other tmux prefix rows must omit replaces:\n{frame_colon}"
+    );
+
+    let mut zellij_state =
+        PaletteState::new(Mode::Keys, None, "rimz-7552").with_mux(MuxName::Zellij);
+    zellij_state.with_keys_data(super::keys::KeysData::new(
+        tmux_keymap,
+        SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    for chord in ["f", "w"] {
+        select_prefix(&mut zellij_state, chord);
+        let frame = fixtures::buffer_text(&fixtures::render_state_buffer(
+            &mut zellij_state,
+            100,
+            30,
+            true,
+        ));
+        assert!(
+            !frame.contains("replaces"),
+            "zellij prefix {chord} details must omit tmux replaces:\n{frame}"
+        );
+    }
+
+    let override_keymap = toml::from_str::<MachineConfig>(OVERRIDE_TOML)
+        .expect("override keymap")
+        .room_keymap();
+    let mut override_state =
+        PaletteState::new(Mode::Keys, None, "rimz-7552").with_mux(MuxName::Tmux);
+    override_state.with_keys_data(super::keys::KeysData::new(
+        override_keymap,
+        SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    select_prefix(&mut override_state, "f");
+    let frame_overridden_f = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut override_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        !frame_overridden_f.contains("replaces"),
+        "overridden tmux prefix f must not claim replaces tmux find-window:\n{frame_overridden_f}"
+    );
+    select_prefix(&mut override_state, "w");
+    let frame_overridden_w = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut override_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        frame_overridden_w.contains("replaces tmux choose-tree"),
+        "unchanged tmux prefix w must keep replaces tmux choose-tree:\n{frame_overridden_w}"
+    );
+}
+
+#[test]
 fn catalog_loader_waits_for_first_frame_and_shows_loading_after_150ms() {
     use ratatui::backend::TestBackend;
     use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};

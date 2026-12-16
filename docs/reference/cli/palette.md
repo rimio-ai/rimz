@@ -440,7 +440,7 @@ After writing `room.style` or writing `keys.keymap` while `room.style` is `rimz`
 
 Rows group by mode in functional order (`NORMAL`, `PREFIX`, `RESIZE`, `MOVE`, `PANE`, `TAB`, then `IN THE SIDEBAR`), each with a right-aligned entry note (`anywhere in the room`, `<prefix>, then`, `<entry chord>, then`, or `no key enters it`). Numbered families collapse into one row (`Alt+1…9` for `tab.terminal.1`..`9`, `1…9` in the sidebar). Typing keeps matching group headers and uses smart-case matching ([Matching and ranking](#matching-and-ranking)).
 
-Each row shows its bold chord, label, and right-aligned target (`muted` `rimz` command or `palette`, or `faint` `tmux`, `zellij`, `mode`, `custom`, or `sidebar`). The details pane shows the action id and mode, `runs`, `sidebar` (when an action behaves differently pressed on the sidebar), `also` (other chords for the same action across modes and the sidebar), and `from` (`the <keymap> keymap`, `room style native`, `your [keys.bind.<mode>]`, `rimz defaults`, or `your [keys.sidebar]`).
+Each row shows its bold chord, label, and right-aligned target (`muted` `rimz` command or `palette`, or `faint` `tmux`, `zellij`, `mode`, `custom`, or `sidebar`). The details pane shows the action id and mode, `runs`, `sidebar` (when an action behaves differently pressed on the sidebar), `replaces` (when a tmux prefix `palette.cards` binding replaces a tmux default), `also` (other chords for the same action across modes and the sidebar), and `from` (`the <keymap> keymap`, `room style native`, `your [keys.bind.<mode>]`, `rimz defaults`, or `your [keys.sidebar]`).
 
 `Enter` (and double click) behaves by row kind:
 
