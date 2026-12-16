@@ -1325,6 +1325,21 @@ fn check_chain_reports_each_listed_file_independently() {
 }
 
 #[test]
+fn check_chain_refuses_a_fifo_without_opening_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    nix::unistd::mkfifo(&tmp.path().join("route.js"), nix::sys::stat::Mode::S_IRWXU)
+        .expect("mkfifo");
+
+    let checks = check_chain(tmp.path(), &stems(&["route"]));
+    assert_eq!(checks.len(), 1);
+    let err = checks[0].error.as_ref().expect("a fifo should fail");
+    assert!(
+        err.to_string().contains("path is not a regular file"),
+        "{err}"
+    );
+}
+
+#[test]
 fn invalid_helper_arguments_and_top_level_restrictions_fail_cleanly() {
     let tmp = tempfile::tempdir().unwrap();
     write_file(

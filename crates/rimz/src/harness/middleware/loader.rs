@@ -464,6 +464,10 @@ enum ReadFileErr {
 }
 
 fn read_regular_file(path: &Path, max_bytes: usize) -> Result<String, ReadFileErr> {
+    let listed = std::fs::metadata(path).map_err(|err| ReadFileErr::Detail(err.to_string()))?;
+    if !listed.is_file() {
+        return Err(ReadFileErr::Detail("path is not a regular file".to_owned()));
+    }
     let file = File::open(path).map_err(|err| ReadFileErr::Detail(err.to_string()))?;
     let meta = file
         .metadata()
