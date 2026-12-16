@@ -929,12 +929,12 @@ pub(super) fn for_fit_order(
                     1
                 }
             }
-            ActionTarget::LiveCard(card) if !card.agent => match kind {
+            ActionTarget::LiveCard { card, .. } if !card.agent => match kind {
                 TargetActionKind::GoToPane => 0,
                 TargetActionKind::PaneCapture => 1,
                 _ => 2,
             },
-            ActionTarget::LiveCard(card) => {
+            ActionTarget::LiveCard { card, .. } => {
                 let role = match card.status_head {
                     RowStatusHead::Agent(role) => role,
                     RowStatusHead::Process { role, .. } => role,
@@ -1683,7 +1683,7 @@ fn score_command_entry(
 
 pub(super) fn target_address_for_history(target: &ActionTarget) -> Option<Cow<'_, str>> {
     match target {
-        ActionTarget::LiveCard(card) => Some(Cow::Borrowed(card.target.as_str())),
+        ActionTarget::LiveCard { card, .. } => Some(Cow::Borrowed(card.target.as_str())),
         ActionTarget::Closed { row, .. } => Some(Cow::Owned(format!("@{}", row.agent.session))),
         ActionTarget::RowlessGroup(_) => None,
     }

@@ -146,6 +146,7 @@ fn cards() -> Vec<Candidate> {
             status: "running".to_owned(),
             description: "ship the popup".to_owned(),
             row_description: "ship the popup".to_owned(),
+            lane: Some("feature".to_owned()),
             worktree: "feature".to_owned(),
             branch: "feature/keyboard".to_owned(),
             pr: Some(42),
@@ -1904,10 +1905,22 @@ fn fuzzy_match_returns_matched_char_indices_and_handles_case() {
     assert!(contiguous.score > scattered.score);
 }
 
+fn primary_field<F: Copy>(matched: &super::score::AgentMatch<F>) -> Option<F> {
+    matched.hits.first().map(|hit| hit.field)
+}
+
+fn primary_indices<F>(matched: &super::score::AgentMatch<F>) -> &[usize] {
+    matched
+        .hits
+        .first()
+        .map_or(&[], |hit| hit.indices.as_slice())
+}
+
 #[test]
 fn score_card_reports_winning_field_in_priority_order_with_spans() {
     let mut card = cards().remove(0);
     card.label = "@tidy-valley".to_owned();
+    card.target = "@tidy-valley#engine-dedup".to_owned();
     card.name = "pet-fox".to_owned();
     card.kind = "claude".to_owned();
     card.worktree = "engine-dedup".to_owned();
@@ -1916,36 +1929,51 @@ fn score_card_reports_winning_field_in_priority_order_with_spans() {
     card.description = "cli engine debt".to_owned();
 
     let by_label = score_card("tidy", &card).expect("label match");
-    assert_eq!(by_label.field, CardField::Label);
-    assert_eq!(by_label.matched.indices, vec![1, 2, 3, 4]);
+    assert_eq!(primary_field(&by_label), Some(CardField::Label));
+    assert_eq!(primary_indices(&by_label), &[1, 2, 3, 4]);
+
+    let by_address = score_card("valley#eng", &card).expect("address match");
+    assert_eq!(primary_field(&by_address), Some(CardField::Address));
+    assert_eq!(
+        primary_indices(&by_address),
+        &[6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    );
 
     let by_name = score_card("fox", &card).expect("pet name match");
-    assert_eq!(by_name.field, CardField::Name);
-    assert_eq!(by_name.matched.indices, vec![4, 5, 6]);
+    assert_eq!(primary_field(&by_name), Some(CardField::Name));
+    assert_eq!(primary_indices(&by_name), &[4, 5, 6]);
 
     let by_kind = score_card("clau", &card).expect("kind match");
-    assert_eq!(by_kind.field, CardField::Kind);
-    assert_eq!(by_kind.matched.indices, vec![0, 1, 2, 3]);
+    assert_eq!(primary_field(&by_kind), Some(CardField::Kind));
+    assert_eq!(primary_indices(&by_kind), &[0, 1, 2, 3]);
 
-    let by_worktree = score_card("engine", &card).expect("worktree wins before branch/desc");
-    assert_eq!(by_worktree.field, CardField::Worktree);
-    assert_eq!(by_worktree.matched.indices, vec![0, 1, 2, 3, 4, 5]);
+    let mut no_addr_card = card.clone();
+    no_addr_card.target = "@session-1".to_owned();
+    let by_worktree =
+        score_card("engine", &no_addr_card).expect("worktree wins before branch/desc");
+    assert_eq!(primary_field(&by_worktree), Some(CardField::Worktree));
+    assert_eq!(primary_indices(&by_worktree), &[0, 1, 2, 3, 4, 5]);
 
     let by_branch = score_card("fix/", &card).expect("branch match");
-    assert_eq!(by_branch.field, CardField::Branch);
-    assert_eq!(by_branch.matched.indices, vec![0, 1, 2, 3]);
+    assert_eq!(primary_field(&by_branch), Some(CardField::Branch));
+    assert_eq!(primary_indices(&by_branch), &[0, 1, 2, 3]);
 
     let by_pr_digits = score_card("2149", &card).expect("pr digits match");
-    assert_eq!(by_pr_digits.field, CardField::Pr);
-    assert_eq!(by_pr_digits.matched.indices, vec![1, 2, 3, 4]);
+    assert_eq!(primary_field(&by_pr_digits), Some(CardField::Pr));
+    assert_eq!(primary_indices(&by_pr_digits), &[1, 2, 3, 4]);
 
     let by_pr_hash = score_card("#2149", &card).expect("pr hash match");
-    assert_eq!(by_pr_hash.field, CardField::Pr);
-    assert_eq!(by_pr_hash.matched.indices, vec![0, 1, 2, 3, 4]);
+    assert_eq!(primary_field(&by_pr_hash), Some(CardField::Pr));
+    assert_eq!(primary_indices(&by_pr_hash), &[0, 1, 2, 3, 4]);
 
     let by_desc = score_card("debt", &card).expect("description match");
-    assert_eq!(by_desc.field, CardField::Description);
-    assert_eq!(by_desc.matched.indices, vec![11, 12, 13, 14]);
+    assert_eq!(primary_field(&by_desc), Some(CardField::Description));
+    assert_eq!(primary_indices(&by_desc), &[11, 12, 13, 14]);
+
+    let whole = score_card("cli engine", &card).expect("whole prose run");
+    let tokens = score_card("tidy debt", &card).expect("multi-token match");
+    assert!(whole.rank > tokens.rank);
+    assert!(score_card("tdy dbt", &card).is_none());
 }
 
 #[test]
@@ -2483,9 +2511,15 @@ fn match_classes_rank_word_hit_before_contiguous_before_scattered_and_keep_ties(
     mixed.pr = None;
     mixed.description = "runs cron jobs".to_owned();
     let matched = score_card("cron", &mixed).expect("cron matches");
-    assert_eq!(matched.field, CardField::Description);
-    assert_eq!(matched.matched.class, MatchClass::WordHit);
-    assert_eq!(matched.matched.indices, vec![5, 6, 7, 8]);
+    assert_eq!(primary_field(&matched), Some(CardField::Description));
+    assert!(matches!(
+        matched.rank,
+        super::score::AgentRank::Whole {
+            class: MatchClass::WordHit,
+            ..
+        }
+    ));
+    assert_eq!(primary_indices(&matched), &[5, 6, 7, 8]);
 
     // Within a single string, a later word hit beats an earlier mid-word contiguous hit.
     let word_over_mid = fuzzy_match("st", "restart stop").expect("st matches");
@@ -2570,7 +2604,7 @@ fn scattered_matches_are_excluded_in_prose_and_allowed_in_identity_fields() {
     card.description = "ship the popup".to_owned();
     assert!(score_card("shppp", &card).is_none());
     let desc_hit = score_card("popup", &card).expect("contiguous prose matches");
-    assert_eq!(desc_hit.field, CardField::Description);
+    assert_eq!(primary_field(&desc_hit), Some(CardField::Description));
     for identity_query in ["alp", "pfx", "cdx", "ftr", "ftr/kyb", "42"] {
         assert!(
             score_card(identity_query, &card).is_some(),
@@ -5855,6 +5889,7 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
             status: "running".to_owned(),
             description: String::new(),
             row_description: String::new(),
+            lane: agent.then(|| wt.to_owned()),
             worktree: wt.to_owned(),
             branch: if root {
                 "main".to_owned()
@@ -6616,6 +6651,7 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
             status: "running".to_owned(),
             description: String::new(),
             row_description: String::new(),
+            lane: Some("engine-dedup".to_owned()),
             worktree: "engine-dedup".to_owned(),
             branch: "engine-dedup".to_owned(),
             pr: None,
@@ -6742,6 +6778,7 @@ fn repeat_retry_keeps_channel_record_verbatim_from_unmanaged_opener() {
             status: "running".to_owned(),
             description: String::new(),
             row_description: String::new(),
+            lane: Some("ext".to_owned()),
             worktree: "ext".to_owned(),
             branch: "main".to_owned(),
             pr: None,
@@ -6881,6 +6918,7 @@ fn repeat_retry_keeps_root_record_when_opener_card_lands_after_prepare_repeat() 
         status: "running".to_owned(),
         description: String::new(),
         row_description: String::new(),
+        lane: Some("engine-dedup".to_owned()),
         worktree: "engine-dedup".to_owned(),
         branch: "engine-dedup".to_owned(),
         pr: None,
@@ -7057,6 +7095,7 @@ fn repeat_pin_drops_on_query_edit_and_row_move_returning_to_normal_resolution() 
                 status: "running".to_owned(),
                 description: String::new(),
                 row_description: String::new(),
+                lane: Some("engine-dedup".to_owned()),
                 worktree: "engine-dedup".to_owned(),
                 branch: "engine-dedup".to_owned(),
                 pr: None,
@@ -7925,6 +7964,7 @@ fn root_lane_cards_and_reserved_root_name_follow_trunk_rename() {
             status: "running".to_owned(),
             description: String::new(),
             row_description: String::new(),
+            lane: Some(worktree.to_owned()),
             worktree: worktree.to_owned(),
             branch: if worktree == rimz::ids::LaneName::TRUNK {
                 "main".to_owned()
@@ -10423,6 +10463,7 @@ fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
         status: "running".to_owned(),
         description: String::new(),
         row_description: String::new(),
+        lane: Some("root".to_owned()),
         worktree: "root".to_owned(),
         branch: "main".to_owned(),
         pr: None,
@@ -11975,6 +12016,7 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
                 status: "running".to_owned(),
                 description: String::new(),
                 row_description: String::new(),
+                lane: Some("account-facts".to_owned()),
                 worktree: "account-facts".to_owned(),
                 branch: "account-facts".to_owned(),
                 pr: None,
@@ -18046,6 +18088,7 @@ fn actions_test_card(
         status: "running".to_owned(),
         description: "work on palette".to_owned(),
         row_description: "work on palette".to_owned(),
+        lane: Some(worktree.to_owned()),
         worktree: worktree.to_owned(),
         branch: worktree.to_owned(),
         pr: None,
@@ -21385,6 +21428,7 @@ fn team_cohort_card(pane_num: u32, team: &str, lane: &str, role: &str) -> Candid
         status: "running".to_owned(),
         description: String::new(),
         row_description: String::new(),
+        lane: Some(lane.to_owned()),
         worktree: lane.to_owned(),
         branch: lane.to_owned(),
         pr: None,
@@ -28399,6 +28443,7 @@ fn closed_test_live_card(
         status: status.to_owned(),
         description: description.to_owned(),
         row_description: description.to_owned(),
+        lane: Some("main".to_owned()),
         worktree: "main".to_owned(),
         branch: "main".to_owned(),
         pr: None,
@@ -29963,6 +30008,7 @@ fn published_target_card_matches_provisional_launch_id_by_handle() {
     let target = ContinueFocusTarget::Session {
         id: "sess-real-1".to_owned(),
         handle: "@round-brook".to_owned(),
+        label: "@round-brook".to_owned(),
         seat: None,
         receipt_id: None,
     };
@@ -33109,6 +33155,7 @@ fn failed_reopen_notice_clears_when_refresh_moves_selection_off_failed_row() {
                 focus_target: ContinueFocusTarget::Session {
                     id: "sess-reopen-fail".to_owned(),
                     handle: "@round-brook".to_owned(),
+                    label: "@round-brook".to_owned(),
                     seat: None,
                     receipt_id: None,
                 },
@@ -33178,6 +33225,7 @@ fn failed_reopen_notice_clears_when_refresh_moves_selection_off_failed_row() {
                 focus_target: ContinueFocusTarget::Session {
                     id: "sess-reopen-fail".to_owned(),
                     handle: "@round-brook".to_owned(),
+                    label: "@round-brook".to_owned(),
                     seat: None,
                     receipt_id: None,
                 },
@@ -33749,7 +33797,10 @@ fn card_actions_reselect_kind_preserves_selected_kind_and_clamps_on_target_chang
     solo_card.cohort = None;
 
     let mut actions = CardActionsState::open(
-        ActionTarget::LiveCard(Box::new(solo_card.clone())),
+        ActionTarget::LiveCard {
+            label: solo_card.label.clone(),
+            card: Box::new(solo_card.clone()),
+        },
         InputMode::Typing,
     );
     let initial_show = (0..actions.row_count())
@@ -33759,7 +33810,10 @@ fn card_actions_reselect_kind_preserves_selected_kind_and_clamps_on_target_chang
         })
         .expect("Show action must exist");
     actions.selected = initial_show;
-    actions.update_target(ActionTarget::LiveCard(Box::new(team_card.clone())));
+    actions.update_target(ActionTarget::LiveCard {
+        label: team_card.label.clone(),
+        card: Box::new(team_card.clone()),
+    });
     assert_eq!(
         actions.selected_action().map(|action| action.kind),
         Some(TargetActionKind::Show),
@@ -33792,7 +33846,10 @@ fn card_actions_reselect_kind_preserves_selected_kind_and_clamps_on_target_chang
         .expect("Continue action must exist");
     actions.selected = continue_idx;
 
-    actions.update_target(ActionTarget::LiveCard(Box::new(solo_card)));
+    actions.update_target(ActionTarget::LiveCard {
+        label: solo_card.label.clone(),
+        card: Box::new(solo_card),
+    });
     assert_ne!(
         actions.selected_action().map(|action| action.kind),
         Some(TargetActionKind::Continue)
@@ -34430,6 +34487,7 @@ fn commands_for_fit_order_matches_every_card_state_and_never_puts_destructive_or
     .build();
     muted_closed.config_mute = Some(ClosedMute::ProfileUnresolved);
     let closed_target = ActionTarget::Closed {
+        label: muted_closed.row_handle(),
         row: Box::new(muted_closed),
         place: CardPlace::Worktree {
             name: "palette-seams".to_owned(),
@@ -35225,6 +35283,7 @@ fn commands_continue_outcome_takeover_routes_enter_to_outcome_not_underlying_com
                 focus_target: ContinueFocusTarget::Session {
                     id: seat_id.clone(),
                     handle: "@beta".to_owned(),
+                    label: "@beta".to_owned(),
                     seat: None,
                     receipt_id: Some(seat_id),
                 },
@@ -40739,4 +40798,825 @@ fn ask_plan_action_missing_or_mismatched_ask_shows_unavailable_message() {
             "missing ask must never show 'no output' or wrong plan at {w}x{h}:\n{frame}"
         );
     }
+}
+
+fn shared_role_room_state() -> PaletteState {
+    fixtures::shared_role_fixture_state(Mode::Cards, None)
+}
+
+#[test]
+fn agents_address_and_token_search_and_ranking() {
+    let mut state = shared_role_room_state();
+
+    for (query, expected_first) in [
+        ("coder#lane", "coder-cont-id"),
+        ("coderlane", "coder-cont-id"),
+        ("@coder#lane-cont", "coder-cont-id"),
+        ("coder lane", "coder-cont-id"),
+        ("lane cont", "coder-cont-id"),
+    ] {
+        state.set_query(query.to_owned());
+        let ids: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+        assert_eq!(
+            ids.first().map(String::as_str),
+            Some(expected_first),
+            "query `{query}` should put {expected_first} first, got {ids:?}"
+        );
+    }
+
+    state.set_query("lane cont".to_owned());
+    let lane_cont_ids: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+    assert_eq!(
+        lane_cont_ids,
+        vec!["coder-cont-id", "rev-cont-id"],
+        "lane cont should match both lane-cont cards in inbox order"
+    );
+
+    for scattered_token_query in ["ln ct", "lane cnt", "cdr ln"] {
+        state.set_query(scattered_token_query.to_owned());
+        assert!(
+            state.entries().is_empty(),
+            "per-token scattered query `{scattered_token_query}` must match nothing, got {:?}",
+            state.entries().iter().map(|e| &e.id).collect::<Vec<_>>()
+        );
+    }
+
+    state.set_query("forge coder".to_owned());
+    let forge_coder_ids: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+    assert_eq!(
+        forge_coder_ids,
+        vec!["coder-probe-id", "coder-cont-id"],
+        "forge coder should match both forge coders"
+    );
+
+    state.set_query("reviewer#old".to_owned());
+    let closed_addr_ids: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+    assert_eq!(
+        closed_addr_ids,
+        vec!["closed:rev-old-spike"],
+        "closed address query must find closed reviewer"
+    );
+
+    state.set_query("old spike".to_owned());
+    let closed_tok_ids: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+    assert_eq!(
+        closed_tok_ids,
+        vec!["closed:rev-old-spike"],
+        "closed token query must find closed reviewer"
+    );
+
+    state.set_query("rvwr spike".to_owned());
+    assert!(
+        state.entries().is_empty(),
+        "closed per-token scattered query must match nothing"
+    );
+
+    state.set_query("#lane-cont".to_owned());
+    let scoped_ids: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+    assert!(
+        scoped_ids.iter().all(|id| !id.starts_with("closed:")),
+        "leading # stays worktree scope and excludes closed rows: {scoped_ids:?}"
+    );
+    assert_eq!(scoped_ids, vec!["coder-cont-id", "rev-cont-id"]);
+
+    let mut whole_vs_split = shared_role_room_state();
+    let mut extra_card = whole_vs_split.card_by_id("done-agent-id").unwrap().clone();
+    extra_card.id = "whole-phrase-id".to_owned();
+    extra_card.label = "@whole-phrase".to_owned();
+    extra_card.target = "@whole-phrase#lane-done".to_owned();
+    extra_card.description = "fix lane cont wording".to_owned();
+    extra_card.row_description = "fix lane cont wording".to_owned();
+    extra_card.unread = false;
+    extra_card.inbox_key = rest_inbox_key(99);
+    let mut all_cards: Vec<Candidate> = whole_vs_split
+        .entries()
+        .iter()
+        .filter_map(|e| whole_vs_split.card_by_id(&e.id).cloned())
+        .collect();
+    all_cards.push(extra_card);
+    whole_vs_split.refresh(all_cards, true);
+    whole_vs_split.set_query("lane cont".to_owned());
+    let ranked: Vec<String> = whole_vs_split.entries().into_iter().map(|e| e.id).collect();
+    assert_eq!(
+        ranked.first().map(String::as_str),
+        Some("whole-phrase-id"),
+        "whole-query match must outrank token-only matches: {ranked:?}"
+    );
+    assert!(
+        ranked.iter().any(|id| id == "coder-cont-id"),
+        "token-only matches must follow whole-query matches: {ranked:?}"
+    );
+}
+
+#[test]
+fn agents_shared_handle_slot_qualifiers_and_one_label_everywhere() {
+    let mut state = shared_role_room_state();
+
+    let empty_100 =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let line_with = |frame: &str, needle: &str| -> String {
+        frame
+            .lines()
+            .find(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("missing `{needle}` in:\n{frame}"))
+            .to_owned()
+    };
+
+    assert!(
+        line_with(&empty_100, "? @coder").contains("#probe · Bash: cargo"),
+        "lifted shared @coder in NEEDS YOU must show #probe slot:\n{empty_100}"
+    );
+    assert!(
+        !line_with(&empty_100, "! @fail-agent").contains("#lane-fail"),
+        "unique @fail-agent must show no lane slot:\n{empty_100}"
+    );
+    assert!(
+        line_with(&empty_100, "✓ @reviewer").contains("#probe · review PR #91"),
+        "lifted shared @reviewer in UNREAD must show #probe slot:\n{empty_100}"
+    );
+    assert!(
+        line_with(&empty_100, "✓ @coder").contains("#lane-cont · coder on"),
+        "lifted shared @coder in UNREAD must show #lane-cont slot:\n{empty_100}"
+    );
+    assert!(
+        !line_with(&empty_100, "✓ @done-agent").contains("#lane-done"),
+        "unique @done-agent must show no lane slot:\n{empty_100}"
+    );
+    assert!(
+        !line_with(&empty_100, "○ @reviewer").contains("#lane-cont"),
+        "@reviewer under its own worktree header must show no lane slot:\n{empty_100}"
+    );
+    let closed_rev_line = line_with(&empty_100, "– @reviewer");
+    assert!(
+        !closed_rev_line.contains("@reviewer#") && closed_rev_line.contains("#old-spike · "),
+        "CLOSED shared @reviewer must put @reviewer in handle col and #old-spike in slot:\n{empty_100}"
+    );
+    let closed_solo_line = line_with(&empty_100, "– @closed-solo");
+    assert!(
+        !closed_solo_line.contains("#lane-closed") && !closed_solo_line.contains("@closed-solo#"),
+        "CLOSED @closed-solo sharing handle and lane only must show no slot:\n{empty_100}"
+    );
+    assert!(
+        empty_100.contains("│ @coder#probe · claude"),
+        "details title for shared @coder must use @coder#probe:\n{empty_100}"
+    );
+
+    state.set_query("lane cont".to_owned());
+    let filtered_100 =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        filtered_100.contains("│ @coder#lane-cont · claude"),
+        "details title must keep full-roster qualifier even when only one coder matches filter:\n{filtered_100}"
+    );
+
+    state.set_query(String::new());
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let actions_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        actions_frame.contains("@coder#probe › actions"),
+        "ACTIONS breadcrumb must carry qualifier:\n{actions_frame}"
+    );
+    assert!(
+        actions_frame.contains("ACTIONS for @coder#probe"),
+        "ACTIONS heading must carry qualifier:\n{actions_frame}"
+    );
+    assert!(
+        actions_frame.contains("Focuses @coder#probe's pane"),
+        "ACTIONS then prose must carry qualifier:\n{actions_frame}"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Char('>'), KeyModifiers::NONE, 10);
+    let cmd_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        cmd_frame.contains("FOR @coder#probe · claude"),
+        "Commands FOR heading must carry qualifier:\n{cmd_frame}"
+    );
+    assert!(
+        cmd_frame.contains("target  @coder#probe · claude"),
+        "Commands details target row must carry qualifier:\n{cmd_frame}"
+    );
+    assert!(
+        cmd_frame.contains("Focuses @coder#probe's pane"),
+        "Commands then prose must carry qualifier:\n{cmd_frame}"
+    );
+    state.set_query(">message".to_owned());
+    let msg_entries = state.entries();
+    let logs_row = msg_entries
+        .iter()
+        .find(|e| e.label == "agents logs -n 40")
+        .and_then(|e| e.command_row.as_deref())
+        .expect("agents logs -n 40");
+    assert_eq!(logs_row.about_prefix.as_deref(), Some("@coder#probe · "));
+
+    state.set_query("reviewer#old".to_owned());
+    let closed_sel_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        closed_sel_frame.contains("│ @reviewer#old-spike · claude"),
+        "closed details title must carry qualifier:\n{closed_sel_frame}"
+    );
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let closed_actions =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        closed_actions.contains("@reviewer#old-spike › actions")
+            && closed_actions.contains("ACTIONS for @reviewer#old-spike · closed")
+            && closed_actions.contains("Reopens @reviewer#old-spike's saved"),
+        "closed ACTIONS heading, breadcrumb, and reopen prose must carry qualifier:\n{closed_actions}"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    let KeyOutcome::ResumeLaunch(pending) =
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("Enter on shared closed @reviewer#old-spike must yield ResumeLaunch");
+    };
+    assert_eq!(
+        pending.summary.footer_text(false),
+        "reopening @reviewer#old-spike…"
+    );
+
+    state.set_query("fail-agent".to_owned());
+    let unique_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        unique_frame.contains("│ @fail-agent · claude")
+            && !unique_frame.contains("│ @fail-agent#")
+            && !line_with(&unique_frame, "! @fail-agent").contains("#lane-fail"),
+        "unique handle details title and list row must stay bare:\n{unique_frame}"
+    );
+
+    state.set_query("closed-solo".to_owned());
+    let same_lane_closed_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        same_lane_closed_frame.contains("│ @closed-solo · claude")
+            && !same_lane_closed_frame.contains("│ @closed-solo#")
+            && !line_with(&same_lane_closed_frame, "○ @closed-solo").contains("#lane-closed"),
+        "live @closed-solo sharing handle only with a same-lane CLOSED row must stay bare:\n{same_lane_closed_frame}"
+    );
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let same_lane_actions =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        same_lane_actions.contains("@closed-solo › actions")
+            && same_lane_actions.contains("ACTIONS for @closed-solo")
+            && same_lane_actions.contains("Focuses @closed-solo's pane")
+            && !same_lane_actions.contains("@closed-solo#lane-closed ›")
+            && !same_lane_actions.contains("ACTIONS for @closed-solo#"),
+        "live @closed-solo ACTIONS must stay bare when CLOSED peer is in the same lane:\n{same_lane_actions}"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    let mut cross_lane_closed = shared_role_room_state();
+    let live_only = cross_lane_closed
+        .card_by_id("closed-solo-live-id")
+        .expect("live closed-solo")
+        .clone();
+    let mut live_peer = live_only;
+    live_peer.lane = Some("lane-other".to_owned());
+    live_peer.target = "@closed-solo#lane-other".to_owned();
+    cross_lane_closed.refresh(vec![live_peer], true);
+    cross_lane_closed.set_query("closed-solo".to_owned());
+    let cross_lane_frame = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut cross_lane_closed,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        cross_lane_frame.contains("│ @closed-solo#lane-other · claude")
+            && line_with(&cross_lane_frame, "○ @closed-solo").contains("#lane-other · "),
+        "live @closed-solo sharing handle with a CLOSED row in another lane must carry #lane-other:\n{cross_lane_frame}"
+    );
+}
+
+#[test]
+fn agents_same_lane_twins_show_pet_name_slot_and_label() {
+    let now = fixtures::fixture_now();
+    let make_twin = |id: &str,
+                     pane_num: u32,
+                     petname: &str,
+                     lane_name: &str,
+                     target: &str,
+                     status: AgentStatus,
+                     unread: bool,
+                     desc: &str,
+                     ordinal: usize| {
+        let mut c = team_cohort_card(pane_num, "forge", lane_name, "coder");
+        c.id = id.to_owned();
+        c.target = target.to_owned();
+        c.label = "@coder".to_owned();
+        c.name = petname.to_owned();
+        c.lane = Some(lane_name.to_owned());
+        c.status = status.as_str().to_owned();
+        c.status_head = status_head_from_str(true, status.as_str());
+        c.unread = unread;
+        c.description = desc.to_owned();
+        c.row_description = desc.to_owned();
+        let (row, _) = inbox_agent_row(
+            id,
+            pane_num,
+            "claude",
+            status,
+            unread,
+            now,
+            AgentCard::default(),
+        );
+        let needs = (status == AgentStatus::Waiting).then_some(rimz::store::snapshot::NeedsYou {
+            status: AgentStatus::Waiting,
+            since: now,
+            clock: rimz::store::snapshot::WaitClock::Asked,
+            ask: None,
+            reason: None,
+        });
+        c.inbox_key = rimz::store::snapshot::inbox_key(&row, needs.as_ref(), ordinal);
+        c
+    };
+
+    let twin1 = make_twin(
+        "twin-1",
+        1,
+        "still-maple",
+        "probe",
+        "@twin-1",
+        AgentStatus::Waiting,
+        false,
+        "first coder task",
+        0,
+    );
+    let twin2 = make_twin(
+        "twin-2",
+        2,
+        "calm-fox",
+        "probe",
+        "@twin-2",
+        AgentStatus::Success,
+        true,
+        "second coder task",
+        1,
+    );
+    let other = make_twin(
+        "other-lane-coder",
+        3,
+        "bright-oak",
+        "lane-cont",
+        "@coder#lane-cont",
+        AgentStatus::Success,
+        true,
+        "other lane coder",
+        2,
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "room-28ca");
+    state.refresh_room_at(RoomRoster::from_cards(vec![twin1, twin2, other]), true, now);
+
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        frame.contains("@still-maple · first co…")
+            || frame.contains("@still-maple · first coder task"),
+        "same-lane twin 1 in NEEDS YOU must show @still-maple slot:\n{frame}"
+    );
+    assert!(
+        frame.contains("@calm-fox · second code…")
+            || frame.contains("@calm-fox · second coder task"),
+        "same-lane twin 2 in UNREAD must show @calm-fox slot:\n{frame}"
+    );
+    assert!(
+        frame.contains("#lane-cont · other lane…")
+            || frame.contains("#lane-cont · other lane coder"),
+        "third coder in another lane must still get #lane-cont slot:\n{frame}"
+    );
+    assert!(
+        frame.contains("│ @coder (@still-maple) · claude"),
+        "same-lane twin details title must use @coder (@still-maple):\n{frame}"
+    );
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let actions_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        actions_frame.contains("@coder (@still-maple) › actions")
+            && actions_frame.contains("ACTIONS for @coder (@still-maple)")
+            && actions_frame.contains("Focuses @coder (@still-maple)'s pane"),
+        "same-lane twin ACTIONS must use @coder (@still-maple):\n{actions_frame}"
+    );
+}
+
+#[test]
+fn agents_cross_field_and_address_highlights_render_expected_cells() {
+    use ratatui::style::Modifier;
+    use rimz::config::ThemeConfig;
+    use rimz::theme::Palette;
+
+    let config = ThemeConfig::default();
+    let palette = Palette::resolve(&config, config.effective_theme_mode().depth(true));
+    let accent = crate::cli::render::tui_color(palette.accent);
+
+    let lit_chars_on_row =
+        |buf: &ratatui::buffer::Buffer, needle: &str, no_color: bool| -> String {
+            for y in 3..buf.area.height.saturating_sub(1) {
+                let line: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+                let list_end = line
+                    .find('│')
+                    .map_or(buf.area.width, |b| line[..b].chars().count() as u16);
+                let list_text: String = (0..list_end).map(|x| buf[(x, y)].symbol()).collect();
+                if list_text.contains(needle) {
+                    return (0..list_end)
+                        .filter(|&x| {
+                            let cell = &buf[(x, y)];
+                            if no_color {
+                                cell.modifier.contains(Modifier::BOLD)
+                                    && cell.modifier.contains(Modifier::UNDERLINED)
+                            } else {
+                                cell.modifier.contains(Modifier::BOLD) && cell.fg == accent
+                            }
+                        })
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect();
+                }
+            }
+            panic!("row containing {needle:?} not found");
+        };
+
+    let mut state = shared_role_room_state();
+    for (query, expected_slot_sub, expected_lit) in [
+        ("coder#lane", "#lane-cont", "coder#lane"),
+        ("coder lane", "#lane-cont", "coderlane"),
+        ("coderlane", "#lane-cont", "coderlane"),
+        ("lane cont", "#lane-cont", "lanecont"),
+        ("@coder#lane-cont", "#lane-cont", "@coder#lane-cont"),
+        ("forge coder", "forge · coder", "coderforge"),
+        ("probe forge", "#probe · forge · coder", "probeforge"),
+        ("reviewer#old", "#old-spike", "reviewer#old"),
+        ("cargo", "#probe · Bash: cargo", "cargo"),
+    ] {
+        state.set_query(query.to_owned());
+        for no_color in [true, false] {
+            let buf = fixtures::render_state_buffer(&mut state, 100, 30, no_color);
+            let text = fixtures::buffer_text(&buf);
+            assert!(
+                text.contains(expected_slot_sub),
+                "query `{query}` should show `{expected_slot_sub}` in slot:\n{text}"
+            );
+            let lit = lit_chars_on_row(&buf, expected_slot_sub, no_color);
+            assert_eq!(
+                lit, expected_lit,
+                "query `{query}` (no_color={no_color}) highlighted chars mismatch:\n{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn root_lane_live_card_stays_unqualified_beside_bare_root_closed_row() {
+    use rimz::address::closed::ClosedClock;
+
+    let now = closed_test_now();
+    let root_path = PathBuf::from("/workspace/main");
+    let mut live_root =
+        closed_test_live_card("live-coder-root", 1, "@coder", "claude", "idle", "on root");
+    live_root.lane = Some("root".to_owned());
+    live_root.worktree = "main".to_owned();
+    live_root.group_key = "root".to_owned();
+    live_root.target = "@coder#root".to_owned();
+    live_root.place = super::actions::CardPlace::RoomCheckout {
+        name: "main".to_owned(),
+        path: root_path.clone(),
+    };
+    let root_group = super::model::RoomGroup {
+        key: "root".to_owned(),
+        label: "root".to_owned(),
+        label_qualifier: None,
+        branch: "main".to_owned(),
+        kind: rimz::store::snapshot::SidebarWorktreeKind::Root,
+        root_lane: true,
+        worktree_backed: false,
+        inactive: false,
+        team: None,
+        ci: None,
+        pr_number: None,
+        pr_state: None,
+        pr_queue: None,
+        pr_conflicting: false,
+        pr_stack: rimz::store::snapshot::PrStack::default(),
+        pr_marker: None,
+        landed_glyph: false,
+        stands_without_rows: false,
+        place: super::actions::CardPlace::RoomCheckout {
+            name: "main".to_owned(),
+            path: root_path.clone(),
+        },
+    };
+
+    let closed_root = ClosedRowBuilder::new(
+        "closed-coder-root",
+        "@coder",
+        "claude",
+        ClosedClock::Ended(now - Duration::from_secs(600)),
+    )
+    .worktree_path("/workspace/main")
+    .build();
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(
+        RoomRoster {
+            cards: vec![live_root.clone()],
+            groups: vec![root_group.clone()],
+        },
+        true,
+        now,
+    );
+    state.set_closed_state(ClosedState::Ready(vec![closed_root.clone()]));
+    assert_eq!(
+        state.card_display_label(&live_root),
+        "@coder",
+        "live @coder on root beside bare root-checkout closed @coder must not get #root"
+    );
+    assert_eq!(
+        state.closed_display_label(&closed_root),
+        "@coder",
+        "bare root-checkout closed @coder beside live root @coder must stay bare"
+    );
+
+    let closed_unstamped = ClosedRowBuilder::new(
+        "closed-coder-unstamped",
+        "@coder",
+        "claude",
+        ClosedClock::Ended(now - Duration::from_secs(600)),
+    )
+    .build();
+    state.set_closed_state(ClosedState::Ready(vec![closed_unstamped]));
+    assert_eq!(
+        state.card_display_label(&live_root),
+        "@coder",
+        "live @coder on root beside closed @coder with no lane or checkout path must not get #root"
+    );
+
+    let mut live_probe = closed_test_live_card(
+        "live-coder-probe",
+        2,
+        "@coder",
+        "claude",
+        "idle",
+        "on probe",
+    );
+    live_probe.lane = Some("probe".to_owned());
+    live_probe.worktree = "probe".to_owned();
+    live_probe.group_key = "wt:probe".to_owned();
+    live_probe.target = "@coder#probe".to_owned();
+    state.refresh_room_at(
+        RoomRoster {
+            cards: vec![live_probe.clone()],
+            groups: vec![root_group],
+        },
+        true,
+        now,
+    );
+    state.set_closed_state(ClosedState::Ready(vec![closed_root.clone()]));
+    assert_eq!(
+        state.card_display_label(&live_probe),
+        "@coder#probe",
+        "live @coder on probe beside bare root-checkout closed @coder must carry #probe"
+    );
+    assert_eq!(
+        state.closed_display_label(&closed_root),
+        "@coder#root",
+        "bare root-checkout closed @coder beside live @coder on probe must carry #root"
+    );
+}
+
+#[test]
+fn closed_row_matches_its_displayed_qualified_label_and_highlights_it() {
+    use ratatui::style::Modifier;
+    use rimz::address::closed::ClosedClock;
+
+    let now = closed_test_now();
+    let mut live_red =
+        closed_test_live_card("live-writer-red", 1, "@writer", "claude", "idle", "on red");
+    live_red.lane = Some("red".to_owned());
+    live_red.worktree = "red".to_owned();
+    live_red.group_key = "wt:red".to_owned();
+    live_red.target = "@writer#red".to_owned();
+
+    let closed_blue = ClosedRowBuilder::new(
+        "sess-writer-blue",
+        "@writer",
+        "claude",
+        ClosedClock::Ended(now - Duration::from_secs(600)),
+    )
+    .worktree("blue")
+    .build();
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::from_cards(vec![live_red]), true, now);
+    state.set_closed_state(ClosedState::Ready(vec![closed_blue.clone()]));
+    assert_eq!(state.closed_display_label(&closed_blue), "@writer#blue");
+
+    state.set_query("writer#blue".to_owned());
+    let ids: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+    assert_eq!(
+        ids,
+        vec!["closed:sess-writer-blue".to_owned()],
+        "query 'writer#blue' must find bare closed row displayed as @writer#blue, got {ids:?}"
+    );
+
+    let buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let text = fixtures::buffer_text(&buf);
+    assert!(
+        text.contains("#blue"),
+        "matched closed row must render #blue in slot:\n{text}"
+    );
+    let mut lit = String::new();
+    for y in 3..buf.area.height.saturating_sub(1) {
+        let line: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+        let list_end = line
+            .find('│')
+            .map_or(buf.area.width, |b| line[..b].chars().count() as u16);
+        let list_text: String = (0..list_end).map(|x| buf[(x, y)].symbol()).collect();
+        if list_text.contains("@writer") && list_text.contains("#blue") {
+            lit = (0..list_end)
+                .filter(|&x| {
+                    let cell = &buf[(x, y)];
+                    cell.modifier.contains(Modifier::BOLD)
+                        && cell.modifier.contains(Modifier::UNDERLINED)
+                })
+                .map(|x| buf[(x, y)].symbol())
+                .collect();
+            break;
+        }
+    }
+    assert_eq!(
+        lit, "writer#blue",
+        "qualified closed row match must highlight writer in handle and #blue in slot:\n{text}"
+    );
+}
+
+#[test]
+fn agents_hidden_field_win_keeps_qualifier_on_shared_handle_rows() {
+    let mut state = shared_role_room_state();
+    state.set_query("forge coder".to_owned());
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let coder_rows: Vec<&str> = frame
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(left, _)| left))
+        .filter(|left| left.contains("@coder"))
+        .collect();
+    assert_eq!(
+        coder_rows.len(),
+        2,
+        "expected both shared @coder rows under 'forge coder':\n{frame}"
+    );
+    assert!(
+        coder_rows
+            .iter()
+            .any(|row| row.contains("#probe · forge · coder")),
+        "shared @coder on probe must lead hidden-field slot with #probe:\n{frame}"
+    );
+    assert!(
+        coder_rows
+            .iter()
+            .any(|row| row.contains("#lane-cont · forge ·")),
+        "shared @coder on lane-cont must lead hidden-field slot with #lane-cont:\n{frame}"
+    );
+
+    state.set_query("forge reviewer".to_owned());
+    let rev_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let closed_rev_row = rev_frame
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(left, _)| left))
+        .find(|left| left.contains("– @reviewer"))
+        .expect("closed @reviewer row");
+    assert!(
+        closed_rev_row.contains("#old-spike · forge ·"),
+        "shared closed @reviewer must lead hidden-field slot with #old-spike:\n{rev_frame}"
+    );
+}
+
+#[test]
+fn actions_on_live_card_refreshes_label_when_closed_roster_loads() {
+    use rimz::address::closed::ClosedClock;
+
+    let now = closed_test_now();
+    let mut live_probe = closed_test_live_card(
+        "live-coder-probe",
+        1,
+        "@coder",
+        "claude",
+        "idle",
+        "on probe",
+    );
+    live_probe.lane = Some("probe".to_owned());
+    live_probe.worktree = "probe".to_owned();
+    live_probe.group_key = "wt:probe".to_owned();
+    live_probe.target = "@coder#probe".to_owned();
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::from_cards(vec![live_probe]), true, now);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let selected_before = state
+        .card_actions()
+        .and_then(super::actions::CardActionsState::selected_action)
+        .map(|a| a.kind);
+    let before = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        before.contains("@coder › actions") && before.contains("ACTIONS for @coder"),
+        "before CLOSED loads, unique live @coder ACTIONS label is bare:\n{before}"
+    );
+
+    let closed_other = ClosedRowBuilder::new(
+        "sess-coder-old",
+        "@coder#old-lane",
+        "claude",
+        ClosedClock::Ended(now - Duration::from_secs(600)),
+    )
+    .worktree("old-lane")
+    .build();
+    state.set_closed_state(ClosedState::Ready(vec![closed_other]));
+    let selected_after = state
+        .card_actions()
+        .and_then(super::actions::CardActionsState::selected_action)
+        .map(|a| a.kind);
+    assert_eq!(
+        selected_after, selected_before,
+        "refreshing live ACTIONS label on CLOSED load must preserve the selected verb"
+    );
+    let after = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        after.contains("@coder#probe › actions") && after.contains("ACTIONS for @coder#probe"),
+        "CLOSED arrival with cross-lane peer must refresh live ACTIONS target label:\n{after}"
+    );
+}
+
+#[test]
+fn reopen_focus_routing_keeps_raw_handle_instead_of_unqualified_display_label() {
+    use rimz::address::closed::ClosedClock;
+
+    let now = closed_test_now();
+    let closed_blue = ClosedRowBuilder::new(
+        "sess-writer-blue",
+        "@writer#blue",
+        "claude",
+        ClosedClock::Ended(now - Duration::from_secs(600)),
+    )
+    .worktree("blue")
+    .build();
+
+    let mut unrelated = closed_test_live_card(
+        "launch_unrelated",
+        9,
+        "@writer",
+        "claude",
+        "starting",
+        "unrelated launch",
+    );
+    unrelated.name = "writer".to_owned();
+    unrelated.lane = Some("other".to_owned());
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::from_cards(vec![unrelated]), true, now);
+
+    let step = super::launch::ContinueSeatStep::for_reopen(&closed_blue, "@writer");
+    assert_eq!(
+        step.focus_target.display_handle(),
+        "@writer",
+        "display handle must still render the passed display label"
+    );
+    assert_eq!(
+        state.published_target_card(&step.focus_target),
+        None,
+        "reopening @writer#blue with unqualified display label @writer must not match unrelated provisional 'writer'"
+    );
+
+    let qualified_step = super::launch::ContinueSeatStep::for_reopen(&closed_blue, "@writer#blue");
+    assert_eq!(qualified_step.focus_target.display_handle(), "@writer#blue");
+}
+
+#[test]
+fn token_only_rank_uses_single_worst_token_class_and_priority() {
+    let mut card_a =
+        closed_test_live_card("card-a", 1, "@abcxyz", "claude", "idle", "deploy service");
+    card_a.target = "@abcxyz".to_owned();
+    card_a.worktree = String::new();
+
+    let mut card_b = closed_test_live_card("card-b", 2, "@deploy", "claude", "idle", "other task");
+    card_b.target = "@deploy".to_owned();
+    card_b.worktree = "abcxyz".to_owned();
+
+    let rank_a = super::score::score_card("xyz deploy", &card_a)
+        .expect("card_a token match")
+        .rank;
+    let rank_b = super::score::score_card("xyz deploy", &card_b)
+        .expect("card_b token match")
+        .rank;
+    assert!(
+        rank_a > rank_b,
+        "card A's single worst token (Contiguous in Label) must outrank card B's (Contiguous in Worktree): A={rank_a:?}, B={rank_b:?}"
+    );
 }

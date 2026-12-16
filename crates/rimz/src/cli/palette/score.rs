@@ -43,9 +43,35 @@ impl<F> FieldMatch<F> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FieldHit<F> {
+    pub(super) field: F,
+    pub(super) indices: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum AgentRank {
+    Tokens {
+        worst_class: MatchClass,
+        worst_priority: usize,
+    },
+    Whole {
+        class: MatchClass,
+        priority: usize,
+        score: i64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct AgentMatch<F> {
+    pub(super) rank: AgentRank,
+    pub(super) hits: Vec<FieldHit<F>>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CardField {
     Label,
+    Address,
     Name,
     Kind,
     Worktree,
@@ -60,6 +86,7 @@ pub(super) enum CardField {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClosedField {
     Handle,
+    Address,
     Kind,
     Worktree,
     Team,
@@ -335,7 +362,78 @@ fn score_fields<F: Copy>(query: &str, fields: &[(F, FieldKind, &str)]) -> Option
         .max_by_key(FieldMatch::rank)
 }
 
-pub(super) fn score_card(query: &str, card: &Candidate) -> Option<FieldMatch<CardField>> {
+fn score_agent_fields<F: Copy>(
+    query: &str,
+    fields: &[(F, FieldKind, &str)],
+) -> Option<AgentMatch<F>> {
+    if let Some(whole) = score_fields(query, fields) {
+        let hits = if whole.matched.indices.is_empty() {
+            Vec::new()
+        } else {
+            vec![FieldHit {
+                field: whole.field,
+                indices: whole.matched.indices,
+            }]
+        };
+        return Some(AgentMatch {
+            rank: AgentRank::Whole {
+                class: whole.matched.class,
+                priority: whole.priority,
+                score: whole.matched.score,
+            },
+            hits,
+        });
+    }
+    let tokens: Vec<&str> = query.split_whitespace().collect();
+    if tokens.len() < 2 {
+        return None;
+    }
+    let count = fields.len();
+    let mut worst_token: Option<(MatchClass, usize)> = None;
+    let mut per_field: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for token in tokens {
+        let (field_idx, matched) = fields
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &(_, _, text))| {
+                if text.is_empty() {
+                    return None;
+                }
+                let matched = match_field(token, text, FieldKind::Prose)?;
+                Some((index, count - index, matched))
+            })
+            .max_by_key(|&(_, priority, ref matched)| (matched.class, priority, matched.score))
+            .map(|(index, _, matched)| (index, matched))?;
+        let token_rank = (matched.class, count - field_idx);
+        worst_token = Some(match worst_token {
+            Some(existing) => existing.min(token_rank),
+            None => token_rank,
+        });
+        per_field[field_idx].extend(matched.indices);
+    }
+    let (worst_class, worst_priority) = worst_token?;
+    let mut hits = Vec::new();
+    for (index, mut indices) in per_field.into_iter().enumerate() {
+        if indices.is_empty() {
+            continue;
+        }
+        indices.sort_unstable();
+        indices.dedup();
+        hits.push(FieldHit {
+            field: fields[index].0,
+            indices,
+        });
+    }
+    Some(AgentMatch {
+        rank: AgentRank::Tokens {
+            worst_class,
+            worst_priority,
+        },
+        hits,
+    })
+}
+
+pub(super) fn score_card(query: &str, card: &Candidate) -> Option<AgentMatch<CardField>> {
     let pr = card
         .pr
         .map(|number| format!("#{number}"))
@@ -347,10 +445,15 @@ pub(super) fn score_card(query: &str, card: &Candidate) -> Option<FieldMatch<Car
     } else {
         card.row_description.as_str()
     };
-    score_fields(
+    score_agent_fields(
         query,
         &[
             (CardField::Label, FieldKind::Identity, card.label.as_str()),
+            (
+                CardField::Address,
+                FieldKind::Identity,
+                card.target.as_str(),
+            ),
             (CardField::Name, FieldKind::Identity, card.name.as_str()),
             (CardField::Kind, FieldKind::Identity, card.kind.as_str()),
             (
@@ -372,15 +475,17 @@ pub(super) fn score_card(query: &str, card: &Candidate) -> Option<FieldMatch<Car
     )
 }
 
-pub(super) fn score_closed(query: &str, row: &ClosedRow) -> Option<FieldMatch<ClosedField>> {
-    score_fields(
+pub(super) fn score_closed(
+    query: &str,
+    row: &ClosedRow,
+    base_handle: &str,
+    address: &str,
+) -> Option<AgentMatch<ClosedField>> {
+    score_agent_fields(
         query,
         &[
-            (
-                ClosedField::Handle,
-                FieldKind::Identity,
-                row.agent.handle.as_str(),
-            ),
+            (ClosedField::Handle, FieldKind::Identity, base_handle),
+            (ClosedField::Address, FieldKind::Identity, address),
             (
                 ClosedField::Kind,
                 FieldKind::Identity,

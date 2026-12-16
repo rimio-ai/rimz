@@ -483,6 +483,30 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_agents_headers_dropped,
     },
     PaletteFixture {
+        name: "agents.inbox-shared-role",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_inbox_shared_role,
+    },
+    PaletteFixture {
+        name: "agents.search-address",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_agents_search_address,
+    },
+    PaletteFixture {
+        name: "agents.search-tokens",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_agents_search_tokens,
+    },
+    PaletteFixture {
+        name: "agents.closed-shared-role",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_agents_closed_shared_role,
+    },
+    PaletteFixture {
         name: "commands.target",
         sizes: &[FixtureSize::L, FixtureSize::S, FixtureSize::M],
         isolated_home: false,
@@ -649,6 +673,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::L],
         isolated_home: false,
         build: build_commands_prefix_switch,
+    },
+    PaletteFixture {
+        name: "commands.for-shared-role",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_commands_for_shared_role,
     },
     PaletteFixture {
         name: "output.done",
@@ -2103,6 +2133,7 @@ fn agent_card(
         status: status.to_owned(),
         description: desc.to_owned(),
         row_description: desc.to_owned(),
+        lane: Some(if root_lane { "root" } else { worktree }.to_owned()),
         worktree: worktree.to_owned(),
         branch: branch.to_owned(),
         pr,
@@ -2297,6 +2328,7 @@ fn room16() -> Vec<Candidate> {
             status: "idle".to_owned(),
             description: String::new(),
             row_description: String::new(),
+            lane: None,
             worktree: "root".to_owned(),
             branch: "main".to_owned(),
             pr: None,
@@ -4337,6 +4369,7 @@ fn build_agents_closed_refused() -> PaletteState {
                 focus_target: ContinueFocusTarget::Session {
                     id: "8c4f1a2d-7e90-4b3c-9a1f-5d2e8c7b6a4f".to_owned(),
                     handle: "@round-brook".to_owned(),
+                    label: "@round-brook".to_owned(),
                     seat: None,
                     receipt_id: None,
                 },
@@ -8425,5 +8458,390 @@ fn build_mouse_settings_wheel_preview() -> PaletteState {
         .preview_theme_scheme()
         .expect("wheeling theme picker previews a scheme");
     assert_ne!(preview, "TokyoNight Night");
+    state
+}
+
+pub(super) fn shared_role_fixture_state(mode: Mode, opener: Option<PaneId>) -> PaletteState {
+    let now = inbox_fixture_now();
+    let root = PathBuf::from("/workspace/main");
+    let wt_probe = PathBuf::from("/workspace/worktrees/probe");
+    let wt_fail = PathBuf::from("/workspace/worktrees/lane-fail");
+    let wt_cont = PathBuf::from("/workspace/worktrees/lane-cont");
+    let wt_closed = PathBuf::from("/workspace/worktrees/lane-closed");
+    let wt_done = PathBuf::from("/workspace/worktrees/lane-done");
+
+    let make_seat = |id: &str,
+                     pane_num: u32,
+                     role: Option<&str>,
+                     petname: &str,
+                     explicit_name: bool,
+                     team: Option<&str>,
+                     lane_name: &str,
+                     wt_path: &Path,
+                     status: AgentStatus,
+                     unread: bool,
+                     mins_ago: i64,
+                     desc: &str,
+                     ask: Option<&str>| {
+        let mut card = AgentCard {
+            status,
+            description: Some(desc.to_owned()),
+            team: team.map(str::to_owned),
+            model: Some("Sonnet 4.6".to_owned()),
+            effort: Some("xhigh".to_owned()),
+            registered_at: Some(inbox_mins_ago(now, mins_ago + 1)),
+            ..Default::default()
+        };
+        if let Some(ask_text) = ask {
+            card.ask_detail = Some(ask_text.to_owned());
+        }
+        let (mut r, mut a) = inbox_fixture_agent(
+            id,
+            pane_num,
+            "claude",
+            petname,
+            status,
+            unread,
+            inbox_mins_ago(now, mins_ago),
+            card,
+        );
+        if let Some(ask_text) = ask {
+            a.open_ask = Some(OpenAsk {
+                id: AskId::new(),
+                kind: AskKind::Permission,
+                detail: Some(ask_text.to_owned()),
+                extra_questions: 0,
+                native_key: None,
+                granted_mode: None,
+                since: inbox_mins_ago(now, mins_ago),
+                permission_tool: None,
+                plan_excerpt: None,
+            });
+        }
+        r.worktree_path = Some(wt_path.display().to_string());
+        r.worktree_branch = Some(lane_name.to_owned());
+        r.channel = Some(lane_name.to_owned());
+        a.name = Some(petname.to_owned());
+        a.name_explicit = explicit_name;
+        a.role = role.map(str::to_owned);
+        a.team = team.map(str::to_owned);
+        a.worktree_path = Some(wt_path.display().to_string());
+        a.worktree_branch = Some(lane_name.to_owned());
+        a.channel = Some(lane_name.to_owned());
+        rimz::testkit::set_own_lane(&mut a);
+        r.lane = a.lane.clone();
+        (r, a)
+    };
+
+    let (coder_probe_r, coder_probe_a) = make_seat(
+        "coder-probe-id",
+        1,
+        Some("coder"),
+        "still-maple",
+        false,
+        Some("forge"),
+        "probe",
+        &wt_probe,
+        AgentStatus::Waiting,
+        false,
+        54,
+        "check cargo xtask gate",
+        Some("Bash: cargo xtask check"),
+    );
+    let (rev_probe_r, rev_probe_a) = make_seat(
+        "rev-probe-id",
+        2,
+        Some("reviewer"),
+        "quiet-birch",
+        false,
+        Some("forge"),
+        "probe",
+        &wt_probe,
+        AgentStatus::Success,
+        true,
+        19,
+        "review PR #91",
+        None,
+    );
+    let (fail_r, fail_a) = make_seat(
+        "fail-agent-id",
+        3,
+        None,
+        "fail-agent",
+        true,
+        None,
+        "lane-fail",
+        &wt_fail,
+        AgentStatus::Failed,
+        false,
+        54,
+        "run failing build",
+        None,
+    );
+    let bash_r = inbox_fixture_process(
+        "proc-bash",
+        8,
+        "bash",
+        &root,
+        inbox_mins_ago(now, 15),
+        ProcessState::Idle,
+    );
+    let (coder_cont_r, coder_cont_a) = make_seat(
+        "coder-cont-id",
+        4,
+        Some("coder"),
+        "bright-oak",
+        false,
+        Some("forge"),
+        "lane-cont",
+        &wt_cont,
+        AgentStatus::Success,
+        true,
+        54,
+        "coder on lane-cont",
+        None,
+    );
+    let (rev_cont_r, rev_cont_a) = make_seat(
+        "rev-cont-id",
+        5,
+        Some("reviewer"),
+        "clear-reed",
+        false,
+        Some("forge"),
+        "lane-cont",
+        &wt_cont,
+        AgentStatus::Idle,
+        false,
+        36,
+        "reviewer on lane-cont",
+        None,
+    );
+    let (closed_solo_live_r, closed_solo_live_a) = make_seat(
+        "closed-solo-live-id",
+        6,
+        None,
+        "closed-solo",
+        true,
+        None,
+        "lane-closed",
+        &wt_closed,
+        AgentStatus::Idle,
+        false,
+        35,
+        "work before pause",
+        None,
+    );
+    let (done_r, done_a) = make_seat(
+        "done-agent-id",
+        7,
+        None,
+        "done-agent",
+        true,
+        None,
+        "lane-done",
+        &wt_done,
+        AgentStatus::Success,
+        true,
+        54,
+        "summarize finished work",
+        None,
+    );
+
+    let mut g_probe = inbox_fixture_group(
+        "channel:probe",
+        "probe",
+        Some("probe"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![coder_probe_r, rev_probe_r],
+    );
+    g_probe.team = Some("forge".to_owned());
+    g_probe.ci = Some(WorktreeCi::Passing);
+    g_probe.pr_number = Some(91);
+    g_probe.pr_state = Some(WorktreePrState::Open);
+    g_probe.place = Some(SidebarPlace {
+        path: wt_probe.clone(),
+        foreign: false,
+    });
+
+    let mut g_fail = inbox_fixture_group(
+        "channel:lane-fail",
+        "lane-fail",
+        Some("lane-fail"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![fail_r],
+    );
+    g_fail.place = Some(SidebarPlace {
+        path: wt_fail.clone(),
+        foreign: false,
+    });
+
+    let mut g_root = inbox_fixture_group(
+        "root",
+        "root",
+        Some("main"),
+        SidebarWorktreeKind::Worktree,
+        true,
+        vec![bash_r],
+    );
+    g_root.ci = Some(WorktreeCi::Passing);
+    g_root.place = Some(SidebarPlace {
+        path: root.clone(),
+        foreign: false,
+    });
+
+    let mut g_cont = inbox_fixture_group(
+        "channel:lane-cont",
+        "lane-cont",
+        Some("lane-cont"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![coder_cont_r, rev_cont_r],
+    );
+    g_cont.team = Some("forge".to_owned());
+    g_cont.place = Some(SidebarPlace {
+        path: wt_cont.clone(),
+        foreign: false,
+    });
+
+    let mut g_closed = inbox_fixture_group(
+        "channel:lane-closed",
+        "lane-closed",
+        Some("lane-closed"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![closed_solo_live_r],
+    );
+    g_closed.place = Some(SidebarPlace {
+        path: wt_closed.clone(),
+        foreign: false,
+    });
+
+    let mut g_done = inbox_fixture_group(
+        "channel:lane-done",
+        "lane-done",
+        Some("lane-done"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![done_r],
+    );
+    g_done.place = Some(SidebarPlace {
+        path: wt_done.clone(),
+        foreign: false,
+    });
+
+    let mut channels = BTreeMap::new();
+    channels.insert(wt_probe, "probe".to_owned());
+    channels.insert(wt_fail, "lane-fail".to_owned());
+    channels.insert(wt_cont, "lane-cont".to_owned());
+    channels.insert(wt_closed, "lane-closed".to_owned());
+    channels.insert(wt_done, "lane-done".to_owned());
+
+    let ws = WorkspaceId::from_project_root(&root);
+    let mut snap = SidebarSnapshot::build_with_agents(
+        ws,
+        vec![
+            coder_probe_a,
+            rev_probe_a,
+            fail_a,
+            coder_cont_a,
+            rev_cont_a,
+            closed_solo_live_a,
+            done_a,
+        ],
+        now,
+    );
+    snap.project_root = Some(root);
+    snap.worktree_channels = channels;
+    snap.worktree_groups = vec![g_probe, g_fail, g_root, g_cont, g_closed, g_done].into();
+
+    let mut rev_old = closed_fixture_agent(
+        "rev-old-spike",
+        "claude",
+        "quiet-moss",
+        "/workspace/worktrees/old-spike",
+        "old-spike",
+        "review the old spike",
+        inbox_hours_ago(now, 2),
+    );
+    rev_old.name_explicit = false;
+    rev_old.team = Some("forge".to_owned());
+    rev_old.role = Some("reviewer".to_owned());
+    rev_old.channel = Some("old-spike".to_owned());
+    rev_old.model = Some("Sonnet 4.6".to_owned());
+    rev_old.effort = Some("xhigh".to_owned());
+    rimz::testkit::set_own_lane(&mut rev_old);
+
+    let mut closed_muted = closed_fixture_agent(
+        "closed-muted-id",
+        "claude",
+        "closed-muted",
+        "/workspace/worktrees/lane-muted",
+        "lane-muted",
+        "work on deleted lane",
+        inbox_mins_ago(now, 5),
+    );
+    closed_muted.channel = Some("lane-muted".to_owned());
+    rimz::testkit::set_own_lane(&mut closed_muted);
+
+    let mut closed_solo = closed_fixture_agent(
+        "closed-solo",
+        "claude",
+        "closed-solo",
+        "/workspace/worktrees/lane-closed",
+        "lane-closed",
+        "work before pause",
+        inbox_mins_ago(now, 6),
+    );
+    closed_solo.channel = Some("lane-closed".to_owned());
+    rimz::testkit::set_own_lane(&mut closed_solo);
+
+    let mut audit_agents: Vec<AgentState> = snap.agents.iter().cloned().collect();
+    audit_agents.extend([rev_old, closed_muted, closed_solo]);
+    let closed_rows = filter_closed_fixture(
+        &snap,
+        audit_agents,
+        now,
+        &["/workspace/worktrees/lane-muted"],
+    );
+
+    let mut state = PaletteState::new(mode, opener, SESSION);
+    state.refresh_room_at(
+        room_roster_with_root_at(&snap, snap.project_root.as_deref(), now),
+        true,
+        now,
+    );
+    state.set_closed_state(ClosedState::Ready(closed_rows));
+    state
+}
+
+fn build_agents_inbox_shared_role() -> PaletteState {
+    shared_role_fixture_state(Mode::Cards, None)
+}
+
+fn build_agents_search_address() -> PaletteState {
+    let mut state = shared_role_fixture_state(Mode::Cards, None);
+    state.set_query("coder#lane".to_owned());
+    state
+}
+
+fn build_agents_search_tokens() -> PaletteState {
+    let mut state = shared_role_fixture_state(Mode::Cards, None);
+    state.set_query("lane cont".to_owned());
+    state
+}
+
+fn build_agents_closed_shared_role() -> PaletteState {
+    let mut state = shared_role_fixture_state(Mode::Cards, None);
+    select_closed_session(&mut state, "rev-old-spike");
+    state
+}
+
+fn build_commands_for_shared_role() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = shared_role_fixture_state(Mode::Commands, Some(pane(1)));
+    state.with_command_keymap(fixture_commands_keymap());
+    state.with_command_history(fixture_command_history(now));
     state
 }

@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands   ? Keys                                                    rimz-7552
+ █                                                                                               11
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ NEEDS YOU                                             2  │ @coder#probe · claude
+▶? @coder          claude  #probe · Bash: cargo xt…  54m  │ ? waiting 54m · permission
+ ! @fail-agent     claude  run failing build         54m  │   Bash: cargo xtask check
+ UNREAD                                                3  │ ───────────────────────────────────────
+ ✓ @reviewer       claude  #probe · review PR #91    19m  │ check cargo xtask gate
+ ✓ @coder          claude  #lane-cont · coder on l…  54m  │ ───────────────────────────────────────
+ ✓ @done-agent     claude  summarize finished work   54m  │   where   #probe · branch probe
+ ⑂ probe · forge ✓ #91                           2 above  │   pr      #91 ⑃ open · CI ✓ passing
+ ⑂ lane-fail                                     1 above  │   team    forge · coder
+ ⑂ root ✓                                                 │   model   Sonnet 4.6 · xhigh
+ ○ bash                                                   │   active  54m ago
+ ⑂ lane-cont · forge                                      │   started 55m ago
+ ○ @reviewer       claude  reviewer on lane-cont     36m  │
+ ⑂ lane-closed                                            │
+ ○ @closed-solo    claude  work before pause         35m  │
+ ⑂ lane-done                                     1 above  │
+ CLOSED                                                3  │
+ – @closed-muted   claude  work on deleted lane       5m  │
+ – @closed-solo    claude  work before pause          6m  │
+ – @reviewer       claude  #old-spike · review the…   2h  │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz pane focus @coder#probe                                ⏎ go to pane  ⇥ actions  esc for j/k
