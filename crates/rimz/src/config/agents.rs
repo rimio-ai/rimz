@@ -185,7 +185,7 @@ fn parse_duration_under(
 
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "invalid agents.startup-relaunch-wait `{value}`: {reason}; use a whole number with s, m, h or d from 0s through 24h, e.g. `rimz config set agents.startup-relaunch-wait 3s`"
+    "invalid agents.startup-relaunch-wait `{value}`: {reason}; use a duration from 0s through 24h, e.g. `rimz config set agents.startup-relaunch-wait 3s`"
 )]
 pub struct StartupRelaunchWaitErr {
     value: String,
@@ -194,7 +194,7 @@ pub struct StartupRelaunchWaitErr {
 
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "invalid agents.auto-approve-delay `{value}`: {reason}; use a whole number with s, m, h or d of at least 3m, e.g. `rimz config set agents.auto-approve-delay 5m`"
+    "invalid agents.auto-approve-delay `{value}`: {reason}; use a duration of at least 3m, e.g. `rimz config set agents.auto-approve-delay 5m`"
 )]
 pub struct AutoApproveDelayErr {
     value: String,
