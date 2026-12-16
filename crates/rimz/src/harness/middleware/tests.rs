@@ -1908,11 +1908,14 @@ fn blank_and_padded_model_or_effort_normalize_on_decode() {
 }
 
 type FactResponder = Box<dyn FnMut(&FactKey) -> Result<(FactKey, Value), String>>;
+type CountPartsResponder = Box<dyn FnMut(&str) -> Result<LabelCount, String>>;
 
 struct RecordingFacts {
     props: &'static [&'static str],
     calls: Vec<FactKey>,
     responder: FactResponder,
+    count_parts: Option<CountPartsResponder>,
+    enforce_limits: bool,
 }
 
 impl RecordingFacts {
@@ -1933,7 +1936,27 @@ impl RecordingFacts {
             props,
             calls: Vec::new(),
             responder: Box::new(responder),
+            count_parts: None,
+            enforce_limits: true,
         }
+    }
+
+    fn with_count_parts(
+        props: &'static [&'static str],
+        responder: impl FnMut(&str) -> Result<LabelCount, String> + 'static,
+    ) -> Self {
+        Self {
+            props,
+            calls: Vec::new(),
+            responder: Box::new(|fact| Err(format!("unexpected fact {fact:?}"))),
+            count_parts: Some(Box::new(responder)),
+            enforce_limits: true,
+        }
+    }
+
+    fn with_enforce_limits(mut self, enforce_limits: bool) -> Self {
+        self.enforce_limits = enforce_limits;
+        self
     }
 }
 
@@ -1945,6 +1968,30 @@ impl FactReader for RecordingFacts {
     fn read(&mut self, fact: &FactKey) -> Result<(FactKey, Value), String> {
         self.calls.push(fact.clone());
         (self.responder)(fact)
+    }
+
+    fn read_count(&mut self, key: &str) -> Result<LabelCount, String> {
+        if let Some(count_parts) = self.count_parts.as_mut() {
+            self.calls.push(FactKey::Count {
+                key: key.to_owned(),
+            });
+            return count_parts(key);
+        }
+        let (_, value) = self.read(&FactKey::Count {
+            key: key.to_owned(),
+        })?;
+        let external = value
+            .as_u64()
+            .and_then(|count| usize::try_from(count).ok())
+            .ok_or_else(|| format!("invalid count value for `{key}`"))?;
+        Ok(LabelCount {
+            external,
+            earlier_seats: 0,
+        })
+    }
+
+    fn enforce_limits(&self) -> bool {
+        self.enforce_limits
     }
 }
 
@@ -3340,4 +3387,845 @@ fn count_helper_is_non_enumerable_frozen_caches_per_key_and_validates_keys() {
     ));
     assert!(latch_eval.trace.facts.is_empty());
     assert!(latch_facts.calls.is_empty());
+}
+
+#[test]
+fn limit_helper_validates_arguments_ownership_and_top_level_calls() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "top_level.js",
+        "limit({}, 'heavy', 1);\nexport default (req, _ctx, next) => next(req);\n",
+    );
+    let top_err = Chain::load(tmp.path(), &stems(&["top_level"]))
+        .expect_err("top-level limit must fail load");
+    assert!(top_err.to_string().contains("top_level.js"), "{top_err}");
+    assert!(
+        top_err.message.contains("only be called inside"),
+        "{top_err}"
+    );
+
+    write_file(
+        tmp.path(),
+        "inspect_and_catch.js",
+        r#"
+        export default function (req, _ctx, next) {
+            const desc = Object.getOwnPropertyDescriptor(globalThis, "limit");
+            if (!desc || desc.enumerable || typeof desc.value !== "function") {
+                throw new Error("bad limit descriptor: " + JSON.stringify(desc));
+            }
+            if (Object.keys(globalThis).includes("limit")) {
+                throw new Error("limit must not be enumerable");
+            }
+            const p = next(req);
+            if (!Array.isArray(p.limits) || p.limits.length !== 0 || !Object.isFrozen(p.limits)) {
+                throw new Error("initial plan.limits must be empty frozen array");
+            }
+            for (const [labelName, badCall] of [
+                ["non-string key", () => limit(p, 42, 1)],
+                ["empty key", () => limit(p, "", 1)],
+                ["ascii ctrl key", () => limit(p, "a\nb", 1)],
+                ["unicode ctrl key", () => limit(p, "a\u0085b", 1)],
+                ["long utf8 key", () => limit(p, "é".repeat(65), 1)],
+                ["missing max", () => limit(p, "heavy")],
+                ["string max", () => limit(p, "heavy", "2")],
+                ["null max", () => limit(p, "heavy", null)],
+                ["bool max", () => limit(p, "heavy", true)],
+                ["nan max", () => limit(p, "heavy", NaN)],
+                ["inf max", () => limit(p, "heavy", Infinity)],
+                ["neg inf max", () => limit(p, "heavy", -Infinity)],
+                ["negative max", () => limit(p, "heavy", -1)],
+                ["fractional max", () => limit(p, "heavy", 1.5)],
+                ["above u32 max", () => limit(p, "heavy", 4294967296)],
+                ["null options", () => limit(p, "heavy", 1, null)],
+                ["array options", () => limit(p, "heavy", 1, [])],
+                ["string options", () => limit(p, "heavy", 1, "busy")],
+                ["map options", () => limit(p, "heavy", 1, new Map())],
+                ["date options", () => limit(p, "heavy", 1, new Date(0))],
+                ["blank reason", () => limit(p, "heavy", 1, { reason: "   " })],
+                ["empty reason", () => limit(p, "heavy", 1, { reason: "" })],
+                ["non-string reason", () => limit(p, "heavy", 1, { reason: 9 })],
+                ["fake plan", () => limit({}, "heavy", 1)],
+            ]) {
+                let caught = null;
+                try {
+                    badCall();
+                } catch (err) {
+                    caught = err;
+                }
+                if (!(caught instanceof TypeError)) {
+                    throw new Error(`${labelName}: expected TypeError, got ${caught}`);
+                }
+            }
+            let perErr = null;
+            try {
+                limit(p, "heavy", 1, { per: "1h" });
+            } catch (err) {
+                perErr = err;
+            }
+            if (!(perErr instanceof TypeError) || !perErr.message.includes("per")) {
+                throw new Error(`expected TypeError naming per, got ${perErr}`);
+            }
+            const emptyOpts = limit(p, "heavy", 4294967295, {});
+            const nullProtoOpts = Object.create(null);
+            nullProtoOpts.reason = "explicit";
+            const withNullProto = limit(emptyOpts, "other", 1, nullProtoOpts);
+            return limit(withNullProto, "undef-reason", 2, { reason: undefined });
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+    let chain = Chain::load(tmp.path(), &stems(&["inspect_and_catch"])).unwrap();
+    let mut facts = RecordingFacts::with_count_parts(&[], |_| {
+        Ok(LabelCount {
+            external: 0,
+            earlier_seats: 0,
+        })
+    });
+    let eval = chain.evaluate(&base, &sample_ctx(), &mut facts, ok_next);
+    let EvalOutcome::Plan(plan) = eval.outcome.unwrap() else {
+        panic!("expected plan after caught TypeErrors");
+    };
+    assert_eq!(
+        plan.limits,
+        vec![
+            PlanLimit {
+                key: "heavy".to_owned(),
+                max: u32::MAX,
+                file: tmp.path().join("inspect_and_catch.js"),
+                reason: None,
+            },
+            PlanLimit {
+                key: "other".to_owned(),
+                max: 1,
+                file: tmp.path().join("inspect_and_catch.js"),
+                reason: Some("explicit".to_owned()),
+            },
+            PlanLimit {
+                key: "undef-reason".to_owned(),
+                max: 2,
+                file: tmp.path().join("inspect_and_catch.js"),
+                reason: None,
+            },
+        ]
+    );
+    assert_eq!(
+        facts.calls,
+        vec![
+            FactKey::Count {
+                key: "heavy".to_owned()
+            },
+            FactKey::Count {
+                key: "other".to_owned()
+            },
+            FactKey::Count {
+                key: "undef-reason".to_owned()
+            },
+        ]
+    );
+
+    for (stem, script, expect_substr) in [
+        (
+            "bad_neg",
+            "export default (req, _ctx, next) => limit(next(req), 'heavy', -1);\n",
+            "TypeError",
+        ),
+        (
+            "bad_frac",
+            "export default (req, _ctx, next) => limit(next(req), 'heavy', 1.25);\n",
+            "TypeError",
+        ),
+        (
+            "bad_over_u32",
+            "export default (req, _ctx, next) => limit(next(req), 'heavy', 4294967296);\n",
+            "TypeError",
+        ),
+        (
+            "bad_opt_per",
+            "export default (req, _ctx, next) => limit(next(req), 'heavy', 2, { per: '1h' });\n",
+            "per",
+        ),
+        (
+            "bad_empty_key",
+            "export default (req, _ctx, next) => limit(next(req), '', 2);\n",
+            "TypeError",
+        ),
+    ] {
+        write_file(tmp.path(), &format!("{stem}.js"), script);
+        let bad_chain = Chain::load(tmp.path(), &stems(&[stem])).unwrap();
+        let mut untouched = RecordingFacts::with_count_parts(&[], |_| {
+            panic!("invalid limit call must fail before FactReader")
+        });
+        let eval = bad_chain.evaluate(&base, &sample_ctx(), &mut untouched, ok_next);
+        let err = eval.outcome.expect_err(&format!("{stem} must fail"));
+        assert!(err.to_string().contains(&format!("{stem}.js:1")), "{err}");
+        assert!(
+            err.message.contains(expect_substr),
+            "{stem}: expected {expect_substr:?} in {err}"
+        );
+        assert!(eval.trace.facts.is_empty());
+    }
+
+    write_file(
+        tmp.path(),
+        "capture_foreign.js",
+        r#"
+        let saved = null;
+        export default function (req, _ctx, next) {
+            if (saved === null) {
+                saved = next(req);
+                return saved;
+            }
+            next(req);
+            return limit(saved, "heavy", 2);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "calls_twice.js",
+        "export default (req, _ctx, next) => { next(req); return next(req); };\n",
+    );
+    let foreign_chain =
+        Chain::load(tmp.path(), &stems(&["calls_twice", "capture_foreign"])).unwrap();
+    let foreign_err = foreign_chain
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .outcome
+        .expect_err("limiting a plan from another invocation must fail");
+    assert!(
+        foreign_err.to_string().contains("capture_foreign.js"),
+        "{foreign_err}"
+    );
+}
+
+#[test]
+fn limit_helper_reject_vs_hold_boundaries_and_custom_reason() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "gate_default.js",
+        r#"
+        export default function (req, ctx, next) {
+            return limit(next(req), ctx.seat.role, Number(req.model));
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "gate_custom.js",
+        r#"
+        export default function (req, ctx, next) {
+            return limit(next(req), ctx.seat.role, Number(req.model), { reason: "custom cap reason" });
+        }
+        "#,
+    );
+
+    let default_chain = Chain::load(tmp.path(), &stems(&["gate_default"])).unwrap();
+    let custom_chain = Chain::load(tmp.path(), &stems(&["gate_custom"])).unwrap();
+    let gate_default_file = tmp.path().join("gate_default.js");
+    let gate_custom_file = tmp.path().join("gate_custom.js");
+
+    let run = |chain: &Chain, key: &str, max: u32, count: LabelCount| {
+        let mut req = SeatRequest::for_profile("claude");
+        req.model = Some(max.to_string());
+        let mut ctx = sample_ctx();
+        ctx["seat"]["role"] = json!(key);
+        let mut facts = RecordingFacts::with_count_parts(&[], move |_| Ok(count));
+        chain.evaluate(&req, &ctx, &mut facts, ok_next)
+    };
+
+    let cases = [
+        (
+            "max-zero-empty",
+            0,
+            LabelCount {
+                external: 0,
+                earlier_seats: 0,
+            },
+            "reject:limit `heavy` allows at most 0, but this launch needs at least 1 seat",
+        ),
+        (
+            "max-zero-busy",
+            0,
+            LabelCount {
+                external: 5,
+                earlier_seats: 0,
+            },
+            "reject:limit `heavy` allows at most 0, but this launch needs at least 1 seat",
+        ),
+        (
+            "intra-exceeds-max-even-when-external-zero",
+            2,
+            LabelCount {
+                external: 0,
+                earlier_seats: 2,
+            },
+            "reject:limit `heavy` allows at most 2, but this launch needs at least 3 seats",
+        ),
+        (
+            "intra-exceeds-max-wins-over-external",
+            2,
+            LabelCount {
+                external: 4,
+                earlier_seats: 2,
+            },
+            "reject:limit `heavy` allows at most 2, but this launch needs at least 3 seats",
+        ),
+        (
+            "external-plus-intra-at-cap-holds",
+            2,
+            LabelCount {
+                external: 1,
+                earlier_seats: 1,
+            },
+            "hold:limit:heavy:limit `heavy` reached (2/2 running)",
+        ),
+        (
+            "external-alone-above-cap-holds",
+            2,
+            LabelCount {
+                external: 5,
+                earlier_seats: 0,
+            },
+            "hold:limit:heavy:limit `heavy` reached (5/2 running)",
+        ),
+        (
+            "exact-fit-with-intra-accepts",
+            2,
+            LabelCount {
+                external: 0,
+                earlier_seats: 1,
+            },
+            "plan:2",
+        ),
+        (
+            "exact-fit-with-external-accepts",
+            2,
+            LabelCount {
+                external: 1,
+                earlier_seats: 0,
+            },
+            "plan:2",
+        ),
+    ];
+
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for (name, max, count, want) in cases {
+        let eval = run(&default_chain, "heavy", max, count);
+        let got = match eval.outcome.unwrap() {
+            EvalOutcome::Plan(plan) => {
+                assert!(plan.labels.contains("heavy"), "{name}: auto-label missing");
+                format!("plan:{}", plan.limits[0].max)
+            }
+            EvalOutcome::Hold(hold) => {
+                assert_eq!(hold.stem, "gate_default", "{name}");
+                assert_eq!(hold.file, gate_default_file, "{name}");
+                format!("hold:{}:{}", hold.key, hold.reason)
+            }
+            EvalOutcome::Reject(reject) => {
+                assert_eq!(reject.stem, "gate_default", "{name}");
+                assert_eq!(reject.file, gate_default_file, "{name}");
+                assert_eq!(reject.fixes.len(), 1, "{name}: expected actionable fix");
+                assert!(
+                    reject.fixes[0].contains(&gate_default_file.display().to_string()),
+                    "{name}: fix must name file: {:?}",
+                    reject.fixes
+                );
+                assert!(
+                    reject.fixes[0].contains("heavy"),
+                    "{name}: fix must name key: {:?}",
+                    reject.fixes
+                );
+                format!("reject:{}", reject.reason)
+            }
+            other => panic!("{name}: unexpected outcome {other:?}"),
+        };
+        actual.push((name, got));
+        expected.push((name, want.to_owned()));
+    }
+    assert_eq!(actual, expected);
+
+    let custom_reject = run(
+        &custom_chain,
+        "heavy",
+        0,
+        LabelCount {
+            external: 0,
+            earlier_seats: 0,
+        },
+    )
+    .outcome
+    .unwrap();
+    let EvalOutcome::Reject(reject) = custom_reject else {
+        panic!("expected custom reject, got {custom_reject:?}");
+    };
+    assert_eq!(reject.reason, "custom cap reason");
+    assert_eq!(reject.file, gate_custom_file);
+    assert!(
+        reject.fixes.len() == 1
+            && reject.fixes[0].contains(&gate_custom_file.display().to_string())
+            && reject.fixes[0].contains("heavy"),
+        "custom reject must still provide U1 fix: {:?}",
+        reject.fixes
+    );
+
+    let custom_hold = run(
+        &custom_chain,
+        "heavy",
+        1,
+        LabelCount {
+            external: 1,
+            earlier_seats: 0,
+        },
+    )
+    .outcome
+    .unwrap();
+    let EvalOutcome::Hold(hold) = custom_hold else {
+        panic!("expected custom hold, got {custom_hold:?}");
+    };
+    assert_eq!(hold.key, "limit:heavy");
+    assert_eq!(hold.reason, "custom cap reason");
+}
+
+#[test]
+fn limit_helper_builds_frozen_sorted_tightest_limits_chains_and_drops_discarded() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "outer.js",
+        r#"
+        export default function (req, _ctx, next) {
+            const heldInner = attempt(() => next({ ...req, model: "inner-hold" }));
+            if (!heldInner.hold || heldInner.hold.key !== "limit:busy" || !heldInner.hold.reason.includes("2/2 running")) {
+                throw new Error("expected inner limit hold, got " + JSON.stringify(heldInner));
+            }
+            const rejectedInner = attempt(() => next({ ...req, model: "inner-reject" }));
+            if (!rejectedInner.reject || rejectedInner.reject.fixes.length !== 1) {
+                throw new Error("expected inner limit reject, got " + JSON.stringify(rejectedInner));
+            }
+            const heldSame = attempt(() => limit(next({ ...req, model: "plain" }), "busy", 2));
+            if (!heldSame.hold || heldSame.hold.key !== "limit:busy") {
+                throw new Error("expected same-layer limit hold, got " + JSON.stringify(heldSame));
+            }
+            const rejectedSame = attempt(() => limit(next({ ...req, model: "plain" }), "zero-same", 0));
+            if (!rejectedSame.reject || rejectedSame.reject.fixes.length !== 1) {
+                throw new Error("expected same-layer limit reject, got " + JSON.stringify(rejectedSame));
+            }
+            const dropped = attempt(() => limit(next({ ...req, model: "plain" }), "dropped-key", 5));
+            if (!dropped.plan || dropped.plan.limits.length !== 1) {
+                throw new Error("expected dropped plan in attempt");
+            }
+            const inner = next(req);
+            if (!Object.isFrozen(inner.limits) || !Object.isFrozen(inner.limits[0])) {
+                throw new Error("inner.limits must be deeply frozen");
+            }
+            if (JSON.stringify(inner.limits) !== JSON.stringify([
+                { key: "alpha", max: 2 },
+                { key: "beta", max: 5 },
+            ])) {
+                throw new Error("unexpected inner limits: " + JSON.stringify(inner.limits));
+            }
+            const looser = limit(inner, "alpha", 9, { reason: "outer looser" });
+            const tighter = limit(looser, "beta", 3, { reason: "outer tighter" });
+            const extra = note(limit(tighter, "gamma", 4), "chained");
+            if (inner.limits[1].max !== 5 || inner.limits.length !== 2) {
+                throw new Error("limit must not mutate original plan");
+            }
+            if (JSON.stringify(extra.limits) !== JSON.stringify([
+                { key: "alpha", max: 2 },
+                { key: "beta", max: 3 },
+                { key: "gamma", max: 4 },
+            ])) {
+                throw new Error("unexpected outer limits: " + JSON.stringify(extra.limits));
+            }
+            if (JSON.stringify(extra.labels) !== JSON.stringify(["alpha", "beta", "gamma"])) {
+                throw new Error("unexpected outer labels: " + JSON.stringify(extra.labels));
+            }
+            return extra;
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "inner.js",
+        r#"
+        export default function (req, _ctx, next) {
+            if (req.model === "inner-hold") {
+                return limit(next(req), "busy", 2);
+            }
+            if (req.model === "inner-reject") {
+                return limit(next(req), "zero-inner", 0);
+            }
+            if (req.model === "plain") {
+                return next(req);
+            }
+            const base = next(req);
+            return limit(limit(label(base, "alpha"), "beta", 5, { reason: "inner beta" }), "alpha", 2, { reason: "inner alpha" });
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "swallow_same_hold.js",
+        r#"
+        export default function (req, _ctx, next) {
+            const p = next(req);
+            try { limit(p, "busy", 2); } catch {}
+            return p;
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+    let empty_eval = Chain::empty().evaluate(&base, &sample_ctx(), &mut (), ok_next);
+    let EvalOutcome::Plan(empty_plan) = empty_eval.outcome.unwrap() else {
+        panic!("expected empty plan");
+    };
+    assert!(empty_plan.limits.is_empty());
+    assert_eq!(empty_plan.plan_json().unwrap()["limits"], json!([]));
+
+    let make_facts = || {
+        RecordingFacts::with_count_parts(&[], |key| {
+            let external = if key == "busy" { 2 } else { 0 };
+            Ok(LabelCount {
+                external,
+                earlier_seats: 0,
+            })
+        })
+    };
+
+    let chain = Chain::load(tmp.path(), &stems(&["outer", "inner"])).unwrap();
+    let mut facts = make_facts();
+    let eval = chain.evaluate(&base, &sample_ctx(), &mut facts, ok_next);
+    let EvalOutcome::Plan(plan) = eval.outcome.unwrap() else {
+        panic!("expected accepted plan");
+    };
+    assert_eq!(
+        plan.labels,
+        ["alpha", "beta", "gamma"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    );
+    assert_eq!(plan.notes, vec!["chained"]);
+    assert_eq!(
+        plan.limits,
+        vec![
+            PlanLimit {
+                key: "alpha".to_owned(),
+                max: 2,
+                file: tmp.path().join("inner.js"),
+                reason: Some("inner alpha".to_owned()),
+            },
+            PlanLimit {
+                key: "beta".to_owned(),
+                max: 3,
+                file: tmp.path().join("outer.js"),
+                reason: Some("outer tighter".to_owned()),
+            },
+            PlanLimit {
+                key: "gamma".to_owned(),
+                max: 4,
+                file: tmp.path().join("outer.js"),
+                reason: None,
+            },
+        ]
+    );
+    assert_eq!(
+        plan.plan_json().unwrap()["limits"],
+        json!([
+            { "key": "alpha", "max": 2 },
+            { "key": "beta", "max": 3 },
+            { "key": "gamma", "max": 4 },
+        ])
+    );
+    assert!(matches!(
+        &eval.trace.result,
+        TraceOutcome::Plan { plan: trace_plan }
+            if trace_plan.limits
+                == vec![
+                    TraceLimit { key: "alpha".to_owned(), max: 2 },
+                    TraceLimit { key: "beta".to_owned(), max: 3 },
+                    TraceLimit { key: "gamma".to_owned(), max: 4 },
+                ]
+    ));
+
+    let swallow_chain = Chain::load(tmp.path(), &stems(&["swallow_same_hold"])).unwrap();
+    let mut swallow_facts = make_facts();
+    let swallow_eval = swallow_chain.evaluate(&base, &sample_ctx(), &mut swallow_facts, ok_next);
+    assert!(matches!(
+        swallow_eval.outcome.unwrap(),
+        EvalOutcome::Hold(HoldOutcome { ref key, .. }) if key == "limit:busy"
+    ));
+}
+
+#[test]
+fn limit_helper_records_count_fact_once_and_honors_host_latch_and_fault() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "mixed_touch.js",
+        r#"
+        export default function (req, ctx, next) {
+            let p = next(req);
+            p = limit(p, "first", 5);
+            if (ctx.count("first") !== 2) throw new Error("expected first=2");
+            if (ctx.count("second") !== 1) throw new Error("expected second=1");
+            p = limit(p, "second", 4);
+            p = limit(p, "first", 3);
+            return p;
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "after_latch_cached.js",
+        r#"
+        export default function (req, ctx, next) {
+            const saved = next({ ...req, model: "ok" });
+            if (ctx.count("heavy") !== 0) throw new Error("expected heavy=0");
+            try { next({ ...req, model: "refuse" }); } catch {}
+            return limit(saved, "heavy", 5);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "swallow_fault.js",
+        r#"
+        export default function (req, _ctx, next) {
+            const p = next(req);
+            try { limit(p, "heavy", 2); } catch {}
+            return p;
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "attempt_fault.js",
+        r#"
+        export default function (req, _ctx, next) {
+            attempt(() => limit(next(req), "heavy", 2));
+            return next(req);
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+
+    let mixed_chain = Chain::load(tmp.path(), &stems(&["mixed_touch"])).unwrap();
+    let mut mixed_facts = RecordingFacts::with_count_parts(&[], |key| match key {
+        "first" => Ok(LabelCount {
+            external: 1,
+            earlier_seats: 1,
+        }),
+        "second" => Ok(LabelCount {
+            external: 1,
+            earlier_seats: 0,
+        }),
+        other => Err(format!("unexpected key `{other}`")),
+    });
+    let mixed_eval = mixed_chain.evaluate(&base, &sample_ctx(), &mut mixed_facts, ok_next);
+    assert!(matches!(mixed_eval.outcome.unwrap(), EvalOutcome::Plan(_)));
+    let expected_facts = vec![
+        FactKey::Count {
+            key: "first".to_owned(),
+        },
+        FactKey::Count {
+            key: "second".to_owned(),
+        },
+    ];
+    assert_eq!(mixed_facts.calls, expected_facts);
+    assert_eq!(mixed_eval.trace.facts, expected_facts);
+
+    let after_latch = Chain::load(tmp.path(), &stems(&["after_latch_cached"])).unwrap();
+    let mut latch_facts = RecordingFacts::with_count_parts(&[], |_| {
+        Ok(LabelCount {
+            external: 0,
+            earlier_seats: 0,
+        })
+    });
+    let latch_eval = after_latch.evaluate(&base, &sample_ctx(), &mut latch_facts, |req| {
+        if req.model.as_deref() == Some("refuse") {
+            return Err("refused".to_owned());
+        }
+        ok_next(req)
+    });
+    assert!(matches!(
+        latch_eval.outcome.unwrap(),
+        EvalOutcome::Refusal(_)
+    ));
+
+    for stem in ["swallow_fault", "attempt_fault"] {
+        let fault_chain = Chain::load(tmp.path(), &stems(&[stem])).unwrap();
+        let mut failing =
+            RecordingFacts::with_count_parts(&[], |_| Err("limit census fault".to_owned()));
+        let err = fault_chain
+            .evaluate(&base, &sample_ctx(), &mut failing, ok_next)
+            .outcome
+            .expect_err("host count error in limit must not be catchable");
+        assert!(err.to_string().contains(&format!("{stem}.js")), "{err}");
+        assert!(err.location.is_some(), "expected source location: {err:?}");
+        assert!(err.message.contains("limit census fault"), "{err}");
+    }
+}
+
+#[test]
+fn limit_helper_charges_engine_heap_cap() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "limit_short_reason.js",
+        r#"
+        export default function (req, _ctx, next) {
+            let p = next(req);
+            const reason = "r".repeat(16);
+            for (let i = 0; i < 160; i++) {
+                p = limit(p, "k" + String(i).padStart(4, "0"), 10, { reason });
+            }
+            return p;
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "limit_long_reason.js",
+        r#"
+        export default function (req, _ctx, next) {
+            let p = next(req);
+            const reason = "r".repeat(2048);
+            for (let i = 0; i < 160; i++) {
+                p = limit(p, "k" + String(i).padStart(4, "0"), 10, { reason });
+            }
+            return p;
+        }
+        "#,
+    );
+    let short_chain = Chain::load(tmp.path(), &stems(&["limit_short_reason"])).unwrap();
+    let long_chain = Chain::load(tmp.path(), &stems(&["limit_long_reason"])).unwrap();
+    let base = SeatRequest::for_profile("claude");
+
+    let mut lo = 1usize;
+    let mut hi = Limits::DEFAULT.memory;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let limits = Limits {
+            memory: mid,
+            ..Limits::DEFAULT
+        };
+        if engine::evaluate_chain(&short_chain, &base, &sample_ctx(), &mut (), limits, ok_next)
+            .outcome
+            .is_ok()
+        {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let cap = lo + (256 << 10);
+    let limits = Limits {
+        memory: cap,
+        ..Limits::DEFAULT
+    };
+    engine::evaluate_chain(&short_chain, &base, &sample_ctx(), &mut (), limits, ok_next)
+        .outcome
+        .expect("short-reason limits must fit under baseline cap + 256 KiB");
+    let err = engine::evaluate_chain(&long_chain, &base, &sample_ctx(), &mut (), limits, ok_next)
+        .outcome
+        .expect_err("long-reason limits must exceed cap via host limit byte charge");
+    assert!(err.to_string().contains("limit_long_reason.js"), "{err}");
+    assert!(err.message.contains("memory"), "{err}");
+}
+
+#[test]
+fn limit_helper_skips_reject_and_hold_when_not_enforced_and_accepts_negative_zero() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "reissue.js",
+        r#"
+        export default function (req, ctx, next) {
+            const seen = ctx.count("heavy");
+            let p = limit(next(req), "heavy", 1);
+            p = limit(p, "zero", -0);
+            if (!Object.is(p.limits.find(entry => entry.key === "zero").max, 0)) {
+                throw new Error("negative zero must normalize to +0");
+            }
+            return note(p, `count=${seen}`);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "neg_zero.js",
+        "export default (req, _ctx, next) => limit(next(req), 'zero', -0);\n",
+    );
+
+    let base = SeatRequest::for_profile("claude");
+    let reissue_chain = Chain::load(tmp.path(), &stems(&["reissue"])).unwrap();
+    let mut non_enforced = RecordingFacts::with_count_parts(&[], |key| match key {
+        "heavy" => Ok(LabelCount {
+            external: 2,
+            earlier_seats: 1,
+        }),
+        "zero" => Ok(LabelCount {
+            external: 0,
+            earlier_seats: 0,
+        }),
+        other => Err(format!("unexpected key `{other}`")),
+    })
+    .with_enforce_limits(false);
+    let eval = reissue_chain.evaluate(&base, &sample_ctx(), &mut non_enforced, ok_next);
+    let EvalOutcome::Plan(plan) = eval.outcome.unwrap() else {
+        panic!("non-enforced limit must neither reject nor hold");
+    };
+    assert_eq!(plan.notes, vec!["count=3"]);
+    assert_eq!(
+        plan.labels,
+        ["heavy", "zero"].into_iter().map(str::to_owned).collect()
+    );
+    assert_eq!(
+        plan.limits,
+        vec![
+            PlanLimit {
+                key: "heavy".to_owned(),
+                max: 1,
+                file: tmp.path().join("reissue.js"),
+                reason: None,
+            },
+            PlanLimit {
+                key: "zero".to_owned(),
+                max: 0,
+                file: tmp.path().join("reissue.js"),
+                reason: None,
+            },
+        ]
+    );
+    assert_eq!(
+        non_enforced.calls,
+        vec![
+            FactKey::Count {
+                key: "heavy".to_owned(),
+            },
+            FactKey::Count {
+                key: "zero".to_owned(),
+            },
+        ]
+    );
+
+    let neg_zero_chain = Chain::load(tmp.path(), &stems(&["neg_zero"])).unwrap();
+    let mut enforced = RecordingFacts::with_count_parts(&[], |_| {
+        Ok(LabelCount {
+            external: 0,
+            earlier_seats: 0,
+        })
+    });
+    let neg_zero_eval = neg_zero_chain.evaluate(&base, &sample_ctx(), &mut enforced, ok_next);
+    assert!(matches!(
+        neg_zero_eval.outcome.unwrap(),
+        EvalOutcome::Reject(RejectOutcome { ref reason, .. })
+            if reason == "limit `zero` allows at most 0, but this launch needs at least 1 seat"
+    ));
 }

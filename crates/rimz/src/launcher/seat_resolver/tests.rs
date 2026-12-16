@@ -3868,3 +3868,183 @@ fn resolve_layout_pass_with_chain_counts_earlier_accepted_seats_via_ctx_count() 
         );
     });
 }
+
+#[test]
+fn resolve_layout_pass_with_chain_enforces_limit_across_seats_and_exposes_plan_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo_root = dir.path().join("repo");
+    let config_home = dir.path().join("config-home");
+    let cache_root = dir.path().join(".rimz-test");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    std::fs::create_dir_all(config_home.join("agents")).unwrap();
+    std::fs::create_dir_all(config_home.join("teams")).unwrap();
+    std::fs::create_dir_all(config_home.join("middleware")).unwrap();
+
+    std::fs::write(
+        config_home.join("agents/worker.md"),
+        "---\ndescription: Worker\nharness: claude\n---\nWork.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        config_home.join("teams/duo.md"),
+        "---\ndescription: Duo\nstages: [Plan, Build]\nroles:\n  - role: lead\n    profile: worker\n    owns: [Plan]\n  - role: helper\n    profile: worker\n    owns: [Build]\nleader: lead\nlayout: lead,helper\n---\nDuo.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        config_home.join("middleware/limit_two.js"),
+        r#"
+        export default function (req, ctx, next) {
+            if (ctx.seat.index === 1) {
+                const prior = ctx.launch.seats[0].plan;
+                if (!prior || JSON.stringify(prior.limits) !== JSON.stringify([{ key: "heavy", max: 2 }])) {
+                    throw new Error("expected seat 0 plan.limits, got " + JSON.stringify(prior && prior.limits));
+                }
+            }
+            return limit(next(req), "heavy", 2);
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        config_home.join("middleware/limit_one.js"),
+        r#"
+        export default function (req, _ctx, next) {
+            return limit(next(req), "heavy", 1);
+        }
+        "#,
+    )
+    .unwrap();
+
+    let mut frame_env = crate::utils::env::snapshot();
+    frame_env.insert("HOME".to_owned(), dir.path().to_string_lossy().into_owned());
+    frame_env.insert(
+        "RIMZ_HOME".to_owned(),
+        config_home.to_string_lossy().into_owned(),
+    );
+    frame_env.insert(
+        "XDG_STATE_HOME".to_owned(),
+        dir.path().join("xdg-state").to_string_lossy().into_owned(),
+    );
+    frame_env.insert(
+        "XDG_CACHE_HOME".to_owned(),
+        dir.path().join("xdg-cache").to_string_lossy().into_owned(),
+    );
+    crate::utils::env::with_frame(frame_env, repo_root.clone(), || {
+        let workspace = crate::workspace::WorkspaceResolver::resolve(&repo_root, None).unwrap();
+        let id = crate::WorkspaceId::from_project_root(&workspace.project_root);
+        let runtime = RuntimePaths::under(id.clone(), &cache_root).unwrap();
+        let state = StatePaths::under(id, &cache_root).unwrap();
+        let now = Timestamp::from_millisecond(1_700_000_000_000).unwrap();
+        let origin = super::super::middleware::LaunchOriginContext::resolve(
+            super::super::Starter::Human,
+            None,
+            None,
+            None,
+            false,
+            false,
+        );
+        let knobs = LaunchKnobs::default();
+        let request = SeatRequest::for_profile("duo");
+        let pass_request = LayoutPassRequest {
+            seat: &request,
+            knobs: &knobs,
+            scope: ProfileScope::Agents,
+            prompt: None,
+            budget: None,
+            lane: None,
+            enforce_name_cardinality: false,
+            embedded: EmbeddedAdmission::None,
+            teams_scene: false,
+            one_seat: false,
+            single_agent_only: false,
+            call: None,
+            leader_default_mode: None,
+            disallow_team: false,
+        };
+
+        let run_with_stem = |stem: &str| {
+            let machine = MachineConfig::parse_text(
+                &config_home.join("config.toml"),
+                &format!("[middleware]\nlaunch = [\"{stem}\"]\n"),
+                &config_home,
+            )
+            .unwrap();
+            let effective = crate::config::effective::load_with_roots(
+                &machine,
+                &workspace.project_root,
+                &config_home,
+            )
+            .unwrap();
+            let facts =
+                ResolveFacts::read(&runtime, &state, &workspace.project_root, &machine, now);
+            let chain = crate::harness::middleware::Chain::load(
+                &config_home.join("middleware"),
+                &machine.middleware.launch,
+            )
+            .unwrap();
+            let ctx_input = super::super::middleware::build_launch_ctx_input(
+                &chain,
+                super::super::middleware::LaunchCtxParams {
+                    origin: &origin,
+                    caller: None,
+                    paths: super::super::middleware::LaunchCtxPaths::Pending {
+                        cwd: Some(&repo_root),
+                        workspace: &workspace,
+                        worktree_config: &machine.agents.worktree,
+                        worktree_name: None,
+                    },
+                    facts: super::super::middleware::LaunchFactScope {
+                        runtime: &runtime,
+                        state: &state,
+                        workspace: &workspace,
+                        machine: &machine,
+                    },
+                    fact_memo: None,
+                    now,
+                    context_override: None,
+                    exclude_launch: None,
+                },
+            )
+            .unwrap();
+            resolve_layout_pass_with_chain(
+                &pass_request,
+                None,
+                &machine,
+                &effective,
+                &facts,
+                &chain,
+                ctx_input.as_ref(),
+            )
+        };
+
+        let LayoutPassOutcome::Ready(pass) = run_with_stem("limit_two")
+            .unwrap_or_else(|err| panic!("duo limit_two failed: {:#}", err.error))
+        else {
+            panic!("unexpected hold for limit_two");
+        };
+        let expected_labels: std::collections::BTreeSet<String> =
+            ["heavy"].into_iter().map(str::to_owned).collect();
+        assert_eq!(pass.seats[0].cell.launch.labels, expected_labels);
+        assert_eq!(pass.seats[1].cell.launch.labels, expected_labels);
+
+        let err = match run_with_stem("limit_one") {
+            Err(err) => err,
+            Ok(_) => panic!("duo limit_one must reject on seat 1"),
+        };
+        let mw_err = err
+            .error
+            .source
+            .downcast_ref::<super::super::middleware::MiddlewareError>()
+            .expect("expected MiddlewareError::Reject");
+        assert!(
+            matches!(
+                mw_err,
+                super::super::middleware::MiddlewareError::Reject { reason, fixes, .. }
+                    if reason.contains("at most 1")
+                        && reason.contains("at least 2")
+                        && fixes.iter().any(|fix| fix.contains("limit_one.js") && fix.contains("heavy"))
+            ),
+            "unexpected reject error: {mw_err:?}"
+        );
+    });
+}

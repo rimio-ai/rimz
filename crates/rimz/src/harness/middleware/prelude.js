@@ -9,14 +9,19 @@
   const NativeString = String
   const { get: mapGet, set: mapSet, has: mapHas } = NativeMap.prototype
   const { isArray } = NativeArray
+  const { isInteger } = Number
   const {
     freeze,
     isFrozen,
     getOwnPropertyNames,
     getOwnPropertyDescriptor,
+    getPrototypeOf,
     defineProperty,
     keys: objectKeys,
   } = Object
+  const NativeObjectPrototype = Object.prototype
+  const { hasOwnProperty: hasOwn } = NativeObjectPrototype
+  const MAX_LIMIT = 4294967295
   const { stringify: jsonStringify } = JSON
   const { trim, startsWith, slice } = NativeString.prototype
 
@@ -362,6 +367,61 @@
     return makePlan(invId, res.planId, res.plan)
   }
 
+  function limit(plan, key, max, options) {
+    if (typeof key !== 'string') {
+      throw new NativeTypeError('`limit` key must be a string')
+    }
+    if (typeof max !== 'number' || !isInteger(max) || max < 0 || max > MAX_LIMIT) {
+      throw new NativeTypeError('`limit` max must be an integer between 0 and 4294967295')
+    }
+    let reason = null
+    if (options !== undefined) {
+      if (options === null || typeof options !== 'object' || isArray(options)) {
+        throw new NativeTypeError('`limit` options must be a plain object `{ reason }`')
+      }
+      const optionsProto = getPrototypeOf(options)
+      if (optionsProto !== null && optionsProto !== NativeObjectPrototype) {
+        throw new NativeTypeError('`limit` options must be a plain object `{ reason }`')
+      }
+      const ks = objectKeys(options)
+      for (let i = 0; i < ks.length; i++) {
+        if (ks[i] !== 'reason') {
+          throw new NativeTypeError(`\`limit\` received unknown option \`${ks[i]}\``)
+        }
+      }
+      if (apply(hasOwn, options, ['reason'])) {
+        const rawReason = options.reason
+        if (rawReason !== undefined) {
+          if (!isNonEmptyString(rawReason)) {
+            throw new NativeTypeError('`limit` option `reason` must be a non-empty string')
+          }
+          reason = rawReason
+        }
+      }
+    }
+    const invId = host.currentInvocation()
+    if (invId === 0) {
+      throw new NativeError('`limit` can only be called inside a middleware')
+    }
+    const meta = apply(mapGet, planMeta, [plan])
+    if (meta === undefined) {
+      throw new NativeTypeError('`limit` expects a plan returned by `next`')
+    }
+    if (meta.invocationId !== invId) {
+      throw new NativeError('`limit` cannot limit a plan from another invocation')
+    }
+    const res = host.addLimit(invId, meta.planId, key, max, reason)
+    if (res.status === 'fault') {
+      if (res.needsStack) {
+        host.attachFaultStack((new NativeError()).stack || '')
+      }
+      throw FAULT_SENTINEL
+    }
+    if (res.status === 'latched') throw OUTCOME_SENTINEL
+    if (res.status === 'type_error') throw new NativeTypeError(res.message)
+    return makePlan(invId, res.planId, res.plan)
+  }
+
   function log() {
     let line = ''
     for (let i = 0; i < arguments.length; i++) {
@@ -435,6 +495,7 @@
   defineProperty(globalThis, 'hold', hidden(hold))
   defineProperty(globalThis, 'note', hidden(note))
   defineProperty(globalThis, 'label', hidden(label))
+  defineProperty(globalThis, 'limit', hidden(limit))
   defineProperty(globalThis, 'log', hidden(log))
   defineProperty(globalThis, 'attempt', hidden(attempt))
 

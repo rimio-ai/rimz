@@ -320,10 +320,40 @@ impl FactKey {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LabelCount {
+    pub external: usize,
+    pub earlier_seats: usize,
+}
+
+impl LabelCount {
+    pub const fn total(self) -> usize {
+        self.external.saturating_add(self.earlier_seats)
+    }
+}
+
 pub trait FactReader {
     fn properties(&self) -> &'static [&'static str];
 
     fn read(&mut self, fact: &FactKey) -> Result<(FactKey, Value), String>;
+
+    fn read_count(&mut self, key: &str) -> Result<LabelCount, String> {
+        let (_, value) = self.read(&FactKey::Count {
+            key: key.to_owned(),
+        })?;
+        let external = value
+            .as_u64()
+            .and_then(|count| usize::try_from(count).ok())
+            .ok_or_else(|| format!("invalid count value for `{key}`"))?;
+        Ok(LabelCount {
+            external,
+            earlier_seats: 0,
+        })
+    }
+
+    fn enforce_limits(&self) -> bool {
+        true
+    }
 }
 
 impl FactReader for () {
@@ -373,6 +403,30 @@ pub(crate) fn validate_label_key(key: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanLimit {
+    pub key: String,
+    pub max: u32,
+    pub file: PathBuf,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceLimit {
+    pub key: String,
+    pub max: u32,
+}
+
+fn trace_limits(limits: &[PlanLimit]) -> Vec<TraceLimit> {
+    limits
+        .iter()
+        .map(|limit| TraceLimit {
+            key: limit.key.clone(),
+            max: limit.max,
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TracePlan {
     pub request: SeatRequest,
@@ -382,6 +436,8 @@ pub struct TracePlan {
     pub notes: Vec<String>,
     #[serde(default)]
     pub labels: BTreeSet<String>,
+    #[serde(default)]
+    pub limits: Vec<TraceLimit>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -453,11 +509,19 @@ pub struct AcceptedPlan<H> {
     pub fields: PlanFields,
     pub notes: Vec<String>,
     pub labels: BTreeSet<String>,
+    pub limits: Vec<PlanLimit>,
 }
 
 impl<H> AcceptedPlan<H> {
     pub fn plan_json(&self) -> Result<Value, String> {
-        build_plan_json(&self.request, &self.fields, &self.notes, &self.labels)
+        let limits = trace_limits(&self.limits);
+        build_plan_json(
+            &self.request,
+            &self.fields,
+            &self.notes,
+            &self.labels,
+            &limits,
+        )
     }
 }
 
@@ -613,6 +677,7 @@ fn build_plan_json(
     fields: &PlanFields,
     notes: &[String],
     labels: &BTreeSet<String>,
+    limits: &[TraceLimit],
 ) -> Result<Value, String> {
     #[derive(Serialize)]
     struct PlanView<'a> {
@@ -621,12 +686,14 @@ fn build_plan_json(
         fields: &'a PlanFields,
         notes: &'a [String],
         labels: &'a BTreeSet<String>,
+        limits: &'a [TraceLimit],
     }
     serde_json::to_value(PlanView {
         request,
         fields,
         notes,
         labels,
+        limits,
     })
     .map_err(|err| err.to_string())
 }

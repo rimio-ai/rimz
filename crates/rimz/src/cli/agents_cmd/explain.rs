@@ -2060,6 +2060,10 @@ fn format_trace_plan(plan: &rimz::harness::middleware::TracePlan) -> String {
         let labels = serde_json::to_string(&plan.labels).unwrap_or_else(|_| "[]".to_owned());
         parts.push(format!("labels: {labels}"));
     }
+    if !plan.limits.is_empty() {
+        let limits = serde_json::to_string(&plan.limits).unwrap_or_else(|_| "[]".to_owned());
+        parts.push(format!("limits: {limits}"));
+    }
     format!("plan: {} ({})", fields.kind, parts.join(", "))
 }
 
@@ -2258,22 +2262,52 @@ mod tests {
             fields: fields.clone(),
             notes: Vec::new(),
             labels: BTreeSet::new(),
+            limits: Vec::new(),
         };
         assert!(!format_trace_plan(&plain).contains("labels:"));
+        assert!(!format_trace_plan(&plain).contains("limits:"));
 
         let labeled = rimz::harness::middleware::TracePlan {
             request: rimz::harness::seat::SeatRequest::for_profile("worker"),
-            fields,
+            fields: fields.clone(),
             notes: Vec::new(),
             labels: ["heavy", "acct:work"]
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
+            limits: Vec::new(),
         };
         let rendered = format_trace_plan(&labeled);
         assert!(
             rendered.contains(r#"labels: ["acct:work","heavy"]"#),
             "expected labels in trace plan: {rendered}"
+        );
+        assert!(!rendered.contains("limits:"), "{rendered}");
+
+        let limited = rimz::harness::middleware::TracePlan {
+            request: rimz::harness::seat::SeatRequest::for_profile("worker"),
+            fields,
+            notes: Vec::new(),
+            labels: ["acct:work", "heavy"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            limits: vec![
+                rimz::harness::middleware::TraceLimit {
+                    key: "acct:work".to_owned(),
+                    max: 2,
+                },
+                rimz::harness::middleware::TraceLimit {
+                    key: "heavy".to_owned(),
+                    max: 4,
+                },
+            ],
+        };
+        let rendered_limited = format_trace_plan(&limited);
+        assert!(
+            rendered_limited
+                .contains(r#"limits: [{"key":"acct:work","max":2},{"key":"heavy","max":4}]"#),
+            "expected limits in trace plan: {rendered_limited}"
         );
     }
 

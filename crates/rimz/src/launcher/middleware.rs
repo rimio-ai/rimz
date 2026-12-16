@@ -19,9 +19,9 @@ use crate::config::tiers::TierWalkPass;
 use crate::config::{MachineConfig, MiddlewareConfig, WorktreeConfig};
 use crate::harness::ancestry;
 use crate::harness::middleware::{
-    Chain, ChainError, EvalOutcome, EvalTrace, FactKey, FactReader, HoldOutcome, MiddlewareChange,
-    PlanFields, PlanPass, PlanPassReason, PlanReadiness, PlanUnavailableReason, PlanUnknownReason,
-    RejectOutcome, RequestField, ResolvedPlan, changed_fields,
+    Chain, ChainError, EvalOutcome, EvalTrace, FactKey, FactReader, HoldOutcome, LabelCount,
+    MiddlewareChange, PlanFields, PlanPass, PlanPassReason, PlanReadiness, PlanUnavailableReason,
+    PlanUnknownReason, RejectOutcome, RequestField, ResolvedPlan, changed_fields,
 };
 use crate::harness::seat::SeatRequest;
 
@@ -749,28 +749,6 @@ impl<'a> LaunchFactReader<'a> {
             },
         ))
     }
-
-    fn read_count(&mut self, raw_key: &str) -> std::result::Result<(FactKey, Value), String> {
-        crate::harness::middleware::validate_label_key(raw_key)?;
-        let fact = FactKey::Count {
-            key: raw_key.to_owned(),
-        };
-        let external = if let Some(overridden) = self
-            .overrides
-            .and_then(|overrides| overrides.lookup_count(raw_key))
-        {
-            overridden
-        } else {
-            let mut memo = self.memo.borrow_mut();
-            let census = memo
-                .label_census
-                .get_or_insert_with(|| self.machine_host.label_census(self.exclude_launch));
-            census.count(raw_key)
-        };
-        let intra = self.memo.borrow().accepted_label_count(raw_key);
-        let total = external.saturating_add(intra);
-        Ok((fact, Value::from(total)))
-    }
 }
 
 impl FactReader for LaunchFactReader<'_> {
@@ -798,8 +776,35 @@ impl FactReader for LaunchFactReader<'_> {
                 provider,
                 account,
             } => self.read_reading(key, provider.as_deref(), account.as_deref()),
-            FactKey::Count { key } => self.read_count(key),
+            FactKey::Count { key } => {
+                let count = self.read_count(key)?;
+                Ok((
+                    FactKey::Count { key: key.clone() },
+                    Value::from(count.total()),
+                ))
+            }
         }
+    }
+
+    fn read_count(&mut self, raw_key: &str) -> std::result::Result<LabelCount, String> {
+        crate::harness::middleware::validate_label_key(raw_key)?;
+        let external = if let Some(overridden) = self
+            .overrides
+            .and_then(|overrides| overrides.lookup_count(raw_key))
+        {
+            overridden
+        } else {
+            let mut memo = self.memo.borrow_mut();
+            let census = memo
+                .label_census
+                .get_or_insert_with(|| self.machine_host.label_census(self.exclude_launch));
+            census.count(raw_key)
+        };
+        let earlier_seats = self.memo.borrow().accepted_label_count(raw_key);
+        Ok(LabelCount {
+            external,
+            earlier_seats,
+        })
     }
 }
 

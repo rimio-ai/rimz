@@ -20631,3 +20631,146 @@ fn explain_context_counts_overrides_live_census_and_refuses_invalid_counts() {
         );
     }
 }
+
+#[test]
+fn explain_limit_renders_plan_limits_and_evaluates_hold_and_reject_with_context_counts() {
+    let env = Env::new();
+    assert!(init_launch_repo(&env.project_root));
+    let rimz_home = env.rimz_home();
+    let mw_dir = rimz_home.join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude\ntools: []",
+        "Work.",
+    );
+    std::fs::write(
+        mw_dir.join("limit_gate.js"),
+        r#"
+        export default function (req, _ctx, next) {
+            let p = next(req);
+            p = limit(p, "heavy", 2);
+            p = limit(p, "acct:work", 4);
+            return p;
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("limit_zero.js"),
+        "export default (req, _ctx, next) => limit(next(req), 'heavy', 0);\n",
+    )
+    .unwrap();
+    std::fs::write(
+        rimz_home.join("config.toml"),
+        "[agents]\nisolation = \"host\"\n[middleware]\nlaunch = [\"limit_gate\"]\n",
+    )
+    .unwrap();
+
+    let text_out = String::from_utf8(
+        env.rimz()
+            .args([
+                "agents",
+                "explain",
+                "worker",
+                "--context",
+                r#"{"counts":{"heavy":1,"acct:work":0}}"#,
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        text_out.contains(r#"limits: [{"key":"acct:work","max":4},{"key":"heavy","max":2}]"#),
+        "explain text must render plan limits:\n{text_out}"
+    );
+    assert!(
+        text_out.contains(r#"ctx.count("heavy")"#)
+            && text_out.contains(r#"ctx.count("acct:work")"#),
+        "explain text must render count facts:\n{text_out}"
+    );
+
+    let json_out: serde_json::Value = serde_json::from_slice(
+        &env.rimz()
+            .args([
+                "agents",
+                "explain",
+                "worker",
+                "--json",
+                "--context",
+                r#"{"counts":{"heavy":1,"acct:work":0}}"#,
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(
+        json_out["labels"],
+        serde_json::json!(["acct:work", "heavy"])
+    );
+    assert_eq!(
+        json_out["middleware"]["result"]["plan"]["limits"],
+        serde_json::json!([
+            { "key": "acct:work", "max": 4 },
+            { "key": "heavy", "max": 2 },
+        ])
+    );
+
+    let held = env
+        .rimz()
+        .args([
+            "agents",
+            "explain",
+            "worker",
+            "--json",
+            "--context",
+            r#"{"counts":{"heavy":2}}"#,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        held.status.code(),
+        Some(122),
+        "held explain must exit 122, stderr: {}",
+        String::from_utf8_lossy(&held.stderr)
+    );
+    let held_json: serde_json::Value = serde_json::from_slice(&held.stdout).unwrap();
+    assert_eq!(held_json["middleware"]["result"]["kind"], "hold");
+    assert_eq!(held_json["middleware"]["result"]["key"], "limit:heavy");
+    assert_eq!(
+        held_json["middleware"]["result"]["reason"],
+        "limit `heavy` reached (2/2 running)"
+    );
+
+    std::fs::write(
+        rimz_home.join("config.toml"),
+        "[agents]\nisolation = \"host\"\n[middleware]\nlaunch = [\"limit_zero\"]\n",
+    )
+    .unwrap();
+    let rejected = env
+        .rimz()
+        .args(["agents", "explain", "worker", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        rejected.status.code(),
+        Some(122),
+        "rejected explain must exit 122, stderr: {}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    let rejected_json: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    assert_eq!(rejected_json["middleware"]["result"]["kind"], "reject");
+    assert!(
+        rejected_json["middleware"]["result"]["fixes"][0]
+            .as_str()
+            .is_some_and(|fix| fix.contains("limit_zero.js") && fix.contains("heavy")),
+        "expected U1 fix in rejected explain: {rejected_json}"
+    );
+}
