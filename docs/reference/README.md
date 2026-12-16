@@ -46,7 +46,7 @@ To find a command's page by its name, use the command map in [cli.md](./cli.md).
 | Page | What it covers |
 | --- | --- |
 | [definitions.md](./definitions.md) | Machine Markdown definitions: trees and tiers, workflow-embedded definitions, frontmatter keys, inheritance chains, harness bases, traits, tools, delegation and skills, teams and seats, stages, signals, compaction and keep-warm, validation, and moving existing configuration. |
-| [middleware.md](./middleware.md) | Machine-local JavaScript launch middleware: file loading, signature and globals (`attempt`, `reject`, `hold`, `note`, `log`), request, plan, and context objects, composition, purity, limits, and results. |
+| [middleware.md](./middleware.md) | Machine-local JavaScript launch middleware: file loading, signature and globals (`attempt`, `reject`, `hold`, `note`, `label`, `log`), request, plan, and context objects, composition, purity, limits, and results. |
 | [agent-support.md](./agent-support.md) | Every built-in adapter: `rimz coverage`, the six capabilities and the compatibility matrix, per-agent notes, config homes and skill roots, launch flags (provider-session resume, permission modes, model and effort, fast mode, prompt replacement, message keys, auto-compaction), the wiring matrix, the lifecycle hook surface, and each agent's mapping page. |
 | [agent-plugins.md](./agent-plugins.md) | External agent plugins, an early and unstable surface: registering and checking a bundle, the bundle layout and manifest, the canonical event envelope, the shim contract, probe contracts, coverage and doctor, and the protocol version. |
 
