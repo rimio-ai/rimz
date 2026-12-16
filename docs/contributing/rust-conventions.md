@@ -267,6 +267,7 @@ Each kind of test has its own rules.
 - Use `insta::assert_snapshot!` for every protocol stdout (CLI, hook, `--json` events), failure shapes included.
 - For a clap command or flag change, include `cargo xtask test --name cli_surface_is_stable` in the focused pass. A new or renamed `rimz agents` subcommand, hidden ones included, also joins the non-launch verbs of `crates/rimz/src/pane.rs::command_is_launch_chrome`; run `cargo xtask test -E 'test(/cli_surface_is_stable|launch_chrome/)'`.
 - For a changed one-line doc on a top-level command (its `Subcmd` variant in `crates/rimz/src/cli/mod.rs`), include `cargo xtask test --name top_level_command_lines_fit_eighty_column_help`: it caps each line of the grouped help at 80 columns.
+- For a changed one-line doc on any subcommand, include `cargo xtask test --name cli::palette::tests::snapshots::fixture_buffer_snapshots`: the palette's command fixtures filter and count commands by that text, so a reworded doc can add or drop a snapshot row.
 - Normalize UUIDs, timestamps, absolute paths, and other transient identifiers at the assertion boundary before the snapshot. Snapshot churn from a transient ID is a bug in the test helper, fixed in its normalization.
 - A shared helper is for normalization that several suites need.
 - Sidebar render tests draw through a `vt100::Parser`-backed ratatui backend and snapshot the screen contents, never widget internals.
