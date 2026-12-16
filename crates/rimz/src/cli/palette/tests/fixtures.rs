@@ -645,6 +645,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_commands_act_running,
     },
     PaletteFixture {
+        name: "commands.prefix-switch",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_commands_prefix_switch,
+    },
+    PaletteFixture {
         name: "output.done",
         sizes: &[FixtureSize::L],
         isolated_home: false,
@@ -4913,6 +4919,17 @@ fn build_commands_no_match() -> PaletteState {
         fixture_commands_keymap(),
     );
     type_chars(&mut state, "zzqxy");
+    state
+}
+
+fn build_commands_prefix_switch() -> PaletteState {
+    let now = inbox_fixture_now();
+    let keymap = fixture_commands_keymap();
+    let mut state = commands_state_m5(Some(pane(2)), fixture_command_history(now), keymap.clone());
+    state.with_keys_data(KeysData::new(keymap, SidebarKeymap::default(), Vec::new()));
+    type_chars(&mut state, "?");
+    assert_eq!(state.mode(), Mode::Keys);
+    assert_eq!(state.query, "?");
     state
 }
 
