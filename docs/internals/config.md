@@ -10,7 +10,7 @@ Effective launch configuration in `crates/rimz/src/config/effective.rs::load_wit
 
 ## Loaders and health checks
 
-Runtime entry points call `crates/rimz/src/config.rs::MachineConfig::load_lenient`, which degrades unreadable or malformed `config.toml`, `theme.toml`, and `loop.toml` to built-in defaults with `crates/rimz/src/config.rs::ConfigNotices` while keeping valid Markdown definitions alongside definition failures ([configuration.md § When a file is broken](../guide/configuration.md#when-a-file-is-broken)); paths that act on machine policy (such as launch, worktree creation, room account resolution other than a default pin, and automatic GC) call `crates/rimz/src/config.rs::MachineConfig::require_readable_core` or `crates/rimz/src/config.rs::MachineConfig::require_readable_core_for_launch` so an unreadable core file refuses them.
+Runtime entry points call `crates/rimz/src/config.rs::MachineConfig::load_lenient`, which degrades unreadable or malformed `config.toml`, `theme.toml`, and `loop.toml` to built-in defaults with `crates/rimz/src/config.rs::ConfigNotices` while keeping valid Markdown definitions alongside definition failures ([configuration.md § When a file is broken](../guide/configuration.md#when-a-file-is-broken)); paths that act on machine policy (such as launch, worktree creation, room account resolution other than a default pin, delayed auto-approve presses, and automatic GC) call `crates/rimz/src/config.rs::MachineConfig::require_readable_core` or `crates/rimz/src/config.rs::MachineConfig::require_readable_core_for_launch` so an unreadable core file refuses them.
 
 Callers that must refuse a broken core or loop file use strict `crates/rimz/src/config.rs::MachineConfig::load` or `crates/rimz/src/config.rs::MachineConfig::load_with_agent_spec_sources`, which still recover `theme.toml` leniently ([theme.md § 1. Pick the raw palette](./theme.md#1-pick-the-raw-palette)).
 
@@ -48,7 +48,7 @@ Accepted gap: `crates/rimz/src/config.rs::STABLE_READ_QUIET` relies on mtime qui
 
 ## At-use validation
 
-Fields whose typo should fail only the feature that reads them are stored raw and validated at use, such as `crates/rimz/src/config/agents.rs::AgentsConfig::startup_relaunch_wait`, `crates/rimz/src/config/agents.rs::HibernateConfig::swap_schedule` and `unload_after`, `crates/rimz/src/config/agents.rs::SubagentsConfig::linger`, `agents.shell` (validated by `crates/rimz/src/harness/launch.rs::resolve_agent_shell`), and the subagent deadline strings parsed in `crates/rimz/src/launcher/supervised.rs::resolve_deadline_ladder`.
+Fields whose typo should fail only the feature that reads them are stored raw and validated at use, such as `crates/rimz/src/config/agents.rs::AgentsConfig::startup_relaunch_wait`, `crates/rimz/src/config/agents.rs::AgentsConfig::auto_approve_delay`, `crates/rimz/src/config/agents.rs::HibernateConfig::swap_schedule` and `unload_after`, `crates/rimz/src/config/agents.rs::SubagentsConfig::linger`, `agents.shell` (validated by `crates/rimz/src/harness/launch.rs::resolve_agent_shell`), and the subagent deadline strings parsed in `crates/rimz/src/launcher/supervised.rs::resolve_deadline_ladder`.
 
 Rejecting any of these during TOML deserialization would fail the whole `config.toml` parse under `crates/rimz/src/config.rs::MachineConfig::load_lenient`, resetting every `config.toml` setting to built-in defaults and recording an unreadable-file notice that blocks `crates/rimz/src/config.rs::MachineConfig::require_readable_core` callers.
 
