@@ -12,9 +12,9 @@ expression: buffer_text(&buffer)
   pane capture         Print what a pane shows right now  │ ───────────────────────────────────────
   agents compact       Compact an agent's context at it…  │   reference @level-kernel#root · claude
 ▶ agents restart       Stop an agent and relaunch it in…  │             ⢿ working
-  agents stop          Stop a supervised run or close a…  │   flags     none of 2 set
- RECENT                                                   │   filter    default
-  worktree list        List RimZ-owned worktrees          │   account   default
+  agents stop          Stop a supervised run or close a…  │   filter    default
+ RECENT                                                   │   account   default
+  worktree list        List RimZ-owned worktrees          │   flags     none of 2 set
   stats --window week  Spend, token activity, and agent…  │ ───────────────────────────────────────
   doctor               Environment and backend report     │   then      Replaces @level-kernel's
  SETTINGS                                                 │             process in its pane and

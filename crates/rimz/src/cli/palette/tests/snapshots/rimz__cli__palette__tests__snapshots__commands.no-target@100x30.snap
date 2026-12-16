@@ -8,8 +8,8 @@ expression: buffer_text(&buffer)
  RECENT                                                   │ doctor
   worktree list        List RimZ-owned worktrees          │ Environment and backend report
   stats --window week  Spend, token activity, and agent…  │ ───────────────────────────────────────
-▶ doctor               Environment and backend report     │   flags   none of 4 set
- SETTINGS                                                 │   output  default
+▶ doctor               Environment and backend report     │   output  default
+ SETTINGS                                                 │   flags   none of 4 set
   Theme                TokyoNight Night · default         │ ───────────────────────────────────────
   Theme style          default                            │   then    shows its output here; esc
   Colour depth         auto · default                     │           returns to this list

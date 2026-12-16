@@ -10,8 +10,8 @@ expression: buffer_text(&buffer)
   web status           Show whether the browser daemons…  │ subagent breakdowns
   web start            Start the writable browser daemon  │ ───────────────────────────────────────
   lsp status           Inspect a shared server and its …  │   window  week                  ← today
-  Room style           native · default                   │   flags   none of 9 set
-  Theme style          default                            │   limit   50
+  Room style           native · default                   │   limit   50
+  Theme style          default                            │   flags   none of 9 set
   trust status         Show the trust state for the cur…  │ ───────────────────────────────────────
   worktree status      Print checkout, forge, PR, and C…  │   then    shows its output here; esc
   loop timer status    Show whether the timer is instal…  │           returns to this list

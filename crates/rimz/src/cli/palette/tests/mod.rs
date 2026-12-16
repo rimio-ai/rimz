@@ -34255,7 +34255,19 @@ fn commands_forms_and_pickers_cover_domains_and_rewrite_query() {
         state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10),
         KeyOutcome::Continue
     );
-    assert!(state.command_field().is_some());
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&super::command_form::CommandFormFieldId::Arg(
+            "window".to_owned()
+        ))
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(state.command_field().is_none());
+    assert_eq!(
+        state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10),
+        KeyOutcome::Continue
+    );
     assert_eq!(
         state.command_field().map(|f| &f.field_id),
         Some(&super::command_form::CommandFormFieldId::Flags)
@@ -34392,6 +34404,239 @@ fn commands_forms_and_pickers_cover_domains_and_rewrite_query() {
         assert!(off_args.iter().any(|a| a == &format!("--no-{long}")));
         assert_eq!(def_args, entry.path);
     }
+}
+
+#[test]
+fn commands_argument_block_order_places_flags_after_inline_unset_options_and_before_more_options() {
+    use super::command_form::{CommandFormFieldId, build_command_form};
+    use super::mouse::FormRowTarget;
+
+    let stats_entry = crate::cli::catalog::catalog()
+        .lookup(&["stats"])
+        .expect("stats entry");
+    let stats_form = build_command_form(stats_entry, &stats_entry.path, None, 4);
+    assert_eq!(
+        stats_form.field_ids(),
+        vec![
+            CommandFormFieldId::Arg("window".to_owned()),
+            CommandFormFieldId::Arg("limit".to_owned()),
+            CommandFormFieldId::Flags,
+        ],
+        "stats must place inline unset options before flags"
+    );
+
+    let doctor_entry = crate::cli::catalog::catalog()
+        .lookup(&["doctor"])
+        .expect("doctor entry");
+    let doctor_form = build_command_form(doctor_entry, &doctor_entry.path, None, 4);
+    assert_eq!(
+        doctor_form.field_ids(),
+        vec![
+            CommandFormFieldId::Arg("output".to_owned()),
+            CommandFormFieldId::Flags,
+        ],
+        "doctor must place inline unset output before flags"
+    );
+
+    let loop_add_entry = crate::cli::catalog::catalog()
+        .lookup(&["loop", "add"])
+        .expect("loop add entry");
+    let loop_add_args = vec![
+        "loop".to_owned(),
+        "add".to_owned(),
+        "--at".to_owned(),
+        "30m".to_owned(),
+    ];
+    let loop_add_form = build_command_form(loop_add_entry, &loop_add_args, None, 4);
+    let loop_ids = loop_add_form.field_ids();
+    let flags_pos = loop_ids
+        .iter()
+        .position(|id| *id == CommandFormFieldId::Flags)
+        .expect("loop add flags row");
+    let more_pos = loop_ids
+        .iter()
+        .position(|id| *id == CommandFormFieldId::MoreOptions)
+        .expect("loop add + option row");
+    let at_pos = loop_ids
+        .iter()
+        .position(|id| *id == CommandFormFieldId::Arg("at".to_owned()))
+        .expect("loop add set --at row");
+    assert_eq!(
+        more_pos,
+        loop_ids.len() - 1,
+        "+ option must be the last row when hidden options exist: {loop_ids:?}"
+    );
+    assert_eq!(
+        flags_pos + 1,
+        more_pos,
+        "flags must immediately precede + option after inline unset options: {loop_ids:?}"
+    );
+    assert!(
+        flags_pos >= at_pos + 5,
+        "up to four inline unset options must sit between set --at and flags: {loop_ids:?}"
+    );
+
+    let mut state = PaletteState::new(Mode::Commands, Some(pane(1)), "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.refresh(cards(), true);
+    state.set_query(">stats".to_owned());
+
+    let buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let hits: Vec<FormRowTarget> = state
+        .frame_hits()
+        .form_rows
+        .iter()
+        .map(|row| row.target.clone())
+        .collect();
+    assert_eq!(
+        hits,
+        vec![
+            FormRowTarget::CommandField(CommandFormFieldId::Arg("window".to_owned())),
+            FormRowTarget::CommandField(CommandFormFieldId::Arg("limit".to_owned())),
+            FormRowTarget::CommandField(CommandFormFieldId::Flags),
+        ],
+        "Commands details click targets must match form row order"
+    );
+    let rows_y: Vec<u16> = state
+        .frame_hits()
+        .form_rows
+        .iter()
+        .map(|row| row.rows.start)
+        .collect();
+    assert!(rows_y.windows(2).all(|pair| pair[0] < pair[1]));
+    let screen = fixtures::buffer_text(&buf);
+    let win_idx = screen.find("window").expect("window row in details");
+    let lim_idx = screen.find("limit").expect("limit row in details");
+    let flg_idx = screen.find("flags").expect("flags row in details");
+    assert!(win_idx < lim_idx && lim_idx < flg_idx, "{screen}");
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&CommandFormFieldId::Arg("window".to_owned()))
+    );
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&CommandFormFieldId::Arg("limit".to_owned()))
+    );
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&CommandFormFieldId::Flags)
+    );
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&CommandFormFieldId::Arg("window".to_owned()))
+    );
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&CommandFormFieldId::Flags)
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.set_query(">stats -n 25".to_owned());
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&CommandFormFieldId::Arg("limit".to_owned()))
+    );
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&CommandFormFieldId::Arg("window".to_owned()))
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.set_query(">stats --refresh".to_owned());
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&CommandFormFieldId::Arg("window".to_owned()))
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.set_query(">loop add".to_owned());
+    let la_idx = state
+        .entries()
+        .iter()
+        .position(|e| e.label == "loop add")
+        .expect("loop add row");
+    state.selected = la_idx;
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&CommandFormFieldId::MoreOptions),
+        "Shift-Tab on loop add must open + option (the last field)"
+    );
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&CommandFormFieldId::Flags),
+        "Shift-Tab from + option must step back to flags"
+    );
+
+    let base_loop_form = build_command_form(loop_add_entry, &loop_add_entry.path, None, 4);
+    let overflow_arg = base_loop_form
+        .hidden_options
+        .first()
+        .expect("loop add hidden option")
+        .clone();
+    let overflow_id = CommandFormFieldId::Arg(overflow_arg);
+    let with_overflow =
+        build_command_form(loop_add_entry, &loop_add_entry.path, Some(&overflow_id), 4);
+    let with_overflow_ids = with_overflow.field_ids();
+    let overflow_pos = with_overflow_ids
+        .iter()
+        .position(|id| *id == overflow_id)
+        .expect("overflow option present when active");
+    let expected_prev = with_overflow_ids[overflow_pos - 1].clone();
+    let expected_next = with_overflow_ids[(overflow_pos + 1) % with_overflow_ids.len()].clone();
+    assert_ne!(
+        expected_next, with_overflow_ids[1],
+        "test fixture requires overflow neighbour to differ from second field"
+    );
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&CommandFormFieldId::MoreOptions)
+    );
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&overflow_id),
+        "Enter on + option opens first hidden overflow option"
+    );
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&expected_next),
+        "Tab from a blank overflow option must step to its next neighbour in block order"
+    );
+
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&CommandFormFieldId::MoreOptions)
+    );
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&overflow_id)
+    );
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&expected_prev),
+        "Shift-Tab from a blank overflow option must step to its previous neighbour in block order"
+    );
 }
 
 #[test]

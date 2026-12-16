@@ -10445,7 +10445,7 @@ impl PaletteState {
         };
         let next_args = self.commit_active_command_field(&active);
 
-        let form = build_command_form(active.entry, &next_args, None, 4);
+        let form = build_command_form(active.entry, &next_args, Some(&active.field_id), 4);
         let ids = form.field_ids();
         if ids.is_empty() {
             self.command_field = None;

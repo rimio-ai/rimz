@@ -948,13 +948,32 @@ pub(super) fn build_command_form(
         if seen_ids.contains(arg.id.as_str()) {
             continue;
         }
-        let is_set = arg_is_set(arg, &extracted)
-            || active_field == Some(&CommandFormFieldId::Arg(arg.id.clone()));
-        if is_set {
+        if arg_is_set(arg, &extracted) {
             seen_ids.insert(arg.id.as_str());
             rows.push(build_arg_form_row(arg, &extracted, missing_ref));
         } else {
             unset_options.push(arg);
+        }
+    }
+
+    let mut hidden_options = Vec::new();
+    for (idx, arg) in unset_options.into_iter().enumerate() {
+        let is_active = active_field == Some(&CommandFormFieldId::Arg(arg.id.clone()));
+        if idx < max_unset || is_active {
+            seen_ids.insert(arg.id.as_str());
+            rows.push(build_arg_form_row(arg, &extracted, missing_ref));
+        } else {
+            hidden_options.push(arg.id.clone());
+        }
+    }
+
+    for arg in entry
+        .args
+        .iter()
+        .filter(|a| a.domain == Domain::Passthrough)
+    {
+        if seen_ids.insert(arg.id.as_str()) {
+            rows.push(build_arg_form_row(arg, &extracted, missing_ref));
         }
     }
 
@@ -994,26 +1013,6 @@ pub(super) fn build_command_form(
             mark: None,
             mark_faint: true,
         });
-    }
-
-    let mut hidden_options = Vec::new();
-    for (idx, arg) in unset_options.into_iter().enumerate() {
-        if idx < max_unset {
-            seen_ids.insert(arg.id.as_str());
-            rows.push(build_arg_form_row(arg, &extracted, missing_ref));
-        } else {
-            hidden_options.push(arg.id.clone());
-        }
-    }
-
-    for arg in entry
-        .args
-        .iter()
-        .filter(|a| a.domain == Domain::Passthrough)
-    {
-        if seen_ids.insert(arg.id.as_str()) {
-            rows.push(build_arg_form_row(arg, &extracted, missing_ref));
-        }
     }
 
     if !hidden_options.is_empty() {
