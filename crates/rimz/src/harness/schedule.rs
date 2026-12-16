@@ -1457,6 +1457,12 @@ const CRON_MONTH_DAYS: [u8; 12] = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 3
 /// Eight years of days reach a 29 February from any date, across the 2100 gap as well.
 const CRON_SEARCH_DAYS: usize = 8 * 366;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct MissedSlots {
+    pub(super) count: usize,
+    pub(super) capped: bool,
+}
+
 impl CronSpec {
     fn parse(name: &str, cron: &str) -> Result<Self, ScheduleErr> {
         let unsupported = |form: &str| ScheduleErr::UnsupportedCron {
@@ -1536,16 +1542,22 @@ impl CronSpec {
         self.matches(now) && minute_bucket(last_fire) < minute_bucket(now.timestamp())
     }
 
-    /// The first selected minute after `now` (or `now` itself while it is due), found day by
-    /// day and then minute by minute within the first day that holds one.
-    fn next_after(&self, last_fire: Timestamp, now: &ZonedDateTime) -> Option<Timestamp> {
-        if self.due(last_fire, now) {
-            return Some(now.timestamp());
+    fn first_at_or_after(
+        &self,
+        from: i64,
+        limit: Option<Timestamp>,
+        zone: &jiff::tz::TimeZone,
+    ) -> Option<Timestamp> {
+        let from_ts = Timestamp::from_second(from).ok()?;
+        if limit.is_some_and(|limit| from_ts >= limit) {
+            return None;
         }
-        let zone = now.time_zone();
-        let from = (minute_bucket(now.timestamp()) + 1) * 60;
-        let mut date = now.date();
+        let limit_date = limit.map(|limit| limit.to_zoned_datetime(zone.clone()).date());
+        let mut date = from_ts.to_zoned_datetime(zone.clone()).date();
         for _ in 0..CRON_SEARCH_DAYS {
+            if limit_date.is_some_and(|end| date > end) {
+                return None;
+            }
             let next = date.tomorrow().ok()?;
             if self.matches_day(date) {
                 let start = date
@@ -1558,11 +1570,13 @@ impl CronSpec {
                     .ok()?
                     .timestamp()
                     .as_second();
-                let found = (start.max(from)..end).step_by(60).find_map(|second| {
-                    let at = Timestamp::from_second(second).ok()?;
-                    self.matches(&at.to_zoned_datetime(zone.clone()))
-                        .then_some(at)
-                });
+                let found = (start.max(from)..end)
+                    .step_by(60)
+                    .map_while(|second| {
+                        let at = Timestamp::from_second(second).ok()?;
+                        limit.is_none_or(|limit| at < limit).then_some(at)
+                    })
+                    .find(|at| self.matches(&at.to_zoned_datetime(zone.clone())));
                 if found.is_some() {
                     return found;
                 }
@@ -1570,6 +1584,44 @@ impl CronSpec {
             date = next;
         }
         None
+    }
+
+    fn next_after(&self, last_fire: Timestamp, now: &ZonedDateTime) -> Option<Timestamp> {
+        if self.due(last_fire, now) {
+            return Some(now.timestamp());
+        }
+        self.first_at_or_after(
+            (minute_bucket(now.timestamp()) + 1) * 60,
+            None,
+            now.time_zone(),
+        )
+    }
+
+    pub(super) fn missed_slots(
+        &self,
+        floor: Timestamp,
+        now: &ZonedDateTime,
+        grace: jiff::SignedDuration,
+        cap: usize,
+    ) -> MissedSlots {
+        let cutoff = now.timestamp() - grace;
+        let zone = now.time_zone();
+        let mut cursor = (minute_bucket(floor) + 1) * 60;
+        let mut count = 0usize;
+        while let Some(slot) = self.first_at_or_after(cursor, Some(cutoff), zone) {
+            if count == cap {
+                return MissedSlots {
+                    count: cap,
+                    capped: true,
+                };
+            }
+            count += 1;
+            cursor = slot.as_second() + 60;
+        }
+        MissedSlots {
+            count,
+            capped: false,
+        }
     }
 }
 

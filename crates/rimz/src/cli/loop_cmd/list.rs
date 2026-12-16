@@ -648,8 +648,10 @@ fn load(
         };
         let runtime = runtime_for_root(&root);
         let open = runtime.as_ref().is_some_and(fresh_sidebar_present);
-        let clocks_kept = open || *timer_active.get_or_init(timer::active);
-        let stats = held_stats.stats(&root, &now_zoned);
+        let timer = !open && *timer_active.get_or_init(timer::active);
+        let clocks_kept = open || timer;
+        let room_stats = held_stats.room_stats(&root, &now_zoned);
+        let stats = &room_stats.tasks;
         let state = StatePaths::for_project_root(&root).ok();
         let reader = attention::RoomReader::new(
             &root,
@@ -658,7 +660,9 @@ fn load(
             &records,
             open,
             &now_zoned,
-        );
+        )
+        .with_timer_active(timer)
+        .with_rotated_floor(room_stats.rotated_floor);
         let mut tasks = Vec::new();
         for (name, task) in catalog.visible() {
             if task.entry().resolved_root() != root {

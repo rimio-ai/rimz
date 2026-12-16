@@ -48,6 +48,10 @@ impl<S: Default> IncrementalFold<S> {
         &self.state
     }
 
+    pub(crate) fn has_rotated(&self) -> bool {
+        self.generations.is_some_and(|gens| gens[0].is_some())
+    }
+
     pub(crate) fn refresh<T: DeserializeOwned>(&mut self, mut fold: impl FnMut(&mut S, T)) -> &S {
         let observed = self
             .paths

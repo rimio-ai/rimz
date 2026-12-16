@@ -2097,6 +2097,138 @@ fn cron_next_after_matches_a_minute_walk_across_zone_shifts() {
     }
 }
 
+fn brute_force_missed(
+    spec: &CronSpec,
+    floor: Timestamp,
+    now: &ZonedDateTime,
+    grace: jiff::SignedDuration,
+    cap: usize,
+) -> MissedSlots {
+    let cutoff = now.timestamp() - grace;
+    let mut minute = minute_bucket(floor) + 1;
+    let mut count = 0;
+    loop {
+        let Ok(at) = Timestamp::from_second(minute * 60) else {
+            break;
+        };
+        if at >= cutoff {
+            break;
+        }
+        if spec.matches(&at.to_zoned_datetime(now.time_zone().clone())) {
+            if count == cap {
+                return MissedSlots {
+                    count: cap,
+                    capped: true,
+                };
+            }
+            count += 1;
+        }
+        minute += 1;
+    }
+    MissedSlots {
+        count,
+        capped: false,
+    }
+}
+
+#[test]
+fn cron_missed_slots_matches_a_minute_walk_across_zone_shifts_and_boundaries() {
+    let new_york = "America/New_York";
+    let havana = "America/Havana";
+    let grace = jiff::SignedDuration::from_mins(2);
+    for (expr, floor, now, cap) in [
+        (
+            "0 * * * *",
+            zoned_in("UTC", (2026, 6, 24), (8, 0, 22)),
+            zoned_in("UTC", (2026, 6, 24), (11, 2, 1)),
+            100,
+        ),
+        (
+            "0 * * * *",
+            zoned_in("UTC", (2026, 6, 24), (8, 0, 0)),
+            zoned_in("UTC", (2026, 6, 24), (9, 2, 0)),
+            100,
+        ),
+        (
+            "0 * * * *",
+            zoned_in("UTC", (2026, 6, 24), (8, 0, 0)),
+            zoned_in("UTC", (2026, 6, 24), (9, 2, 1)),
+            100,
+        ),
+        (
+            "*/15 * * * *",
+            zoned_in("UTC", (2026, 6, 24), (8, 14, 12)),
+            zoned_in("UTC", (2026, 6, 24), (10, 17, 1)),
+            100,
+        ),
+        (
+            "30 2 * * *",
+            zoned_in(new_york, (2027, 3, 13), (12, 0, 0)),
+            zoned_in(new_york, (2027, 3, 15), (12, 0, 0)),
+            100,
+        ),
+        (
+            "0 1 * * 0",
+            zoned_in(new_york, (2026, 10, 31), (12, 0, 0)),
+            zoned_in(new_york, (2026, 11, 1), (4, 0, 0)),
+            100,
+        ),
+        (
+            "0 0 * * *",
+            zoned_in(havana, (2026, 3, 7), (12, 0, 0)),
+            zoned_in(havana, (2026, 3, 10), (12, 0, 0)),
+            100,
+        ),
+        (
+            "0 0 * * *",
+            zoned_in(havana, (2026, 10, 31), (12, 0, 0)),
+            zoned_in(havana, (2026, 11, 3), (12, 0, 0)),
+            100,
+        ),
+        (
+            "* * * * *",
+            zoned_in("UTC", (2026, 6, 24), (0, 0, 0)),
+            zoned_in("UTC", (2026, 6, 24), (0, 12, 1)),
+            10,
+        ),
+        (
+            "* * * * *",
+            zoned_in("UTC", (2026, 6, 24), (0, 0, 0)),
+            zoned_in("UTC", (2026, 6, 24), (0, 13, 1)),
+            10,
+        ),
+        (
+            "0 * * * *",
+            zoned_in("UTC", (2026, 6, 20), (0, 0, 0)),
+            zoned_in("UTC", (2026, 6, 25), (3, 5, 0)),
+            10_000,
+        ),
+    ] {
+        let Schedule::Cron(spec) = cron(expr) else {
+            panic!("cron");
+        };
+        let expected = brute_force_missed(&spec, floor.timestamp(), &now, grace, cap);
+        let actual = spec.missed_slots(floor.timestamp(), &now, grace, cap);
+        assert_eq!(actual, expected, "{expr} from {floor} to {now} cap={cap}");
+    }
+
+    let Schedule::Cron(leap) = cron("0 0 29 2 *") else {
+        panic!("cron");
+    };
+    assert_eq!(
+        leap.missed_slots(
+            zoned_in("UTC", (2027, 1, 1), (0, 0, 0)).timestamp(),
+            &zoned_in("UTC", (2028, 3, 1), (0, 0, 0)),
+            grace,
+            100,
+        ),
+        MissedSlots {
+            count: 1,
+            capped: false,
+        }
+    );
+}
+
 /// A store holding one agent's swap: launch `launch_a` registered as `s1`,
 /// then swapped to a replacement registered as `s2` at epoch 1.
 pub(super) fn swapped_store(dir: &std::path::Path) -> (crate::StatePaths, crate::Store) {
