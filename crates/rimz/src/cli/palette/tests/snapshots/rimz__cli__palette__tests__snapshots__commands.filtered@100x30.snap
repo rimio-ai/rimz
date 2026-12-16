@@ -15,8 +15,13 @@ expression: buffer_text(&buffer)
   trust status         Show the trust state for the cur…  │ ───────────────────────────────────────
   worktree status      Print checkout, forge, PR, and C…  │   then    shows its output here; esc
   loop timer status    Show whether the timer is instal…  │           returns to this list
-  workflow run …       Start a workflow's run in the cu…  │   used    6 times · last 2h ago
-  packs exclude …      Stop loading one item or a whole…  │   key     none bound
+  agents stop          @level-kernel · Stop a supervise…  │   used    6 times · last 2h ago
+  web stop             Stop both browser daemons (the s…  │   key     none bound
+  lsp stop             Free a shared server's memory; t…  │
+  loop stop …          Stop a task's active run, releas…  │
+  teams stop …         Stop every live member of a team…  │
+  workflow run …       Start a workflow's run in the cu…  │
+  packs exclude …      Stop loading one item or a whole…  │
   notes add …          Save stdin, or --file, as a note…  │
   teams record …       Append a stamped entry to the bo…  │
   loop timer install   Install and start the one-minute…  │
@@ -24,11 +29,6 @@ expression: buffer_text(&buffer)
   loop show …          …one task's status, schedule, ca…  │
   loop rename …        …in the store that owns it         │
   list                 …running, or stopped within 24h    │
-  workflow show …      …of its steps                      │
-  teams flip …         …the next stage's owner            │
-  workflow wait …      …for a step of one to wait on th…  │
-  pane list            …each, its status, command, and …  │
-  Keymap               rimz · unused under native         │
-  web url              …URL without starting the daemon  ↓│
+  workflow show …      …of its steps                     ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
  $ rimz stats --window week                      ⏎ show output  ⇥ arguments  esc for j/k  ^x forget

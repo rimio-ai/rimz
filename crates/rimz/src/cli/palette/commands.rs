@@ -1536,11 +1536,11 @@ enum CommandFieldPriority {
 
 struct RankedCommand {
     class: MatchClass,
+    field_priority: CommandFieldPriority,
     demoted_danger: bool,
     fit_group: bool,
     fit_rank: usize,
     recency_bits: u64,
-    field_priority: CommandFieldPriority,
     fuzzy_score: i64,
     catalog_order: usize,
     entry: Entry,
@@ -1549,9 +1549,9 @@ struct RankedCommand {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct RankedCommandKey {
     class: Reverse<MatchClass>,
+    field_priority: Reverse<CommandFieldPriority>,
     demoted_danger: bool,
     fit_group: Reverse<bool>,
-    field_priority: Reverse<CommandFieldPriority>,
     fit_rank: usize,
     recency_bits: Reverse<u64>,
     fuzzy_score: Reverse<i64>,
@@ -1562,9 +1562,9 @@ impl RankedCommand {
     fn sort_key(&self) -> RankedCommandKey {
         RankedCommandKey {
             class: Reverse(self.class),
+            field_priority: Reverse(self.field_priority),
             demoted_danger: self.demoted_danger,
             fit_group: Reverse(self.fit_group),
-            field_priority: Reverse(self.field_priority),
             fit_rank: self.fit_rank,
             recency_bits: Reverse(self.recency_bits),
             fuzzy_score: Reverse(self.fuzzy_score),

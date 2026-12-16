@@ -180,9 +180,9 @@ Each tab ranks matches by its own priority:
 - **New:** only the first bare word filters rows (the remaining tokens are launch flags or a prompt applied to whichever row is selected). Case-insensitive exact matches on a profile or team name (stripping any trailing `#lane` suffix for teams) lead under a single `BEST MATCH` header (without a row count) in order: exact-matching `RECENT` rows (pinned or unpinned), then the exact `PROFILES` row, then the exact `TEAMS` row; fuzzy matches follow under `RECENT`, `PROFILES`, and `TEAMS` (each appearing at most once, with teams also matching seat role names).
 - **Commands:** typing after `>` flattens the list across command paths, visible aliases (`worktree rm`, `worktree ls`, `list`/`ls`), and help prose (word hits and contiguous runs only), sorting by:
   1. Match class: word hit, then contiguous run, then scattered match.
-  2. Short-query safety: while the query after `>` is shorter than 3 characters, destructive rows sort after non-destructive rows of the same match class (`>st` selects `stats`; at 3 characters, `>sto` selects `agents stop`).
-  3. Fit group: `FOR` target rows before non-target rows.
-  4. Matched field priority: command path, then visible alias, then help prose.
+  2. Matched field priority: command path, then visible alias, then help prose.
+  3. Short-query safety: while the query after `>` is shorter than 3 characters, destructive rows sort after non-destructive rows of the same match class and matched field (`>st` selects `stats`; at 3 characters, `>sto` selects `agents stop`).
+  4. Fit group: `FOR` target rows before non-target rows.
   5. Fit order within `FOR`.
   6. Command-history frecency score (7-day half-life).
   7. Fuzzy match score.
