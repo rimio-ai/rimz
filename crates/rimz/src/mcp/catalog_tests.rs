@@ -752,12 +752,18 @@ fn calls_carry_their_arguments_as_data() {
         panic!("a stop call");
     };
     assert_eq!(stop.id, "--all");
-    let Call::Join(join) = call("join", json!({"id": "shell:$(id)", "timeout": "-1s"})) else {
+    let Call::Join(join) = call(
+        "join",
+        json!({"ids": ["shell:$(id)", "agent:--help"], "timeout": "-1s"}),
+    ) else {
         panic!("a join call");
     };
     assert_eq!(
-        (join.id.as_str(), join.timeout.as_deref()),
-        ("shell:$(id)", Some("-1s"))
+        (join.ids.as_slice(), join.timeout.as_deref()),
+        (
+            ["shell:$(id)".to_owned(), "agent:--help".to_owned()].as_slice(),
+            Some("-1s")
+        )
     );
     let Call::Subagent(subagent) = call(
         "subagent",
@@ -986,6 +992,8 @@ fn arguments_outside_the_schema_shape_are_refused() {
         ("tasks", json!({"kind": "schedule"})),
         ("tasks", json!({"all": true})),
         ("join", json!({"timeout": "4m"})),
+        ("join", json!({"id": "shell:w"})),
+        ("join", json!({"ids": []})),
         ("stop", json!({"id": "shell:a", "all": true})),
         ("self_compact", json!({"instruction": "keep"})),
         ("self_molt", json!({"harness": "codex"})),
@@ -1191,6 +1199,11 @@ fn schemas_are_inline_objects_without_null_types() {
     let lsp = tool("lsp").listing(&Wording::built_in());
     assert_eq!(lsp["inputSchema"]["required"], json!(["verb", "targets"]));
     assert_eq!(lsp["inputSchema"]["properties"]["targets"]["minItems"], 1);
+    let join = tool("join").listing(&Wording::built_in());
+    assert_eq!(join["inputSchema"]["required"], json!(["ids"]));
+    assert_eq!(join["inputSchema"]["properties"]["ids"]["minItems"], 1);
+    assert!(join["inputSchema"]["properties"].get("id").is_none());
+    assert_eq!(join["outputSchema"]["required"], json!(["joined"]));
     assert_eq!(
         lsp["inputSchema"]["properties"]["verb"]["enum"],
         json!([
@@ -1351,7 +1364,12 @@ fn ambiguous_or_empty_arguments_are_refused() {
             "{name} took {arguments}"
         );
     }
-    for arguments in [json!({}), json!({"id": "shell:w", "timeout": 5})] {
+    for arguments in [
+        json!({}),
+        json!({"ids": []}),
+        json!({"id": "shell:w"}),
+        json!({"ids": ["shell:w"], "timeout": 5}),
+    ] {
         assert!(tool("join").call(arguments.clone()).is_err(), "{arguments}");
     }
 }
@@ -1385,16 +1403,26 @@ fn only_join_carries_a_parse_error_hint() {
     assert_eq!(actual, expected);
     assert_eq!(
         JOIN_PARSE_HINT,
-        format!("pass `id` from `tasks` to block on one item; {JOIN_WAIT_REMINDER}")
+        format!("pass `ids` from `tasks` to block on items; {JOIN_WAIT_REMINDER}")
     );
 
     let join_err = tool("join")
         .call(json!({}))
-        .expect_err("join missing id must fail");
+        .expect_err("join missing ids must fail");
     assert_eq!(
         join_err.into_value(),
         json!({
-            "error": "invalid arguments: missing field `id`",
+            "error": "invalid arguments: missing field `ids`",
+            "hint": JOIN_PARSE_HINT,
+        })
+    );
+    let empty_err = tool("join")
+        .call(json!({"ids": []}))
+        .expect_err("join empty ids must fail");
+    assert_eq!(
+        empty_err.into_value(),
+        json!({
+            "error": "invalid arguments: give at least one id",
             "hint": JOIN_PARSE_HINT,
         })
     );
