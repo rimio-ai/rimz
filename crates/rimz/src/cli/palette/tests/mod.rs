@@ -252,6 +252,8 @@ fn query_prefix_alone_controls_mode_and_erasing_it_returns_to_cards() {
         ("", Mode::Cards),
         ("coder", Mode::Cards),
         (">restart", Mode::Commands),
+        (">?", Mode::Commands),
+        (">+", Mode::Commands),
         ("#feature", Mode::Cards),
         ("+coder", Mode::New),
         ("a>b", Mode::Cards),
@@ -262,6 +264,63 @@ fn query_prefix_alone_controls_mode_and_erasing_it_returns_to_cards() {
     assert_eq!(state.query, ">");
     state.set_query(String::new());
     assert_eq!(state.mode(), Mode::Cards);
+}
+
+#[test]
+fn typing_prefix_after_bare_commands_prompt_switches_tab_fresh() {
+    let mut keys_switch = PaletteState::new(Mode::Keys, None, "room");
+    type_text(&mut keys_switch, "card");
+    assert_eq!(keys_switch.query, "?card");
+    keys_switch.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, None);
+    assert_eq!(keys_switch.query, ">");
+    keys_switch.handle_key(KeyCode::Char('?'), KeyModifiers::NONE, 10);
+    assert_eq!(keys_switch.mode(), Mode::Keys);
+    assert_eq!(keys_switch.query, "?");
+    assert_eq!(keys_switch.cursor, 1);
+
+    let mut new_switch = PaletteState::new(Mode::New, None, "room");
+    type_text(&mut new_switch, "brain");
+    assert_eq!(new_switch.query, "+brain");
+    new_switch.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, None);
+    assert_eq!(new_switch.query, ">");
+    new_switch.handle_key(KeyCode::Char('+'), KeyModifiers::NONE, 10);
+    assert_eq!(new_switch.mode(), Mode::New);
+    assert_eq!(new_switch.query, "+");
+    assert_eq!(new_switch.cursor, 1);
+
+    let mut nav_switch = PaletteState::new(Mode::Commands, None, "room");
+    nav_switch.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(nav_switch.input_mode, InputMode::Navigating);
+    nav_switch.handle_key(KeyCode::Char('?'), KeyModifiers::NONE, 10);
+    assert_eq!(nav_switch.mode(), Mode::Keys);
+    assert_eq!(nav_switch.query, "?");
+    assert_eq!(nav_switch.input_mode, InputMode::Typing);
+
+    let mut with_space = PaletteState::new(Mode::Commands, None, "room");
+    type_text(&mut with_space, " ?");
+    assert_eq!(with_space.mode(), Mode::Commands);
+    assert_eq!(with_space.query, "> ?");
+
+    let mut with_text = PaletteState::new(Mode::Commands, None, "room");
+    type_text(&mut with_text, "st+");
+    assert_eq!(with_text.mode(), Mode::Commands);
+    assert_eq!(with_text.query, ">st+");
+
+    let mut pasted_q = PaletteState::new(Mode::Commands, None, "room");
+    pasted_q.handle_paste("?");
+    assert_eq!(pasted_q.mode(), Mode::Commands);
+    assert_eq!(pasted_q.query, ">?");
+
+    let mut pasted_plus = PaletteState::new(Mode::Commands, None, "room");
+    pasted_plus.handle_paste("+");
+    assert_eq!(pasted_plus.mode(), Mode::Commands);
+    assert_eq!(pasted_plus.query, ">+");
+
+    let mut backspaced = PaletteState::new(Mode::Commands, None, "room");
+    backspaced.set_query(">?a".to_owned());
+    backspaced.handle_key(KeyCode::Backspace, KeyModifiers::NONE, 10);
+    assert_eq!(backspaced.mode(), Mode::Commands);
+    assert_eq!(backspaced.query, ">?");
 }
 
 #[test]

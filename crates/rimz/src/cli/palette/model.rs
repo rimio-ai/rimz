@@ -11596,6 +11596,12 @@ impl PaletteState {
     }
 
     pub(super) fn type_char(&mut self, character: char) {
+        if self.query == ">" && matches!(character, '?' | '+') {
+            let query = character.to_string();
+            let end = query.len();
+            self.apply_query_edit(query, end, QueryEditSource::Typed(0..end));
+            return;
+        }
         let mut query = self.query.clone();
         let pos = self.cursor.min(query.len());
         query.insert(pos, character);
