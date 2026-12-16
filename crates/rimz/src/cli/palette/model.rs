@@ -35,8 +35,8 @@ use rimz::worktree::WorktreeClass;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::cli::agents_cmd::draft::{
-    DraftParse, LaunchDraft, Slot, TeamDraft, TeamDraftParse, TeamSlot, quote_word, set_flag,
-    set_team_flag,
+    DraftParse, LaunchDraft, Slot, TeamDraft, TeamDraftParse, TeamSlot, lex_spanned, quote_word,
+    set_flag, set_team_flag,
 };
 use crate::cli::catalog::{CatalogEntry, RunKind};
 use crate::cli::complete::CompleterId;
@@ -7572,8 +7572,11 @@ impl PaletteState {
                 new_filter.as_ptr() as usize - updated_raw.as_ptr() as usize + new_filter.len();
             1 + filter_end
         } else {
-            self.cursor.min(new_query.len())
+            self.cursor.checked_sub(1).map_or(0, |raw_cursor| {
+                1 + adjust_raw_cursor_after_rewrite(old_raw, &updated_raw, raw_cursor)
+            })
         };
+        new_cursor = new_cursor.min(new_query.len());
         while new_cursor > 0 && !new_query.is_char_boundary(new_cursor) {
             new_cursor -= 1;
         }
@@ -12537,4 +12540,39 @@ fn typed_override_replaces_recent_model(
     !spellings
         .into_iter()
         .any(|spelling| spelling.to_ascii_lowercase().starts_with(&lowered))
+}
+
+fn adjust_raw_cursor_after_rewrite(old_raw: &str, new_raw: &str, cursor: usize) -> usize {
+    let old = lex_spanned(old_raw).words;
+    let new = lex_spanned(new_raw).words;
+    let Some(at) = old.iter().rposition(|word| word.start < cursor) else {
+        return cursor.min(new.first().map_or(new_raw.len(), |word| word.start));
+    };
+    let old_words: Vec<&str> = old
+        .iter()
+        .map(|word| &old_raw[word.start..word.end])
+        .collect();
+    let new_words: Vec<&str> = new
+        .iter()
+        .map(|word| &new_raw[word.start..word.end])
+        .collect();
+    for op in similar::capture_diff_slices(similar::Algorithm::Myers, &old_words, &new_words) {
+        let similar::DiffOp::Equal {
+            old_index,
+            new_index,
+            len,
+        } = op
+        else {
+            continue;
+        };
+        if at < old_index {
+            return new[..new_index].last().map_or(0, |word| word.end);
+        }
+        if at < old_index + len {
+            let new_at = new_index + (at - old_index);
+            let limit = new.get(new_at + 1).map_or(new_raw.len(), |word| word.start);
+            return (new[new_at].start + (cursor - old[at].start)).min(limit);
+        }
+    }
+    new.last().map_or(0, |word| word.end)
 }

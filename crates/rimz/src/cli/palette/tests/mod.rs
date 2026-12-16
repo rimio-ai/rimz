@@ -8185,6 +8185,323 @@ fn picker_and_field_commit_keeps_cursor_where_it_was() {
 }
 
 #[test]
+fn picker_and_field_commit_tracks_rewritten_token_cursor() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+
+    let mut longer = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut longer, "brain --model neon");
+    assert_eq!(longer.cursor, longer.query.len());
+    longer.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut longer, "haiku");
+    longer.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(longer.query, "+brain --model haiku");
+    assert_eq!(
+        longer.cursor,
+        longer.query.len(),
+        "cursor directly after a rewritten token must move to the end of its replacement"
+    );
+    let longer_buf = fixtures::render_state_buffer(&mut longer, 100, 30, true);
+    let longer_input: String = (0..100).map(|x| longer_buf[(x, 1)].symbol()).collect();
+    assert!(
+        longer_input.contains("+ brain --model haiku█"),
+        "input line must place cursor at end of longer replacement: {longer_input:?}"
+    );
+    assert_eq!(
+        longer.footer(),
+        "$ rimz agents launch brainstormer --model haiku"
+    );
+    assert_eq!(
+        longer.selected_action().expect("launch action").args,
+        vec!["agents", "launch", "brainstormer", "--model", "haiku"]
+    );
+
+    longer.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut longer, "neon");
+    longer.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(longer.query, "+brain --model neon");
+    assert_eq!(
+        longer.cursor,
+        longer.query.len(),
+        "cursor directly after a shorter replacement must sit at its end"
+    );
+
+    let mut prefix_ext = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut prefix_ext, "brain --model opus");
+    assert_eq!(prefix_ext.cursor, prefix_ext.query.len());
+    prefix_ext.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut prefix_ext, "opus[1m]");
+    prefix_ext.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(prefix_ext.query, "+brain --model 'opus[1m]'");
+    assert_eq!(prefix_ext.cursor, prefix_ext.query.len());
+
+    let mut unquoted_prefix = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut unquoted_prefix, "brain -n lead");
+    assert_eq!(unquoted_prefix.cursor, unquoted_prefix.query.len());
+    unquoted_prefix.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    unquoted_prefix.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut unquoted_prefix, "-one");
+    unquoted_prefix.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(unquoted_prefix.query, "+brain -n lead-one");
+    assert_eq!(
+        unquoted_prefix.cursor,
+        unquoted_prefix.query.len(),
+        "token-aligned rewrite must follow an unquoted prefix-extending replacement"
+    );
+
+    let mut before_rewritten = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut before_rewritten, "brain --model neon");
+    before_rewritten.cursor = "+brain".len();
+    before_rewritten.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut before_rewritten, "haiku");
+    before_rewritten.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(before_rewritten.query, "+brain --model haiku");
+    assert_eq!(
+        before_rewritten.cursor,
+        "+brain".len(),
+        "cursor on an unchanged token before the rewrite must stay put"
+    );
+
+    let mut mid_rewritten_end = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut mid_rewritten_end, "brain --model neon -w engine-dedup");
+    mid_rewritten_end.cursor = "+brain --model neon".len();
+    mid_rewritten_end.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut mid_rewritten_end, "haiku");
+    mid_rewritten_end.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        mid_rewritten_end.query,
+        "+brain --model haiku -w engine-dedup"
+    );
+    assert_eq!(
+        mid_rewritten_end.cursor,
+        "+brain --model haiku".len(),
+        "cursor directly after a rewritten mid-line token must sit at its replacement end"
+    );
+
+    let mut mid_rewritten_inside = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(
+        &mut mid_rewritten_inside,
+        "brain --model neon -w engine-dedup",
+    );
+    mid_rewritten_inside.cursor = "+brain --model ne".len();
+    mid_rewritten_inside.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut mid_rewritten_inside, "haiku");
+    mid_rewritten_inside.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        mid_rewritten_inside.query,
+        "+brain --model haiku -w engine-dedup"
+    );
+    assert_eq!(
+        mid_rewritten_inside.cursor,
+        "+brain --model haiku".len(),
+        "cursor inside a rewritten token must move to the end of its replacement"
+    );
+
+    let mut after_rewritten = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut after_rewritten, "brain --model neon -w engine-dedup");
+    assert_eq!(after_rewritten.cursor, after_rewritten.query.len());
+    after_rewritten.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut after_rewritten, "haiku");
+    after_rewritten.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        after_rewritten.query,
+        "+brain --model haiku -w engine-dedup"
+    );
+    assert_eq!(
+        after_rewritten.cursor,
+        after_rewritten.query.len(),
+        "change wholly before the cursor must shift the cursor by the length difference"
+    );
+    after_rewritten.cursor = "+brain --model haiku -w engine".len();
+    after_rewritten.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut after_rewritten, "neon");
+    after_rewritten.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(after_rewritten.query, "+brain --model neon -w engine-dedup");
+    assert_eq!(
+        after_rewritten.cursor,
+        "+brain --model neon -w engine".len()
+    );
+
+    let mut append_after_flag = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut append_after_flag, "brain --model neon");
+    assert_eq!(append_after_flag.cursor, "+brain --model neon".len());
+    append_after_flag.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    append_after_flag.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut append_after_flag, "low");
+    append_after_flag.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(append_after_flag.query, "+brain --model neon --effort low");
+    assert_eq!(
+        append_after_flag.cursor,
+        "+brain --model neon".len(),
+        "tokens appended after the cursor must leave the cursor alone"
+    );
+
+    let mut mid_removed = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut mid_removed, "brain --model neon -w engine-dedup");
+    mid_removed.cursor = "+brain --model neon".len();
+    mid_removed.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut mid_removed, "opus");
+    mid_removed.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(mid_removed.query, "+brain -w engine-dedup");
+    assert_eq!(mid_removed.cursor, "+brain".len());
+
+    let mut quoted_prompt = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(
+        &mut quoted_prompt,
+        "brain --prompt 'fix cursor' -w engine-dedup",
+    );
+    quoted_prompt.cursor = "+brain --prompt 'fix".len();
+    quoted_prompt.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut quoted_prompt, " today");
+    quoted_prompt.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        quoted_prompt.query,
+        "+brain --prompt 'fix cursor today' -w engine-dedup"
+    );
+    assert_eq!(
+        quoted_prompt.cursor,
+        "+brain --prompt 'fix cursor today'".len(),
+        "cursor inside a quoted token with spaces must move to the end of the rewritten token"
+    );
+
+    let mut multi_slot = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut multi_slot, "brain --model opus -w engine-dedup --fast");
+    multi_slot.cursor = "+brain --model opus".len();
+    multi_slot.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut multi_slot, "neon");
+    multi_slot.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(multi_slot.query, "+brain --model neon -w engine-dedup");
+    assert_eq!(
+        multi_slot.cursor,
+        "+brain --model neon".len(),
+        "rewriting a token while also removing a later incompatible flag must keep cursor on the replaced token"
+    );
+
+    let mut empty_append = picker_test_state(opener.clone(), FoldedHistory::default());
+    assert_eq!(empty_append.query, "+");
+    assert_eq!(empty_append.cursor, 1);
+    empty_append.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut empty_append, "neon");
+    empty_append.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(empty_append.query, "+--model neon");
+    assert_eq!(empty_append.cursor, 1);
+
+    let mut seeded = picker_test_state(opener.clone(), FoldedHistory::default());
+    seeded.seed_new_worktree();
+    assert_eq!(seeded.query, "+ -w --from-trunk");
+    assert_eq!(seeded.cursor, 1);
+    seeded.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut seeded, "neon");
+    seeded.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(seeded.query, "+ -w --from-trunk --model neon");
+    assert_eq!(seeded.cursor, 1);
+    press_text(&mut seeded, "brain");
+    assert_eq!(seeded.query, "+brain -w --from-trunk --model neon");
+    assert_eq!(seeded.cursor, 6);
+
+    let mut team_setup = setup();
+    team_setup.teams = vec![forge_team_spec()];
+    let mut team_seeded = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(team_setup);
+    team_seeded.seed_new_worktree();
+    let team_pos = team_seeded
+        .entries()
+        .iter()
+        .position(|entry| entry.id == "team:forge")
+        .expect("forge team row");
+    team_seeded.selected = team_pos;
+    team_seeded.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut team_seeded, "ship it");
+    team_seeded.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(team_seeded.query, "+ forge -w --from-trunk 'ship it'");
+    assert_eq!(team_seeded.cursor, "+ forge".len());
+
+    let rewrite_cases: [(&str, &str, usize, isize, &str, &str, usize); 6] = [
+        (
+            "case-a-equals-model",
+            "brain --model=opus",
+            "+brain --model=opus".len(),
+            1,
+            "neon",
+            "+brain --model neon",
+            "+brain --model neon".len(),
+        ),
+        (
+            "case-a-short-attached-worktree",
+            "brain -wzeta-clean",
+            "+brain -wzeta-clean".len(),
+            3,
+            "engine-dedup",
+            "+brain -w engine-dedup",
+            "+brain -w engine-dedup".len(),
+        ),
+        (
+            "case-a-short-attached-name",
+            "brain -nlead",
+            "+brain -nlead".len(),
+            -2,
+            "-one",
+            "+brain -n lead-one",
+            "+brain -n lead-one".len(),
+        ),
+        (
+            "case-a-equals-effort",
+            "brain --model neon --effort=high",
+            "+brain --model neon --effort=high".len(),
+            2,
+            "low",
+            "+brain --model neon --effort low",
+            "+brain --model neon --effort low".len(),
+        ),
+        (
+            "case-b-trailing-removal",
+            "brain --model opus -w engine-dedup --fast",
+            "+brain --model opus -w eng".len(),
+            1,
+            "neon",
+            "+brain --model neon -w engine-dedup",
+            "+brain --model neon -w eng".len(),
+        ),
+        (
+            "case-c-double-space-removal",
+            "brain  --model sonnet -w feat",
+            "+brain  ".len(),
+            1,
+            "opus",
+            "+brain -w feat",
+            "+brain ".len(),
+        ),
+    ];
+    let mut mismatches = Vec::new();
+    for (label, typed, cursor_before, steps, pick, expected_query, expected_cursor) in rewrite_cases
+    {
+        let mut case = picker_test_state(opener.clone(), FoldedHistory::default());
+        press_text(&mut case, typed);
+        case.cursor = cursor_before;
+        if steps >= 0 {
+            for _ in 0..steps {
+                case.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+            }
+        } else {
+            for _ in 0..(-steps) {
+                case.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+            }
+        }
+        press_text(&mut case, pick);
+        case.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+        if case.query != expected_query || case.cursor != expected_cursor {
+            mismatches.push(format!(
+                "{label}: query={:?} (expected {:?}), cursor={} (expected {})",
+                case.query, expected_query, case.cursor, expected_cursor
+            ));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "cursor rewrite cases failed:\n{}",
+        mismatches.join("\n")
+    );
+}
+
+#[test]
 fn pin_key_preserves_harness_variant_name_and_relaunches_it() {
     const CASE_ENV: &str = "RIMZ_PALETTE_PIN_HARNESS_VARIANT_CASE";
     let test_name =
