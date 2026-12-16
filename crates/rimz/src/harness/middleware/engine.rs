@@ -2285,10 +2285,15 @@ fn install_eval_prelude<'js>(
                                 "limit `{key}` allows at most {max}, but this launch needs at least {needed} {seat_word}"
                             )
                         });
-                        let fixes = vec![format!(
-                            "raise the `{key}` limit in {} to at least {needed}, or launch fewer seats under `{key}`",
+                        let raise = format!(
+                            "raise the `{key}` limit in {} to at least {needed}",
                             file.display()
-                        )];
+                        );
+                        let fixes = vec![if max == 0 {
+                            raise
+                        } else {
+                            format!("{raise}, or launch fewer seats under `{key}`")
+                        }];
                         let mut held = state.borrow_mut();
                         if held.latched.is_none() {
                             held.latched = Some(LatchedOutcome::Reject {

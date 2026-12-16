@@ -11020,3 +11020,28 @@ fn asymmetric_launch_at_capacity_holds_off_lock_once_per_tick_with_demand_reason
         "expected limit:gpu HoldTimeout naming launch demand, got: {typed_err:#}"
     );
 }
+
+#[test]
+fn whole_launch_reject_fix_offers_fewer_seats_only_above_a_zero_limit() {
+    let make_limit = |max: u32| SeatLimit {
+        seat: "claude".to_owned(),
+        trace_index: None,
+        key: "gpu".to_owned(),
+        max,
+        file: PathBuf::from("/mw/lim.js"),
+        reason: None,
+    };
+    let (_, zero_fixes) = whole_launch_reject_detail(&make_limit(0), 1);
+    assert_eq!(
+        zero_fixes,
+        vec!["raise the `gpu` limit in /mw/lim.js to at least 1".to_owned()]
+    );
+    let (_, two_fixes) = whole_launch_reject_detail(&make_limit(2), 3);
+    assert_eq!(
+        two_fixes,
+        vec![
+            "raise the `gpu` limit in /mw/lim.js to at least 3, or launch fewer seats under `gpu`"
+                .to_owned()
+        ]
+    );
+}

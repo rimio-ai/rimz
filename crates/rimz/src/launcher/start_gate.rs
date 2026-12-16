@@ -245,12 +245,16 @@ fn whole_launch_reject_detail(limit: &SeatLimit, needed: usize) -> (String, Vec<
             limit.key, limit.max
         )
     });
-    let fixes = vec![format!(
-        "raise the `{}` limit in {} to at least {needed}, or launch fewer seats under `{}`",
+    let raise = format!(
+        "raise the `{}` limit in {} to at least {needed}",
         limit.key,
-        limit.file.display(),
-        limit.key
-    )];
+        limit.file.display()
+    );
+    let fixes = vec![if limit.max == 0 {
+        raise
+    } else {
+        format!("{raise}, or launch fewer seats under `{}`", limit.key)
+    }];
     (reason, fixes)
 }
 

@@ -3738,6 +3738,12 @@ fn limit_helper_reject_vs_hold_boundaries_and_custom_reason() {
                     "{name}: fix must name key: {:?}",
                     reject.fixes
                 );
+                assert_eq!(
+                    reject.fixes[0].contains("launch fewer seats"),
+                    max != 0,
+                    "{name}: a zero limit offers no fewer seats: {:?}",
+                    reject.fixes
+                );
                 format!("reject:{}", reject.reason)
             }
             other => panic!("{name}: unexpected outcome {other:?}"),
