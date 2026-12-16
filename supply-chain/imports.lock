@@ -8,6 +8,20 @@ user-id = 4415
 user-login = "philipc"
 user-name = "Philip Craig"
 
+[[publisher.aws-lc-rs]]
+version = "1.20.0"
+when = "2026-12-12"
+user-id = 156764
+user-login = "justsmth"
+user-name = "Justin W Smith"
+
+[[publisher.aws-lc-sys]]
+version = "0.48.0"
+when = "2026-12-12"
+user-id = 156764
+user-login = "justsmth"
+user-name = "Justin W Smith"
+
 [[publisher.backtrace]]
 version = "0.3.76"
 when = "2025-09-26"
@@ -53,6 +67,13 @@ when = "2026-09-13"
 user-id = 308963
 user-login = "keith-hall"
 user-name = "Keith Hall"
+
+[[publisher.fearless_simd]]
+version = "1.3.0"
+when = "2026-11-24"
+user-id = 288469
+user-login = "LaurenzV"
+user-name = "Laurenz Stampfl"
 
 [[publisher.hashbrown]]
 version = "0.16.1"
@@ -121,8 +142,8 @@ when = "2026-10-16"
 trusted-publisher = "github:rust-lang/libc"
 
 [[publisher.libsqlite3-sys]]
-version = "0.40.0"
-when = "2026-11-11"
+version = "0.41.0"
+when = "2026-12-10"
 user-id = 5062
 user-login = "gwenn"
 user-name = "gwenn"
@@ -155,9 +176,16 @@ user-id = 1234
 user-login = "dhardy"
 user-name = "Diggory Hardy"
 
+[[publisher.resvg]]
+version = "0.51.0"
+when = "2026-12-07"
+user-id = 288469
+user-login = "LaurenzV"
+user-name = "Laurenz Stampfl"
+
 [[publisher.rusqlite]]
-version = "0.43.0"
-when = "2026-11-15"
+version = "0.44.0"
+when = "2026-12-10"
 user-id = 5062
 user-login = "gwenn"
 user-name = "gwenn"
@@ -169,11 +197,11 @@ user-id = 55123
 user-login = "rust-lang-owner"
 
 [[publisher.sqlite-wasm-rs]]
-version = "0.6.3"
-when = "2026-11-10"
+version = "0.7.0"
+when = "2026-12-02"
 user-id = 89675
 user-login = "Spxg"
-user-name = "Noz Wu"
+user-name = "Nico Goh"
 
 [[publisher.sysinfo]]
 version = "0.40.5"
@@ -181,6 +209,13 @@ when = "2026-11-30"
 user-id = 111
 user-login = "GuillaumeGomez"
 user-name = "Guillaume Gomez"
+
+[[publisher.tikv-jemalloc-sys]]
+version = "0.8.0+5.4.0-1-g27ab18cd0c6e61b78bd38b900d106509f257fd72"
+when = "2026-12-06"
+user-id = 7217
+user-login = "BusyJay"
+user-name = "Jay"
 
 [[publisher.tinystr]]
 version = "0.8.3"
@@ -190,15 +225,15 @@ user-login = "Manishearth"
 user-name = "Manish Goregaokar"
 
 [[publisher.tokio]]
-version = "1.54.1"
-when = "2026-10-21"
+version = "1.54.2"
+when = "2026-12-11"
 user-id = 6741
 user-login = "Darksonn"
 user-name = "Alice Ryhl"
 
 [[publisher.unicode-segmentation]]
-version = "1.13.3"
-when = "2026-06-01"
+version = "1.14.0"
+when = "2026-12-08"
 user-id = 1139
 user-login = "Manishearth"
 user-name = "Manish Goregaokar"
@@ -563,14 +598,14 @@ who = "Nick Fitzgerald <fitzgen@gmail.com>"
 criteria = "safe-to-deploy"
 user-id = 696 # Nick Fitzgerald (fitzgen)
 start = "2019-03-16"
-end = "2026-08-21"
+end = "2027-12-09"
 
 [[audits.bytecode-alliance.wildcard-audits.wasip2]]
 who = "Alex Crichton <alex@alexcrichton.com>"
 criteria = "safe-to-deploy"
 user-id = 1 # Alex Crichton (alexcrichton)
 start = "2025-08-10"
-end = "2026-08-21"
+end = "2027-12-09"
 notes = """
 This is a Bytecode Alliance authored crate.
 """
@@ -580,7 +615,7 @@ who = "Alex Crichton <alex@alexcrichton.com>"
 criteria = "safe-to-deploy"
 trusted-publisher = "github:bytecodealliance/wit-bindgen"
 start = "2025-08-13"
-end = "2027-01-08"
+end = "2027-12-09"
 notes = "The Bytecode Alliance is the author of this crate"
 
 [[audits.bytecode-alliance.audits.allocator-api2]]
@@ -603,6 +638,12 @@ who = "Alex Crichton <alex@alexcrichton.com>"
 criteria = "safe-to-deploy"
 delta = "0.9.15 -> 0.9.18"
 notes = "Nontrivial update but mostly around dependencies and how `unsafe` code is managed. Everything looks the same shape as before."
+
+[[audits.bytecode-alliance.audits.dunce]]
+who = "Alex Crichton <alex@alexcrichton.com>"
+criteria = "safe-to-deploy"
+version = "1.0.5"
+notes = "Small crate with a focused job, nothing awry."
 
 [[audits.bytecode-alliance.audits.fallible-iterator]]
 who = "Alex Crichton <alex@alexcrichton.com>"
@@ -960,6 +1001,12 @@ aggregated-from = "https://chromium.googlesource.com/chromium/src/+/main/third_p
 who = "ChromeOS"
 criteria = "safe-to-run"
 version = "0.2.4"
+aggregated-from = "https://chromium.googlesource.com/chromiumos/third_party/rust_crates/+/refs/heads/main/cargo-vet/audits.toml?format=TEXT"
+
+[[audits.google.audits.cmake]]
+who = "George Burgess IV <gbiv@google.com>"
+criteria = "safe-to-deploy"
+version = "0.1.49"
 aggregated-from = "https://chromium.googlesource.com/chromiumos/third_party/rust_crates/+/refs/heads/main/cargo-vet/audits.toml?format=TEXT"
 
 [[audits.google.audits.core-foundation-sys]]

@@ -895,6 +895,18 @@ user-id = 4415 # Philip Craig (philipc)
 start = "2019-05-01"
 end = "2027-06-13"
 
+[[trusted.aws-lc-rs]]
+criteria = "safe-to-deploy"
+user-id = 156764 # Justin W Smith (justsmth)
+start = "2023-04-11"
+end = "2027-12-16"
+
+[[trusted.aws-lc-sys]]
+criteria = "safe-to-deploy"
+user-id = 156764 # Justin W Smith (justsmth)
+start = "2022-11-09"
+end = "2027-12-16"
+
 [[trusted.backtrace]]
 criteria = "safe-to-deploy"
 user-id = 55123 # rust-lang-owner
@@ -924,6 +936,12 @@ criteria = "safe-to-deploy"
 user-id = 308963 # Keith Hall (keith-hall)
 start = "2025-08-01"
 end = "2027-09-30"
+
+[[trusted.fearless_simd]]
+criteria = "safe-to-deploy"
+user-id = 288469 # Laurenz Stampfl (LaurenzV)
+start = "2025-08-26"
+end = "2027-12-16"
 
 [[trusted.flate2]]
 criteria = "safe-to-deploy"
@@ -1027,6 +1045,12 @@ user-id = 1234 # Diggory Hardy (dhardy)
 start = "2019-06-06"
 end = "2027-06-13"
 
+[[trusted.resvg]]
+criteria = "safe-to-deploy"
+user-id = 288469 # Laurenz Stampfl (LaurenzV)
+start = "2025-04-17"
+end = "2027-12-16"
+
 [[trusted.rusqlite]]
 criteria = "safe-to-deploy"
 user-id = 5062 # gwenn (gwenn)
@@ -1041,7 +1065,7 @@ end = "2027-06-13"
 
 [[trusted.sqlite-wasm-rs]]
 criteria = "safe-to-deploy"
-user-id = 89675 # Noz Wu (Spxg)
+user-id = 89675 # Nico Goh (Spxg)
 start = "2024-12-29"
 end = "2027-11-17"
 
@@ -1050,6 +1074,12 @@ criteria = "safe-to-deploy"
 user-id = 111 # Guillaume Gomez (GuillaumeGomez)
 start = "2019-03-01"
 end = "2027-11-02"
+
+[[trusted.tikv-jemalloc-sys]]
+criteria = "safe-to-deploy"
+user-id = 7217 # Jay (BusyJay)
+start = "2020-07-21"
+end = "2027-12-16"
 
 [[trusted.tinystr]]
 criteria = "safe-to-deploy"
