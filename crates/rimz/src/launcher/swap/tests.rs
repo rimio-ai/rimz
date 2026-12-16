@@ -305,6 +305,7 @@ fn restart_cell_carries_the_current_postures_auto_compact_count() {
             stamped_mode: None,
             stamped_tier: None,
             stamped_middleware: None,
+            stamped_labels: None,
         },
         &profiles,
         None,
@@ -346,13 +347,20 @@ fn restart_cell_and_relaunch_request_carry_replayed_middleware_stamp() {
         vec!["pinned".into()],
     );
     agent.middleware = Some(Box::new(stamp.clone()));
+    let labels: std::collections::BTreeSet<String> = ["acct:work", "heavy"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    agent.labels = labels.clone();
     let profiles = serde_json::from_value(serde_json::json!({
         "worker": {"agent": "claude", "model": "sonnet"}
     }))
     .unwrap();
     let posture = member_posture(&agent, &profiles, None, &Default::default());
     assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
-    let Cell::Agent(cell) = restart_cell(&agent, &posture) else {
+    assert_eq!(posture.launch.labels, labels);
+    let cell_wrapper = restart_cell(&agent, &posture);
+    let Cell::Agent(cell) = cell_wrapper.clone() else {
         panic!("agent cell")
     };
     let cell_stamp = cell
@@ -362,6 +370,10 @@ fn restart_cell_and_relaunch_request_carry_replayed_middleware_stamp() {
         .expect("restart_cell preserves middleware stamp");
     assert_eq!(cell_stamp, &stamp);
     assert!(!cell_stamp.records_assist());
+    assert_eq!(cell.launch.labels, labels);
+    let fresh_req = fresh_launch_request(&agent, cell_wrapper, posture.launch.mode)
+        .expect("fresh launch request");
+    assert_eq!(fresh_req.launch.labels, labels);
 
     let exec = relaunch_request(
         &agent,
@@ -381,6 +393,7 @@ fn restart_cell_and_relaunch_request_carry_replayed_middleware_stamp() {
         .expect("relaunch_request preserves middleware stamp");
     assert_eq!(exec_stamp, &stamp);
     assert!(!exec_stamp.records_assist());
+    assert_eq!(exec.identity.params.labels, labels);
 }
 
 #[test]

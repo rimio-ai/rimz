@@ -94,6 +94,10 @@ fn linked_compaction_end_seeds_and_carries_the_continuation() {
                 checkout: Some("/repo".to_owned()),
                 role: Some("coder".to_owned()),
                 isolation: Some(crate::config::Isolation::Host),
+                labels: ["heavy", "acct:work"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
                 ..LaunchParams::default()
             },
             pane_id: Some(PaneId::parse(pane_id).expect("pane id")),
@@ -167,6 +171,7 @@ fn linked_compaction_end_seeds_and_carries_the_continuation() {
             record: None,
             tier: None,
             middleware: None,
+            labels: Default::default(),
             mode: None,
             effective_isolation: None,
             agent_id: AgentSessionId::from("predecessor"),
@@ -222,6 +227,12 @@ fn linked_compaction_end_seeds_and_carries_the_continuation() {
     );
     assert_eq!(continuation_state.role.as_deref(), Some("coder"));
     assert_eq!(continuation_state.checkout.as_deref(), Some("/repo"));
+    let expected_labels: std::collections::BTreeSet<String> = ["acct:work", "heavy"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(predecessor_state.labels, expected_labels);
+    assert_eq!(continuation_state.labels, expected_labels);
     assert_eq!(
         predecessor_state.isolation,
         Some(crate::config::Isolation::Scoped)
@@ -238,6 +249,7 @@ fn linked_compaction_end_seeds_and_carries_the_continuation() {
         .find(|agent| agent.agent_id == "continuation")
         .unwrap();
     assert_eq!(continuation_state.checkout.as_deref(), Some("/repo"));
+    assert_eq!(continuation_state.labels, expected_labels);
     assert_eq!(
         continuation_state.isolation,
         Some(crate::config::Isolation::Scoped)

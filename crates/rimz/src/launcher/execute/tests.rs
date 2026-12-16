@@ -1151,9 +1151,14 @@ fn open_fresh_records_middleware_assist_once_and_skips_retry_while_keeping_stamp
                 }],
                 vec!["routed".to_owned()],
             );
+            let labels: std::collections::BTreeSet<String> = ["acct:work", "heavy"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
             let mut fresh = fixture.fresh.clone();
             for cell in fresh.layout.agent_cells_mut() {
                 cell.launch.middleware = Some(Box::new(stamp.clone()));
+                cell.launch.labels = labels.clone();
             }
             let mut failing_fresh = fresh.clone();
             failing_fresh.name = Some("mw-fail".into());
@@ -1186,6 +1191,7 @@ fn open_fresh_records_middleware_assist_once_and_skips_retry_while_keeping_stamp
                 opened.identities[0].launch.middleware.as_deref(),
                 Some(&stamp)
             );
+            assert_eq!(opened.identities[0].launch.labels, labels);
             let assists = crate::harness::assist_log::recent(&logs, None);
             assert_eq!(
                 assists.len(),
@@ -1219,6 +1225,7 @@ fn open_fresh_records_middleware_assist_once_and_skips_retry_while_keeping_stamp
                 .as_deref()
                 .expect("retry must carry middleware stamp");
             assert_eq!(retry_stamp, &stamp);
+            assert_eq!(retried.identities[0].launch.labels, labels);
             let assists_after_retry = crate::harness::assist_log::recent(&logs, None);
             assert_eq!(
                 assists_after_retry.len(),
@@ -1246,6 +1253,24 @@ fn open_fresh_records_middleware_assist_once_and_skips_retry_while_keeping_stamp
                 crate::harness::assist_log::recent(&logs, None).len(),
                 1,
                 "note-only launch must not write an assist"
+            );
+
+            let mut label_only_fresh = fixture.fresh.clone();
+            label_only_fresh.name = Some("mw-label".into());
+            for cell in label_only_fresh.layout.agent_cells_mut() {
+                cell.launch.labels = labels.clone();
+            }
+            let LaunchOutcome::Opened(label_opened) =
+                open_fresh(label_only_fresh, None, &mut Unattended, &backend).unwrap()
+            else {
+                panic!("label-only launch did not open");
+            };
+            assert!(label_opened.identities[0].launch.middleware.is_none());
+            assert_eq!(label_opened.identities[0].launch.labels, labels);
+            assert_eq!(
+                crate::harness::assist_log::recent(&logs, None).len(),
+                1,
+                "label-only launch must not write an assist"
             );
         },
     );

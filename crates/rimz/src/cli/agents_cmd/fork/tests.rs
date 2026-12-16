@@ -1122,3 +1122,30 @@ fn fork_seat_request_carries_profile_account_and_isolation_override() {
         }
     );
 }
+
+#[test]
+fn fork_does_not_copy_source_labels_and_applies_posture_labels() {
+    let mut agent = source("session-labeled");
+    agent.labels = ["acct:work", "heavy"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let mut fork_seed =
+        validate_fork_source(&agent, None, &codex_accounts("shared"), |_| true, |_| true)
+            .expect("fork seed");
+    assert!(fork_seed.launch.labels.is_empty());
+
+    let dir = tempfile::tempdir().unwrap();
+    let machine = rimz::config::MachineConfig::default();
+    let effective =
+        rimz::config::effective::load_with_roots(&machine, dir.path(), &dir.path().join("home"))
+            .unwrap();
+    let mut posture = fork_posture(&fork_seed, &effective).expect("fork posture");
+    assert!(posture.launch.labels.is_empty());
+
+    let evaluated_labels: std::collections::BTreeSet<String> =
+        ["acct:fork"].into_iter().map(str::to_owned).collect();
+    posture.launch.labels = evaluated_labels.clone();
+    super::apply_fork_posture(&mut fork_seed, &posture);
+    assert_eq!(fork_seed.launch.labels, evaluated_labels);
+}

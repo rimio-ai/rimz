@@ -168,6 +168,59 @@ fn discovered_lane_recovers_unbacked_root_without_recorded_child() {
 }
 
 #[test]
+fn discovered_lane_replays_recorded_root_labels_only_and_leaves_unrecorded_empty() {
+    let expected_labels: BTreeSet<String> = ["acct:work", "heavy"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let mut root = agent("claude", "root", "/lane", 1);
+    root.labels = expected_labels.clone();
+    root.middleware = Some(Box::new(crate::agents::MiddlewareStamp::new(
+        vec![crate::agents::MiddlewareFieldChange {
+            field: "model".to_owned(),
+            before: None,
+            after: Some(crate::agents::MiddlewareValue::String("opus".to_owned())),
+        }],
+        vec!["prior".to_owned()],
+    )));
+    let agents = [root];
+    let action = LaneCase::new(LaneResumeSelector::Current, &agents)
+        .current_root("/lane")
+        .session_backed(|_| false)
+        .discover(|_| {
+            vec![
+                local_session("claude", "root", 1, 5),
+                local_session("claude", "unrecorded", 2, 6),
+            ]
+        })
+        .run()
+        .unwrap();
+    let LaneResumeAction::RestoreClosed { plan, .. } = action else {
+        panic!("expected restore")
+    };
+    let mut by_session = std::collections::BTreeMap::new();
+    for entry in &plan.recovery.entries {
+        let RecoveryEntry::Flat(tab) = entry else {
+            panic!("expected flat tab")
+        };
+        let request = decode_exec_request(&tab.tab.layout.columns[0].panes[0].argv);
+        let crate::harness::launch::ExecAction::Resume { session_id, .. } = request.action else {
+            panic!("expected resume exec action")
+        };
+        by_session.insert(session_id, request.identity.params);
+    }
+    assert_eq!(by_session.len(), 2);
+    let root_params = by_session.get("root").expect("recorded root request");
+    assert_eq!(root_params.labels, expected_labels);
+    assert!(root_params.middleware.is_none());
+    let unrecorded_params = by_session
+        .get("unrecorded")
+        .expect("unrecorded observation request");
+    assert!(unrecorded_params.labels.is_empty());
+    assert!(unrecorded_params.middleware.is_none());
+}
+
+#[test]
 fn closed_lane_warns_when_its_team_cannot_restore() {
     let (mut teams, profiles, commands) = team_configs();
     teams.0.get_mut("forge").unwrap().roles[0].profile = "missing".into();
@@ -2838,8 +2891,13 @@ fn continue_refill_builds_seat_request_only_for_fresh_seats_and_resumed_skips_it
         ],
     };
 
+    let resumed_labels: std::collections::BTreeSet<String> = ["acct:work", "heavy"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     let mut resumed_planner = agent("claude", "plan-1", "/repo", 10);
     resumed_planner.profile = Some("planner".to_owned());
+    resumed_planner.labels = resumed_labels.clone();
     let seeds = [
         CohortSeed::Resume(Box::new(resumed_planner)),
         CohortSeed::Fresh,
@@ -2876,7 +2934,10 @@ fn continue_refill_builds_seat_request_only_for_fresh_seats_and_resumed_skips_it
         }
     );
     restore_routed_cells(&mut layout, &seeds, &profiles, None, &overrides).unwrap();
+    let restored_planner = layout.agent_cells().next().expect("restored planner cell");
+    assert_eq!(restored_planner.launch.labels, resumed_labels);
     let restored_coder = layout.agent_cells().nth(1).expect("restored coder cell");
+    assert!(restored_coder.launch.labels.is_empty());
     assert_eq!(restored_coder.launch.mode, Some(PermissionMode::Yolo));
     assert_eq!(restored_coder.launch.effort.as_deref(), Some("high"));
     assert_eq!(restored_coder.launch.fast, Some(true));

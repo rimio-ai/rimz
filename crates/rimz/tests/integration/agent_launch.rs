@@ -19455,6 +19455,10 @@ fn unload_wake_does_not_run_middleware() {
     let launch_id = AgentSessionId::from("launch_unload_wake_mw");
     let transcript = env.home_root.join("unload-wake.jsonl");
     std::fs::write(&transcript, "{}\n").unwrap();
+    let wake_labels: std::collections::BTreeSet<String> = ["acct:work", "heavy"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     store
         .append_event(&EventEnvelope::agent_launched(
             workspace.workspace_id.clone(),
@@ -19466,7 +19470,14 @@ fn unload_wake_does_not_run_middleware() {
                 launch_id: Some(launch_id.clone()),
                 agent_name: "sleepy".to_owned(),
                 agent_name_explicit: true,
-                launch: LaunchParams::default(),
+                launch: LaunchParams {
+                    record: Some(Box::new(rimz::agents::LaunchRecord {
+                        model: Some("sonnet".to_owned()),
+                        ..Default::default()
+                    })),
+                    labels: wake_labels.clone(),
+                    ..LaunchParams::default()
+                },
                 state: AgentLaunchState::Bound,
                 run_id: None,
                 pane_id: Some(rimz::ids::PaneId::from_parts(
@@ -19549,6 +19560,30 @@ fn unload_wake_does_not_run_middleware() {
         dumped.contains("--resume") && dumped.contains(session_id.as_str()),
         "{dumped}"
     );
+    let attaches: Vec<_> = store
+        .read_events()
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| match event.kind() {
+            rimz::store::event::EventKind::AgentAttach(payload)
+                if payload.agent_id == session_id =>
+            {
+                Some(payload)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!attaches.is_empty(), "wake must record agent.attached");
+    assert!(
+        attaches.iter().all(|payload| payload.labels == wake_labels),
+        "wake attaches must carry labels: {attaches:#?}"
+    );
+    let rows = store.audit_rows().unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row.agent_id == session_id)
+        .expect("woken row");
+    assert_eq!(row.labels, wake_labels);
 }
 
 #[cfg(target_os = "linux")]

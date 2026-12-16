@@ -633,6 +633,7 @@ pub fn relaunch_request(
         login: fresh_identity.map_or(login, |identity| identity.launch.login.clone()),
         tier: posture.launch.tier.clone(),
         middleware: posture.launch.middleware.clone(),
+        labels: posture.launch.labels.clone(),
         role: agent.role.clone(),
         team: agent.team.clone(),
         loop_task: agent.loop_task.clone(),
@@ -729,6 +730,7 @@ pub fn member_posture(
             stamped_mode: agent.mode,
             stamped_tier: agent.tier.as_deref(),
             stamped_middleware: agent.middleware.as_deref(),
+            stamped_labels: Some(&agent.labels),
         },
         profiles,
         fallback,
@@ -775,6 +777,7 @@ pub fn restart_cell(agent: &AgentState, posture: &ResumePosture) -> Cell {
             profile: agent.profile.clone(),
             tier: posture.launch.tier.clone(),
             middleware: posture.launch.middleware.clone(),
+            labels: posture.launch.labels.clone(),
             record: Some(crate::agents::LaunchRecord::replay_or_new(
                 posture.launch.record.as_deref(),
                 posture.launch.model.as_deref(),

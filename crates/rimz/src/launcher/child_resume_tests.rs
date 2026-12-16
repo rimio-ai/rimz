@@ -49,6 +49,7 @@ fn resumed_child_reuses_newest_run_and_preserves_keep_and_lineage() {
             stamped_mode: None,
             stamped_tier: None,
             stamped_middleware: None,
+            stamped_labels: None,
         },
         &Default::default(),
         None,
@@ -149,6 +150,49 @@ fn resumed_child_reuses_newest_run_and_preserves_keep_and_lineage() {
             }
         );
     }
+}
+
+#[test]
+fn child_posture_and_resume_request_replay_labels_unchanged() {
+    let mut child = AgentState::stub("claude", "child", crate::agents::AgentStatus::Success);
+    child.name = Some("otter".to_owned());
+    child.launch_id = Some("launch_child".into());
+    child.parent_agent_id = Some("parent".into());
+    child.parent_agent_kind = Some(child.kind.clone());
+    child.launch_depth = Some(1);
+    child.worktree_path = Some("/tmp/project".to_owned());
+    let labels: std::collections::BTreeSet<String> = ["acct:work", "heavy"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    child.labels = labels.clone();
+    child.record = Some(Box::new(crate::agents::LaunchRecord {
+        model: Some("sonnet".into()),
+        ..Default::default()
+    }));
+    let launch = crate::config::effective::LaunchAgents::from_test_teams(Default::default());
+    let posture = child_posture(&child, &launch);
+    assert_eq!(posture.launch.labels, labels);
+    let mut run = RunRecord::new(
+        crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/project")),
+        child.kind.clone(),
+        crate::agents::PermissionMode::Auto,
+        "task".to_owned(),
+        PathBuf::from("/tmp/project"),
+    );
+    run.agent_id = Some(child.agent_id.clone());
+    let request = resume_request(
+        &child,
+        &run,
+        &posture,
+        ExecAction::Resume {
+            session_id: child.agent_id.to_string(),
+            extra_args: Vec::new(),
+        },
+        None,
+        None,
+    );
+    assert_eq!(request.identity.params.labels, labels);
 }
 
 #[test]

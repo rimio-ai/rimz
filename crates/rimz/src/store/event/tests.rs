@@ -220,6 +220,10 @@ fn lifecycle_event_projection_owns_carry_forward_wire_fields() {
                 .named("event-log".parse().unwrap()),
         ),
         profile: Some("claude-coder".to_owned()),
+        labels: ["heavy", "acct:work"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         ..serde_json::from_value(json!({"automation": {"by": "loop"}})).unwrap()
     };
     full.pane_id = Some(PaneId::from_parts(MuxName::Tmux, "%1"));
@@ -248,6 +252,7 @@ fn lifecycle_event_projection_owns_carry_forward_wire_fields() {
             .collect::<Vec<_>>(),
         [
             "automation",
+            "labels",
             "lane",
             "profile",
             "role",
@@ -450,6 +455,7 @@ fn launch_event_uses_flat_compact_wire_shape() {
     .expect("minimal launch payload decodes with defaults");
     assert!(!minimal_payload.agent_name_explicit);
     assert_eq!(minimal_payload.state, AgentLaunchState::Starting);
+    assert!(minimal_payload.launch.labels.is_empty());
     let minimal = EventEnvelope::agent_launched(
         workspace(),
         "session",
@@ -462,6 +468,41 @@ fn launch_event_uses_flat_compact_wire_shape() {
             "agent_id": "launch-minimal", "agent_name": "coder", "state": "starting",
         })
     );
+    assert!(minimal.params_value().get("labels").is_none());
+
+    let mut labeled_payload: AgentLaunchPayload = serde_json::from_value(json!({
+        "agent_id": "launch-labeled",
+        "agent_name": "coder",
+        "labels": ["heavy", "acct:work", "heavy"],
+    }))
+    .expect("labeled launch payload decodes");
+    let expected_labels: std::collections::BTreeSet<String> = ["acct:work", "heavy"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(labeled_payload.launch.labels, expected_labels);
+    let labeled = EventEnvelope::agent_launched(
+        workspace(),
+        "session",
+        &AgentKind::new_unchecked("codex"),
+        labeled_payload.clone(),
+    );
+    assert_eq!(
+        labeled.params_value()["labels"],
+        json!(["acct:work", "heavy"])
+    );
+    let EventKind::AgentLaunch(decoded_labeled) = labeled.kind() else {
+        panic!("labeled launch event decodes to its typed kind");
+    };
+    assert_eq!(decoded_labeled, labeled_payload);
+    labeled_payload.launch.labels.clear();
+    let cleared = EventEnvelope::agent_launched(
+        workspace(),
+        "session",
+        &AgentKind::new_unchecked("codex"),
+        labeled_payload,
+    );
+    assert!(cleared.params_value().get("labels").is_none());
 
     let EventKind::AgentLaunch(payload) = rich.kind() else {
         panic!("rich launch event decodes to its typed kind");
@@ -478,6 +519,7 @@ fn attach_event_uses_typed_compact_wire_shape() {
         record: None,
         tier: None,
         middleware: None,
+        labels: Default::default(),
         mode: None,
         effective_isolation: None,
         agent_id: AgentSessionId::from("sess-1"),
@@ -535,13 +577,22 @@ fn attach_event_uses_typed_compact_wire_shape() {
     let wire = serde_json::to_value(&absent).expect("serialize attach");
     assert!(wire.get("isolation").is_none());
     assert!(wire.get("login").is_none());
+    assert!(wire.get("labels").is_none());
+    let stamped_labels: std::collections::BTreeSet<String> = ["heavy", "acct:work"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     let stamped = AgentAttachPayload {
         login: Some(crate::ids::LoginName::default()),
+        labels: stamped_labels,
         ..absent.clone()
     };
+    let stamped_wire = serde_json::to_value(&stamped).expect("serialize attach");
+    assert_eq!(stamped_wire["login"], json!("default"));
+    assert_eq!(stamped_wire["labels"], json!(["acct:work", "heavy"]));
     assert_eq!(
-        serde_json::to_value(&stamped).expect("serialize attach")["login"],
-        json!("default")
+        serde_json::from_value::<AgentAttachPayload>(stamped_wire).expect("decode labeled attach"),
+        stamped,
     );
     assert_eq!(
         serde_json::from_value::<AgentAttachPayload>(wire).expect("decode legacy attach"),
@@ -822,6 +873,7 @@ fn launch_and_attach_events_encode_auto_approve_for_four_mode_downgrade() {
             record: None,
             tier: None,
             middleware: None,
+            labels: Default::default(),
             mode: Some(crate::agents::PermissionMode::AutoApprove),
             agent_id: AgentSessionId::from("launch-1"),
             isolation: None,

@@ -366,6 +366,7 @@ fn fork_posture(
             stamped_mode: seed.launch.mode,
             stamped_tier: seed.launch.tier.as_deref(),
             stamped_middleware: None,
+            stamped_labels: None,
         },
         profiles,
         fallback,
@@ -390,6 +391,7 @@ fn apply_fork_posture(seed: &mut ForkSeed, posture: &ResumePosture) {
     seed.launch
         .middleware
         .clone_from(&posture.launch.middleware);
+    seed.launch.labels.clone_from(&posture.launch.labels);
     seed.launch.record = Some(rimz::agents::LaunchRecord::replay_or_new(
         posture.launch.record.as_deref(),
         posture.launch.model.as_deref(),

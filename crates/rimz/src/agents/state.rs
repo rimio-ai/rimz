@@ -1668,6 +1668,8 @@ pub struct AgentState {
     pub tier: Option<Box<super::TierStamp>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub middleware: Option<Box<super::MiddlewareStamp>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub labels: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<Box<super::LaunchRecord>>,
     /// The requested permission mode after the kind's mapping, not the provider's granted mode.
@@ -2533,6 +2535,7 @@ impl AgentState {
             login: None,
             tier: None,
             middleware: None,
+            labels: BTreeSet::new(),
             record: None,
             mode: None,
             isolation: None,

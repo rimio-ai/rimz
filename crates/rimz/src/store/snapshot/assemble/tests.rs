@@ -597,8 +597,23 @@ fn pre_129_report_to_snapshot_is_not_a_fresh_view() {
 }
 
 #[test]
-fn snapshot_middleware_stamp_contract_is_version_146() {
-    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 146);
+fn snapshot_labels_contract_is_version_147() {
+    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 147);
+}
+
+#[test]
+fn pre_147_labels_snapshot_is_not_a_fresh_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace, dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let mut legacy = serde_json::to_value(rebuild(&paths).unwrap()).unwrap();
+    legacy["snapshot_version"] = serde_json::json!(146);
+    atomic::write_temp_then_rename_cache(&paths.latest_snapshot().unwrap(), &legacy).unwrap();
+    assert!(
+        read_fresh_latest_cold(&paths).is_none(),
+        "views published before AgentState carried labels must refold"
+    );
 }
 
 #[test]
@@ -1653,6 +1668,7 @@ fn build_audit_with_cursor_preserves_audit_rows_matches_fenced_sessions_and_reus
                 record: None,
                 tier: None,
                 middleware: None,
+                labels: Default::default(),
                 mode: None,
                 agent_id: AgentSessionId::from(id),
                 isolation: None,

@@ -397,6 +397,7 @@ fn posture_for(
             stamped_mode,
             stamped_tier: None,
             stamped_middleware: None,
+            stamped_labels: None,
         },
         profiles,
         None,

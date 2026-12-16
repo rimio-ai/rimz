@@ -135,6 +135,10 @@ fn launch_event_builder_preserves_serialized_state_shapes() {
             login: None,
             tier: None,
             middleware: None,
+            labels: ["heavy", "acct:work"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
             mode: Some(crate::agents::PermissionMode::Yolo),
             isolation: Some(crate::config::Isolation::Scoped),
             role: Some("coder".to_owned()),
@@ -212,6 +216,7 @@ fn launch_event_builder_preserves_serialized_state_shapes() {
         let launch = serde_json::to_value(&payload.launch).unwrap();
         assert_eq!(launch["add_dirs"], serde_json::json!(["/added checkout"]));
         assert_eq!(launch["untrusted_checkout"], true);
+        assert_eq!(launch["labels"], serde_json::json!(["acct:work", "heavy"]));
         assert_eq!(
             launch["loop_booked_by"],
             serde_json::json!([{"kind": "claude", "agent_id": "booker"}])
@@ -359,6 +364,10 @@ fn attach_agent_pane_records_process_owned_placement() {
             Some(crate::config::Isolation::Scoped),
             Some(&LaunchParams {
                 epoch: Some(2),
+                labels: ["heavy", "acct:work"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
                 ..LaunchParams::default()
             }),
         )
@@ -392,6 +401,13 @@ fn attach_agent_pane_records_process_owned_placement() {
     assert_eq!(payload.runtime_owner, owner);
     assert_eq!(payload.isolation, Some(crate::config::Isolation::Scoped));
     assert_eq!(payload.login, Some("personal".parse().expect("login name")));
+    assert_eq!(
+        payload.labels,
+        ["acct:work", "heavy"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    );
 
     // What a budget park and the hook preflight read off the row.
     let row_key = || {

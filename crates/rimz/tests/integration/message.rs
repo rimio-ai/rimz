@@ -6862,6 +6862,7 @@ fn resume_in_second_launch(env: &Env, pane: &str) -> std::process::Child {
                 record: None,
                 tier: None,
                 middleware: None,
+                labels: Default::default(),
                 mode: None,
                 agent_id: "shared-session".into(),
                 isolation: None,

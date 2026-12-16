@@ -225,6 +225,7 @@ fn child_posture(
             stamped_mode: child.mode,
             stamped_tier: child.tier.as_deref(),
             stamped_middleware: child.middleware.as_deref(),
+            stamped_labels: Some(&child.labels),
         },
         launch.profiles_for_launch(scope, child.profile.as_deref()),
         fallback,

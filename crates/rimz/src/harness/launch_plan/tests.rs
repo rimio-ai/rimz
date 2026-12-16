@@ -7464,6 +7464,7 @@ fn degraded_relaunch_applies_final_kind_base_env_only_not_profile_env() {
             stamped_mode: None,
             stamped_tier: None,
             stamped_middleware: None,
+            stamped_labels: None,
         },
         &effective.profiles,
         None,

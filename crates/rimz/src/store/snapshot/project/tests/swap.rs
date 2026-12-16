@@ -105,6 +105,7 @@ fn wrapper_writes(secs: i64, session: &str, resumed: bool, pane: &str) -> Vec<Ev
                 record: None,
                 tier: None,
                 middleware: None,
+                labels: Default::default(),
                 mode: None,
                 effective_isolation: None,
                 agent_id: AgentSessionId::from(session),

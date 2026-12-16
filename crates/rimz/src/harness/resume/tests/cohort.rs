@@ -285,6 +285,7 @@ fn team_restore_warns_when_a_recorded_seat_profile_is_gone() {
             stamped_mode: planner.mode,
             stamped_tier: planner.tier.as_deref(),
             stamped_middleware: planner.middleware.as_deref(),
+            stamped_labels: Some(&planner.labels),
         },
         &profiles,
         None,
@@ -388,9 +389,14 @@ fn recorded_team_restore_keeps_role_layers() {
     let binding = &mut teams.0.get_mut("forge").unwrap().roles[0];
     binding.mode = Some(crate::agents::PermissionMode::Ask);
     binding.auto_compact = Some("250000".into());
+    let expected_labels: std::collections::BTreeSet<String> = ["acct:work", "heavy"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     for recorded in [false, true] {
         let mut planner = team_agent("claude", "planner", "planner", "/repo/forge", 1);
         planner.profile = Some("claude-plan".into());
+        planner.labels = expected_labels.clone();
         planner.record = recorded.then(|| {
             Box::new(crate::agents::LaunchRecord {
                 model: Some("opus".into()),
@@ -422,6 +428,10 @@ fn recorded_team_restore_keeps_role_layers() {
         let cell = tabs[0].layout.agent_cells().next().unwrap();
         assert_eq!(cell.launch.mode, Some(crate::agents::PermissionMode::Ask));
         assert_eq!(cell.auto_compact.as_deref(), Some("250000"));
+        assert_eq!(cell.launch.labels, expected_labels);
+        if let Some(fresh_cell) = tabs[0].layout.agent_cells().nth(1) {
+            assert!(fresh_cell.launch.labels.is_empty());
+        }
         if recorded {
             assert_eq!(cell.launch.model.as_deref(), Some("opus"));
             assert_eq!(cell.launch.effort.as_deref(), Some("high"));
@@ -671,6 +681,7 @@ fn member_posture_keeps_role_layers_for_a_restart() {
         stamped_mode: planner.mode,
         stamped_tier: None,
         stamped_middleware: None,
+        stamped_labels: None,
     };
 
     let posture = resolve_member_posture(
@@ -763,6 +774,7 @@ fn member_posture_carries_the_fresh_team_prompt_layer() {
         stamped_mode: None,
         stamped_tier: None,
         stamped_middleware: None,
+        stamped_labels: None,
     };
     let posture = resolve_member_posture(
         request,
@@ -827,6 +839,7 @@ fn member_posture_keeps_the_fresh_team_prompt_layer_and_discards_legacy_agent() 
             stamped_mode: None,
             stamped_tier: None,
             stamped_middleware: None,
+            stamped_labels: None,
         },
         &profiles,
         None,
@@ -874,6 +887,7 @@ fn member_posture_omits_inapplicable_team_layers() {
             stamped_mode: None,
             stamped_tier: None,
             stamped_middleware: None,
+            stamped_labels: None,
         };
         let posture = resolve_member_posture(
             request,
@@ -920,6 +934,7 @@ fn member_posture_rejects_undeliverable_team_layers() {
             stamped_mode: None,
             stamped_tier: None,
             stamped_middleware: None,
+            stamped_labels: None,
         },
         &profiles,
         None,
@@ -956,6 +971,7 @@ fn member_posture_degrades_when_team_prompt_files_are_missing() {
             stamped_mode: None,
             stamped_tier: None,
             stamped_middleware: None,
+            stamped_labels: None,
         },
         &profiles,
         None,
@@ -1452,6 +1468,7 @@ fn resume_overrides_keep_provider_args_and_record_in_sync() {
                         stamped_mode: cell.launch.mode,
                         stamped_tier: cell.launch.tier.as_deref(),
                         stamped_middleware: cell.launch.middleware.as_deref(),
+                        stamped_labels: Some(&cell.launch.labels),
                         record: Some(record),
                     },
                     &profiles,
@@ -4184,6 +4201,7 @@ fn degraded_stamped_seat_refuses_its_cohort_restore() {
                 stamped_mode: seat.mode,
                 stamped_tier: seat.tier.as_deref(),
                 stamped_middleware: seat.middleware.as_deref(),
+                stamped_labels: Some(&seat.labels),
             },
             &profiles,
             None,
@@ -4255,6 +4273,7 @@ fn invalid_record_effort_refuses_its_cohort_restore() {
             stamped_mode: None,
             stamped_tier: None,
             stamped_middleware: None,
+            stamped_labels: None,
         },
         &profiles,
         None,
@@ -4593,6 +4612,7 @@ fn a_relaunch_on_the_built_in_kind_base_keeps_the_prompt_rule_of_its_launch() {
             stamped_mode: None,
             stamped_tier: None,
             stamped_middleware: None,
+            stamped_labels: None,
         };
         let posture = resolve_member_posture(
             request,
