@@ -480,6 +480,8 @@ pub(super) struct TaskRow {
     #[serde(skip)]
     status: attention::Status,
     #[serde(skip)]
+    open_status: Option<attention::Status>,
+    #[serde(skip)]
     fired: bool,
     #[serde(skip)]
     workflow_started_at: Option<Timestamp>,
@@ -751,6 +753,7 @@ impl TaskRow {
             resets,
             attention,
             status,
+            open_status,
             fired,
             launch,
             in_progress,
@@ -857,6 +860,7 @@ impl TaskRow {
             quiet: None,
             launch,
             status,
+            open_status,
             fired,
             workflow_started_at,
             exit: None,
@@ -937,6 +941,7 @@ impl TaskRow {
             quiet: None,
             launch: None,
             status: attention::Status::Running,
+            open_status: None,
             fired: matches!(in_progress, InProgress::Run { .. }),
             workflow_started_at: None,
             exit: None,
@@ -1010,20 +1015,23 @@ impl TaskRow {
     }
 
     fn last_started_at(&self) -> Option<Timestamp> {
-        [
-            self.quiet.as_ref().map(|quiet| quiet.last.at),
-            self.last.as_ref().map(|last| last.at),
-            self.newest
+        let plain = |at| LastStart {
+            at,
+            took: None,
+            checkout: None,
+        };
+        last_started(LastStartInputs {
+            quiet: self.quiet.as_ref().map(|quiet| plain(quiet.last.at)),
+            acting: self.last.as_ref().map(|last| plain(last.at)),
+            newest_record: self
+                .newest
                 .as_ref()
-                .filter(|record| record.result == LoopRunResult::Canceled)
-                .map(|record| record.at),
-            self.launch.as_ref().map(|launch| launch.at),
-            self.workflow_started_at,
-            self.running_since,
-        ]
-        .into_iter()
-        .flatten()
-        .max()
+                .map(|record| (record.result, plain(record.at))),
+            workflow: self.workflow_started_at.map(plain),
+            launch: self.launch.as_ref().map(|launch| launch.at),
+            running_since: self.running_since,
+        })
+        .map(|start| start.at)
     }
 }
 
@@ -1125,9 +1133,11 @@ pub(super) struct WorkflowRunRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal_at: Option<Timestamp>,
     #[serde(skip)]
+    pub(super) created_at: Timestamp,
+    #[serde(skip)]
     pub(super) live: bool,
     #[serde(skip)]
-    target: Option<String>,
+    pub(super) has_record: bool,
     #[serde(skip)]
     pub(super) command: Option<String>,
     #[serde(skip)]
@@ -1167,8 +1177,9 @@ impl WorkflowRunRow {
                         text: None,
                         detail: String::new(),
                         terminal_at: None,
+                        created_at: launch.at,
                         live: false,
-                        target: None,
+                        has_record: false,
                         command: None,
                         child: false,
                         duration_ms: None,
@@ -1240,8 +1251,9 @@ impl WorkflowRunRow {
             text: step.map(|step| step.summary.clone()),
             detail,
             terminal_at: ended.map(|ended| ended.at),
+            created_at: record.created_at,
             live: ended.is_none(),
-            target: None,
+            has_record: true,
             command: None,
             child: record.parent_run.is_some(),
             duration_ms: ended.map(|ended| {
@@ -1250,9 +1262,7 @@ impl WorkflowRunRow {
         }
     }
 
-    /// Names the run as `rimz workflow show` selects it: `target` and its full `command`.
-    pub(super) fn named(&mut self, target: String, command: String) {
-        self.target = Some(target);
+    pub(super) fn named(&mut self, command: String) {
         self.command = Some(command);
     }
 

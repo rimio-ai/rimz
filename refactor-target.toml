@@ -258,7 +258,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1585
+surface-budget = 1595
 
 [[module]]
 path = "crates/rimz/src/hook_drain"

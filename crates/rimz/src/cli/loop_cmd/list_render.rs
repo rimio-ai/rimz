@@ -162,6 +162,14 @@ fn is_problem(status: &attention::Status) -> bool {
     )
 }
 
+fn trouble_status(row: &TaskRow) -> &attention::Status {
+    row.open_status.as_ref().unwrap_or(&row.status)
+}
+
+fn is_problem_row(row: &TaskRow) -> bool {
+    is_problem(trouble_status(row))
+}
+
 fn will_fire(status: &attention::Status) -> bool {
     matches!(
         status,
@@ -186,8 +194,8 @@ fn task_table(
         .iter()
         .filter(|row| {
             row.kind == TaskKind::Routine
-                || (row.kind == TaskKind::OneOff && !row.fired)
-                || (row.kind == TaskKind::WakeUp && is_problem(&row.status))
+                || (row.kind == TaskKind::OneOff && (!row.fired || is_problem_row(row)))
+                || (row.kind == TaskKind::WakeUp && is_problem_row(row))
         })
         .collect::<Vec<_>>();
     if rows.is_empty() {
@@ -298,11 +306,7 @@ fn human_trigger(row: &TaskRow) -> String {
         let run_dir = entry.run_dir();
         let mut base = match timing.parsed() {
             Ok(parsed) => match &parsed.trigger {
-                Trigger::Schedule(_) => entry
-                    .cron
-                    .as_deref()
-                    .map(human_cron)
-                    .unwrap_or_else(|| parsed.describe()),
+                Trigger::Schedule(schedule) => schedule.human_describe(),
                 Trigger::Condition { expr, .. } => {
                     let prefix = if entry.each_worktree {
                         "each worktree: "
@@ -351,12 +355,6 @@ fn human_trigger(row: &TaskRow) -> String {
             base.push_str(" · each worktree");
         }
         base
-    } else if let Some(spec) = row
-        .head
-        .strip_prefix("cron `")
-        .and_then(|rest| rest.strip_suffix('`'))
-    {
-        human_cron(spec)
     } else {
         row.head.clone()
     };
@@ -385,7 +383,7 @@ fn one_offs(
     let mut entries = room
         .tasks
         .iter()
-        .filter(|row| row.kind == TaskKind::OneOff && row.fired)
+        .filter(|row| row.kind == TaskKind::OneOff && row.fired && !is_problem_row(row))
         .map(DoneEntry::Task)
         .chain(room.retired.iter().map(DoneEntry::Retired))
         .collect::<Vec<_>>();
@@ -514,7 +512,7 @@ fn wake_ups(
         return Ok(footer);
     }
     let counts = wake_view::counts(None, rows.iter().map(|row| row.owner_class()));
-    let need_you = rows.iter().filter(|row| is_problem(&row.status)).count();
+    let need_you = rows.iter().filter(|row| is_problem_row(row)).count();
     let health = if need_you == 0 {
         "all healthy".into()
     } else {
@@ -593,21 +591,21 @@ fn elsewhere(
         .iter()
         .filter(|room| !room.here)
         .flat_map(|room| room.tasks.iter())
-        .filter(|row| is_problem(&row.status))
+        .filter(|row| is_problem_row(row))
         .collect::<Vec<_>>();
     if problem.is_empty() {
         return Ok(());
     }
     problem.sort_by(|a, b| {
-        a.status
+        trouble_status(a)
             .rank()
-            .cmp(&b.status.rank())
+            .cmp(&trouble_status(b).rank())
             .then(a.name.cmp(&b.name))
     });
-    let lead = status_cell(&problem[0].status, &model.theme);
+    let lead = status_cell(trouble_status(problem[0]), &model.theme);
     let mut groups: Vec<(&'static str, Vec<String>)> = Vec::new();
     for row in &problem {
-        let word = status_cell(&row.status, &model.theme).word;
+        let word = status_cell(trouble_status(row), &model.theme).word;
         let name = rimz::packs::one_line(&row.name);
         if let Some((_, names)) = groups.iter_mut().find(|(group, _)| *group == word) {
             names.push(name);

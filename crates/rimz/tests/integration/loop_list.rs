@@ -143,6 +143,13 @@ fn capacity_waits_reach_list_and_show_as_text_and_json() {
             && !needs_fix.contains("→ rimz doctor"),
         "{needs_fix}"
     );
+    let needs_fix_show = loop_ok(&env, &["loop", "show", "owed"]);
+    assert!(
+        needs_fix_show.starts_with("owed · ⊘ needs fix\n")
+            && needs_fix_show.contains("free disk low at checkout")
+            && needs_fix_show.contains("→ rimz doctor"),
+        "{needs_fix_show}"
+    );
     let listed: serde_json::Value =
         serde_json::from_str(&loop_ok(&env, &["loop", "list", "--json"])).unwrap();
     assert_eq!(listed["rooms"][0]["tasks"][0]["attention"], "held");
@@ -1320,7 +1327,14 @@ fn default_scope_only_names_other_rooms_attention() {
     );
     write_loop_arming(&env, &arming);
     let closed_other = loop_ok(&env, &["loop", "list"]);
-    assert!(!closed_other.contains("elsewhere:"), "{closed_other}");
+    assert!(
+        closed_other.lines().any(|line| {
+            line.starts_with("✗ elsewhere: remote-disabled disabled")
+                && line.contains("rimz loop list --all")
+        }),
+        "{closed_other}"
+    );
+    assert!(!closed_other.contains("remote-healthy"), "{closed_other}");
     let other_runtime =
         rimz::RuntimePaths::for_state_under(&env.state_path_for(&other), &env.runtime_root);
     crate::common::room::seed_sidebar_heartbeat(
@@ -2576,8 +2590,8 @@ fn every_cause_reads_alike_in_list_and_reader() {
             "lost" => "✗ lost",
             "blocked" => "⊘ needs trust",
             "invalid" => "✗ invalid",
-            "running-failed" | "running-each" | "retrying" | "retry-waiting" | "first-fire"
-            | "first-wait" => "▸ running",
+            "running-failed" | "running-each" | "retrying" | "first-fire" => "▸ running",
+            "retry-waiting" | "first-wait" => "○ waiting",
             other => panic!("unexpected cause fixture {other}"),
         };
         assert!(
@@ -2608,13 +2622,18 @@ fn every_cause_reads_alike_in_list_and_reader() {
             },
             "{name}: {row}"
         );
+        let expected_status = if running {
+            "▸ running"
+        } else {
+            "○ waiting"
+        };
         assert!(
             text.lines().any(|line| {
-                line.starts_with("▸ running")
+                line.starts_with(expected_status)
                     && line.contains(&format!(" {name} "))
                     && line.contains(last)
             }),
-            "{name}: STATUS reads `▸ running` and LAST reads `{last}`\n{text}"
+            "{name}: STATUS reads `{expected_status}` and LAST reads `{last}`\n{text}"
         );
     }
     for (name, more) in [
@@ -2756,12 +2775,22 @@ fn show_logs_and_watch_read_a_lock_free_run_as_list_does() {
         }
         let show = loop_ok(&env, &["loop", "show", name]);
         let lines = show.lines().collect::<Vec<_>>();
-        let status_running = matches!(name, "retry" | "first" | "first-wait");
-        assert_eq!(
-            lines[0].ends_with(" · ▸ running"),
-            status_running,
-            "{name}:\n{show}"
-        );
+        let status_running = running;
+        let expected_suffix = if status_running {
+            " · ▸ running"
+        } else if name == "first-wait" {
+            " · ○ waiting"
+        } else {
+            ""
+        };
+        if !expected_suffix.is_empty() {
+            assert!(
+                lines[0].ends_with(expected_suffix),
+                "{name} expected suffix `{expected_suffix}`:\n{show}"
+            );
+        } else {
+            assert!(!lines[0].ends_with(" · ▸ running"), "{name}:\n{show}");
+        }
         assert!(!lines[0].contains("pid"), "{name}:\n{show}");
         assert_eq!(
             show.contains(&format!("→ stop it: rimz loop stop {name}")),

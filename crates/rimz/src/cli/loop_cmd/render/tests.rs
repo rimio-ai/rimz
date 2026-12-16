@@ -56,6 +56,7 @@ fn show_view(each_worktree: bool) -> ShowView {
         now_zoned: now.to_zoned_datetime(jiff::tz::TimeZone::UTC),
         records: vec![failed],
         quiet: None,
+        launch: None,
         heard: None,
         in_progress: None,
         backlog: None,
@@ -405,11 +406,15 @@ fn marks_with_a_result_show_it_as_their_run_state() {
     let globals = <Flags as clap::Parser>::parse_from(["rimz"]).globals;
     name_workflow_runs(&mut rows, Path::new("/repo"), &globals);
     assert!(
-        rows.iter().all(|row| row
+        rows[..5].iter().all(|row| row.command.is_none()),
+        "recordless mark rows must not carry a workflow show command"
+    );
+    assert!(
+        rows[5]
             .command
             .as_deref()
-            .is_some_and(|command| command.contains(&format!("workflow show {}", row.id)))),
-        "every row is named by its id"
+            .is_some_and(|command| command.contains(&format!("workflow show {}", rows[5].id))),
+        "record-backed row must carry its workflow show command"
     );
     rows.pop();
     view.workflow_runs.extend(rows);
@@ -2747,20 +2752,21 @@ fn a_run_in_progress_renders_running_status_elapsed_and_stop_only_when_running()
         "{locked:?}"
     );
     let held = lines(
-        attention::Status::Running,
+        attention::Status::Waiting,
         Some(InProgress::Run {
             since,
             executing: false,
         }),
     );
-    assert_eq!(held[0], "sweep · ▸ running", "{held:?}");
+    assert_eq!(held[0], "sweep · ○ waiting", "{held:?}");
     assert!(
-        held.iter()
+        !held
+            .iter()
             .any(|line| line.contains("running 30s of 1m timeout")),
         "{held:?}"
     );
     assert!(
-        held.contains(&"  → stop it: rimz loop stop sweep".to_owned()),
+        !held.iter().any(|line| line.contains("loop stop")),
         "{held:?}"
     );
 }
@@ -3876,7 +3882,7 @@ fn task_rows(records: &[rimz::store::workflow_run::Record]) -> Vec<list::Workflo
     );
     for row in &mut rows {
         let id = row.id.to_string();
-        row.named(id.clone(), format!("rimz workflow show {id}"));
+        row.named(format!("rimz workflow show {id}"));
     }
     rows
 }
@@ -4352,6 +4358,7 @@ fn cron_show_view(name: &str, cron: &str, now_secs: i64) -> ShowView {
         now_zoned: now.to_zoned_datetime(jiff::tz::TimeZone::UTC),
         records: Vec::new(),
         quiet: None,
+        launch: None,
         heard: None,
         in_progress: None,
         backlog: None,
@@ -4434,7 +4441,7 @@ fn show_header_status_matches_list_and_renders_cause_and_fix_by_status() {
         "trunk-install · ✓ ok",
         &[
             "runs ./scripts/job",
-            "every minute · next ",
+            "every minute · due",
             "last 26s ago, took 393ms",
             "last output: main has local changes; skipping",
         ],
@@ -4640,7 +4647,7 @@ fn show_header_status_matches_list_and_renders_cause_and_fix_by_status() {
         "trunk-install · ! late",
         &[
             "293 slots passed without a run",
-            "each fire waits on run wf_01950000000070008000000000003d44, which is gone",
+            "each fire waits on run wf_…3d44, which is gone",
         ],
         &["loop stop", "loop fire"],
         false,
@@ -4739,7 +4746,7 @@ fn show_header_status_matches_list_and_renders_cause_and_fix_by_status() {
         "needs-fix",
         needs_fix,
         "review · ⊘ needs fix",
-        &["will not fire", "missing tool"],
+        &["will not fire", "missing tool", "→ rimz doctor"],
         &["loop stop"],
         false,
     );
@@ -4890,7 +4897,7 @@ fn show_history_joins_runs_once_keeps_workflow_only_quiet_count_and_deferred_row
     ];
     for row in &mut wf_rows {
         let id = row.id.to_string();
-        row.named(id.clone(), format!("rimz workflow show {id}"));
+        row.named(format!("rimz workflow show {id}"));
     }
     view.workflow_runs = wf_rows;
 
@@ -4982,6 +4989,14 @@ fn show_clips_one_line_fields_and_keeps_header_and_footer_under_80_columns() {
     view.width = Some(80);
     let clipped = show_text(&view);
     for line in clipped.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("→ ") || trimmed.starts_with("full output: ") {
+            assert!(
+                !line.contains('…'),
+                "copyable command line must not clip: `{line}`\nfull:\n{clipped}"
+            );
+            continue;
+        }
         assert!(
             line.width() <= 80,
             "line exceeds 80 columns ({} cols): `{line}`\nfull:\n{clipped}",
@@ -5364,5 +5379,306 @@ fn record_forensics_paints_muted_error_and_alarm_failed_check_output() {
     assert!(
         ansi.contains(&ui::paint(ui::palette::alarm(), "boom line")),
         "failed check first line must use alarm style:\n{ansi:?}"
+    );
+}
+
+#[test]
+fn show_hides_recordless_quiet_shell_success_and_omits_workflow_show_hint() {
+    use rimz::harness::schedule::task_record::{FireMark, ScopeKind};
+
+    let now_secs = 1_700_000_000;
+    let now = Timestamp::from_second(now_secs).unwrap();
+    let mut view = cron_show_view("trunk-install", "* * * * *", now_secs);
+    let quiet_run = rimz::ids::WorkflowRunId::parse("wf_01950000000070008000000000009a1b").unwrap();
+    let other_run = rimz::ids::WorkflowRunId::parse("wf_01950000000070008000000000009a2c").unwrap();
+    let mut quiet_last = record(now_secs - 10, LoopRunResult::Completed);
+    quiet_last.run_id = Some(quiet_run.to_string());
+    view.quiet = Some(run_log::QuietFires {
+        count: 5,
+        streak: 5,
+        last: quiet_last,
+    });
+
+    let task = sweep_id();
+    let mut task_rec = sweep_record();
+    for (checkout, run, at) in [
+        ("/repo", &quiet_run, now_secs - 10),
+        ("/repo/wt-b", &other_run, now_secs - 70),
+    ] {
+        task_rec.marks.insert(
+            PathBuf::from(checkout),
+            FireMark {
+                fire: rimz::ids::FireId::new(task),
+                at: Timestamp::from_second(at).unwrap(),
+                booked_by: Vec::new(),
+                on: None,
+                report: None,
+                once: false,
+                run: Some(run.clone()),
+                scope: ScopeKind::Project,
+                result: Some(LoopRunResult::Completed),
+                kind: None,
+                target: None,
+                manual: false,
+                opener: None,
+                child: None,
+            },
+        );
+    }
+    let agents = rimz::store::workflow_run::StepAgents::new(&[], &[]);
+    let mut rows = list::WorkflowRunRow::for_show(&[], Some((task, &task_rec)), &agents, now);
+    #[derive(clap::Parser)]
+    struct Flags {
+        #[command(flatten)]
+        globals: GlobalFlags,
+    }
+    let globals = <Flags as clap::Parser>::parse_from(["rimz"]).globals;
+    name_workflow_runs(&mut rows, Path::new("/repo"), &globals);
+    let json = serde_json::to_value(&rows).unwrap();
+    assert_eq!(json.as_array().unwrap().len(), 2, "{json}");
+    assert!(
+        rows.iter().all(|row| row.command.is_none()),
+        "recordless rows must not carry a workflow show command"
+    );
+    view.workflow_runs = rows;
+
+    let text = show_text(&view);
+    assert!(
+        text.contains("quiet successes: 5, newest 10s ago"),
+        "{text}"
+    );
+    assert!(!text.contains("✓ done"), "{text}");
+    assert!(!text.contains(&short_run_id(&quiet_run)), "{text}");
+    assert!(!text.contains(&short_run_id(&other_run)), "{text}");
+    assert!(!text.contains("workflow show"), "{text}");
+}
+
+#[test]
+fn show_waiting_capacity_held_prints_capacity_cause_without_timeout_or_stop_hint() {
+    let now_secs = 1_700_000_000;
+    let since = Timestamp::from_second(now_secs - 30).unwrap();
+    let mut view = cron_show_view("sweep", "0 * * * *", now_secs);
+    view.entry.timeout = Some("1m".into());
+    view.status = attention::Status::Waiting;
+    view.in_progress = Some(InProgress::Run {
+        since,
+        executing: false,
+    });
+    let wf_id = rimz::ids::WorkflowRunId::new();
+    let fire = rimz::ids::FireId::new(sweep_id());
+    let mut rec = run_record(
+        &wf_id,
+        &fire,
+        Path::new("/repo"),
+        "running",
+        "step",
+        now_secs - 30,
+    );
+    rec.open.get_mut(&1).unwrap().work = rimz::store::workflow_run::Work::Held {
+        since,
+        hold: rimz::store::workflow_run::Hold::Room {
+            reason: "claude: no capacity (your check)".into(),
+            kind: Some(rimz::ids::HoldKind::Capacity),
+            key: None,
+        },
+    };
+    view.capacity = list::capacity_waits(&[rec], Some(sweep_id()))
+        .map(|(checkout, wait)| (checkout.to_path_buf(), wait))
+        .collect();
+    let phrase = view
+        .capacity
+        .values()
+        .next()
+        .unwrap()
+        .text(Timestamp::from_second(now_secs).unwrap());
+
+    let text = show_text(&view);
+    assert!(text.starts_with("sweep · ○ waiting\n"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "  ○ {phrase} · claude: no capacity (your check)\n"
+        )),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("claude: no capacity (your check)").count(),
+        1,
+        "{text}"
+    );
+    assert!(!text.contains("of 1m timeout"), "{text}");
+    assert!(!text.contains("loop stop"), "{text}");
+}
+
+#[test]
+fn show_late_each_worktree_omits_loop_fire_hint() {
+    let now_secs = 1_700_000_000;
+    let mut view = cron_show_view("wt-cron", "0 * * * *", now_secs);
+    view.entry.each_worktree = true;
+    view.status = attention::Status::Late {
+        missed: 4,
+        capped: false,
+        floor: Timestamp::from_second(now_secs - 5 * 3600).unwrap(),
+    };
+    let text = show_text(&view);
+    assert!(text.starts_with("wt-cron · ! late\n"), "{text}");
+    assert!(
+        text.contains("4 hourly slots passed without a run"),
+        "{text}"
+    );
+    assert!(!text.contains("loop fire"), "{text}");
+}
+
+#[test]
+fn show_never_clips_copyable_command_lines_at_narrow_width() {
+    use rimz::trust::{HeldItemRefusal, ItemId, ItemKind, ItemState};
+
+    let now_secs = 1_700_000_000;
+    let now = Timestamp::from_second(now_secs).unwrap();
+    let long_root =
+        PathBuf::from("/very/long/workspace/path/for/organization/project-alpha-beta-gamma-delta");
+    let prefix = crate::cli::workflow_view::resolve::rimz_prefix(Some(&long_root));
+
+    let mut trust_view = cron_show_view("dependabot-repair", "0 * * * *", now_secs);
+    trust_view.other_root = Some(long_root.clone());
+    trust_view.held = Some(HeldItemRefusal::direct(
+        ItemId::new(ItemKind::Task, "dependabot-repair"),
+        ItemState::Changed,
+        None,
+        Some(long_root.clone()),
+    ));
+    trust_view.status = attention::Status::NeedsTrust("task:dependabot-repair changed".into());
+    trust_view.width = Some(60);
+    let trust_text = show_text(&trust_view);
+    assert!(
+        trust_text.contains(&format!("  → review: {prefix} trust status\n")),
+        "{trust_text}"
+    );
+    assert!(
+        trust_text.contains(&format!(
+            "  → then: {prefix} trust grant task:dependabot-repair\n"
+        )),
+        "{trust_text}"
+    );
+
+    let mut failing_view = cron_show_view("dependabot-repair", "0 * * * *", now_secs);
+    failing_view.other_root = Some(long_root.clone());
+    failing_view.status = attention::Status::Failing("exit 1".into());
+    failing_view.width = Some(60);
+    let failing_text = show_text(&failing_view);
+    assert!(
+        failing_text.contains(&format!("  → {prefix} loop logs dependabot-repair\n")),
+        "{failing_text}"
+    );
+
+    let mut history_view = cron_show_view("dependabot-repair", "0 * * * *", now_secs);
+    history_view.other_root = Some(long_root.clone());
+    history_view.width = Some(60);
+    let wf_id = rimz::ids::WorkflowRunId::parse("wf_0195000000007000800000000000abcd").unwrap();
+    let fire = rimz::ids::FireId::new(sweep_id());
+    let agents = rimz::store::workflow_run::StepAgents::new(&[], &[]);
+    let wf_rec = run_record(&wf_id, &fire, &long_root, "done", "step", now_secs - 120);
+    let mut wf_row = list::WorkflowRunRow::of_record(&wf_rec, &agents, now);
+    let wf_cmd = format!("{prefix} workflow show {wf_id}");
+    wf_row.named(wf_cmd.clone());
+    history_view.workflow_runs.push(wf_row);
+    history_view.quiet = Some(run_log::QuietFires {
+        count: 1,
+        streak: 1,
+        last: record(now_secs - 60, LoopRunResult::Completed),
+    });
+    let history_text = show_text(&history_view);
+    assert!(
+        history_text.contains(&format!("  → {wf_cmd}\n")),
+        "{history_text}"
+    );
+    assert!(
+        history_text.contains(&format!(
+            "  full output: {prefix} loop logs dependabot-repair\n"
+        )),
+        "{history_text}"
+    );
+
+    let mut wt_view = workflow_view();
+    wt_view.other_root = Some(long_root.clone());
+    wt_view.width = Some(60);
+    let wt_text = show_text(&wt_view);
+    assert!(
+        wt_text.contains(&format!(
+            "  → all worktrees: {prefix} loop show sweep --all\n"
+        )),
+        "{wt_text}"
+    );
+}
+
+#[test]
+fn show_due_schedule_prints_due_not_next_due() {
+    let now_secs = 1_700_000_000;
+    let mut view = cron_show_view("due-cron", "* * * * *", now_secs);
+    view.timing = schedule::TaskTiming::evaluate(
+        schedule::TaskShape::compile("due-cron", &view.entry).trigger(),
+        TaskSource::Config,
+        None,
+        Some(Timestamp::from_second(now_secs - 120).unwrap()),
+        None,
+        &view.now_zoned,
+    );
+    assert!(
+        matches!(view.timing.state(), schedule::TaskTimingState::Due(_)),
+        "{:?}",
+        view.timing.state()
+    );
+    let text = show_text(&view);
+    assert!(text.contains("every minute · due"), "{text}");
+    assert!(!text.contains("next due"), "{text}");
+}
+
+#[test]
+fn show_last_started_uses_workflow_created_at_not_ended_at_and_matches_list() {
+    let now_secs = 1_700_000_000;
+    let now = Timestamp::from_second(now_secs).unwrap();
+    let mut view = cron_show_view("wf-cron", "0 * * * *", now_secs);
+    let wf_id = rimz::ids::WorkflowRunId::parse("wf_01950000000070008000000000001234").unwrap();
+    let fire = rimz::ids::FireId::new(sweep_id());
+    let agents = rimz::store::workflow_run::StepAgents::new(&[], &[]);
+    let mut wf_rec = run_record(
+        &wf_id,
+        &fire,
+        Path::new("/repo"),
+        "done",
+        "step",
+        now_secs - 600,
+    );
+    if let Some(ended) = wf_rec.ended.as_mut() {
+        ended.at = Timestamp::from_second(now_secs - 60).unwrap();
+    }
+    view.workflow_runs
+        .push(list::WorkflowRunRow::of_record(&wf_rec, &agents, now));
+    let text = show_text(&view);
+    assert!(
+        text.contains("last 10m ago, took 9m"),
+        "show must use workflow created_at (10m ago), not ended.at (1m ago):\n{text}"
+    );
+
+    let mut mark_only = cron_show_view("mark-cron", "0 * * * *", now_secs);
+    mark_only.launch = Some(rimz::harness::schedule::task_record::FireMark {
+        fire: rimz::ids::FireId::new(sweep_id()),
+        at: Timestamp::from_second(now_secs - 180).unwrap(),
+        booked_by: Vec::new(),
+        on: None,
+        report: None,
+        once: false,
+        run: None,
+        scope: rimz::harness::schedule::task_record::ScopeKind::Project,
+        result: Some(LoopRunResult::Completed),
+        kind: None,
+        target: None,
+        manual: false,
+        opener: None,
+        child: None,
+    });
+    let mark_text = show_text(&mark_only);
+    assert!(
+        mark_text.contains("last 3m ago"),
+        "show must include launch mark in last started:\n{mark_text}"
     );
 }

@@ -23,7 +23,7 @@ fn task_row(name: &str, kind: TaskKind, status: Status) -> TaskRow {
     row.running_since = None;
     row.fired = false;
     row.status = status;
-    row.head = "cron `0 * * * *`".into();
+    row.head = "hourly".into();
     row.trigger = row.head.clone();
     row
 }
@@ -1237,6 +1237,30 @@ fn rowless_held_lock_renders_in_main_table_while_consumed_one_off_folds() {
         }),
         "{all_out}"
     );
+
+    let mut verbatim = task_row("raw-head", TaskKind::Routine, Status::Ok);
+    verbatim.head = "cron `0 * * * *`".into();
+    verbatim.trigger = verbatim.head.clone();
+    let verbatim_model = ListModel {
+        rooms: vec![Room {
+            root: "/repo".into(),
+            open: true,
+            here: true,
+            spend_today_usd: 0.0,
+            tasks: vec![verbatim],
+            retired: Vec::new(),
+        }],
+        caller_root: Some("/repo".into()),
+        now,
+        warnings: Vec::new(),
+        timer_active: false,
+        theme: rimz::config::ThemeConfig::default(),
+    };
+    let (_, verbatim_out) = render_room(&verbatim_model, false, None);
+    assert!(
+        verbatim_out.contains("cron `0 * * * *`"),
+        "row with no task must print stored head verbatim:\n{verbatim_out}"
+    );
 }
 
 #[test]
@@ -1259,8 +1283,9 @@ fn workflow_run_json_includes_only_nonempty_detail() {
         text: Some("review the probe".into()),
         detail: "1 open step(s) · started 1m ago".into(),
         terminal_at: None,
+        created_at: Timestamp::from_second(100).unwrap(),
         live: true,
-        target: None,
+        has_record: true,
         command: None,
         child: false,
         duration_ms: None,
@@ -1444,6 +1469,33 @@ fn closed_room_forge_notice_renders_for_wake_ups_under_all_only() {
         "{folded}"
     );
     assert!(!folded.contains(hint), "{folded}");
+
+    model.rooms[0].tasks[0].open_status = Some(Status::Failing("exit 1".into()));
+    let mut troubled = Vec::new();
+    text::write(
+        &mut troubled,
+        &model,
+        &[&model.rooms[0]],
+        false,
+        None,
+        Some(&repo),
+        None,
+    )
+    .unwrap();
+    let troubled =
+        anstream::adapter::strip_str(std::str::from_utf8(&troubled).unwrap()).to_string();
+    assert!(
+        troubled
+            .lines()
+            .any(|line| line.starts_with("⊘ no room") && line.contains("ci-wait")),
+        "{troubled}"
+    );
+    assert!(
+        troubled
+            .contains("WAKE-UPS  2 waits · 2 subscriptions · 1 need you · rimz loop list --all"),
+        "{troubled}"
+    );
+    model.rooms[0].tasks[0].open_status = None;
 
     let mut expanded = Vec::new();
     text::write(
@@ -1639,4 +1691,149 @@ fn loop_list_width_reads_columns_env_without_tty() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+#[test]
+fn fired_one_off_with_problem_status_stays_in_table_and_leaves_one_offs() {
+    let now = Timestamp::from_second(1_700_000_000).unwrap();
+    let ago = |secs: i64| Timestamp::from_second(now.as_second() - secs).unwrap();
+    let repo = PathBuf::from("/repo");
+
+    let mut asking_once = task_row(
+        "once-asking",
+        TaskKind::OneOff,
+        Status::Asking("1 run(s) waiting on you".into()),
+    );
+    asking_once.fired = true;
+    asking_once.attention = Some(Attention::Parked);
+    asking_once.workflow_started_at = Some(ago(120));
+
+    let mut held_once = task_row(
+        "once-held",
+        TaskKind::OneOff,
+        Status::NeedsFix("free disk low".into()),
+    );
+    held_once.fired = true;
+    held_once.attention = Some(Attention::Held);
+    held_once.workflow_started_at = Some(ago(180));
+
+    let mut ok_once = task_row("once-done", TaskKind::OneOff, Status::Ok);
+    ok_once.fired = true;
+    ok_once.workflow_started_at = Some(ago(600));
+
+    let model = ListModel {
+        rooms: vec![Room {
+            root: repo.clone(),
+            open: true,
+            here: true,
+            spend_today_usd: 0.0,
+            tasks: vec![asking_once, held_once, ok_once],
+            retired: Vec::new(),
+        }],
+        caller_root: Some(repo),
+        now,
+        warnings: Vec::new(),
+        timer_active: false,
+        theme: rimz::config::ThemeConfig::default(),
+    };
+
+    let (_, folded) = render_room(&model, false, Some(100));
+    let asking_pos = folded
+        .find("once-asking")
+        .unwrap_or_else(|| panic!("{folded}"));
+    let held_pos = folded
+        .find("once-held")
+        .unwrap_or_else(|| panic!("{folded}"));
+    let one_offs_pos = folded
+        .find("ONE-OFFS")
+        .unwrap_or_else(|| panic!("{folded}"));
+    assert!(
+        asking_pos < one_offs_pos && held_pos < one_offs_pos,
+        "{folded}"
+    );
+    assert!(
+        folded
+            .lines()
+            .any(|line| line.starts_with("! asking") && line.contains("once-asking"))
+            && folded
+                .lines()
+                .any(|line| line.starts_with("⊘ needs fix") && line.contains("once-held")),
+        "{folded}"
+    );
+    assert!(
+        folded.contains("ONE-OFFS  1 fired 10m ago · rimz loop list --all"),
+        "{folded}"
+    );
+    assert!(!folded.contains("once-done"), "{folded}");
+
+    let (_, expanded) = render_room(&model, true, Some(100));
+    assert_eq!(expanded.matches("once-asking").count(), 1, "{expanded}");
+    assert_eq!(expanded.matches("once-held").count(), 1, "{expanded}");
+    assert!(
+        expanded.contains("ONE-OFFS  1 fired 10m ago\n"),
+        "{expanded}"
+    );
+    assert!(expanded.contains("once-done"), "{expanded}");
+}
+
+#[test]
+fn elsewhere_groups_closed_room_troubled_tasks_under_open_status_word() {
+    let now = Timestamp::from_second(1_700_000_000).unwrap();
+    let repo = PathBuf::from("/repo");
+    let mut disabled = task_row(
+        "codex-ping",
+        TaskKind::Routine,
+        Status::NoRoom(NoRoomKind::Clock),
+    );
+    disabled.attention = Some(Attention::Strikes);
+    disabled.open_status = Some(Status::Disabled {
+        strikes: 3,
+        reason: "disabled after 3 strikes".into(),
+    });
+    let mut failing = task_row(
+        "lint-job",
+        TaskKind::Routine,
+        Status::NoRoom(NoRoomKind::Clock),
+    );
+    failing.attention = Some(Attention::Failing);
+    failing.open_status = Some(Status::Failing("exit 1".into()));
+    let healthy_closed = task_row(
+        "quiet-job",
+        TaskKind::Routine,
+        Status::NoRoom(NoRoomKind::Clock),
+    );
+
+    let model = ListModel {
+        rooms: vec![
+            Room {
+                root: repo.clone(),
+                open: true,
+                here: true,
+                spend_today_usd: 0.0,
+                tasks: vec![task_row("local", TaskKind::Routine, Status::Ok)],
+                retired: Vec::new(),
+            },
+            Room {
+                root: PathBuf::from("/other"),
+                open: false,
+                here: false,
+                spend_today_usd: 0.0,
+                tasks: vec![disabled, failing, healthy_closed],
+                retired: Vec::new(),
+            },
+        ],
+        caller_root: Some(repo),
+        now,
+        warnings: Vec::new(),
+        timer_active: false,
+        theme: rimz::config::ThemeConfig::default(),
+    };
+
+    let (_, out) = render_room(&model, false, Some(100));
+    assert!(
+        out.contains("✗ elsewhere: codex-ping disabled · lint-job failing · rimz loop list --all"),
+        "{out}"
+    );
+    assert!(!out.contains("quiet-job"), "{out}");
+    assert!(!out.contains("no room"), "{out}");
 }
