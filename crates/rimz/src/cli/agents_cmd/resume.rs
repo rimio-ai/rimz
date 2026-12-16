@@ -914,6 +914,7 @@ pub(super) fn resume_lane(
     };
 
     let mut fresh_seats = Vec::new();
+    let mut launch_reservations = None;
     if matches!(
         &action,
         LaneResumeAction::RestoreClosed { plan, .. } if plan.has_fresh_seats()
@@ -926,7 +927,7 @@ pub(super) fn resume_lane(
             })
             .transpose()?
             .cloned();
-        fresh_seats = rimz::launcher::resolve_lane_fresh_seats(
+        let (resolved_seats, resolved_reservations) = rimz::launcher::resolve_lane_fresh_seats(
             &workspace,
             &store,
             &machine_config,
@@ -943,6 +944,8 @@ pub(super) fn resume_lane(
                 Ok(refreshed)
             },
         )?;
+        fresh_seats = resolved_seats;
+        launch_reservations = resolved_reservations;
     }
 
     let cwd = match &action {
@@ -1192,6 +1195,9 @@ pub(super) fn resume_lane(
                 resume: plan,
                 tab_agents,
             } = plan.materialize(&store, &workspace.session_name)?;
+            if let Some(reservations) = launch_reservations.take() {
+                reservations.release();
+            }
             let count = plan.tabs.iter().map(ResumeTab::pane_count).sum::<usize>();
             writeln!(
                 std::io::stdout().lock(),

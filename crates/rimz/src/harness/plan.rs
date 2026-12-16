@@ -736,6 +736,7 @@ impl ResumeLaunchPosture {
             machine_teams: self.machine_teams,
             tier_passes: Vec::new(),
             variant: None,
+            seat_id: None,
             launch: crate::agents::LaunchParams {
                 profile,
                 tier: self.tier,
@@ -3049,7 +3050,7 @@ pub fn launch_identity_requests(
         requests.push(AgentLaunchRequest {
             login: crate::store::writer::LaunchLogin::RoomDefault,
             kind: cell.kind.clone(),
-            agent_id: mint_launch_id(),
+            agent_id: cell.seat_id.clone().unwrap_or_else(mint_launch_id),
             name,
             launch,
             run_id: None,

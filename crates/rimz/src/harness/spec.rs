@@ -138,6 +138,7 @@ pub struct AgentCell {
     pub machine_teams: bool,
     pub(crate) tier_passes: Vec<crate::config::tiers::TierWalkPass>,
     pub(crate) variant: Option<&'static crate::agents::Variant>,
+    pub(crate) seat_id: Option<crate::ids::AgentSessionId>,
     /// Canonical shared launch identity selected by profiles, roles, and CLI overlays.
     pub launch: crate::agents::LaunchParams,
 }
@@ -181,6 +182,7 @@ impl Cell {
             machine_teams: false,
             tier_passes: Vec::new(),
             variant: None,
+            seat_id: None,
             launch: crate::agents::LaunchParams::default(),
         })
     }
@@ -3018,6 +3020,7 @@ fn agent_cell_from(
         machine_teams: false,
         tier_passes: resolved.tier_passes.clone(),
         variant: resolved.variant,
+        seat_id: None,
         launch: crate::agents::LaunchParams {
             profile,
             mode,

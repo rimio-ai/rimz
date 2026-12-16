@@ -1664,3 +1664,24 @@ fn restart_posture_kind_changed_advises_fresh_launch_with_model() {
         "{rendered}"
     );
 }
+
+#[test]
+fn fresh_launch_request_honors_preallocated_seat_id_and_mints_when_absent() {
+    let agent = crate::testkit::agent_state("claude", "sess-orig", jiff::Timestamp::UNIX_EPOCH);
+    let posture = crate::harness::resume::ResumePosture {
+        launch: crate::harness::plan::ResumeLaunchPosture::default(),
+        degraded: None,
+    };
+
+    let mut prealloc_cell = restart_cell(&agent, &posture);
+    if let crate::harness::spec::Cell::Agent(cell) = &mut prealloc_cell {
+        cell.seat_id = Some(crate::ids::AgentSessionId::from("molt-prealloc-1"));
+    }
+    let prealloc_req = fresh_launch_request(&agent, prealloc_cell, None).expect("prealloc request");
+    assert_eq!(prealloc_req.agent_id.as_str(), "molt-prealloc-1");
+
+    let late_cell = restart_cell(&agent, &posture);
+    let late_req = fresh_launch_request(&agent, late_cell, None).expect("late request");
+    assert!(!late_req.agent_id.as_str().is_empty());
+    assert_ne!(late_req.agent_id.as_str(), "molt-prealloc-1");
+}

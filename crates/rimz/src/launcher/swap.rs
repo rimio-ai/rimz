@@ -769,6 +769,7 @@ pub fn restart_cell(agent: &AgentState, posture: &ResumePosture) -> Cell {
         machine_teams: posture.launch.machine_teams,
         tier_passes: Vec::new(),
         variant: None,
+        seat_id: None,
         launch: crate::agents::LaunchParams {
             automation: agent.automation.clone(),
             checkout: agent.checkout.clone(),

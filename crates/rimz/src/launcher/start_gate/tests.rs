@@ -2774,18 +2774,22 @@ fn attempt_loop_retries_until_holds_clear_and_reports_hold_changes() {
     };
     let mut seen_times = Vec::new();
     let mut attempts = 0usize;
-    let (winning_attempt, turn) = run_attempts_with(
+    let (winning_attempt, admitted) = run_attempts_with(
         StartClass::Automated,
         &ctx,
         &mut interaction,
         &clock,
         None,
-        |_cfg, req, call| {
-            assert!(
-                matches!(call, AdmissionCall::AutomatedShot { gives_up_ms } if gives_up_ms == 1_700_000_010_000),
-                "expected automated single-shot call with deadline"
-            );
-            assert_eq!(req.groups, &[(AgentKind::new_unchecked("claude"), 1)]);
+        |_cfg, call| {
+            let AdmissionCall::AutomatedShot {
+                request,
+                gives_up_ms,
+            } = call
+            else {
+                panic!("expected automated single-shot call with deadline");
+            };
+            assert_eq!(gives_up_ms, 1_700_000_010_000);
+            assert_eq!(request.groups, &[(AgentKind::new_unchecked("claude"), 1)]);
             let elapsed = clock.elapsed_ms();
             if elapsed < 2_000 {
                 Ok(AdmissionResult::Held {
@@ -2799,7 +2803,7 @@ fn attempt_loop_retries_until_holds_clear_and_reports_hold_changes() {
                     text: format!("next start in {secs}s"),
                 })
             } else {
-                Ok(AdmissionResult::Turn(None))
+                Ok(AdmissionResult::Admitted(AdmittedStart::default()))
             }
         },
         |now, _| {
@@ -2811,6 +2815,7 @@ fn attempt_loop_retries_until_holds_clear_and_reports_hold_changes() {
                     checkout: PathBuf::from("/repo"),
                     groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                 }),
+                reservations: Vec::new(),
                 traces: Vec::new(),
             })
         },
@@ -2829,7 +2834,7 @@ fn attempt_loop_retries_until_holds_clear_and_reports_hold_changes() {
             .map(|step| 1_700_000_000_000 + step * 500)
             .collect::<Vec<_>>()
     );
-    assert!(turn.is_none());
+    assert!(admitted.turn.is_none());
     assert_eq!(
         interaction.notices,
         vec![
@@ -2859,7 +2864,7 @@ fn attempt_loop_fails_at_wait_timeout_naming_the_last_hold() {
         &mut interaction,
         &clock,
         None,
-        |_cfg, _req, _call| {
+        |_cfg, _call| {
             Ok(AdmissionResult::Held {
                 kind: HoldKind::Queue,
                 text: "queued: 1 start ahead".to_owned(),
@@ -2872,6 +2877,7 @@ fn attempt_loop_fails_at_wait_timeout_naming_the_last_hold() {
                     checkout: PathBuf::from("/repo"),
                     groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                 }),
+                reservations: Vec::new(),
                 traces: Vec::new(),
             })
         },
@@ -2922,7 +2928,7 @@ fn attempt_loop_refuses_hard_throttle_errors_at_once() {
         &mut interaction,
         &clock,
         None,
-        |_cfg, _req, _call| {
+        |_cfg, _call| {
             Err(crate::harness::throttle::ThrottleError::Oversized {
                 agents: 3,
                 key: "max-parallel-agents",
@@ -2937,6 +2943,7 @@ fn attempt_loop_refuses_hard_throttle_errors_at_once() {
                     checkout: PathBuf::from("/repo"),
                     groups: vec![(AgentKind::new_unchecked("claude"), 3)],
                 }),
+                reservations: Vec::new(),
                 traces: Vec::new(),
             })
         },
@@ -2969,15 +2976,15 @@ fn attempt_loop_handles_non_machine_holds_by_start_class() {
     let clock = FakeGateClock::at(1_700_000_000_000);
     let mut interaction = RecordingInteraction::default();
     let mut admit_calls = 0usize;
-    let (value, turn) = run_attempts_with(
+    let (value, admitted) = run_attempts_with(
         StartClass::Typed,
         &ctx,
         &mut interaction,
         &clock,
         None,
-        |_cfg, _req, _call| {
+        |_cfg, _call| {
             admit_calls += 1;
-            Ok(AdmissionResult::Turn(None))
+            Ok(AdmissionResult::Admitted(AdmittedStart::default()))
         },
         |now, _| {
             if now.as_millisecond() < 1_700_000_001_000 {
@@ -2993,6 +3000,7 @@ fn attempt_loop_handles_non_machine_holds_by_start_class() {
                         checkout: PathBuf::from("/repo"),
                         groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                     }),
+                    reservations: Vec::new(),
                     traces: Vec::new(),
                 })
             }
@@ -3000,7 +3008,7 @@ fn attempt_loop_handles_non_machine_holds_by_start_class() {
     )
     .expect("typed launch must succeed once non-machine hold clears");
     assert_eq!(value, "ready-at-1s");
-    assert!(turn.is_none());
+    assert!(admitted.turn.is_none());
     assert_eq!(
         admit_calls, 0,
         "typed launch must never call machine admission"
@@ -3019,7 +3027,7 @@ fn attempt_loop_handles_non_machine_holds_by_start_class() {
         &mut interaction_to,
         &clock_to,
         None,
-        |_cfg, _req, _call| panic!("typed launch must never call machine admission"),
+        |_cfg, _call| panic!("typed launch must never call machine admission"),
         |_now, _| {
             Ok::<AttemptStep<()>, AttemptError>(AttemptStep::Hold {
                 reason: "policy.js: still closed".to_owned(),
@@ -3053,7 +3061,7 @@ fn attempt_loop_handles_non_machine_holds_by_start_class() {
         &mut interaction_wf,
         &clock_wf,
         None,
-        |_cfg, _req, _call| panic!("held workflow attempt must not call machine admission"),
+        |_cfg, _call| panic!("held workflow attempt must not call machine admission"),
         |_now, _| {
             Ok::<AttemptStep<()>, AttemptError>(AttemptStep::Hold {
                 reason: "policy.js: hold step".to_owned(),
@@ -3097,8 +3105,11 @@ fn attempt_loop_workflow_step_machine_hold_and_bypass_follow_single_shot_rules()
         &mut interaction,
         &clock,
         None,
-        |_cfg, _req, call| {
-            assert!(matches!(call, AdmissionCall::WorkflowOnce { skip: false }));
+        |_cfg, call| {
+            assert!(matches!(
+                call,
+                AdmissionCall::WorkflowOnce { skip: false, .. }
+            ));
             Err(crate::harness::throttle::ThrottleError::Held {
                 kind: Some(HoldKind::MachineCap),
                 hold: "1 of 1 agents open".to_owned(),
@@ -3111,6 +3122,7 @@ fn attempt_loop_workflow_step_machine_hold_and_bypass_follow_single_shot_rules()
                     checkout: PathBuf::from("/repo"),
                     groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                 }),
+                reservations: Vec::new(),
                 traces: Vec::new(),
             })
         },
@@ -3127,24 +3139,25 @@ fn attempt_loop_workflow_step_machine_hold_and_bypass_follow_single_shot_rules()
 
     let clock_bypass = FakeGateClock::now();
     let mut interaction_bypass = RecordingInteraction::default();
-    let (val, turn) = run_attempts_with(
+    let (val, admitted) = run_attempts_with(
         StartClass::Automated,
         &ctx,
         &mut interaction_bypass,
         &clock_bypass,
         None,
-        |_cfg, _req, _call| panic!("bypassed admission must not call machine admitter"),
+        |_cfg, _call| panic!("bypassed admission must not call machine admitter"),
         |_now, _| {
             Ok(AttemptStep::Ready {
                 value: "reconcile-only",
                 admission: None,
+                reservations: Vec::new(),
                 traces: Vec::new(),
             })
         },
     )
     .expect("bypassed admission must succeed immediately");
     assert_eq!(val, "reconcile-only");
-    assert!(turn.is_none());
+    assert!(admitted.turn.is_none());
     assert_eq!(clock_bypass.elapsed_ms(), 0);
 }
 
@@ -3168,7 +3181,7 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
         &mut interaction_typed,
         &clock_typed,
         None,
-        |_cfg, _req, _call| panic!("typed launch must not call machine admission"),
+        |_cfg, _call| panic!("typed launch must not call machine admission"),
         |_now, _| {
             typed_attempts += 1;
             if typed_attempts == 1 {
@@ -3185,6 +3198,7 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
                         checkout: PathBuf::from("/repo"),
                         groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                     }),
+                    reservations: Vec::new(),
                     traces: Vec::new(),
                 })
             }
@@ -3214,7 +3228,7 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
         &mut interaction_auto,
         &clock_auto,
         None,
-        |_cfg, _req, _call| {
+        |_cfg, _call| {
             admit_calls += 1;
             Ok(AdmissionResult::Held {
                 kind: HoldKind::Capacity,
@@ -3237,6 +3251,7 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
                         checkout: PathBuf::from("/repo"),
                         groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                     }),
+                    reservations: Vec::new(),
                     traces: Vec::new(),
                 })
             }
@@ -3372,7 +3387,7 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
         &mut RecordingInteraction::default(),
         &FakeGateClock::now(),
         Some(&mut logger),
-        |_cfg, _req, _call| {
+        |_cfg, _call| {
             Err(ThrottleError::Oversized {
                 agents: 3,
                 key: "max-parallel-agents",
@@ -3384,6 +3399,7 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
             Ok(AttemptStep::Ready {
                 value: (),
                 admission: admission(),
+                reservations: Vec::new(),
                 traces: logged_ready("before admit error"),
             })
         },
@@ -3416,7 +3432,7 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
         &mut RecordingInteraction::default(),
         &clock_deadline,
         Some(&mut logger),
-        |_cfg, _req, _call| panic!("typed launch does not call admit"),
+        |_cfg, _call| panic!("typed launch does not call admit"),
         |_now, _| {
             deadline_attempts += 1;
             if deadline_attempts == 1 {
@@ -3430,6 +3446,7 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
                 Ok(AttemptStep::Ready {
                     value: (),
                     admission: admission(),
+                    reservations: Vec::new(),
                     traces: logged_ready("late ready"),
                 })
             }
@@ -3466,7 +3483,7 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
         &mut RecordingInteraction::default(),
         &FakeGateClock::now(),
         Some(&mut logger),
-        |_cfg, _req, _call| {
+        |_cfg, _call| {
             Ok(AdmissionResult::Held {
                 kind: HoldKind::Capacity,
                 text: "at cap".to_owned(),
@@ -3477,6 +3494,7 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
             Ok(AttemptStep::Ready {
                 value: (),
                 admission: admission(),
+                reservations: Vec::new(),
                 traces: logged_ready("held on capacity"),
             })
         },
@@ -3503,20 +3521,20 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
     )
     .with_path(retry_ok_log.clone());
     let retry_attempts = std::cell::Cell::new(0usize);
-    let ((), turn) = run_attempts_with(
+    let ((), admitted) = run_attempts_with(
         StartClass::Automated,
         &ctx,
         &mut RecordingInteraction::default(),
         &FakeGateClock::now(),
         Some(&mut logger),
-        |_cfg, _req, _call| {
+        |_cfg, _call| {
             if retry_attempts.get() < 3 {
                 Ok(AdmissionResult::Held {
                     kind: HoldKind::Capacity,
                     text: "at cap".to_owned(),
                 })
             } else {
-                Ok(AdmissionResult::Turn(None))
+                Ok(AdmissionResult::Admitted(AdmittedStart::default()))
             }
         },
         |_now, _| {
@@ -3524,12 +3542,13 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
             Ok(AttemptStep::Ready {
                 value: (),
                 admission: admission(),
+                reservations: Vec::new(),
                 traces: logged_ready("retry ok"),
             })
         },
     )
     .expect("machine hold clearing must succeed");
-    assert!(turn.is_none());
+    assert!(admitted.turn.is_none());
     assert_eq!(retry_attempts.get(), 3);
     let records = read_log(&retry_ok_log);
     assert_eq!(
@@ -3549,14 +3568,14 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
         &mut RecordingInteraction::default(),
         &FakeGateClock::now(),
         Some(&mut logger),
-        |_cfg, _req, _call| {
+        |_cfg, _call| {
             if interleaved_attempts.get() == 1 {
                 Ok(AdmissionResult::Held {
                     kind: HoldKind::Capacity,
                     text: "at cap".to_owned(),
                 })
             } else {
-                Ok(AdmissionResult::Turn(None))
+                Ok(AdmissionResult::Admitted(AdmittedStart::default()))
             }
         },
         |_now, _| {
@@ -3566,6 +3585,7 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
                 1 => Ok(AttemptStep::Ready {
                     value: (),
                     admission: admission(),
+                    reservations: Vec::new(),
                     traces: logged_ready("first accept"),
                 }),
                 2 => Ok(AttemptStep::Hold {
@@ -3576,6 +3596,7 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
                 _ => Ok(AttemptStep::Ready {
                     value: (),
                     admission: admission(),
+                    reservations: Vec::new(),
                     traces: logged_ready("second accept"),
                 }),
             }
@@ -6789,5 +6810,1150 @@ fn workflow_step_machine_log_dedupes_unchanged_hold_across_advances() {
     assert_eq!(
         records[2].trace.as_ref().unwrap().logs[0].message,
         "released"
+    );
+}
+
+fn launch_reservation_files() -> Vec<String> {
+    let dir = crate::disk::paths::launch_reservations_dir();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_owned();
+            (!name.starts_with('.')).then_some(name)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn attempt_loop_routes_labeled_typed_off_kernel_and_gated_reservations() {
+    let throttle = throttle_config_from_toml("wait-timeout = '5s'\n");
+    let ctx = GateContext {
+        throttle: &throttle,
+        root: Path::new("/repo"),
+        task: "nightly",
+        automation_stamped: true,
+        skip_capacity: false,
+    };
+    let ws = crate::ids::WorkspaceId::from_project_root(Path::new("/repo"));
+    let seat = crate::harness::throttle::LaunchReservationSeat {
+        seat_id: AgentSessionId::from("seat-route-1"),
+        workspace_id: ws,
+        labels: vec!["heavy".to_owned()],
+    };
+
+    let mut unlabeled_calls = 0usize;
+    let _ = run_attempts_with(
+        StartClass::Typed,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &FakeGateClock::now(),
+        None,
+        |_cfg, _call| {
+            unlabeled_calls += 1;
+            Ok(AdmissionResult::Admitted(AdmittedStart::default()))
+        },
+        |_now, _| {
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: None,
+                reservations: Vec::new(),
+                traces: Vec::new(),
+            })
+        },
+    )
+    .expect("unlabeled typed");
+    assert_eq!(unlabeled_calls, 0);
+
+    let mut typed_reserved = Vec::new();
+    let _ = run_attempts_with(
+        StartClass::Typed,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &FakeGateClock::now(),
+        None,
+        |_cfg, call| {
+            let AdmissionCall::ReserveOnly { reservations } = call else {
+                panic!("labeled typed must use ReserveOnly");
+            };
+            typed_reserved = reservations.to_vec();
+            Ok(AdmissionResult::Admitted(AdmittedStart::default()))
+        },
+        |_now, _| {
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: None,
+                reservations: vec![seat.clone()],
+                traces: Vec::new(),
+            })
+        },
+    )
+    .expect("labeled typed");
+    assert_eq!(typed_reserved, vec![seat.clone()]);
+
+    let mut off_kernel_reserved = Vec::new();
+    let _ = run_attempts_with(
+        StartClass::Automated,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &FakeGateClock::now(),
+        None,
+        |_cfg, call| {
+            let AdmissionCall::ReserveOnly { reservations } = call else {
+                panic!("labeled off-kernel automated must use ReserveOnly");
+            };
+            off_kernel_reserved = reservations.to_vec();
+            Ok(AdmissionResult::Admitted(AdmittedStart::default()))
+        },
+        |_now, _| {
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: None,
+                reservations: vec![seat.clone()],
+                traces: Vec::new(),
+            })
+        },
+    )
+    .expect("labeled off-kernel");
+    assert_eq!(off_kernel_reserved, vec![seat.clone()]);
+
+    let mut auto_reserved = Vec::new();
+    let _ = run_attempts_with(
+        StartClass::Automated,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &FakeGateClock::now(),
+        None,
+        |_cfg, call| {
+            let AdmissionCall::AutomatedShot { request, .. } = call else {
+                panic!("labeled gated automated must use AutomatedShot");
+            };
+            auto_reserved = request.reservations.to_vec();
+            Ok(AdmissionResult::Admitted(AdmittedStart::default()))
+        },
+        |_now, _| {
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: Some(MachineAdmission {
+                    checkout: PathBuf::from("/repo"),
+                    groups: vec![(AgentKind::new_unchecked("claude"), 1)],
+                }),
+                reservations: vec![seat.clone()],
+                traces: Vec::new(),
+            })
+        },
+    )
+    .expect("labeled gated automated");
+    assert_eq!(auto_reserved, vec![seat.clone()]);
+
+    let mut wf_reserved = Vec::new();
+    let _ = run_attempts_with(
+        StartClass::WorkflowStep,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &FakeGateClock::now(),
+        None,
+        |_cfg, call| {
+            let AdmissionCall::WorkflowOnce { request, skip } = call else {
+                panic!("labeled workflow step must use WorkflowOnce");
+            };
+            assert!(!skip);
+            wf_reserved = request.reservations.to_vec();
+            Ok(AdmissionResult::Admitted(AdmittedStart::default()))
+        },
+        |_now, _| {
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: Some(MachineAdmission {
+                    checkout: PathBuf::from("/repo"),
+                    groups: vec![(AgentKind::new_unchecked("claude"), 1)],
+                }),
+                reservations: vec![seat.clone()],
+                traces: Vec::new(),
+            })
+        },
+    )
+    .expect("labeled workflow step");
+    assert_eq!(wf_reserved, vec![seat]);
+}
+
+#[test]
+fn labeled_typed_and_reconcile_only_reservation_lifecycle() {
+    let name = concat!(
+        module_path!(),
+        "::labeled_typed_and_reconcile_only_reservation_lifecycle"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_RESERVE_TYPED", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    let plain_machine = room.write_config("");
+    room.setup_provider("claude", "default", &plain_machine);
+
+    let throttle_lock = crate::disk::paths::loop_throttle_queue_lock();
+    let _unlabeled = prepare_layout(
+        room.layout_request(
+            plain_machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .expect("unlabeled typed prepares");
+    assert!(
+        !throttle_lock.exists(),
+        "unlabeled typed launch must not touch throttle.lock"
+    );
+    assert!(launch_reservation_files().is_empty());
+
+    room.write_middleware(
+        "tag-heavy",
+        "export default (req, _ctx, next) => label(next(req), 'heavy');\n",
+    );
+    let labeled_machine = room.write_config("[middleware]\nlaunch = [\"tag-heavy\"]\n");
+
+    let Preparation::Prepared(prepared_abort) = prepare_layout(
+        room.layout_request(
+            labeled_machine.clone(),
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .expect("labeled typed prepares") else {
+        panic!("expected prepared");
+    };
+    assert!(
+        queue_tickets().is_empty(),
+        "labeled typed launch must take no throttle ticket"
+    );
+    let files = launch_reservation_files();
+    assert_eq!(
+        files.len(),
+        1,
+        "labeled typed launch must reserve between admission and commit: {files:?}"
+    );
+    drop(prepared_abort);
+    assert!(
+        launch_reservation_files().is_empty(),
+        "dropping prepared typed launch must unlink reservation"
+    );
+
+    let Preparation::Prepared(prepared_commit) = prepare_layout(
+        room.layout_request(
+            labeled_machine.clone(),
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .expect("labeled typed prepares for commit") else {
+        panic!("expected prepared");
+    };
+    let files = launch_reservation_files();
+    assert_eq!(files.len(), 1);
+    let reserved_id = files[0].strip_suffix(".json").unwrap().to_owned();
+    let PreparedState::Layout(prepared_layout) = prepared_commit.state else {
+        panic!("expected layout state");
+    };
+    let super::super::execute::SettledLayout::Fresh(fresh) =
+        super::super::settle_layout(*prepared_layout, &mut RecordingInteraction::default())
+            .expect("settle layout")
+    else {
+        panic!("expected fresh launch");
+    };
+    let backend = crate::launcher::test_backend::Backend::default();
+    let super::super::LaunchOutcome::Opened(opened) = super::super::execute::open_fresh_for_test(
+        *fresh,
+        prepared_commit.leader_run,
+        &mut RecordingInteraction::default(),
+        &backend,
+    )
+    .expect("open fresh") else {
+        panic!("expected opened");
+    };
+    assert_eq!(
+        opened.identities[0].agent_id.as_str(),
+        reserved_id,
+        "committed row agent_id must equal reserved seat_id"
+    );
+    assert!(
+        launch_reservation_files().is_empty(),
+        "reservation must be released right after commit"
+    );
+
+    let bad_wt_err = prepare_layout(
+        room.layout_request(
+            labeled_machine.clone(),
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                cohort: CohortRequest {
+                    worktree: Some("root".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    );
+    assert!(bad_wt_err.is_err());
+    assert!(
+        launch_reservation_files().is_empty(),
+        "post-admission refusal must leave no reservation"
+    );
+
+    room.write_duo_team();
+    let duo_machine = room.write_config("[middleware]\nlaunch = [\"tag-heavy\"]\n");
+    let wt = crate::worktree::resolve_launch_checkout(
+        &room.workspace,
+        &duo_machine.agents.worktree,
+        Some("feat"),
+        None,
+        crate::worktree::LaunchBase::Team,
+    )
+    .unwrap();
+    room.setup_provider("codex", "default", &duo_machine);
+    room.trust_dir("claude", "default", &duo_machine, &wt.cwd);
+    room.trust_dir("codex", "default", &duo_machine, &wt.cwd);
+    let lane = crate::ids::Lane::own(
+        crate::ids::LaneHome::Worktree,
+        wt.cwd.to_string_lossy().into_owned(),
+    );
+    room.seed_agent_at(
+        "claude",
+        "launch_feat-lead",
+        "lead",
+        LaunchLogin::RoomDefault,
+        LaunchParams {
+            team: Some("duo".to_owned()),
+            role: Some("lead".to_owned()),
+            profile: Some("lead_prof".to_owned()),
+            lane: Some(lane.clone()),
+            ..Default::default()
+        },
+        &wt.cwd,
+    );
+    room.adopt_launch(
+        "claude",
+        &AgentSessionId::from("launch_feat-lead"),
+        "live-feat-lead-session",
+        &wt.cwd,
+    );
+    room.seed_agent_at(
+        "codex",
+        "launch_feat-worker",
+        "worker",
+        LaunchLogin::RoomDefault,
+        LaunchParams {
+            team: Some("duo".to_owned()),
+            role: Some("worker".to_owned()),
+            profile: Some("worker_prof".to_owned()),
+            lane: Some(lane),
+            ..Default::default()
+        },
+        &wt.cwd,
+    );
+    room.adopt_launch(
+        "codex",
+        &AgentSessionId::from("launch_feat-worker"),
+        "live-feat-worker-session",
+        &wt.cwd,
+    );
+    let _ = std::fs::remove_file(&throttle_lock);
+    let Preparation::Prepared(prepared_reconcile) = prepare_layout(
+        room.layout_request(
+            duo_machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("duo"),
+                    LaunchKnobs::default(),
+                ),
+                cohort: CohortRequest {
+                    worktree: Some("feat".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .expect("reconcile-only prepares") else {
+        panic!("expected prepared reconcile-only layout");
+    };
+    assert!(
+        launch_reservation_files().is_empty(),
+        "labeled reconcile-only launch must not reserve"
+    );
+    assert!(
+        !throttle_lock.exists(),
+        "labeled reconcile-only launch must not touch throttle.lock"
+    );
+    let PreparedState::Layout(reconcile_layout) = prepared_reconcile.state else {
+        panic!("expected layout state");
+    };
+    assert!(
+        matches!(
+            super::super::settle_layout(*reconcile_layout, &mut RecordingInteraction::default())
+                .expect("reconcile-only settles"),
+            super::super::execute::SettledLayout::Handled(
+                super::super::LaunchOutcome::Existing { .. }
+            )
+        ),
+        "reconcile-only launch must settle as Existing"
+    );
+}
+
+#[test]
+fn labeled_automated_and_workflow_step_reservation_lifecycle() {
+    let name = concat!(
+        module_path!(),
+        "::labeled_automated_and_workflow_step_reservation_lifecycle"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_RESERVE_AUTO_WF", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    room.write_middleware(
+        "tag-auto",
+        "export default (req, _ctx, next) => label(next(req), 'gpu');\n",
+    );
+    let machine = room.write_config(
+        "[throttle]\nmax-parallel-agents = 1\nwait-timeout = \"1s\"\n\
+         [middleware]\nlaunch = [\"tag-auto\"]\n",
+    );
+    room.setup_provider("claude", "default", &machine);
+
+    let blocker = write_live_admitted_ticket(&room.repo);
+    let mut held_req = room.layout_request(
+        machine.clone(),
+        LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("claude"),
+                LaunchKnobs::default(),
+            ),
+            ..Default::default()
+        },
+    );
+    held_req.starter = Starter::Agent;
+    let err = prepare_layout(held_req, &mut RecordingInteraction::default())
+        .err()
+        .expect("automated launch behind live ticket must hold and time out");
+    assert!(err.downcast_ref::<ThrottleError>().is_some(), "{err:#}");
+    assert!(
+        launch_reservation_files().is_empty(),
+        "throttle hold must write no launch reservation"
+    );
+    std::fs::remove_file(&blocker).unwrap();
+
+    let mut auto_req = room.layout_request(
+        machine.clone(),
+        LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("claude"),
+                LaunchKnobs::default(),
+            ),
+            ..Default::default()
+        },
+    );
+    auto_req.starter = Starter::Agent;
+    let Preparation::Prepared(prepared_auto) =
+        prepare_layout(auto_req, &mut RecordingInteraction::default()).expect("automated prepares")
+    else {
+        panic!("expected prepared");
+    };
+    assert_eq!(queue_tickets().len(), 1);
+    let files = launch_reservation_files();
+    assert_eq!(files.len(), 1);
+    let auto_reserved_id = files[0].strip_suffix(".json").unwrap().to_owned();
+    let PreparedState::Layout(auto_layout) = prepared_auto.state else {
+        panic!("expected layout");
+    };
+    let super::super::execute::SettledLayout::Fresh(auto_fresh) =
+        super::super::settle_layout(*auto_layout, &mut RecordingInteraction::default()).unwrap()
+    else {
+        panic!("expected fresh");
+    };
+    let backend = crate::launcher::test_backend::Backend::default();
+    let super::super::LaunchOutcome::Opened(auto_opened) =
+        super::super::execute::open_fresh_for_test(
+            *auto_fresh,
+            prepared_auto.leader_run,
+            &mut RecordingInteraction::default(),
+            &backend,
+        )
+        .unwrap()
+    else {
+        panic!("expected opened");
+    };
+    assert_eq!(
+        auto_opened.identities[0].agent_id.as_str(),
+        auto_reserved_id
+    );
+    assert!(launch_reservation_files().is_empty());
+
+    let wf_run = WorkflowRunId::new();
+    let wf_paths = room.store.paths().workflow_run(&wf_run);
+    std::fs::create_dir_all(&wf_paths.home).unwrap();
+    let wf_record = crate::store::workflow_run::Record::sample(wf_run.clone(), &room.repo);
+    std::fs::write(&wf_paths.record, serde_json::to_vec(&wf_record).unwrap()).unwrap();
+    let wf_room = WorkflowRoom::new(room.store.paths(), &wf_run);
+    let agent_obj = serde_json::json!({ "profile": "claude", "prompt": "do work" });
+
+    let pin_held = crate::harness::workflow_run::Pin {
+        run: wf_run.clone(),
+        step: 1,
+        attempt: 1,
+    };
+    let wf_held_req = wf_room
+        .build_open_request_for_test(
+            crate::harness::block::BlockName::Agent,
+            &agent_obj,
+            &room.repo,
+            &pin_held,
+            false,
+            &crate::harness::workflow_run::StepScope::Doorway,
+        )
+        .unwrap();
+    let wf_held = prepare_layout(wf_held_req, &mut RecordingInteraction::default())
+        .err()
+        .expect("workflow step over cap without skip_capacity must hold");
+    assert!(
+        matches!(
+            wf_held.downcast_ref::<ThrottleError>(),
+            Some(ThrottleError::Held { .. })
+        ),
+        "{wf_held:#}"
+    );
+    assert!(
+        launch_reservation_files().is_empty(),
+        "held workflow step must write no launch reservation"
+    );
+
+    let pin_skip = crate::harness::workflow_run::Pin {
+        run: wf_run,
+        step: 2,
+        attempt: 1,
+    };
+    let wf_skip_req = wf_room
+        .build_open_request_for_test(
+            crate::harness::block::BlockName::Agent,
+            &agent_obj,
+            &room.repo,
+            &pin_skip,
+            true,
+            &crate::harness::workflow_run::StepScope::Doorway,
+        )
+        .unwrap();
+    let Preparation::Prepared(prepared_wf) =
+        prepare_layout(wf_skip_req, &mut RecordingInteraction::default())
+            .expect("skip_capacity workflow step must admit and reserve")
+    else {
+        panic!("expected prepared workflow step");
+    };
+    let files = launch_reservation_files();
+    assert_eq!(
+        files.len(),
+        1,
+        "skip_capacity workflow step must still write launch reservation"
+    );
+    let wf_reserved_id = files[0].strip_suffix(".json").unwrap().to_owned();
+    let PreparedState::Ready(mut wf_fresh) = prepared_wf.state else {
+        panic!("expected ready workflow step");
+    };
+    if wf_fresh.room.is_none() {
+        wf_fresh.room = Some(std::sync::Arc::new(
+            crate::room::RoomContext::live_tab(
+                &wf_fresh.context.workspace,
+                wf_fresh.context.machine.clone(),
+                None,
+            )
+            .unwrap(),
+        ));
+    }
+    let super::super::LaunchOutcome::Opened(wf_opened) =
+        super::super::execute::open_fresh_for_test(
+            *wf_fresh,
+            prepared_wf.leader_run,
+            &mut RecordingInteraction::default(),
+            &backend,
+        )
+        .unwrap()
+    else {
+        panic!("expected opened workflow step");
+    };
+    assert_eq!(wf_opened.identities[0].agent_id.as_str(), wf_reserved_id);
+    assert!(launch_reservation_files().is_empty());
+}
+
+#[test]
+fn labeled_supervised_and_retry_reservation_lifecycle() {
+    let name = concat!(
+        module_path!(),
+        "::labeled_supervised_and_retry_reservation_lifecycle"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_RESERVE_SUPERVISED", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    room.write_middleware(
+        "tag-sup",
+        "export default (req, _ctx, next) => label(next(req), 'sup-pool');\n",
+    );
+    let machine = room.write_config("[middleware]\nlaunch = [\"tag-sup\"]\n");
+    room.setup_provider("claude", "default", &machine);
+
+    let sup_req = SupervisedRunRequest::new(
+        crate::harness::seat::SeatRequest::for_profile("claude"),
+        "do work".into(),
+        crate::agents::ManagedLaunchState::PendingResolution,
+    );
+    let Preparation::Prepared(prepared_abort) = prepare_supervised(
+        &sup_req,
+        room.supervised_context(machine.clone()),
+        None,
+        &mut RecordingInteraction::default(),
+    )
+    .expect("supervised prepares") else {
+        panic!("expected prepared");
+    };
+    assert_eq!(launch_reservation_files().len(), 1);
+    drop(prepared_abort);
+    assert!(launch_reservation_files().is_empty());
+
+    let Preparation::Prepared(prepared_ok) = prepare_supervised(
+        &sup_req,
+        room.supervised_context(machine.clone()),
+        None,
+        &mut RecordingInteraction::default(),
+    )
+    .expect("supervised prepares for commit") else {
+        panic!("expected prepared");
+    };
+    let files = launch_reservation_files();
+    assert_eq!(files.len(), 1);
+    let reserved_id = files[0].strip_suffix(".json").unwrap().to_owned();
+    let PreparedState::Ready(mut sup_fresh) = prepared_ok.state else {
+        panic!("expected ready");
+    };
+    if sup_fresh.room.is_none() {
+        sup_fresh.room = Some(Arc::new(
+            crate::room::RoomContext::from_resolved(
+                &room.workspace,
+                machine.clone(),
+                crate::ids::MuxName::Tmux,
+                crate::room::RoomSizing::OrdinaryTab,
+            )
+            .unwrap(),
+        ));
+    }
+    let backend = crate::launcher::test_backend::Backend::default();
+    let super::super::LaunchOutcome::Opened(opened) = super::super::execute::open_fresh_for_test(
+        *sup_fresh,
+        prepared_ok.leader_run,
+        &mut RecordingInteraction::default(),
+        &backend,
+    )
+    .unwrap() else {
+        panic!("expected opened");
+    };
+    assert_eq!(opened.identities[0].agent_id.as_str(), reserved_id);
+    assert!(launch_reservation_files().is_empty());
+
+    let run = opened.run.expect("supervised run");
+    let retry_of = run.record.run_id.clone();
+    let retry_prepared = run.retry("retry prompt".to_owned(), retry_of);
+    let PreparedState::Ready(retry_fresh) = retry_prepared.state else {
+        panic!("expected retry ready");
+    };
+    assert!(launch_reservation_files().is_empty());
+    let super::super::LaunchOutcome::Opened(retried) = super::super::execute::open_fresh_for_test(
+        *retry_fresh,
+        retry_prepared.leader_run,
+        &mut RecordingInteraction::default(),
+        &backend,
+    )
+    .unwrap() else {
+        panic!("expected retry opened");
+    };
+    assert_ne!(retried.identities[0].agent_id.as_str(), reserved_id);
+    assert_eq!(
+        retried.identities[0].launch.labels,
+        ["sup-pool"].into_iter().map(str::to_owned).collect()
+    );
+    assert!(launch_reservation_files().is_empty());
+
+    let transcript = room.repo.join("saved-sup.jsonl");
+    std::fs::write(&transcript, "{}\n").unwrap();
+    room.seed_agent(
+        "claude",
+        "saved-sup-launch",
+        "saved-sup",
+        LaunchLogin::RoomDefault,
+        LaunchParams::default(),
+    );
+    let mut obs = crate::agents::AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("saved-sup-sess")),
+        crate::agents::LifecycleSignal::Ended,
+    );
+    obs.launch_id = Some(AgentSessionId::from("saved-sup-launch"));
+    obs.transcript_path = Some(transcript.display().to_string());
+    obs.worktree_path = Some(room.repo.display().to_string());
+    room.store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: &room.workspace.session_name,
+            agent_kind: AgentKind::new_unchecked("claude"),
+            event_name: "SessionEnd",
+            observation: &obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let mut resume_layout_req = room.layout_request(
+        machine,
+        LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("claude"),
+                LaunchKnobs::default(),
+            ),
+            prompt: Some("continue".into()),
+            ..Default::default()
+        },
+    );
+    resume_layout_req.leader_run = Some(super::super::execute::LeaderRun {
+        resume: Some(AgentSessionId::from("saved-sup-sess")),
+        lifecycle: crate::store::run::RunLifecycle::Turn,
+        keep: false,
+        report_to: crate::agents::ReportTo::Launcher,
+        timeout: None,
+        retry_of: None,
+        cleanup: false,
+        subagent: false,
+        warn: Vec::new(),
+        grace: None,
+        loop_task: None,
+        loop_fire: None,
+        loop_booked_by: Vec::new(),
+        loop_on: None,
+        workflow_step: None,
+        reminder_section: None,
+        reader: None,
+        response_receipt: false,
+        launched_at: None,
+        completion: RunCompletion::Detached,
+    });
+    let _resumed = prepare_layout(resume_layout_req, &mut RecordingInteraction::default())
+        .expect("resumed leader");
+    assert!(
+        launch_reservation_files().is_empty(),
+        "resumed supervised leader must not reserve"
+    );
+}
+
+#[test]
+fn labeled_refill_lane_fresh_fork_and_crash_windows_lifecycle() {
+    let name = concat!(
+        module_path!(),
+        "::labeled_refill_lane_fresh_fork_and_crash_windows_lifecycle"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_RESERVE_OFF_KERNEL", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.write_duo_team();
+    room.write_middleware(
+        "tag-off",
+        "export default (req, _ctx, next) => label(next(req), 'heavy');\n",
+    );
+    let machine = room.write_config("[middleware]\nlaunch = [\"tag-off\"]\n");
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("codex", "default", &machine);
+    let effective = crate::config::effective::load(&machine, &room.repo).unwrap();
+
+    let resolved_team = crate::harness::plan::resolve_launch(
+        &effective,
+        crate::config::effective::ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("duo"),
+        &crate::config::Selection::new(&machine.tiers),
+        crate::harness::plan::EmbeddedAdmission::None,
+    )
+    .unwrap();
+    let existing_lead =
+        crate::testkit::agent_state("claude", "lead-existing", jiff::Timestamp::now());
+    let seeds = vec![
+        crate::harness::plan::CohortSeed::Resume(Box::new(existing_lead)),
+        crate::harness::plan::CohortSeed::Fresh,
+    ];
+    let no_overrides = LaunchOverrides::default();
+    let no_resume = crate::harness::resume::ResumeOverrides::default();
+    let off_start =
+        super::super::refill::OffKernelStart::human(&room.workspace, &room.store, &machine, None);
+    let tab = super::super::refill::RefillTab {
+        source: super::super::seat_resolver::LayoutSlotSource {
+            layout: &resolved_team.layout,
+            teams: &resolved_team.teams,
+            team_name: Some("duo"),
+            effective_spec: Some("duo"),
+            scope: crate::config::effective::ProfileScope::Agents,
+            teams_scene: false,
+        },
+        seeds: &seeds,
+        embedded: crate::harness::plan::EmbeddedAdmission::None,
+        launch_overrides: &no_overrides,
+        resume_overrides: &no_resume,
+        budget: None,
+        max_turns: None,
+        prompt: None,
+    };
+
+    let (refill_pass, refill_guard, _) = super::super::refill::resolve_refill_layout(
+        &off_start,
+        &effective,
+        &room.repo,
+        &tab,
+        &mut RecordingInteraction::default(),
+    )
+    .expect("refill evaluates");
+    let refill_guard = refill_guard.expect("labeled refill must return reservation guard");
+    let files = launch_reservation_files();
+    assert_eq!(files.len(), 1, "only fresh refill seat reserves: {files:?}");
+    let refill_seat_id = files[0].strip_suffix(".json").unwrap().to_owned();
+    assert_eq!(
+        refill_pass.seats[0]
+            .cell
+            .seat_id
+            .as_ref()
+            .map(AgentSessionId::as_str),
+        Some(refill_seat_id.as_str())
+    );
+    let mut refill_layout = resolved_team.layout.clone();
+    for (cell, seed) in refill_layout.agent_cells_mut().zip(&seeds) {
+        if matches!(seed, crate::harness::plan::CohortSeed::Fresh) {
+            *cell = refill_pass.seats[0].cell.clone();
+        }
+    }
+    let refill_plan = crate::harness::plan::CohortResumePlan {
+        spec: "duo".to_owned(),
+        lane_label: "main".to_owned(),
+        matching_lanes: 1,
+        cwd: Some(room.repo.clone()),
+        channel: None,
+        seeds: seeds.clone(),
+        fresh: Vec::new(),
+        refilled: std::collections::BTreeSet::new(),
+        launch_group: None,
+    };
+    let refill_reqs = crate::harness::plan::launch_identity_requests(
+        &refill_layout,
+        None,
+        None,
+        Some("duo"),
+        None,
+        None,
+        Some(&refill_plan),
+        None,
+    )
+    .unwrap();
+    assert_eq!(refill_reqs.len(), 1);
+    assert_eq!(refill_reqs[0].agent_id.as_str(), refill_seat_id);
+
+    assert_eq!(
+        crate::harness::throttle::label_census(None).count("heavy"),
+        1,
+        "live reservation before commit must count once"
+    );
+    let batch = room
+        .store
+        .begin_agent_launch_batch(
+            &refill_reqs,
+            AgentLaunchScope {
+                session_name: room.workspace.session_name.clone(),
+                cwd: room.repo.clone(),
+                branch: Some("main".to_owned()),
+                description: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(batch.identities()[0].agent_id.as_str(), refill_seat_id);
+    assert_eq!(
+        crate::harness::throttle::label_census(None).count("heavy"),
+        1,
+        "simultaneous reservation and committed row must count once"
+    );
+    refill_guard.release();
+    assert!(launch_reservation_files().is_empty());
+    assert_eq!(
+        crate::harness::throttle::label_census(None).count("heavy"),
+        1,
+        "committed row still counts once after reservation release"
+    );
+
+    let mut fork_src = crate::testkit::agent_state("claude", "fork-src-1", jiff::Timestamp::now());
+    fork_src.worktree_path = Some(room.repo.display().to_string());
+    let fork_ctx = LaunchContext {
+        workspace: room.workspace.clone(),
+        store: room.store.clone(),
+        machine: machine.clone(),
+        mux: None,
+        root: None,
+        channel: None,
+    };
+    let mut fork_req = crate::harness::seat::SeatRequest::for_profile("claude");
+    fork_req.account = Some(crate::ids::LoginName::default());
+    let fork_posture = crate::harness::resume::ResumePosture {
+        launch: crate::harness::plan::ResumeLaunchPosture::default(),
+        degraded: None,
+    };
+    let fork_eval = super::super::refill::evaluate_fork_seat(
+        &fork_ctx,
+        &fork_src,
+        &[],
+        None,
+        &fork_req,
+        &fork_posture,
+        &mut RecordingInteraction::default(),
+    )
+    .expect("fork evaluates");
+    let fork_seat_id = fork_eval
+        .seat_id
+        .clone()
+        .expect("labeled fork must mint seat_id");
+    assert_eq!(
+        launch_reservation_files(),
+        vec![format!("{fork_seat_id}.json")]
+    );
+    drop(fork_eval);
+    assert!(
+        launch_reservation_files().is_empty(),
+        "dropping fork output before commit must unlink reservation"
+    );
+
+    let dead_child = std::process::Command::new("/bin/true")
+        .spawn()
+        .expect("spawn /bin/true");
+    let dead_pid = dead_child.id();
+    let _ = dead_child.wait_with_output();
+    let dead_file = crate::disk::paths::launch_reservations_dir().join("dead-owner-seat.json");
+    std::fs::create_dir_all(dead_file.parent().unwrap()).unwrap();
+    let dead_payload = serde_json::json!({
+        "version": 1,
+        "seat_id": "dead-owner-seat",
+        "workspace_id": room.workspace.workspace_id,
+        "owner": { "pid": dead_pid },
+        "labels": ["ghost"],
+        "created_ms": crate::utils::time::unix_now_ms(),
+    });
+    std::fs::write(&dead_file, serde_json::to_vec(&dead_payload).unwrap()).unwrap();
+    assert_eq!(
+        crate::harness::throttle::label_census(None).count("ghost"),
+        0,
+        "dead-owner reservation must not count"
+    );
+    assert!(
+        dead_file.exists(),
+        "label_census must be read-only and leave dead-owner file for lock pass"
+    );
+    let next_fork = super::super::refill::evaluate_fork_seat(
+        &fork_ctx,
+        &fork_src,
+        &[],
+        None,
+        &fork_req,
+        &fork_posture,
+        &mut RecordingInteraction::default(),
+    )
+    .expect("next labeled launch reaps dead owner under lock");
+    assert!(
+        !dead_file.exists(),
+        "next under-lock reservation pass must unlink dead-owner file"
+    );
+    drop(next_fork);
+    assert!(launch_reservation_files().is_empty());
+}
+
+#[test]
+fn labeled_lane_fresh_seats_reserve_replan_and_materialize() {
+    let name = concat!(
+        module_path!(),
+        "::labeled_lane_fresh_seats_reserve_replan_and_materialize"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_RESERVE_LANE_FRESH", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.write_duo_team();
+    room.write_middleware(
+        "tag-lane",
+        "export default (req, _ctx, next) => label(next(req), 'lane-heavy');\n",
+    );
+    let machine = room.write_config("[middleware]\nlaunch = [\"tag-lane\"]\n");
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("codex", "default", &machine);
+
+    let mut lead = crate::testkit::agent_state("claude", "lead-closed-1", jiff::Timestamp::now());
+    lead.worktree_path = Some(room.repo.display().to_string());
+    lead.team = Some("duo".to_owned());
+    lead.role = Some("lead".to_owned());
+    lead.launch_group = Some("grp-lane-1".to_owned());
+    lead.lane = Some(crate::worktree::own_lane(&room.repo, &room.repo).adopt(Some("feat")));
+    lead.ended_at = Some(jiff::Timestamp::now());
+
+    let build_action = |machine: &MachineConfig| {
+        crate::harness::resume::plan_lane_resume(
+            crate::harness::resume::LaneResumeRequest {
+                selector: crate::harness::resume::LaneResumeSelector::Scope("feat".to_owned()),
+                fresh: true,
+                agents: std::slice::from_ref(&lead),
+                worktrees: &[],
+                current_root: &room.repo,
+                project_root: &room.repo,
+                workspace_id: &room.workspace.workspace_id,
+                max: 8,
+                rimz_bin: Path::new("/usr/bin/rimz"),
+                runtime: room.store.runtime_paths(),
+                accounts: &machine.accounts,
+            },
+            |_| true,
+            |_| true,
+            |_| crate::store::runtime::AgentLiveness::Dead,
+            |_| Vec::new(),
+            || {
+                crate::harness::resume::LaneRestoreConfig::load(machine, &room.repo, |_, _, _| None)
+                    .map_err(
+                        |err| crate::harness::resume::LaneResumeError::RestoreConfig {
+                            message: err.to_string(),
+                        },
+                    )
+            },
+        )
+        .expect("plan lane resume fresh")
+    };
+
+    let mut action = build_action(&machine);
+    let (resolved_seats, guard) = super::super::refill::resolve_lane_fresh_seats(
+        &room.workspace,
+        &room.store,
+        &machine,
+        None,
+        &mut action,
+        &mut RecordingInteraction::default(),
+        || panic!("unexpected replan without wait"),
+    )
+    .expect("resolve lane fresh seats");
+    let guard = guard.expect("labeled lane --fresh must return reservation guard");
+    assert_eq!(resolved_seats.len(), 2);
+    let expected_ids: std::collections::BTreeSet<String> = resolved_seats
+        .iter()
+        .map(|seat| {
+            seat.cell
+                .seat_id
+                .as_ref()
+                .expect("labeled fresh seat must carry seat_id")
+                .as_str()
+                .to_owned()
+        })
+        .collect();
+    let files: std::collections::BTreeSet<String> = launch_reservation_files()
+        .into_iter()
+        .map(|file| file.strip_suffix(".json").unwrap().to_owned())
+        .collect();
+    assert_eq!(files, expected_ids);
+    assert_eq!(
+        crate::harness::throttle::label_census(None).count("lane-heavy"),
+        2
+    );
+
+    let crate::harness::resume::LaneResumeAction::RestoreClosed { plan, .. } = action else {
+        panic!("expected RestoreClosed");
+    };
+    let materialized = plan
+        .materialize(&room.store, &room.workspace.session_name)
+        .expect("materialize lane restore");
+    let committed_ids: std::collections::BTreeSet<String> = materialized
+        .resume
+        .team_launches
+        .iter()
+        .flat_map(|launch| launch.batch.identities())
+        .map(|id| id.agent_id.as_str().to_owned())
+        .collect();
+    assert_eq!(committed_ids, expected_ids);
+    assert_eq!(
+        crate::harness::throttle::label_census(None).count("lane-heavy"),
+        2,
+        "simultaneous reservations and committed rows must not double-count"
+    );
+    guard.release();
+    assert!(launch_reservation_files().is_empty());
+    assert_eq!(
+        crate::harness::throttle::label_census(None).count("lane-heavy"),
+        2,
+        "committed rows still count after reservation release"
+    );
+
+    let threshold = jiff::Timestamp::now()
+        .checked_add(jiff::Span::new().milliseconds(150))
+        .unwrap();
+    room.write_middleware(
+        "wait-then-tag",
+        &format!(
+            r#"
+            export default function (req, ctx, next) {{
+                if (Date.parse(ctx.now) < Date.parse("{threshold}")) {{
+                    return hold("waiting once", {{ key: "once" }});
+                }}
+                return label(next(req), "replan-tag");
+            }}
+            "#
+        ),
+    );
+    let wait_machine = room.write_config(
+        "[throttle]\nwait-timeout = \"5s\"\n[middleware]\nlaunch = [\"wait-then-tag\"]\n",
+    );
+    let mut replan_action = build_action(&wait_machine);
+    let (replanned_seats, replanned_guard) = super::super::refill::resolve_lane_fresh_seats(
+        &room.workspace,
+        &room.store,
+        &wait_machine,
+        None,
+        &mut replan_action,
+        &mut RecordingInteraction::default(),
+        || Ok(crate::harness::resume::LaneResumeAction::List { lanes: Vec::new() }),
+    )
+    .expect("replan after wait");
+    assert!(replanned_seats.is_empty());
+    assert!(replanned_guard.is_none());
+    assert!(
+        launch_reservation_files().is_empty(),
+        "stale reservations from waited pass must be dropped on replan"
     );
 }

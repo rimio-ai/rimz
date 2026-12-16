@@ -29,6 +29,8 @@ use crate::harness::plan::{
 use crate::harness::resume::{LaneResumeAction, ResumeOverrides, ResumePosture};
 use crate::harness::seat::{LaunchKnobs, LaunchOverrides, SeatRequest, normalized_preset_value};
 use crate::harness::spec::AgentCell;
+use crate::harness::throttle::{LaunchReservationGuard, LaunchReservationSeat};
+use crate::ids::AgentSessionId;
 
 fn settled_worktree_name(project_root: &Path, cwd: &Path) -> Option<String> {
     let lane = crate::worktree::own_lane(project_root, cwd);
@@ -71,8 +73,14 @@ impl<'a> OffKernelStart<'a> {
 }
 
 pub(super) enum OffKernelOutcome<T> {
-    Ready(T),
-    Hold { reason: String, key: String },
+    Ready {
+        value: T,
+        reservations: Vec<LaunchReservationSeat>,
+    },
+    Hold {
+        reason: String,
+        key: String,
+    },
 }
 
 pub(super) struct SingleSeatMeta<'a> {
@@ -100,6 +108,7 @@ pub(super) struct SingleSeatAccepted<H> {
     pub(super) change_notice: Option<String>,
     pub(super) stamp: Option<Box<crate::agents::MiddlewareStamp>>,
     pub(super) labels: BTreeSet<String>,
+    pub(super) seat_id: Option<AgentSessionId>,
 }
 
 impl OffKernelAttempt<'_> {
@@ -178,12 +187,22 @@ impl OffKernelAttempt<'_> {
                 stamp,
                 labels,
                 ..
-            } => Ok(OffKernelOutcome::Ready(SingleSeatAccepted {
-                handle,
-                change_notice,
-                stamp,
-                labels,
-            })),
+            } => {
+                let (seat_id, reservation) = start_gate::prepare_seat_reservation(
+                    &self.start.workspace.workspace_id,
+                    &labels,
+                );
+                Ok(OffKernelOutcome::Ready {
+                    value: SingleSeatAccepted {
+                        handle,
+                        change_notice,
+                        stamp,
+                        labels,
+                        seat_id,
+                    },
+                    reservations: reservation.into_iter().collect(),
+                })
+            }
         }
     }
 }
@@ -194,7 +213,7 @@ pub(super) fn run_off_kernel_chain<T>(
     mut evaluate: impl FnMut(
         &OffKernelAttempt<'_>,
     ) -> std::result::Result<OffKernelOutcome<T>, ResolveSeatError>,
-) -> Result<(T, bool)> {
+) -> Result<(T, Option<LaunchReservationGuard>, bool)> {
     let fire_env = crate::harness::loop_task::read_fire_env();
     let has_loop_fire = start.has_loop_fire || fire_env.is_some();
     let start_class = start_gate::classify_start(
@@ -232,7 +251,7 @@ pub(super) fn run_off_kernel_chain<T>(
         None,
     );
     let mut attempts = 0usize;
-    let (value, _) = start_gate::run_attempts(
+    let (value, admitted) = start_gate::run_attempts(
         start_class,
         &gate_ctx,
         interaction,
@@ -265,9 +284,13 @@ pub(super) fn run_off_kernel_chain<T>(
                 }
                 AttemptError::with_traces(err.source, attempt.take_traces())
             })? {
-                OffKernelOutcome::Ready(value) => Ok(AttemptStep::Ready {
+                OffKernelOutcome::Ready {
+                    value,
+                    reservations,
+                } => Ok(AttemptStep::Ready {
                     value,
                     admission: None,
+                    reservations,
                     traces: attempt.take_traces(),
                 }),
                 OffKernelOutcome::Hold { reason, key } => Ok(AttemptStep::Hold {
@@ -278,7 +301,7 @@ pub(super) fn run_off_kernel_chain<T>(
             }
         },
     )?;
-    Ok((value, attempts > 1))
+    Ok((value, admitted.reservations, attempts > 1))
 }
 
 pub struct ResolvedRefillSeat {
@@ -311,7 +334,7 @@ pub(super) fn resolve_refill_layout(
     cwd: &Path,
     tab: &RefillTab<'_>,
     interaction: &mut dyn Interaction,
-) -> Result<(ResolvedRefillPass, bool)> {
+) -> Result<(ResolvedRefillPass, Option<LaunchReservationGuard>, bool)> {
     run_off_kernel_chain(start, interaction, |attempt| {
         let ctx_input = attempt.ctx_input(cwd).map_err(ResolveSeatError::plain)?;
         evaluate_refill_tab(tab, start.machine, effective, attempt, ctx_input.as_ref())
@@ -326,72 +349,84 @@ pub fn resolve_lane_fresh_seats(
     action: &mut LaneResumeAction,
     interaction: &mut dyn Interaction,
     mut replan: impl FnMut() -> Result<LaneResumeAction>,
-) -> Result<Vec<ResolvedRefillSeat>> {
+) -> Result<(Vec<ResolvedRefillSeat>, Option<LaunchReservationGuard>)> {
     let start = OffKernelStart::human(workspace, store, machine, caller);
     let no_overrides = LaunchOverrides::default();
     let no_resume_overrides = ResumeOverrides::default();
     loop {
         let LaneResumeAction::RestoreClosed { plan, .. } = &*action else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         };
         let tabs = plan.fresh_team_tabs();
         if tabs.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
         let effective = crate::config::effective::load(machine, &workspace.project_root)?;
-        let (passes, waited) = run_off_kernel_chain(&start, interaction, |attempt| {
-            let mut tab_passes = Vec::with_capacity(tabs.len());
-            for tab in &tabs {
-                let (teams, embedded) = if tab.is_machine_tier {
-                    (&effective.machine_teams, EmbeddedAdmission::Machine)
-                } else {
-                    (&effective.teams, EmbeddedAdmission::None)
-                };
-                let ctx_input = attempt
-                    .ctx_input(tab.cwd)
-                    .map_err(ResolveSeatError::plain)?;
-                let eval_tab = RefillTab {
-                    source: LayoutSlotSource {
-                        layout: tab.layout,
-                        teams,
-                        team_name: Some(tab.team),
-                        effective_spec: Some(tab.team),
-                        scope: ProfileScope::Agents,
-                        teams_scene: true,
-                    },
-                    seeds: tab.seeds,
-                    embedded,
-                    launch_overrides: &no_overrides,
-                    resume_overrides: &no_resume_overrides,
-                    budget: None,
-                    max_turns: None,
-                    prompt: None,
-                };
-                match evaluate_refill_tab(
-                    &eval_tab,
-                    machine,
-                    &effective,
-                    attempt,
-                    ctx_input.as_ref(),
-                )? {
-                    OffKernelOutcome::Ready(pass) => tab_passes.push(pass),
-                    OffKernelOutcome::Hold { reason, key } => {
-                        return Ok(OffKernelOutcome::Hold { reason, key });
+        let (passes, launch_reservations, waited) =
+            run_off_kernel_chain(&start, interaction, |attempt| {
+                let mut tab_passes = Vec::with_capacity(tabs.len());
+                let mut tab_reservations = Vec::new();
+                for tab in &tabs {
+                    let (teams, embedded) = if tab.is_machine_tier {
+                        (&effective.machine_teams, EmbeddedAdmission::Machine)
+                    } else {
+                        (&effective.teams, EmbeddedAdmission::None)
+                    };
+                    let ctx_input = attempt
+                        .ctx_input(tab.cwd)
+                        .map_err(ResolveSeatError::plain)?;
+                    let eval_tab = RefillTab {
+                        source: LayoutSlotSource {
+                            layout: tab.layout,
+                            teams,
+                            team_name: Some(tab.team),
+                            effective_spec: Some(tab.team),
+                            scope: ProfileScope::Agents,
+                            teams_scene: true,
+                        },
+                        seeds: tab.seeds,
+                        embedded,
+                        launch_overrides: &no_overrides,
+                        resume_overrides: &no_resume_overrides,
+                        budget: None,
+                        max_turns: None,
+                        prompt: None,
+                    };
+                    match evaluate_refill_tab(
+                        &eval_tab,
+                        machine,
+                        &effective,
+                        attempt,
+                        ctx_input.as_ref(),
+                    )? {
+                        OffKernelOutcome::Ready {
+                            value: pass,
+                            reservations,
+                        } => {
+                            tab_passes.push(pass);
+                            tab_reservations.extend(reservations);
+                        }
+                        OffKernelOutcome::Hold { reason, key } => {
+                            return Ok(OffKernelOutcome::Hold { reason, key });
+                        }
                     }
                 }
-            }
-            Ok(OffKernelOutcome::Ready(tab_passes))
-        })?;
+                Ok(OffKernelOutcome::Ready {
+                    value: tab_passes,
+                    reservations: tab_reservations,
+                })
+            })?;
         let cwds: Vec<PathBuf> = tabs.iter().map(|tab| tab.cwd.to_path_buf()).collect();
         if waited {
             let refreshed = replan()?;
             if refreshed != *action {
+                drop(launch_reservations);
                 *action = refreshed;
                 continue;
             }
         }
         let LaneResumeAction::RestoreClosed { plan, .. } = action else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         };
 
         for pass in &passes {
@@ -420,7 +455,7 @@ pub fn resolve_lane_fresh_seats(
         }
         plan.apply_fresh_team_seats(tab_updates)?;
 
-        return Ok(preflight_seats);
+        return Ok((preflight_seats, launch_reservations));
     }
 }
 
@@ -574,11 +609,18 @@ fn evaluate_refill_tab(
             }
         }
     }
-    Ok(OffKernelOutcome::Ready(ResolvedRefillPass {
-        seats,
-        change_notices,
-        warnings,
-    }))
+    let reservations = start_gate::prepare_cell_reservations(
+        &attempt.start.workspace.workspace_id,
+        seats.iter_mut().map(|seat| &mut seat.cell),
+    );
+    Ok(OffKernelOutcome::Ready {
+        value: ResolvedRefillPass {
+            seats,
+            change_notices,
+            warnings,
+        },
+        reservations,
+    })
 }
 
 struct ForkContext<'a> {
@@ -599,6 +641,8 @@ pub struct ForkEvalOutput {
     pub profile: Option<String>,
     pub resume_model_override: bool,
     pub rerouted: bool,
+    pub seat_id: Option<AgentSessionId>,
+    pub launch_reservations: Option<LaunchReservationGuard>,
 }
 
 struct ForkCandidate {
@@ -655,7 +699,9 @@ pub fn evaluate_fork_seat(
             change_notice,
             stamp,
             labels,
+            seat_id,
         },
+        launch_reservations,
         _waited,
     ) = run_off_kernel_chain(&start, interaction, |attempt| {
         attempt.evaluate_single_seat(base_request, &meta, |request, facts| {
@@ -664,6 +710,8 @@ pub fn evaluate_fork_seat(
     })?;
     candidate.output.posture.launch.middleware = stamp;
     candidate.output.posture.launch.labels = labels;
+    candidate.output.seat_id = seat_id;
+    candidate.output.launch_reservations = launch_reservations;
     if let Some(notice) = change_notice {
         interaction.notice(Notice::Warning(&notice))?;
     }
@@ -799,6 +847,8 @@ fn resolve_fork_seat(
                     profile: ctx.source.profile.clone(),
                     resume_model_override: false,
                     rerouted: false,
+                    seat_id: None,
+                    launch_reservations: None,
                 },
                 warnings: seat.warnings,
             },
@@ -895,6 +945,8 @@ fn resolve_fork_seat(
                 profile,
                 resume_model_override,
                 rerouted: true,
+                seat_id: None,
+                launch_reservations: None,
             },
             warnings: seat.warnings,
         },

@@ -92,6 +92,8 @@ pub enum ThrottleError {
         kind: Option<HoldKind>,
         hold: String,
     },
+    #[error(transparent)]
+    LaunchReservation(#[from] LaunchReservationErr),
 }
 
 type Result<T, E = ThrottleError> = std::result::Result<T, E>;
@@ -269,6 +271,7 @@ pub(crate) struct StartRequest<'a> {
     pub(crate) groups: &'a [(AgentKind, usize)],
     pub(crate) task: &'a str,
     pub(crate) automation_stamped: bool,
+    pub(crate) reservations: &'a [LaunchReservationSeat],
 }
 
 /// The run asking for a turn.
@@ -287,6 +290,7 @@ struct Run {
     /// carries each one to its attempt.
     skip: bool,
     automation_stamped: bool,
+    reservations: Vec<LaunchReservationSeat>,
 }
 
 impl Run {
@@ -296,6 +300,10 @@ impl Run {
         kinds.dedup();
         kinds
     }
+
+    fn has_reservations(&self) -> bool {
+        self.reservations.iter().any(|seat| !seat.labels.is_empty())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -304,15 +312,21 @@ struct StartGroup {
     agents: usize,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct AdmittedStart {
+    pub(crate) turn: Option<Turn>,
+    pub(crate) reservations: Option<LaunchReservationGuard>,
+}
+
 #[derive(Debug)]
 pub(crate) enum AdmitOutcome {
-    Turn(Turn),
+    Admitted(AdmittedStart),
     Held { kind: HoldKind, text: String },
 }
 
 #[derive(Debug)]
 enum Attempt {
-    Turn(Turn),
+    Admitted(AdmittedStart),
     Held(Hold),
 }
 
@@ -337,7 +351,7 @@ fn try_admit_request(
 ) -> Result<AdmitOutcome> {
     let run = run_from_request(request, gives_up_ms, false);
     match try_admit_in(host, config, &run)? {
-        Attempt::Turn(turn) => Ok(AdmitOutcome::Turn(turn)),
+        Attempt::Admitted(admitted) => Ok(AdmitOutcome::Admitted(admitted)),
         Attempt::Held(hold) => Ok(AdmitOutcome::Held {
             kind: hold.kind,
             text: hold.text,
@@ -349,7 +363,7 @@ pub(crate) fn admit_once(
     config: &ThrottleConfig,
     request: &StartRequest<'_>,
     skip: bool,
-) -> Result<Option<Turn>> {
+) -> Result<AdmittedStart> {
     admit_once_in(
         &(Arc::new(SystemHost) as Arc<dyn Host>),
         config,
@@ -363,11 +377,13 @@ fn admit_once_in(
     config: &ThrottleConfig,
     request: &StartRequest<'_>,
     skip: bool,
-) -> Result<Option<Turn>> {
+) -> Result<AdmittedStart> {
     let run = run_from_request(request, None, skip);
+    let has_reservations = run.has_reservations();
     match try_admit_in(host, config, &run) {
-        Ok(Attempt::Turn(turn)) => Ok(Some(turn)),
-        _ if skip => Ok(None),
+        Ok(Attempt::Admitted(admitted)) => Ok(admitted),
+        Err(error @ ThrottleError::LaunchReservation(_)) => Err(error),
+        _ if skip && !has_reservations => Ok(AdmittedStart::default()),
         Ok(Attempt::Held(hold)) => Err(ThrottleError::Held {
             kind: Some(hold.kind),
             hold: hold.text,
@@ -391,6 +407,7 @@ fn run_from_request(request: &StartRequest<'_>, gives_up_ms: Option<u64>, skip: 
         gives_up_ms,
         skip,
         automation_stamped: request.automation_stamped,
+        reservations: request.reservations.to_vec(),
     }
 }
 
@@ -414,9 +431,15 @@ fn try_admit_in(host: &Arc<dyn Host>, config: &ThrottleConfig, run: &Run) -> Res
     {
         return Err(ThrottleError::Unreadable(problem));
     }
-    let turn = {
+    let has_reservations = run.has_reservations();
+    let (turn, reservations) = {
         let _lock = WorkspaceLock::acquire_with_timeout(&host.queue_lock(), admission_lock_wait())?;
         if host.is_foreign_pid_ns(&run.workspace) {
+            if has_reservations {
+                return Err(ThrottleError::LaunchReservation(
+                    LaunchReservationErr::ForeignPidNamespace,
+                ));
+            }
             return Err(ThrottleError::Unreadable(
                 "cannot write a loop throttle ticket from a private PID namespace; rerun outside the sandbox"
                     .into(),
@@ -426,9 +449,22 @@ fn try_admit_in(host: &Arc<dyn Host>, config: &ThrottleConfig, run: &Run) -> Res
         if let Pass::Held(hold) = pass(host.as_ref(), config, run, now)? {
             return Ok(Attempt::Held(hold));
         }
+        let reservations = if has_reservations {
+            Some(launch_reservations::write_launch_reservations_locked_in(
+                host.as_ref(),
+                &_lock,
+                &run.reservations,
+            )?)
+        } else {
+            None
+        };
         let path = paths::loop_throttle_ticket_in(&host.queue_dir(), now);
-        write_ticket(&path, &Ticket::new(host.as_ref(), run, now))?;
-        Turn::new(host, path)
+        let turn = match write_ticket(&path, &Ticket::new(host.as_ref(), run, now)) {
+            Ok(()) => Some(Turn::new(host, path)),
+            Err(_) if run.skip => None,
+            Err(err) => return Err(err),
+        };
+        (turn, reservations)
     };
     if !run.skip && run.gives_up_ms.is_some_and(|until| host.now_ms() >= until) {
         return Ok(Attempt::Held(Hold {
@@ -437,7 +473,7 @@ fn try_admit_in(host: &Arc<dyn Host>, config: &ThrottleConfig, run: &Run) -> Res
             kinds: run.kinds(),
         }));
     }
-    Ok(Attempt::Turn(turn))
+    Ok(Attempt::Admitted(AdmittedStart { turn, reservations }))
 }
 
 /// How long admission waits for the queue lock; a `testkit` build can shorten it.
@@ -1002,6 +1038,7 @@ pub fn readings(
         gives_up_ms: None,
         skip: false,
         automation_stamped: true,
+        reservations: Vec::new(),
     };
     readings_in(&SystemHost, &config.throttle, &run)
 }

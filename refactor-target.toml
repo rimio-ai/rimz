@@ -258,7 +258,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1577
+surface-budget = 1578
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -1102,7 +1102,7 @@ allowed-dependencies = [
     "workspace",
     "worktree",
 ]
-surface-budget = 20
+surface-budget = 21
 
 [[module]]
 path = "crates/rimz/src/harness/when"

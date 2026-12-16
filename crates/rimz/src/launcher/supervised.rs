@@ -308,6 +308,7 @@ pub(super) fn prepare(
         deadline_ladder,
         projection,
         throttle_turn,
+        launch_reservations,
     ) = if let Some((args, leader)) = &run_layout
         && let Some(session) = leader.resume.as_ref()
     {
@@ -415,6 +416,7 @@ pub(super) fn prepare(
             None,
             projection,
             None,
+            None,
         )
     } else if let Some((args, leader)) = &run_layout {
         let LayoutAsk::Fresh { seat, knobs } = &args.launch.ask else {
@@ -455,7 +457,7 @@ pub(super) fn prepare(
             args.prior_middleware_hold.clone(),
         );
         let mut initial_projection = Some(projection);
-        let ((pass, leader_index, projection), throttle_turn) = start_gate::run_attempts(
+        let ((pass, leader_index, projection), admitted) = start_gate::run_attempts(
             start_class,
             &gate_ctx,
             interaction,
@@ -554,6 +556,10 @@ pub(super) fn prepare(
                         &projection.agents,
                         request.worktree.as_deref(),
                     )?;
+                    let reservations = start_gate::prepare_cell_reservations(
+                        &workspace.workspace_id,
+                        pass.layout.agent_cells_mut(),
+                    );
                     let admission = if start_gate::should_gate(start_class) {
                         let groups = start_gate::group_seat_kinds(
                             pass.seats.iter().map(|seat| &seat.cell.kind),
@@ -572,14 +578,17 @@ pub(super) fn prepare(
                     } else {
                         None
                     };
-                    Ok((leader_index, admission))
+                    Ok((leader_index, admission, reservations))
                 })();
                 match post_pass {
-                    Ok((leader_index, admission)) => Ok(start_gate::AttemptStep::Ready {
-                        value: (pass, leader_index, projection),
-                        admission,
-                        traces,
-                    }),
+                    Ok((leader_index, admission, reservations)) => {
+                        Ok(start_gate::AttemptStep::Ready {
+                            value: (pass, leader_index, projection),
+                            admission,
+                            reservations,
+                            traces,
+                        })
+                    }
                     Err(err) => Err(start_gate::AttemptError::with_traces(err, traces)),
                 }
             },
@@ -617,7 +626,8 @@ pub(super) fn prepare(
             accepted_seat,
             None,
             projection,
-            throttle_turn,
+            admitted.turn,
+            admitted.reservations,
         )
     } else {
         let knobs = LaunchKnobs {
@@ -658,7 +668,7 @@ pub(super) fn prepare(
         let mut initial_projection = Some(projection);
         let (
             (resolved, deadline_ladder, accepted_seat, change_notice, projection, typed_team_name),
-            throttle_turn,
+            admitted,
         ) = start_gate::run_attempts(
             start_class,
             &gate_ctx,
@@ -882,20 +892,26 @@ pub(super) fn prepare(
                         &projection.agents,
                         request.worktree.as_deref(),
                     )?;
-                    if !start_gate::should_gate(start_class) {
-                        return Ok(None);
-                    }
-                    let groups = vec![(resolved.cell.kind.clone(), 1)];
-                    let checkout = start_gate::existing_checkout(
-                        cwd.as_deref(),
-                        &workspace,
-                        &machine_config.agents.worktree,
-                        worktree_name.as_deref(),
-                    )?;
-                    Ok(Some(start_gate::MachineAdmission { checkout, groups }))
+                    let reservations = start_gate::prepare_cell_reservations(
+                        &workspace.workspace_id,
+                        std::iter::once(&mut resolved.cell),
+                    );
+                    let admission = if start_gate::should_gate(start_class) {
+                        let groups = vec![(resolved.cell.kind.clone(), 1)];
+                        let checkout = start_gate::existing_checkout(
+                            cwd.as_deref(),
+                            &workspace,
+                            &machine_config.agents.worktree,
+                            worktree_name.as_deref(),
+                        )?;
+                        Some(start_gate::MachineAdmission { checkout, groups })
+                    } else {
+                        None
+                    };
+                    Ok((admission, reservations))
                 })();
                 match post_pass {
-                    Ok(admission) => {
+                    Ok((admission, reservations)) => {
                         let typed_team_name = if chain.is_empty() {
                             resolved.team_name.clone()
                         } else {
@@ -911,6 +927,7 @@ pub(super) fn prepare(
                                 typed_team_name,
                             ),
                             admission,
+                            reservations,
                             traces: seat_traces,
                         })
                     }
@@ -951,7 +968,8 @@ pub(super) fn prepare(
             accepted_seat,
             deadline_ladder,
             projection,
-            throttle_turn,
+            admitted.turn,
+            admitted.reservations,
         )
     };
     let typed_seat_inputs = typed_seat.to_seat_inputs();
@@ -1436,6 +1454,7 @@ pub(super) fn prepare(
             entry,
             soft_name: false,
             throttle_turn,
+            launch_reservations,
             fallback_assist,
             call: request.call.clone(),
             history,

@@ -522,6 +522,7 @@ struct PreparedLayout {
     reported_warnings: Vec<crate::harness::plan::LaunchFinalizeWarning>,
     history: Option<history::HistoryCandidate>,
     throttle_turn: Option<crate::harness::throttle::Turn>,
+    launch_reservations: Option<crate::harness::throttle::LaunchReservationGuard>,
 }
 
 /// A call that needs one agent seat launches what the command resolves to one, a `team.role` and a
@@ -769,6 +770,7 @@ fn prepare_layout_with_clock(
         resolved_seats,
         projection,
         throttle_turn,
+        launch_reservations,
     ) = match resolution_ask {
         ResolutionAsk::Fresh { seat, knobs } => {
             let pass_request = seat_resolver::LayoutPassRequest {
@@ -817,7 +819,7 @@ fn prepare_layout_with_clock(
                 args.prior_middleware_hold.clone(),
             );
             let mut initial_projection = Some(projection);
-            let ((pass, projection), throttle_turn) = start_gate::run_attempts(
+            let ((pass, projection), admitted) = start_gate::run_attempts(
                 start_class,
                 &gate_ctx,
                 interaction,
@@ -914,8 +916,13 @@ fn prepare_layout_with_clock(
                                 attempt_now,
                             )?;
                         }
-                        if !start_gate::should_gate(start_class) {
-                            return Ok(None);
+                        let gated = start_gate::should_gate(start_class);
+                        let has_labels = pass
+                            .layout
+                            .agent_cells()
+                            .any(|cell| !cell.launch.labels.is_empty());
+                        if !gated && !has_labels {
+                            return Ok((None, Vec::new()));
                         }
                         let pass_cells = cohort_cells(&pass.layout);
                         let pass_inputs = reconcile::reconcile_inputs(
@@ -944,7 +951,7 @@ fn prepare_layout_with_clock(
                             )
                         });
                         if reconciles_only {
-                            return Ok(None);
+                            return Ok((None, Vec::new()));
                         }
                         crate::harness::lanes::admit_launch_worktree_name(
                             workspace,
@@ -952,24 +959,35 @@ fn prepare_layout_with_clock(
                             &projection.agents,
                             explicit_worktree_name.as_deref(),
                         )?;
-                        let groups = start_gate::group_seat_kinds(
-                            pass.seats.iter().map(|seat| &seat.cell.kind),
+                        let reservations = start_gate::prepare_cell_reservations(
+                            &workspace.workspace_id,
+                            pass.layout.agent_cells_mut(),
                         );
-                        if groups.is_empty() {
-                            return Ok(None);
-                        }
-                        let checkout = start_gate::existing_checkout(
-                            cwd.as_deref().or(args.workflow_base.as_deref()),
-                            workspace,
-                            &machine_config.agents.worktree,
-                            explicit_worktree_name.as_deref(),
-                        )?;
-                        Ok(Some(start_gate::MachineAdmission { checkout, groups }))
+                        let admission = if gated {
+                            let groups = start_gate::group_seat_kinds(
+                                pass.seats.iter().map(|seat| &seat.cell.kind),
+                            );
+                            if groups.is_empty() {
+                                None
+                            } else {
+                                let checkout = start_gate::existing_checkout(
+                                    cwd.as_deref().or(args.workflow_base.as_deref()),
+                                    workspace,
+                                    &machine_config.agents.worktree,
+                                    explicit_worktree_name.as_deref(),
+                                )?;
+                                Some(start_gate::MachineAdmission { checkout, groups })
+                            }
+                        } else {
+                            None
+                        };
+                        Ok((admission, reservations))
                     })();
                     match post_pass {
-                        Ok(admission) => Ok(start_gate::AttemptStep::Ready {
+                        Ok((admission, reservations)) => Ok(start_gate::AttemptStep::Ready {
                             value: (pass, projection),
                             admission,
+                            reservations,
                             traces,
                         }),
                         Err(err) => Err(start_gate::AttemptError::with_traces(err, traces)),
@@ -987,7 +1005,8 @@ fn prepare_layout_with_clock(
                 pass.warnings,
                 Some(pass.seats),
                 projection,
-                throttle_turn,
+                admitted.turn,
+                admitted.reservations,
             )
         }
         ResolutionAsk::Replay(resolve_overrides) => {
@@ -1066,6 +1085,7 @@ fn prepare_layout_with_clock(
                 warnings,
                 None,
                 projection,
+                None,
                 None,
             )
         }
@@ -1314,6 +1334,7 @@ fn prepare_layout_with_clock(
             reported_warnings,
             history,
             throttle_turn,
+            launch_reservations,
         })),
         leader_run,
     })))
@@ -1403,6 +1424,7 @@ fn settle_layout(
         reported_warnings,
         history,
         throttle_turn,
+        launch_reservations,
     } = prepared;
     let ctx = &args.context;
     let workspace = &ctx.workspace;
@@ -1702,6 +1724,7 @@ fn settle_layout(
         entry,
         soft_name: false,
         throttle_turn,
+        launch_reservations,
         fallback_assist: None,
         history: if joining_live_cohort { None } else { history },
         call: args.launch.call.clone(),
@@ -2303,6 +2326,7 @@ fn launch_resume_layout(
         .context("cohort resume matched no working directory")?;
     let mut fresh_seats = Vec::new();
     let mut winning_pass = None;
+    let mut launch_reservations = None;
     if plan
         .seeds
         .iter()
@@ -2365,9 +2389,11 @@ fn launch_resume_layout(
             refill::resolve_refill_layout(&start, effective, cwd, &tab, interaction)
         };
         loop {
-            let (pass, waited) = eval_refill(&layout, &plan.seeds, &overrides, &cwd, interaction)?;
+            let (pass, reservations, waited) =
+                eval_refill(&layout, &plan.seeds, &overrides, &cwd, interaction)?;
             if !waited {
                 winning_pass = Some(pass);
+                launch_reservations = reservations;
                 break;
             }
             let refreshed_projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
@@ -2386,8 +2412,10 @@ fn launch_resume_layout(
                 restore_cells(&mut refreshed_layout, &refreshed_plan.seeds)?;
             if refreshed_plan == plan && refreshed_layout == layout {
                 winning_pass = Some(pass);
+                launch_reservations = reservations;
                 break;
             }
+            drop(reservations);
             plan = refreshed_plan;
             cwd = refreshed_cwd;
             layout = refreshed_layout;
@@ -2662,6 +2690,9 @@ fn launch_resume_layout(
             description: None,
         },
     )?;
+    if let Some(reservations) = launch_reservations.take() {
+        reservations.release();
+    }
 
     let title = channel.as_deref().map_or_else(
         || crate::harness::spec::default_tab_title(&layout, None, team_name.as_deref()),

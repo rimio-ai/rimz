@@ -7330,6 +7330,260 @@ mod agent_ref {
     }
 
     #[test]
+    fn labeled_same_pane_and_off_kernel_origins_release_reservations_before_placement() {
+        let reservation_files = |env: &Env| -> Vec<String> {
+            let dir = env.rimz_home().join("launch-reservations");
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return Vec::new();
+            };
+            let mut names: Vec<String> = entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    let name = entry.file_name().to_str()?.to_owned();
+                    (!name.starts_with('.')).then_some(name)
+                })
+                .collect();
+            names.sort();
+            names
+        };
+
+        let same_pane = Fixture::new(LaunchParams::default(), false, None);
+        let probe_dir = same_pane.env.home_root.join("same-pane-bin");
+        let observed_file = same_pane.env.home_root.join("same-pane-reservations.txt");
+        std::fs::create_dir_all(&probe_dir).unwrap();
+        let claude_probe = probe_dir.join("claude");
+        std::fs::write(
+            &claude_probe,
+            format!(
+                "#!/bin/sh\n\
+                 res_dir=\"$RIMZ_HOME/launch-reservations\"\n\
+                 if [ -d \"$res_dir\" ]; then\n\
+                   ls -A \"$res_dir\" > {:?}\n\
+                 else\n\
+                   : > {:?}\n\
+                 fi\n\
+                 exit 0\n",
+                observed_file, observed_file
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&claude_probe, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        write_launch_middleware(
+            &same_pane.env,
+            "tag-same",
+            "export default (req, _ctx, next) => label(next(req), 'in-place');\n",
+        );
+        std::fs::write(
+            same_pane.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['tag-same']\n",
+        )
+        .unwrap();
+        let same_pane_out = same_pane
+            .command_args(&["worker"])
+            .env("PATH", path_with_front(&probe_dir))
+            .env("ZELLIJ_PANE_ID", "1")
+            .bounded_output()
+            .unwrap();
+        assert!(
+            same_pane_out.status.success(),
+            "same-pane launch failed:\n{}",
+            String::from_utf8_lossy(&same_pane_out.stderr)
+        );
+        assert!(
+            observed_file.exists(),
+            "same-pane launch must exec the provider shim"
+        );
+        assert!(
+            same_pane
+                .env
+                .rimz_home()
+                .join("loops/throttle.lock")
+                .exists(),
+            "labeled same-pane launch must acquire throttle.lock to reserve"
+        );
+        let during_exec = std::fs::read_to_string(&observed_file).unwrap();
+        assert!(
+            during_exec.trim().is_empty(),
+            "same-pane launch must release reservation before exec, found: {during_exec:?}"
+        );
+        assert!(reservation_files(&same_pane.env).is_empty());
+
+        let fork_fixture = Fixture::new(LaunchParams::default(), false, None);
+        write_launch_middleware(
+            &fork_fixture.env,
+            "tag-fork",
+            "export default (req, _ctx, next) => label(next(req), 'forked');\n",
+        );
+        std::fs::write(
+            fork_fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['tag-fork']\n",
+        )
+        .unwrap();
+        let fork_out = fork_fixture
+            .command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            fork_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&fork_out.stderr)
+        );
+        assert!(
+            fork_fixture
+                .env
+                .rimz_home()
+                .join("loops/throttle.lock")
+                .exists(),
+            "labeled fork must acquire throttle.lock to reserve"
+        );
+        assert!(reservation_files(&fork_fixture.env).is_empty());
+
+        let molt_fixture = Fixture::new(LaunchParams::default(), true, None);
+        write_launch_middleware(
+            &molt_fixture.env,
+            "tag-molt",
+            "export default (req, _ctx, next) => label(next(req), 'molted');\n",
+        );
+        std::fs::write(
+            molt_fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['tag-molt']\n",
+        )
+        .unwrap();
+        let plain_molt = molt_fixture
+            .command_args(&["molt", "plain handover"])
+            .env("RIMZ_AGENT_KIND", "claude")
+            .env("RIMZ_AGENT_ID", "saved-launch")
+            .bounded_output()
+            .unwrap();
+        assert!(
+            plain_molt.status.success(),
+            "{}",
+            String::from_utf8_lossy(&plain_molt.stderr)
+        );
+        assert!(
+            !molt_fixture
+                .env
+                .rimz_home()
+                .join("loops/throttle.lock")
+                .exists(),
+            "plain molt must not touch throttle.lock"
+        );
+        assert!(reservation_files(&molt_fixture.env).is_empty());
+
+        let override_molt_fixture = Fixture::new(LaunchParams::default(), true, None);
+        write_launch_middleware(
+            &override_molt_fixture.env,
+            "tag-molt",
+            "export default (req, _ctx, next) => label(next(req), 'molted');\n",
+        );
+        std::fs::write(
+            override_molt_fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['tag-molt']\n",
+        )
+        .unwrap();
+        let override_molt = override_molt_fixture
+            .command_args(&["molt", "--model", "claude-sonnet-4-6", "override handover"])
+            .env("RIMZ_AGENT_KIND", "claude")
+            .env("RIMZ_AGENT_ID", "saved-launch")
+            .bounded_output()
+            .unwrap();
+        assert!(
+            override_molt.status.success(),
+            "{}",
+            String::from_utf8_lossy(&override_molt.stderr)
+        );
+        assert!(
+            override_molt_fixture
+                .env
+                .rimz_home()
+                .join("loops/throttle.lock")
+                .exists(),
+            "labeled override molt must acquire throttle.lock to reserve"
+        );
+        assert!(reservation_files(&override_molt_fixture.env).is_empty());
+
+        let restart_fixture = Fixture::new(LaunchParams::default(), true, None);
+        write_launch_middleware(
+            &restart_fixture.env,
+            "tag-restart",
+            "export default (req, _ctx, next) => label(next(req), 'never');\n",
+        );
+        std::fs::write(
+            restart_fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['tag-restart']\n",
+        )
+        .unwrap();
+        let restart_out = restart_fixture
+            .command_args(&["restart", "@bright-otter"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            restart_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&restart_out.stderr)
+        );
+        assert!(
+            !restart_fixture
+                .env
+                .rimz_home()
+                .join("loops/throttle.lock")
+                .exists(),
+            "restart must not touch throttle.lock"
+        );
+        assert!(reservation_files(&restart_fixture.env).is_empty());
+
+        let lane_fresh = Fixture::new(
+            LaunchParams {
+                team: Some("pair".into()),
+                role: Some("planner".into()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        write_definition(
+            &lane_fresh.env,
+            "teams",
+            "pair",
+            "description: Pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - {role: planner, profile: worker, owns: [Plan]}\n  - {role: coder, profile: worker, owns: [Build]}",
+            "Pair.",
+        );
+        write_launch_middleware(
+            &lane_fresh.env,
+            "tag-lane-fresh",
+            "export default (req, _ctx, next) => label(next(req), 'lane-fresh');\n",
+        );
+        std::fs::write(
+            lane_fresh.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['tag-lane-fresh']\n",
+        )
+        .unwrap();
+        let lane_out = lane_fresh
+            .command_args(&["resume", "saved", "--fresh"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            lane_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&lane_out.stderr)
+        );
+        assert!(
+            lane_fresh
+                .env
+                .rimz_home()
+                .join("loops/throttle.lock")
+                .exists(),
+            "labeled lane --fresh must acquire throttle.lock to reserve"
+        );
+        assert!(reservation_files(&lane_fresh.env).is_empty());
+    }
+
+    #[test]
     fn lane_resume_non_fresh_ignores_unresolved_caller_env() {
         let fixture = Fixture::new(LaunchParams::default(), false, None);
         for args in [&["resume"][..], &["resume", "saved"][..]] {
