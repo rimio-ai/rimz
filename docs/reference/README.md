@@ -13,7 +13,7 @@ To find a command's page by its name, use the command map in [cli.md](./cli.md).
 | [getting-started.md](./cli/getting-started.md) | Opening, reaching, and diagnosing a local room: `rimz`, `start`, `attach`, `sessions`, `list`, `setup`, and `doctor`. |
 | [remote.md](./cli/remote.md) | `rimz remote`: connecting to a room on another host over SSH, version checks, port forwarding and the forwarded-port view, saved aliases, installing RimZ on the host, and opening a remote room in the browser. |
 | [web.md](./cli/web.md) | `rimz web`: opening a room in the browser, printing its URL, the writable and broadcast daemons, read-only shares, named sign-in tokens, the JSON payloads, and configuration. |
-| [palette.md](./cli/palette.md) | `rimz palette`: searching live cards, commands, and worktree groups in the terminal or a popup. |
+| [palette.md](./cli/palette.md) | `rimz palette`: searching live cards and closed agents, launching agents and teams, running commands, and looking up keys in the terminal or a popup. |
 | [agents.md](./cli/agents.md) | `rimz agents`: the address grammar every agent-facing command shares, launching layouts and team roles, supervised `-p` runs, resume, profiles and launch plans, registering a third-party kind, agent cards, and the verbs that drive one agent. |
 | [subagents.md](./cli/subagents.md) | `rimz subagents`: launching supervised children from an agent, fanout, the fleet report, waits, list and stop, paused and stalled children, follow-up messages, profiles, pane placement, and the deadline ladder. |
 | [teams.md](./cli/teams.md) | `rimz teams`: listing, inspecting, launching, resuming, driving, and waiting on team cohorts, team reports, board entries, and stage flips. |

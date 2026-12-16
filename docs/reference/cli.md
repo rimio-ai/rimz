@@ -13,7 +13,7 @@ This page indexes every command and states the rules that hold across all of the
 | Run and steer agents | `agents`, `subagents`, `teams`, `asks`, `answer`, `submit`, `message` (alias `msg`), `shell`, `watch`, `transcript`, `pane`, `events` | [Agents](./cli/agents.md) · [Subagents](./cli/subagents.md) · [Teams](./cli/teams.md) · [Asks](./cli/asks.md) · [Submit](./cli/mcp.md#hand-in-an-answer) · [Message](./cli/message.md) · [Shell](./cli/shell.md) · [Watch](./cli/watch.md) · [Transcript](./cli/transcript.md) · [Pane](./cli/pane.md) · [Events](./cli/events.md) |
 | Provider accounts and usage | `accounts` | [Accounts](./cli/accounts.md) |
 | Shared code navigation | `lsp` | [Language servers](./cli/lsp.md) |
-| Search cards and commands | `palette` | [Palette](./cli/palette.md) |
+| Search cards, launch, run commands, and look up keys | `palette` | [Palette](./cli/palette.md) |
 | Cost, usage, and budgets | `stats`, `budget` | [Stats](./cli/stats.md) · [Budget](./cli/budget.md) |
 | Worktrees and schedules | `worktree`, `loop`, `workflow` | [Worktrees](./cli/worktree.md) · [Loop](./cli/loop.md) · [Workflow](./cli/workflow.md) |
 | Hooks and trust | `hooks`, `trust` | [Hooks and trust](./cli/hooks-trust.md) |
@@ -31,7 +31,7 @@ Tab completion for commands, flags, and live room names is set up in the [shell 
 
 ## Room keys
 
-`rimz keys` prints the resolved per-machine room keymap, grouped by mode (modes with no bindings are left out), with each key's action name or quoted `rimz` command. It needs no running room. Inside a room, prefix `?` or `rimz palette --mode keys` opens the searchable [Keys tab](./cli/palette.md#keys-tab). [Room keymap configuration](../guide/configuration.md#room-keymap) explains the style switch, prefix, and overrides.
+`rimz keys` prints the resolved per-machine room keymap, grouped by mode (modes with no bindings are left out), with each key's action name or quoted `rimz` command. It needs no running room. Inside a room, prefix `?` or `rimz palette --mode keys` opens the searchable [Keys tab](./cli/palette.md#keys). [Room keymap configuration](../guide/configuration.md#room-keymap) explains the style switch, prefix, and overrides.
 
 ## Global flags
 
