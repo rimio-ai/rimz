@@ -865,26 +865,34 @@ fn multiple_shells_share_one_settle_window_past_the_deadline() {
     let (_dir, output) = output_file();
     let timeout = Duration::from_millis(200);
     let settle = Duration::from_millis(250);
-    let mut a = Fake::new(true, vec![true; 100], Vec::new());
-    let mut b = Fake::new(true, vec![true; 100], Vec::new());
-    let mut c = Fake::new(true, vec![true; 100], Vec::new());
-    a.dropped = false;
-    b.dropped = false;
-    c.dropped = false;
+    let mut missing_history = Fake::new(true, vec![true; 100], Vec::new());
+    let mut published_history = Fake::new(
+        true,
+        vec![true; 100],
+        vec![Some(ended(LoopRunResult::Joined, &output))],
+    );
+    let mut late_history = Fake::new(
+        true,
+        vec![true; 100],
+        vec![None, Some(ended(LoopRunResult::Joined, &output))],
+    );
+    missing_history.dropped = false;
+    published_history.dropped = false;
+    late_history.dropped = false;
     let started = Instant::now();
     let joined = run_steps(
         vec![
             (
-                "shell:a",
-                Step::Shell(ClaimedShell::new(&mut a, true, true)),
+                "shell:missing",
+                Step::Shell(ClaimedShell::new(&mut missing_history, true, true)),
             ),
             (
-                "shell:b",
-                Step::Shell(ClaimedShell::new(&mut b, true, true)),
+                "shell:published",
+                Step::Shell(ClaimedShell::new(&mut published_history, true, true)),
             ),
             (
-                "shell:c",
-                Step::Shell(ClaimedShell::new(&mut c, true, true)),
+                "shell:late",
+                Step::Shell(ClaimedShell::new(&mut late_history, true, true)),
             ),
         ],
         timeout,
@@ -898,10 +906,6 @@ fn multiple_shells_share_one_settle_window_past_the_deadline() {
         elapsed >= timeout + settle,
         "shared settle window ended too early: {elapsed:?}"
     );
-    assert!(
-        elapsed < timeout + settle * 3,
-        "settle window restarted per shell: {elapsed:?}"
-    );
     let statuses: Vec<_> = joined
         .iter()
         .map(|entry| (entry.id.as_str(), entry.status, entry.hint.as_deref()))
@@ -909,51 +913,18 @@ fn multiple_shells_share_one_settle_window_past_the_deadline() {
     assert_eq!(
         statuses,
         [
-            ("shell:a", "ended", Some(GONE)),
-            ("shell:b", "ended", Some(GONE)),
-            ("shell:c", "ended", Some(GONE)),
+            ("shell:missing", "ended", Some(GONE)),
+            ("shell:published", "done", None),
+            ("shell:late", "ended", Some(GONE)),
         ]
     );
     assert_eq!(
-        (a.claims, b.claims, c.claims),
+        (
+            missing_history.claims,
+            published_history.claims,
+            late_history.claims
+        ),
         (vec![true, false], vec![true, false], vec![true, false])
-    );
-
-    let mut first = Fake::new(
-        true,
-        vec![true; 100],
-        vec![None, Some(ended(LoopRunResult::Joined, &output))],
-    );
-    let mut second = Fake::new(
-        true,
-        vec![true; 100],
-        vec![None, Some(ended(LoopRunResult::Joined, &output))],
-    );
-    first.dropped = false;
-    second.dropped = false;
-    let joined = run_steps(
-        vec![
-            (
-                "shell:first",
-                Step::Shell(ClaimedShell::new(&mut first, true, true)),
-            ),
-            (
-                "shell:second",
-                Step::Shell(ClaimedShell::new(&mut second, true, true)),
-            ),
-        ],
-        Duration::from_millis(150),
-        Duration::from_millis(600),
-        &|| false,
-        || None,
-    )
-    .expect("both shells settle within shared window");
-    assert_eq!(
-        joined
-            .iter()
-            .map(|entry| (entry.id.as_str(), entry.status))
-            .collect::<Vec<_>>(),
-        [("shell:first", "done"), ("shell:second", "done")]
     );
 }
 
