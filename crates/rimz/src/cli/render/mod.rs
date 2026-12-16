@@ -26,8 +26,6 @@ use jiff::Timestamp;
 use unicode_width::UnicodeWidthChar;
 use unicode_width::UnicodeWidthStr;
 
-use rimz::theme::fmt::home_relative_to;
-
 pub(super) fn tui_color(tone: rimz::theme::Tone) -> ratatui::style::Color {
     match tone {
         rimz::theme::Tone::Indexed(index) => ratatui::style::Color::Indexed(index),
@@ -955,10 +953,7 @@ pub(crate) fn home_relative_path(path: &std::path::Path) -> String {
 
 /// [`home_relative_path`] against a home the caller supplies.
 pub(crate) fn home_relative_path_to(home: Option<&str>, path: &std::path::Path) -> String {
-    home_relative_to(
-        home,
-        &rimz::utils::path::normalize_path_lexical(path).to_string_lossy(),
-    )
+    rimz::theme::fmt::home_relative_path_to(home, path)
 }
 
 pub(crate) fn agent_activity_line(

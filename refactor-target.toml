@@ -405,7 +405,7 @@ surface-budget = 726
 [[module]]
 path = "crates/rimz/src/theme"
 upward-dependencies = ["agents"]
-surface-budget = 54
+surface-budget = 56
 
 [[module]]
 path = "crates/rimz/src/transcript.rs"

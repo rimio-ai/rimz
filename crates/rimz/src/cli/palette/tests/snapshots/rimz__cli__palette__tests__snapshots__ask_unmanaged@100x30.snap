@@ -6,13 +6,13 @@ expression: buffer_text(&buffer)
  + brain -w old-spike                                                                             1
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  THE LAUNCH ASKS                                          │ brainstormer · claude
- Worktree `old-spike` at                                  │ Talks a fuzzy problem, hunch, or
- /workspace/rimz-worktrees/old-spike is not               │ direction through with the user,
- RimZ-managed. Enter it without adopting it or enabling   │ arguing its own view, until they can
- automatic cleanup?                                       │ say what they want and what to do next.
-                                                          │ For a question not yet a defined…
-▶  no, back to the form                                   │ ───────────────────────────────────────
-   yes, enter old-spike                                   │   model   opus                  profile
+ Worktree `old-spike` at ~/rimz-worktrees/old-spike is    │ Talks a fuzzy problem, hunch, or
+ not RimZ-managed. Enter it without adopting it or        │ direction through with the user,
+ enabling automatic cleanup?                              │ arguing its own view, until they can
+                                                          │ say what they want and what to do next.
+▶  no, back to the form                                   │ For a question not yet a defined…
+   yes, enter old-spike                                   │ ───────────────────────────────────────
+                                                          │   model   opus                  profile
                                                           │   effort  high                  profile
                                                           │   account claude@hooloovoo     room pin
                                                           │   where   old-spike  not managed

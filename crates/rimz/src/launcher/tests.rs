@@ -2896,6 +2896,18 @@ fn unattended_refusals_raise_typed_error_with_exact_messages() {
         unmanaged.downcast_ref::<UnattendedRefusal>(),
         Some(UnattendedRefusal::UnmanagedCheckout { name }) if name == "review"
     ));
+
+    let env = std::collections::BTreeMap::from([("HOME".to_owned(), "/home/tester".to_owned())]);
+    crate::utils::env::with_frame(env, PathBuf::from("/home/tester"), || {
+        let home_refusal = UnattendedRefusal::CrossRepo {
+            room_root: PathBuf::from("/home/tester/room/sub/.."),
+            git_root: PathBuf::from("/home/tester/room/../other"),
+        };
+        assert_eq!(
+            home_refusal.to_string(),
+            "room root ~/room differs from current Git root ~/other; pass --root /home/tester/other (or run from the room's checkout) for a non-interactive launch"
+        );
+    });
 }
 
 #[test]

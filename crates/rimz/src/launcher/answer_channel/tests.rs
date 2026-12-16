@@ -277,7 +277,7 @@ fn channel_interaction_cross_repo_and_unmanaged_checkout_contracts() {
     assert_eq!(
         wait_recv(&mut host),
         RecvStatus::Message(ChildMessage::Ask(LaunchAsk::UnmanagedCheckout {
-            text: "Worktree `review` at /tmp/a/../review is not RimZ-managed. Enter it without adopting it or enabling automatic cleanup?".to_owned(),
+            text: "Worktree `review` at /tmp/review is not RimZ-managed. Enter it without adopting it or enabling automatic cleanup?".to_owned(),
             name: "review".to_owned(),
             path: "/tmp/a/../review".to_owned(),
         }))

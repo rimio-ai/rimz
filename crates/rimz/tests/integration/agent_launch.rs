@@ -14279,6 +14279,9 @@ fn supervised_cross_repo_worktree_refuses_non_terminal_input() {
     let current_root = canonical(&current_root);
     let workspace_id = rimz::WorkspaceId::from_project_root(&room_root);
 
+    let expected_room = rimz::theme::fmt::home_relative_path_to(env.home_root.to_str(), &room_root);
+    let expected_current =
+        rimz::theme::fmt::home_relative_path_to(env.home_root.to_str(), &current_root);
     env.rimz()
         .current_dir(&current_root)
         .env(rimz::workspace::ENV_WORKSPACE_ID, workspace_id.as_str())
@@ -14293,11 +14296,8 @@ fn supervised_cross_repo_worktree_refuses_non_terminal_input() {
         ])
         .assert()
         .code(2)
-        .stderr(contains(format!("room root: {}", room_root.display())))
-        .stderr(contains(format!(
-            "current git root: {}",
-            current_root.display()
-        )))
+        .stderr(contains(format!("room root: {expected_room}")))
+        .stderr(contains(format!("current git root: {expected_current}")))
         .stderr(contains(format!("--root {}", current_root.display())));
 
     assert!(
