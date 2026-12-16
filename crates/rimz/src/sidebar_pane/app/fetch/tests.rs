@@ -5263,7 +5263,7 @@ fn approve_asks_ignores_carried_or_withheld_client_views() {
         assert_eq!(
             *spawned.lock().unwrap(),
             [crate::ids::AskId::parse("ask_00000000000000a2").unwrap()],
-            "{label} must not restart the 5-minute clock past open + 5m"
+            "{label} must not restart the default 5-minute clock past open + 5m"
         );
     }
 }
@@ -5317,8 +5317,253 @@ fn approve_asks_uses_worker_clock_not_wall_clock() {
     assert_eq!(
         *spawned.lock().unwrap(),
         [crate::ids::AskId::parse("ask_00000000000000a3").unwrap()],
-        "advancing the worker clock past 5 minutes makes the ask due"
+        "advancing the worker clock past the default 5-minute delay makes the ask due"
     );
+}
+
+#[test]
+fn approve_asks_honors_configured_delay_and_skips_invalid_value() {
+    let case = std::env::var("RIMZ_TEST_AUTO_APPROVE_DELAY_CASE").ok();
+    let Some(case) = case.as_deref() else {
+        for (case, toml) in [
+            ("3m", "[agents]\nauto-approve-delay = \"3m\"\n"),
+            ("2m", "[agents]\nauto-approve-delay = \"2m\"\n"),
+            (
+                "2m-focus-then-fix",
+                "[agents]\nauto-approve-delay = \"2m\"\n",
+            ),
+            ("soon", "[agents]\nauto-approve-delay = \"soon\"\n"),
+            ("non-string", "[agents]\nauto-approve-delay = 180\n"),
+            (
+                "malformed",
+                "[agents]\nauto-approve-delay = \"2h\"\n[broken\n",
+            ),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let rimz_home = home.path().join(".rimz");
+            std::fs::create_dir_all(&rimz_home).unwrap();
+            std::fs::write(rimz_home.join("config.toml"), toml).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "sidebar_pane::app::fetch::tests::approve_asks_honors_configured_delay_and_skips_invalid_value",
+                    "--nocapture",
+                ])
+                .env("RIMZ_UNIT_TEST_RIMZ_HOME", &rimz_home)
+                .env("RIMZ_TEST_AUTO_APPROVE_DELAY_CASE", case)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "case {case} failed:\nstdout:\n{stdout}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stderr),
+            );
+        }
+        return;
+    };
+
+    fn capture_logs(run: impl FnOnce()) -> String {
+        let logs = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(Arc::new(logs.reopen().unwrap()))
+            .finish();
+        tracing::subscriber::with_default(subscriber, run);
+        std::fs::read_to_string(logs.path()).unwrap()
+    }
+
+    let fixture = FetchFixture::new();
+    let mut worker = fixture.worker();
+    let since = jiff::Timestamp::from_second(1_700_000_000).expect("ts");
+    let before_three = since + Duration::from_secs(3 * 60 - 1);
+    let agent_pane = PaneId::from_parts(MuxName::Zellij, "terminal_3");
+    let snapshot = auto_approve_test_snapshot(
+        &fixture.workspace_id,
+        &agent_pane,
+        "00000000000000a4",
+        since,
+        before_three,
+    );
+    let empty_snapshot = SidebarSnapshot {
+        agents: Arc::new(Vec::new()),
+        ..snapshot.clone()
+    };
+    let spawned = Arc::new(Mutex::new(Vec::new()));
+    let sink_log = Arc::clone(&spawned);
+    worker.clock = super::super::clock::LoopClock::play(before_three);
+    worker.auto_approve =
+        crate::harness::auto_approve::AutoApprover::with_spawner(since, move |request| {
+            sink_log.lock().unwrap().push(request.ask_id.clone());
+            true
+        });
+    let (wake, _events) = wake_channel();
+    let (mut sink, _reader) = single_sink(fixture.host_data.clone(), wake);
+    let first_logs = capture_logs(|| {
+        worker.publish_fold(
+            &fixture.state,
+            frameless(snapshot.clone()),
+            FetchPhase::Final,
+            SnapshotSource::Cached,
+            &mut sink,
+        );
+    });
+    assert!(
+        spawned.lock().unwrap().is_empty(),
+        "case {case}: must not spawn before 3m"
+    );
+
+    match case {
+        "3m" => {
+            worker.clock.advance(Duration::from_secs(1));
+            worker.publish_fold(
+                &fixture.state,
+                frameless(snapshot),
+                FetchPhase::Final,
+                SnapshotSource::Cached,
+                &mut sink,
+            );
+            assert_eq!(
+                *spawned.lock().unwrap(),
+                [crate::ids::AskId::parse("ask_00000000000000a4").unwrap()],
+                "configured 3m delay must dispatch at 3m"
+            );
+        }
+        "2m" | "soon" | "non-string" | "malformed" => {
+            let config_path = crate::config::MachineConfig::config_path()
+                .display()
+                .to_string();
+            let repeat_logs = capture_logs(|| {
+                worker.clock.advance(Duration::from_secs(10 * 60));
+                worker.publish_fold(
+                    &fixture.state,
+                    frameless(snapshot.clone()),
+                    FetchPhase::Final,
+                    SnapshotSource::Cached,
+                    &mut sink,
+                );
+            });
+            assert!(
+                spawned.lock().unwrap().is_empty(),
+                "invalid or unreadable auto-approve-delay `{case}` must fail closed without falling back to 5m"
+            );
+            if matches!(case, "non-string" | "malformed") {
+                for part in [
+                    "cannot auto-approve:",
+                    config_path.as_str(),
+                    "rimz config get",
+                ] {
+                    assert!(
+                        first_logs.contains(part),
+                        "case {case}: missing {part:?} in first warning log:\n{first_logs}"
+                    );
+                }
+            } else {
+                assert!(
+                    first_logs.contains("agents.auto-approve-delay"),
+                    "case {case}: missing key in first warning log:\n{first_logs}"
+                );
+            }
+            assert!(
+                !repeat_logs.contains("pressing no auto-approve prompt"),
+                "case {case}: repeated eligible fold must deduplicate warning:\n{repeat_logs}"
+            );
+
+            let after_idle_logs = capture_logs(|| {
+                worker.publish_fold(
+                    &fixture.state,
+                    frameless(empty_snapshot),
+                    FetchPhase::Final,
+                    SnapshotSource::Cached,
+                    &mut sink,
+                );
+                worker.publish_fold(
+                    &fixture.state,
+                    frameless(snapshot),
+                    FetchPhase::Final,
+                    SnapshotSource::Cached,
+                    &mut sink,
+                );
+            });
+            assert!(
+                after_idle_logs.contains("pressing no auto-approve prompt"),
+                "case {case}: dedup must reset after an idle fold with no eligible asks:\n{after_idle_logs}"
+            );
+        }
+        "2m-focus-then-fix" => {
+            let visit = since + Duration::from_secs(2 * 60);
+            let visit_ms = visit.as_millisecond() as u64;
+            let mut visit_frame = crate::sidebar::frame::assemble_frame(
+                Vec::new(),
+                visit_ms,
+                worker.config.session_name.clone(),
+            );
+            visit_frame.viewed_panes = vec![agent_pane.clone()];
+            visit_frame.client_view_fresh = true;
+            visit_frame.client_view_at_ms = Some(visit_ms);
+            worker.clock = super::super::clock::LoopClock::play(visit);
+            worker.publish_fold(
+                &fixture.state,
+                WorkspaceFold {
+                    sampled_at: Instant::now(),
+                    workspace: WorkspaceSnapshot(snapshot.clone()),
+                    frame: Some(Arc::new(visit_frame)),
+                },
+                FetchPhase::Final,
+                SnapshotSource::Cached,
+                &mut sink,
+            );
+            assert!(spawned.lock().unwrap().is_empty());
+
+            crate::config::ConfigEditor::machine()
+                .set("agents.auto-approve-delay", "3m")
+                .unwrap();
+            let unbound_snapshot = SidebarSnapshot {
+                panes_produced_at_ms: Some(visit_ms + 10_000),
+                agent_panes: Arc::new(Vec::new()),
+                ..snapshot.clone()
+            };
+            worker.clock.advance(Duration::from_secs(10));
+            worker.publish_fold(
+                &fixture.state,
+                frameless(unbound_snapshot),
+                FetchPhase::Final,
+                SnapshotSource::Cached,
+                &mut sink,
+            );
+            assert!(spawned.lock().unwrap().is_empty());
+
+            worker.clock =
+                super::super::clock::LoopClock::play(since + Duration::from_secs(4 * 60));
+            worker.publish_fold(
+                &fixture.state,
+                frameless(snapshot.clone()),
+                FetchPhase::Final,
+                SnapshotSource::Cached,
+                &mut sink,
+            );
+            assert!(
+                spawned.lock().unwrap().is_empty(),
+                "focus sighting during invalid delay must survive pane unbind and hold until visit + 3m"
+            );
+
+            worker.clock =
+                super::super::clock::LoopClock::play(since + Duration::from_secs(5 * 60));
+            worker.publish_fold(
+                &fixture.state,
+                frameless(snapshot),
+                FetchPhase::Final,
+                SnapshotSource::Cached,
+                &mut sink,
+            );
+            assert_eq!(
+                *spawned.lock().unwrap(),
+                [crate::ids::AskId::parse("ask_00000000000000a4").unwrap()],
+                "fixed 3m delay must dispatch once visit + 3m elapses"
+            );
+        }
+        other => panic!("unexpected case {other}"),
+    }
 }
 
 fn three_tab_frame(

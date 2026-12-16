@@ -60,7 +60,7 @@ pub struct AutoApproveState {
     pub claims: Vec<AutoApproveClaim>,
     /// Helper-recorded focus sightings (`Focused`, `UnplacedViewer`,
     /// `FocusAnchor`) keyed by [`AskId`]. Each entry restarts that ask's
-    /// 5-minute clock from at least the recorded timestamp without settling a
+    /// delay clock from at least the recorded timestamp without settling a
     /// claim, and is removed when the ask settles, ages past 30 days, or the
     /// room resets.
     pub restarts: BTreeMap<AskId, Timestamp>,

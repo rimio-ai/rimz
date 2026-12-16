@@ -60,7 +60,7 @@ fn resolve_gate_decline(
                     ask_id = %request.ask_id,
                     ?reason,
                     restarted_at = %at,
-                    "auto-approve: pane focused; restarting 5-minute clock",
+                    "auto-approve: pane focused; restarting delay clock",
                 );
             }
         }
@@ -154,6 +154,7 @@ fn sample_pane_hold(
 }
 
 pub(super) fn run(request: AutoApproveRequest) -> Result<()> {
+    let delay = rimz::config::MachineConfig::load_auto_approve_delay()?;
     let ctx = Ctx::for_workspace(request.workspace_id.clone(), Some(request.pane_id.mux()))
         .context("resolving auto-approve workspace")?;
     let snapshot = ctx
@@ -175,7 +176,7 @@ pub(super) fn run(request: AutoApproveRequest) -> Result<()> {
         }
     };
     let initial_floor = initial_state.restarts.get(&request.ask_id).copied();
-    if !due_permission_ask(agent, initial_floor, Timestamp::now())
+    if !due_permission_ask(agent, initial_floor, Timestamp::now(), delay)
         .is_some_and(|ask| ask.id == request.ask_id)
     {
         return Ok(());
@@ -299,7 +300,7 @@ pub(super) fn run(request: AutoApproveRequest) -> Result<()> {
                         return decline(AutoApproveGate::StoreUnreadable);
                     }
                 };
-                if !due_permission_ask(fresh_agent, restart_floor, check_now)
+                if !due_permission_ask(fresh_agent, restart_floor, check_now, delay)
                     .is_some_and(|ask| ask.id == request.ask_id)
                 {
                     return decline(AutoApproveGate::NotDue);

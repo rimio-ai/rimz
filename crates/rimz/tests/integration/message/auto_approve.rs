@@ -6,9 +6,7 @@ use rimz::ids::AskId;
 use rimz::store::auto_approve::read_strict;
 use rimz::transcript::{EntryOrigin, HARNESS_FROM, TranscriptKind};
 
-/// The fixed auto-approve delay.
 const DELAY: Duration = Duration::from_secs(5 * 60);
-/// An ask age past the fixed 5-minute auto-approve delay.
 const DUE_AGE: Duration = Duration::from_secs(DELAY.as_secs() + 10);
 
 struct AutoApproveFixture {
@@ -681,7 +679,7 @@ fn auto_approve_restarts_clock_on_focus_and_presses_after_unfocus_and_delay() {
         );
         assert!(
             fixture.write_events().is_empty(),
-            "ask ({mux:?}) must not press before 5 minutes pass after focus sighting"
+            "ask ({mux:?}) must not press before the default 5-minute delay passes after focus sighting"
         );
         assert!(
             fixture.assist_stats()["events"]
@@ -843,7 +841,7 @@ fn auto_approve_restarts_clock_for_ask_focused_in_a_tab_without_a_sidebar_and_pr
     assert_eq!(
         fixture.write_events().len(),
         1,
-        "helper must press once after focus and full 5-minute delay"
+        "helper must press once after focus and full default 5-minute delay"
     );
     assert_eq!(fixture.assist_stats()["rollup"]["auto_approvals"], 1);
 }
@@ -939,7 +937,7 @@ fn auto_approve_restarts_parent_clock_only_from_its_own_pane_not_a_waiting_child
     host.run_cycle();
     assert!(
         host.take_auto_approve_requests().is_empty(),
-        "focus on the parent's own pane must restart its 5-minute clock"
+        "focus on the parent's own pane must restart its default 5-minute clock"
     );
     host.advance_clock(DELAY - Duration::from_secs(10));
     host.run_cycle();
@@ -949,7 +947,7 @@ fn auto_approve_restarts_parent_clock_only_from_its_own_pane_not_a_waiting_child
             .map(|request| (&request.agent_id, &request.ask_id))
             .collect::<Vec<_>>(),
         [(&fixture.session_id.clone().into(), &ask_id)],
-        "parent becomes due 5 minutes after its own pane was focused"
+        "parent becomes due once the default 5-minute delay passes after its own pane was focused"
     );
 }
 
@@ -1153,7 +1151,7 @@ fn auto_approve_skips_answered_non_permission_non_matching_modes_and_young_asks(
         );
     }
 
-    // 4. An ask younger than the fixed 5-minute delay is never pressed.
+    // 4. An ask younger than the default 5-minute delay is never pressed.
     {
         let fixture =
             AutoApproveFixture::new(MuxName::Tmux, "claude", Some(PermissionMode::AutoApprove));
@@ -1168,7 +1166,7 @@ fn auto_approve_skips_answered_non_permission_non_matching_modes_and_young_asks(
 
         run_success(
             &mut fixture.helper_cmd(&req, 500),
-            "held before the 5-minute delay",
+            "held before the default 5-minute delay",
         );
         assert!(
             fixture.write_events().is_empty(),
@@ -1789,4 +1787,180 @@ fn antigravity_auto_approve_presses_one_without_enter_and_ignores_non_auto_cycle
         fixture.write_events().is_empty(),
         "non-auto cycle_mode must send no keys"
     );
+}
+
+#[test]
+fn auto_approve_helper_honors_configured_delay_and_refuses_invalid_value() {
+    {
+        let fixture =
+            AutoApproveFixture::new(MuxName::Tmux, "claude", Some(PermissionMode::AutoApprove));
+        run_success(
+            fixture
+                .env
+                .rimz()
+                .args(["config", "set", "agents.auto-approve-delay", "3m"]),
+            "set auto-approve-delay to 3m",
+        );
+        let young_id = AskId::parse("ask_00000000000000f1").unwrap();
+        let young_since = fixture.open_ask(
+            AskKind::Permission,
+            &young_id,
+            Duration::from_secs(2 * 60 + 50),
+        );
+        fixture.install_confirm_hook(false);
+        let young_req = fixture.request(&young_id, young_since);
+        run_success(
+            &mut fixture.helper_cmd(&young_req, 500),
+            "held before configured 3m delay",
+        );
+        assert!(
+            fixture.write_events().is_empty(),
+            "2m50s ask must hold when delay is 3m"
+        );
+        assert!(
+            read_strict(fixture.env.store().paths())
+                .unwrap()
+                .claims
+                .is_empty()
+        );
+
+        let due_id = AskId::parse("ask_00000000000000f2").unwrap();
+        let due_since = fixture.open_ask(
+            AskKind::Permission,
+            &due_id,
+            Duration::from_secs(3 * 60 + 10),
+        );
+        let due_req = fixture.request(&due_id, due_since);
+        run_success(
+            &mut fixture.helper_cmd(&due_req, 5_000),
+            "presses at configured 3m delay",
+        );
+        assert_eq!(
+            fixture.write_events().len(),
+            1,
+            "3m10s ask must press when delay is 3m"
+        );
+        assert_eq!(fixture.assist_stats()["rollup"]["auto_approvals"], 1);
+    }
+
+    {
+        let fixture =
+            AutoApproveFixture::new(MuxName::Tmux, "claude", Some(PermissionMode::AutoApprove));
+        run_success(
+            fixture
+                .env
+                .rimz()
+                .args(["config", "set", "agents.auto-approve-delay", "10m"]),
+            "set auto-approve-delay to 10m",
+        );
+        let ask_id = AskId::parse("ask_00000000000000f3").unwrap();
+        let since = fixture.open_ask(AskKind::Permission, &ask_id, DUE_AGE);
+        fixture.install_confirm_hook(false);
+        let req = fixture.request(&ask_id, since);
+        run_success(
+            &mut fixture.helper_cmd(&req, 500),
+            "held past default 5m when delay is 10m",
+        );
+        assert!(
+            fixture.write_events().is_empty(),
+            "5m10s ask must hold when delay is 10m"
+        );
+        assert!(
+            read_strict(fixture.env.store().paths())
+                .unwrap()
+                .claims
+                .is_empty()
+        );
+    }
+
+    {
+        let fixture =
+            AutoApproveFixture::new(MuxName::Tmux, "claude", Some(PermissionMode::AutoApprove));
+        std::fs::write(
+            fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nauto-approve-delay = \"2m\"\n",
+        )
+        .unwrap();
+        let ask_id = AskId::parse("ask_00000000000000f4").unwrap();
+        let since = fixture.open_ask(AskKind::Permission, &ask_id, Duration::from_secs(10 * 60));
+        fixture.install_confirm_hook(false);
+        let req = fixture.request(&ask_id, since);
+        let out = fixture.helper_cmd(&req, 500).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "helper must fail on sub-floor auto-approve-delay: {stderr}"
+        );
+        for part in [
+            "agents.auto-approve-delay",
+            "must be at least 3m",
+            "rimz config set agents.auto-approve-delay 5m",
+        ] {
+            assert!(
+                stderr.contains(part),
+                "missing {part:?} in stderr: {stderr}"
+            );
+        }
+        assert!(
+            fixture.write_events().is_empty(),
+            "invalid auto-approve-delay must press nothing"
+        );
+        assert!(
+            read_strict(fixture.env.store().paths())
+                .unwrap()
+                .claims
+                .is_empty(),
+            "invalid auto-approve-delay must write no claim"
+        );
+    }
+
+    for (label, toml, ask_hex) in [
+        (
+            "non-string auto-approve-delay",
+            "[agents]\nauto-approve-delay = 180\n",
+            "00000000000000f5",
+        ),
+        (
+            "malformed config alongside valid 2h delay",
+            "[agents]\nauto-approve-delay = \"2h\"\n[broken\n",
+            "00000000000000f6",
+        ),
+    ] {
+        let fixture =
+            AutoApproveFixture::new(MuxName::Tmux, "claude", Some(PermissionMode::AutoApprove));
+        let config_path = fixture.env.rimz_home().join("config.toml");
+        std::fs::write(&config_path, toml).unwrap();
+        let ask_id = AskId::parse(&format!("ask_{ask_hex}")).unwrap();
+        let since = fixture.open_ask(AskKind::Permission, &ask_id, Duration::from_secs(10 * 60));
+        fixture.install_confirm_hook(false);
+        let req = fixture.request(&ask_id, since);
+        let out = fixture.helper_cmd(&req, 500).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{label}: helper must fail on unreadable core config: {stderr}"
+        );
+        let path_display = config_path.display().to_string();
+        for part in [
+            "cannot auto-approve:",
+            path_display.as_str(),
+            "rimz config get",
+        ] {
+            assert!(
+                stderr.contains(part),
+                "{label}: missing {part:?} in stderr: {stderr}"
+            );
+        }
+        assert!(
+            fixture.write_events().is_empty(),
+            "{label}: unreadable core config must press nothing"
+        );
+        assert!(
+            read_strict(fixture.env.store().paths())
+                .unwrap()
+                .claims
+                .is_empty(),
+            "{label}: unreadable core config must write no claim"
+        );
+    }
 }

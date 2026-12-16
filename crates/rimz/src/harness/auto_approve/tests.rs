@@ -7,6 +7,8 @@ use crate::ids::{MuxName, PaneId, WorkspaceId};
 use crate::store::auto_approve::{AutoApproveClaim, claim};
 use crate::store::snapshot::PaneAgent;
 
+const DEFAULT_DELAY: Duration = Duration::from_secs(5 * 60);
+
 fn ask_id(hex16: &str) -> AskId {
     AskId::parse(&format!("ask_{hex16}")).expect("ask id")
 }
@@ -83,30 +85,45 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
         since,
         Some(PermissionMode::AutoApprove),
     );
-    assert_eq!(due_permission_ask(&good, None, before), None);
+    assert_eq!(due_permission_ask(&good, None, before, DEFAULT_DELAY), None);
     assert_eq!(
-        due_permission_ask(&good, None, due).map(|a| &a.id),
+        due_permission_ask(&good, None, due, DEFAULT_DELAY).map(|a| &a.id),
         Some(&ask_id("0000000000000001"))
     );
     // A clock floor later than `ask.since` delays due time to `floor + 5m`;
     // a floor earlier than `ask.since` leaves due time at `ask.since + 5m`.
     let later_floor = since + Duration::from_secs(120);
     assert_eq!(
-        due_permission_ask(&good, Some(since - Duration::from_secs(60)), due).map(|a| &a.id),
+        due_permission_ask(
+            &good,
+            Some(since - Duration::from_secs(60)),
+            due,
+            DEFAULT_DELAY
+        )
+        .map(|a| &a.id),
         Some(&ask_id("0000000000000001"))
     );
-    assert_eq!(due_permission_ask(&good, Some(later_floor), due), None);
+    assert_eq!(
+        due_permission_ask(&good, Some(later_floor), due, DEFAULT_DELAY),
+        None
+    );
     assert_eq!(
         due_permission_ask(
             &good,
             Some(later_floor),
-            later_floor + Duration::from_secs(5 * 60 - 1)
+            later_floor + Duration::from_secs(5 * 60 - 1),
+            DEFAULT_DELAY
         ),
         None
     );
     assert_eq!(
-        due_permission_ask(&good, Some(later_floor), later_floor + AUTO_APPROVE_DELAY)
-            .map(|a| &a.id),
+        due_permission_ask(
+            &good,
+            Some(later_floor),
+            later_floor + DEFAULT_DELAY,
+            DEFAULT_DELAY
+        )
+        .map(|a| &a.id),
         Some(&ask_id("0000000000000001"))
     );
 
@@ -118,7 +135,11 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
     ] {
         let mut wrong = good.clone();
         wrong.open_ask.as_mut().expect("ask").kind = kind;
-        assert_eq!(due_permission_ask(&wrong, None, due), None, "{kind:?}");
+        assert_eq!(
+            due_permission_ask(&wrong, None, due, DEFAULT_DELAY),
+            None,
+            "{kind:?}"
+        );
     }
 
     // Prompts not raised in granted Auto mode (Manual fallback, absent, or
@@ -131,7 +152,11 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
     ] {
         let mut wrong = good.clone();
         wrong.open_ask.as_mut().expect("ask").granted_mode = granted;
-        assert_eq!(due_permission_ask(&wrong, None, due), None, "{granted:?}");
+        assert_eq!(
+            due_permission_ask(&wrong, None, due, DEFAULT_DELAY),
+            None,
+            "{granted:?}"
+        );
     }
 
     // Raised asks (only raised_ask set, no open_ask) are never eligible.
@@ -147,7 +172,7 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
         text: None,
         brief: Some("confirm?".to_owned()),
     });
-    assert_eq!(due_permission_ask(&raised, None, due), None);
+    assert_eq!(due_permission_ask(&raised, None, due, DEFAULT_DELAY), None);
 
     // Non-AutoApprove modes are never eligible.
     for mode in [
@@ -159,7 +184,11 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
     ] {
         let mut wrong = good.clone();
         wrong.mode = mode;
-        assert_eq!(due_permission_ask(&wrong, None, due), None, "{mode:?}");
+        assert_eq!(
+            due_permission_ask(&wrong, None, due, DEFAULT_DELAY),
+            None,
+            "{mode:?}"
+        );
     }
 
     // Eligible Antigravity ask with granted Auto mode is selected past the delay;
@@ -167,24 +196,27 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
     let mut agy = good.clone();
     agy.kind = AgentKind::new_unchecked("antigravity");
     agy.open_ask.as_mut().expect("ask").detail = None;
-    assert_eq!(due_permission_ask(&agy, None, before), None);
+    assert_eq!(due_permission_ask(&agy, None, before, DEFAULT_DELAY), None);
     assert_eq!(
-        due_permission_ask(&agy, None, due).map(|a| &a.id),
+        due_permission_ask(&agy, None, due, DEFAULT_DELAY).map(|a| &a.id),
         Some(&ask_id("0000000000000001"))
     );
     let mut agy_manual = agy.clone();
     agy_manual.open_ask.as_mut().expect("ask").granted_mode = None;
-    assert_eq!(due_permission_ask(&agy_manual, None, due), None);
+    assert_eq!(
+        due_permission_ask(&agy_manual, None, due, DEFAULT_DELAY),
+        None
+    );
 
     // Ineligible adapter (Codex) is never selected even if stamped AutoApprove.
     let mut codex = good.clone();
     codex.kind = AgentKind::new_unchecked("codex");
-    assert_eq!(due_permission_ask(&codex, None, due), None);
+    assert_eq!(due_permission_ask(&codex, None, due, DEFAULT_DELAY), None);
 
     // Ended, hibernated, or provider subagent rows are never selected.
     let mut ended = good.clone();
     ended.ended_at = Some(due);
-    assert_eq!(due_permission_ask(&ended, None, due), None);
+    assert_eq!(due_permission_ask(&ended, None, due, DEFAULT_DELAY), None);
 
     let mut hibernated = good.clone();
     hibernated.hibernation = Some(Hibernation {
@@ -194,11 +226,17 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
         wake_error: None,
         unloaded_at: Some(due),
     });
-    assert_eq!(due_permission_ask(&hibernated, None, due), None);
+    assert_eq!(
+        due_permission_ask(&hibernated, None, due, DEFAULT_DELAY),
+        None
+    );
 
     let mut provider_child = good.clone();
     provider_child.parent_agent_id = Some("parent-1".into());
-    assert_eq!(due_permission_ask(&provider_child, None, due), None);
+    assert_eq!(
+        due_permission_ask(&provider_child, None, due, DEFAULT_DELAY),
+        None
+    );
 }
 
 fn recording(observed_since: Timestamp) -> (AutoApprover, Arc<Mutex<Vec<AutoApproveRequest>>>) {
@@ -238,7 +276,7 @@ fn approver_restarts_delay_on_client_focus_at_or_after_open_and_yields_no_claim(
 
     // Focus that ended before the ask opened does not move the clock.
     approver.saw(&pane, opened_ms - 1);
-    approver.run(&snapshot, &state, &runtime, young);
+    approver.run(&snapshot, &state, &runtime, young, DEFAULT_DELAY);
     assert_eq!(
         take(&spawned),
         [],
@@ -248,7 +286,7 @@ fn approver_restarts_delay_on_client_focus_at_or_after_open_and_yields_no_claim(
     // Focus at or after open yields no request/claim and restarts the 5m clock from focus.
     let focus1 = since + Duration::from_secs(90);
     approver.saw(&pane, focus1.as_millisecond() as u64);
-    approver.run(&snapshot, &state, &runtime, young);
+    approver.run(&snapshot, &state, &runtime, young, DEFAULT_DELAY);
     assert_eq!(
         take(&spawned),
         [],
@@ -260,38 +298,62 @@ fn approver_restarts_delay_on_client_focus_at_or_after_open_and_yields_no_claim(
     );
 
     // Original open + 5m is no longer due; focus1 + 5m - 1s is not yet due.
-    approver.run(&snapshot, &state, &runtime, since + AUTO_APPROVE_DELAY);
-    assert_eq!(take(&spawned), [], "open + 5m must wait for focus1 + 5m");
     approver.run(
         &snapshot,
         &state,
         &runtime,
-        focus1 + AUTO_APPROVE_DELAY - Duration::from_secs(1),
+        since + DEFAULT_DELAY,
+        DEFAULT_DELAY,
     );
-    assert_eq!(take(&spawned), [], "1s before focus1 + 5m must wait");
+    assert_eq!(
+        take(&spawned),
+        [],
+        "open + delay must wait for focus1 + delay"
+    );
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        focus1 + DEFAULT_DELAY - Duration::from_secs(1),
+        DEFAULT_DELAY,
+    );
+    assert_eq!(take(&spawned), [], "1s before focus1 + delay must wait");
 
     // A later focus restarts the clock again.
     let focus2 = focus1 + Duration::from_secs(120);
     approver.saw(&pane, focus2.as_millisecond() as u64);
-    approver.run(&snapshot, &state, &runtime, focus1 + AUTO_APPROVE_DELAY);
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        focus1 + DEFAULT_DELAY,
+        DEFAULT_DELAY,
+    );
     assert_eq!(
         take(&spawned),
         [],
-        "a later focus restarts the 5m clock past focus1 + 5m"
+        "a later focus restarts the delay clock past focus1 + delay"
     );
     approver.run(
         &snapshot,
         &state,
         &runtime,
-        focus2 + AUTO_APPROVE_DELAY - Duration::from_secs(1),
+        focus2 + DEFAULT_DELAY - Duration::from_secs(1),
+        DEFAULT_DELAY,
     );
-    assert_eq!(take(&spawned), [], "1s before focus2 + 5m must wait");
+    assert_eq!(take(&spawned), [], "1s before focus2 + delay must wait");
 
-    approver.run(&snapshot, &state, &runtime, focus2 + AUTO_APPROVE_DELAY);
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        focus2 + DEFAULT_DELAY,
+        DEFAULT_DELAY,
+    );
     assert_eq!(
         take(&spawned),
         [ask_id("0000000000000002")],
-        "ask becomes due 5 minutes after the latest focus"
+        "ask becomes due once the configured delay elapses after the latest focus"
     );
 }
 
@@ -348,19 +410,31 @@ fn host_pass_spawns_only_unclaimed_bound_due_asks_respects_throttle_and_fails_cl
         .expect("bound pane");
     approver.saw(&focused_pane, since.as_millisecond() as u64 + 10_000);
 
-    approver.run(&snapshot, &state, &runtime, now);
+    approver.run(&snapshot, &state, &runtime, now, DEFAULT_DELAY);
     assert_eq!(
         take(&spawned),
         [ask_id("0000000000000010")],
-        "only bound unclaimed asks past their clock spawn; focused ask waits for focus + 5m"
+        "only bound unclaimed asks past their clock spawn; focused ask waits for focus + delay"
     );
 
     // Immediate repeat for the same ask is throttled.
-    approver.run(&snapshot, &state, &runtime, now + Duration::from_secs(2));
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        now + Duration::from_secs(2),
+        DEFAULT_DELAY,
+    );
     assert_eq!(take(&spawned), [], "same ask throttled within 5s");
 
     // After the throttle expires (a helper released its claim on a transient hold), it retries.
-    approver.run(&snapshot, &state, &runtime, now + Duration::from_secs(6));
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        now + Duration::from_secs(6),
+        DEFAULT_DELAY,
+    );
     assert_eq!(
         take(&spawned),
         [ask_id("0000000000000010")],
@@ -368,11 +442,17 @@ fn host_pass_spawns_only_unclaimed_bound_due_asks_respects_throttle_and_fails_cl
     );
 
     // Once focus + 5m arrives, the focused ask becomes due too.
-    approver.run(&snapshot, &state, &runtime, now + Duration::from_secs(12));
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        now + Duration::from_secs(12),
+        DEFAULT_DELAY,
+    );
     assert_eq!(
         take(&spawned),
         [ask_id("0000000000000010"), ask_id("0000000000000014"),],
-        "focused ask spawns once 5 minutes pass from its focus sighting"
+        "focused ask spawns once the configured delay passes from its focus sighting"
     );
 
     // A brand-new ask on the same agent is NOT throttled by the earlier ask's stamp.
@@ -389,6 +469,7 @@ fn host_pass_spawns_only_unclaimed_bound_due_asks_respects_throttle_and_fails_cl
         &state,
         &runtime,
         now + Duration::from_secs(13),
+        DEFAULT_DELAY,
     );
     assert_eq!(
         take(&spawned),
@@ -403,6 +484,7 @@ fn host_pass_spawns_only_unclaimed_bound_due_asks_respects_throttle_and_fails_cl
         &state,
         &runtime,
         now + Duration::from_secs(25),
+        DEFAULT_DELAY,
     );
     assert_eq!(take(&spawned), [], "corrupt claim store fails closed");
 }
@@ -430,7 +512,7 @@ fn approver_starts_clock_at_observation_for_ask_opened_before_observation_began(
         dir.path(),
         vec![pre_existing, post_start],
         &["sess-pre", "sess-post"],
-        observed_since + AUTO_APPROVE_DELAY,
+        observed_since + DEFAULT_DELAY,
     );
     let (mut approver, spawned) = recording(observed_since);
 
@@ -439,23 +521,25 @@ fn approver_starts_clock_at_observation_for_ask_opened_before_observation_began(
         &snapshot,
         &state,
         &runtime,
-        pre_existing_since + AUTO_APPROVE_DELAY,
+        pre_existing_since + DEFAULT_DELAY,
+        DEFAULT_DELAY,
     );
     assert_eq!(
         take(&spawned),
         [],
-        "ask opened before observation must not spawn at open + 5m"
+        "ask opened before observation must not spawn at open + delay"
     );
     approver.run(
         &snapshot,
         &state,
         &runtime,
-        observed_since + AUTO_APPROVE_DELAY - Duration::from_secs(1),
+        observed_since + DEFAULT_DELAY - Duration::from_secs(1),
+        DEFAULT_DELAY,
     );
     assert_eq!(
         take(&spawned),
         [],
-        "1s before observed_since + 5m must still wait"
+        "1s before observed_since + delay must still wait"
     );
 
     // At observed_since + 5m, the pre-existing ask becomes due (post-start still waits 30s).
@@ -463,12 +547,13 @@ fn approver_starts_clock_at_observation_for_ask_opened_before_observation_began(
         &snapshot,
         &state,
         &runtime,
-        observed_since + AUTO_APPROVE_DELAY,
+        observed_since + DEFAULT_DELAY,
+        DEFAULT_DELAY,
     );
     assert_eq!(
         take(&spawned),
         [ask_id("0000000000000020")],
-        "ask opened before observation becomes due at observed_since + 5m"
+        "ask opened before observation becomes due at observed_since + delay"
     );
 
     // At post_start_since + 5m, the post-start ask becomes due too.
@@ -476,11 +561,12 @@ fn approver_starts_clock_at_observation_for_ask_opened_before_observation_began(
         &snapshot,
         &state,
         &runtime,
-        post_start_since + AUTO_APPROVE_DELAY,
+        post_start_since + DEFAULT_DELAY,
+        DEFAULT_DELAY,
     );
     assert!(
         take(&spawned).contains(&ask_id("0000000000000021")),
-        "ask opened after observation becomes due at its own open + 5m"
+        "ask opened after observation becomes due at its own open + delay"
     );
 }
 
@@ -490,7 +576,7 @@ fn waiting_auto_approve_row_whose_turn_ended_spawns_nothing() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let since = Timestamp::from_second(1_700_000_000).expect("ts");
-    let due = since + AUTO_APPROVE_DELAY;
+    let due = since + DEFAULT_DELAY;
 
     let mut error_ended = claude_with_permission_ask(
         "sess-err",
@@ -545,7 +631,12 @@ fn waiting_auto_approve_row_whose_turn_ended_spawns_nothing() {
     ] {
         assert_eq!(row.actionable_blocking_ask(), None, "{}", row.agent_id);
         assert_eq!(eligible_permission_ask(row), None, "{}", row.agent_id);
-        assert_eq!(due_permission_ask(row, None, due), None, "{}", row.agent_id);
+        assert_eq!(
+            due_permission_ask(row, None, due, DEFAULT_DELAY),
+            None,
+            "{}",
+            row.agent_id
+        );
     }
 
     let (snapshot, state, runtime) = snapshot_with(
@@ -560,7 +651,7 @@ fn waiting_auto_approve_row_whose_turn_ended_spawns_nothing() {
         due,
     );
     let (mut approver, spawned) = recording(since);
-    approver.run(&snapshot, &state, &runtime, due);
+    approver.run(&snapshot, &state, &runtime, due, DEFAULT_DELAY);
     assert_eq!(
         take(&spawned),
         [],
@@ -572,7 +663,7 @@ fn waiting_auto_approve_row_whose_turn_ended_spawns_nothing() {
 fn approver_caches_settled_claims_without_rereading_and_prunes_on_close() {
     let dir = tempfile::tempdir().expect("tempdir");
     let since = Timestamp::from_second(1_700_000_000).expect("ts");
-    let due = since + AUTO_APPROVE_DELAY;
+    let due = since + DEFAULT_DELAY;
     let agent = claude_with_permission_ask(
         "sess-cached",
         "0000000000000040",
@@ -595,13 +686,19 @@ fn approver_caches_settled_claims_without_rereading_and_prunes_on_close() {
     let (mut approver, spawned) = recording(since);
 
     // First pass reads records/auto-approve.json and caches the settled claim.
-    approver.run(&snapshot, &state, &runtime, due);
+    approver.run(&snapshot, &state, &runtime, due, DEFAULT_DELAY);
     assert_eq!(take(&spawned), []);
 
     // Removing the claim file proves subsequent passes while the ask stays
     // open do not re-read records/auto-approve.json.
     std::fs::remove_file(&state.auto_approve_claims).expect("remove claims");
-    approver.run(&snapshot, &state, &runtime, due + Duration::from_secs(10));
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        due + Duration::from_secs(10),
+        DEFAULT_DELAY,
+    );
     assert_eq!(
         take(&spawned),
         [],
@@ -611,8 +708,20 @@ fn approver_caches_settled_claims_without_rereading_and_prunes_on_close() {
     // Once the ask closes, the cached id is pruned; a subsequent snapshot
     // with no disk claim spawns again.
     let (empty, _, _) = snapshot_with(dir.path(), vec![], &[], due + Duration::from_secs(11));
-    approver.run(&empty, &state, &runtime, due + Duration::from_secs(11));
-    approver.run(&snapshot, &state, &runtime, due + Duration::from_secs(12));
+    approver.run(
+        &empty,
+        &state,
+        &runtime,
+        due + Duration::from_secs(11),
+        DEFAULT_DELAY,
+    );
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        due + Duration::from_secs(12),
+        DEFAULT_DELAY,
+    );
     assert_eq!(
         take(&spawned),
         [ask_id("0000000000000040")],
@@ -637,7 +746,13 @@ fn approver_caches_settled_claims_without_rereading_and_prunes_on_close() {
     )
     .expect("provisional claim");
     assert!(crate::store::auto_approve::mark_sent(&state, &target_ask).expect("mark_sent"));
-    prov_approver.run(&snapshot, &state, &runtime, due + Duration::from_secs(20));
+    prov_approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        due + Duration::from_secs(20),
+        DEFAULT_DELAY,
+    );
     assert_eq!(take(&prov_spawned), []);
 
     let restarted_at = due + Duration::from_secs(21);
@@ -651,6 +766,7 @@ fn approver_caches_settled_claims_without_rereading_and_prunes_on_close() {
         &state,
         &runtime,
         restarted_at + Duration::from_secs(6),
+        DEFAULT_DELAY,
     );
     assert_eq!(
         take(&prov_spawned),
@@ -661,19 +777,107 @@ fn approver_caches_settled_claims_without_rereading_and_prunes_on_close() {
         &snapshot,
         &state,
         &runtime,
-        restarted_at + AUTO_APPROVE_DELAY - Duration::from_secs(1),
+        restarted_at + DEFAULT_DELAY - Duration::from_secs(1),
+        DEFAULT_DELAY,
     );
-    assert_eq!(take(&prov_spawned), [], "1s before restart + 5m must wait");
+    assert_eq!(
+        take(&prov_spawned),
+        [],
+        "1s before restart + delay must wait"
+    );
     // At restarted_at + 5m, the SAME host reaches the ask again (not stranded).
     prov_approver.run(
         &snapshot,
         &state,
         &runtime,
-        restarted_at + AUTO_APPROVE_DELAY,
+        restarted_at + DEFAULT_DELAY,
+        DEFAULT_DELAY,
     );
     assert_eq!(
         take(&prov_spawned),
         [target_ask],
-        "post-mark_sent focus restart must remain reachable by the same host after 5m"
+        "post-mark_sent focus restart must remain reachable by the same host after the delay"
+    );
+}
+
+#[test]
+fn due_check_and_approver_honor_configured_delay_and_extreme_values_never_wrap() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let since = Timestamp::from_second(1_700_000_000).expect("ts");
+    let agent = claude_with_permission_ask(
+        "sess-custom",
+        "0000000000000050",
+        since,
+        Some(PermissionMode::AutoApprove),
+    );
+    let three_min = Duration::from_secs(3 * 60);
+    let ten_min = Duration::from_secs(10 * 60);
+
+    assert_eq!(
+        due_permission_ask(
+            &agent,
+            None,
+            since + three_min - Duration::from_secs(1),
+            three_min
+        ),
+        None
+    );
+    assert_eq!(
+        due_permission_ask(&agent, None, since + three_min, three_min).map(|ask| &ask.id),
+        Some(&ask_id("0000000000000050"))
+    );
+    assert_eq!(
+        due_permission_ask(&agent, None, since + DEFAULT_DELAY, ten_min),
+        None
+    );
+    assert_eq!(
+        due_permission_ask(
+            &agent,
+            None,
+            since + ten_min - Duration::from_secs(1),
+            ten_min
+        ),
+        None
+    );
+    assert_eq!(
+        due_permission_ask(&agent, None, since + ten_min, ten_min).map(|ask| &ask.id),
+        Some(&ask_id("0000000000000050"))
+    );
+    assert_eq!(
+        due_permission_ask(
+            &agent,
+            None,
+            since + Duration::from_secs(100 * 86_400),
+            Duration::from_secs(u64::MAX),
+        ),
+        None
+    );
+
+    let (snapshot, state, runtime) =
+        snapshot_with(dir.path(), vec![agent], &["sess-custom"], since + three_min);
+    let (mut approver, spawned) = recording(since);
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        since + three_min - Duration::from_secs(1),
+        three_min,
+    );
+    assert_eq!(take(&spawned), [], "not due 1s before 3m");
+    approver.run(&snapshot, &state, &runtime, since + three_min, three_min);
+    assert_eq!(
+        take(&spawned),
+        [ask_id("0000000000000050")],
+        "due at configured 3m delay"
+    );
+
+    let (mut long_approver, long_spawned) = recording(since);
+    long_approver.run(&snapshot, &state, &runtime, since + DEFAULT_DELAY, ten_min);
+    assert_eq!(take(&long_spawned), [], "not due at 5m when delay is 10m");
+    long_approver.run(&snapshot, &state, &runtime, since + ten_min, ten_min);
+    assert_eq!(
+        take(&long_spawned),
+        [ask_id("0000000000000050")],
+        "due at configured 10m delay"
     );
 }
