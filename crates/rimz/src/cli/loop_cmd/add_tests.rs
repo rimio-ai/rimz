@@ -458,8 +458,8 @@ fn the_idle_note_is_owed_only_where_an_idle_agent_holds_later_fires() {
     );
     assert_eq!(
         TEAM_IDLE_NOTE,
-        "note: an agent left idle holds later fires; add `-p` or `--stay false` for a run that ends \
-         itself, or `--overlap replace` to stop the old agent at each fire"
+        "note: an agent left idle holds later fires; add `--overlap replace` to stop the old agent \
+         at each fire"
     );
 }
 

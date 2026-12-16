@@ -668,8 +668,7 @@ const AGENT_IDLE_NOTE: &str = "note: an agent left idle holds later fires; add `
                                `--stay false` for a run that ends itself, `--overlap replace` to \
                                stop the old agent at each fire, or `--overlap allow` to launch \
                                beside it";
-const TEAM_IDLE_NOTE: &str = "note: an agent left idle holds later fires; add `-p` or \
-                              `--stay false` for a run that ends itself, or `--overlap replace` \
+const TEAM_IDLE_NOTE: &str = "note: an agent left idle holds later fires; add `--overlap replace` \
                               to stop the old agent at each fire";
 const MIDDLEWARE_BOOKING_NOTE: &str = "note: booking check describes the launch before middleware; \
                                        launch middleware may change the target at fire time";
@@ -695,8 +694,9 @@ fn middleware_note(
 }
 
 /// The note owed by a repeating agent or team task whose launch is no `-p` or `--stay false` run
-/// and that chose no overlap policy, since an idle agent holds its later fires; a team task
-/// refuses `allow`, so only an agent task's note names it. A `--once-per-checkout` task owes
+/// and that chose no overlap policy, since an idle agent holds its later fires; a team launch
+/// takes neither flag and a team task refuses `allow`, so a team task's note names only
+/// `--overlap replace`. A `--once-per-checkout` task owes
 /// none: its launch memory, not the idle agent, holds the later fires.
 fn idle_note(args: &AddArgs, launch: &LoopLaunch) -> Option<&'static str> {
     let repeats = args.cron.is_some() || args.repeat;

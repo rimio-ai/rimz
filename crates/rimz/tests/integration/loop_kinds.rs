@@ -3699,7 +3699,7 @@ fn loop_add_reads_each_launch_back_in_its_receipt() {
     kinds_fixture(&env);
     let receipt = |add: &[&str]| loop_ok(&env, &[&["loop", "add"][..], add].concat());
     let idle = "note: an agent left idle holds later fires; add `-p` or `--stay false` for a run that ends itself, `--overlap replace` to stop the old agent at each fire, or `--overlap allow` to launch beside it";
-    let team_idle = "note: an agent left idle holds later fires; add `-p` or `--stay false` for a run that ends itself, or `--overlap replace` to stop the old agent at each fire";
+    let team_idle = "note: an agent left idle holds later fires; add `--overlap replace` to stop the old agent at each fire";
     let trap = receipt(&[
         "trap",
         "--agent",
