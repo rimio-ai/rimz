@@ -16,7 +16,7 @@ What a probe or live check you build by hand needs so that it measures the thing
 
 ## Palette latency probe
 
-- `cargo xtask palette-latency` measures `rimz palette` spawn-to-first-frame latency on a PTY across `cards`, `commands`, and `new` by default (and accepts `--mode keys`) in a fresh isolated sandbox room (by default 40 synthetic profiles, 8 synthetic skills, 31 live tmux cards, 100x30 PTY, 10 runs per mode) and prints median and p90 milliseconds beside host load average.
+- `cargo xtask palette-latency` measures `rimz palette` spawn-to-first-frame latency on a PTY across `cards`, `commands`, and `new` by default (and accepts `--mode keys`) in a fresh isolated sandbox room (by default 40 synthetic profiles, 8 synthetic skills, 31 live tmux work panes consisting of the initial pane plus 30 `/bin/sh` windows, 100x30 PTY, 10 runs per mode) and prints median and p90 milliseconds beside host load average.
 - Pass `--bin <path>` repeatedly to compare a baseline binary and a branch build (`cargo build --release -p rimz --bin rimz --locked`) sequentially against the same seeded room, `--seed-from <dir>` to copy an existing RimZ home's definitions instead of synthetic profiles, `--runs N` / `--mode <name>` to narrow a run, and `--json` for raw per-run samples.
 - The probe replies `ESC[1;1R` when a binary emits `ESC[6n` and prints the total `ESC[6n` count, so older binaries that query cursor position can be timed alongside newer ones that emit zero queries.
 
@@ -38,7 +38,7 @@ What a probe or live check you build by hand needs so that it measures the thing
   '
   ```
 
-- A probe that reads the drawn status row or sends mouse clicks attaches its client through a Python `pty` driven by `uv run --with pyte`.
+- A probe that reads the drawn status row or sends mouse clicks attaches its client through a Python `pty` driven by `uv run --with pyte` (the popup live suite drives SGR mouse bytes against attached tmux and Zellij clients through `crates/rimz/tests/integration/backend/popup_mouse.rs`).
 - A probe of key tables writes real bytes through a Python `pty` client. `send-keys -K` left `client_key_table` at `root` and sent the keys to the pane.
 - A pty that does not answer tmux's terminal queries holds a bare `Esc` for 500 ms whatever `escape-time` says, so wait longer than that before you read the result.
 - A probe of a command that RimZ sends through `TmuxBackend::run_script` feeds the same single-quoted words to `source-file -`. Shell argv parses `;` and `\;` in a `bind-key` body differently: argv `M-\;` binds `M-`, while source-file `'M-\;'` binds `M-;` (tmux 3.8).
