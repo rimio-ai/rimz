@@ -1936,6 +1936,26 @@
       "not_replay_provable": null
     },
     {
+      "id": "asks.plan_body",
+      "row": "A74",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected waiting card plan excerpt (AgentCard::plan_excerpt()) surfaces the bounded plan summary for a blocking plan-approval ask.",
+      "check": {
+        "scenario": "plan_approval",
+        "witnesses": [
+          {
+            "status": "waiting"
+          },
+          {
+            "plan_body": true
+          }
+        ]
+      },
+      "not_replay_provable": null
+    },
+    {
       "id": "subagents.child_appears_at_start",
       "row": "B1",
       "area": "subagents",
@@ -2597,8 +2617,8 @@
           "applicable": 14
         },
         "asks": {
-          "supplied": 22,
-          "applicable": 26
+          "supplied": 23,
+          "applicable": 27
         },
         "subagents": {
           "supplied": 19,
@@ -3492,6 +3512,11 @@
               "scenario": "permission_waiting",
               "provenance": "captured"
             },
+            "asks.plan_body": {
+              "state": "observed",
+              "scenario": "plan_approval",
+              "provenance": "captured"
+            },
             "subagents.child_appears_at_start": {
               "state": "observed",
               "scenario": "native_subagent",
@@ -3629,7 +3654,7 @@
         },
         "asks": {
           "supplied": 8,
-          "applicable": 28
+          "applicable": 29
         },
         "subagents": {
           "supplied": 0,
@@ -4204,6 +4229,9 @@
               "scenario": "permission_waiting",
               "provenance": "source-derived"
             },
+            "asks.plan_body": {
+              "state": "untested"
+            },
             "subagents.child_appears_at_start": {
               "state": "untested"
             },
@@ -4338,7 +4366,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 28
+          "applicable": 29
         },
         "subagents": {
           "supplied": 0,
@@ -4600,7 +4628,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 28
+          "applicable": 29
         },
         "subagents": {
           "supplied": 0,
@@ -4857,7 +4885,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 28
+          "applicable": 29
         },
         "subagents": {
           "supplied": 0,
@@ -5101,7 +5129,7 @@
         },
         "asks": {
           "supplied": 1,
-          "applicable": 28
+          "applicable": 29
         },
         "subagents": {
           "supplied": 0,
@@ -5686,6 +5714,10 @@
               "state": "unsupported",
               "reason": "no_permission_tool"
             },
+            "asks.plan_body": {
+              "state": "unsupported",
+              "reason": "no_plan_body"
+            },
             "subagents.child_appears_at_start": {
               "state": "untested"
             },
@@ -5800,7 +5832,7 @@
         },
         "asks": {
           "supplied": 13,
-          "applicable": 28
+          "applicable": 29
         },
         "subagents": {
           "supplied": 7,
@@ -6616,6 +6648,10 @@
               "scenario": "permission_waiting",
               "provenance": "captured"
             },
+            "asks.plan_body": {
+              "state": "unsupported",
+              "reason": "no_plan_body"
+            },
             "subagents.child_appears_at_start": {
               "state": "observed",
               "scenario": "native_subagent",
@@ -6731,7 +6767,7 @@
         },
         "asks": {
           "supplied": 8,
-          "applicable": 26
+          "applicable": 27
         },
         "subagents": {
           "supplied": 11,
@@ -7310,6 +7346,10 @@
             "asks.permission_tool": {
               "state": "unsupported",
               "reason": "no_permission_tool"
+            },
+            "asks.plan_body": {
+              "state": "unsupported",
+              "reason": "no_plan_body"
             },
             "subagents.child_appears_at_start": {
               "state": "untested"
@@ -7962,6 +8002,10 @@
               "state": "unsupported",
               "reason": "no_permission_tool"
             },
+            "asks.plan_body": {
+              "state": "unsupported",
+              "reason": "no_plan_body"
+            },
             "subagents.child_appears_at_start": {
               "state": "observed",
               "scenario": "native_subagent",
@@ -8118,7 +8162,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 28
+          "applicable": 29
         },
         "subagents": {
           "supplied": 0,
@@ -8374,7 +8418,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 28
+          "applicable": 29
         },
         "subagents": {
           "supplied": 0,
@@ -8633,7 +8677,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 28
+          "applicable": 29
         },
         "subagents": {
           "supplied": 0,
@@ -8854,7 +8898,7 @@
         },
         "asks": {
           "supplied": 9,
-          "applicable": 28
+          "applicable": 29
         },
         "subagents": {
           "supplied": 9,
@@ -9641,6 +9685,10 @@
               "state": "unsupported",
               "reason": "no_permission_tool"
             },
+            "asks.plan_body": {
+              "state": "unsupported",
+              "reason": "no_plan_body"
+            },
             "subagents.child_appears_at_start": {
               "state": "observed",
               "scenario": "native_subagent",
@@ -9793,7 +9841,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 28
+          "applicable": 29
         },
         "subagents": {
           "supplied": 0,
@@ -10052,7 +10100,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 28
+          "applicable": 29
         },
         "subagents": {
           "supplied": 0,
@@ -10308,7 +10356,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 28
+          "applicable": 29
         },
         "subagents": {
           "supplied": 0,
@@ -10563,7 +10611,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 28
+          "applicable": 29
         },
         "subagents": {
           "supplied": 0,
@@ -10822,7 +10870,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 28
+          "applicable": 29
         },
         "subagents": {
           "supplied": 0,
@@ -11048,7 +11096,7 @@
         },
         "asks": {
           "supplied": 12,
-          "applicable": 28
+          "applicable": 29
         },
         "subagents": {
           "supplied": 4,
@@ -11860,6 +11908,10 @@
               "state": "observed",
               "scenario": "permission_waiting",
               "provenance": "captured"
+            },
+            "asks.plan_body": {
+              "state": "unsupported",
+              "reason": "no_plan_body"
             },
             "subagents.child_appears_at_start": {
               "state": "observed",

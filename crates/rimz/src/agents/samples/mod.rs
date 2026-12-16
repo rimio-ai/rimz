@@ -110,6 +110,8 @@
 //! - `permission_tool` (`{ state: "absent" }` or `{ state: "present", name, target? }`, non-empty
 //!   `name` and non-empty `target` when present): permission tool projected from
 //!   `AgentCard::permission_tool()`.
+//! - `plan_body` (`{ state: "absent" }` or `{ state: "present", excerpt }`, non-empty bounded
+//!   `excerpt` when present): plan excerpt projected from `AgentCard::plan_excerpt()`.
 //! - `compacting` (`bool`): `AgentCard::compacting`.
 //! - `compaction_count` (`u32`): `AgentCard::compaction_count`.
 //! - `model` (`String`, non-empty): active card model (`AgentContext::model_id` falling back to
@@ -1101,6 +1103,13 @@ impl CheckpointTool {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum CheckpointPlanBody {
+    Absent,
+    Present { excerpt: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum CheckpointDelegatedWait {
     Absent,
     Present {
@@ -1164,6 +1173,8 @@ pub(crate) struct Checkpoint {
     pub(super) current_tool: Option<CheckpointTool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) permission_tool: Option<CheckpointTool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) plan_body: Option<CheckpointPlanBody>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacting: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2153,6 +2164,19 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                                 "step {index}: checkpoint `{field}.target` must not be empty"
                             )));
                         }
+                    }
+                }
+                if let Some(CheckpointPlanBody::Present { excerpt }) = &checkpoint.plan_body {
+                    if excerpt.trim().is_empty() {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `plan_body.excerpt` must not be empty"
+                        )));
+                    }
+                    if excerpt.chars().count() > crate::agents::question::PLAN_EXCERPT_CHARS {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `plan_body.excerpt` exceeds {} chars",
+                            crate::agents::question::PLAN_EXCERPT_CHARS
+                        )));
                     }
                 }
                 if let Some(path) = checkpoint.history_transcript_path.as_deref() {

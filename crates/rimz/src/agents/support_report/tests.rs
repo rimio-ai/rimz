@@ -1391,9 +1391,9 @@ fn progress_excludes_not_applicable_and_treats_unverified_fallback_as_untested()
     // Excepted observations shrink the applicable denominator.
     assert_eq!(codex.summary.progress.state.applicable, 40);
     assert_eq!(antigravity.summary.progress.state.applicable, 39);
-    assert_eq!(codex.summary.progress.asks.applicable, 28);
-    assert_eq!(claude.summary.progress.asks.applicable, 26);
-    assert_eq!(antigravity.summary.progress.asks.applicable, 26);
+    assert_eq!(codex.summary.progress.asks.applicable, 29);
+    assert_eq!(claude.summary.progress.asks.applicable, 27);
+    assert_eq!(antigravity.summary.progress.asks.applicable, 27);
 
     // All 5 subagent actions report no_request_path, leaving only the 22 observations applicable.
     let subagent_observations = OBSERVATION_ELEMENTS
@@ -1559,7 +1559,7 @@ fn sampleless_adapter_resolves_typed_unsupported_and_not_applicable() {
     assert_eq!(antigravity.summary.tested_version, None);
     assert_eq!(antigravity.summary.level, SupportLevel::NotYetUsable);
     assert_eq!(antigravity.summary.progress.state.applicable, 39);
-    assert_eq!(antigravity.summary.progress.asks.applicable, 26);
+    assert_eq!(antigravity.summary.progress.asks.applicable, 27);
     assert_eq!(
         antigravity.summary.missing,
         vec![
@@ -15722,4 +15722,182 @@ fn replay_trace_captures_routing_rest_mod_account_and_resolved_checkpoint_time()
         trace_two, trace_one,
         "dropping a step that shifts a checkpoint's resolved evaluation time must change trace"
     );
+}
+
+#[test]
+fn replay_trace_keeps_tool_start_target_and_plan_excerpt_only_when_asserted() {
+    let tool_sample = |with_target: bool, assert_current_tool: bool| {
+        let tool_input = if with_target {
+            json!({ "file_path": "/workspace/sample/src/lib.rs" })
+        } else {
+            json!({})
+        };
+        let mut checkpoint = json!({
+            "kind": "checkpoint",
+            "status": "running"
+        });
+        if assert_current_tool {
+            checkpoint["current_tool"] = json!({
+                "state": "present",
+                "name": "Read",
+                "target": "src/lib.rs"
+            });
+        }
+        json!({
+            "adapter": "claude",
+            "version": "2.1.345",
+            "scenario": "pre_tool_progress",
+            "provenance": "synthetic",
+            "citation": "synthetic replay trace tool target gate test",
+            "clock_epoch": "2026-10-09T12:00:00Z",
+            "workspace": "/workspace/sample",
+            "steps": [
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "UserPromptSubmit",
+                        "payload": {
+                            "session_id": "00000000-0000-4000-8000-000000009101",
+                            "cwd": "/workspace/sample",
+                            "hook_event_name": "UserPromptSubmit",
+                            "prompt": "Read lib.rs"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 100,
+                    "channel": {
+                        "type": "hook",
+                        "event": "PreToolUse",
+                        "payload": {
+                            "session_id": "00000000-0000-4000-8000-000000009101",
+                            "cwd": "/workspace/sample",
+                            "hook_event_name": "PreToolUse",
+                            "tool_name": "Read",
+                            "tool_input": tool_input,
+                            "tool_use_id": "toolu_trace_1"
+                        }
+                    }
+                },
+                checkpoint
+            ]
+        })
+    };
+
+    let unasserted_with_target = super::collector::trace_sample(
+        &parse_sample(&tool_sample(true, false).to_string()).unwrap(),
+    )
+    .unwrap();
+    let unasserted_without_target = super::collector::trace_sample(
+        &parse_sample(&tool_sample(false, false).to_string()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        unasserted_with_target, unasserted_without_target,
+        "unasserted PreToolUse target must stay out of ReplayTrace so sample-trim can remove it"
+    );
+
+    let asserted_with_target = super::collector::trace_sample(
+        &parse_sample(&tool_sample(true, true).to_string()).unwrap(),
+    )
+    .unwrap();
+    let asserted_without_target = super::collector::trace_sample(
+        &parse_sample(&tool_sample(false, true).to_string()).unwrap(),
+    )
+    .unwrap();
+    assert_ne!(
+        asserted_with_target, asserted_without_target,
+        "asserted PreToolUse step must keep its target in ReplayTrace"
+    );
+
+    let long_plan = format!(
+        "# Plan: update parser\n\n{}\n\nTAIL_ONLY_MARKER_SHOULD_NOT_BE_IN_HOOK_TRACE",
+        "step ".repeat(50)
+    );
+    let plan_sample = |assert_plan_body: bool| {
+        let mut checkpoint = json!({
+            "kind": "checkpoint",
+            "status": "waiting"
+        });
+        if assert_plan_body {
+            let excerpt = crate::agents::question::plan_excerpt(&long_plan).unwrap();
+            checkpoint["plan_body"] = json!({
+                "state": "present",
+                "excerpt": excerpt
+            });
+        }
+        json!({
+            "adapter": "claude",
+            "version": "2.1.345",
+            "scenario": "plan_approval",
+            "provenance": "synthetic",
+            "citation": "synthetic replay trace plan excerpt gate test",
+            "clock_epoch": "2026-10-09T12:00:00Z",
+            "workspace": "/workspace/sample",
+            "steps": [
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "UserPromptSubmit",
+                        "payload": {
+                            "session_id": "00000000-0000-4000-8000-000000009102",
+                            "cwd": "/workspace/sample",
+                            "hook_event_name": "UserPromptSubmit",
+                            "prompt": "Make a plan"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 100,
+                    "channel": {
+                        "type": "hook",
+                        "event": "PreToolUse",
+                        "payload": {
+                            "session_id": "00000000-0000-4000-8000-000000009102",
+                            "cwd": "/workspace/sample",
+                            "hook_event_name": "PreToolUse",
+                            "tool_name": "ExitPlanMode",
+                            "tool_input": { "plan": long_plan },
+                            "tool_use_id": "toolu_trace_2"
+                        }
+                    }
+                },
+                checkpoint
+            ]
+        })
+    };
+
+    let unasserted_plan =
+        super::collector::trace_sample(&parse_sample(&plan_sample(false).to_string()).unwrap())
+            .unwrap();
+    assert_eq!(unasserted_plan.checkpoints[0].projected.plan_body, None);
+    assert_eq!(
+        unasserted_plan.checkpoints[0].rows[0]
+            .as_agent()
+            .unwrap()
+            .plan_excerpt,
+        None
+    );
+
+    let expected_excerpt = crate::agents::question::plan_excerpt(&long_plan).unwrap();
+    let asserted_plan =
+        super::collector::trace_sample(&parse_sample(&plan_sample(true).to_string()).unwrap())
+            .unwrap();
+    assert!(asserted_plan.unmet.is_empty());
+    assert!(asserted_plan.checkpoints[0].projected.plan_body.is_some());
+    assert_eq!(
+        asserted_plan.checkpoints[0].rows[0]
+            .as_agent()
+            .unwrap()
+            .plan_excerpt
+            .as_deref(),
+        Some(expected_excerpt.as_str())
+    );
+    assert!(!expected_excerpt.contains("TAIL_ONLY_MARKER"));
 }

@@ -655,6 +655,7 @@ Mapping from each catalog observation element applicable to Pi to the upstream s
 | `asks.hook_trust_consent` | no upstream surface ([Extensions](#extensions), [security.md](https://github.com/earendil-works/pi/blob/v1.9.1/packages/coding-agent/docs/security.md)) | |
 | `asks.detail_free_question_waits` | [Extension UI prompt events](#extension-ui-prompt-events), [Blocking, dialogs, and errors](#blocking-dialogs-and-errors) | untested: no working credential (Anthropic API key out of credit) |
 | `asks.permission_tool` | no upstream surface ([Extensions](#extensions), [security.md](https://github.com/earendil-works/pi/blob/v1.9.1/packages/coding-agent/docs/security.md)) | |
+| `asks.plan_body` | no upstream surface ([Third-party extensions](#third-party-extensions), [Upstream scope](#upstream-scope)) | |
 | `subagents.child_appears_at_start` | [Extension events](#extension-events), [nicobailon `pi-subagents`](#nicobailon-pi-subagents), [tintinweb `@tintinweb/pi-subagents`](#tintinweb-tintinwebpi-subagents) | untested: no working credential (Anthropic API key out of credit) |
 | `subagents.child_settles_on_stop` | [Extension events](#extension-events), [nicobailon `pi-subagents`](#nicobailon-pi-subagents), [tintinweb `@tintinweb/pi-subagents`](#tintinweb-tintinwebpi-subagents) | untested: no working credential (Anthropic API key out of credit) |
 | `subagents.interrupted_child_stops` | [Events the adapter wires](#events-the-adapter-wires), [tintinweb `@tintinweb/pi-subagents`](#tintinweb-tintinwebpi-subagents) | untested: not captured |

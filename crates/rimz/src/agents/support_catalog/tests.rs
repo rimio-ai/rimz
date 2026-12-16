@@ -346,6 +346,28 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             &["asks.permission_tool"],
         ),
         (
+            ObservationUnsupportedReason::NoPlanBody,
+            "no_plan_body",
+            &[
+                "amp",
+                "copilot",
+                "kimi",
+                "pi",
+                "opencode",
+                "antigravity",
+                "droid",
+                "kiro",
+                "grok",
+                "hermes",
+                "qoder",
+                "omp",
+                "muse",
+                "minimax",
+                "deepseek",
+            ],
+            &["asks.plan_body"],
+        ),
+        (
             ObservationUnsupportedReason::NoPlanApprovalAsk,
             "no_plan_approval_ask",
             &[
@@ -565,6 +587,12 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             "{} NoPermissionTool vs PermissionTool",
             spec.kind
         );
+        assert_eq!(
+            ObservationUnsupportedReason::NoPlanBody.applies(spec, None),
+            !spec.may_supply(ValueClass::Card(CardValue::PlanBody)),
+            "{} NoPlanBody vs PlanBody",
+            spec.kind
+        );
     }
     for plugin_kind in ["testbot", "minimalbot"] {
         let spec = spec_by_kind(plugin_kind).unwrap();
@@ -572,6 +600,7 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             ObservationUnsupportedReason::NoPreToolActivity,
             ObservationUnsupportedReason::NoCurrentTool,
             ObservationUnsupportedReason::NoPermissionTool,
+            ObservationUnsupportedReason::NoPlanBody,
             ObservationUnsupportedReason::NoPlanApprovalAsk,
             ObservationUnsupportedReason::NoQuestionAsk,
             ObservationUnsupportedReason::NoQueuedQuestions,
@@ -861,6 +890,9 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
             name: "Bash".to_owned(),
             target: Some("cargo test".to_owned()),
         }),
+        plan_body: Some(samples::CheckpointPlanBody::Present {
+            excerpt: "# Plan: ship fix".to_owned(),
+        }),
         compacting: Some(true),
         compaction_count: Some(1),
         model: Some("claude-sonnet-4-6".to_owned()),
@@ -951,6 +983,7 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
         CheckWitness::ToolRepeat,
         CheckWitness::CurrentTool,
         CheckWitness::PermissionTool,
+        CheckWitness::PlanBody,
         CheckWitness::Compacting(true),
         CheckWitness::CompactionCount,
         CheckWitness::Model,
@@ -1560,6 +1593,7 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
     );
     check_current_tool_witnesses(&empty);
     check_permission_tool_witnesses(&empty);
+    check_plan_body_witnesses(&empty);
     for (witness, expected_json) in [
         (
             CheckWitness::AgentRowCount(1),
@@ -2391,6 +2425,35 @@ fn check_permission_tool_witnesses(empty: &Checkpoint) {
     assert!(
         !CheckWitness::PermissionTool.matches(&absent, Some(0)),
         "absent permission_tool checkpoint must not match PermissionTool"
+    );
+}
+
+#[inline(never)]
+fn check_plan_body_witnesses(empty: &Checkpoint) {
+    assert!(!CheckWitness::PlanBody.matches(empty, Some(0)));
+    assert!(
+        CheckWitness::PlanBody.matches(
+            &Checkpoint {
+                plan_body: Some(samples::CheckpointPlanBody::Present {
+                    excerpt: "# Plan: append delta".to_owned(),
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        "non-empty plan_body must satisfy PlanBody"
+    );
+    assert_eq!(
+        serde_json::to_value(CheckWitness::PlanBody).unwrap(),
+        json!({ "plan_body": true })
+    );
+    let absent = Checkpoint {
+        plan_body: Some(samples::CheckpointPlanBody::Absent),
+        ..Checkpoint::default()
+    };
+    assert!(
+        !CheckWitness::PlanBody.matches(&absent, Some(0)),
+        "absent plan_body checkpoint must not match PlanBody"
     );
 }
 

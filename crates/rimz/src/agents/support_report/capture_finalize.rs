@@ -850,6 +850,13 @@ fn populate_witness_fields(
                 cp.permission_tool = Some(tool.clone());
             }
         }
+        CheckWitness::PlanBody => {
+            if let Some(body @ crate::agents::samples::CheckpointPlanBody::Present { .. }) =
+                projected.plan_body.as_ref()
+            {
+                cp.plan_body = Some(body.clone());
+            }
+        }
         CheckWitness::Compacting(_) => {
             cp.compacting = projected.compacting;
         }

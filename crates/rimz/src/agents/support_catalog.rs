@@ -14,7 +14,7 @@ use super::samples::{
     Checkpoint, CheckpointAccountEntitlement, CheckpointAccountExtraCredits,
     CheckpointAccountStatus, CheckpointAskDelivery, CheckpointAskOwner, CheckpointDelegatedWait,
     CheckpointFolderTrust, CheckpointHookTrust, CheckpointOpenAsk, CheckpointOpenAskEvent,
-    CheckpointTool, Step,
+    CheckpointPlanBody, CheckpointTool, Step,
 };
 use super::state::{AgentStatus, degraded_subagent_label};
 use super::transcript::TranscriptRole;
@@ -407,6 +407,7 @@ pub(super) enum CheckWitness {
     IdleAfterTurnInterrupted,
     CurrentTool,
     PermissionTool,
+    PlanBody,
 }
 
 impl CheckWitness {
@@ -1169,6 +1170,10 @@ impl CheckWitness {
                 checkpoint.permission_tool,
                 Some(CheckpointTool::Present { .. })
             ),
+            Self::PlanBody => matches!(
+                checkpoint.plan_body,
+                Some(CheckpointPlanBody::Present { .. })
+            ),
         }
     }
 
@@ -1333,6 +1338,7 @@ impl Serialize for CheckWitness {
             Self::ToolRepeat => map.serialize_entry("tool_repeat", &true)?,
             Self::CurrentTool => map.serialize_entry("current_tool", &true)?,
             Self::PermissionTool => map.serialize_entry("permission_tool", &true)?,
+            Self::PlanBody => map.serialize_entry("plan_body", &true)?,
             Self::Compacting(compacting) => map.serialize_entry("compacting", compacting)?,
             Self::CompactionCount => map.serialize_entry("compaction_count", &true)?,
             Self::Model => map.serialize_entry("model", &true)?,
@@ -1570,6 +1576,7 @@ pub(super) enum ObservationUnsupportedReason {
     NoPreToolActivity,
     NoCurrentTool,
     NoPermissionTool,
+    NoPlanBody,
     NoPlanApprovalAsk,
     NoQuestionAsk,
     NoQueuedQuestions,
@@ -1584,7 +1591,7 @@ pub(super) enum ObservationUnsupportedReason {
 impl ObservationUnsupportedReason {
     /// Every defined observation unsupported reason in canonical order.
     #[cfg(test)]
-    pub(super) const ALL: [Self; 18] = [
+    pub(super) const ALL: [Self; 19] = [
         Self::RequestStartsUnrecorded,
         Self::NoToolInputKey,
         Self::NoDaemonHookedSessions,
@@ -1594,6 +1601,7 @@ impl ObservationUnsupportedReason {
         Self::NoPreToolActivity,
         Self::NoCurrentTool,
         Self::NoPermissionTool,
+        Self::NoPlanBody,
         Self::NoPlanApprovalAsk,
         Self::NoQuestionAsk,
         Self::NoQueuedQuestions,
@@ -1617,6 +1625,7 @@ impl ObservationUnsupportedReason {
             Self::NoPreToolActivity => "no_pre_tool_activity",
             Self::NoCurrentTool => "no_current_tool",
             Self::NoPermissionTool => "no_permission_tool",
+            Self::NoPlanBody => "no_plan_body",
             Self::NoPlanApprovalAsk => "no_plan_approval_ask",
             Self::NoQuestionAsk => "no_question_ask",
             Self::NoQueuedQuestions => "no_queued_questions",
@@ -1648,6 +1657,7 @@ impl ObservationUnsupportedReason {
             Self::NoPreToolActivity => !spec.capabilities.observations.pre_tool_activity,
             Self::NoCurrentTool => !spec.may_supply(ValueClass::Card(CardValue::CurrentTool)),
             Self::NoPermissionTool => !spec.may_supply(ValueClass::Card(CardValue::PermissionTool)),
+            Self::NoPlanBody => !spec.may_supply(ValueClass::Card(CardValue::PlanBody)),
             Self::NoPlanApprovalAsk => !spec.capabilities.observations.plan_approval_ask,
             Self::NoQuestionAsk => !spec.capabilities.observations.question_ask,
             Self::NoQueuedQuestions => {
@@ -2584,7 +2594,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "Projected provider panel (SidebarProviderPanel::account_key and SidebarProviderPanel::windows) excludes readings from a prior account_key or before the credential-change floor.",
     )
     .with_check("credential_switch", &[CheckWitness::AccountCredentialSwitch]),
-    // Asks (25)
+    // Asks (26)
     ObservationElement::new(
         "asks.waiting_clears",
         "S64",
@@ -2833,6 +2843,20 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         ],
     )
     .unsupported_if(ObservationUnsupportedReason::NoPermissionTool),
+    ObservationElement::new(
+        "asks.plan_body",
+        "A74",
+        Area::Asks,
+        "Projected waiting card plan excerpt (AgentCard::plan_excerpt()) surfaces the bounded plan summary for a blocking plan-approval ask.",
+    )
+    .with_check(
+        "plan_approval",
+        &[
+            CheckWitness::Status(AgentStatus::Waiting),
+            CheckWitness::PlanBody,
+        ],
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoPlanBody),
     // Subagents (22; B10, B21, B30 reach no surface)
     ObservationElement::new(
         "subagents.child_appears_at_start",
