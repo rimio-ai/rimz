@@ -1,8 +1,8 @@
 # Room keymaps
 
-With `[room] style = "rimz"`, RimZ binds a room keymap in the multiplexer: normal-mode chords that work from any pane and across every mode RimZ manages (tmux copy mode and Zellij scroll and search modes included), a prefix layer, and sticky modes. `[keys] keymap` picks one of four bundled keymaps, `rimz`, `tmux`, `zellij` or `vim`, and `[keys.bind.<mode>]` tables override single keys on top of it. The [configuration guide](../guide/configuration.md#room-keymap) shows the settings; this page lists the vocabulary, the modes, and every bundled table. `rimz keys` prints the resolved keymap for your machine.
+With `[room] style = "rimz"`, RimZ binds a room keymap in the multiplexer: normal-mode chords that work from any pane and across every mode RimZ manages (tmux copy mode and Zellij scroll and search modes included), a prefix layer, and sticky modes. `[keys] keymap` picks one of four bundled keymaps, `rimz`, `tmux`, `zellij` or `vim`, and `[keys.bind.<mode>]` tables override single keys on top of it. The [configuration guide](../guide/configuration.md#room-keymap) shows the settings; this page lists the vocabulary, the modes, and every bundled table. `rimz keys` prints the resolved keymap for your machine. Both `rimz keys` and the palette's [Keys tab](./cli/palette.md#keys) show the keymap in config; open rooms keep the bindings they received until `rimz reload` runs.
 
-The in-pane `[keys.sidebar]` keys are separate and stay the same under every keymap ([sidebar keys](../guide/configuration.md#sidebar-keys)). Keys inside the palette popup are fixed and documented in the [palette reference](./cli/palette.md#keys-and-navigation).
+The in-pane `[keys.sidebar]` keys are separate and stay the same under every keymap ([sidebar keys](../guide/configuration.md#sidebar-keys)). Keys and mouse inside the palette are fixed and documented in [the palette reference](./cli/palette.md#keys-and-mouse).
 
 ## Choosing a keymap
 
@@ -38,7 +38,7 @@ A key is one ASCII graphic character or one of `Left`, `Right`, `Up`, `Down`, op
 
 `mode.scrollback` enters the multiplexer's copy or scroll mode, labelled `SCROLL`. A mode action always switches to its mode. The motions are `pane.focus.*`, `pane.focus.next`, `pane.swap.*`, `pane.resize.*`, `tab.next`, `tab.prev`, `card.next`, `card.prev`, `worktree.next` and `worktree.prev`. An unbound key in prefix mode leaves the table on tmux and is swallowed; on Zellij it does nothing and the mode stays until `Esc`.
 
-Every resolved normal-mode chord (the prefix chord included) is global across every mode RimZ manages. In `prefix`, `pane`, `tab`, `resize`, and `move`, a key the mode binds itself wins and global chords fill the rest (on Zellij, a global chord that does not switch modes returns to `locked` first, then acts). In tmux copy mode (`copy-mode`, `copy-mode-vi`, and view mode) and in Zellij `scroll`, `entersearch`, and `search`, global chords win over the mode's own bindings: on tmux, copy mode stays on the old pane; on Zellij, a global chord runs `ScrollToBottom`, returns to `locked` unless the action switches modes, and then acts. On tmux, the palette popup stays modal. Under native room style (`[room] style = "native"`), only the sidebar focus and zoom chords are bound and copy or scroll modes are left alone.
+Every resolved normal-mode chord (the prefix chord included) is global across every mode RimZ manages. In `prefix`, `pane`, `tab`, `resize`, and `move`, a key the mode binds itself wins and global chords fill the rest (on Zellij, a global chord that does not switch modes returns to `locked` first, then acts). In tmux copy mode (`copy-mode`, `copy-mode-vi`, and view mode) and in Zellij `scroll`, `entersearch`, and `search`, global chords win over the mode's own bindings: on tmux, copy mode stays on the old pane; on Zellij, a global chord runs `ScrollToBottom`, returns to `locked` unless the action switches modes, and then acts. On tmux, the palette popup stays modal (see [the palette reference](./cli/palette.md#mouse) for outside-click behaviour on both multiplexers). Under native room style (`[room] style = "native"`), only the sidebar focus and zoom chords are bound, RimZ binds no prefix `?` (leaving the multiplexer's own key list there), and copy or scroll modes are left alone.
 
 ### Scrollback
 
@@ -69,8 +69,8 @@ A binding value is an action name, `"none"` (removes the bundled key), or `{ run
 | `mode.scrollback` | `copy-mode` | scroll mode |
 | `mode.exit` | back to the root table | back to locked |
 | `session.detach` | `detach-client` | `Detach` |
-| `keys.help` | the [palette](./cli/palette.md#keys-tab) in `keys` mode | the palette in `keys` mode |
-| `palette.cards` / `commands` / `new_agent` | the [palette](./cli/palette.md) in that mode | the palette in that mode |
+| `keys.help` | the [palette](./cli/palette.md#keys) on the Keys tab (`rimz palette --popup --mode keys`) | the palette on the Keys tab (`rimz palette --popup --mode keys`) |
+| `palette.cards` / `commands` / `new_agent` | the [palette](./cli/palette.md#opening-it) on the Agents, Commands, or New tab | the palette on the Agents, Commands, or New tab |
 | `card.next` / `card.prev` | `rimz sidebar walk next` / `prev` | same |
 | `worktree.next` / `worktree.prev` | `rimz sidebar walk next` / `prev --worktree` | same |
 | `card.slot.1` .. `card.slot.9` | `rimz sidebar slot N` | same |
@@ -79,6 +79,8 @@ A binding value is an action name, `"none"` (removes the bundled key), or `{ run
 | `card.close` / `card.reopen` | `rimz sidebar close --from-pane` with the pressed pane / `reopen` | same |
 | `tab.close` | [`rimz sidebar close --tab --from-pane`](./cli/sidebar.md#close-and-reopen) with the pressed pane | same |
 | `sidebar.focus` | `rimz sidebar focus --toggle` | same |
+
+`rimz keys --wait` is hidden and kept only for a user's own `run` binding.
 
 On both backends, split, close and swap never act on the sidebar. A split pressed on the sidebar splits the work pane behind it instead: the tab's last focused work pane while it is still open there, else the first, with focus in the new pane, in that pane's directory; with no work pane beside the sidebar it does nothing. Two cases differ. On Zellij 0.44.x, split pressed on the sidebar can make no pane. On tmux, when the work pane is a member of a collapsed stack with other members, the new pane opens beside the whole stack, where the split key pressed in that member splits the member alone. Close and swap pressed on the sidebar do nothing, and a swap whose neighbour is the sidebar does nothing; a swap pressed in move mode stays in it. On Zellij, a left swap pressed on a tiled pane in a tab with a sidebar also does nothing in the moment after a pane closes there, until Zellij reports the new layout; a floating pane still swaps. Pressed on a work pane, each key starts no `rimz` process: on tmux it runs the plain tmux command, and on Zellij the [presence plugin](../guide/security.md#the-zellij-presence-plugin) performs the native action, a split through its `RunActionsAsUser` permission.
 
