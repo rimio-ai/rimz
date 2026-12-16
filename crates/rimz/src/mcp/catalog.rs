@@ -30,7 +30,7 @@ macro_rules! with_join_wait_reminder {
 pub(crate) const JOIN_WAIT_REMINDER: &str = with_join_wait_reminder!("");
 
 const JOIN_PARSE_HINT: &str =
-    with_join_wait_reminder!("pass `id` from `tasks` to block on one item; ");
+    with_join_wait_reminder!("pass `ids` from `tasks` to block on items; ");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Capability {
@@ -1177,13 +1177,20 @@ impl ToolArgs for TasksArgs {}
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JoinArgs {
-    /// Task id, e.g. `subagent:warm-haven`.
-    pub id: String,
-    /// Block up to this duration (`90s`, `4m`; default `4m`, max `9m`).
+    /// Task ids to wait for, e.g. `["subagent:warm-haven"]`.
+    #[schemars(length(min = 1))]
+    pub ids: Vec<String>,
+    /// Block up to this duration across all `ids` (`90s`, `4m`; default `4m`, max `9m`).
     pub timeout: Option<String>,
 }
 
-impl ToolArgs for JoinArgs {}
+impl ToolArgs for JoinArgs {
+    fn refusal(&self) -> Option<String> {
+        self.ids
+            .is_empty()
+            .then(|| "give at least one id".to_owned())
+    }
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1464,7 +1471,7 @@ fn tasks_schema() -> Value {
 }
 
 fn join_schema() -> Value {
-    object(
+    let item = object(
         serde_json::json!({
             "id": string(),
             "status": { "type": "string", "enum": ["done", "running", "ended", "disabled"] },
@@ -1474,7 +1481,8 @@ fn join_schema() -> Value {
             "hint": string(),
         }),
         &["id", "status"],
-    )
+    );
+    object(serde_json::json!({ "joined": array_of(item) }), &["joined"])
 }
 
 fn stop_schema() -> Value {

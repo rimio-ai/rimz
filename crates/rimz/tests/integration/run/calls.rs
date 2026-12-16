@@ -280,9 +280,11 @@ fn join(env: &Env, id: &str) -> serde_json::Value {
     command.args(["mcp", "serve"]);
     let mut server = crate::mcp_server::McpServer::spawn(command);
     server.initialize();
-    let (joined, is_error) = server.answer(1, "join", json!({"id": id, "timeout": "1s"}));
+    let (joined, is_error) = server.answer(1, "join", json!({"ids": [id], "timeout": "1s"}));
     assert!(!is_error, "{joined}");
-    joined
+    let items = joined["joined"].as_array().expect("joined array");
+    assert_eq!(items.len(), 1, "{joined}");
+    items[0].clone()
 }
 
 /// Whether a row named `name` is live in a fresh projection: the cached `latest.json` keeps an
@@ -1062,7 +1064,11 @@ fn a_join_waiting_on_a_team_answers_its_timeout() {
             command.args(["mcp", "serve"]);
             let mut server = crate::mcp_server::McpServer::spawn(command);
             server.initialize();
-            server.answer(1, "join", json!({"id": "team:forge#x", "timeout": "30s"}))
+            server.answer(
+                1,
+                "join",
+                json!({"ids": ["team:forge#x"], "timeout": "30s"}),
+            )
         });
         // The join reads the cohort live before the deadline's stop ends it.
         std::thread::sleep(Duration::from_secs(2));
@@ -1076,9 +1082,10 @@ fn a_join_waiting_on_a_team_answers_its_timeout() {
     });
     let (joined, is_error) = joined;
     assert!(!is_error, "{joined}");
-    assert_eq!(joined["status"], json!("done"), "{joined}");
+    let entry = &joined["joined"][0];
+    assert_eq!(entry["status"], json!("done"), "{joined}");
     assert_eq!(
-        joined["detail"],
+        entry["detail"],
         json!("timed_out: its timeout stopped the team before its board reached Done"),
         "{joined}"
     );

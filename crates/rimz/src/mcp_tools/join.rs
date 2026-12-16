@@ -1,9 +1,11 @@
-//! `join`: block on one thing the caller started until it ends or the deadline passes, through
-//! the poll the command of the same job runs (`rimz agents wait`, `rimz subagents wait`,
-//! `rimz teams wait`, `rimz workflow wait`), and answer its result or that it still runs.
+//! `join`: block on items the caller started under one shared deadline, through the poll the
+//! command of each job runs (`rimz agents wait`, `rimz subagents wait`, `rimz teams wait`,
+//! `rimz workflow wait`) and up-front shell claims, answering `{"joined": [...]}` in input order.
 
-use std::path::Path;
-use std::time::Duration;
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -57,8 +59,11 @@ const _: () = {
     );
 };
 
-/// What `join` answers: `done` with the result, `running` at the deadline, or `ended` for a
-/// thing with no record left to read.
+#[derive(Serialize)]
+struct JoinAnswer {
+    joined: Vec<Joined>,
+}
+
 #[derive(Default, Serialize)]
 struct Joined {
     id: String,
@@ -147,16 +152,80 @@ pub(super) fn join(
     })
 }
 
+fn dedupe_ids(ids: &[String]) -> Vec<&str> {
+    let mut unique = Vec::with_capacity(ids.len());
+    let mut seen = HashSet::with_capacity(ids.len());
+    for id in ids {
+        if seen.insert(id.as_str()) {
+            unique.push(id.as_str());
+        }
+    }
+    unique
+}
+
+fn combine_id_failures(total_ids: usize, mut failures: Vec<(&str, JoinErr)>) -> JoinErr {
+    if total_ids == 1
+        && failures.len() == 1
+        && let Some((_, err)) = failures.pop()
+    {
+        return err;
+    }
+    let all_asks = failures
+        .iter()
+        .all(|(_, err)| matches!(err, JoinErr::Ask(_)));
+    let mut errors = Vec::with_capacity(failures.len());
+    let mut hints = Vec::new();
+    let mut seen_hints = HashSet::new();
+    for (id, err) in failures {
+        let failure = match err {
+            JoinErr::Ask(failure) | JoinErr::Other(failure) => failure,
+        };
+        if failure.error.contains(id) {
+            errors.push(failure.error);
+        } else {
+            errors.push(format!("{id}: {}", failure.error));
+        }
+        if let Some(hint) = failure.hint
+            && seen_hints.insert(hint.clone())
+        {
+            hints.push(hint);
+        }
+    }
+    let mut combined = Failure::new(errors.join("; "));
+    if !hints.is_empty() {
+        combined = combined.with_hint(hints.join("; "));
+    }
+    if all_asks {
+        JoinErr::Ask(combined)
+    } else {
+        JoinErr::Other(combined)
+    }
+}
+
 fn join_inner(
     tools: &Tools,
     args: &JoinArgs,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Answer, JoinErr> {
-    let (kind, name) = TaskKind::parse(&args.id)?;
-    if kind == TaskKind::Ask {
-        return Err(refuse_ask());
+    let ids = dedupe_ids(&args.ids);
+    let parsed: Vec<_> = ids
+        .iter()
+        .map(|&id| {
+            let entry = match TaskKind::parse(id) {
+                Ok((TaskKind::Ask, _)) => Err(refuse_ask()),
+                Ok(pair) => Ok(pair),
+                Err(failure) => Err(JoinErr::Other(failure)),
+            };
+            (id, entry)
+        })
+        .collect();
+    if parsed.iter().all(|(_, entry)| entry.is_err()) {
+        let failures = parsed
+            .into_iter()
+            .filter_map(|(id, entry)| entry.err().map(|err| (id, err)))
+            .collect();
+        return Err(combine_id_failures(ids.len(), failures));
     }
-    let id = args.id.as_str();
     let timeout = match args.timeout.as_deref() {
         None => TIMEOUT_DEFAULT,
         Some(raw) => crate::utils::time::parse_compact_duration(raw)
@@ -169,120 +238,244 @@ fn join_inner(
     let audit = room.store.audit_rows().map_err(anyhow::Error::from)?;
     let owners = Owners::new(caller, &snapshot.agents, &audit, room.store.paths());
     let root = room.workspace.project_root.clone();
-    let named = owned::resolve(&owners, kind, name, || TaskCatalog::load(Some(&root)))?;
+    let settled_runs: RefCell<Vec<(WaitSet, usize)>> = RefCell::new(Vec::new());
+    let mut steps: Vec<(&str, Step<'_, crate::harness::schedule::wait::ShellJoin>)> =
+        Vec::with_capacity(parsed.len());
+    let mut failures: Vec<(&str, JoinErr)> = Vec::new();
+    for (id, entry) in parsed {
+        let (kind, name) = match entry {
+            Ok(pair) => pair,
+            Err(err) => {
+                failures.push((id, err));
+                continue;
+            }
+        };
+        let named = match owned::resolve(&owners, kind, name, || TaskCatalog::load(Some(&root))) {
+            Ok(named) => named,
+            Err(failure) => {
+                failures.push((id, failure.into()));
+                continue;
+            }
+        };
+        let step = match named {
+            Named::Gone if kind == TaskKind::Shell => match ended_shell(&owners, &root, id, name) {
+                Ok(joined) => Step::Ready(joined),
+                Err(failure) => {
+                    failures.push((id, failure.into()));
+                    continue;
+                }
+            },
+            Named::Gone
+                if kind == TaskKind::Team
+                    && owned::ended_team_run(&owners, name)
+                        .is_some_and(|run| run.status == RunStatus::TimedOut) =>
+            {
+                Step::Ready(Joined::done(id, None, Some(TEAM_TIMED_OUT.to_owned())))
+            }
+            Named::Gone => Step::Ready(Joined {
+                hint: Some(GONE.to_owned()),
+                ..Joined::new(id, "ended")
+            }),
+            Named::Schedule { .. } if schedule_disabled(&root, name)? => {
+                Step::Ready(Joined::new(id, "disabled"))
+            }
+            Named::Schedule { .. } => Step::Ready(Joined {
+                report: Some(EACH_FIRE),
+                ..Joined::new(id, "running")
+            }),
+            Named::Wait { .. } if kind == TaskKind::Shell => {
+                match crate::harness::schedule::wait::ShellJoin::open(&root, name)? {
+                    Some(shell) => {
+                        let claims = owners.wakes_caller(shell.target());
+                        let will_report = shell_reports_to_caller(claims, shell_on(&root, name));
+                        Step::Shell(ClaimedShell::new(shell, claims, will_report))
+                    }
+                    None => match ended_shell(&owners, &root, id, name) {
+                        Ok(joined) => Step::Ready(joined),
+                        Err(failure) => {
+                            failures.push((id, failure.into()));
+                            continue;
+                        }
+                    },
+                }
+            }
+            Named::Wait { .. } => Step::Ready(Joined {
+                report: Some(BY_MESSAGE),
+                ..Joined::new(id, "running")
+            }),
+            Named::Agent { row, live } => {
+                let agent_name = owned::agent_name(owners.rows(), row);
+                match select_agent_target(&room, &snapshot, caller, id, (row, live, agent_name)) {
+                    Ok(AgentJoinPlan::Ready(joined)) => Step::Ready(joined),
+                    Ok(AgentJoinPlan::Wait {
+                        target,
+                        reader,
+                        will_report,
+                    }) => {
+                        let store_ref = &room.store;
+                        let settled_ref = &settled_runs;
+                        Step::Wait(Box::new(move |deadline, interrupt| {
+                            let remaining = deadline.saturating_duration_since(Instant::now());
+                            let (joined, settled) = wait_agent_target(
+                                store_ref,
+                                &reader,
+                                id,
+                                target,
+                                will_report,
+                                remaining,
+                                interrupt,
+                            )?;
+                            if let Some(settled) = settled {
+                                settled_ref.borrow_mut().push(settled);
+                            }
+                            Ok(joined)
+                        }))
+                    }
+                    Err(failure) => {
+                        failures.push((id, failure.into()));
+                        continue;
+                    }
+                }
+            }
+            Named::Team(cohort) => {
+                let checkouts: Vec<_> = cohort
+                    .members
+                    .iter()
+                    .map(|member| member.worktree_path.as_deref())
+                    .collect();
+                let Some(Some(checkout)) = checkouts.first().copied() else {
+                    failures.push((
+                        id,
+                        Failure::new(format!("{id} has no checkout to read a board from")).into(),
+                    ));
+                    continue;
+                };
+                if checkouts.iter().any(|other| *other != Some(checkout)) {
+                    failures.push((
+                        id,
+                        Failure::new(format!("{id} has no single checkout to read a board from"))
+                            .into(),
+                    ));
+                    continue;
+                }
+                let plan = TeamJoinPlan {
+                    id,
+                    name,
+                    cohort,
+                    worktree: crate::utils::path::normalize_path_lexical(Path::new(checkout)),
+                };
+                let room_ref = &room;
+                let owners_ref = &owners;
+                Step::Wait(Box::new(move |deadline, interrupt| {
+                    join_team(room_ref, owners_ref, plan, deadline, interrupt)
+                }))
+            }
+            Named::Workflow { id: run, .. } => {
+                let room_ref = &room;
+                Step::Wait(Box::new(move |deadline, interrupt| {
+                    join_workflow(room_ref, caller, id, &run, deadline, interrupt)
+                }))
+            }
+            Named::Ask(_) => {
+                failures.push((id, refuse_ask()));
+                continue;
+            }
+        };
+        steps.push((id, step));
+    }
+    if !failures.is_empty() {
+        return Err(combine_id_failures(ids.len(), failures));
+    }
     let mut announcer = WaitCaller::starting_now();
     let session = room.workspace.session_name.clone();
     let store = &room.store;
-    let mut interrupt = || {
-        if cancelled() {
-            return Some(Interrupt::Cancelled);
-        }
-        announcer.queued(store, &session).map(Interrupt::Queued)
+    let run = execute_steps(steps, timeout, CLAIM_SETTLE, cancelled, || {
+        announcer.queued(store, &session)
+    });
+    let settled_runs = settled_runs.into_inner();
+    let gate = run.outcome.is_ok() && !settled_runs.is_empty();
+    if gate {
+        #[cfg(feature = "testkit")]
+        crate::testkit::rendezvous("RIMZ_TEST_MCP_JOIN_CLAIM_GATE");
+    }
+    let joined = finish_steps(
+        run,
+        cancelled,
+        || {
+            if !settled_runs.is_empty() {
+                let outcomes: Vec<_> = settled_runs
+                    .iter()
+                    .filter_map(|(waits, selected)| waits.outcome(*selected))
+                    .collect();
+                agent_join::mark_joined(store, &session, outcomes);
+            }
+        },
+        |id, record| deliver_claimed_shell(&room, caller, id, record),
+    );
+    if gate {
+        #[cfg(feature = "testkit")]
+        crate::testkit::rendezvous("RIMZ_TEST_MCP_JOIN_CLAIM_GATE");
+    }
+    Ok(Answer::data(&JoinAnswer { joined: joined? }))
+}
+
+struct TeamJoinPlan<'a> {
+    id: &'a str,
+    name: &'a str,
+    cohort: crate::address::TeamCohort<'a>,
+    worktree: PathBuf,
+}
+
+fn join_team(
+    room: &Room,
+    owners: &Owners<'_>,
+    plan: TeamJoinPlan<'_>,
+    deadline: Instant,
+    interrupt: &mut dyn FnMut() -> Option<Interrupt>,
+) -> Result<Joined, Failure> {
+    let TeamJoinPlan {
+        id,
+        name,
+        cohort,
+        worktree,
+    } = plan;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let mut targets = [TeamTarget::new(cohort.instance.clone(), worktree.clone())];
+    let joined = team_join::join(
+        &room.workspace,
+        &room.store,
+        &crate::config::MachineConfig::load_lenient(),
+        &mut targets,
+        false,
+        Some(remaining),
+        interrupt,
+        &mut |_| Ok(()),
+    )?;
+    let will_report = || {
+        crate::harness::run::open_team_run_for(room.store.paths(), &cohort.instance)
+            .ok()
+            .flatten()
+            .is_some_and(|run| team_reports_to_caller(Some(&run), &cohort.members, owners.caller))
     };
-    let joined = match named {
-        Named::Gone if kind == TaskKind::Shell => ended_shell(&owners, &root, id, name)?,
-        Named::Gone
-            if kind == TaskKind::Team
-                && owned::ended_team_run(&owners, name)
-                    .is_some_and(|run| run.status == RunStatus::TimedOut) =>
-        {
-            Joined::done(id, None, Some(TEAM_TIMED_OUT.to_owned()))
-        }
-        Named::Gone => Joined {
-            hint: Some(GONE.to_owned()),
-            ..Joined::new(id, "ended")
-        },
-        Named::Schedule { .. } if schedule_disabled(&root, name)? => Joined::new(id, "disabled"),
-        Named::Schedule { .. } => Joined {
-            report: Some(EACH_FIRE),
-            ..Joined::new(id, "running")
-        },
-        Named::Wait { .. } if kind == TaskKind::Shell => {
-            match crate::harness::schedule::wait::ShellJoin::open(&root, name)? {
-                Some(mut shell) => {
-                    let claims = owners.wakes_caller(shell.target());
-                    let will_report = shell_reports_to_caller(claims, shell_on(&root, name));
-                    join_shell(id, &mut shell, timeout, claims, will_report, &mut interrupt)?
-                }
-                None => ended_shell(&owners, &root, id, name)?,
-            }
-        }
-        Named::Wait { .. } => Joined {
-            report: Some(BY_MESSAGE),
-            ..Joined::new(id, "running")
-        },
-        Named::Agent { row, live } => join_agent(
-            &room,
-            &snapshot,
-            caller,
-            id,
-            (row, live, owned::agent_name(owners.rows(), row)),
-            timeout,
-            (&mut interrupt, cancelled),
-        )?,
-        Named::Team(cohort) => {
-            let checkouts: Vec<_> = cohort
-                .members
-                .iter()
-                .map(|member| member.worktree_path.as_deref())
-                .collect();
-            let Some(Some(checkout)) = checkouts.first().copied() else {
-                return Err(
-                    Failure::new(format!("{id} has no checkout to read a board from")).into(),
-                );
+    Ok(match joined {
+        team_join::Joined::Finished { status, .. } => {
+            let result = (status == RunStatus::Completed)
+                .then(|| crate::harness::scratch::board_section(&worktree, "Result"))
+                .flatten();
+            let timed_out = || {
+                owned::ended_team_run(owners, name)
+                    .is_some_and(|run| run.status == RunStatus::TimedOut)
             };
-            if checkouts.iter().any(|other| *other != Some(checkout)) {
-                return Err(Failure::new(format!(
-                    "{id} has no single checkout to read a board from"
-                ))
-                .into());
-            }
-            let worktree = crate::utils::path::normalize_path_lexical(Path::new(checkout));
-            let mut targets = [TeamTarget::new(cohort.instance.clone(), worktree.clone())];
-            let joined = team_join::join(
-                &room.workspace,
-                &room.store,
-                &crate::config::MachineConfig::load_lenient(),
-                &mut targets,
-                false,
-                Some(timeout),
-                &mut interrupt,
-                &mut |_| Ok(()),
-            )?;
-            let will_report = || {
-                crate::harness::run::open_team_run_for(room.store.paths(), &cohort.instance)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|run| team_reports_to_caller(Some(&run), &cohort.members, caller))
+            let detail = match status {
+                RunStatus::Completed => None,
+                _ if timed_out() => Some(TEAM_TIMED_OUT.to_owned()),
+                _ => Some("the cohort ended before its board reached Done".to_owned()),
             };
-            match joined {
-                team_join::Joined::Finished { status, .. } => {
-                    let result = (status == RunStatus::Completed)
-                        .then(|| crate::harness::scratch::board_section(&worktree, "Result"))
-                        .flatten();
-                    // A cohort its call's timeout stopped dissolves short of Done after the
-                    // timeout settled its team run.
-                    let timed_out = || {
-                        owned::ended_team_run(&owners, name)
-                            .is_some_and(|run| run.status == RunStatus::TimedOut)
-                    };
-                    let detail = match status {
-                        RunStatus::Completed => None,
-                        _ if timed_out() => Some(TEAM_TIMED_OUT.to_owned()),
-                        _ => Some("the cohort ended before its board reached Done".to_owned()),
-                    };
-                    Joined::done(id, result, detail)
-                }
-                team_join::Joined::Interrupted(why) => Joined::stopped(id, Some(why), false),
-                team_join::Joined::StillRunning => Joined::stopped(id, None, will_report()),
-            }
+            Joined::done(id, result, detail)
         }
-        Named::Workflow { id: run, .. } => {
-            join_workflow(&room, caller, id, &run, timeout, &mut interrupt)?
-        }
-        Named::Ask(_) => return Err(refuse_ask()),
-    };
-    Ok(Answer::data(&joined))
+        team_join::Joined::Interrupted(why) => Joined::stopped(id, Some(why), false),
+        team_join::Joined::StillRunning => Joined::stopped(id, None, will_report()),
+    })
 }
 
 /// Wait on the script run `run` until it ends, a step of it waits on the user, or the join stops.
@@ -291,18 +484,17 @@ fn join_workflow(
     caller: &AgentState,
     id: &str,
     run: &crate::ids::WorkflowRunId,
-    timeout: Duration,
+    deadline: Instant,
     interrupt: &mut dyn FnMut() -> Option<Interrupt>,
 ) -> Result<Joined, Failure> {
     use crate::launcher::workflow_wait::{self, RunReading, WaitMode, WaitStop};
     use crate::store::workflow_run::Ending;
 
     let state = room.store.paths();
-    let deadline = std::time::Instant::now().checked_add(timeout);
     let outcome = workflow_wait::wait(
         std::slice::from_ref(run),
         WaitMode::All,
-        deadline,
+        Some(deadline),
         |run| -> Result<RunReading, Failure> {
             let record = crate::store::workflow_run::load(&state.workflow_run(run))
                 .map_err(anyhow::Error::from)?
@@ -375,56 +567,244 @@ impl ShellSeam for crate::harness::schedule::wait::ShellJoin {
     }
 }
 
-/// Join a shell: claim its outcome until the deadline when `claims` (the caller is the agent
-/// its message goes to), so its exit comes to this join and not as a message, then read its
-/// history once its row is gone. A deadline or an interrupt while the row stands drops the
-/// claim; a row gone under the claim (a fire took it, or a cancel) is waited out to the
-/// deadline, and a claim found taken at the deadline waits up to `CLAIM_SETTLE` more for the
-/// history the taking fire writes next.
-fn join_shell(
-    id: &str,
-    seam: &mut dyn ShellSeam,
-    timeout: Duration,
+struct ClaimedShell<S: ShellSeam> {
+    seam: S,
     claims: bool,
     will_report: bool,
-    interrupt: &mut dyn FnMut() -> Option<Interrupt>,
-) -> anyhow::Result<Joined> {
-    let mut deadline = std::time::Instant::now() + timeout;
-    let mut present = if claims {
-        seam.claim(Some(jiff::Timestamp::now().checked_add(timeout)?))?
-    } else {
-        seam.present()?
-    };
-    loop {
-        if !present && let Some(record) = seam.ended()? {
-            return Ok(shell_outcome(id, &record, claims));
-        }
-        let why = interrupt();
-        let at_deadline = std::time::Instant::now() >= deadline;
-        if present && (why.is_some() || at_deadline) {
-            if !claims || seam.claim(None)? {
-                return Ok(Joined::stopped(id, why, will_report));
-            }
-            present = false;
-            if at_deadline {
-                deadline = std::time::Instant::now() + CLAIM_SETTLE;
-            }
-            continue;
-        }
-        if !present && matches!(why, Some(Interrupt::Cancelled)) {
-            return Ok(Joined::stopped(id, why, false));
-        }
-        if !present && at_deadline {
-            return Ok(Joined {
-                hint: Some(GONE.to_owned()),
-                ..Joined::new(id, "ended")
-            });
-        }
-        std::thread::sleep(SHELL_POLL);
-        if present {
-            present = seam.present()?;
+    claimed_by_call: bool,
+    present: bool,
+    claim_held: bool,
+    settled: bool,
+    consumed: Option<Box<crate::harness::schedule::run_log::LoopRunRecord>>,
+}
+
+impl<S: ShellSeam> ClaimedShell<S> {
+    fn new(seam: S, claims: bool, will_report: bool) -> Self {
+        Self {
+            seam,
+            claims,
+            will_report,
+            claimed_by_call: false,
+            present: false,
+            claim_held: false,
+            settled: false,
+            consumed: None,
         }
     }
+
+    fn arm(&mut self, claim_until: jiff::Timestamp) -> anyhow::Result<()> {
+        if self.claims {
+            self.present = self.seam.claim(Some(claim_until))?;
+            self.claimed_by_call = self.present;
+            self.claim_held = self.present;
+        }
+        Ok(())
+    }
+
+    fn wait(
+        &mut self,
+        id: &str,
+        shared_deadline: Instant,
+        settle_deadline: Instant,
+        settle: Duration,
+        interrupt: &mut dyn FnMut() -> Option<Interrupt>,
+    ) -> anyhow::Result<Joined> {
+        if !self.claims || self.present {
+            self.present = self.seam.present()?;
+            if !self.present {
+                self.claim_held = false;
+            }
+        }
+        let mut deadline = shared_deadline;
+        loop {
+            if !self.present
+                && let Some(record) = self.seam.ended()?
+            {
+                self.settled = true;
+                let joined = shell_outcome(id, &record, self.claims);
+                if self.claimed_by_call
+                    && record.result == crate::harness::schedule::run_log::LoopRunResult::Joined
+                {
+                    self.consumed = Some(Box::new(record));
+                }
+                return Ok(joined);
+            }
+            let why = interrupt();
+            let at_deadline = Instant::now() >= deadline;
+            if self.present && (why.is_some() || at_deadline) {
+                if !self.claims {
+                    return Ok(Joined::stopped(id, why, self.will_report));
+                }
+                let dropped = self.seam.claim(None)?;
+                self.claim_held = false;
+                if dropped {
+                    return Ok(Joined::stopped(id, why, self.will_report));
+                }
+                self.present = false;
+                deadline = settle_deadline.min(Instant::now() + settle);
+                continue;
+            }
+            if !self.present && matches!(why, Some(Interrupt::Cancelled)) {
+                return Ok(Joined::stopped(id, why, false));
+            }
+            if !self.present && at_deadline {
+                return Ok(Joined {
+                    hint: Some(GONE.to_owned()),
+                    ..Joined::new(id, "ended")
+                });
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(SHELL_POLL.min(remaining));
+            if self.present {
+                self.present = self.seam.present()?;
+                if !self.present {
+                    self.claim_held = false;
+                }
+            }
+        }
+    }
+
+    fn take_undelivered(
+        &mut self,
+        settle_deadline: Instant,
+        settle: Duration,
+    ) -> Option<crate::harness::schedule::run_log::LoopRunRecord> {
+        if let Some(record) = self.consumed.take() {
+            return Some(*record);
+        }
+        if !self.claimed_by_call || self.settled {
+            return None;
+        }
+        if self.claim_held {
+            self.claim_held = false;
+            match self.seam.claim(None) {
+                Ok(true) => return None,
+                Ok(false) => self.present = false,
+                Err(_) => return None,
+            }
+        } else if self.present {
+            return None;
+        }
+        let deadline = settle_deadline.min(Instant::now() + settle);
+        loop {
+            match self.seam.ended() {
+                Ok(Some(record)) => {
+                    self.settled = true;
+                    return (record.result
+                        == crate::harness::schedule::run_log::LoopRunResult::Joined)
+                        .then_some(record);
+                }
+                Ok(None) => {}
+                Err(_) => return None,
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            std::thread::sleep(SHELL_POLL.min(remaining));
+        }
+    }
+}
+
+impl<S: ShellSeam> Drop for ClaimedShell<S> {
+    fn drop(&mut self) {
+        if self.claim_held {
+            let _ = self.seam.claim(None);
+            self.claim_held = false;
+        }
+    }
+}
+
+type WaitClosure<'a> =
+    Box<dyn FnOnce(Instant, &mut dyn FnMut() -> Option<Interrupt>) -> Result<Joined, Failure> + 'a>;
+
+enum Step<'a, S: ShellSeam> {
+    Ready(Joined),
+    Shell(ClaimedShell<S>),
+    Wait(WaitClosure<'a>),
+}
+
+struct StepRun<S: ShellSeam> {
+    outcome: Result<Vec<Joined>, Failure>,
+    shells: Vec<(String, ClaimedShell<S>)>,
+    settle_deadline: Instant,
+    settle: Duration,
+}
+
+fn execute_steps<S: ShellSeam>(
+    mut steps: Vec<(&str, Step<'_, S>)>,
+    timeout: Duration,
+    settle: Duration,
+    cancelled: &dyn Fn() -> bool,
+    mut queued: impl FnMut() -> Option<Announcement>,
+) -> StepRun<S> {
+    let deadline = Instant::now() + timeout;
+    let settle_deadline = deadline + settle;
+    let armed = jiff::Timestamp::now()
+        .checked_add(timeout)
+        .map_err(anyhow::Error::from)
+        .and_then(|claim_until| {
+            steps.iter_mut().try_for_each(|(_, step)| match step {
+                Step::Shell(shell) => shell.arm(claim_until),
+                Step::Ready(_) | Step::Wait(_) => Ok(()),
+            })
+        });
+    let mut shells = Vec::new();
+    let mut rest = steps.into_iter();
+    let outcome = armed.map_err(Failure::from).and_then(|()| {
+        let mut latched: Option<Interrupt> = None;
+        let mut interrupt = || -> Option<Interrupt> {
+            if cancelled() {
+                latched = Some(Interrupt::Cancelled);
+                return latched.clone();
+            }
+            if latched.is_none() {
+                latched = queued().map(Interrupt::Queued);
+            }
+            latched.clone()
+        };
+        let mut results = Vec::with_capacity(rest.len());
+        for (id, step) in rest.by_ref() {
+            results.push(match step {
+                Step::Ready(joined) => joined,
+                Step::Shell(mut shell) => {
+                    let joined = shell.wait(id, deadline, settle_deadline, settle, &mut interrupt);
+                    shells.push((id.to_owned(), shell));
+                    joined?
+                }
+                Step::Wait(wait) => wait(deadline, &mut interrupt)?,
+            });
+        }
+        Ok(results)
+    });
+    shells.extend(rest.filter_map(|(id, step)| match step {
+        Step::Shell(shell) => Some((id.to_owned(), shell)),
+        Step::Ready(_) | Step::Wait(_) => None,
+    }));
+    StepRun {
+        outcome,
+        shells,
+        settle_deadline,
+        settle,
+    }
+}
+
+fn finish_steps<S: ShellSeam>(
+    run: StepRun<S>,
+    cancelled: &dyn Fn() -> bool,
+    mark_settled: impl FnOnce(),
+    mut deliver_shell: impl FnMut(&str, &crate::harness::schedule::run_log::LoopRunRecord),
+) -> Result<Vec<Joined>, Failure> {
+    if run.outcome.is_ok() && !cancelled() {
+        mark_settled();
+        return run.outcome;
+    }
+    for (id, mut shell) in run.shells {
+        if let Some(record) = shell.take_undelivered(run.settle_deadline, run.settle) {
+            deliver_shell(&id, &record);
+        }
+    }
+    run.outcome
 }
 
 /// A shell whose row is gone: its last outcome from history, for a caller that armed it, else
@@ -445,21 +825,9 @@ fn ended_shell(owners: &Owners, root: &Path, id: &str, name: &str) -> Result<Joi
     Ok(shell_outcome(id, &record, owners.wakes_caller(&target)))
 }
 
-/// A shell's outcome from its history: the exit or verdict, the output file and its size, and,
-/// for the agent the shell's message goes to (`own`), whether a message carried it too; or
-/// `ended` for a shell canceled first.
-fn shell_outcome(
-    id: &str,
+fn shell_facts(
     record: &crate::harness::schedule::run_log::LoopRunRecord,
-    own: bool,
-) -> Joined {
-    use crate::harness::schedule::run_log::LoopRunResult;
-    if record.result == LoopRunResult::Canceled {
-        return Joined {
-            hint: Some(CANCELED.to_owned()),
-            ..Joined::new(id, "ended")
-        };
-    }
+) -> (String, Option<PathBuf>) {
     let verdict = record
         .watch
         .as_ref()
@@ -478,6 +846,110 @@ fn shell_outcome(
         }
         None => verdict,
     };
+    (detail, output)
+}
+
+fn claimed_shell_message(
+    id: &str,
+    record: &crate::harness::schedule::run_log::LoopRunRecord,
+) -> String {
+    let (detail, output) = shell_facts(record);
+    match output {
+        Some(path) => format!(
+            "{id} finished ({detail}) while a `join` claimed it, and the `join` ended without \
+             answering.\nOutput: {}",
+            path.display()
+        ),
+        None => format!(
+            "{id} finished ({detail}) while a `join` claimed it, and the `join` ended without \
+             answering."
+        ),
+    }
+}
+
+fn deliver_claimed_shell(
+    room: &Room,
+    caller: &AgentState,
+    id: &str,
+    record: &crate::harness::schedule::run_log::LoopRunRecord,
+) {
+    let audit = room.store.audit_rows().ok();
+    let current = audit
+        .as_ref()
+        .and_then(|rows| crate::address::launch_row(rows.iter(), &caller.kind, caller.launch_key()))
+        .unwrap_or(caller);
+    if current.session_over() {
+        return;
+    }
+    let (target, mode) = if current.agent_id.is_provisional() {
+        let Some(name) = current.name.as_deref() else {
+            return;
+        };
+        let handle = match crate::address::lane_label(current) {
+            Some(lane) => format!("@{name}#{lane}"),
+            None => format!("@{name}"),
+        };
+        (
+            handle,
+            crate::message::dispatch::DispatchMode::Boundary {
+                gate: crate::store::message::DeliveryGate::Done,
+                not_before: None,
+                after: Vec::new(),
+                when: Vec::new(),
+            },
+        )
+    } else {
+        (
+            format!("@{}", current.agent_id),
+            crate::message::dispatch::DispatchMode::Steer,
+        )
+    };
+    let request = crate::message::dispatch::DispatchRequest {
+        target,
+        text: claimed_shell_message(id, record),
+        target_scope: None,
+        current_channel: current_channel(&room.workspace, Some(&room.store)).address_context(),
+        caller: None,
+        sender: crate::store::message::MessageSender::Harness {
+            notice: crate::store::message::HarnessNotice::Wait,
+        },
+        automated: true,
+        allow_fanout: false,
+        mux: None,
+        force: false,
+        auto_compact: None,
+        mode,
+        resuming_recipient: None,
+        reply_wanted: false,
+        premises: crate::store::message::Premise::NONE,
+        about_run: None,
+        selected: Vec::new(),
+    };
+    if let Err(err) = crate::message::dispatch::dispatch(&room.workspace, &room.store, request) {
+        tracing::warn!(
+            id,
+            error = %err,
+            "delivering claimed shell outcome after join ended without answering"
+        );
+    }
+}
+
+/// A shell's outcome from its history: the exit or verdict, the output file and its size, and,
+/// for the agent the shell's message goes to (`own`), whether a message carried it too; or
+/// `ended` for a shell canceled first.
+fn shell_outcome(
+    id: &str,
+    record: &crate::harness::schedule::run_log::LoopRunRecord,
+    own: bool,
+) -> Joined {
+    use crate::harness::schedule::run_log::LoopRunResult;
+    if record.result == LoopRunResult::Canceled {
+        return Joined {
+            hint: Some(CANCELED.to_owned()),
+            ..Joined::new(id, "ended")
+        };
+    }
+    let (detail, output) = shell_facts(record);
     Joined {
         hint: (own && record.result == LoopRunResult::Delivered).then(|| ALSO_SENT.to_owned()),
         ..Joined::done(
@@ -516,19 +988,22 @@ fn own_run(run: &crate::store::run::RunRecord, row: &AgentState) -> bool {
         && run.launch_id == row.launch_id
 }
 
-/// Join a subagent or agent: its supervised run when the run still goes, the agent has ended,
-/// or the run is the subagent's or the peer's latest turn or the launch's own, else its live
-/// turn, as `rimz agents wait` picks; a settled run is claimed so the digest does not deliver it
-/// again.
-fn join_agent(
+enum AgentJoinPlan {
+    Ready(Joined),
+    Wait {
+        target: WaitTarget,
+        reader: crate::address::AddressContext,
+        will_report: bool,
+    },
+}
+
+fn select_agent_target(
     room: &Room,
     snapshot: &SidebarSnapshot,
     caller: &AgentState,
     id: &str,
     (row, live, name): (&AgentState, Option<&AgentState>, String),
-    timeout: Duration,
-    (interrupt, cancelled): (&mut dyn FnMut() -> Option<Interrupt>, &dyn Fn() -> bool),
-) -> Result<Joined, Failure> {
+) -> Result<AgentJoinPlan, Failure> {
     let store = &room.store;
     let run = crate::launcher::stop::newest_run_for_agent(store, row)?;
     let latest_turn = |run: &crate::store::run::RunRecord| -> Result<bool, Failure> {
@@ -565,10 +1040,10 @@ fn join_agent(
         }
         _ => {
             let Some(live) = live else {
-                return Ok(Joined {
+                return Ok(AgentJoinPlan::Ready(Joined {
                     hint: Some("it ended with no result recorded".to_owned()),
                     ..Joined::new(id, "ended")
-                });
+                }));
             };
             (
                 WaitTarget::Agent {
@@ -583,23 +1058,30 @@ fn join_agent(
             )
         }
     };
+    Ok(AgentJoinPlan::Wait {
+        target,
+        reader,
+        will_report,
+    })
+}
+
+fn wait_agent_target(
+    store: &crate::Store,
+    reader: &crate::address::AddressContext,
+    id: &str,
+    target: WaitTarget,
+    will_report: bool,
+    timeout: Duration,
+    interrupt: &mut dyn FnMut() -> Option<Interrupt>,
+) -> Result<(Joined, Option<(WaitSet, usize)>), Failure> {
     let mut waits = WaitSet::new(vec![target], false, Some(timeout));
-    let joined = agent_join::join(store, &reader, &mut waits, interrupt, &mut |_| Ok(()))?;
-    let answer = match joined {
+    let joined = agent_join::join(store, reader, &mut waits, interrupt, &mut |_| Ok(()))?;
+    match joined {
         agent_join::Joined::Settled { selected, .. } => {
             let Some(outcome) = waits.outcome(selected) else {
                 return Err(Failure::new(format!("{id} settled with no outcome")));
             };
-            // A cancelled call's answer reaches no one, so the digest keeps the run to deliver.
-            // A test holds the call before the claim and after it.
-            #[cfg(feature = "testkit")]
-            crate::testkit::rendezvous("RIMZ_TEST_MCP_JOIN_CLAIM_GATE");
-            if !cancelled() {
-                agent_join::mark_joined(store, &room.workspace.session_name, [outcome]);
-            }
-            #[cfg(feature = "testkit")]
-            crate::testkit::rendezvous("RIMZ_TEST_MCP_JOIN_CLAIM_GATE");
-            match &outcome.payload {
+            let answer = match &outcome.payload {
                 TerminalPayload::Run(record) => {
                     let detail = (record.status != RunStatus::Completed).then(|| {
                         let status = record.status.as_str();
@@ -623,12 +1105,16 @@ fn join_agent(
                     hint: Some("it left the room while the join waited".to_owned()),
                     ..Joined::new(id, "ended")
                 },
-            }
+            };
+            Ok((answer, Some((waits, selected))))
         }
-        agent_join::Joined::StillRunning { .. } => Joined::stopped(id, None, will_report),
-        agent_join::Joined::Interrupted { answer, .. } => Joined::stopped(id, Some(answer), false),
-    };
-    Ok(answer)
+        agent_join::Joined::StillRunning { .. } => {
+            Ok((Joined::stopped(id, None, will_report), None))
+        }
+        agent_join::Joined::Interrupted { answer, .. } => {
+            Ok((Joined::stopped(id, Some(answer), false), None))
+        }
+    }
 }
 
 /// Whether joining `row`'s open run guarantees a message to `caller` however it ends.

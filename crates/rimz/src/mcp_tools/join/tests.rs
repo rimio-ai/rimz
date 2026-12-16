@@ -73,17 +73,67 @@ fn ended(result: LoopRunResult, output: &std::path::Path) -> LoopRunRecord {
     record
 }
 
+impl ShellSeam for &mut Fake {
+    fn claim(&mut self, until: Option<jiff::Timestamp>) -> anyhow::Result<bool> {
+        (**self).claim(until)
+    }
+
+    fn present(&mut self) -> anyhow::Result<bool> {
+        (**self).present()
+    }
+
+    fn ended(&mut self) -> anyhow::Result<Option<LoopRunRecord>> {
+        (**self).ended()
+    }
+}
+
+struct SharedFake(std::rc::Rc<RefCell<Fake>>);
+
+impl ShellSeam for SharedFake {
+    fn claim(&mut self, until: Option<jiff::Timestamp>) -> anyhow::Result<bool> {
+        self.0.borrow_mut().claim(until)
+    }
+
+    fn present(&mut self) -> anyhow::Result<bool> {
+        self.0.borrow_mut().present()
+    }
+
+    fn ended(&mut self) -> anyhow::Result<Option<LoopRunRecord>> {
+        self.0.borrow_mut().ended()
+    }
+}
+
+fn run_steps<S: ShellSeam>(
+    steps: Vec<(&str, Step<'_, S>)>,
+    timeout: Duration,
+    settle: Duration,
+    cancelled: &dyn Fn() -> bool,
+    queued: impl FnMut() -> Option<Announcement>,
+) -> Result<Vec<Joined>, Failure> {
+    let run = execute_steps(steps, timeout, settle, cancelled, queued);
+    finish_steps(run, cancelled, || {}, |_, _| {})
+}
+
 fn join(
     fake: &mut Fake,
     claims: bool,
     timeout: Duration,
     interrupt: Option<Interrupt>,
 ) -> serde_json::Value {
-    let joined = join_shell("shell:otter", fake, timeout, claims, claims, &mut || {
-        interrupt.clone()
+    let cancelled = matches!(interrupt, Some(Interrupt::Cancelled));
+    let queued = match interrupt {
+        Some(Interrupt::Queued(announcement)) => Some(announcement),
+        _ => None,
+    };
+    let steps = vec![(
+        "shell:otter",
+        Step::Shell(ClaimedShell::new(fake, claims, claims)),
+    )];
+    let mut joined = run_steps(steps, timeout, CLAIM_SETTLE, &|| cancelled, || {
+        queued.clone()
     })
     .unwrap();
-    serde_json::to_value(joined).unwrap()
+    serde_json::to_value(joined.remove(0)).unwrap()
 }
 
 fn output_file() -> (tempfile::TempDir, std::path::PathBuf) {
@@ -584,16 +634,31 @@ fn join_agent_keeps_waiting_when_a_same_kind_peer_joins_the_lane() {
         "both the joined claude and the newly arrived peer must be live"
     );
 
-    let joined = join_agent(
+    let AgentJoinPlan::Wait {
+        target: selected_target,
+        reader,
+        will_report,
+    } = select_agent_target(
         &room,
         &snapshot,
         caller,
         "agent:target",
         (target, Some(target), target_name.clone()),
-        Duration::ZERO,
-        (&mut || None, &|| false),
     )
-    .expect("join_agent returns status");
+    .expect("select_agent_target picks pinned agent")
+    else {
+        panic!("expected live agent wait plan");
+    };
+    let (joined, _) = wait_agent_target(
+        &room.store,
+        &reader,
+        "agent:target",
+        selected_target,
+        will_report,
+        Duration::ZERO,
+        &mut || None,
+    )
+    .expect("wait_agent_target returns status");
     assert_eq!(
         joined.status, "running",
         "join must stay pending on the pinned instance when a same-kind peer joins (hint: {:?})",
@@ -615,16 +680,31 @@ fn join_agent_keeps_waiting_when_a_same_kind_peer_joins_the_lane() {
             &ended,
         ))
         .unwrap();
-    let ended_join = join_agent(
+    let AgentJoinPlan::Wait {
+        target: ended_target,
+        reader,
+        will_report,
+    } = select_agent_target(
         &room,
         &snapshot,
         caller,
         "agent:target",
         (target, Some(target), target_name),
-        Duration::ZERO,
-        (&mut || None, &|| false),
     )
-    .expect("join_agent returns ended status");
+    .expect("select_agent_target picks pinned agent")
+    else {
+        panic!("expected live agent wait plan");
+    };
+    let (ended_join, _) = wait_agent_target(
+        &room.store,
+        &reader,
+        "agent:target",
+        ended_target,
+        will_report,
+        Duration::ZERO,
+        &mut || None,
+    )
+    .expect("wait_agent_target returns ended status");
     assert_eq!(
         ended_join.status, "ended",
         "join must not follow another claude after the pinned instance exits"
@@ -641,6 +721,12 @@ fn join_output_schema_matches_serialized_payloads() {
         .expect("join tool in catalog")
         .output_schema()
         .expect("join output schema");
+    assert_eq!(schema["type"], serde_json::json!("object"));
+    assert_eq!(schema["required"], serde_json::json!(["joined"]));
+    let joined_prop = &schema["properties"]["joined"];
+    assert_eq!(joined_prop["type"], serde_json::json!("array"));
+    let item_schema = &joined_prop["items"];
+    assert_eq!(item_schema["type"], serde_json::json!("object"));
 
     let minimal = serde_json::to_value(Joined::new("shell:otter", "running")).unwrap();
     let min_map = minimal.as_object().expect("minimal Joined is an object");
@@ -649,9 +735,9 @@ fn join_output_schema_matches_serialized_payloads() {
         "minimal Joined emitted null: {minimal}"
     );
     let min_keys: BTreeSet<&str> = min_map.keys().map(String::as_str).collect();
-    let required: BTreeSet<&str> = schema["required"]
+    let required: BTreeSet<&str> = item_schema["required"]
         .as_array()
-        .expect("schema required array")
+        .expect("item schema required array")
         .iter()
         .map(|v| v.as_str().expect("required name is string"))
         .collect();
@@ -669,9 +755,9 @@ fn join_output_schema_matches_serialized_payloads() {
     let pop_map = populated
         .as_object()
         .expect("populated Joined is an object");
-    let props = schema["properties"]
+    let props = item_schema["properties"]
         .as_object()
-        .expect("schema properties object");
+        .expect("item schema properties object");
     let pop_keys: BTreeSet<&str> = pop_map.keys().map(String::as_str).collect();
     let prop_keys: BTreeSet<&str> = props.keys().map(String::as_str).collect();
     assert_eq!(pop_keys, prop_keys);
@@ -687,4 +773,547 @@ fn join_output_schema_matches_serialized_payloads() {
             props[key]
         );
     }
+}
+
+#[test]
+fn shell_listed_after_another_id_is_claimed_before_earlier_wait_and_released_on_error() {
+    use std::rc::Rc;
+
+    let (_dir, output) = output_file();
+    let fake = Rc::new(RefCell::new(Fake::new(
+        true,
+        vec![false],
+        vec![Some(ended(LoopRunResult::Joined, &output))],
+    )));
+    let observed = Rc::clone(&fake);
+    let steps = vec![
+        (
+            "subagent:first",
+            Step::Wait(Box::new(move |_deadline, _interrupt| {
+                assert_eq!(
+                    observed.borrow().claims,
+                    [true],
+                    "later shell must be claimed before earlier id starts waiting"
+                );
+                Ok(Joined::done("subagent:first", Some("ok".to_owned()), None))
+            })),
+        ),
+        (
+            "shell:otter",
+            Step::Shell(ClaimedShell::new(SharedFake(Rc::clone(&fake)), true, true)),
+        ),
+    ];
+    let joined = run_steps(
+        steps,
+        Duration::from_secs(5),
+        CLAIM_SETTLE,
+        &|| false,
+        || None,
+    )
+    .expect("steps complete");
+    let values: Vec<_> = joined
+        .into_iter()
+        .map(|entry| serde_json::to_value(entry).unwrap())
+        .collect();
+    assert_eq!(
+        values,
+        [
+            serde_json::json!({"id": "subagent:first", "status": "done", "result": "ok"}),
+            done(&output, None),
+        ]
+    );
+    assert_eq!(fake.borrow().claims, [true]);
+
+    let failing_shell = Rc::new(RefCell::new(Fake::new(true, vec![true; 10], Vec::new())));
+    let observed = Rc::clone(&failing_shell);
+    let steps = vec![
+        (
+            "subagent:first",
+            Step::Wait(Box::new(move |_deadline, _interrupt| {
+                assert_eq!(observed.borrow().claims, [true]);
+                Err(Failure::new("earlier step failed"))
+            })),
+        ),
+        (
+            "shell:otter",
+            Step::Shell(ClaimedShell::new(
+                SharedFake(Rc::clone(&failing_shell)),
+                true,
+                true,
+            )),
+        ),
+    ];
+    let err = run_steps(
+        steps,
+        Duration::from_secs(5),
+        CLAIM_SETTLE,
+        &|| false,
+        || None,
+    )
+    .err()
+    .expect("earlier failure aborts call");
+    assert_eq!(err.error, "earlier step failed");
+    assert_eq!(
+        failing_shell.borrow().claims,
+        [true, false],
+        "shell claim must be released when an earlier step fails"
+    );
+}
+
+#[test]
+fn multiple_shells_share_one_settle_window_past_the_deadline() {
+    let (_dir, output) = output_file();
+    let timeout = Duration::from_millis(200);
+    let settle = Duration::from_millis(250);
+    let mut a = Fake::new(true, vec![true; 100], Vec::new());
+    let mut b = Fake::new(true, vec![true; 100], Vec::new());
+    let mut c = Fake::new(true, vec![true; 100], Vec::new());
+    a.dropped = false;
+    b.dropped = false;
+    c.dropped = false;
+    let started = Instant::now();
+    let joined = run_steps(
+        vec![
+            (
+                "shell:a",
+                Step::Shell(ClaimedShell::new(&mut a, true, true)),
+            ),
+            (
+                "shell:b",
+                Step::Shell(ClaimedShell::new(&mut b, true, true)),
+            ),
+            (
+                "shell:c",
+                Step::Shell(ClaimedShell::new(&mut c, true, true)),
+            ),
+        ],
+        timeout,
+        settle,
+        &|| false,
+        || None,
+    )
+    .expect("all three shells resolve");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= timeout + settle,
+        "shared settle window ended too early: {elapsed:?}"
+    );
+    assert!(
+        elapsed < timeout + settle * 3,
+        "settle window restarted per shell: {elapsed:?}"
+    );
+    let statuses: Vec<_> = joined
+        .iter()
+        .map(|entry| (entry.id.as_str(), entry.status, entry.hint.as_deref()))
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            ("shell:a", "ended", Some(GONE)),
+            ("shell:b", "ended", Some(GONE)),
+            ("shell:c", "ended", Some(GONE)),
+        ]
+    );
+    assert_eq!(
+        (a.claims, b.claims, c.claims),
+        (vec![true, false], vec![true, false], vec![true, false])
+    );
+
+    let mut first = Fake::new(
+        true,
+        vec![true; 100],
+        vec![None, Some(ended(LoopRunResult::Joined, &output))],
+    );
+    let mut second = Fake::new(
+        true,
+        vec![true; 100],
+        vec![None, Some(ended(LoopRunResult::Joined, &output))],
+    );
+    first.dropped = false;
+    second.dropped = false;
+    let joined = run_steps(
+        vec![
+            (
+                "shell:first",
+                Step::Shell(ClaimedShell::new(&mut first, true, true)),
+            ),
+            (
+                "shell:second",
+                Step::Shell(ClaimedShell::new(&mut second, true, true)),
+            ),
+        ],
+        Duration::from_millis(150),
+        Duration::from_millis(600),
+        &|| false,
+        || None,
+    )
+    .expect("both shells settle within shared window");
+    assert_eq!(
+        joined
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry.status))
+            .collect::<Vec<_>>(),
+        [("shell:first", "done"), ("shell:second", "done")]
+    );
+}
+
+#[test]
+fn latched_interrupt_holds_the_same_reason_for_later_running_ids_while_finished_ids_answer_done() {
+    let queued = Announcement {
+        count: 1,
+        senders: vec![crate::store::message::MessageSender::Human],
+    };
+    let mut once = Some(queued);
+    let mut shell = Fake::new(true, vec![true; 100], Vec::new());
+    let steps = vec![
+        (
+            "subagent:a",
+            Step::Wait(Box::new(|_deadline, interrupt| {
+                let why = interrupt();
+                Ok(Joined::stopped("subagent:a", why, true))
+            })),
+        ),
+        (
+            "subagent:b",
+            Step::Wait(Box::new(|_deadline, _interrupt| {
+                Ok(Joined::done(
+                    "subagent:b",
+                    Some("finished".to_owned()),
+                    None,
+                ))
+            })),
+        ),
+        (
+            "shell:c",
+            Step::Shell(ClaimedShell::new(&mut shell, true, true)),
+        ),
+    ];
+    let joined = run_steps(
+        steps,
+        Duration::from_secs(5),
+        CLAIM_SETTLE,
+        &|| false,
+        || once.take(),
+    )
+    .expect("latched interrupt returns partial result");
+    let values: Vec<_> = joined
+        .into_iter()
+        .map(|entry| serde_json::to_value(entry).unwrap())
+        .collect();
+    let expected_hint = "1 message from user arrives when you end your turn";
+    assert_eq!(
+        values,
+        [
+            serde_json::json!({"id": "subagent:a", "status": "running", "hint": expected_hint}),
+            serde_json::json!({"id": "subagent:b", "status": "done", "result": "finished"}),
+            serde_json::json!({"id": "shell:c", "status": "running", "hint": expected_hint}),
+        ]
+    );
+    assert_eq!(shell.claims, [true, false]);
+}
+
+#[test]
+fn dedupe_and_combine_id_failures_preserve_order_distinct_hints_and_ask_rule() {
+    let raw: Vec<String> = ["a", "b", "a", "c", "b"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(dedupe_ids(&raw), ["a", "b", "c"]);
+
+    let single = combine_id_failures(1, vec![("ask:12345678", refuse_ask())]);
+    assert!(matches!(single, JoinErr::Ask(ref f) if f.error == "cannot join an ask"));
+
+    let two_asks = combine_id_failures(
+        2,
+        vec![
+            ("ask:11111111", refuse_ask()),
+            ("ask:22222222", refuse_ask()),
+        ],
+    );
+    match two_asks {
+        JoinErr::Ask(failure) => {
+            assert_eq!(
+                failure.error,
+                "ask:11111111: cannot join an ask; ask:22222222: cannot join an ask"
+            );
+            assert_eq!(
+                failure
+                    .hint
+                    .as_deref()
+                    .unwrap()
+                    .matches("end your turn")
+                    .count(),
+                1
+            );
+        }
+        JoinErr::Other(failure) => panic!("expected Ask, got Other: {failure:?}"),
+    }
+
+    let one_bad_ask_among_two = combine_id_failures(2, vec![("ask:11111111", refuse_ask())]);
+    assert!(matches!(
+        one_bad_ask_among_two,
+        JoinErr::Ask(ref f) if f.error == "ask:11111111: cannot join an ask"
+    ));
+
+    let mixed = combine_id_failures(
+        3,
+        vec![
+            ("shell:other", owned::refused("shell:other").into()),
+            (
+                "subagent:nobody",
+                Failure::new("no subagent named `nobody`")
+                    .with_hint("`tasks` lists what you started, by id")
+                    .into(),
+            ),
+            ("ask:11111111", refuse_ask()),
+        ],
+    );
+    match mixed {
+        JoinErr::Other(failure) => {
+            assert_eq!(
+                failure.error,
+                "shell:other was started by another agent; subagent:nobody: no subagent named \
+                 `nobody`; ask:11111111: cannot join an ask"
+            );
+            let hint = failure.hint.as_deref().unwrap();
+            assert!(hint.contains("stop and join act on what you started"));
+            assert!(hint.contains("`tasks` lists what you started, by id"));
+            assert!(hint.contains("end your turn"));
+        }
+        JoinErr::Ask(failure) => panic!("expected Other, got Ask: {failure:?}"),
+    }
+}
+
+#[test]
+fn claimed_shell_checks_row_before_interrupt_and_preserves_queued_announcement() {
+    let (_dir, output) = output_file();
+    let queued = Announcement {
+        count: 1,
+        senders: vec![crate::store::message::MessageSender::Human],
+    };
+    let mut queued_reads = 0usize;
+    let mut shell = Fake::new(
+        true,
+        vec![false],
+        vec![Some(ended(LoopRunResult::Joined, &output))],
+    );
+    let joined = run_steps(
+        vec![(
+            "shell:otter",
+            Step::Shell(ClaimedShell::new(&mut shell, true, true)),
+        )],
+        Duration::from_secs(5),
+        CLAIM_SETTLE,
+        &|| false,
+        || {
+            queued_reads += 1;
+            Some(queued.clone())
+        },
+    )
+    .expect("claimed shell finishes from history");
+    assert_eq!(
+        serde_json::to_value(&joined[0]).unwrap(),
+        done(&output, None)
+    );
+    assert_eq!(
+        queued_reads, 0,
+        "a shell that exited before wait entry must not read or consume a queued announcement"
+    );
+    assert_eq!(shell.claims, [true]);
+}
+
+#[test]
+fn wait_steps_receive_the_same_shared_deadline() {
+    let first_deadline = RefCell::new(None);
+    let second_deadline = RefCell::new(None);
+    let first_ref = &first_deadline;
+    let second_ref = &second_deadline;
+    let steps: Vec<(&str, Step<'_, &mut Fake>)> = vec![
+        (
+            "subagent:a",
+            Step::Wait(Box::new(move |deadline, _interrupt| {
+                *first_ref.borrow_mut() = Some(deadline);
+                std::thread::sleep(Duration::from_millis(50));
+                Ok(Joined::done("subagent:a", Some("a".to_owned()), None))
+            })),
+        ),
+        (
+            "subagent:b",
+            Step::Wait(Box::new(move |deadline, _interrupt| {
+                *second_ref.borrow_mut() = Some(deadline);
+                Ok(Joined::done("subagent:b", Some("b".to_owned()), None))
+            })),
+        ),
+    ];
+    let joined = run_steps(
+        steps,
+        Duration::from_secs(5),
+        CLAIM_SETTLE,
+        &|| false,
+        || None,
+    )
+    .expect("both waits complete");
+    assert_eq!(joined.len(), 2);
+    let d1 = first_deadline
+        .into_inner()
+        .expect("first wait received deadline");
+    let d2 = second_deadline
+        .into_inner()
+        .expect("second wait received deadline");
+    assert_eq!(d1, d2, "both wait steps must share one deadline");
+}
+
+#[test]
+fn finish_steps_delivers_consumed_shells_only_when_call_ends_without_answering() {
+    let (_dir, output) = output_file();
+
+    let mut answered = Fake::new(
+        true,
+        vec![false],
+        vec![Some(ended(LoopRunResult::Joined, &output))],
+    );
+    let mut marked = false;
+    let mut delivered = Vec::new();
+    let run = execute_steps(
+        vec![(
+            "shell:answered",
+            Step::Shell(ClaimedShell::new(&mut answered, true, true)),
+        )],
+        Duration::from_secs(5),
+        CLAIM_SETTLE,
+        &|| false,
+        || None,
+    );
+    let joined = finish_steps(
+        run,
+        &|| false,
+        || marked = true,
+        |id, record| delivered.push((id.to_owned(), claimed_shell_message(id, record))),
+    )
+    .expect("answered call succeeds");
+    assert_eq!(joined.len(), 1);
+    assert!(marked, "answered call marks settled runs");
+    assert!(
+        delivered.is_empty(),
+        "answered call must deliver no consumed shell: {delivered:?}"
+    );
+
+    let mut cancel_shell = Fake::new(
+        true,
+        vec![false],
+        vec![Some(ended(LoopRunResult::Joined, &output))],
+    );
+    let mut ready_from_history = Fake::new(
+        false,
+        Vec::new(),
+        vec![Some(ended(LoopRunResult::Delivered, &output))],
+    );
+    let mut marked = false;
+    let mut delivered = Vec::new();
+    let run = execute_steps(
+        vec![
+            (
+                "shell:history",
+                Step::Ready(shell_outcome(
+                    "shell:history",
+                    &ended(LoopRunResult::Joined, &output),
+                    true,
+                )),
+            ),
+            (
+                "shell:sent-first",
+                Step::Shell(ClaimedShell::new(&mut ready_from_history, true, true)),
+            ),
+            (
+                "subagent:slow",
+                Step::Wait(Box::new(|_deadline, interrupt| {
+                    Ok(Joined::stopped("subagent:slow", interrupt(), true))
+                })),
+            ),
+            (
+                "shell:consumed",
+                Step::Shell(ClaimedShell::new(&mut cancel_shell, true, true)),
+            ),
+        ],
+        Duration::from_secs(5),
+        CLAIM_SETTLE,
+        &|| true,
+        || None,
+    );
+    let _ = finish_steps(
+        run,
+        &|| true,
+        || marked = true,
+        |id, record| delivered.push((id.to_owned(), claimed_shell_message(id, record))),
+    );
+    assert!(!marked, "cancelled call must skip mark_joined");
+    assert_eq!(delivered.len(), 1, "only claimed Joined shell delivered");
+    assert_eq!(delivered[0].0, "shell:consumed");
+    assert!(
+        delivered[0].1.contains("shell:consumed")
+            && delivered[0]
+                .1
+                .contains("exit 3 after 2s · <1k tokens, 1 line")
+            && delivered[0].1.contains(&output.display().to_string())
+            && delivered[0].1.contains("ended without answering"),
+        "{}",
+        delivered[0].1
+    );
+
+    let mut before_err = Fake::new(
+        true,
+        vec![false],
+        vec![Some(ended(LoopRunResult::Joined, &output))],
+    );
+    let mut after_err_consumed = Fake::new(
+        true,
+        vec![false],
+        vec![Some(ended(LoopRunResult::Joined, &output))],
+    );
+    after_err_consumed.dropped = false;
+    let mut after_err_running = Fake::new(true, vec![true; 10], Vec::new());
+    let mut marked = false;
+    let mut delivered = Vec::new();
+    let run = execute_steps(
+        vec![
+            (
+                "shell:before",
+                Step::Shell(ClaimedShell::new(&mut before_err, true, true)),
+            ),
+            (
+                "subagent:broken",
+                Step::Wait(Box::new(|_deadline, _interrupt| {
+                    Err(Failure::new("later step failed"))
+                })),
+            ),
+            (
+                "shell:after-done",
+                Step::Shell(ClaimedShell::new(&mut after_err_consumed, true, true)),
+            ),
+            (
+                "shell:after-running",
+                Step::Shell(ClaimedShell::new(&mut after_err_running, true, true)),
+            ),
+        ],
+        Duration::from_secs(5),
+        Duration::from_millis(200),
+        &|| false,
+        || None,
+    );
+    let err = finish_steps(
+        run,
+        &|| false,
+        || marked = true,
+        |id, _record| delivered.push(id.to_owned()),
+    )
+    .err()
+    .expect("failed later step surfaces error");
+    assert_eq!(err.error, "later step failed");
+    assert!(!marked, "failed call must skip mark_joined");
+    assert_eq!(
+        delivered,
+        ["shell:before", "shell:after-done"],
+        "each consumed shell is delivered once in input order"
+    );
+    assert_eq!(after_err_running.claims, [true, false]);
 }

@@ -283,6 +283,15 @@ fn tool_answer(tool: &str, reply: &Value) -> (Value, bool) {
     (parsed, false)
 }
 
+#[track_caller]
+fn join_one(joined: Value) -> Value {
+    let items = joined["joined"]
+        .as_array()
+        .unwrap_or_else(|| panic!("join answer lacks `joined` array: {joined}"));
+    assert_eq!(items.len(), 1, "expected one joined entry: {joined}");
+    items[0].clone()
+}
+
 /// `value` fits `schema` in the keywords the catalog's output schemas use:
 /// `type`, `required`, `properties`, and `items`.
 fn assert_fits(schema: &Value, value: &Value, at: &str) {
@@ -1354,8 +1363,9 @@ fn an_agent_call_opens_a_peer_of_the_caller_from_outside_the_room() {
         json!("outlives"),
         "{listed}"
     );
-    let (joined, is_error) = server.answer(6, "join", json!({"id": id, "timeout": "1s"}));
+    let (joined, is_error) = server.answer(6, "join", json!({"ids": [id], "timeout": "1s"}));
     assert!(!is_error, "{joined}");
+    let joined = join_one(joined);
     assert_eq!(joined["status"], json!("running"), "{joined}");
     let (stopped, is_error) = server.answer(7, "stop", json!({"id": id}));
     assert!(!is_error, "{stopped}");
@@ -1596,8 +1606,9 @@ fn a_team_call_opens_its_cohort_in_the_named_worktree() {
     let (listed, is_error) = server.answer(4, "tasks", json!({}));
     assert!(!is_error, "{listed}");
     assert_eq!(task_ids(&listed), [id.as_str()], "{listed}");
-    let (joined, is_error) = server.answer(5, "join", json!({"id": id, "timeout": "1s"}));
+    let (joined, is_error) = server.answer(5, "join", json!({"ids": [id], "timeout": "1s"}));
     assert!(!is_error, "{joined}");
+    let joined = join_one(joined);
     assert_eq!(joined["status"], json!("running"), "{joined}");
 
     let mut process = room.register(seat, "terminal_3");
@@ -1934,8 +1945,9 @@ fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_timeout
     judger_hook("UserPromptSubmit", "verdict?", "");
     judger_hook("Stop", "", "verdict: ok");
     let (joined, is_error) =
-        server.answer(4, "join", json!({"id": "agent:judger", "timeout": "1s"}));
+        server.answer(4, "join", json!({"ids": ["agent:judger"], "timeout": "1s"}));
     assert!(!is_error, "{joined}");
+    let joined = join_one(joined);
     assert_eq!(joined["status"], json!("done"), "{joined}");
     assert_eq!(joined["result"], json!("verdict: ok"), "{joined}");
     live_judger.kill().unwrap();
@@ -3339,7 +3351,8 @@ fn provisional_caller_arms_shell_and_watch_tools() {
     }
 
     let (listed, listed_err) = server.answer(5, "tasks", json!({}));
-    let (watch_joined, watch_joined_err) = server.answer(6, "join", json!({"id": watch_keep_id}));
+    let (watch_joined, watch_joined_err) =
+        server.answer(6, "join", json!({"ids": [watch_keep_id]}));
     let (shell_stopped, shell_stopped_err) = server.answer(7, "stop", json!({"id": shell_stop_id}));
     let (watch_stopped, watch_stopped_err) = server.answer(8, "stop", json!({"id": watch_stop_id}));
     assert_eq!(
@@ -3382,7 +3395,7 @@ fn provisional_caller_arms_shell_and_watch_tools() {
         "other agent's wait must stay hidden: {listed}"
     );
     assert_eq!(
-        watch_joined,
+        join_one(watch_joined),
         json!({
             "id": watch_keep_id,
             "status": "running",
@@ -3400,7 +3413,7 @@ fn provisional_caller_arms_shell_and_watch_tools() {
 
     // Another agent's wait stays refused for a provisional caller.
     let (other_stop, other_stop_err) = server.answer(9, "stop", json!({"id": other_watch_id}));
-    let (other_join, other_join_err) = server.answer(10, "join", json!({"id": other_watch_id}));
+    let (other_join, other_join_err) = server.answer(10, "join", json!({"ids": [other_watch_id]}));
     assert_eq!(
         [
             ("stop", other_stop_err, other_stop["error"].as_str()),
@@ -3423,7 +3436,7 @@ fn provisional_caller_arms_shell_and_watch_tools() {
 
     // `join` on the provisional caller's shell claims its outcome, blocks until exit, and delivers
     // no duplicate message.
-    server.start_call(11, "join", json!({"id": shell_join_id, "timeout": "5m"}));
+    server.start_call(11, "join", json!({"ids": [shell_join_id], "timeout": "5m"}));
     let deadline = Instant::now() + REPLY_DEADLINE;
     while crate::common::wait::wait_instances(&env)
         .0
@@ -3441,6 +3454,7 @@ fn provisional_caller_arms_shell_and_watch_tools() {
     std::fs::write(&release, "").unwrap();
     let (shell_joined, shell_joined_err) = tool_answer("join", &server.reply(&json!(11)));
     assert!(!shell_joined_err, "{shell_joined}");
+    let shell_joined = join_one(shell_joined);
     let output = shell_joined["result"]
         .as_str()
         .unwrap_or_else(|| panic!("expected output path: {shell_joined}"));
@@ -3500,9 +3514,10 @@ fn provisional_caller_arms_shell_and_watch_tools() {
         [watch_keep_id.as_str()],
         "{listed_after}"
     );
-    let (joined_after, joined_after_err) = server.answer(13, "join", json!({"id": shell_join_id}));
+    let (joined_after, joined_after_err) =
+        server.answer(13, "join", json!({"ids": [shell_join_id]}));
     assert!(!joined_after_err, "{joined_after}");
-    assert_eq!(joined_after, shell_joined, "{joined_after}");
+    assert_eq!(join_one(joined_after), shell_joined);
     let (stopped_after, stopped_after_err) =
         server.answer(14, "stop", json!({"id": watch_keep_id}));
     assert!(!stopped_after_err, "{stopped_after}");
@@ -3699,7 +3714,7 @@ fn provisional_bound_swap_reservation_uses_tasks_join_and_stop_and_refuses_stop_
     }
 
     let (listed, listed_err) = server.answer(3, "tasks", json!({}));
-    let (watch_joined, watch_joined_err) = server.answer(4, "join", json!({"id": watch_id}));
+    let (watch_joined, watch_joined_err) = server.answer(4, "join", json!({"ids": [watch_id]}));
     let (watch_stopped, watch_stopped_err) = server.answer(5, "stop", json!({"id": watch_id}));
     assert_eq!(
         [
@@ -3726,7 +3741,7 @@ fn provisional_bound_swap_reservation_uses_tasks_join_and_stop_and_refuses_stop_
         );
     }
     assert_eq!(
-        watch_joined,
+        join_one(watch_joined),
         json!({
             "id": watch_id,
             "status": "running",
@@ -3735,7 +3750,7 @@ fn provisional_bound_swap_reservation_uses_tasks_join_and_stop_and_refuses_stop_
     );
     assert_eq!(watch_stopped, json!({"id": watch_id, "status": "stopped"}));
 
-    server.start_call(6, "join", json!({"id": shell_id, "timeout": "5m"}));
+    server.start_call(6, "join", json!({"ids": [shell_id], "timeout": "5m"}));
     let deadline = Instant::now() + REPLY_DEADLINE;
     while crate::common::wait::wait_instances(&env)
         .0
@@ -3753,6 +3768,7 @@ fn provisional_bound_swap_reservation_uses_tasks_join_and_stop_and_refuses_stop_
     std::fs::write(&release, "").unwrap();
     let (shell_joined, shell_joined_err) = tool_answer("join", &server.reply(&json!(6)));
     assert!(!shell_joined_err, "{shell_joined}");
+    let shell_joined = join_one(shell_joined);
     let output = shell_joined["result"]
         .as_str()
         .unwrap_or_else(|| panic!("expected output path: {shell_joined}"));
@@ -3894,7 +3910,7 @@ fn tasks_join_and_stop_refuse_failed_provisional_ended_and_unidentified_callers(
 
     let call_three = |server: &mut McpServer| -> Vec<(&'static str, bool, Option<String>)> {
         let (t, te) = server.answer(1, "tasks", json!({}));
-        let (j, je) = server.answer(2, "join", json!({"id": "shell:never"}));
+        let (j, je) = server.answer(2, "join", json!({"ids": ["shell:never"]}));
         let (s, se) = server.answer(3, "stop", json!({"id": "shell:never"}));
         vec![
             ("tasks", te, t["error"].as_str().map(str::to_owned)),
@@ -4560,7 +4576,7 @@ fn stop_withdraws_the_callers_own_ask_and_join_refuses_it() {
 
     let ask_hint = "end your turn to wait for the user's reply, which arrives as your next prompt; \
                     use `stop` with this id to withdraw the ask";
-    let (join_err, is_error) = server.answer(3, "join", json!({"id": armed_id}));
+    let (join_err, is_error) = server.answer(3, "join", json!({"ids": [armed_id]}));
     assert!(is_error, "{join_err}");
     assert_eq!(join_err["hint"], json!(ask_hint), "{join_err}");
 
@@ -4684,7 +4700,7 @@ fn stop_withdraws_the_callers_own_ask_and_join_refuses_it() {
         (17, "ask:0123abcd"),
         (18, "ask:bad!"),
     ] {
-        let (join_err, is_error) = server.answer(req_id, "join", json!({"id": ask_ref}));
+        let (join_err, is_error) = server.answer(req_id, "join", json!({"ids": [ask_ref]}));
         assert!(is_error, "{ask_ref}: {join_err}");
         assert_eq!(
             join_err["error"],
@@ -6755,10 +6771,10 @@ fn tasks_join_and_stop_act_on_a_wait_by_its_id() {
         "{listed}"
     );
 
-    let (joined, is_error) = server.answer(4, "join", json!({"id": id}));
+    let (joined, is_error) = server.answer(4, "join", json!({"ids": [id]}));
     assert!(!is_error, "{joined}");
     assert_eq!(
-        joined,
+        join_one(joined),
         json!({
             "id": id,
             "status": "running",
@@ -6773,8 +6789,11 @@ fn tasks_join_and_stop_act_on_a_wait_by_its_id() {
     let (again, is_error) = server.answer(7, "stop", json!({"id": id}));
     assert!(!is_error, "{again}");
     assert_eq!(again, json!({"id": id, "status": "ended", "hint": GONE}));
-    let (joined, _) = server.answer(8, "join", json!({"id": id}));
-    assert_eq!(joined, json!({"id": id, "status": "ended", "hint": GONE}));
+    let (joined, _) = server.answer(8, "join", json!({"ids": [id]}));
+    assert_eq!(
+        join_one(joined),
+        json!({"id": id, "status": "ended", "hint": GONE})
+    );
 
     let (failure, is_error) = server.answer(9, "stop", json!({"id": "toolu_01ABC"}));
     assert!(is_error, "{failure}");
@@ -6798,7 +6817,7 @@ fn tasks_join_and_stop_act_on_a_wait_by_its_id() {
         }),
         "an invalid name is refused, not read as gone"
     );
-    let (failure, is_error) = server.answer(10, "join", json!({"id": "subagent:nobody"}));
+    let (failure, is_error) = server.answer(10, "join", json!({"ids": ["subagent:nobody"]}));
     assert!(is_error, "{failure}");
     assert_eq!(
         failure,
@@ -6829,7 +6848,7 @@ fn join_on_a_shell_answers_its_outcome_and_no_message_comes() {
     assert!(!is_error, "{start}");
     let id = start["id"].as_str().unwrap().to_owned();
     let name = id.strip_prefix("shell:").unwrap().to_owned();
-    server.start_call(2, "join", json!({"id": id, "timeout": "60s"}));
+    server.start_call(2, "join", json!({"ids": [id], "timeout": "60s"}));
     let deadline = Instant::now() + REPLY_DEADLINE;
     while crate::common::wait::wait_instances(&env).0[&name]
         .wait_meta
@@ -6846,6 +6865,7 @@ fn join_on_a_shell_answers_its_outcome_and_no_message_comes() {
     std::fs::write(&release, "").unwrap();
     let (joined, is_error) = tool_answer("join", &server.reply(&json!(2)));
     assert!(!is_error, "{joined}");
+    let joined = join_one(joined);
     let output = joined["result"].as_str().expect("the output file");
     assert_eq!(std::fs::read_to_string(output).unwrap(), "joined-marker");
     let detail = joined["detail"].as_str().unwrap();
@@ -6866,15 +6886,16 @@ fn join_on_a_shell_answers_its_outcome_and_no_message_comes() {
     let (mut messages, history) = env.store().list_messages_and_history().unwrap();
     messages.extend(history);
     assert!(messages.is_empty(), "the outcome came twice: {messages:?}");
-    let (again, _) = server.answer(3, "join", json!({"id": id}));
+    let (again, _) = server.answer(3, "join", json!({"ids": [id]}));
     assert_eq!(
-        again, joined,
+        join_one(again),
+        joined,
         "a shell that has exited answers its outcome again"
     );
     let unknown = "shell:shell-never-armed";
-    let (never, _) = server.answer(4, "join", json!({"id": unknown}));
+    let (never, _) = server.answer(4, "join", json!({"ids": [unknown]}));
     assert_eq!(
-        never,
+        join_one(never),
         json!({"id": unknown, "status": "ended", "hint": GONE})
     );
 }
@@ -6985,8 +7006,9 @@ fn a_shell_past_its_timeout_is_killed_whole_and_reads_timed_out() {
         // The fire consumes the row before it appends the history `join` answers from.
         let deadline = Instant::now() + REPLY_DEADLINE;
         let joined = loop {
-            let (joined, is_error) = server.answer(2, "join", json!({"id": id}));
+            let (joined, is_error) = server.answer(2, "join", json!({"ids": [id]}));
             assert!(!is_error, "{joined}");
+            let joined = join_one(joined);
             if joined["status"] != json!("ended") || Instant::now() >= deadline {
                 break joined;
             }
@@ -7247,7 +7269,7 @@ fn a_join_on_a_shell_canceled_under_it_ends_at_once() {
     assert!(!is_error, "{start}");
     let id = start["id"].as_str().unwrap().to_owned();
     let name = id.strip_prefix("shell:").unwrap().to_owned();
-    server.start_call(2, "join", json!({"id": id, "timeout": "50s"}));
+    server.start_call(2, "join", json!({"ids": [id], "timeout": "50s"}));
     let deadline = Instant::now() + REPLY_DEADLINE;
     while crate::common::wait::wait_instances(&env).0[&name]
         .wait_meta
@@ -7267,7 +7289,7 @@ fn a_join_on_a_shell_canceled_under_it_ends_at_once() {
     let (joined, is_error) = tool_answer("join", &server.reply(&json!(2)));
     assert!(!is_error, "{joined}");
     assert_eq!(
-        joined,
+        join_one(joined),
         json!({"id": id, "status": "ended", "hint": "it was canceled before its command exited"}),
     );
     assert!(
@@ -7309,7 +7331,7 @@ fn a_join_on_a_childs_shell_answers_and_leaves_the_childs_message() {
     crate::common::wait::rewrite_loop_instances(&env, |rows: &mut Value| {
         rows[&name]["wait"] = json!({"kind": "claude", "session": "launch-kid", "handle": "@kid"});
     });
-    server.start_call(2, "join", json!({"id": id, "timeout": "60s"}));
+    server.start_call(2, "join", json!({"ids": [id], "timeout": "60s"}));
     std::thread::sleep(Duration::from_millis(500));
     let claim = crate::common::wait::wait_instances(&env).0[&name]
         .wait_meta
@@ -7318,6 +7340,7 @@ fn a_join_on_a_childs_shell_answers_and_leaves_the_childs_message() {
     std::fs::write(&release, "").unwrap();
     let (joined, is_error) = tool_answer("join", &server.reply(&json!(2)));
     assert!(!is_error, "{joined}");
+    let joined = join_one(joined);
     assert_eq!(claim, None, "the parent's join claimed the child's shell");
     let detail = joined["detail"].as_str().unwrap_or_default();
     assert!(
@@ -7555,11 +7578,14 @@ fn join_answers_running_at_its_deadline_then_a_finished_subagents_result() {
     assert!(!is_error, "{listed}");
     assert_eq!(task_ids(&listed), ["subagent:otter"], "{listed}");
     let began = Instant::now();
-    let (joined, is_error) =
-        server.answer(1, "join", json!({"id": "subagent:otter", "timeout": "1s"}));
+    let (joined, is_error) = server.answer(
+        1,
+        "join",
+        json!({"ids": ["subagent:otter"], "timeout": "1s"}),
+    );
     assert!(!is_error, "{joined}");
     assert_eq!(
-        joined,
+        join_one(joined),
         json!({
             "id": "subagent:otter",
             "status": "running",
@@ -7576,11 +7602,14 @@ fn join_answers_running_at_its_deadline_then_a_finished_subagents_result() {
     record.status = RunStatus::Completed;
     record.last_message = Some("all green".to_owned());
     rimz::harness::run::create(&paths, &record).unwrap();
-    let (joined, is_error) =
-        server.answer(2, "join", json!({"id": "subagent:otter", "timeout": "10s"}));
+    let (joined, is_error) = server.answer(
+        2,
+        "join",
+        json!({"ids": ["subagent:otter"], "timeout": "10s"}),
+    );
     assert!(!is_error, "{joined}");
     assert_eq!(
-        joined,
+        join_one(joined),
         json!({"id": "subagent:otter", "status": "done", "result": "all green"})
     );
     kid.kill().unwrap();
@@ -7618,7 +7647,7 @@ fn a_join_cancelled_as_its_run_settles_leaves_the_run_unclaimed() {
     server.initialize();
 
     let id = "subagent:otter";
-    server.start_call(1, "join", json!({"id": id, "timeout": "10s"}));
+    server.start_call(1, "join", json!({"ids": [id], "timeout": "10s"}));
     let mut held = gate.arrive();
     server.send(&json!({
         "jsonrpc": "2.0",
@@ -7632,7 +7661,7 @@ fn a_join_cancelled_as_its_run_settles_leaves_the_run_unclaimed() {
     assert_eq!(joined_at(), None, "a cancelled join claims nothing");
     decided.write_all(&[0]).unwrap();
 
-    server.start_call(3, "join", json!({"id": id, "timeout": "10s"}));
+    server.start_call(3, "join", json!({"ids": [id], "timeout": "10s"}));
     gate.arrive().write_all(&[0]).unwrap();
     let mut decided = gate.arrive();
     assert!(joined_at().is_some(), "an answered join claims the run");
@@ -7640,7 +7669,7 @@ fn a_join_cancelled_as_its_run_settles_leaves_the_run_unclaimed() {
     let (joined, is_error) = tool_answer("join", &server.reply(&json!(3)));
     assert!(!is_error, "{joined}");
     assert_eq!(
-        joined,
+        join_one(joined),
         json!({"id": id, "status": "done", "result": "all green"})
     );
     let (_, lines) = server.close();
@@ -7686,10 +7715,10 @@ fn stop_ends_every_seat_of_a_team_the_caller_launched() {
     let (listed, is_error) = server.answer(10, "tasks", json!({}));
     assert!(!is_error, "{listed}");
     assert_eq!(task_ids(&listed), [id], "{listed}");
-    let (joined, is_error) = server.answer(11, "join", json!({"id": id, "timeout": "1s"}));
+    let (joined, is_error) = server.answer(11, "join", json!({"ids": [id], "timeout": "1s"}));
     assert!(!is_error, "{joined}");
     assert_eq!(
-        joined,
+        join_one(joined),
         json!({
             "id": id,
             "status": "running",
@@ -7699,10 +7728,10 @@ fn stop_ends_every_seat_of_a_team_the_caller_launched() {
     let board = env.project_root.join(".rimz/team/blackboard.md");
     std::fs::create_dir_all(board.parent().unwrap()).unwrap();
     std::fs::write(&board, "# Work\nStage: Done\n\n## Result\nshipped\n").unwrap();
-    let (joined, is_error) = server.answer(12, "join", json!({"id": id, "timeout": "10s"}));
+    let (joined, is_error) = server.answer(12, "join", json!({"ids": [id], "timeout": "10s"}));
     assert!(!is_error, "{joined}");
     assert_eq!(
-        joined,
+        join_one(joined),
         json!({"id": id, "status": "done", "result": "shipped"})
     );
     let (failure, is_error) = server.answer(13, "stop", json!({"id": "team:forge#rival-team"}));
@@ -7823,7 +7852,7 @@ fn stop_answers_an_ended_child_as_a_value_and_refuses_another_agents() {
             "hint": refused_hint,
         })
     );
-    let (join_failure, is_error) = server.answer(5, "join", json!({"id": "agent:far-peer"}));
+    let (join_failure, is_error) = server.answer(5, "join", json!({"ids": ["agent:far-peer"]}));
     assert!(is_error, "{join_failure}");
     assert_eq!(
         join_failure,
@@ -8201,10 +8230,10 @@ fn a_stopped_workflow_run_reads_as_ended_and_settles_as_a_cli_cancel_does() {
     assert_eq!(row["status"], json!("running"), "{listed}");
 
     let began = Instant::now();
-    let (joined, is_error) = server.answer(2, "join", json!({"id": id, "timeout": "1s"}));
+    let (joined, is_error) = server.answer(2, "join", json!({"ids": [id], "timeout": "1s"}));
     assert!(!is_error, "{joined}");
     assert_eq!(
-        joined,
+        join_one(joined),
         json!({
             "id": id,
             "status": "running",
@@ -8227,10 +8256,10 @@ fn a_stopped_workflow_run_reads_as_ended_and_settles_as_a_cli_cancel_does() {
         json!({"state": "canceled"}),
         "{record:#}"
     );
-    let (joined, is_error) = server.answer(4, "join", json!({"id": id}));
+    let (joined, is_error) = server.answer(4, "join", json!({"ids": [id]}));
     assert!(!is_error, "{joined}");
     assert_eq!(
-        joined,
+        join_one(joined),
         json!({"id": id, "status": "done", "detail": "canceled"})
     );
     let (again, _) = server.answer(5, "stop", json!({"id": id}));
@@ -8321,10 +8350,10 @@ fn a_workflow_the_tool_starts_is_listed_joined_and_stopped_by_its_caller() {
     let (listed, is_error) = server.answer(2, "tasks", json!({}));
     assert!(!is_error, "{listed}");
     assert_eq!(task_ids(&listed), [id.as_str()], "{listed}");
-    let (joined, is_error) = server.answer(3, "join", json!({"id": id, "timeout": "1s"}));
+    let (joined, is_error) = server.answer(3, "join", json!({"ids": [id], "timeout": "1s"}));
     assert!(!is_error, "{joined}");
     assert_eq!(
-        joined,
+        join_one(joined),
         json!({
             "id": id,
             "status": "running",
@@ -8374,7 +8403,8 @@ fn a_scripts_schedule_books_as_its_runs_starter() {
         json!({"name": "booker", "args": "scripted", "detach": true}),
     );
     assert!(!is_error, "{start}");
-    let (joined, is_error) = server.answer(3, "join", json!({"id": start["id"], "timeout": "30s"}));
+    let (joined, is_error) =
+        server.answer(3, "join", json!({"ids": [start["id"]], "timeout": "30s"}));
     assert!(!is_error, "{joined}");
     server.close();
     let by_agent = start["id"]
@@ -8531,7 +8561,7 @@ fn workflow_cwd_sets_the_runs_checkout_for_starts_and_bookings_and_refuses_subdi
     );
     assert!(!is_error, "{started}");
     let (joined, is_error) =
-        server.answer(2, "join", json!({"id": started["id"], "timeout": "30s"}));
+        server.answer(2, "join", json!({"ids": [started["id"]], "timeout": "30s"}));
     assert!(!is_error, "{joined}");
     let run_id = started["id"]
         .as_str()
@@ -8581,7 +8611,7 @@ fn workflow_cwd_sets_the_runs_checkout_for_starts_and_bookings_and_refuses_subdi
     );
     assert!(!is_error, "{land}");
     let (land_joined, is_error) =
-        server.answer(5, "join", json!({"id": land["id"], "timeout": "30s"}));
+        server.answer(5, "join", json!({"ids": [land["id"]], "timeout": "30s"}));
     assert!(!is_error, "{land_joined}");
     let land_id = land["id"].as_str().unwrap().trim_start_matches("workflow:");
     let (land_record, _) = run_record(&env, land_id);
@@ -8600,7 +8630,7 @@ fn workflow_cwd_sets_the_runs_checkout_for_starts_and_bookings_and_refuses_subdi
     );
     assert!(!is_error, "{bad_sub}");
     let (bad_sub_joined, is_error) =
-        server.answer(7, "join", json!({"id": bad_sub["id"], "timeout": "30s"}));
+        server.answer(7, "join", json!({"ids": [bad_sub["id"]], "timeout": "30s"}));
     assert!(!is_error, "{bad_sub_joined}");
     let bad_sub_id = bad_sub["id"]
         .as_str()
@@ -8660,7 +8690,7 @@ fn workflow_cwd_sets_the_runs_checkout_for_starts_and_bookings_and_refuses_subdi
     );
     assert!(!is_error, "{cross}");
     let (cross_joined, is_error) =
-        server.answer(11, "join", json!({"id": cross["id"], "timeout": "30s"}));
+        server.answer(11, "join", json!({"ids": [cross["id"]], "timeout": "30s"}));
     assert!(!is_error, "{cross_joined}");
     let cross_id = cross["id"]
         .as_str()
@@ -8732,7 +8762,8 @@ fn a_workflow_an_agent_starts_watches_the_usage_window_of_its_provider() {
     server.initialize();
     let (start, is_error) = server.answer(1, "workflow", json!({"name": "roomy"}));
     assert!(!is_error, "{start}");
-    let (joined, is_error) = server.answer(2, "join", json!({"id": start["id"], "timeout": "30s"}));
+    let (joined, is_error) =
+        server.answer(2, "join", json!({"ids": [start["id"]], "timeout": "30s"}));
     assert!(!is_error, "{joined}");
     let run = start["id"]
         .as_str()
@@ -9453,9 +9484,9 @@ fn stopping_a_schedule_removes_its_booking_and_leaves_its_run_running() {
         json!("schedule:nightly"),
         "{listed}"
     );
-    let (joined, _) = server.answer(2, "join", json!({"id": "schedule:nightly"}));
+    let (joined, _) = server.answer(2, "join", json!({"ids": ["schedule:nightly"]}));
     assert_eq!(
-        joined,
+        join_one(joined),
         json!({
             "id": "schedule:nightly",
             "status": "running",
@@ -9498,9 +9529,9 @@ fn stopping_a_schedule_removes_its_booking_and_leaves_its_run_running() {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
     }
-    let (joined, _) = server.answer(6, "join", json!({"id": "schedule:weekly"}));
+    let (joined, _) = server.answer(6, "join", json!({"ids": ["schedule:weekly"]}));
     assert_eq!(
-        joined,
+        join_one(joined),
         json!({"id": "schedule:weekly", "status": "disabled"})
     );
     let (stopped, _) = server.answer(7, "stop", json!({"id": "schedule:weekly"}));
@@ -9688,7 +9719,7 @@ fn a_cancelled_join_frees_its_call_within_a_poll() {
     server.start_call(
         1,
         "join",
-        json!({"id": format!("workflow:{run}"), "timeout": "9m"}),
+        json!({"ids": [format!("workflow:{run}")], "timeout": "9m"}),
     );
     std::thread::sleep(Duration::from_millis(200));
     builds.record(&env, &builds.second);
@@ -12929,9 +12960,10 @@ fn join_deadline_hint_reflects_whether_a_message_will_reach_the_caller() {
 
     let mut seq = 1;
     let mut check = |id: &str, expects_report: bool| {
-        let (joined, is_error) = server.answer(seq, "join", json!({"id": id, "timeout": "1s"}));
+        let (joined, is_error) = server.answer(seq, "join", json!({"ids": [id], "timeout": "1s"}));
         seq += 1;
         assert!(!is_error, "{id}: {joined}");
+        let joined = join_one(joined);
         assert_eq!(joined["status"], json!("running"), "{id}: {joined}");
         let hint = joined["hint"]
             .as_str()
@@ -13393,36 +13425,36 @@ fn join_parse_and_runtime_errors_carry_wait_reminders() {
 
     let reminder = "reporting starts message you when they finish, so you can keep working or end \
                     your turn instead of calling `join`";
-    let parse_hint = format!("pass `id` from `tasks` to block on one item; {reminder}");
+    let parse_hint = format!("pass `ids` from `tasks` to block on items; {reminder}");
     let bad_id_hint = "an id is a kind (subagent, agent, team, workflow, schedule, shell, watch, \
                        or ask), a colon, and a name, as `tasks` or `ask` gives it; end a task or \
                        subagent your provider started with your provider's own tool";
     let ask_hint = "end your turn to wait for the user's reply, which arrives as your next prompt; \
                     use `stop` with this id to withdraw the ask";
 
-    // Parse errors: `join` missing `id` and unknown field carry the parse hint; `stop` without `id`
-    // carries no hint.
-    let (missing_id, is_error) = server.answer(1, "join", json!({}));
-    assert!(is_error, "{missing_id}");
+    let (missing_ids, is_error) = server.answer(1, "join", json!({}));
+    assert!(is_error, "{missing_ids}");
+    let (empty_ids, is_error) = server.answer(8, "join", json!({"ids": []}));
+    assert!(is_error, "{empty_ids}");
+    let (retired_id, is_error) = server.answer(9, "join", json!({"id": "subagent:x"}));
+    assert!(is_error, "{retired_id}");
     let (unknown_field, is_error) =
-        server.answer(2, "join", json!({"id": "subagent:x", "extra": true}));
+        server.answer(2, "join", json!({"ids": ["subagent:x"], "extra": true}));
     assert!(is_error, "{unknown_field}");
     let (stop_missing_id, is_error) = server.answer(3, "stop", json!({}));
     assert!(is_error, "{stop_missing_id}");
 
-    // Runtime errors: invalid `timeout` (no prior fix hint), bad id format (`TaskKind::parse` fix
-    // hint), `stop` on bad id format (no join reminder), and `join` on `ask:*` (ask hint only).
     let (bad_timeout, is_error) = server.answer(
         4,
         "join",
-        json!({"id": "subagent:nobody", "timeout": "soon"}),
+        json!({"ids": ["subagent:nobody"], "timeout": "soon"}),
     );
     assert!(is_error, "{bad_timeout}");
-    let (join_bad_id, is_error) = server.answer(5, "join", json!({"id": "toolu_01ABC"}));
+    let (join_bad_id, is_error) = server.answer(5, "join", json!({"ids": ["toolu_01ABC"]}));
     assert!(is_error, "{join_bad_id}");
     let (stop_bad_id, is_error) = server.answer(6, "stop", json!({"id": "toolu_01ABC"}));
     assert!(is_error, "{stop_bad_id}");
-    let (join_ask, is_error) = server.answer(7, "join", json!({"id": "ask:0123abcd"}));
+    let (join_ask, is_error) = server.answer(7, "join", json!({"ids": ["ask:0123abcd"]}));
     assert!(is_error, "{join_ask}");
 
     fn row<'a>(
@@ -13436,7 +13468,9 @@ fn join_parse_and_runtime_errors_carry_wait_reminders() {
         )
     }
     let actual = vec![
-        row("join missing id", &missing_id),
+        row("join missing ids", &missing_ids),
+        row("join empty ids", &empty_ids),
+        row("join retired id", &retired_id),
         row("join unknown field", &unknown_field),
         row("stop missing id", &stop_missing_id),
         row("join bad timeout", &bad_timeout),
@@ -13447,13 +13481,23 @@ fn join_parse_and_runtime_errors_carry_wait_reminders() {
     let join_bad_id_hint = format!("{bad_id_hint}; {reminder}");
     let expected = vec![
         (
-            "join missing id",
-            Some("invalid arguments: missing field `id`"),
+            "join missing ids",
+            Some("invalid arguments: missing field `ids`"),
+            Some(parse_hint.as_str()),
+        ),
+        (
+            "join empty ids",
+            Some("invalid arguments: give at least one id"),
+            Some(parse_hint.as_str()),
+        ),
+        (
+            "join retired id",
+            Some("invalid arguments: unknown field `id`, expected `ids` or `timeout`"),
             Some(parse_hint.as_str()),
         ),
         (
             "join unknown field",
-            Some("invalid arguments: unknown field `extra`, expected `id` or `timeout`"),
+            Some("invalid arguments: unknown field `extra`, expected `ids` or `timeout`"),
             Some(parse_hint.as_str()),
         ),
         (
@@ -13646,4 +13690,667 @@ fn step_agent_mcp_schedule_under_machine_workflow_writes_no_booked_tier() {
         !loop_toml.contains("booked-tier"),
         "step-agent MCP schedule must write no booked-tier key: {loop_toml}"
     );
+}
+
+#[test]
+fn join_waits_for_all_ids_in_order_collapses_duplicates_and_reports_partial_deadline() {
+    use rimz::store::run::RunStatus;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    crate::common::wait::register_calling_agent(&env);
+    let kid_done = live_seat(&env, "done-kid", 3, child_of_caller());
+    let done_run = seed_subagent_run(&env, "done-kid");
+    let paths = env.store().paths().clone();
+    let mut record = rimz::harness::run::load(&paths, &done_run).unwrap();
+    record.status = RunStatus::Completed;
+    record.last_message = Some("done-kid result".to_owned());
+    rimz::harness::run::create(&paths, &record).unwrap();
+
+    let kid_busy = live_seat(&env, "busy-kid", 4, child_of_caller());
+    let _busy_run = seed_subagent_run(&env, "busy-kid");
+
+    let wf_done = seed_started_run(
+        &env,
+        "launch-session",
+        json!({
+            "open": {},
+            "ended": {
+                "at": jiff::Timestamp::now(),
+                "ending": {"state": "done", "result": {"ok": true}},
+            },
+        }),
+    );
+    let wf_id = format!("workflow:{wf_done}");
+
+    let mut server = serve_live(&env, &[3, 4]);
+    server.initialize();
+
+    let (sh_done, is_error) =
+        server.answer(1, "shell", json!({"command": "printf shell-ok; exit 0"}));
+    assert!(!is_error, "{sh_done}");
+    let sh_done_id = sh_done["id"].as_str().unwrap().to_owned();
+
+    let (sh_busy, is_error) = server.answer(2, "shell", json!({"command": "sleep 30"}));
+    assert!(!is_error, "{sh_busy}");
+    let sh_busy_id = sh_busy["id"].as_str().unwrap().to_owned();
+    let sh_busy_name = sh_busy_id.strip_prefix("shell:").unwrap().to_owned();
+
+    let (watch, is_error) = server.answer(3, "watch", json!({"when": "pr=merged"}));
+    assert!(!is_error, "{watch}");
+    let watch_id = watch["id"].as_str().unwrap().to_owned();
+
+    let (all_done, is_error) = server.answer(
+        4,
+        "join",
+        json!({
+            "ids": [sh_done_id, wf_id, "subagent:done-kid"],
+            "timeout": "30s",
+        }),
+    );
+    assert!(!is_error, "{all_done}");
+    let rows = all_done["joined"].as_array().expect("joined array");
+    assert_eq!(rows.len(), 3, "{all_done}");
+    assert_eq!(rows[0]["id"], json!(sh_done_id), "{all_done}");
+    assert_eq!(rows[0]["status"], json!("done"), "{all_done}");
+    let out_path = rows[0]["result"].as_str().expect("shell output path");
+    assert_eq!(std::fs::read_to_string(out_path).unwrap(), "shell-ok");
+    assert_eq!(
+        rows[1],
+        json!({"id": wf_id, "status": "done", "result": "{\"ok\":true}"}),
+        "{all_done}"
+    );
+    assert_eq!(
+        rows[2],
+        json!({"id": "subagent:done-kid", "status": "done", "result": "done-kid result"}),
+        "{all_done}"
+    );
+
+    let (deduped, is_error) = server.answer(
+        5,
+        "join",
+        json!({"ids": ["subagent:done-kid", watch_id, "subagent:done-kid", watch_id]}),
+    );
+    assert!(!is_error, "{deduped}");
+    assert_eq!(
+        deduped,
+        json!({
+            "joined": [
+                {"id": "subagent:done-kid", "status": "done", "result": "done-kid result"},
+                {
+                    "id": watch_id,
+                    "status": "running",
+                    "report": "its outcome comes to you as a message; join does not wait for it",
+                },
+            ]
+        })
+    );
+
+    let began = Instant::now();
+    let (partial, is_error) = server.answer(
+        6,
+        "join",
+        json!({
+            "ids": ["subagent:busy-kid", "subagent:done-kid", sh_busy_id],
+            "timeout": "1s",
+        }),
+    );
+    assert!(!is_error, "{partial}");
+    assert!(
+        began.elapsed() >= Duration::from_secs(1) && began.elapsed() < Duration::from_secs(5),
+        "shared 1s deadline elapsed: {:?}",
+        began.elapsed()
+    );
+    let will_report = "a message will reach you when it ends; you can keep working or end your \
+                       turn instead of joining again";
+    assert_eq!(
+        partial,
+        json!({
+            "joined": [
+                {"id": "subagent:busy-kid", "status": "running", "hint": will_report},
+                {"id": "subagent:done-kid", "status": "done", "result": "done-kid result"},
+                {"id": sh_busy_id, "status": "running", "hint": will_report},
+            ]
+        })
+    );
+    assert_eq!(
+        crate::common::wait::wait_instances(&env).0[&sh_busy_name]
+            .wait_meta
+            .as_ref()
+            .and_then(|meta| meta.joined_until),
+        None,
+        "running shell must not stay claimed after join deadline"
+    );
+
+    let _ = server.answer(7, "stop", json!({"id": sh_busy_id}));
+    let _ = server.answer(8, "stop", json!({"id": watch_id}));
+    server.close();
+    for mut seat in [kid_done, kid_busy] {
+        seat.kill().ok();
+        seat.wait().ok();
+    }
+}
+
+#[test]
+fn join_multi_id_stops_early_on_queued_message_and_preserves_done_entries() {
+    use rimz::store::run::RunStatus;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    crate::common::wait::register_calling_agent(&env);
+    let kid_busy = live_seat(&env, "busy-kid", 3, child_of_caller());
+    let _busy_run = seed_subagent_run(&env, "busy-kid");
+    let kid_done = live_seat(&env, "done-kid", 4, child_of_caller());
+    let done_run = seed_subagent_run(&env, "done-kid");
+    let paths = env.store().paths().clone();
+    let mut record = rimz::harness::run::load(&paths, &done_run).unwrap();
+    record.status = RunStatus::Completed;
+    record.last_message = Some("already finished".to_owned());
+    rimz::harness::run::create(&paths, &record).unwrap();
+
+    let mut server = serve_live(&env, &[3, 4]);
+    server.initialize();
+    let (sh_busy, is_error) = server.answer(1, "shell", json!({"command": "sleep 30"}));
+    assert!(!is_error, "{sh_busy}");
+    let sh_busy_id = sh_busy["id"].as_str().unwrap().to_owned();
+    let sh_busy_name = sh_busy_id.strip_prefix("shell:").unwrap().to_owned();
+
+    let caller = env
+        .store()
+        .snapshot_cached()
+        .unwrap()
+        .agents
+        .iter()
+        .find(|agent| agent.launch_id.as_deref() == Some("launch-session"))
+        .cloned()
+        .expect("calling agent card");
+    let message = rimz::store::message::MessageRecord::new(
+        env.workspace_id.clone(),
+        &caller,
+        "stop and read me".to_owned(),
+        rimz::store::message::DeliveryGate::Done,
+    );
+    env.store().queue_message(&message, "rimz-test").unwrap();
+
+    let began = Instant::now();
+    let (joined, is_error) = server.answer(
+        2,
+        "join",
+        json!({
+            "ids": ["subagent:busy-kid", "subagent:done-kid", sh_busy_id],
+            "timeout": "30s",
+        }),
+    );
+    assert!(!is_error, "{joined}");
+    assert!(
+        began.elapsed() < Duration::from_secs(10),
+        "queued message must end join early: {:?}",
+        began.elapsed()
+    );
+    let reason = "1 message from user arrives when you end your turn";
+    assert_eq!(
+        joined,
+        json!({
+            "joined": [
+                {"id": "subagent:busy-kid", "status": "running", "hint": reason},
+                {"id": "subagent:done-kid", "status": "done", "result": "already finished"},
+                {"id": sh_busy_id, "status": "running", "hint": reason},
+            ]
+        })
+    );
+    assert_eq!(
+        crate::common::wait::wait_instances(&env).0[&sh_busy_name]
+            .wait_meta
+            .as_ref()
+            .and_then(|meta| meta.joined_until),
+        None,
+        "running shell must not stay claimed after queued-message stop"
+    );
+
+    let _ = server.answer(3, "stop", json!({"id": sh_busy_id}));
+    server.close();
+    for mut seat in [kid_busy, kid_done] {
+        seat.kill().ok();
+        seat.wait().ok();
+    }
+}
+
+#[test]
+fn join_multi_id_claims_later_shell_before_earlier_id_wait_begins() {
+    use rimz::store::run::RunStatus;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    crate::common::wait::register_calling_agent(&env);
+    let mut kid = live_seat(&env, "slow-kid", 3, child_of_caller());
+    let slow_run = seed_subagent_run(&env, "slow-kid");
+    let mut server = serve_live(&env, &[3]);
+    server.initialize();
+
+    let release = env.home_root.join("release-later-shell");
+    let command = format!(
+        "while [ ! -e {} ]; do sleep 0.05; done; printf claimed-early; exit 3",
+        release.display()
+    );
+    let (sh, is_error) = server.answer(1, "shell", json!({"command": command}));
+    assert!(!is_error, "{sh}");
+    let sh_id = sh["id"].as_str().unwrap().to_owned();
+    let sh_name = sh_id.strip_prefix("shell:").unwrap().to_owned();
+
+    server.start_call(
+        2,
+        "join",
+        json!({"ids": ["subagent:slow-kid", sh_id], "timeout": "60s"}),
+    );
+    let deadline = Instant::now() + REPLY_DEADLINE;
+    while crate::common::wait::wait_instances(&env).0[&sh_name]
+        .wait_meta
+        .as_ref()
+        .and_then(|meta| meta.joined_until)
+        .is_none()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "later shell was not claimed while earlier subagent waited"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    std::fs::write(&release, "").unwrap();
+    wait_for_row_gone(&env, &sh_name);
+
+    let paths = env.store().paths().clone();
+    let mut record = rimz::harness::run::load(&paths, &slow_run).unwrap();
+    record.status = RunStatus::Completed;
+    record.last_message = Some("slow done".to_owned());
+    rimz::harness::run::create(&paths, &record).unwrap();
+
+    let (joined, is_error) = tool_answer("join", &server.reply(&json!(2)));
+    assert!(!is_error, "{joined}");
+    let rows = joined["joined"].as_array().expect("joined array");
+    assert_eq!(rows.len(), 2, "{joined}");
+    assert_eq!(
+        rows[0],
+        json!({"id": "subagent:slow-kid", "status": "done", "result": "slow done"}),
+        "{joined}"
+    );
+    assert_eq!(rows[1]["id"], json!(sh_id), "{joined}");
+    assert_eq!(rows[1]["status"], json!("done"), "{joined}");
+    assert!(
+        rows[1].get("hint").is_none(),
+        "claimed shell must not carry ALSO_SENT hint: {joined}"
+    );
+    let output = rows[1]["result"].as_str().expect("shell output file");
+    assert_eq!(std::fs::read_to_string(output).unwrap(), "claimed-early");
+    assert!(
+        all_messages(&env).is_empty(),
+        "claimed shell must not deliver a duplicate wake message"
+    );
+
+    server.close();
+    kid.kill().ok();
+    kid.wait().ok();
+}
+
+#[test]
+fn join_multi_id_refuses_bad_ids_up_front_before_claiming_any_shell() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    crate::common::wait::register_calling_agent(&env);
+    let mut server = serve_as_agent(&env);
+    server.initialize();
+
+    let (sh, is_error) = server.answer(1, "shell", json!({"command": "sleep 30"}));
+    assert!(!is_error, "{sh}");
+    let sh_id = sh["id"].as_str().unwrap().to_owned();
+    let sh_name = sh_id.strip_prefix("shell:").unwrap().to_owned();
+
+    let claim = || {
+        crate::common::wait::wait_instances(&env).0[&sh_name]
+            .wait_meta
+            .as_ref()
+            .and_then(|meta| meta.joined_until)
+    };
+    let reminder = "reporting starts message you when they finish, so you can keep working or end \
+                    your turn instead of calling `join`";
+    let ask_hint = "end your turn to wait for the user's reply, which arrives as your next prompt; \
+                    use `stop` with this id to withdraw the ask";
+
+    let (mixed_good_bad, is_error) =
+        server.answer(2, "join", json!({"ids": [sh_id, "subagent:nobody"]}));
+    assert!(is_error, "{mixed_good_bad}");
+    assert_eq!(claim(), None, "bad id must refuse before claiming shell");
+    let err = mixed_good_bad["error"].as_str().unwrap();
+    assert!(
+        err.contains("subagent:nobody") && err.contains("no subagent named `nobody`"),
+        "{mixed_good_bad}"
+    );
+    assert!(
+        mixed_good_bad["hint"]
+            .as_str()
+            .is_some_and(|hint| hint.contains(reminder)),
+        "{mixed_good_bad}"
+    );
+
+    let (multi_bad, is_error) = server.answer(
+        3,
+        "join",
+        json!({"ids": ["toolu_01ABC", "subagent:nobody", "ask:0123abcd"]}),
+    );
+    assert!(is_error, "{multi_bad}");
+    assert_eq!(claim(), None);
+    let err = multi_bad["error"].as_str().unwrap();
+    let p_tool = err.find("toolu_01ABC").expect("names first bad id");
+    let p_sub = err.find("subagent:nobody").expect("names second bad id");
+    let p_ask = err.find("ask:0123abcd").expect("names third bad id");
+    assert!(
+        p_tool < p_sub && p_sub < p_ask,
+        "bad ids must be named in input order: {err}"
+    );
+    let hint = multi_bad["hint"].as_str().unwrap();
+    assert!(hint.contains(ask_hint), "{multi_bad}");
+    assert!(hint.contains(reminder), "{multi_bad}");
+
+    let (dup_bad, is_error) = server.answer(
+        4,
+        "join",
+        json!({"ids": ["subagent:alpha", "subagent:beta"]}),
+    );
+    assert!(is_error, "{dup_bad}");
+    let dup_hint = dup_bad["hint"].as_str().unwrap();
+    assert_eq!(
+        dup_hint
+            .matches("`tasks` lists what you started, by id")
+            .count(),
+        1,
+        "distinct hints must appear once: {dup_bad}"
+    );
+
+    let (all_asks, is_error) =
+        server.answer(5, "join", json!({"ids": ["ask:0123abcd", "ask:deadbeef"]}));
+    assert!(is_error, "{all_asks}");
+    assert_eq!(
+        all_asks,
+        json!({
+            "error": "ask:0123abcd: cannot join an ask; ask:deadbeef: cannot join an ask",
+            "hint": ask_hint,
+        })
+    );
+
+    let (good_and_ask, is_error) =
+        server.answer(6, "join", json!({"ids": [sh_id, "ask:0123abcd"]}));
+    assert!(is_error, "{good_and_ask}");
+    assert_eq!(claim(), None, "ask refusal must not claim shell");
+    assert_eq!(
+        good_and_ask,
+        json!({
+            "error": "ask:0123abcd: cannot join an ask",
+            "hint": ask_hint,
+        })
+    );
+
+    let _ = server.answer(7, "stop", json!({"id": sh_id}));
+    server.close();
+}
+
+#[test]
+fn join_multi_id_reporting_peer_finishing_during_earlier_wait_answers_from_run_and_withdraws_report()
+ {
+    use rimz::agents::LifecycleSignal;
+    use rimz::ids::{AgentKind, AgentSessionId};
+    use rimz::store::message::{DeliveryGate, HarnessNotice, MessageRecord, MessageSender};
+    use rimz::store::run::{PeerRun, ReportTo, RunRecord, RunStatus};
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    crate::common::wait::register_calling_agent(&env);
+    session_event(
+        &env,
+        "provider-session",
+        LifecycleSignal::TurnStarted { turn_id: None },
+        "UserPromptSubmit",
+    );
+
+    let mut peer = live_seat(&env, "rep-peer", 4, launched_by("launch-session"));
+    session_event(
+        &env,
+        "rep-peer-session",
+        LifecycleSignal::TurnStarted { turn_id: None },
+        "UserPromptSubmit",
+    );
+    let mut peer_run = RunRecord::new(
+        env.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        rimz::agents::PermissionMode::Auto,
+        "peer work".into(),
+        env.project_root.clone(),
+    );
+    peer_run.launch_id = Some(AgentSessionId::from("launch-rep-peer"));
+    peer_run.agent_id = Some(AgentSessionId::from("rep-peer-session"));
+    peer_run.agent_name = Some("rep-peer".into());
+    peer_run.status = RunStatus::Running;
+    peer_run.report_to = ReportTo::Launcher;
+    peer_run.self_cleanup = false;
+    peer_run.peer = Some(PeerRun {
+        launch_id: AgentSessionId::from("launch-rep-peer"),
+        opened_by: Vec::new(),
+    });
+    let paths = env.store().paths().clone();
+    rimz::harness::run::create(&paths, &peer_run).unwrap();
+
+    let mut server = serve_live(&env, &[4]);
+    server.initialize();
+
+    let release = env.home_root.join("release-peer-gate");
+    let command = format!(
+        "while [ ! -e {} ]; do sleep 0.05; done; printf gate-ok",
+        release.display()
+    );
+    let (sh, is_error) = server.answer(1, "shell", json!({"command": command}));
+    assert!(!is_error, "{sh}");
+    let sh_id = sh["id"].as_str().unwrap().to_owned();
+    let sh_name = sh_id.strip_prefix("shell:").unwrap().to_owned();
+
+    server.start_call(
+        2,
+        "join",
+        json!({"ids": [sh_id, "agent:rep-peer"], "timeout": "30s"}),
+    );
+    let deadline = Instant::now() + REPLY_DEADLINE;
+    while crate::common::wait::wait_instances(&env).0[&sh_name]
+        .wait_meta
+        .as_ref()
+        .and_then(|meta| meta.joined_until)
+        .is_none()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "gate shell was not claimed by join"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    let caller = env
+        .store()
+        .snapshot_cached()
+        .unwrap()
+        .agents
+        .iter()
+        .find(|agent| agent.launch_id.as_deref() == Some("launch-session"))
+        .cloned()
+        .expect("calling agent card");
+    let digest = MessageRecord::new(
+        env.workspace_id.clone(),
+        &caller,
+        "AGENT_REPORT for rep-peer".to_owned(),
+        DeliveryGate::Done,
+    )
+    .with_sender(MessageSender::Harness {
+        notice: HarnessNotice::AgentReport,
+    });
+    let digest_id = digest.message_id.clone();
+    env.store().queue_message(&digest, "rimz-test").unwrap();
+
+    let mut finished_run = rimz::harness::run::load(&paths, &peer_run.run_id).unwrap();
+    finished_run.status = RunStatus::Completed;
+    finished_run.last_message = Some("peer run record answer".to_owned());
+    finished_run.report_message_id = Some(digest_id);
+    rimz::harness::run::create(&paths, &finished_run).unwrap();
+
+    let stop = env.run_hook(
+        "claude",
+        &json!({
+            "hook_event_name": "Stop",
+            "session_id": "rep-peer-session",
+            "last_assistant_message": "transcript text instead of run answer",
+        })
+        .to_string(),
+    );
+    assert!(stop.status.success(), "{stop:?}");
+
+    std::fs::write(&release, "").unwrap();
+    let (joined, is_error) = tool_answer("join", &server.reply(&json!(2)));
+    assert!(!is_error, "{joined}");
+    let rows = joined["joined"].as_array().expect("joined array");
+    assert_eq!(rows.len(), 2, "{joined}");
+    assert_eq!(rows[0]["id"], json!(sh_id), "{joined}");
+    assert_eq!(rows[0]["status"], json!("done"), "{joined}");
+    assert_eq!(
+        rows[1],
+        json!({
+            "id": "agent:rep-peer",
+            "status": "done",
+            "result": "peer run record answer",
+        }),
+        "{joined}"
+    );
+    assert!(
+        rimz::harness::run::load(&paths, &peer_run.run_id)
+            .unwrap()
+            .joined_at
+            .is_some(),
+        "peer run must be marked joined"
+    );
+    assert!(
+        env.store().list_messages().unwrap().is_empty(),
+        "queued AGENT_REPORT digest must be withdrawn once join answers the peer run"
+    );
+
+    server.close();
+    peer.kill().ok();
+    peer.wait().ok();
+}
+
+#[test]
+fn join_multi_id_cancel_delivers_shell_outcome_consumed_under_claim() {
+    use rimz::store::message::{DeliveryGate, HarnessNotice, MessageSender};
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    crate::common::wait::register_calling_agent(&env);
+    let mut kid = live_seat(&env, "slow-kid", 3, child_of_caller());
+    let _slow_run = seed_subagent_run(&env, "slow-kid");
+    let mut server = serve_live(&env, &[3]);
+    server.initialize();
+
+    let release = env.home_root.join("release-cancel-shell");
+    let command = format!(
+        "while [ ! -e {} ]; do sleep 0.05; done; printf cancelled-outcome; exit 2",
+        release.display()
+    );
+    let (sh, is_error) = server.answer(1, "shell", json!({"command": command}));
+    assert!(!is_error, "{sh}");
+    let sh_id = sh["id"].as_str().unwrap().to_owned();
+    let sh_name = sh_id.strip_prefix("shell:").unwrap().to_owned();
+
+    server.start_call(
+        2,
+        "join",
+        json!({"ids": ["subagent:slow-kid", sh_id], "timeout": "60s"}),
+    );
+    let deadline = Instant::now() + REPLY_DEADLINE;
+    while crate::common::wait::wait_instances(&env).0[&sh_name]
+        .wait_meta
+        .as_ref()
+        .and_then(|meta| meta.joined_until)
+        .is_none()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "later shell was not claimed while earlier subagent waited"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    std::fs::write(&release, "").unwrap();
+    wait_for_row_gone(&env, &sh_name);
+    assert!(
+        all_messages(&env).is_empty(),
+        "fire under join claim must hold back the wake message before cancel"
+    );
+
+    server.send(&json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": {"requestId": 2, "reason": "test"},
+    }));
+    assert_eq!(server.request(3, "ping", json!({}))["result"], json!({}));
+
+    let delivery_deadline = Instant::now() + REPLY_DEADLINE;
+    let message = loop {
+        let queued = env.store().list_messages().unwrap();
+        if let Some(msg) = queued.into_iter().next() {
+            break msg;
+        }
+        assert!(
+            Instant::now() < delivery_deadline,
+            "cancelled join must deliver the consumed shell outcome to the caller"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(
+        message.sender,
+        MessageSender::Harness {
+            notice: HarnessNotice::Wait,
+        }
+    );
+    assert!(message.automated);
+    assert_eq!(message.gate, DeliveryGate::Any);
+    assert!(
+        message.text.contains(&sh_id)
+            && message.text.contains("exit 2")
+            && message.text.contains("ended without answering"),
+        "unexpected delivered shell message: {}",
+        message.text
+    );
+    let output_path = env
+        .store()
+        .paths()
+        .out_reader_dir(Some("planner"))
+        .join(format!("{sh_name}.output"));
+    assert!(
+        message.text.contains(&output_path.display().to_string()),
+        "message must carry output path {}: {}",
+        output_path.display(),
+        message.text
+    );
+    assert_eq!(
+        std::fs::read_to_string(&output_path).unwrap(),
+        "cancelled-outcome"
+    );
+    assert_eq!(env.store().list_messages().unwrap().len(), 1);
+
+    let (_, lines) = server.close();
+    assert!(
+        lines.iter().all(|line| !line.contains("\"id\":2,")),
+        "cancelled join must not send a JSON-RPC reply: {lines:?}"
+    );
+    kid.kill().ok();
+    kid.wait().ok();
 }
