@@ -4209,6 +4209,7 @@ fn project_subagent_validation_isolates_machine_definitions_and_legacy_replay() 
             stamped_mode: None,
             stamped_tier: None,
             stamped_middleware: None,
+            stamped_labels: None,
         },
         &launch.profiles,
         None,

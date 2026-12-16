@@ -1200,6 +1200,14 @@ fn adopted_session_applies_model_mode_isolation_without_history_warning() {
     );
     assert_eq!(request.identity.params.mode, Some(PermissionMode::Yolo));
     assert_eq!(request.identity.params.isolation, Some(Isolation::Host));
+    assert!(request.identity.params.labels.is_empty());
+    assert!(
+        ResumeCandidate::from_observation(&observation, None)
+            .expect("candidate")
+            .identity
+            .labels
+            .is_empty()
+    );
     assert_eq!(
         facts,
         Some(ResumeLaunchFacts {
@@ -1548,6 +1556,7 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
             stamped_mode: None,
             stamped_tier: None,
             stamped_middleware: None,
+            stamped_labels: None,
         },
         &restore_ok.profiles,
         None,
@@ -1587,6 +1596,7 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
             stamped_mode: None,
             stamped_tier: None,
             stamped_middleware: None,
+            stamped_labels: None,
         },
         &restore.profiles,
         None,

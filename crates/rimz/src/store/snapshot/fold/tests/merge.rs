@@ -598,6 +598,7 @@ fn launch_and_attach_first_events_reduce_against_the_carried_agent() {
             ),
             tier: None,
             middleware: None,
+            labels: Default::default(),
             mode: None,
             effective_isolation: None,
             agent_id: carried.agent_id.clone(),

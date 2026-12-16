@@ -405,9 +405,14 @@ fn subagent_adoption_strips_root_launch_identity_and_restores_parent_handle() {
     let pane = "tmux:%5";
     let lane =
         crate::ids::Lane::own(crate::ids::LaneHome::Trunk, "/repo").named("dev".parse().unwrap());
+    let parent_labels: std::collections::BTreeSet<String> = ["acct:work", "heavy"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     let mut parent_launch_payload = launch_payload("launch_parent", "coder");
     parent_launch_payload.launch_id = Some("launch_parent".into());
     parent_launch_payload.pane_id = Some(PaneId::parse(pane).unwrap());
+    parent_launch_payload.launch.labels = parent_labels.clone();
     let parent_launch = launch_event("antigravity", parent_launch_payload);
     let parent_start = raw_lifecycle_at(
         "antigravity",
@@ -442,6 +447,7 @@ fn subagent_adoption_strips_root_launch_identity_and_restores_parent_handle() {
             "role": "implementer",
             "team": "core",
             "profile": "default",
+            "labels": ["acct:work", "heavy"],
             "lane": lane,
             "channel": "dev",
             "launch_depth": 1,
@@ -462,6 +468,7 @@ fn subagent_adoption_strips_root_launch_identity_and_restores_parent_handle() {
             "role": "implementer",
             "team": "core",
             "profile": "default",
+            "labels": ["acct:work", "heavy"],
             "lane": lane,
             "channel": "dev",
             "launch_depth": 1,
@@ -482,6 +489,7 @@ fn subagent_adoption_strips_root_launch_identity_and_restores_parent_handle() {
             "role": "implementer",
             "team": "core",
             "profile": "default",
+            "labels": ["acct:work", "heavy"],
             "pane_id": pane,
             "transcript_path": "/tmp/child-b.jsonl",
             "agent_pid": 4242,
@@ -556,6 +564,7 @@ fn subagent_adoption_strips_root_launch_identity_and_restores_parent_handle() {
     assert_eq!(parent.launch_id.as_deref(), Some("launch_parent"));
     assert_eq!(parent.role.as_deref(), Some("implementer"));
     assert_eq!(parent.team.as_deref(), Some("core"));
+    assert_eq!(parent.labels, parent_labels);
     assert_eq!(
         cold_identity.names.get("coder"),
         Some(&(kind.clone(), AgentSessionId::from("parent"))),
@@ -574,6 +583,7 @@ fn subagent_adoption_strips_root_launch_identity_and_restores_parent_handle() {
     assert!(!child_a.launch_bound);
     assert_eq!(child_a.profile, None);
     assert_eq!(child_a.team, None);
+    assert!(child_a.labels.is_empty());
     assert_eq!(child_a.channel, None);
     assert_eq!(child_a.launch_depth, None);
     assert_eq!(
@@ -599,6 +609,7 @@ fn subagent_adoption_strips_root_launch_identity_and_restores_parent_handle() {
     assert_eq!(child_b.role, None);
     assert_eq!(child_b.team, None);
     assert_eq!(child_b.profile, None);
+    assert!(child_b.labels.is_empty());
 }
 
 #[test]

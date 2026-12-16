@@ -2179,6 +2179,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
                     stamped_mode: cell.launch.mode,
                     stamped_tier: cell.launch.tier.as_deref(),
                     stamped_middleware: None,
+                    stamped_labels: None,
                 },
                 &effective.profiles,
                 None,
@@ -2194,6 +2195,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
                     stamped_mode: cell.launch.mode,
                     stamped_tier: cell.launch.tier.as_deref(),
                     stamped_middleware: None,
+                    stamped_labels: None,
                 },
                 &effective.profiles,
                 None,
@@ -2209,6 +2211,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
                     stamped_mode: cell.launch.mode,
                     stamped_tier: cell.launch.tier.as_deref(),
                     stamped_middleware: None,
+                    stamped_labels: None,
                 },
                 &effective.profiles,
                 None,
@@ -2273,6 +2276,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
             stamped_mode: f8_cell.launch.mode,
             stamped_tier: f8_cell.launch.tier.as_deref(),
             stamped_middleware: None,
+            stamped_labels: None,
         },
         &effective.profiles,
         None,
@@ -2295,6 +2299,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
             stamped_mode: f8_cell.launch.mode,
             stamped_tier: None,
             stamped_middleware: None,
+            stamped_labels: None,
         },
         &effective.profiles,
         None,
@@ -2554,6 +2559,7 @@ fn launch_and_replay_engine_matrix_matches_one_chain_rule() {
             stamped_mode: cell.launch.mode,
             stamped_tier: cell.launch.tier.as_deref(),
             stamped_middleware: None,
+            stamped_labels: None,
         };
         let posture = if let Some((team_name, role_name)) = team_role {
             crate::harness::resume::resolve_member_posture(

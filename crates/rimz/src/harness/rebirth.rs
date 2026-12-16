@@ -1380,6 +1380,7 @@ fn plan_recovery(
                 stamped_mode: agent.mode,
                 stamped_tier: agent.tier.as_deref(),
                 stamped_middleware: agent.middleware.as_deref(),
+                stamped_labels: Some(&agent.labels),
             },
             own_profiles,
             fallback,

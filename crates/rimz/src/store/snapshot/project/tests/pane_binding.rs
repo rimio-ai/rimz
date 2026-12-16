@@ -89,6 +89,7 @@ fn picked_session_adopts_new_identity_or_revives_closed_identity() {
         "record": {"model": "saved-model", "effort": "low", "agent": "saved-profile"},
         "tier": {"tier": "junior", "model": "saved-model"},
         "middleware": {"changes": [{"field": "model", "before": null, "after": "saved-model"}]},
+        "labels": ["saved-a", "saved-b"],
         "mode": "ask", "isolation": "scoped"
     }))
     .unwrap();
@@ -97,6 +98,7 @@ fn picked_session_adopts_new_identity_or_revives_closed_identity() {
             "fast": true},
         "tier": {"tier": "senior", "model": "picked-model"},
         "middleware": {"notes": ["picker-note"]},
+        "labels": ["picker-a"],
         "mode": "yolo", "isolation": "host"
     }))
     .unwrap();
@@ -192,6 +194,7 @@ fn picked_session_adopts_new_identity_or_revives_closed_identity() {
             assert_eq!(agent.record, launch.record);
             assert_eq!(agent.tier, launch.tier);
             assert_eq!(agent.middleware, launch.middleware);
+            assert_eq!(agent.labels, launch.labels);
             assert_eq!(agent.mode, launch.mode);
             assert_eq!(agent.isolation, launch.isolation);
             assert_eq!(

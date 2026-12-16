@@ -1,5 +1,6 @@
 //! Event envelope appended to `events.log.jsonl`.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
@@ -59,7 +60,7 @@ macro_rules! lifetime_fields {
 lifetime_fields!(
     transcript_path; account_key;
     role, team, loop_task, loop_booked_by, loop_on, loop_fire, report_to, automation, channel, lane, profile, login,
-    tier, middleware, record, checkout, add_dirs, untrusted_checkout
+    tier, middleware, labels, record, checkout, add_dirs, untrusted_checkout
 );
 
 pub(crate) const MAX_SIGNAL_NAME_BYTES: usize = 64;
@@ -253,6 +254,8 @@ pub struct AgentAttachPayload {
     pub tier: Option<crate::agents::TierStamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub middleware: Option<crate::agents::MiddlewareStamp>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub labels: BTreeSet<String>,
     /// The requested permission mode after the kind's mapping, not the provider's granted mode.
     /// `None` means unknown: a legacy launch, a kind without a default, or raw permission flags.
     #[serde(flatten, with = "crate::agents::definition::durable_opt_mode")]

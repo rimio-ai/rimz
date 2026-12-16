@@ -7,7 +7,7 @@
 //! payload-overrides-transcript pattern for the context gauge — so the
 //! per-adapter code carries only its provider-specific mapping.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -468,6 +468,8 @@ pub struct LaunchParams {
     pub tier: Option<Box<TierStamp>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub middleware: Option<Box<MiddlewareStamp>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub labels: BTreeSet<String>,
     /// Parent launch id for a pane-backed `rimz subagents` child.
     ///
     /// Fall back to the parent session id when no launch id exists.

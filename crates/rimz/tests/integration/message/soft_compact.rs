@@ -2270,6 +2270,7 @@ fn ceiling_compact_helper_hard_compacts_only_while_its_premise_holds_and_records
                     }),
                     tier: None,
                     middleware: None,
+                    labels: Default::default(),
                     mode: None,
                     agent_id: fixture.request.agent_id.clone(),
                     isolation: None,

@@ -146,6 +146,7 @@ fn recordless_resume_attach_preserves_mode_and_profile_replay() {
             stamped_mode: row.mode,
             stamped_tier: row.tier.as_deref(),
             stamped_middleware: row.middleware.as_deref(),
+            stamped_labels: Some(&row.labels),
         },
         &profiles,
         None,
@@ -280,6 +281,7 @@ fn bare_fallback_wrapper_attach_preserves_recorded_code_mode_across_resumes() {
             stamped_mode: row.mode,
             stamped_tier: row.tier.as_deref(),
             stamped_middleware: row.middleware.as_deref(),
+            stamped_labels: Some(&row.labels),
         },
         &rimz::config::ProfilesConfig::default(),
         None,
@@ -431,6 +433,7 @@ fn keyless_record_stays_keyless_across_wrapper_attach_and_profile_revert() {
                 stamped_mode: row.mode,
                 stamped_tier: row.tier.as_deref(),
                 stamped_middleware: row.middleware.as_deref(),
+                stamped_labels: Some(&row.labels),
             },
             &profiles_on,
             None,
@@ -6792,9 +6795,14 @@ mod agent_ref {
             }],
             vec!["prior".to_owned()],
         );
+        let prior_labels: std::collections::BTreeSet<String> = ["acct:work", "heavy"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         let initial_params = || LaunchParams {
             profile: Some("worker".to_owned()),
             middleware: Some(Box::new(prior_stamp.clone())),
+            labels: prior_labels.clone(),
             record: Some(Box::new(rimz::agents::LaunchRecord {
                 model: Some("claude-opus-4-6".to_owned()),
                 ..Default::default()
@@ -6832,20 +6840,19 @@ mod agent_ref {
             "{}",
             String::from_utf8_lossy(&plain_out.stderr)
         );
+        let plain_req = split_request(&plain_fixture);
         assert_eq!(
-            split_request(&plain_fixture)
-                .identity
-                .params
-                .middleware
-                .as_deref(),
+            plain_req.identity.params.middleware.as_deref(),
             Some(&prior_stamp)
         );
+        assert_eq!(plain_req.identity.params.labels, prior_labels);
         let plain_rows = plain_fixture.env.store().audit_rows().unwrap();
         let plain_replacement = plain_rows
             .iter()
             .find(|row| row.launch_id.as_deref() == Some("saved-launch") && row.epoch == 1)
             .expect("plain molt replacement row");
         assert_eq!(plain_replacement.middleware.as_deref(), Some(&prior_stamp));
+        assert_eq!(plain_replacement.labels, prior_labels);
         assert!(
             !rimz::harness::assist_log::recent(&plain_fixture.env.rimz_home().join("logs"), None)
                 .iter()
@@ -6880,6 +6887,7 @@ mod agent_ref {
         let replacement_req = split_request(&override_fixture);
         assert!(replacement_req.identity.params.record.is_some());
         assert!(replacement_req.identity.params.middleware.is_none());
+        assert!(replacement_req.identity.params.labels.is_empty());
         let workspace = override_fixture
             .env
             .resolve_workspace(&override_fixture.env.project_root);
@@ -6890,6 +6898,7 @@ mod agent_ref {
             .find(|row| row.launch_id.as_deref() == Some("saved-launch") && row.epoch == 1)
             .expect("override molt replacement row");
         assert!(bound.middleware.is_none());
+        assert!(bound.labels.is_empty());
 
         let attached_pane = rimz::ids::PaneId::from_parts(rimz::MuxName::Zellij, "terminal_9999");
         let real_session = rimz::ids::AgentSessionId::from("molt-replacement-session");
@@ -6934,6 +6943,7 @@ mod agent_ref {
             .find(|row| row.agent_id == real_session)
             .expect("attached replacement row");
         assert!(attached_row.middleware.is_none());
+        assert!(attached_row.labels.is_empty());
         assert!(
             !rimz::harness::assist_log::recent(
                 &override_fixture.env.rimz_home().join("logs"),

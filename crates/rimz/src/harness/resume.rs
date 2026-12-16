@@ -603,6 +603,7 @@ impl ResumePosture {
                     replay.and_then(|replay| replay.discarded_legacy_agent);
                 let mut launch = bare_posture(request.stamped_mode, request.kind);
                 launch.middleware = request.stamped_middleware.cloned().map(Box::new);
+                launch.labels = request.stamped_labels.cloned().unwrap_or_default();
                 if let Some(harness) = effective_harness {
                     harness.apply_variant_args(&mut launch.args);
                 }
@@ -766,6 +767,7 @@ pub struct PostureRequest<'a> {
     pub stamped_mode: Option<PermissionMode>,
     pub stamped_tier: Option<&'a crate::agents::TierStamp>,
     pub stamped_middleware: Option<&'a crate::agents::MiddlewareStamp>,
+    pub stamped_labels: Option<&'a BTreeSet<String>>,
 }
 
 /// Resolve a stored profile name back into the posture it launches with.
@@ -904,6 +906,7 @@ pub fn check_recorded_seat_config(
     let stamped_mode = agent.and_then(|row| row.mode);
     let stamped_tier = agent.and_then(|row| row.tier.as_deref());
     let stamped_middleware = agent.and_then(|row| row.middleware.as_deref());
+    let stamped_labels = agent.map(|row| &row.labels);
     let solo_profile_ok = |profile: &str| {
         if effective.has_profile_failure(profile) {
             return false;
@@ -922,6 +925,7 @@ pub fn check_recorded_seat_config(
                 stamped_mode,
                 stamped_tier,
                 stamped_middleware,
+                stamped_labels,
             },
             own_profiles,
             fallback,
@@ -961,6 +965,7 @@ pub fn check_recorded_seat_config(
                         stamped_mode,
                         stamped_tier,
                         stamped_middleware,
+                        stamped_labels,
                     },
                     own_profiles,
                     fallback,
@@ -1057,6 +1062,7 @@ fn resolve_posture_with_role(
     if request.profile.is_none() && request.record.is_none() {
         let mut posture = bare_posture(request.stamped_mode, request.kind);
         posture.middleware = request.stamped_middleware.cloned().map(Box::new);
+        posture.labels = request.stamped_labels.cloned().unwrap_or_default();
         if let Some(harness) = effective_harness {
             if let Some(reason) =
                 crate::config::engine::cross_kind_resume(request.kind.as_str(), harness)
@@ -1144,6 +1150,7 @@ fn resolve_posture_with_role(
         cell.tier_passes.clear();
     }
     cell.launch.middleware = request.stamped_middleware.cloned().map(Box::new);
+    cell.launch.labels = request.stamped_labels.cloned().unwrap_or_default();
     if let Some(record) = request.record {
         let mut record = record.clone();
         record.harness = effective_harness.map(|rt| rt.name().to_owned());
@@ -1834,6 +1841,7 @@ impl ResumeCandidate {
                 untrusted_checkout: false,
                 tier: None,
                 middleware: None,
+                labels: BTreeSet::new(),
                 loop_fire: None,
                 loop_booked_by: Vec::new(),
                 loop_on: None,
@@ -1875,24 +1883,34 @@ impl ResumeCandidate {
 /// newest merged cluster is the last concurrent working set; older disjoint
 /// clusters are returned separately so callers can report what stayed closed.
 fn concurrent_session_set(
-    mut observations: Vec<LocalSessionObservation>,
+    observations: Vec<LocalSessionObservation>,
 ) -> (Vec<LocalSessionObservation>, Vec<LocalSessionObservation>) {
-    observations.sort_by(|left, right| {
+    concurrent_session_set_by(observations, |observation| observation)
+}
+
+fn concurrent_session_set_by<T>(
+    mut items: Vec<T>,
+    observation: impl Fn(&T) -> &LocalSessionObservation,
+) -> (Vec<T>, Vec<T>) {
+    items.sort_by(|left, right| {
+        let left = observation(left);
+        let right = observation(right);
         left.created_at
             .cmp(&right.created_at)
             .then_with(|| left.kind.cmp(&right.kind))
             .then_with(|| left.session_id.cmp(&right.session_id))
     });
-    let mut clusters: Vec<(Timestamp, Vec<LocalSessionObservation>)> = Vec::new();
-    for observation in observations {
-        let end = observation.last_activity.max(observation.created_at);
+    let mut clusters: Vec<(Timestamp, Vec<T>)> = Vec::new();
+    for item in items {
+        let obs = observation(&item);
+        let end = obs.last_activity.max(obs.created_at);
         if let Some((cluster_end, members)) = clusters.last_mut()
-            && observation.created_at <= *cluster_end
+            && obs.created_at <= *cluster_end
         {
             *cluster_end = (*cluster_end).max(end);
-            members.push(observation);
+            members.push(item);
         } else {
-            clusters.push((end, vec![observation]));
+            clusters.push((end, vec![item]));
         }
     }
     let Some(selected) = clusters
@@ -1908,7 +1926,9 @@ fn concurrent_session_set(
         .into_iter()
         .flat_map(|(_, members)| members)
         .collect::<Vec<_>>();
-    let newest_first = |left: &LocalSessionObservation, right: &LocalSessionObservation| {
+    let newest_first = |left: &T, right: &T| {
+        let left = observation(left);
+        let right = observation(right);
         right
             .last_activity
             .cmp(&left.last_activity)
@@ -2283,24 +2303,24 @@ fn without_recorded_children(
 /// recorded root refuses with [`LaneResumeError::AccountUnavailable`], and a
 /// declared root on another account is dropped so discovery never launches it on
 /// the room's account.
-fn filter_discovered_recorded_roots(
-    closed: &[AgentState],
+fn filter_discovered_recorded_roots<'a>(
+    closed: &'a [AgentState],
     observations: Vec<LocalSessionObservation>,
     accounts: &AccountsConfig,
-) -> Result<Vec<LocalSessionObservation>, LaneResumeError> {
+) -> Result<Vec<(LocalSessionObservation, Option<&'a AgentState>)>, LaneResumeError> {
     let mut kept = Vec::with_capacity(observations.len());
     for observation in observations {
         let Some(recorded) = closed.iter().find(|agent| {
             agent.kind == observation.kind && agent.agent_id == observation.session_id
         }) else {
-            kept.push(observation);
+            kept.push((observation, None));
             continue;
         };
         let login = relaunch_login(recorded, None, true, accounts)
             .map_err(LaneResumeError::AccountUnavailable)?;
         let observed = observation.login.clone().unwrap_or_default();
         if observed == *login.name() {
-            kept.push(observation);
+            kept.push((observation, Some(recorded)));
         }
     }
     Ok(kept)
@@ -2321,11 +2341,22 @@ fn plan_discovered_lane(
             scope: lane.display.clone(),
         });
     }
-    let (resume, discovery_skipped) = concurrent_session_set(observations);
+    let (resume, discovery_skipped) =
+        concurrent_session_set_by(observations, |(observation, _)| observation);
+    let discovery_skipped = discovery_skipped
+        .into_iter()
+        .map(|(observation, _)| observation)
+        .collect();
     let project_root = Some(request.project_root);
     let candidates = resume
         .iter()
-        .filter_map(|observation| ResumeCandidate::from_observation(observation, project_root))
+        .filter_map(|(observation, recorded)| {
+            let mut candidate = ResumeCandidate::from_observation(observation, project_root)?;
+            if let Some(recorded) = recorded {
+                candidate.identity.labels.clone_from(&recorded.labels);
+            }
+            Some(candidate)
+        })
         .collect::<Vec<_>>();
     let (flat, _, _) = plan_resume_candidates_detailed(
         candidates,
@@ -2342,11 +2373,11 @@ fn plan_discovered_lane(
     }
     let discovered_logins = resume
         .iter()
-        .filter(|observation| {
+        .filter(|(observation, _)| {
             flat.resumed
                 .contains(&(observation.kind.clone(), observation.session_id.clone()))
         })
-        .map(|observation| (observation.kind.clone(), observation.login.clone()))
+        .map(|(observation, _)| (observation.kind.clone(), observation.login.clone()))
         .collect();
     let mut recovery = RecoveryPlan::new(TeamRestorePlan::default(), flat);
     recovery.sort_by_freshness();
@@ -3456,6 +3487,7 @@ fn plan_resume_candidates_detailed<'a>(
             stamped_mode: candidate.stamped_mode,
             stamped_tier: candidate.identity.tier.as_deref(),
             stamped_middleware: candidate.identity.middleware.as_deref(),
+            stamped_labels: Some(&candidate.identity.labels),
         };
         let seat_login = candidate.identity.login.clone().unwrap_or_default();
         let single_harness = single
@@ -4108,6 +4140,7 @@ pub fn restore_routed_cells(
                 stamped_mode: agent.mode,
                 stamped_tier: agent.tier.as_deref(),
                 stamped_middleware: agent.middleware.as_deref(),
+                stamped_labels: Some(&agent.labels),
             },
             CohortSeed::Fresh => PostureRequest {
                 record: None,
@@ -4116,6 +4149,7 @@ pub fn restore_routed_cells(
                 stamped_mode: cell.launch.mode,
                 stamped_tier: None,
                 stamped_middleware: None,
+                stamped_labels: None,
             },
         };
         match seed {
@@ -4239,6 +4273,7 @@ fn restore_resume_cell(
         let mut posture = ResumeLaunchPosture::from(&*cell);
         if is_resume {
             posture.middleware = request.stamped_middleware.cloned().map(Box::new);
+            posture.labels = request.stamped_labels.cloned().unwrap_or_default();
         }
         if let Some(harness) = explicit_harness {
             harness.apply_variant_args(&mut posture.args);
@@ -4347,6 +4382,7 @@ fn restore_resume_cell(
     cell.launch.mode = posture.mode;
     cell.launch.tier = posture.tier;
     cell.launch.middleware = posture.middleware;
+    cell.launch.labels = posture.labels;
     cell.tier_passes.clear();
     cell.launch.record = posture.record;
     let mut warnings = Vec::new();

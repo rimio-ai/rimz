@@ -1114,6 +1114,9 @@ impl Store {
                     record: launch.and_then(|launch| launch.record.as_deref().cloned()),
                     tier: launch.and_then(|launch| launch.tier.as_deref().cloned()),
                     middleware: launch.and_then(|launch| launch.middleware.as_deref().cloned()),
+                    labels: launch
+                        .map(|launch| launch.labels.clone())
+                        .unwrap_or_default(),
                     mode: launch.and_then(|launch| launch.mode),
                     agent_id: agent_id.clone(),
                     isolation,

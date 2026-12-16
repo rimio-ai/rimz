@@ -2359,6 +2359,10 @@ fn cell_posture_projection_covers_every_agent_cell_field() {
             effort: Some("high".to_owned()),
             budget: Some("$10".to_owned()),
             code_mode: Some(true),
+            labels: ["heavy", "acct:work"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
             ..Default::default()
         },
     };
@@ -2399,6 +2403,7 @@ fn cell_posture_projection_covers_every_agent_cell_field() {
             record: None,
             tier: None,
             middleware: None,
+            labels: launch.labels.clone(),
             isolation_default,
             isolation: launch.isolation,
             args,
@@ -2424,6 +2429,13 @@ fn cell_posture_projection_covers_every_agent_cell_field() {
             discarded_legacy_agent,
             degraded_to_bare,
         }
+    );
+    assert_eq!(
+        ResumeLaunchPosture::from(&cell)
+            .into_cell(cell.kind.clone(), None)
+            .launch
+            .labels,
+        launch.labels,
     );
     for skills in [None, Some(Vec::new())] {
         cell.skills.clone_from(&skills);
@@ -5923,8 +5935,14 @@ fn resume_command_can_return_to_the_existing_shell() {
     let root = Path::new("/code/project");
     let runtime =
         RuntimePaths::under(crate::WorkspaceId::from_project_root(root), dir.path()).unwrap();
-    let agent = crate::testkit::agent_state("codex", "saved", Timestamp::UNIX_EPOCH);
+    let mut agent = crate::testkit::agent_state("codex", "saved", Timestamp::UNIX_EPOCH);
+    let expected_labels: std::collections::BTreeSet<String> = ["acct:work", "heavy"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    agent.labels = expected_labels.clone();
     let posture = ResumeLaunchPosture {
+        labels: expected_labels.clone(),
         record: Some(Box::new(
             serde_json::from_value(serde_json::json!({
                 "model": null, "effort": null, "agent": null,
@@ -5934,18 +5952,22 @@ fn resume_command_can_return_to_the_existing_shell() {
         )),
         ..Default::default()
     };
+    let identity = ResumeLaunchIdentity::from(&agent);
+    assert_eq!(identity.labels, expected_labels);
     let argv = resume_command(
         Path::new("/bin/rimz"),
         &runtime,
-        &ResumeLaunchIdentity::from(&agent),
+        &identity,
         &posture,
         false,
         None,
     )
     .unwrap();
-    assert!(!exec_request(&argv).close_pane_on_exit);
+    let decoded = exec_request(&argv);
+    assert!(!decoded.close_pane_on_exit);
+    assert_eq!(decoded.identity.params.labels, expected_labels);
     assert_eq!(
-        exec_request(&argv).reminder_section,
+        decoded.reminder_section,
         Some(crate::harness::launch::ReminderSection::Loop(
             "The original loop fire".into()
         ))

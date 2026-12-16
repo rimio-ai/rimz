@@ -110,6 +110,10 @@ fn projected_lifecycle_events_preserve_schema_owned_lifetime_fields() {
                 .named("store".parse().unwrap()),
         ),
         profile: Some("codex-coder".to_owned()),
+        labels: ["heavy", "acct:work"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         ..LaunchParams::default()
     };
     let start =
@@ -138,6 +142,13 @@ fn projected_lifecycle_events_preserve_schema_owned_lifetime_fields() {
     assert_eq!(agent.team.as_deref(), Some("forge"));
     assert_eq!(agent.channel.as_deref(), Some("store"));
     assert_eq!(agent.profile.as_deref(), Some("codex-coder"));
+    assert_eq!(
+        agent.labels,
+        ["acct:work", "heavy"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    );
 }
 
 #[test]
