@@ -1196,7 +1196,7 @@ Every notice sits in one `⚠` group on the footer line, between the stall badge
 | `1 setting skipped`, `2 settings skipped` | `1 skipped`, `2 skipped` | dim | the room opened with configuration warnings | `Esc` (per view) or clean start/attach | [Settings skipped](../guide/troubleshooting.md#settings-skipped) |
 | `sidebar degraded 8s: <reason>` | `degraded 8s`, `degraded`, `⚠` | red, bold | consecutive snapshot reads failed; replaces the normal footer line | next good read or `Esc` | [The "sidebar degraded" alert](../guide/troubleshooting.md#the-sidebar-degraded-alert) |
 
-Automated starts that wait on a fix emit one chip per cause: `low disk` or `limit check`, plus `capacity check` when a held step carries a `check_failed` record an older RimZ wrote (no start raises it, and the held step replaces it on its next admission retry). Only workflow steps in this room waiting on capacity count. Self-clearing holds add no chip; inspect them with `rimz loop list` or `rimz workflow list`.
+Automated starts that wait on a fix emit one chip per cause: `low disk` or `limit check`, plus `capacity check` when a held step carries a `check_failed` record an older RimZ wrote (no start raises it, and the held step replaces it on its next admission retry). Only workflow steps in this room waiting on capacity count. Self-clearing holds add no chip; inspect them with `rimz loop show <name>`, `rimz loop list --json`, or `rimz workflow list`.
 
 ```
  ⚠ 4 starts held: capacity check · start held: low disk · 2 starts held: limit check               ? for help
