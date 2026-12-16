@@ -730,6 +730,7 @@ fn evaluate_override_molt(
             handle: mut replacement,
             change_notice,
             stamp,
+            labels,
         },
         _waited,
     ) = refill::run_off_kernel_chain(&start, &mut Reported(report), |attempt| {
@@ -747,6 +748,7 @@ fn evaluate_override_molt(
     })
     .map_err(MoltErr::other)?;
     replacement.posture.launch.middleware = stamp;
+    replacement.posture.launch.labels = labels;
     if let Some(notice) = change_notice {
         report(notice)?;
     }

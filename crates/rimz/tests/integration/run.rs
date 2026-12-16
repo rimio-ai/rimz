@@ -4954,6 +4954,64 @@ fn supervised_retry_does_not_rerun_middleware() {
 
 #[cfg(unix)]
 #[test]
+fn supervised_run_writes_middleware_labels_without_stamp_or_assist() {
+    let env = Env::new();
+    if !init_git_repo(&env.project_root) {
+        crate::common::skip("git unavailable");
+        return;
+    }
+    let mw_dir = env.rimz_home().join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    std::fs::write(
+        mw_dir.join("tag.js"),
+        "export default (req, _ctx, next) => label(label(next(req), 'heavy'), 'acct:work');\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['tag']\n",
+    )
+    .unwrap();
+    let store = env.store();
+    let mut child = spawn_retrying_print(&env, "label-mw", false, "do task", &[]);
+
+    let mut run = wait_for_run_count(&store, &mut child, 1)
+        .pop()
+        .expect("supervised run");
+    let rows = store.audit_rows().unwrap();
+    let expected: std::collections::BTreeSet<String> = ["acct:work", "heavy"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let launched = rows
+        .iter()
+        .find(|row| row.kind.as_str() == "codex")
+        .expect("supervised launched row");
+    assert_eq!(launched.labels, expected);
+    assert!(launched.middleware.is_none());
+
+    run.status = RunStatus::Completed;
+    run.last_message = Some("done".to_owned());
+    finish_run(&store, &mut run);
+    let out = child.wait_with_output().expect("wait supervised print");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "done\n");
+    assert!(
+        rimz::harness::assist_log::recent(&env.rimz_home().join("logs"), None)
+            .iter()
+            .all(|entry| !matches!(
+                entry.assist,
+                rimz::harness::assist_log::Assist::MiddlewareChange { .. }
+            ))
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn oversized_retry_prompt_refuses_before_creating_another_run() {
     let env = Env::new();
     let store = env.store();

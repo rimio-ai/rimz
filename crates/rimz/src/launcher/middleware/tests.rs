@@ -411,6 +411,18 @@ fn seat_ctx_builder_populates_seats_and_updates_plans() {
     assert_eq!(ctx1["seat"]["source"]["kind"], "claude");
     assert_eq!(ctx1["seat"]["source"]["account"], "work");
     assert_eq!(ctx1["seat"]["source"]["profile"], "worker");
+    assert_eq!(ctx1["seat"]["source"]["labels"], serde_json::json!([]));
+
+    source_agent.labels = ["heavy", "acct:work"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let labeled_source = seat_source_context(&source_agent, std::slice::from_ref(&source_agent));
+    let ctx2 = builder.seat_ctx(1, Some("worker"), None, Some(&labeled_source));
+    assert_eq!(
+        ctx2["seat"]["source"]["labels"],
+        serde_json::json!(["acct:work", "heavy"])
+    );
 }
 
 #[test]
@@ -561,6 +573,44 @@ fn evaluate_seat_builds_middleware_stamp_for_edits_and_notes() {
             "notes": ["moved to sonnet"]
         })
     );
+
+    let label_only = write_mw(
+        "label_only",
+        "export default (req, _ctx, next) => label(label(next(req), 'heavy'), 'acct:work');\n",
+    );
+    let SeatEvalOutcome::Accepted {
+        stamp,
+        labels,
+        plan_json,
+        ..
+    } = evaluate_seat(&label_only, "worker", &base, &ctx, None, resolve)
+        .result
+        .unwrap()
+    else {
+        panic!("expected accepted outcome");
+    };
+    assert!(stamp.is_none(), "label-only seat must not be stamped");
+    assert_eq!(
+        labels,
+        ["acct:work", "heavy"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    );
+    assert_eq!(
+        plan_json["labels"],
+        serde_json::json!(["acct:work", "heavy"])
+    );
+
+    let SeatEvalOutcome::Accepted { stamp, labels, .. } =
+        evaluate_seat(&Chain::empty(), "worker", &base, &ctx, None, resolve)
+            .result
+            .unwrap()
+    else {
+        panic!("expected empty-chain accepted outcome");
+    };
+    assert!(stamp.is_none());
+    assert!(labels.is_empty());
 }
 
 #[test]
@@ -1745,6 +1795,10 @@ fn ctx_agents_exposes_list_json_rows_without_content_fields() {
     root_agent.worktree_path = Some(project_root.to_string_lossy().into_owned());
     root_agent.worktree_branch = Some("feat/mw-ctx".to_owned());
     root_agent.budget = Some("10/day".to_owned());
+    root_agent.labels = ["heavy", "acct:work"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     root_agent.pane = Some(pane_ref.clone());
     root_agent.launch_warnings = vec!["secret warning".to_owned()];
     root_agent.background_shells = vec![crate::agents::BackgroundShell {
@@ -1877,6 +1931,12 @@ fn ctx_agents_exposes_list_json_rows_without_content_fields() {
             }
             if (!Object.isFrozen(a.model_detail) || a.model_detail.id !== "claude-opus-4-6" || a.model_detail.effort !== "high") {
                 throw new Error("unexpected model_detail: " + JSON.stringify(a.model_detail));
+            }
+            if (!Array.isArray(a.labels) || !Object.isFrozen(a.labels) || JSON.stringify(a.labels) !== JSON.stringify(["acct:work", "heavy"])) {
+                throw new Error("expected frozen labels on bright-fox: " + JSON.stringify(a.labels));
+            }
+            if ("labels" in other) {
+                throw new Error("unlabeled agent must omit labels field: " + JSON.stringify(other));
             }
             if (!Object.isFrozen(a.context) || a.context.compactions !== 0 || a.context.compacting !== false) {
                 throw new Error("unexpected context: " + JSON.stringify(a.context));
@@ -2541,6 +2601,7 @@ fn machine_log_records_every_trigger_outcome_skips_quiet_accept_and_unchanged_re
             request: SeatRequest::for_profile("claude"),
             fields: plan_fields_with_posture(Some("ask"), "host"),
             notes: vec!["rerouted".to_owned()],
+            labels: Default::default(),
         })
     };
 
@@ -2832,6 +2893,7 @@ fn machine_log_records_every_trigger_outcome_skips_quiet_accept_and_unchanged_re
                             request: SeatRequest::for_profile("claude"),
                             fields: plan_fields_with_posture(Some("ask"), "host"),
                             notes: (0..64).map(|n| format!("note-{n}-{wide}")).collect(),
+                            labels: Default::default(),
                         }),
                     },
                     returned: id == 100,
@@ -2960,6 +3022,7 @@ fn machine_log_records_every_trigger_outcome_skips_quiet_accept_and_unchanged_re
                     request: huge_req,
                     fields: huge_plan_fields,
                     notes: Vec::new(),
+                    labels: Default::default(),
                 }),
             },
             logs: Vec::new(),
@@ -3772,4 +3835,136 @@ fn middleware_parses_exposed_timestamps_at_nanosecond_precision() {
             Err(err) => panic!("{label}: failed to parse exposed timestamps: {err}"),
         }
     }
+}
+
+#[test]
+fn machine_log_caps_trace_plan_labels_at_32_and_skips_quiet_label_only_accept() {
+    use crate::harness::middleware::{LogEntry, TraceMiddleware, TraceOutcome, TracePlan};
+
+    let dir = tempfile::tempdir().unwrap();
+    let log_file = dir.path().join("middleware.log.jsonl");
+    let project_root = dir.path().join("repo");
+    let workspace_id = crate::ids::WorkspaceId::from_project_root(&project_root);
+    let at = jiff::Timestamp::from_millisecond(1_760_000_000_000).unwrap();
+    let mw_file = dir.path().join("label.js");
+
+    let mut logger =
+        AttemptMiddlewareLogger::new(workspace_id.clone(), project_root.clone(), "typed", None)
+            .with_path(log_file.clone());
+
+    let many_labels: BTreeSet<String> = (0..40).map(|idx| format!("lbl-{idx:02}")).collect();
+    let base_chain = vec![TraceMiddleware {
+        stem: "label".to_owned(),
+        file: mw_file.clone(),
+    }];
+
+    let quiet_labeled = EvalTrace {
+        chain: base_chain.clone(),
+        next_calls: Vec::new(),
+        result: TraceOutcome::Plan {
+            plan: Box::new(TracePlan {
+                request: SeatRequest::for_profile("claude"),
+                fields: plan_fields_with_posture(Some("ask"), "host"),
+                notes: Vec::new(),
+                labels: ["acct:work", "heavy"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            }),
+        },
+        logs: Vec::new(),
+        facts: Vec::new(),
+    };
+    logger.record_accepted(
+        &[SeatTraceEntry {
+            seat: "claude".to_owned(),
+            trace: quiet_labeled,
+        }],
+        at,
+    );
+    assert!(
+        !log_file.exists(),
+        "quiet label-only accept must write no machine log record"
+    );
+
+    let logged_many = EvalTrace {
+        chain: base_chain.clone(),
+        next_calls: Vec::new(),
+        result: TraceOutcome::Plan {
+            plan: Box::new(TracePlan {
+                request: SeatRequest::for_profile("claude"),
+                fields: plan_fields_with_posture(Some("ask"), "host"),
+                notes: Vec::new(),
+                labels: many_labels,
+            }),
+        },
+        logs: vec![LogEntry {
+            stem: "label".to_owned(),
+            file: mw_file.clone(),
+            message: "attached 40 labels".to_owned(),
+            next_call: None,
+            returned: true,
+        }],
+        facts: Vec::new(),
+    };
+    logger.record_accepted(
+        &[SeatTraceEntry {
+            seat: "claude".to_owned(),
+            trace: logged_many,
+        }],
+        at,
+    );
+    let raw = std::fs::read_to_string(&log_file).unwrap();
+    let rec: MiddlewareLogRecord = serde_json::from_str(raw.trim()).unwrap();
+    assert!(rec.truncated, "more than 32 labels must set truncated");
+    let TraceOutcome::Plan { plan } = &rec.trace.as_ref().unwrap().result else {
+        panic!("expected plan outcome");
+    };
+    assert_eq!(plan.labels.len(), 32);
+    assert!(plan.labels.contains("lbl-00"));
+    assert!(plan.labels.contains("lbl-31"));
+    assert!(!plan.labels.contains("lbl-32"));
+
+    let long_chain: Vec<TraceMiddleware> = (0..180)
+        .map(|idx| TraceMiddleware {
+            stem: format!("policy-{idx:03}"),
+            file: PathBuf::from(format!("/mw/{}/policy-{idx:03}.js", "p".repeat(300))),
+        })
+        .collect();
+    let oversized = MiddlewareLogRecord {
+        at,
+        workspace_id,
+        project_root,
+        origin: "typed".to_owned(),
+        seat: Some("claude".to_owned()),
+        trace: Some(EvalTrace {
+            chain: long_chain,
+            next_calls: Vec::new(),
+            result: TraceOutcome::Plan {
+                plan: Box::new(TracePlan {
+                    request: SeatRequest::for_profile("claude"),
+                    fields: plan_fields_with_posture(Some("ask"), "host"),
+                    notes: Vec::new(),
+                    labels: (0..32)
+                        .map(|idx| format!("shed-{idx:02}-{}", "x".repeat(110)))
+                        .collect(),
+                }),
+            },
+            logs: Vec::new(),
+            facts: Vec::new(),
+        }),
+        load_error: None,
+        truncated: false,
+    };
+    assert!(serde_json::to_string(&oversized).unwrap().len() > 64 * 1024);
+    let capped = capped_record(&oversized);
+    assert!(capped.truncated);
+    assert!(serde_json::to_string(&capped).unwrap().len() <= 64 * 1024);
+    let TraceOutcome::Plan { plan: shed_plan } = &capped.trace.as_ref().unwrap().result else {
+        panic!("expected shed plan outcome");
+    };
+    assert!(
+        shed_plan.labels.is_empty(),
+        "64 KiB shedding pass must clear plan.labels"
+    );
 }

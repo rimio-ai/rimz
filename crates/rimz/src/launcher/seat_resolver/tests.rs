@@ -3564,3 +3564,137 @@ fn one_seat_profile_rewrite_updates_qualified_spec_and_inferred_lane_in_both_dir
     assert_eq!(to_role.inferred_lane, Some(lane));
     assert_eq!(to_role.qualified_spec.as_deref(), Some("forge.reviewer"));
 }
+
+#[test]
+fn resolve_layout_pass_with_chain_writes_accepted_labels_and_exposes_prior_seat_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo_root = dir.path().join("repo");
+    let config_home = dir.path().join("config-home");
+    let cache_root = dir.path().join(".rimz-test");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    std::fs::create_dir_all(config_home.join("agents")).unwrap();
+    std::fs::create_dir_all(config_home.join("teams")).unwrap();
+    std::fs::create_dir_all(config_home.join("middleware")).unwrap();
+
+    std::fs::write(
+        config_home.join("agents/worker.md"),
+        "---\ndescription: Worker\nharness: claude\n---\nWork.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        config_home.join("teams/duo.md"),
+        "---\ndescription: Duo\nstages: [Plan, Build]\nroles:\n  - role: lead\n    profile: worker\n    owns: [Plan]\n  - role: helper\n    profile: worker\n    owns: [Build]\nleader: lead\nlayout: lead,helper\n---\nDuo.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        config_home.join("middleware/tag.js"),
+        r#"
+        export default function (req, ctx, next) {
+            let plan = next(req);
+            if (ctx.seat.index === 0) {
+                return label(label(plan, "heavy"), "seat:lead");
+            }
+            const priorLabels = ctx.launch.seats[0].plan.labels;
+            if (JSON.stringify(priorLabels) !== JSON.stringify(["heavy", "seat:lead"])) {
+                throw new Error("seat 1 missing prior seat labels: " + JSON.stringify(priorLabels));
+            }
+            return label(plan, "seat:helper");
+        }
+        "#,
+    )
+    .unwrap();
+
+    let workspace = crate::workspace::WorkspaceResolver::resolve(&repo_root, None).unwrap();
+    let id = crate::WorkspaceId::from_project_root(&workspace.project_root);
+    let runtime = RuntimePaths::under(id.clone(), &cache_root).unwrap();
+    let state = StatePaths::under(id, &cache_root).unwrap();
+    let machine = MachineConfig::parse_text(
+        &config_home.join("config.toml"),
+        "[middleware]\nlaunch = [\"tag\"]\n",
+        &config_home,
+    )
+    .unwrap();
+    let effective =
+        crate::config::effective::load_with_roots(&machine, &workspace.project_root, &config_home)
+            .unwrap();
+    let now = Timestamp::from_millisecond(1_700_000_000_000).unwrap();
+    let facts = ResolveFacts::read(&runtime, &state, &workspace.project_root, &machine, now);
+    let chain = crate::harness::middleware::Chain::load(
+        &config_home.join("middleware"),
+        &machine.middleware.launch,
+    )
+    .unwrap();
+    let origin = super::super::middleware::LaunchOriginContext::resolve(
+        super::super::Starter::Human,
+        None,
+        None,
+        None,
+        false,
+        false,
+    );
+    let ctx_input = super::super::middleware::build_launch_ctx_input(
+        &chain,
+        super::super::middleware::LaunchCtxParams {
+            origin: &origin,
+            caller: None,
+            paths: super::super::middleware::LaunchCtxPaths::Pending {
+                cwd: Some(&repo_root),
+                workspace: &workspace,
+                worktree_config: &machine.agents.worktree,
+                worktree_name: None,
+            },
+            facts: super::super::middleware::LaunchFactScope {
+                runtime: &runtime,
+                state: &state,
+                workspace: &workspace,
+                machine: &machine,
+            },
+            fact_memo: None,
+            now,
+            context_override: None,
+        },
+    )
+    .unwrap();
+    let knobs = LaunchKnobs::default();
+    let request = SeatRequest::for_profile("duo");
+    let LayoutPassOutcome::Ready(pass) = resolve_layout_pass_with_chain(
+        &LayoutPassRequest {
+            seat: &request,
+            knobs: &knobs,
+            scope: ProfileScope::Agents,
+            prompt: None,
+            budget: None,
+            lane: None,
+            enforce_name_cardinality: false,
+            embedded: EmbeddedAdmission::None,
+            teams_scene: false,
+            one_seat: false,
+            single_agent_only: false,
+            call: None,
+            leader_default_mode: None,
+            disallow_team: false,
+        },
+        None,
+        &machine,
+        &effective,
+        &facts,
+        &chain,
+        ctx_input.as_ref(),
+    )
+    .unwrap_or_else(|err| panic!("duo resolve failed: {:#}", err.error)) else {
+        panic!("unexpected hold");
+    };
+    let expected_lead: std::collections::BTreeSet<String> = ["heavy", "seat:lead"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let expected_helper: std::collections::BTreeSet<String> =
+        ["seat:helper"].into_iter().map(str::to_owned).collect();
+    assert_eq!(pass.seats[0].cell.launch.labels, expected_lead);
+    assert!(pass.seats[0].cell.launch.middleware.is_none());
+    assert_eq!(pass.seats[1].cell.launch.labels, expected_helper);
+    assert!(pass.seats[1].cell.launch.middleware.is_none());
+    let layout_cells: Vec<_> = pass.layout.agent_cells().collect();
+    assert_eq!(layout_cells[0].launch.labels, expected_lead);
+    assert_eq!(layout_cells[1].launch.labels, expected_helper);
+}

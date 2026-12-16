@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -98,6 +99,7 @@ pub(super) struct SingleSeatAccepted<H> {
     pub(super) handle: H,
     pub(super) change_notice: Option<String>,
     pub(super) stamp: Option<Box<crate::agents::MiddlewareStamp>>,
+    pub(super) labels: BTreeSet<String>,
 }
 
 impl OffKernelAttempt<'_> {
@@ -174,11 +176,13 @@ impl OffKernelAttempt<'_> {
                 handle,
                 change_notice,
                 stamp,
+                labels,
                 ..
             } => Ok(OffKernelOutcome::Ready(SingleSeatAccepted {
                 handle,
                 change_notice,
                 stamp,
+                labels,
             })),
         }
     }
@@ -554,9 +558,11 @@ fn evaluate_refill_tab(
                 plan_json,
                 change_notice,
                 stamp,
+                labels,
                 ..
             } => {
                 seat.cell.launch.middleware = stamp;
+                seat.cell.launch.labels = labels;
                 if let Some(builder) = &mut ctx_builder {
                     builder.record_plan(fresh_index, plan_json);
                 }
@@ -648,6 +654,7 @@ pub fn evaluate_fork_seat(
             handle: mut candidate,
             change_notice,
             stamp,
+            labels,
         },
         _waited,
     ) = run_off_kernel_chain(&start, interaction, |attempt| {
@@ -656,6 +663,7 @@ pub fn evaluate_fork_seat(
         })
     })?;
     candidate.output.posture.launch.middleware = stamp;
+    candidate.output.posture.launch.labels = labels;
     if let Some(notice) = change_notice {
         interaction.notice(Notice::Warning(&notice))?;
     }

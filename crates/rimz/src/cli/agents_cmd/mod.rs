@@ -58,7 +58,7 @@ mod tune;
 mod validate;
 mod wait;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
@@ -141,6 +141,14 @@ use top::{TopArgs, run_top};
 use tune::{BudgetArgs, TuneArgs, run_tune};
 pub(in crate::cli) use wait::wait_agent;
 use wait::wait_references;
+
+fn format_labels(labels: &BTreeSet<String>) -> String {
+    labels
+        .iter()
+        .map(|label| serde_json::to_string(label).unwrap_or_else(|_| format!("\"{label}\"")))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 fn read_heartbeat_agents(
     ctx: &Ctx,

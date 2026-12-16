@@ -15,6 +15,7 @@ const TEXT_CAP: usize = 2 * 1024;
 const TIGHT_TEXT_CAP: usize = 256;
 const MAX_FIXES: usize = 32;
 const MAX_NOTES: usize = 32;
+const MAX_LABELS: usize = 32;
 const MAX_PASSES: usize = 32;
 const MAX_LOGS: usize = 128;
 const MAX_FACTS: usize = 128;
@@ -156,6 +157,13 @@ fn cap_trace_outcome(outcome: &mut TraceOutcome, text_cap: usize, truncated: &mu
             for note in &mut plan.notes {
                 truncate_text(note, text_cap, truncated);
             }
+            if plan.labels.len() > MAX_LABELS {
+                plan.labels = std::mem::take(&mut plan.labels)
+                    .into_iter()
+                    .take(MAX_LABELS)
+                    .collect();
+                *truncated = true;
+            }
         }
         TraceOutcome::Reject { reason, fixes, .. } => {
             truncate_text(reason, text_cap, truncated);
@@ -251,8 +259,12 @@ pub(in crate::launcher) fn capped_record(record: &MiddlewareLogRecord) -> Middle
     {
         match &mut trace.result {
             TraceOutcome::Plan { plan } => {
-                if !plan.notes.is_empty() || !plan.fields.passes.is_empty() {
+                if !plan.notes.is_empty()
+                    || !plan.labels.is_empty()
+                    || !plan.fields.passes.is_empty()
+                {
                     plan.notes.clear();
+                    plan.labels.clear();
                     plan.fields.passes.clear();
                     capped.truncated = true;
                 }

@@ -781,6 +781,9 @@ pub(super) fn render_identity_section(
             kv.push(label, render::cell(value));
         }
     }
+    if !agent.labels.is_empty() {
+        kv.push("labels", render::cell(super::format_labels(&agent.labels)));
+    }
     kv.push(
         "channel",
         render::cell(agent.placement.channel.as_deref().unwrap_or("-")).dash(),

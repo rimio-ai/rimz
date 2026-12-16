@@ -341,6 +341,27 @@
     return makePlan(invId, res.planId, res.plan)
   }
 
+  function label(plan, key) {
+    if (typeof key !== 'string') {
+      throw new NativeTypeError('`label` key must be a string')
+    }
+    const invId = host.currentInvocation()
+    if (invId === 0) {
+      throw new NativeError('`label` can only be called inside a middleware')
+    }
+    const meta = apply(mapGet, planMeta, [plan])
+    if (meta === undefined) {
+      throw new NativeTypeError('`label` expects a plan returned by `next`')
+    }
+    if (meta.invocationId !== invId) {
+      throw new NativeError('`label` cannot label a plan from another invocation')
+    }
+    const res = host.addLabel(invId, meta.planId, key)
+    if (res.status === 'fault') throw FAULT_SENTINEL
+    if (res.status === 'type_error') throw new NativeTypeError(res.message)
+    return makePlan(invId, res.planId, res.plan)
+  }
+
   function log() {
     let line = ''
     for (let i = 0; i < arguments.length; i++) {
@@ -413,6 +434,7 @@
   defineProperty(globalThis, 'reject', hidden(reject))
   defineProperty(globalThis, 'hold', hidden(hold))
   defineProperty(globalThis, 'note', hidden(note))
+  defineProperty(globalThis, 'label', hidden(label))
   defineProperty(globalThis, 'log', hidden(log))
   defineProperty(globalThis, 'attempt', hidden(attempt))
 

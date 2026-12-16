@@ -683,6 +683,61 @@ fn agent_list_json_includes_middleware_stamp_only_when_present() {
 }
 
 #[test]
+fn agent_list_json_includes_labels_only_when_non_empty() {
+    let now = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let mut labeled = test_agent("labeled");
+    labeled.pane = Some(rimz::pane::PaneRef::from_id(rimz::ids::PaneId::from_parts(
+        rimz::MuxName::Tmux,
+        "%1",
+    )));
+    labeled.labels = ["heavy", "acct:work"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let mut plain = test_agent("plain");
+    plain.pane = Some(rimz::pane::PaneRef::from_id(rimz::ids::PaneId::from_parts(
+        rimz::MuxName::Tmux,
+        "%2",
+    )));
+    let mut snapshot = SidebarSnapshot::build_with_agents(
+        rimz::WorkspaceId::parse("ws_000000000000000000000000").expect("workspace id"),
+        vec![labeled, plain],
+        now,
+    );
+    snapshot.agent_panes = vec![
+        test_pane_agent("labeled", "terminal_1"),
+        test_pane_agent("plain", "terminal_2"),
+    ]
+    .into();
+    let demotion = Default::default();
+    let reader = crate::cli::CurrentChannel::Unscoped.address_context();
+    let rows = selector::live_rows(&snapshot, &demotion, &reader, now);
+    let rows: Vec<_> = rows.iter().collect();
+    let report = build_list_report(
+        &demotion,
+        &snapshot,
+        &rows,
+        now,
+        None,
+        &[],
+        &Default::default(),
+        None,
+    );
+    let json = serde_json::to_value(AgentListJson::new(&report).unwrap()).unwrap();
+    let entries = json["agents"].as_array().unwrap();
+    let labeled_entry = entries
+        .iter()
+        .find(|entry| entry["id"] == "labeled")
+        .unwrap();
+    let plain_entry = entries.iter().find(|entry| entry["id"] == "plain").unwrap();
+    assert_eq!(
+        labeled_entry["labels"],
+        serde_json::json!(["acct:work", "heavy"])
+    );
+    assert!(plain_entry.get("labels").is_none(), "{plain_entry:#}");
+}
+
+#[test]
 fn filter_help_lists_every_field_with_its_type() {
     let mut out = anstream::StripStream::new(Vec::new());
     render::filter_help(&mut out, FILTER_DEFAULTS).unwrap();

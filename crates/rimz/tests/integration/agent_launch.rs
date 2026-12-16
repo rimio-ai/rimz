@@ -19628,7 +19628,7 @@ fn explain_runs_middleware_chain_across_outcomes_and_writes_nothing() {
                 fast: true,
                 isolation: "scoped",
             });
-            return note(picked, "routed by outer");
+            return label(note(picked, "routed by outer"), "heavy");
         }
         "#,
     )
@@ -19639,7 +19639,7 @@ fn explain_runs_middleware_chain_across_outcomes_and_writes_nothing() {
         export default function (req, ctx, next) {
             const _accounts = ctx.accounts;
             log(`inner saw ${req.model}`);
-            return next(req);
+            return label(next(req), "acct:work");
         }
         "#,
     )
@@ -19717,6 +19717,8 @@ fn explain_runs_middleware_chain_across_outcomes_and_writes_nothing() {
     let no_chain_json: serde_json::Value =
         serde_json::from_slice(&no_chain_json_out.stdout).unwrap();
     assert!(no_chain_json.get("middleware").is_none());
+    assert!(no_chain_json.get("labels").is_none());
+    assert!(!no_chain_stdout.contains("labels"));
 
     std::fs::write(
         &cfg_path,
@@ -19797,6 +19799,14 @@ fn explain_runs_middleware_chain_across_outcomes_and_writes_nothing() {
     );
     assert!(accept_stdout.contains("inner saw haiku"), "{accept_stdout}");
     assert!(accept_stdout.contains("ctx.accounts"), "{accept_stdout}");
+    assert!(
+        accept_stdout.contains(r#""acct:work", "heavy""#),
+        "{accept_stdout}"
+    );
+    assert!(
+        accept_stdout.contains(r#"labels: ["acct:work","heavy"]"#),
+        "{accept_stdout}"
+    );
 
     let accept_json_out = env
         .rimz()
@@ -19813,12 +19823,20 @@ fn explain_runs_middleware_chain_across_outcomes_and_writes_nothing() {
     assert_eq!(accept_json["fast_source"], "middleware");
     assert_eq!(accept_json["isolation"], "scoped");
     assert_eq!(accept_json["isolation_source"], "middleware");
+    assert_eq!(
+        accept_json["labels"],
+        serde_json::json!(["acct:work", "heavy"])
+    );
     let mw = &accept_json["middleware"];
     assert_eq!(mw["chain"][0]["stem"], "outer");
     assert_eq!(mw["chain"][1]["stem"], "inner");
     assert_eq!(mw["result"]["kind"], "plan");
     assert_eq!(mw["result"]["plan"]["model"], "haiku");
     assert_eq!(mw["result"]["plan"]["notes"][0], "routed by outer");
+    assert_eq!(
+        mw["result"]["plan"]["labels"],
+        serde_json::json!(["acct:work", "heavy"])
+    );
     assert!(
         mw["logs"]
             .as_array()
