@@ -49,10 +49,10 @@ deny = [
     { name = "fs2", reason = "unmaintained; use std `File` locking instead" },
 ]
 skip = [
-    # `tempfile` 3.27 (xtask and dev-deps) and `headless_chrome`'s `rand` 0.9
-    # still pin getrandom 0.3 while the workspace otherwise carries 0.4; drop
-    # when those catch up.
-    { crate = "getrandom@0.3.4", reason = "tempfile 3.27 and headless_chrome pin getrandom 0.3; the workspace otherwise carries 0.4" },
+    # `headless_chrome`'s `rand` 0.9 (`rand_core` 0.9) dev-dependency still pins
+    # getrandom 0.3 while the workspace otherwise carries 0.4; drop when it
+    # catches up.
+    { crate = "getrandom@0.3.4", reason = "headless_chrome's rand 0.9 dev-dependency pins getrandom 0.3; the workspace otherwise carries 0.4" },
     # `flate2` has moved to miniz_oxide 0.9 while `png` still uses 0.8.
     # Drop this skip when png follows.
     { crate = "miniz_oxide@0.9.1", reason = "flate2 pins miniz_oxide 0.9; png still carries 0.8" },
