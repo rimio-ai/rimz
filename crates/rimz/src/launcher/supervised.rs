@@ -505,7 +505,7 @@ pub(super) fn prepare(
                         exclude_launch: None,
                     },
                 )?;
-                let mut pass = match seat_resolver::resolve_layout_pass_with_chain(
+                let pass_outcome = seat_resolver::resolve_layout_pass_with_chain(
                     &pass_request,
                     snapshot.as_ref(),
                     &machine_config,
@@ -513,8 +513,12 @@ pub(super) fn prepare(
                     &facts,
                     &chain,
                     ctx_input.as_ref(),
-                )
-                .map_err(|err| {
+                );
+                let census = ctx_input
+                    .as_ref()
+                    .and_then(|input| input.take_label_census());
+                drop(ctx_input);
+                let mut pass = match pass_outcome.map_err(|err| {
                     start_gate::AttemptError::with_traces(
                         emit_resolve_error(err.error, interaction),
                         err.traces,
@@ -535,7 +539,7 @@ pub(super) fn prepare(
                 };
                 let traces = std::mem::take(&mut pass.traces);
                 let post_pass = (|| -> anyhow::Result<_> {
-                    if matches!(starter, Starter::Workflow) && !skip_capacity {
+                    let headroom_hold = if matches!(starter, Starter::Workflow) && !skip_capacity {
                         let headroom_checkout = args
                             .workflow_base
                             .as_deref()
@@ -548,7 +552,16 @@ pub(super) fn prepare(
                             headroom_checkout,
                             store.runtime_paths(),
                             attempt_now,
-                        )?;
+                        )?
+                    } else {
+                        None
+                    };
+                    if headroom_hold.is_some() {
+                        let reservations = start_gate::prepare_cell_reservations(
+                            &workspace.workspace_id,
+                            pass.layout.agent_cells_mut(),
+                        );
+                        return Ok((0, None, reservations, headroom_hold));
                     }
                     let leader_index = crate::harness::spec::prompt_leader(&pass.layout)?;
                     crate::harness::lanes::admit_launch_worktree_name(
@@ -579,14 +592,19 @@ pub(super) fn prepare(
                     } else {
                         None
                     };
-                    Ok((leader_index, admission, reservations))
+                    Ok((leader_index, admission, reservations, None))
                 })();
                 match post_pass {
-                    Ok((leader_index, admission, reservations)) => {
+                    Ok((leader_index, admission, reservations, headroom_hold)) => {
+                        let limits = std::mem::take(&mut pass.limits);
                         Ok(start_gate::AttemptStep::Ready {
                             value: (pass, leader_index, projection),
                             admission,
                             reservations,
+                            limits,
+                            exclude_launch: None,
+                            census,
+                            headroom_hold,
                             traces,
                         })
                     }
@@ -842,6 +860,11 @@ pub(super) fn prepare(
                         Ok(((seat, deadline_ladder), fields))
                     },
                 );
+                let census = ctx_input
+                    .as_ref()
+                    .and_then(|input| input.take_label_census());
+                drop(builder);
+                drop(ctx_input);
                 let seat_traces: Vec<middleware::SeatTraceEntry> = report
                     .trace
                     .into_iter()
@@ -850,34 +873,42 @@ pub(super) fn prepare(
                         trace,
                     })
                     .collect();
+                let trace_index = (!seat_traces.is_empty()).then_some(0);
                 let outcome = report.result.map_err(|err| {
                     start_gate::AttemptError::with_traces(
                         emit_resolve_error(err, interaction),
                         seat_traces.clone(),
                     )
                 })?;
-                let ((mut resolved, deadline_ladder), accepted_seat, change_notice, stamp, labels) =
-                    match outcome {
-                        middleware::SeatEvalOutcome::Hold { reason, key } => {
-                            return Ok(start_gate::AttemptStep::Hold {
-                                reason,
-                                key,
-                                traces: seat_traces,
-                            });
-                        }
-                        middleware::SeatEvalOutcome::Accepted {
-                            handle,
-                            request,
-                            change_notice,
-                            stamp,
-                            labels,
-                            ..
-                        } => (handle, request, change_notice, stamp, labels),
-                    };
+                let (
+                    (mut resolved, deadline_ladder),
+                    accepted_seat,
+                    change_notice,
+                    stamp,
+                    labels,
+                    limits,
+                ) = match outcome {
+                    middleware::SeatEvalOutcome::Hold { reason, key } => {
+                        return Ok(start_gate::AttemptStep::Hold {
+                            reason,
+                            key,
+                            traces: seat_traces,
+                        });
+                    }
+                    middleware::SeatEvalOutcome::Accepted {
+                        handle,
+                        request,
+                        change_notice,
+                        stamp,
+                        labels,
+                        limits,
+                        ..
+                    } => (handle, *request, change_notice, stamp, labels, limits),
+                };
                 resolved.cell.launch.middleware = stamp;
                 resolved.cell.launch.labels = labels;
                 let post_pass = (|| -> anyhow::Result<_> {
-                    if matches!(starter, Starter::Workflow) && !skip_capacity {
+                    let headroom_hold = if matches!(starter, Starter::Workflow) && !skip_capacity {
                         let headroom_checkout = cwd.as_deref().unwrap_or(&workspace.project_root);
                         super::workflow_host::check_accepted_headroom(
                             std::slice::from_ref(&resolved),
@@ -886,7 +917,16 @@ pub(super) fn prepare(
                             headroom_checkout,
                             store.runtime_paths(),
                             attempt_now,
-                        )?;
+                        )?
+                    } else {
+                        None
+                    };
+                    if headroom_hold.is_some() {
+                        let reservations = start_gate::prepare_cell_reservations(
+                            &workspace.workspace_id,
+                            std::iter::once(&mut resolved.cell),
+                        );
+                        return Ok((None, reservations, headroom_hold));
                     }
                     crate::harness::lanes::admit_launch_worktree_name(
                         &workspace,
@@ -910,10 +950,10 @@ pub(super) fn prepare(
                     } else {
                         None
                     };
-                    Ok((admission, reservations))
+                    Ok((admission, reservations, None))
                 })();
                 match post_pass {
-                    Ok((admission, reservations)) => {
+                    Ok((admission, reservations, headroom_hold)) => {
                         let typed_team_name = if chain.is_empty() {
                             resolved.team_name.clone()
                         } else {
@@ -930,6 +970,10 @@ pub(super) fn prepare(
                             ),
                             admission,
                             reservations,
+                            limits: start_gate::seat_limits_from_plan(&label, trace_index, limits),
+                            exclude_launch: None,
+                            census,
+                            headroom_hold,
                             traces: seat_traces,
                         })
                     }

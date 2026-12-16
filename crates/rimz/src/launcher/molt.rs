@@ -560,16 +560,13 @@ fn launch_replacement(
         },
         "molt",
     )?;
-    if let Some(reservations) = launch_reservations.take() {
-        reservations.release();
-    }
     let launch = batch.single_identity().map_err(MoltErr::other)?;
     let mut invocation = swap::relaunch_request(&agent, &posture, action, login, Some(launch));
     if let Some(run) = handover {
         invocation = swap::with_run(invocation, run);
     }
     let backend = crate::mux::backend_for(old_pane.mux());
-    if let Some(warning) = swap::replace(
+    let replaced = swap::replace(
         workspace,
         store,
         backend.as_ref(),
@@ -583,7 +580,11 @@ fn launch_replacement(
         LaunchFocus::Keep,
         handover,
         "molt",
-    )? {
+    );
+    if let Some(reservations) = launch_reservations.take() {
+        reservations.release();
+    }
+    if let Some(warning) = replaced? {
         let _ = report(warning);
     }
     withdrawal.confirm();

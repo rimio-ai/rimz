@@ -152,37 +152,41 @@ impl LabelCensus {
     }
 }
 
-pub fn write_launch_reservations(
-    seats: &[LaunchReservationSeat],
-) -> Result<LaunchReservationGuard, LaunchReservationErr> {
-    write_launch_reservations_in(&SystemHost, seats)
+#[derive(Debug)]
+pub(super) enum ReserveOutcome {
+    Reserved(LaunchReservationGuard),
+    OverLimit { key: String, max: u32, count: usize },
 }
 
-pub(super) fn write_launch_reservations_in(
+pub(super) fn reserve_launch_seats_in(
     host: &dyn Host,
     seats: &[LaunchReservationSeat],
-) -> Result<LaunchReservationGuard, LaunchReservationErr> {
+    limits: &[(String, u32)],
+    exclude_launch: Option<&AgentSessionId>,
+) -> Result<ReserveOutcome, LaunchReservationErr> {
     let labeled = collect_labeled_seats(seats);
     if labeled.is_empty() {
-        return Ok(LaunchReservationGuard::default());
+        return Ok(ReserveOutcome::Reserved(LaunchReservationGuard::default()));
     }
     check_foreign_pid_ns(host, &labeled)?;
     let lock =
         WorkspaceLock::acquire_with_timeout(&host.queue_lock(), super::admission_lock_wait())?;
-    write_labeled_seats_locked(host, &lock, labeled)
+    write_labeled_seats_locked(host, &lock, labeled, limits, exclude_launch)
 }
 
-pub(super) fn write_launch_reservations_locked_in(
+pub(super) fn reserve_launch_seats_locked_in(
     host: &dyn Host,
     lock: &WorkspaceLock,
     seats: &[LaunchReservationSeat],
-) -> Result<LaunchReservationGuard, LaunchReservationErr> {
+    limits: &[(String, u32)],
+    exclude_launch: Option<&AgentSessionId>,
+) -> Result<ReserveOutcome, LaunchReservationErr> {
     let labeled = collect_labeled_seats(seats);
     if labeled.is_empty() {
-        return Ok(LaunchReservationGuard::default());
+        return Ok(ReserveOutcome::Reserved(LaunchReservationGuard::default()));
     }
     check_foreign_pid_ns(host, &labeled)?;
-    write_labeled_seats_locked(host, lock, labeled)
+    write_labeled_seats_locked(host, lock, labeled, limits, exclude_launch)
 }
 
 pub fn label_census(exclude_launch: Option<&AgentSessionId>) -> LabelCensus {
@@ -346,13 +350,47 @@ fn reservation_suppressed_by_audit(
     })
 }
 
+fn check_limits_locked(
+    host: &dyn Host,
+    labeled: &[(AgentSessionId, WorkspaceId, Vec<String>)],
+    limits: &[(String, u32)],
+    exclude_launch: Option<&AgentSessionId>,
+) -> Option<(String, u32, usize)> {
+    if limits.is_empty() {
+        return None;
+    }
+    let mut launch_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, _, labels) in labeled {
+        for label in labels {
+            *launch_counts.entry(label.as_str()).or_insert(0) += 1;
+        }
+    }
+    let census = label_census_in(host, exclude_launch);
+    for (key, max) in limits {
+        let count = census.count(key);
+        let needed = launch_counts.get(key.as_str()).copied().unwrap_or(0);
+        let total = u64::try_from(count)
+            .unwrap_or(u64::MAX)
+            .saturating_add(u64::try_from(needed).unwrap_or(u64::MAX));
+        if total > u64::from(*max) {
+            return Some((key.clone(), *max, count));
+        }
+    }
+    None
+}
+
 fn write_labeled_seats_locked(
     host: &dyn Host,
     _lock: &WorkspaceLock,
     labeled: Vec<(AgentSessionId, WorkspaceId, Vec<String>)>,
-) -> Result<LaunchReservationGuard, LaunchReservationErr> {
+    limits: &[(String, u32)],
+    exclude_launch: Option<&AgentSessionId>,
+) -> Result<ReserveOutcome, LaunchReservationErr> {
     let dir = host.launch_reservations_dir();
     sweep_reservations(host, &dir)?;
+    if let Some((key, max, count)) = check_limits_locked(host, &labeled, limits, exclude_launch) {
+        return Ok(ReserveOutcome::OverLimit { key, max, count });
+    }
     atomic::create_dir_all_mode(&dir, DIR_MODE).map_err(LaunchReservationErr::Write)?;
     let owner = host.owner();
     let created_ms = host.now_ms();
@@ -374,7 +412,9 @@ fn write_labeled_seats_locked(
         written.push(path.clone());
         atomic::write_bytes_atomically(&path, &bytes).map_err(LaunchReservationErr::Write)?;
     }
-    Ok(LaunchReservationGuard::new(written.into_paths()))
+    Ok(ReserveOutcome::Reserved(LaunchReservationGuard::new(
+        written.into_paths(),
+    )))
 }
 
 fn collect_labeled_seats(

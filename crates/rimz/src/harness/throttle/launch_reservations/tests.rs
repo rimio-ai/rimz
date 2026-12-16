@@ -12,6 +12,31 @@ use crate::harness::throttle::Host;
 use crate::harness::throttle::tests::{FakeHost, agent, workspace};
 use crate::pane::{RuntimeOwner, RuntimeOwnerKind};
 
+fn write_launch_reservations_in(
+    host: &dyn Host,
+    seats: &[LaunchReservationSeat],
+) -> Result<LaunchReservationGuard, LaunchReservationErr> {
+    match reserve_launch_seats_in(host, seats, &[], None)? {
+        ReserveOutcome::Reserved(guard) => Ok(guard),
+        ReserveOutcome::OverLimit { key, max, count } => {
+            panic!("unexpected over-limit without limits: {key} ({count}/{max})")
+        }
+    }
+}
+
+fn write_launch_reservations_locked_in(
+    host: &dyn Host,
+    lock: &WorkspaceLock,
+    seats: &[LaunchReservationSeat],
+) -> Result<LaunchReservationGuard, LaunchReservationErr> {
+    match reserve_launch_seats_locked_in(host, lock, seats, &[], None)? {
+        ReserveOutcome::Reserved(guard) => Ok(guard),
+        ReserveOutcome::OverLimit { key, max, count } => {
+            panic!("unexpected over-limit without limits: {key} ({count}/{max})")
+        }
+    }
+}
+
 fn seat(id: &str, ws: &WorkspaceId, labels: &[&str]) -> LaunchReservationSeat {
     LaunchReservationSeat {
         seat_id: AgentSessionId::from(id),
@@ -743,4 +768,108 @@ fn override_molt_replacement_hidden_from_snapshot_counts_once_before_release() {
     let excluded = label_census_in(fake.as_ref(), Some(&AgentSessionId::from("launch_src")));
     assert_eq!(excluded.count("old"), 0);
     assert_eq!(excluded.count("new"), 0);
+}
+
+#[test]
+fn reserve_under_lock_checks_limits_dead_owners_live_reservations_and_exclusion() {
+    let fake = FakeHost::new();
+    let ws = workspace();
+
+    let mut existing = labeled_agent("provider-src", AgentStatus::Running, &["heavy"]);
+    existing.launch_id = Some(AgentSessionId::from("launch_src"));
+    fake.set_agents(&ws, vec![existing]);
+
+    let limits = vec![("heavy".to_owned(), 2), ("heavy".to_owned(), 1)];
+    let over = reserve_launch_seats_in(
+        fake.as_ref(),
+        &[seat("launch_over", &ws, &["heavy"])],
+        &limits,
+        None,
+    )
+    .expect("over-limit is an outcome, not an error");
+    assert!(
+        matches!(
+            over,
+            ReserveOutcome::OverLimit {
+                ref key,
+                max: 1,
+                count: 1,
+            } if key == "heavy"
+        ),
+        "tightest max=1 with 1 live row must return OverLimit: {over:?}"
+    );
+    assert!(
+        reservation_json_paths(&fake.launch_reservations_dir())
+            .expect("list")
+            .is_empty(),
+        "over-limit must write no reservation file"
+    );
+
+    let excluded_ok = reserve_launch_seats_in(
+        fake.as_ref(),
+        &[seat("launch_molt_repl", &ws, &["heavy"])],
+        &limits,
+        Some(&AgentSessionId::from("launch_src")),
+    )
+    .expect("override molt excluding source row must be admitted");
+    let ReserveOutcome::Reserved(molt_guard) = excluded_ok else {
+        panic!("expected Reserved when source row is excluded, got {excluded_ok:?}");
+    };
+    molt_guard.release();
+
+    fake.set_agents(&ws, Vec::new());
+    fake.become_owner(9001);
+    let dead_guard =
+        write_launch_reservations_in(fake.as_ref(), &[seat("launch_dead_owner", &ws, &["heavy"])])
+            .expect("seed dead reservation");
+    std::mem::forget(dead_guard);
+    fake.kill(9001);
+
+    fake.become_owner(9002);
+    let after_dead = reserve_launch_seats_in(
+        fake.as_ref(),
+        &[seat("launch_live_winner", &ws, &["heavy"])],
+        &[("heavy".to_owned(), 1)],
+        None,
+    )
+    .expect("dead owner reservation must not hold limit");
+    let ReserveOutcome::Reserved(winner_guard) = after_dead else {
+        panic!("expected Reserved once dead owner is swept, got {after_dead:?}");
+    };
+    assert_eq!(
+        reservation_json_paths(&fake.launch_reservations_dir()).expect("list"),
+        vec![
+            fake.launch_reservations_dir()
+                .join("launch_live_winner.json")
+        ]
+    );
+
+    fake.become_owner(9003);
+    let blocked = reserve_launch_seats_in(
+        fake.as_ref(),
+        &[seat("launch_challenger", &ws, &["heavy"])],
+        &[("heavy".to_owned(), 1)],
+        None,
+    )
+    .expect("live owner reservation must hold limit");
+    assert!(
+        matches!(
+            blocked,
+            ReserveOutcome::OverLimit {
+                ref key,
+                max: 1,
+                count: 1,
+            } if key == "heavy"
+        ),
+        "live owner reservation must block challenger: {blocked:?}"
+    );
+    assert_eq!(
+        reservation_json_paths(&fake.launch_reservations_dir()).expect("list"),
+        vec![
+            fake.launch_reservations_dir()
+                .join("launch_live_winner.json")
+        ],
+        "challenger must not write a reservation file"
+    );
+    winner_guard.release();
 }

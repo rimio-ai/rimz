@@ -127,7 +127,7 @@ pub(super) fn check_accepted_headroom(
     checkout: &Path,
     runtime: &RuntimePaths,
     now: Timestamp,
-) -> Result<()> {
+) -> Result<Option<HeadroomHold>> {
     let headroom_seats: Vec<Seat> = seats
         .iter()
         .map(|seat| Seat {
@@ -137,12 +137,12 @@ pub(super) fn check_accepted_headroom(
         })
         .collect();
     if headroom_seats.iter().all(|seat| seat.headroom.is_none()) {
-        return Ok(());
+        return Ok(None);
     }
     let windows = crate::harness::when::WindowReadings::new(Some(runtime), now);
     match short_headroom(&headroom_seats, checkout, &windows) {
-        Ok(Some(reason)) => Err(HeadroomHold(reason).into()),
-        Ok(None) => Ok(()),
+        Ok(Some(reason)) => Ok(Some(HeadroomHold(reason))),
+        Ok(None) => Ok(None),
         Err(refusal) => Err(anyhow::Error::msg(refusal)),
     }
 }

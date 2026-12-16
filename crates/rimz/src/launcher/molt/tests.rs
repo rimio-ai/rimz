@@ -1789,19 +1789,52 @@ fn override_molt_reserves_commits_seat_id_and_plain_molt_skips_reservations() {
         &swap_req,
         AgentLaunchScope {
             session_name: workspace.session_name.clone(),
-            cwd: project,
+            cwd: project.clone(),
             branch: None,
             description: None,
         },
         "molt",
     )
     .unwrap();
-    assert_eq!(swap_batch.single_identity().unwrap().agent_id, reserved_id);
+    let launch_identity = swap_batch.single_identity().unwrap();
+    assert_eq!(launch_identity.agent_id, reserved_id);
+    let snapshot_before_bind = store.snapshot_with_context(|_, _| false).unwrap();
+    assert!(
+        snapshot_before_bind
+            .agents
+            .iter()
+            .all(|row| !row.labels.contains("molted")),
+        "hidden replacement must not yet appear in runtime snapshot before bind"
+    );
+    assert_eq!(
+        crate::harness::throttle::label_census(None).count("molted"),
+        1,
+        "held reservation must keep override molt's new label counted between swap commit and bind"
+    );
+    store
+        .bind_agent_launch(
+            launch_identity,
+            &workspace.session_name,
+            &project,
+            &crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, "%42"),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        crate::harness::throttle::label_census(None).count("molted"),
+        1,
+        "bound replacement and still-held reservation must deduplicate to 1 before release"
+    );
     evaluated
         .launch_reservations
         .expect("labeled override molt guard")
         .release();
     assert!(reservation_files().is_empty());
+    assert_eq!(
+        crate::harness::throttle::label_census(None).count("molted"),
+        1,
+        "bound replacement row keeps label counted after release"
+    );
 }
 
 #[test]
@@ -2163,4 +2196,44 @@ fn override_molt_limit_excludes_source_row_while_counting_peers() {
         "override molt limit must exclude source so peer alone reports 1/1 running"
     );
     drop(molted_one);
+
+    let mut end_peer = crate::agents::AgentLifecycleObservation::new(
+        Some(crate::ids::AgentSessionId::from("molt-limit-peer")),
+        crate::agents::LifecycleSignal::Ended,
+    );
+    end_peer.worktree_path = Some(project.display().to_string());
+    store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: &workspace.session_name,
+            agent_kind: AgentKind::new_unchecked("claude"),
+            event_name: "SessionEnd",
+            observation: &end_peer,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    std::fs::write(
+        rimz_home.join("middleware/limit-one-strict.js"),
+        "export default (req, _ctx, next) => limit(next(req), 'heavy', 1);\n",
+    )
+    .unwrap();
+    std::fs::write(
+        rimz_home.join("config.toml"),
+        "[middleware]\nlaunch = [\"limit-one-strict\"]\n",
+    )
+    .unwrap();
+    let machine_strict = MachineConfig::load().unwrap();
+    let effective_strict = crate::config::effective::load(&machine_strict, &project).unwrap();
+    let molted_same_key = evaluate_override_molt(
+        &workspace,
+        &caller,
+        "handover",
+        &machine_strict,
+        &effective_strict,
+        &overrides,
+        &mut |_| Ok(()),
+    )
+    .expect("override molt same-key replacement under max=1 must pass under-lock exclusion");
+    assert_eq!(molted_same_key.posture.launch.labels, heavy_labels);
+    assert!(molted_same_key.launch_reservations.is_some());
+    drop(molted_same_key);
 }

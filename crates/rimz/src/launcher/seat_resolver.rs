@@ -1124,6 +1124,7 @@ pub(super) struct ResolvedLayoutPass {
     pub(super) change_notices: Vec<String>,
     pub(super) warnings: Vec<LaunchFinalizeWarning>,
     pub(super) traces: Vec<super::middleware::SeatTraceEntry>,
+    pub(super) limits: Vec<super::start_gate::SeatLimit>,
 }
 
 pub(super) struct LayoutPassError {
@@ -1469,11 +1470,17 @@ pub(super) fn resolve_layout_pass_with_chain(
     } else {
         ctx_input
             .map(|input| {
+                let present = input.cohort_present(
+                    &resolved.layout,
+                    resolved.team_name.as_deref(),
+                    qualified_spec.as_deref(),
+                );
                 super::middleware::SeatCtxBuilder::new(
                     input,
                     resolved.team_name.as_deref(),
                     &base_requests,
                 )
+                .map(|builder| builder.with_enforce_limits(!present))
             })
             .transpose()
             .map_err(ResolveSeatError::plain)?
@@ -1483,6 +1490,7 @@ pub(super) fn resolve_layout_pass_with_chain(
     let mut change_notices = Vec::new();
     let mut warnings = Vec::new();
     let mut traces = Vec::new();
+    let mut launch_limits = Vec::new();
     let total_seats = slots.len();
     for (slot_index, (slot, base_request)) in slots.iter().zip(&base_requests).enumerate() {
         let role = roles.get(slot_index).and_then(Option::as_deref);
@@ -1543,9 +1551,14 @@ pub(super) fn resolve_layout_pass_with_chain(
                 Ok((seat, fields))
             },
         );
-        if let Some(trace) = report.trace {
-            traces.push(super::middleware::SeatTraceEntry { seat: label, trace });
-        }
+        let trace_index = report.trace.map(|trace| {
+            let index = traces.len();
+            traces.push(super::middleware::SeatTraceEntry {
+                seat: label.clone(),
+                trace,
+            });
+            index
+        });
         let outcome = match report.result {
             Ok(outcome) => outcome,
             Err(err) => {
@@ -1574,9 +1587,15 @@ pub(super) fn resolve_layout_pass_with_chain(
                 change_notice,
                 stamp,
                 labels,
+                limits,
             } => {
                 seat.cell.launch.middleware = stamp;
                 seat.cell.launch.labels = labels;
+                launch_limits.extend(super::start_gate::seat_limits_from_plan(
+                    &label,
+                    trace_index,
+                    limits,
+                ));
                 if let Some(builder) = &mut ctx_builder {
                     builder.record_plan(slot_index, plan_json, &seat.cell.launch.labels);
                 }
@@ -1585,7 +1604,7 @@ pub(super) fn resolve_layout_pass_with_chain(
                 }
                 warnings.extend(seat.warnings.iter().cloned());
                 seats.push(seat);
-                accepted_requests.push(request);
+                accepted_requests.push(*request);
             }
         }
     }
@@ -1609,6 +1628,7 @@ pub(super) fn resolve_layout_pass_with_chain(
         change_notices,
         warnings,
         traces,
+        limits: launch_limits,
     })))
 }
 

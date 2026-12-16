@@ -373,6 +373,7 @@ fn seat_ctx_builder_populates_seats_and_updates_plans() {
         fact_memo: Rc::new(RefCell::new(AttemptFactMemo::default())),
         context_override: None,
         exclude_launch: None,
+        cohort_probe: None,
     };
     let base = vec![
         SeatRequest::for_profile("duo.lead"),

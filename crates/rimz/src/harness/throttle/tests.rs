@@ -309,6 +309,8 @@ fn run(task: &str) -> Run {
         skip: false,
         automation_stamped: true,
         reservations: Vec::new(),
+        limits: Vec::new(),
+        exclude_launch: None,
     }
 }
 
@@ -641,6 +643,7 @@ fn the_next_start_waits_for_the_report_then_the_provider_or_the_ceiling() {
                     panic!("expected a turn")
                 }
                 Attempt::Held(_) => fake.sleep(Duration::from_secs(1)),
+                Attempt::OverLimit { .. } => panic!("unexpected over-limit"),
             }
         };
         assert_eq!(
@@ -814,6 +817,7 @@ fn queue_holds_count_the_in_scope_starts_ahead_across_owners() {
     let arriving = || match try_admit_in(&fake.host(), &configured, &run("task-4")).unwrap() {
         Attempt::Held(hold) => Some(hold.text),
         Attempt::Admitted(_) => None,
+        Attempt::OverLimit { .. } => panic!("unexpected over-limit"),
     };
     assert_eq!(arriving().as_deref(), Some("queued: 3 starts ahead"));
     remove_ticket(&tickets[0]);
@@ -1158,6 +1162,8 @@ fn admit_once_holds_refuses_oversized_and_honours_skip() {
         task: "",
         automation_stamped: true,
         reservations: &[],
+        limits: &[],
+        exclude_launch: None,
     };
 
     let held = admit_once_in(&fake.host(), &configured, &request, false)
@@ -1193,8 +1199,12 @@ fn admit_once_holds_refuses_oversized_and_honours_skip() {
         "{oversized:?}"
     );
 
-    let skipped = admit_once_in(&fake.host(), &configured, &big_request, true)
-        .expect("skip must pass cap holds and oversized caps");
+    let AdmitOutcome::Admitted(skipped) =
+        admit_once_in(&fake.host(), &configured, &big_request, true)
+            .expect("skip must pass cap holds and oversized caps")
+    else {
+        panic!("expected admitted outcome under skip");
+    };
     assert!(
         skipped.turn.is_some(),
         "skip must still take its turn when the queue lock succeeds"
@@ -1220,6 +1230,8 @@ fn try_admit_returns_turn_or_hold_enforces_deadline_and_propagates_hard_errors()
         task: "nightly",
         automation_stamped: true,
         reservations: &[],
+        limits: &[],
+        exclude_launch: None,
     };
 
     let deadline = fake.now_ms() + 10_000;
@@ -1344,6 +1356,8 @@ fn try_admit_writes_reservations_with_ticket_skips_on_hold_and_drops_on_deadline
         task: "nightly",
         automation_stamped: true,
         reservations: &seats,
+        limits: &[],
+        exclude_launch: None,
     };
 
     fake.set_agents(&ws, vec![agent("busy", AgentStatus::Running)]);
@@ -1426,6 +1440,8 @@ fn admit_once_with_skip_still_reserves_and_refuses_foreign_pid_ns() {
         task: "wf",
         automation_stamped: true,
         reservations: &seats,
+        limits: &[],
+        exclude_launch: None,
     };
 
     let held = admit_once_in(&fake.host(), &configured, &labeled, false)
@@ -1433,8 +1449,11 @@ fn admit_once_with_skip_still_reserves_and_refuses_foreign_pid_ns() {
     assert!(matches!(held, ThrottleError::Oversized { .. }), "{held:?}");
     assert!(reservation_files(&fake.launch_reservations_dir()).is_empty());
 
-    let skipped = admit_once_in(&fake.host(), &configured, &labeled, true)
-        .expect("skip-capacity must still admit and reserve");
+    let AdmitOutcome::Admitted(skipped) = admit_once_in(&fake.host(), &configured, &labeled, true)
+        .expect("skip-capacity must still admit and reserve")
+    else {
+        panic!("expected admitted outcome");
+    };
     assert_eq!(
         reservation_files(&fake.launch_reservations_dir()),
         vec!["seat-wf-skip.json".to_owned()]
@@ -1462,8 +1481,12 @@ fn admit_once_with_skip_still_reserves_and_refuses_foreign_pid_ns() {
         reservations: &[],
         ..labeled
     };
-    let unlabeled_skip = admit_once_in(&fake.host(), &configured, &unlabeled, true)
-        .expect("unlabeled skip-capacity still degrades when foreign PID ns blocks ticket");
+    let AdmitOutcome::Admitted(unlabeled_skip) =
+        admit_once_in(&fake.host(), &configured, &unlabeled, true)
+            .expect("unlabeled skip-capacity still degrades when foreign PID ns blocks ticket")
+    else {
+        panic!("expected admitted outcome for unlabeled skip");
+    };
     assert!(unlabeled_skip.turn.is_none());
     assert!(unlabeled_skip.reservations.is_none());
 }
@@ -1491,11 +1514,17 @@ fn concurrent_launch_reservations_racing_lock_keep_each_launchs_own_files() {
         let ready_ref = &ready;
         let release_ref = &release_first;
         let first = scope.spawn(move || {
-            let guard = launch_reservations::write_launch_reservations_in(
-                host_a.as_ref(),
-                std::slice::from_ref(&seat_a),
-            )
-            .expect("first launch reserves");
+            let launch_reservations::ReserveOutcome::Reserved(guard) =
+                launch_reservations::reserve_launch_seats_in(
+                    host_a.as_ref(),
+                    std::slice::from_ref(&seat_a),
+                    &[],
+                    None,
+                )
+                .expect("first launch reserves")
+            else {
+                panic!("expected Reserved");
+            };
             ready_ref.wait();
             assert_eq!(
                 reservation_files(&dir_a),
@@ -1508,11 +1537,17 @@ fn concurrent_launch_reservations_racing_lock_keep_each_launchs_own_files() {
         let host_b = fake.host();
         let dir_b = fake.launch_reservations_dir();
         let second = scope.spawn(move || {
-            let guard = launch_reservations::write_launch_reservations_in(
-                host_b.as_ref(),
-                std::slice::from_ref(&seat_b),
-            )
-            .expect("second launch reserves");
+            let launch_reservations::ReserveOutcome::Reserved(guard) =
+                launch_reservations::reserve_launch_seats_in(
+                    host_b.as_ref(),
+                    std::slice::from_ref(&seat_b),
+                    &[],
+                    None,
+                )
+                .expect("second launch reserves")
+            else {
+                panic!("expected Reserved");
+            };
             ready_ref.wait();
             release_ref.wait();
             assert_eq!(
@@ -1526,5 +1561,158 @@ fn concurrent_launch_reservations_racing_lock_keep_each_launchs_own_files() {
         second.join().unwrap();
     });
 
+    assert!(reservation_files(&fake.launch_reservations_dir()).is_empty());
+}
+
+#[test]
+fn try_admit_and_admit_once_return_over_limit_without_writing_and_survive_skip() {
+    let configured = config("max-parallel-agents = 2\n");
+    let fake = FakeHost::new();
+    let ws = workspace();
+    let mut busy = agent("busy", AgentStatus::Running);
+    busy.labels = ["gpu"].into_iter().map(str::to_owned).collect();
+    fake.set_agents(&ws, vec![busy]);
+
+    let seats = [LaunchReservationSeat {
+        seat_id: AgentSessionId::from("seat-over-1"),
+        workspace_id: ws,
+        labels: vec!["gpu".to_owned()],
+    }];
+    let groups = [(AgentKind::new_unchecked("claude"), 1)];
+    let limits = [("gpu".to_owned(), 1)];
+    let request = StartRequest {
+        root: Path::new("/repo"),
+        checkout: Path::new("/repo"),
+        groups: &groups,
+        task: "wf",
+        automation_stamped: true,
+        reservations: &seats,
+        limits: &limits,
+        exclude_launch: None,
+    };
+
+    let auto_outcome = try_admit_request(
+        &fake.host(),
+        &configured,
+        &request,
+        Some(fake.now_ms() + 10_000),
+    )
+    .expect("try_admit over-limit must be Ok(OverLimit)");
+    assert!(
+        matches!(
+            auto_outcome,
+            AdmitOutcome::OverLimit {
+                ref key,
+                max: 1,
+                count: 1,
+            } if key == "gpu"
+        ),
+        "expected OverLimit from try_admit, got {auto_outcome:?}"
+    );
+    assert_eq!(fake.tickets(), 0, "over-limit must write no ticket");
+    assert!(
+        reservation_files(&fake.launch_reservations_dir()).is_empty(),
+        "over-limit must write no reservation"
+    );
+
+    let wf_outcome = admit_once_in(&fake.host(), &configured, &request, false)
+        .expect("admit_once over-limit must survive error folding");
+    assert!(
+        matches!(
+            wf_outcome,
+            AdmitOutcome::OverLimit {
+                ref key,
+                max: 1,
+                count: 1,
+            } if key == "gpu"
+        ),
+        "expected OverLimit from admit_once, got {wf_outcome:?}"
+    );
+    assert_eq!(fake.tickets(), 0);
+    assert!(reservation_files(&fake.launch_reservations_dir()).is_empty());
+
+    let tight_config = config("max-parallel-agents = 1\n");
+    let skip_outcome = admit_once_in(&fake.host(), &tight_config, &request, true)
+        .expect("skip-capacity must still enforce label limits");
+    assert!(
+        matches!(
+            skip_outcome,
+            AdmitOutcome::OverLimit {
+                ref key,
+                max: 1,
+                count: 1,
+            } if key == "gpu"
+        ),
+        "skip-capacity must never bypass label limits: {skip_outcome:?}"
+    );
+    assert_eq!(fake.tickets(), 0);
+    assert!(reservation_files(&fake.launch_reservations_dir()).is_empty());
+}
+
+#[test]
+fn concurrent_launches_racing_one_limit_admit_one_and_mark_loser_over_limit() {
+    let fake = FakeHost::new();
+    let ws = workspace();
+    let start_race = std::sync::Barrier::new(2);
+    let done = std::sync::Barrier::new(2);
+    let seat_a = LaunchReservationSeat {
+        seat_id: AgentSessionId::from("limit-race-a"),
+        workspace_id: ws.clone(),
+        labels: vec!["heavy".to_owned()],
+    };
+    let seat_b = LaunchReservationSeat {
+        seat_id: AgentSessionId::from("limit-race-b"),
+        workspace_id: ws,
+        labels: vec!["heavy".to_owned()],
+    };
+    let limits = vec![("heavy".to_owned(), 1)];
+
+    let outcomes = std::thread::scope(|scope| {
+        let host_a = fake.host();
+        let start_a = &start_race;
+        let done_a = &done;
+        let limits_a = &limits;
+        let first = scope.spawn(move || {
+            start_a.wait();
+            let outcome = launch_reservations::reserve_launch_seats_in(
+                host_a.as_ref(),
+                std::slice::from_ref(&seat_a),
+                limits_a,
+                None,
+            )
+            .expect("thread a outcome");
+            done_a.wait();
+            let won = matches!(outcome, launch_reservations::ReserveOutcome::Reserved(_));
+            drop(outcome);
+            won
+        });
+
+        let host_b = fake.host();
+        let start_b = &start_race;
+        let done_b = &done;
+        let limits_b = &limits;
+        let second = scope.spawn(move || {
+            start_b.wait();
+            let outcome = launch_reservations::reserve_launch_seats_in(
+                host_b.as_ref(),
+                std::slice::from_ref(&seat_b),
+                limits_b,
+                None,
+            )
+            .expect("thread b outcome");
+            done_b.wait();
+            let won = matches!(outcome, launch_reservations::ReserveOutcome::Reserved(_));
+            drop(outcome);
+            won
+        });
+
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+
+    assert_eq!(
+        outcomes.into_iter().filter(|won| *won).count(),
+        1,
+        "exactly one racing launch must win a max=1 limit"
+    );
     assert!(reservation_files(&fake.launch_reservations_dir()).is_empty());
 }

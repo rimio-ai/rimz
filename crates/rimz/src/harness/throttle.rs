@@ -32,7 +32,6 @@ mod stamps;
 
 pub use launch_reservations::{
     LabelCensus, LaunchReservationErr, LaunchReservationGuard, LaunchReservationSeat, label_census,
-    write_launch_reservations,
 };
 
 /// Opens the home-wide queue lock for write without taking it, so a command can refuse
@@ -272,6 +271,8 @@ pub(crate) struct StartRequest<'a> {
     pub(crate) task: &'a str,
     pub(crate) automation_stamped: bool,
     pub(crate) reservations: &'a [LaunchReservationSeat],
+    pub(crate) limits: &'a [(String, u32)],
+    pub(crate) exclude_launch: Option<&'a AgentSessionId>,
 }
 
 /// The run asking for a turn.
@@ -291,6 +292,8 @@ struct Run {
     skip: bool,
     automation_stamped: bool,
     reservations: Vec<LaunchReservationSeat>,
+    limits: Vec<(String, u32)>,
+    exclude_launch: Option<AgentSessionId>,
 }
 
 impl Run {
@@ -322,12 +325,33 @@ pub(crate) struct AdmittedStart {
 pub(crate) enum AdmitOutcome {
     Admitted(AdmittedStart),
     Held { kind: HoldKind, text: String },
+    OverLimit { key: String, max: u32, count: usize },
 }
 
 #[derive(Debug)]
 enum Attempt {
     Admitted(AdmittedStart),
     Held(Hold),
+    OverLimit { key: String, max: u32, count: usize },
+}
+
+pub(crate) fn admit_reservations(
+    seats: &[LaunchReservationSeat],
+    limits: &[(String, u32)],
+    exclude_launch: Option<&AgentSessionId>,
+) -> Result<AdmitOutcome> {
+    match launch_reservations::reserve_launch_seats_in(&SystemHost, seats, limits, exclude_launch)?
+    {
+        launch_reservations::ReserveOutcome::Reserved(guard) => {
+            Ok(AdmitOutcome::Admitted(AdmittedStart {
+                turn: None,
+                reservations: Some(guard),
+            }))
+        }
+        launch_reservations::ReserveOutcome::OverLimit { key, max, count } => {
+            Ok(AdmitOutcome::OverLimit { key, max, count })
+        }
+    }
 }
 
 pub(crate) fn try_admit(
@@ -356,6 +380,7 @@ fn try_admit_request(
             kind: hold.kind,
             text: hold.text,
         }),
+        Attempt::OverLimit { key, max, count } => Ok(AdmitOutcome::OverLimit { key, max, count }),
     }
 }
 
@@ -363,7 +388,7 @@ pub(crate) fn admit_once(
     config: &ThrottleConfig,
     request: &StartRequest<'_>,
     skip: bool,
-) -> Result<AdmittedStart> {
+) -> Result<AdmitOutcome> {
     admit_once_in(
         &(Arc::new(SystemHost) as Arc<dyn Host>),
         config,
@@ -377,13 +402,16 @@ fn admit_once_in(
     config: &ThrottleConfig,
     request: &StartRequest<'_>,
     skip: bool,
-) -> Result<AdmittedStart> {
+) -> Result<AdmitOutcome> {
     let run = run_from_request(request, None, skip);
     let has_reservations = run.has_reservations();
     match try_admit_in(host, config, &run) {
-        Ok(Attempt::Admitted(admitted)) => Ok(admitted),
+        Ok(Attempt::Admitted(admitted)) => Ok(AdmitOutcome::Admitted(admitted)),
+        Ok(Attempt::OverLimit { key, max, count }) => {
+            Ok(AdmitOutcome::OverLimit { key, max, count })
+        }
         Err(error @ ThrottleError::LaunchReservation(_)) => Err(error),
-        _ if skip && !has_reservations => Ok(AdmittedStart::default()),
+        _ if skip && !has_reservations => Ok(AdmitOutcome::Admitted(AdmittedStart::default())),
         Ok(Attempt::Held(hold)) => Err(ThrottleError::Held {
             kind: Some(hold.kind),
             hold: hold.text,
@@ -408,6 +436,8 @@ fn run_from_request(request: &StartRequest<'_>, gives_up_ms: Option<u64>, skip: 
         skip,
         automation_stamped: request.automation_stamped,
         reservations: request.reservations.to_vec(),
+        limits: request.limits.to_vec(),
+        exclude_launch: request.exclude_launch.cloned(),
     }
 }
 
@@ -450,11 +480,18 @@ fn try_admit_in(host: &Arc<dyn Host>, config: &ThrottleConfig, run: &Run) -> Res
             return Ok(Attempt::Held(hold));
         }
         let reservations = if has_reservations {
-            Some(launch_reservations::write_launch_reservations_locked_in(
+            match launch_reservations::reserve_launch_seats_locked_in(
                 host.as_ref(),
                 &_lock,
                 &run.reservations,
-            )?)
+                &run.limits,
+                run.exclude_launch.as_ref(),
+            )? {
+                launch_reservations::ReserveOutcome::Reserved(guard) => Some(guard),
+                launch_reservations::ReserveOutcome::OverLimit { key, max, count } => {
+                    return Ok(Attempt::OverLimit { key, max, count });
+                }
+            }
         } else {
             None
         };
@@ -1039,6 +1076,8 @@ pub fn readings(
         skip: false,
         automation_stamped: true,
         reservations: Vec::new(),
+        limits: Vec::new(),
+        exclude_launch: None,
     };
     readings_in(&SystemHost, &config.throttle, &run)
 }

@@ -1305,14 +1305,21 @@ fn open_fresh_releases_reservations_before_placement_and_retry_mints_fresh_witho
             let ws_id = fixture.fresh.context.workspace.workspace_id.clone();
 
             let seat_abort = crate::ids::AgentSessionId::from("seat-abort-1");
-            let abort_guard = crate::harness::throttle::write_launch_reservations(&[
-                crate::harness::throttle::LaunchReservationSeat {
-                    seat_id: seat_abort.clone(),
-                    workspace_id: ws_id.clone(),
-                    labels: vec!["heavy".to_owned()],
-                },
-            ])
-            .expect("write abort reservation");
+            let crate::harness::throttle::AdmitOutcome::Admitted(abort_admitted) =
+                crate::harness::throttle::admit_reservations(
+                    &[crate::harness::throttle::LaunchReservationSeat {
+                        seat_id: seat_abort.clone(),
+                        workspace_id: ws_id.clone(),
+                        labels: vec!["heavy".to_owned()],
+                    }],
+                    &[],
+                    None,
+                )
+                .expect("write abort reservation")
+            else {
+                panic!("expected admitted");
+            };
+            let abort_guard = abort_admitted.reservations.expect("reservation guard");
             assert_eq!(reservation_files(), vec!["seat-abort-1.json".to_owned()]);
             let mut abort_fresh = fixture.fresh.clone();
             abort_fresh.layout = antigravity_with_limiting_mcps();
@@ -1337,14 +1344,21 @@ fn open_fresh_releases_reservations_before_placement_and_retry_mints_fresh_witho
             );
 
             let seat_ok = crate::ids::AgentSessionId::from("seat-commit-1");
-            let ok_guard = crate::harness::throttle::write_launch_reservations(&[
-                crate::harness::throttle::LaunchReservationSeat {
-                    seat_id: seat_ok.clone(),
-                    workspace_id: ws_id,
-                    labels: vec!["heavy".to_owned()],
-                },
-            ])
-            .expect("write commit reservation");
+            let crate::harness::throttle::AdmitOutcome::Admitted(ok_admitted) =
+                crate::harness::throttle::admit_reservations(
+                    &[crate::harness::throttle::LaunchReservationSeat {
+                        seat_id: seat_ok.clone(),
+                        workspace_id: ws_id,
+                        labels: vec!["heavy".to_owned()],
+                    }],
+                    &[],
+                    None,
+                )
+                .expect("write commit reservation")
+            else {
+                panic!("expected admitted");
+            };
+            let ok_guard = ok_admitted.reservations.expect("reservation guard");
             assert_eq!(reservation_files(), vec!["seat-commit-1.json".to_owned()]);
             let mut fresh = fixture.fresh.clone();
             for cell in fresh.layout.agent_cells_mut() {
@@ -1377,14 +1391,21 @@ fn open_fresh_releases_reservations_before_placement_and_retry_mints_fresh_witho
             );
 
             let seat_retry = crate::ids::AgentSessionId::from("seat-retry-first");
-            let retry_guard = crate::harness::throttle::write_launch_reservations(&[
-                crate::harness::throttle::LaunchReservationSeat {
-                    seat_id: seat_retry.clone(),
-                    workspace_id: fixture.fresh.context.workspace.workspace_id.clone(),
-                    labels: vec!["heavy".to_owned()],
-                },
-            ])
-            .expect("write retry reservation");
+            let crate::harness::throttle::AdmitOutcome::Admitted(retry_admitted) =
+                crate::harness::throttle::admit_reservations(
+                    &[crate::harness::throttle::LaunchReservationSeat {
+                        seat_id: seat_retry.clone(),
+                        workspace_id: fixture.fresh.context.workspace.workspace_id.clone(),
+                        labels: vec!["heavy".to_owned()],
+                    }],
+                    &[],
+                    None,
+                )
+                .expect("write retry reservation")
+            else {
+                panic!("expected admitted");
+            };
+            let retry_guard = retry_admitted.reservations.expect("reservation guard");
             let mut retry_first = fixture.fresh.clone();
             retry_first.name = Some("retry-first".into());
             for cell in retry_first.layout.agent_cells_mut() {
