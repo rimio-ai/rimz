@@ -2442,3 +2442,39 @@ fn loop_fire_argv_reaches_cli_agent_and_team_launch_rows() {
         ]
     );
 }
+
+#[test]
+fn cron_human_description_and_slot_unit_derive_from_parsed_sets() {
+    let cases = [
+        ("* * * * *", "every minute", None),
+        ("*/1 * * * *", "every minute", None),
+        ("*/5 * * * *", "every 5m", None),
+        ("0-59/5 * * * *", "every 5m", None),
+        ("0,30 * * * *", "every 30m", None),
+        ("*/7 * * * *", "cron `*/7 * * * *`", None),
+        ("5-59/5 * * * *", "cron `5-59/5 * * * *`", None),
+        ("0,5,10 * * * *", "cron `0,5,10 * * * *`", None),
+        ("0 * * * *", "hourly", Some("hourly")),
+        ("@hourly", "hourly", Some("hourly")),
+        ("0 */1 * * *", "hourly", Some("hourly")),
+        ("17 * * * *", "hourly at :17", Some("hourly")),
+        ("0 */4 * * *", "every 4h", None),
+        ("0 0,4,8,12,16,20 * * *", "every 4h", None),
+        ("0 */5 * * *", "cron `0 */5 * * *`", None),
+        ("0 0 * * *", "daily", Some("daily")),
+        ("@daily", "daily", Some("daily")),
+        ("0 9 * * *", "daily at 09:00", Some("daily")),
+        ("30 9 * * *", "daily at 09:30", Some("daily")),
+        ("0 0 1-31 * 0", "daily", Some("daily")),
+        ("0 9 * * 1-5", "cron `0 9 * * 1-5`", None),
+        ("@weekly", "cron `@weekly`", None),
+        ("@monthly", "cron `@monthly`", None),
+        ("@yearly", "cron `@yearly`", None),
+    ];
+    for (expr, expected_human, expected_unit) in cases {
+        let parsed = parse_schedule("job", &entry(Some(expr))).unwrap();
+        assert_eq!(parsed.describe(), format!("cron `{expr}`"), "{expr}");
+        assert_eq!(parsed.human_describe(), expected_human, "{expr}");
+        assert_eq!(parsed.slot_unit(), expected_unit, "{expr}");
+    }
+}

@@ -736,6 +736,20 @@ impl Schedule {
         }
     }
 
+    fn human_describe(&self) -> String {
+        match self {
+            Schedule::Cron(cron) => cron.human_description(),
+            Schedule::Instant(_) => self.describe(),
+        }
+    }
+
+    fn slot_unit(&self) -> Option<&'static str> {
+        match self {
+            Schedule::Cron(cron) => cron.slot_unit(),
+            Schedule::Instant(_) => None,
+        }
+    }
+
     /// Whether this schedule is due now, given the last time its task was
     /// armed or fired. First-sight arming is owned by the elder firing module.
     fn due(&self, last_fire: Timestamp, now: &ZonedDateTime) -> bool {
@@ -892,6 +906,14 @@ impl ParsedSchedule {
     /// A short human description for listings.
     fn describe(&self) -> String {
         self.schedule.describe()
+    }
+
+    pub fn human_describe(&self) -> String {
+        self.schedule.human_describe()
+    }
+
+    pub fn slot_unit(&self) -> Option<&'static str> {
+        self.schedule.slot_unit()
     }
 }
 
@@ -1457,6 +1479,26 @@ const CRON_MONTH_DAYS: [u8; 12] = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 3
 /// Eight years of days reach a 29 February from any date, across the 2100 gap as well.
 const CRON_SEARCH_DAYS: usize = 8 * 366;
 
+const ALL_MINUTES: u64 = (1u64 << 60) - 1;
+const ALL_HOURS: u64 = (1u64 << 24) - 1;
+const ALL_DAYS: u64 = ((1u64 << 31) - 1) << 1;
+const ALL_MONTHS: u64 = ((1u64 << 12) - 1) << 1;
+const ALL_WEEKDAYS: u64 = (1u64 << 7) - 1;
+
+fn uniform_step(mask: u64, limit: u32) -> Option<u32> {
+    if (mask & 1) == 0 || mask.count_ones() < 2 {
+        return None;
+    }
+    let step = (mask & !1).trailing_zeros();
+    if step == 0 || !limit.is_multiple_of(step) {
+        return None;
+    }
+    let expected = (0..limit)
+        .step_by(step as usize)
+        .fold(0u64, |acc, bit| acc | (1u64 << bit));
+    (mask == expected).then_some(step)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct MissedSlots {
     pub(super) count: usize,
@@ -1519,6 +1561,66 @@ impl CronSpec {
             weekdays: (weekdays | weekdays >> 7) & 0x7f,
             either_day: *day != "*" && *weekday != "*",
         })
+    }
+
+    fn every_day(&self) -> bool {
+        self.months == ALL_MONTHS
+            && if self.either_day {
+                self.days == ALL_DAYS || self.weekdays == ALL_WEEKDAYS
+            } else {
+                self.days == ALL_DAYS && self.weekdays == ALL_WEEKDAYS
+            }
+    }
+
+    fn human_description(&self) -> String {
+        if self.every_day() {
+            if self.hours == ALL_HOURS {
+                if self.minutes == ALL_MINUTES {
+                    return "every minute".to_owned();
+                }
+                if let Some(step) = uniform_step(self.minutes, 60) {
+                    return format!("every {step}m");
+                }
+                if self.minutes.count_ones() == 1 {
+                    let minute = self.minutes.trailing_zeros();
+                    return if minute == 0 {
+                        "hourly".to_owned()
+                    } else {
+                        format!("hourly at :{minute:02}")
+                    };
+                }
+            } else if self.minutes == 1 {
+                if let Some(step) = uniform_step(self.hours, 24) {
+                    return format!("every {step}h");
+                }
+                if self.hours == 1 {
+                    return "daily".to_owned();
+                }
+                if self.hours.count_ones() == 1 {
+                    return format!("daily at {:02}:00", self.hours.trailing_zeros());
+                }
+            } else if self.minutes.count_ones() == 1 && self.hours.count_ones() == 1 {
+                return format!(
+                    "daily at {:02}:{:02}",
+                    self.hours.trailing_zeros(),
+                    self.minutes.trailing_zeros()
+                );
+            }
+        }
+        format!("cron `{}`", self.source)
+    }
+
+    fn slot_unit(&self) -> Option<&'static str> {
+        if !self.every_day() || self.minutes.count_ones() != 1 {
+            return None;
+        }
+        if self.hours == ALL_HOURS {
+            Some("hourly")
+        } else if self.hours.count_ones() == 1 {
+            Some("daily")
+        } else {
+            None
+        }
     }
 
     fn matches_day(&self, date: jiff::civil::Date) -> bool {

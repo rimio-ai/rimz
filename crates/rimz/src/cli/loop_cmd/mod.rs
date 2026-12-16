@@ -822,87 +822,51 @@ pub(super) fn list_width(
     }
 }
 
-pub(super) fn human_cron(raw: &str) -> String {
-    let spec = raw.trim();
-    match spec.to_ascii_lowercase().as_str() {
-        "@hourly" => return "hourly".into(),
-        "@daily" | "@midnight" => return "daily".into(),
-        "@weekly" => return "weekly".into(),
-        "@monthly" => return "monthly".into(),
-        "@yearly" | "@annually" => return "yearly".into(),
-        _ => {}
-    }
-    let fields: Vec<&str> = spec.split_whitespace().collect();
-    if let [min, hour, "*", "*", "*"] = fields.as_slice() {
-        if *min == "*" && *hour == "*" {
-            return "every minute".into();
-        }
-        if *hour == "*"
-            && let Some(step) = min.strip_prefix("*/").and_then(|n| n.parse::<u32>().ok())
-        {
-            return if step == 1 {
-                "every minute".into()
-            } else if step > 1 {
-                format!("every {step}m")
-            } else {
-                format!("cron `{spec}`")
-            };
-        }
-        if *min == "0" && *hour == "*" {
-            return "hourly".into();
-        }
-        if *hour == "*"
-            && let Ok(minute) = min.parse::<u32>()
-            && minute < 60
-        {
-            return format!("hourly at :{minute:02}");
-        }
-        if *min == "0"
-            && let Some(step) = hour.strip_prefix("*/").and_then(|n| n.parse::<u32>().ok())
-        {
-            return if step == 1 {
-                "hourly".into()
-            } else if step > 1 {
-                format!("every {step}h")
-            } else {
-                format!("cron `{spec}`")
-            };
-        }
-        if *min == "0" && *hour == "0" {
-            return "daily".into();
-        }
-        if let (Ok(minute), Ok(hour)) = (min.parse::<u32>(), hour.parse::<u32>())
-            && minute < 60
-            && hour < 24
-        {
-            return format!("daily at {hour:02}:{minute:02}");
-        }
-    }
-    format!("cron `{spec}`")
+pub(super) struct LastStart<'a> {
+    pub(super) at: Timestamp,
+    pub(super) took: Option<String>,
+    pub(super) checkout: Option<&'a Path>,
 }
 
-pub(super) fn cron_slot_unit(raw: &str) -> Option<&'static str> {
-    let spec = raw.trim();
-    match spec.to_ascii_lowercase().as_str() {
-        "@hourly" => return Some("hourly"),
-        "@daily" | "@midnight" => return Some("daily"),
-        "@weekly" => return Some("weekly"),
-        "@monthly" => return Some("monthly"),
-        "@yearly" | "@annually" => return Some("yearly"),
-        _ => {}
-    }
-    let fields: Vec<&str> = spec.split_whitespace().collect();
-    if let [min, hour, "*", "*", "*"] = fields.as_slice() {
-        if (*hour == "*" && min.parse::<u32>().is_ok_and(|minute| minute < 60))
-            || (*min == "0" && *hour == "*/1")
-        {
-            return Some("hourly");
+pub(super) struct LastStartInputs<'a> {
+    pub(super) quiet: Option<LastStart<'a>>,
+    pub(super) acting: Option<LastStart<'a>>,
+    pub(super) newest_record: Option<(LoopRunResult, LastStart<'a>)>,
+    pub(super) workflow: Option<LastStart<'a>>,
+    pub(super) launch: Option<Timestamp>,
+    pub(super) running_since: Option<Timestamp>,
+}
+
+pub(super) fn last_started(inputs: LastStartInputs<'_>) -> Option<LastStart<'_>> {
+    let canceled = inputs
+        .newest_record
+        .filter(|(result, _)| *result == LoopRunResult::Canceled)
+        .map(|(_, start)| start);
+    let launch = inputs.launch.map(|at| LastStart {
+        at,
+        took: None,
+        checkout: None,
+    });
+    let running = inputs.running_since.map(|at| LastStart {
+        at,
+        took: None,
+        checkout: None,
+    });
+    let mut best: Option<LastStart<'_>> = None;
+    for candidate in [
+        inputs.quiet,
+        inputs.acting,
+        canceled,
+        inputs.workflow,
+        launch,
+        running,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if best.as_ref().is_none_or(|best| candidate.at > best.at) {
+            best = Some(candidate);
         }
-        if min.parse::<u32>().is_ok_and(|minute| minute < 60)
-            && hour.parse::<u32>().is_ok_and(|hour| hour < 24)
-        {
-            return Some("daily");
-        }
     }
-    None
+    best
 }

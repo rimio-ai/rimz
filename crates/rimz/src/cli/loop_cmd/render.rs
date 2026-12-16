@@ -100,6 +100,7 @@ struct ShowView {
     heard: Option<run_log::HeardSummary>,
     /// The task's quiet fires, which leave no row in `records`.
     quiet: Option<run_log::QuietFires>,
+    launch: Option<task_record::FireMark>,
     capacity: BTreeMap<PathBuf, list::CapacityWaitView>,
     /// The task's run in progress: its held run lock, or an active workflow run of the task.
     in_progress: Option<InProgress<InFlightRun>>,
@@ -707,7 +708,7 @@ fn write_worktree_folds(
     let prefix = crate::cli::workflow_view::resolve::rimz_prefix(view.other_root.as_deref());
     let name = quote_shell_arg(&view.name);
     let hint = format!("→ all worktrees: {prefix} loop show {name} --all");
-    write_indented_line(out, &hint, view.width, Some(ui::palette::muted()))?;
+    write_indented_line(out, &hint, None, Some(ui::palette::muted()))?;
     Ok(())
 }
 
@@ -942,12 +943,7 @@ fn show_action_line(view: &ShowView) -> Option<String> {
 fn show_schedule_part(view: &ShowView) -> String {
     match view.timing.parsed() {
         Ok(parsed) => match &parsed.trigger {
-            schedule::Trigger::Schedule(_) => view
-                .entry
-                .cron
-                .as_deref()
-                .map(human_cron)
-                .unwrap_or_else(|| parsed.describe()),
+            schedule::Trigger::Schedule(schedule) => schedule.human_describe(),
             schedule::Trigger::Watch(rimz::config::WatchSpec::Command(_)) => {
                 "on command exit".to_owned()
             }
@@ -968,7 +964,11 @@ fn show_schedule_part(view: &ShowView) -> String {
     }
 }
 
-fn late_slots_phrase(missed: usize, capped: bool, cron: Option<&str>) -> String {
+fn late_slots_phrase(
+    missed: usize,
+    capped: bool,
+    schedule: Option<&schedule::ParsedSchedule>,
+) -> String {
     let count = if capped {
         format!("{missed}+")
     } else {
@@ -979,7 +979,7 @@ fn late_slots_phrase(missed: usize, capped: bool, cron: Option<&str>) -> String 
     } else {
         "slots"
     };
-    match cron.and_then(cron_slot_unit) {
+    match schedule.and_then(schedule::ParsedSchedule::slot_unit) {
         Some(unit) => format!("{count} {unit} {noun} passed without a run"),
         None => format!("{count} {noun} passed without a run"),
     }
@@ -1011,52 +1011,58 @@ fn gone_run_blocker(view: &ShowView, floor: Timestamp) -> Option<&rimz::ids::Wor
     (blocker_state(view, blocker) == "gone").then_some(blocker)
 }
 
-fn show_last_started<'a>(
-    view: &'a ShowView,
-) -> Option<(Timestamp, Option<String>, Option<&'a Path>)> {
-    let mut best: Option<(Timestamp, Option<String>, Option<&'a Path>)> = None;
-    let mut consider = |at: Timestamp, took: Option<String>, checkout: Option<&'a Path>| {
-        if best.as_ref().is_none_or(|(best_at, ..)| at > *best_at) {
-            best = Some((at, took, checkout));
-        }
-    };
-    if let Some(quiet) = &view.quiet {
-        consider(
-            quiet.last.at,
-            run_duration_label(&quiet.last),
-            quiet.last.checkout.as_deref(),
-        );
-    }
+fn show_last_started<'a>(view: &'a ShowView) -> Option<LastStart<'a>> {
     let running = matches!(view.status, Status::Running);
-    if let Some(record) = view.records.iter().rev().find(|record| {
-        if record.result == LoopRunResult::Launched && record.run_id.is_some() {
-            return false;
-        }
-        record.polarity().is_some()
-            || matches!(
-                record.result,
-                LoopRunResult::Launched | LoopRunResult::Canceled
-            )
-    }) {
-        consider(
-            record.at,
-            run_duration_label(record),
-            record.checkout.as_deref(),
-        );
-    }
-    if let Some(run) = view
+    let of_record = |record: &'a LoopRunRecord| LastStart {
+        at: record.at,
+        took: run_duration_label(record),
+        checkout: record.checkout.as_deref(),
+    };
+    let acting = view
+        .records
+        .iter()
+        .rev()
+        .find(|record| record.polarity().is_some());
+    let newest_record = view
+        .records
+        .last()
+        .map(|record| (record.result, of_record(record)));
+    let workflow = view
         .workflow_runs
         .iter()
-        .filter(|row| !row.child && (!running || !row.live))
-        .max_by_key(|row| row.finished_at().unwrap_or(row.since))
-    {
-        consider(
-            run.finished_at().unwrap_or(run.since),
-            run.duration_ms.map(format_duration_ms),
-            Some(run.checkout.as_path()),
-        );
-    }
-    best
+        .filter(|row| {
+            !row.child
+                && (!running || !row.live)
+                && attention::since_wait_armed(Some(&view.entry), row.created_at)
+        })
+        .max_by_key(|row| row.created_at)
+        .map(|run| LastStart {
+            at: run.created_at,
+            took: run.duration_ms.map(format_duration_ms),
+            checkout: Some(run.checkout.as_path()),
+        });
+    let running_since = (!running)
+        .then(|| match view.in_progress.as_ref()? {
+            InProgress::Locked(in_flight) => in_flight.holder.map(|info| info.started_at),
+            InProgress::Run {
+                since,
+                executing: true,
+            } => Some(*since),
+            InProgress::Run { .. } => None,
+        })
+        .flatten();
+    last_started(LastStartInputs {
+        quiet: view.quiet.as_ref().map(|quiet| of_record(&quiet.last)),
+        acting: acting.map(of_record),
+        newest_record,
+        workflow,
+        launch: view
+            .launch
+            .as_ref()
+            .filter(|launch| !running || launch.result.is_some())
+            .map(|launch| launch.at),
+        running_since,
+    })
 }
 
 fn show_last_output_line(view: &ShowView) -> Option<String> {
@@ -1145,10 +1151,10 @@ fn write_pair_or_split(
 ) -> std::io::Result<()> {
     let combined = format!("→ {first}{sep}{second}");
     if width.is_some_and(|w| 2 + combined.width() > w) {
-        write_indented_line(out, &format!("→ {first}"), width, None)?;
-        write_indented_line(out, &format!("→ {second}"), width, None)
+        write_indented_line(out, &format!("→ {first}"), None, None)?;
+        write_indented_line(out, &format!("→ {second}"), None, None)
     } else {
-        write_indented_line(out, &combined, width, None)
+        write_indented_line(out, &combined, None, None)
     }
 }
 
@@ -1188,6 +1194,14 @@ fn write_show_header(
         Status::Late { floor, .. } => gone_run_blocker(view, *floor),
         _ => None,
     };
+    let parsed_schedule = view
+        .timing
+        .parsed()
+        .ok()
+        .and_then(|parsed| match &parsed.trigger {
+            schedule::Trigger::Schedule(schedule) => Some(schedule),
+            _ => None,
+        });
     let state_part = match &view.status {
         Status::Running => {
             let elapsed = view.in_progress.as_ref().and_then(|run| match run {
@@ -1219,27 +1233,23 @@ fn write_show_header(
         | Status::CheckoutGone(_)
         | Status::PrClosed(_)
         | Status::NoForge(_) => Some("will not fire".to_owned()),
-        Status::Late { missed, capped, .. } if gone_blocker.is_some() => Some(late_slots_phrase(
-            *missed,
-            *capped,
-            view.entry.cron.as_deref(),
-        )),
+        Status::Late { missed, capped, .. } if gone_blocker.is_some() => {
+            Some(late_slots_phrase(*missed, *capped, parsed_schedule))
+        }
         Status::Late { .. }
         | Status::Ok
         | Status::Waiting
         | Status::Failing(_)
         | Status::Asking(_)
         | Status::Lost(_) => match view.timing.state() {
-            schedule::TaskTimingState::Due(_)
-                if matches!(
-                    view.timing.parsed().map(|parsed| &parsed.trigger),
-                    Ok(schedule::Trigger::Condition { .. })
-                ) =>
-            {
-                Some("due".to_owned())
-            }
-            schedule::TaskTimingState::Upcoming(next) | schedule::TaskTimingState::Due(next) => {
-                Some(format!("next {}", ui::rel_until(next, now)))
+            schedule::TaskTimingState::Due(_) => Some("due".to_owned()),
+            schedule::TaskTimingState::Upcoming(next) => {
+                let until = ui::rel_until(next, now);
+                Some(if until == "due" {
+                    until
+                } else {
+                    format!("next {until}")
+                })
             }
             state @ (schedule::TaskTimingState::Holding { .. }
             | schedule::TaskTimingState::Fired)
@@ -1253,7 +1263,7 @@ fn write_show_header(
     if let Some(part) = state_part {
         meta.push(part);
     }
-    if let Some((at, took, checkout)) = show_last_started(view) {
+    if let Some(LastStart { at, took, checkout }) = show_last_started(view) {
         let verb = if matches!(view.status, Status::Running) {
             "previous"
         } else {
@@ -1283,7 +1293,18 @@ fn write_show_header(
     let prefix = crate::cli::workflow_view::resolve::rimz_prefix(view.other_root.as_deref());
     let name = quote_shell_arg(&view.name);
     let status_notes = match &view.status {
-        Status::Ok | Status::Waiting | Status::Paused { .. } => StatusNotes::default(),
+        Status::Ok | Status::Paused { .. } => StatusNotes::default(),
+        Status::Waiting => StatusNotes {
+            cause: (!view.entry.each_worktree)
+                .then(|| {
+                    view.capacity
+                        .values()
+                        .min_by_key(|wait| wait.since)
+                        .map(|wait| format!("{} · {}", wait.text(now), wait.reason()))
+                })
+                .flatten(),
+            ..Default::default()
+        },
         Status::Running => StatusNotes {
             fix: Some(FixLine::Single(format!(
                 "stop it: {prefix} loop stop {name}"
@@ -1340,18 +1361,16 @@ fn write_show_header(
         }
         Status::Late { missed, capped, .. } => match gone_blocker {
             Some(blocker) => StatusNotes {
-                cause: Some(format!("each fire waits on run {blocker}, which is gone")),
+                cause: Some(format!(
+                    "each fire waits on run {}, which is gone",
+                    short_run_id(blocker)
+                )),
                 ..Default::default()
             },
             None => StatusNotes {
-                cause: Some(late_slots_phrase(
-                    *missed,
-                    *capped,
-                    view.entry.cron.as_deref(),
-                )),
-                fix: Some(FixLine::Single(format!(
-                    "run it now: {prefix} loop fire {name}"
-                ))),
+                cause: Some(late_slots_phrase(*missed, *capped, parsed_schedule)),
+                fix: (!view.entry.each_worktree)
+                    .then(|| FixLine::Single(format!("run it now: {prefix} loop fire {name}"))),
                 ..Default::default()
             },
         },
@@ -1375,12 +1394,15 @@ fn write_show_header(
             )),
             ..Default::default()
         },
-        Status::Invalid(reason) | Status::NeedsFix(reason) | Status::NoForge(reason) => {
-            StatusNotes {
-                cause: Some(rimz::packs::one_line(reason)),
-                ..Default::default()
-            }
-        }
+        Status::NeedsFix(reason) => StatusNotes {
+            cause: Some(rimz::packs::one_line(reason)),
+            fix: Some(FixLine::Single(format!("{prefix} doctor"))),
+            ..Default::default()
+        },
+        Status::Invalid(reason) | Status::NoForge(reason) => StatusNotes {
+            cause: Some(rimz::packs::one_line(reason)),
+            ..Default::default()
+        },
         Status::Asking(reason) => StatusNotes {
             cause: Some(rimz::packs::one_line(reason)),
             fix: view
@@ -1416,7 +1438,7 @@ fn write_show_header(
     }
     match &status_notes.fix {
         Some(FixLine::Single(line)) => {
-            write_indented_line(out, &format!("→ {line}"), view.width, None)?;
+            write_indented_line(out, &format!("→ {line}"), None, None)?;
         }
         Some(FixLine::Pair { first, second }) => {
             write_pair_or_split(out, first, second, " · ", view.width)?;
@@ -1662,8 +1684,21 @@ fn write_history(
         });
     }
 
+    let quiet_run_id = view
+        .quiet
+        .as_ref()
+        .and_then(|quiet| quiet.last.run_id.as_deref());
+    let is_shell = schedule::TaskShape::compile(&view.name, &view.entry)
+        .action()
+        .is_ok_and(|action| action.kind() == TaskActionKind::Shell);
     for wf in &view.workflow_runs {
         if wf.child || seen_wf.contains(wf.id.as_str()) {
+            continue;
+        }
+        if !wf.has_record
+            && (quiet_run_id == Some(wf.id.as_str())
+                || (is_shell && wf.state == "done" && view.quiet.is_some()))
+        {
             continue;
         }
         entries.push(HistoryRow {
@@ -1797,7 +1832,7 @@ fn write_history(
     }
     table.render(out)?;
     if let Some(command) = newest_workflow_command {
-        write_indented_line(out, &format!("→ {command}"), view.width, None)?;
+        write_indented_line(out, &format!("→ {command}"), None, None)?;
     }
     Ok(())
 }
@@ -1908,7 +1943,7 @@ fn write_show_footer(
         write_indented_line(
             out,
             &format!("full output: {prefix} loop logs {name}"),
-            view.width,
+            None,
             Some(ui::palette::muted()),
         )?;
     }
@@ -1925,7 +1960,7 @@ fn render_show(out: &mut impl Write, view: &ShowView, runs: usize) -> Result<()>
         Vec::new()
     };
     write_attention(out, view, &rows)?;
-    if !view.entry.each_worktree {
+    if !view.entry.each_worktree && !matches!(view.status, Status::Waiting) {
         for (checkout, wait) in &view.capacity {
             let line = format!(
                 "{} · {} · {}",
@@ -2358,7 +2393,7 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
     let id = bound.map(|(id, _)| id);
     let now_zoned = now.to_zoned_datetime(config.time_zone());
     let room_is_open = room_open(&root);
-    let timer_active = !room_is_open && timer::active();
+    let timer_active = !args.json && !room_is_open && timer::active();
     let state_paths = StatePaths::for_project_root(&root).ok();
     let room_stats = run_log::room_stats(&rimz::disk::paths::logs_dir(), &now_zoned, Some(&root));
     let reader = attention::RoomReader::new(
@@ -2533,6 +2568,7 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
         records: history.fires,
         heard: history.heard,
         quiet: history.quiet,
+        launch: reading.launch,
         in_progress: reading.in_progress,
         backlog,
         condition: String::from_utf8(condition)?,
@@ -2968,11 +3004,14 @@ fn name_workflow_runs(rows: &mut [list::WorkflowRunRow], root: &Path, globals: &
     context.root = None;
     let home = crate::cli::workflow_view::resolve::caller(&context);
     for row in rows {
+        if !row.has_record {
+            continue;
+        }
         let command = crate::cli::workflow_view::resolve::show_command(
             row.id.as_str(),
             (home.as_ref().map(|home| home.project_root.as_path()) != Some(root)).then_some(root),
         );
-        row.named(row.id.to_string(), command);
+        row.named(command);
     }
 }
 
