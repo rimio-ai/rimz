@@ -13,7 +13,7 @@ use serde::Serialize;
 mod text;
 #[path = "list_watch.rs"]
 mod watch;
-pub(super) use crate::cli::wake_view::{action_text as action, worktree_name};
+pub(super) use crate::cli::wake_view::worktree_name;
 #[cfg(test)]
 use watch::wrap_trigger;
 
@@ -1130,6 +1130,10 @@ pub(super) struct WorkflowRunRow {
     target: Option<String>,
     #[serde(skip)]
     pub(super) command: Option<String>,
+    #[serde(skip)]
+    pub(super) child: bool,
+    #[serde(skip)]
+    pub(super) duration_ms: Option<u64>,
 }
 
 impl WorkflowRunRow {
@@ -1166,6 +1170,8 @@ impl WorkflowRunRow {
                         live: false,
                         target: None,
                         command: None,
+                        child: false,
+                        duration_ms: None,
                     }),
             );
         }
@@ -1237,6 +1243,10 @@ impl WorkflowRunRow {
             live: ended.is_none(),
             target: None,
             command: None,
+            child: record.parent_run.is_some(),
+            duration_ms: ended.map(|ended| {
+                u64::try_from(ended.at.duration_since(record.created_at).as_millis()).unwrap_or(0)
+            }),
         }
     }
 
@@ -1244,10 +1254,6 @@ impl WorkflowRunRow {
     pub(super) fn named(&mut self, target: String, command: String) {
         self.target = Some(target);
         self.command = Some(command);
-    }
-
-    pub(super) fn name(&self) -> &str {
-        self.target.as_deref().unwrap_or(self.id.as_str())
     }
 
     /// The id's tail: for a table cell, where the whole id would crowd out the columns after

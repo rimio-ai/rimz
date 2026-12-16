@@ -1127,14 +1127,19 @@ fn acting_history_and_heard_are_not_skips() {
         "{text}"
     );
     let show = loop_ok(&env, &["loop", "show", "acted"]);
-    assert!(show.contains("healthy"));
-    assert!(show.contains("LAST RUN — ✓ completed"), "{show}");
+    assert!(
+        show.contains("last 10m ago") && show.contains("last output: 7"),
+        "{show}"
+    );
     assert!(
         show.contains("heard 3 other ci.* signals since, latest ci.passed 5m ago"),
         "{show}"
     );
-    assert!(!show.contains("RECENT RUNS"), "{show}");
-    assert!(show.contains("rimz loop logs acted -n 1"), "{show}");
+    assert!(
+        show.contains("HISTORY (newest first)") && show.contains("✓ ok"),
+        "{show}"
+    );
+    assert!(show.contains("full output: rimz loop logs acted"), "{show}");
     let value: serde_json::Value =
         serde_json::from_str(&loop_ok(&env, &["loop", "show", "acted", "--json"])).unwrap();
     assert_eq!(value["runs"].as_array().unwrap().len(), 1);
@@ -1407,15 +1412,38 @@ fn other_room_hints_act_on_that_room() {
         );
     }
     let other_root = other.to_str().unwrap();
-    for args in [
-        vec!["--root", other_root, "trust", "grant", "task:blocked"],
-        vec!["--root", other_root, "loop", "show", "failed"],
-        vec!["--root", other_root, "loop", "remove", "missing"],
-    ] {
-        let output = env.rimz().args(&args).output().unwrap();
+    let rimz_bin = env.rimz().get_program().to_owned();
+    let quoted_bin = shlex::try_quote(rimz_bin.to_str().unwrap()).unwrap();
+    let extract_cmd = |show: &str, marker: &str| {
+        let raw = show
+            .lines()
+            .find_map(|line| line.split_once(marker).map(|(_, cmd)| cmd.trim()))
+            .unwrap_or_else(|| panic!("missing `{marker}` in:\n{show}"));
+        let argv = shlex::split(raw).unwrap_or_else(|| panic!("invalid shell quoting: {raw}"));
+        assert_eq!(argv.first().map(String::as_str), Some("rimz"), "{raw}");
+        assert!(
+            argv.windows(2).any(|pair| {
+                pair[0] == "--root" && (pair[1] == other_root || pair[1] == "~/other ' room")
+            }),
+            "expected quoted `--root` for `{other_root}` in `{raw}` -> {argv:?}"
+        );
+        format!("{quoted_bin}{}", raw.strip_prefix("rimz").unwrap())
+    };
+    let blocked_show = loop_ok(&env, &["loop", "show", "blocked"]);
+    let grant_cmd = extract_cmd(&blocked_show, "then: ");
+    let failed_show = loop_ok(&env, &["loop", "show", "failed"]);
+    let logs_cmd = extract_cmd(&failed_show, "→ ");
+    let missing_show = loop_ok(&env, &["--root", other_root, "loop", "show", "missing"]);
+    let remove_cmd = extract_cmd(&missing_show, "remove it: ");
+    for cmd in [grant_cmd, logs_cmd, remove_cmd] {
+        let output = env
+            .rimz_at(Path::new("/bin/sh"))
+            .args(["-c", &cmd])
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
-            "{args:?}: {}",
+            "{cmd}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
@@ -1498,7 +1526,7 @@ fn show_uses_the_selected_tasks_room_history() {
     );
     let text = loop_ok(&env, &["loop", "show", "remote"]);
     assert!(
-        text.contains("healthy") && !text.contains("failing"),
+        text.contains("✓ ok") && !text.contains("failing") && !text.contains("✗"),
         "{text}"
     );
     let value: serde_json::Value =
@@ -2615,11 +2643,10 @@ fn every_cause_reads_alike_in_list_and_reader() {
     );
 }
 
-/// `loop show` (text and `--json`), the rowless show, `loop logs` and `loop watch` answer
-/// whether a task has a run in progress as `loop list` does, with no run lock held: a retry
-/// or a first fire whose run executes reads running from the run's creation, one whose run
-/// waits keeps its timing state, and a run created before the result is no run in progress. A
-/// consumed one-shot whose run executes reads running in DONE, in watch, and in its rowless show.
+/// `loop show`, `loop logs`, and `loop watch` read lock-free runs as `loop list` does: an
+/// executing retry or first fire reads running from creation, a capacity-held run reads running in
+/// human `loop show` while `--json`, `logs`, and `watch` keep timing state, and a consumed
+/// one-shot whose run executes reads running in `ONE-OFFS` (`--all`), watch, and rowless show.
 #[cfg(target_os = "linux")]
 #[test]
 fn show_logs_and_watch_read_a_lock_free_run_as_list_does() {
@@ -2729,28 +2756,39 @@ fn show_logs_and_watch_read_a_lock_free_run_as_list_does() {
         }
         let show = loop_ok(&env, &["loop", "show", name]);
         let lines = show.lines().collect::<Vec<_>>();
+        let status_running = matches!(name, "retry" | "first" | "first-wait");
         assert_eq!(
-            lines[0].ends_with(" · ▸ running 2m"),
-            running,
+            lines[0].ends_with(" · ▸ running"),
+            status_running,
             "{name}:\n{show}"
         );
         assert!(!lines[0].contains("pid"), "{name}:\n{show}");
         assert_eq!(
-            show.contains(&format!("stop with `rimz loop stop {name}`")),
-            running,
+            show.contains(&format!("→ stop it: rimz loop stop {name}")),
+            status_running,
             "{name}:\n{show}"
         );
-        let verdict = match name {
-            "retry" => Some("  ✗ last finished run 5m ago, failed"),
-            "sibling" => Some("  ✗ failing · last run 5m ago, failed"),
-            _ => None,
-        };
-        match verdict {
-            Some(verdict) => assert!(lines[1].starts_with(verdict), "{name}:\n{show}"),
-            None => assert!(
-                !show.contains("healthy") && !show.contains("finished run"),
-                "{name}: a first fire has no verdict\n{show}"
-            ),
+        match name {
+            "retry" => {
+                assert!(
+                    show.contains("running 2m of 1m timeout · previous 5m ago"),
+                    "{name}:\n{show}"
+                );
+                assert!(!show.contains("✗ failing"), "{name}:\n{show}");
+            }
+            "sibling" => {
+                assert!(lines[0] == "sibling · ✗ failing", "{name}:\n{show}");
+            }
+            "first" => {
+                assert!(
+                    show.contains("running 2m of 1m timeout\n"),
+                    "{name}:\n{show}"
+                );
+                assert!(!show.contains("previous "), "{name}:\n{show}");
+            }
+            _ => {
+                assert!(!show.contains("failing"), "{name}:\n{show}");
+            }
         }
         assert_eq!(
             show.contains("failing"),
@@ -2801,8 +2839,9 @@ fn show_logs_and_watch_read_a_lock_free_run_as_list_does() {
 }
 
 /// A row edited mid-run so it no longer compiles to a workflow (here a command row without
-/// its `timeout`, or a delivery row) still has the run it started: `loop show` text and
-/// `--json` and `loop logs` read it as `loop list` does.
+/// its `timeout`, or a delivery row) still has the run it started: `loop list --json`,
+/// `loop show --json`, and `loop logs` read it as running while human `loop show` keeps the
+/// higher-precedence `invalid` or `no room` headline and still lists the live run under `LAUNCHES`.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_row_edited_mid_run_reads_its_run_alike_in_list_show_and_logs() {
@@ -2854,8 +2893,14 @@ fn a_row_edited_mid_run_reads_its_run_alike_in_list_show_and_logs() {
             "{name}: {row}"
         );
         let text = loop_ok(&env, &["loop", "show", name]);
+        let expected_head = match name {
+            "invalid" => "invalid · ✗ invalid",
+            "wait" => "wait · ⊘ no room",
+            other => panic!("unexpected row {other}"),
+        };
+        assert_eq!(text.lines().next(), Some(expected_head), "{name}:\n{text}");
         assert!(
-            text.lines().next().unwrap().ends_with(" · ▸ running 2m"),
+            text.contains("LAUNCHES") && text.contains("workflow run") && text.contains("running"),
             "{name}:\n{text}"
         );
         assert!(!text.contains("failing"), "{name}:\n{text}");
@@ -3434,7 +3479,7 @@ fn an_agent_booking_records_its_chain_and_shows_its_booker() {
     let text = loop_ok(&env, &["loop", "show", "booked"]);
     let booker = text
         .lines()
-        .find(|line| line.trim_start().starts_with("booked by"))
+        .find(|line| line.contains("booked by "))
         .unwrap_or_else(|| panic!("{text}"));
     assert!(booker.contains("@coder"), "{text}");
     assert!(
@@ -3821,7 +3866,7 @@ dir = "/tmp"
             );
             assert!(
                 show_out.contains(&expected_message)
-                    && show_out.contains("· invalid")
+                    && show_out.contains("· ✗ invalid")
                     && !show_out.contains("next blocked · trust")
                     && !show_out.contains("enable here with"),
                 "trusted={trusted} show {name} expected `{expected_message}` in stdout:\n{show_out}"
@@ -3940,7 +3985,9 @@ fn loop_list_and_show_escape_control_chars_in_refused_repo_task_name() {
     );
     let headline = show_out.lines().next().unwrap_or_default();
     assert!(
-        headline.contains(escaped) && headline.contains("invalid:"),
+        headline.contains(escaped)
+            && headline.contains("✗ invalid")
+            && show_out.contains("✗ invalid:"),
         "loop show headline missing escaped task name:\n{show_out}"
     );
 }

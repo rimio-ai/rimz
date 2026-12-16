@@ -4,6 +4,7 @@ use super::*;
 use crate::cli::wake_view::{ConditionReading, read_condition, reset_minute};
 use jiff::tz::TimeZone;
 use rimz::harness::when::{self, CiSource, WhenExpr, WhenTerm};
+use unicode_width::UnicodeWidthStr;
 
 pub(super) fn validate(clauses: &[String], root: &Path) -> Result<()> {
     if clauses.is_empty() {
@@ -151,7 +152,7 @@ pub(super) fn write_show(
     };
     let fired_at = runtime_for_root(&entry.resolved_root())
         .and_then(|runtime| schedule::fire::last_stamps(&runtime).get(name).copied());
-    write_terms(out, expr, &read(entry, expr, fired_at), zone)?;
+    write_terms_indented(out, expr, &read(entry, expr, fired_at), zone, "    ", true)?;
     if expr.reads_forge()
         && let Some(checked) = runtime_for_root(&entry.resolved_root())
             .map(|runtime| CiSource::read(&runtime))
@@ -159,7 +160,7 @@ pub(super) fn write_show(
     {
         writeln!(
             out,
-            "  forge checked {}",
+            "    forge checked {}",
             ui::rel_age(checked, Timestamp::now())
         )?;
     }
@@ -172,31 +173,60 @@ pub(super) fn write_terms(
     reading: &ConditionReading,
     zone: &TimeZone,
 ) -> Result<()> {
-    for (term, negated) in expr.leaves() {
-        let value = reading
-            .verdict
-            .readings
-            .get(&term.key)
-            .and_then(|value| value.as_deref());
-        let role = match term.truth(value).map(|truth| truth != negated) {
-            Some(true) => ui::status::StateRole::Success,
-            Some(false) => ui::status::StateRole::Failed,
-            None => ui::status::StateRole::Unknown,
-        };
-        let (glyph, style) = ui::verdict(role);
-        let reset = reading
-            .resets
-            .get(&term.key)
-            .filter(|_| role == ui::status::StateRole::Failed);
-        let shown = match (value, reset) {
-            (None, _) => term_unread_reason(term, &reading.unread),
-            (Some(value), Some(at)) => format!("{value} (resets {})", reset_minute(*at, zone)),
-            (Some(value), _) => value.to_owned(),
-        };
+    write_terms_indented(out, expr, reading, zone, "  ", false)
+}
+
+pub(super) fn write_terms_indented(
+    out: &mut impl Write,
+    expr: &WhenExpr,
+    reading: &ConditionReading,
+    zone: &TimeZone,
+    indent: &str,
+    align: bool,
+) -> Result<()> {
+    let rows = expr
+        .leaves()
+        .map(|(term, negated)| {
+            let label = if negated {
+                format!("!{term}")
+            } else {
+                term.to_string()
+            };
+            let value = reading
+                .verdict
+                .readings
+                .get(&term.key)
+                .and_then(|value| value.as_deref());
+            let met = term.truth(value).map(|truth| truth != negated);
+            let role = match met {
+                Some(true) => ui::status::StateRole::Success,
+                Some(false) => ui::status::StateRole::Neutral,
+                None => ui::status::StateRole::Unknown,
+            };
+            let (glyph, style) = ui::verdict(role);
+            let reset = reading.resets.get(&term.key).filter(|_| met == Some(false));
+            let shown = match (value, reset) {
+                (None, _) => term_unread_reason(term, &reading.unread),
+                (Some(value), Some(at)) => format!("{value} (resets {})", reset_minute(*at, zone)),
+                (Some(value), _) => value.to_owned(),
+            };
+            (label, glyph, style, shown)
+        })
+        .collect::<Vec<_>>();
+    let label_width = if align {
+        rows.iter()
+            .map(|(label, ..)| label.width())
+            .max()
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    for (label, glyph, style, shown) in rows {
+        let pad = label_width.saturating_sub(label.width());
         writeln!(
             out,
-            "  {}{term}   {} {shown}",
-            if negated { "!" } else { "" },
+            "{indent}{label}{}   {} {shown}",
+            " ".repeat(pad),
             ui::paint(style, glyph),
         )?;
     }

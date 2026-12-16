@@ -140,26 +140,33 @@ fn exit_zero_ends_done_and_a_failure_or_timeout_ends_failed_with_a_strike() {
             ("hangs", LoopRunResult::Failed, Some("timeout".to_owned())),
         ]
     );
-    for verb in ["show", "logs"] {
-        let shown = env.rimz().args(["loop", verb, "fails"]).output().unwrap();
-        let shown = String::from_utf8_lossy(&shown.stdout);
-        assert!(
-            shown.contains("exit 3") && !shown.contains("exit 1"),
-            "{verb}: the command's own exit code: {shown}"
-        );
-        assert!(
-            shown.contains("the command exited 3"),
-            "{verb}: the run's failure: {shown}"
-        );
-        assert_eq!(
-            (
-                shown.matches("│ gone-wrong").count(),
-                shown.matches("  output: ").count()
-            ),
-            (1, 1),
-            "{verb}: the command's output once: {shown}"
-        );
-    }
+    let shown = env.rimz().args(["loop", "show", "fails"]).output().unwrap();
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        shown.contains("exit 3")
+            && !shown.contains("exit 1")
+            && shown.contains("✗ exit 3: gone-wrong")
+            && shown.contains("rimz loop logs fails"),
+        "show: the command's exit code and output: {shown}"
+    );
+    let logs = env.rimz().args(["loop", "logs", "fails"]).output().unwrap();
+    let logs = String::from_utf8_lossy(&logs.stdout);
+    assert!(
+        logs.contains("exit 3") && !logs.contains("exit 1"),
+        "logs: the command's own exit code: {logs}"
+    );
+    assert!(
+        logs.contains("the command exited 3"),
+        "logs: the run's failure: {logs}"
+    );
+    assert_eq!(
+        (
+            logs.matches("│ gone-wrong").count(),
+            logs.matches("  output: ").count()
+        ),
+        (1, 1),
+        "logs: the command's output once: {logs}"
+    );
     let strikes = read_loop_strikes(&env);
     assert_eq!(strikes.get(&machine_task_key("passes")), None);
     assert_eq!(strikes.get(&machine_task_key("fails")), Some(&1));
@@ -393,17 +400,19 @@ fn a_strict_row_refusal_stands_alone_in_each_of_the_three_stores() {
     assert!(text.contains("good") && text.contains("shared"), "{text}");
     let shown = loop_ok(&env, &["loop", "show", "old-machine"]);
     let headline = shown.lines().next().unwrap_or_default();
+    assert_eq!(headline, "old-machine · ✗ invalid", "{shown}");
     assert!(
-        headline.starts_with(
-            "old-machine · one-off · invalid: loop task `old-machine` is not a row this RimZ takes"
-        ) && headline.contains("delete the task and re-add it with `rimz loop add`"),
+        shown.contains("✗ invalid: loop task `old-machine` is not a row this RimZ takes")
+            && shown.contains("delete the task and re-add it with `rimz loop add`"),
         "{shown}"
     );
     let shown_fresh = loop_ok(&env, &["loop", "show", "fresh-machine"]);
     let fresh_headline = shown_fresh.lines().next().unwrap_or_default();
-    assert_eq!(
-        fresh_headline,
-        "fresh-machine · one-off · invalid: loop task `fresh-machine` is not a row this RimZ takes (`args` carries `--fresh`; use `--existing` instead); delete the task and re-add it with `rimz loop add` · invalid",
+    assert_eq!(fresh_headline, "fresh-machine · ✗ invalid", "{shown_fresh}");
+    assert!(
+        shown_fresh.contains(
+            "✗ invalid: loop task `fresh-machine` is not a row this RimZ takes (`args` carries `--fresh`; use `--existing` instead); delete the task and re-add it with `rimz loop add`"
+        ),
         "{shown_fresh}"
     );
     for output in [&text, &shown, &shown_fresh] {
