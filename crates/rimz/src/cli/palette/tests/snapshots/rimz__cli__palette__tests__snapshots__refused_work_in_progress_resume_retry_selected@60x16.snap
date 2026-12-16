@@ -8,12 +8,12 @@ expression: buffer_text(&buffer)
  worktree `stage-file` has work in progress.
  worktree `stage-file`: created 7d ago
  last agent activity: 7d ago
- 2 uncommitted file(s); not landed (3 commits ahead of
- main)
+ 2 uncommitted files; not landed (3 commits ahead of main)
 
    back to the form
 ▶  resume forge#stage-file                    teams resume
    launch fresh in stage-file anyway            --existing
+
 
 
  ✗ stage-file has work in progress; the launch refused

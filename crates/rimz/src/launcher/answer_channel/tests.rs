@@ -139,7 +139,7 @@ fn host_try_recv_yields_buffered_lines_before_closed_and_handles_partial_writes(
         facts: vec![
             "worktree `spike`: created just now".to_owned(),
             "last agent activity: none recorded".to_owned(),
-            "1 uncommitted file(s); not landed".to_owned(),
+            "1 uncommitted file; not landed".to_owned(),
         ],
         existing: vec!["rimz".to_owned(), "agents".to_owned(), "claude".to_owned()],
         resume: None,

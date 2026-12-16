@@ -229,10 +229,16 @@ fn facts_lines(name: &str, facts: &WorktreeEntry) -> Vec<String> {
         (LandedVerdict::Landed, Some(target), _) => format!("landed on {target}"),
         (LandedVerdict::Landed, None, _) => "landed".to_owned(),
         (LandedVerdict::Unlanded, Some(target), Some(ahead)) => {
-            format!("not landed ({ahead} commits ahead of {target})")
+            let commits = if ahead == 1 { "commit" } else { "commits" };
+            format!("not landed ({ahead} {commits} ahead of {target})")
         }
         (LandedVerdict::Unlanded, _, _) => "not landed".to_owned(),
         (LandedVerdict::Unknown, _, _) => "landed: unknown".to_owned(),
+    };
+    let files = if facts.status.changed_files == 1 {
+        "file"
+    } else {
+        "files"
     };
     vec![
         format!(
@@ -241,7 +247,7 @@ fn facts_lines(name: &str, facts: &WorktreeEntry) -> Vec<String> {
         ),
         format!("last agent activity: {activity}"),
         format!(
-            "{} uncommitted file(s); {landed}",
+            "{} uncommitted {files}; {landed}",
             facts.status.changed_files
         ),
     ]
@@ -537,12 +543,23 @@ mod tests {
             )
         );
         assert!(unknown.downcast_ref::<EntryRefusal>().is_some());
-        let (dirty, unlanded, unknown) =
-            (dirty.to_string(), unlanded.to_string(), unknown.to_string());
+        let single = refuse::<()>(
+            "demo",
+            &entry(1, LandedVerdict::Unlanded, Some("main"), Some(1), Some(now)),
+            None,
+            argv(&["rimz", "agents", "claude", "-w", "demo", "--existing"]),
+        )
+        .unwrap_err();
+        let (dirty, unlanded, unknown, single) = (
+            dirty.to_string(),
+            unlanded.to_string(),
+            unknown.to_string(),
+            single.to_string(),
+        );
         assert!(
             dirty.starts_with(
                 "worktree `demo` has work in progress; launch fresh with `rimz agents claude -w demo --existing`\n"
-            ) && dirty.contains("2 uncommitted file(s); landed on main")
+            ) && dirty.contains("2 uncommitted files; landed on main")
                 && !dirty.contains("worktree remove")
                 && !dirty.contains("clean and landed"),
             "{dirty}"
@@ -550,13 +567,17 @@ mod tests {
         assert!(
             unlanded.starts_with(
                 "worktree `demo` has work in progress; resume with `rimz teams resume 'forge#demo'`, or launch fresh with `rimz teams 'forge#demo' --existing`\n"
-            ) && unlanded.contains("0 uncommitted file(s); not landed (3 commits ahead of main)")
+            ) && unlanded.contains("0 uncommitted files; not landed (3 commits ahead of main)")
                 && !unlanded.contains("worktree remove"),
             "{unlanded}"
         );
         assert!(
-            unknown.contains("0 uncommitted file(s); landed: unknown"),
+            unknown.contains("0 uncommitted files; landed: unknown"),
             "{unknown}"
+        );
+        assert!(
+            single.contains("1 uncommitted file; not landed (1 commit ahead of main)"),
+            "{single}"
         );
     }
 

@@ -6868,7 +6868,7 @@ fn build_refused_work_in_progress() -> PaletteState {
         facts: vec![
             "worktree `stage-file`: created 7d ago".to_owned(),
             "last agent activity: 7d ago".to_owned(),
-            "2 uncommitted file(s); not landed (3 commits ahead of main)".to_owned(),
+            "2 uncommitted files; not landed (3 commits ahead of main)".to_owned(),
         ],
         existing: vec![
             "rimz".to_owned(),
@@ -6906,7 +6906,7 @@ fn build_refused_work_in_progress_resume() -> PaletteState {
         facts: vec![
             "worktree `stage-file`: created 7d ago".to_owned(),
             "last agent activity: 7d ago".to_owned(),
-            "2 uncommitted file(s); not landed (3 commits ahead of main)".to_owned(),
+            "2 uncommitted files; not landed (3 commits ahead of main)".to_owned(),
         ],
         existing: vec![
             "rimz".to_owned(),

@@ -14214,7 +14214,7 @@ fn plan_view_ctrl_o_from_picker_commits_choice_to_query_for_retry_and_failure() 
     state.finish_launch(LaunchChildOutcome::Refused {
         refusal: rimz::launcher::answer_channel::LaunchRefusal::WorkInProgress {
             name: "engine-dedup".to_owned(),
-            facts: vec!["1 uncommitted file(s)".to_owned()],
+            facts: vec!["1 uncommitted file".to_owned()],
             existing: vec![
                 "agents".to_owned(),
                 "launch".to_owned(),
@@ -15686,7 +15686,7 @@ fn work_in_progress_refusal_vs_plain_exit_one_and_actions() {
         facts: vec![
             "worktree `stage-file`: created 7d ago".to_owned(),
             "last agent activity: 7d ago".to_owned(),
-            "2 uncommitted file(s); not landed (3 commits ahead of main)".to_owned(),
+            "2 uncommitted files; not landed (3 commits ahead of main)".to_owned(),
         ],
         existing: vec![
             "rimz".to_owned(),
@@ -20066,7 +20066,7 @@ fn actions_continue_handles_failure_decline_and_refusal_in_cards_mode() {
 
     let refusal = rimz::launcher::answer_channel::LaunchRefusal::WorkInProgress {
         name: "palette-seams".to_owned(),
-        facts: vec!["1 uncommitted file(s)".to_owned()],
+        facts: vec!["1 uncommitted file".to_owned()],
         existing: vec![
             "teams".to_owned(),
             "launch".to_owned(),
@@ -20211,7 +20211,7 @@ fn agents_mode_ask_and_refusal_say_back_to_the_list() {
     state.finish_launch(LaunchChildOutcome::Refused {
         refusal: LaunchRefusal::WorkInProgress {
             name: "palette-seams".to_owned(),
-            facts: vec!["1 uncommitted file(s)".to_owned()],
+            facts: vec!["1 uncommitted file".to_owned()],
             existing: vec![
                 "agents".to_owned(),
                 "forge.scout".to_owned(),
@@ -20484,7 +20484,7 @@ fn continue_mid_run_refusal_after_earlier_fresh_seat_preserves_outcomes_and_uses
     let refusal_json =
         serde_json::to_string(&ChildMessage::Refused(LaunchRefusal::WorkInProgress {
             name: "palette-seams".to_owned(),
-            facts: vec!["1 uncommitted file(s)".to_owned()],
+            facts: vec!["1 uncommitted file".to_owned()],
             existing: vec![
                 "agents".to_owned(),
                 "forge.reviewer".to_owned(),
@@ -20606,7 +20606,7 @@ fn continue_mid_run_refusal_resume_and_retry_fresh_keep_report_and_remaining_sea
         let refusal_json =
             serde_json::to_string(&ChildMessage::Refused(LaunchRefusal::WorkInProgress {
                 name: "palette-seams".to_owned(),
-                facts: vec!["1 uncommitted file(s)".to_owned()],
+                facts: vec!["1 uncommitted file".to_owned()],
                 existing: vec![
                     "agents".to_owned(),
                     "forge.reviewer".to_owned(),
@@ -22140,7 +22140,7 @@ fn team_per_agent_flags_continue_invalid_worktree_over_cap_and_refusal_retry() {
     state.finish_launch(LaunchChildOutcome::Refused {
         refusal: rimz::launcher::answer_channel::LaunchRefusal::WorkInProgress {
             name: "stage-file".to_owned(),
-            facts: vec!["2 uncommitted file(s)".to_owned()],
+            facts: vec!["2 uncommitted files".to_owned()],
             existing: vec![
                 "rimz".into(),
                 "teams".into(),
@@ -23316,7 +23316,7 @@ fn refusal_retry_fresh_in_new_mode_launches_without_revalidation_stop() {
         String::new(),
         Some(LaunchRefusal::WorkInProgress {
             name: "engine-dedup".to_owned(),
-            facts: vec!["1 uncommitted file(s)".to_owned()],
+            facts: vec!["1 uncommitted file".to_owned()],
             existing: vec![
                 "rimz".to_owned(),
                 "agents".to_owned(),
@@ -23395,7 +23395,7 @@ fn actions_continue_refusal_retry_fresh_derives_target_with_draft_parser() {
         String::new(),
         Some(LaunchRefusal::WorkInProgress {
             name: "feat".to_owned(),
-            facts: vec!["1 uncommitted file(s)".to_owned()],
+            facts: vec!["1 uncommitted file".to_owned()],
             existing: vec![
                 "rimz".to_owned(),
                 "teams".to_owned(),
@@ -23417,7 +23417,7 @@ fn actions_continue_refusal_retry_fresh_derives_target_with_draft_parser() {
         String::new(),
         Some(LaunchRefusal::WorkInProgress {
             name: "feat".to_owned(),
-            facts: vec!["1 uncommitted file(s)".to_owned()],
+            facts: vec!["1 uncommitted file".to_owned()],
             existing: vec![
                 "rimz".to_owned(),
                 "agents".to_owned(),

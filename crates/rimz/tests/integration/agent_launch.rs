@@ -13476,9 +13476,9 @@ fn existing_worktree_entry_refusals_leave_checkout_and_roster_untouched() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let after = rimz::worktree::read_marker_for_worktree(&tree).unwrap();
         let state = if uncommitted {
-            "1 uncommitted file(s); landed on main"
+            "1 uncommitted file; landed on main"
         } else {
-            "0 uncommitted file(s); not landed (1 commits ahead of main)"
+            "0 uncommitted files; not landed (1 commit ahead of main)"
         };
         let correct = output.status.code() == Some(exit)
             && stderr.contains(&format!(
