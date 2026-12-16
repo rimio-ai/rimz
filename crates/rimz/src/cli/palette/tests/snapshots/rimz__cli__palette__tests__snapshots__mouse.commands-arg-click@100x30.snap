@@ -10,8 +10,8 @@ expression: buffer_text(&buffer)
    --dollars    Scale the heatmap by dollars spent inst…  │ subagent breakdowns
 ▶  --json       Emit the stats as JSON instead of the p…  │ ───────────────────────────────────────
    --assists    Print effective system assists, newest …  │   window  week                  ← today
-   --agents     Show every solo agent profile's spend a…  │ › flags   none of 9 set
-   --teams      Show every team's spend and recorded ef…  │   limit   50
+   --agents     Show every solo agent profile's spend a…  │   limit   50
+   --teams      Show every team's spend and recorded ef…  │ › flags   none of 9 set
    --subagents  Show every subagent profile's spend and…  │ ───────────────────────────────────────
    --all        Include held and undelivered attempts a…  │   then    shows its output here; esc
    --refresh    runs in this terminal                     │           returns to this list

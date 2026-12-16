@@ -10,8 +10,8 @@ expression: buffer_text(&buffer)
 ▶  week                                                   │ subagent breakdowns
    month                                                  │ ───────────────────────────────────────
    year                                                   │ › window  week                  ← today
-                                                          │   flags   none of 9 set
                                                           │   limit   50
+                                                          │   flags   none of 9 set
                                                           │ ───────────────────────────────────────
                                                           │   then    shows its output here; esc
                                                           │           returns to this list
