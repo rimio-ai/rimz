@@ -1125,6 +1125,18 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_new_pinned,
     },
     PaletteFixture {
+        name: "new.pinned-row-draft-differs",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_new_pinned_row_draft_differs,
+    },
+    PaletteFixture {
+        name: "new.draft-pinned",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_new_draft_pinned,
+    },
+    PaletteFixture {
         name: "new.forgot",
         sizes: &[FixtureSize::S],
         isolated_home: true,
@@ -5982,6 +5994,47 @@ fn build_new_pinned() -> PaletteState {
     type_chars(&mut state, "brain --model neon");
     press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Char('s'), KeyModifiers::CONTROL);
+    state
+}
+
+fn seed_history_pinned_draft_differs() -> FoldedHistory {
+    assert_isolated_test_home();
+    let brain_sonnet = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("sonnet".to_owned()),
+        effort: Some("xhigh".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    launch_history::pin(&brain_sonnet).expect("pin brainstormer sonnet");
+    record_many(&brain_sonnet, 0, 1, minutes_ago(3));
+
+    let brain_opus_xhigh = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        effort: Some("xhigh".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    record_many(&brain_opus_xhigh, 1, 1, minutes_ago(1));
+
+    let profiles = profiles39();
+    let catalog = fixture_catalog();
+    let view = launch_history::view(fixture_now(), |name| {
+        profiles.iter().any(|profile| profile.name == name)
+    })
+    .expect("read seeded pinned-draft-differs history");
+    FoldedHistory::from_view(view, &profiles, &catalog)
+}
+
+fn build_new_pinned_row_draft_differs() -> PaletteState {
+    let mut state = ready_new_with(seed_history_pinned_draft_differs());
+    type_chars(&mut state, "brainstormer --model neon");
+    state
+}
+
+fn build_new_draft_pinned() -> PaletteState {
+    let mut state = build_new_pinned_row_draft_differs();
     press_key(&mut state, KeyCode::Char('s'), KeyModifiers::CONTROL);
     state
 }

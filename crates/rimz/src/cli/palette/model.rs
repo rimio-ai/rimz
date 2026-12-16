@@ -6818,20 +6818,24 @@ impl PaletteState {
         lanes.len() + usize::from(has_external)
     }
 
+    pub(super) fn draft_history_row(&self, draft: Option<&NewDraftView>) -> Option<&RecentRow> {
+        let setup = self.launch.ready()?;
+        let pin_key = draft.and_then(|d| d.pin_key.as_ref())?;
+        let profile = setup.profile(pin_key.profile())?;
+        let matches = |row: &&RecentRow| {
+            row.key == *pin_key
+                || canonicalize_pin_key(&row.key, profile, &setup.catalog) == *pin_key
+        };
+        setup
+            .history
+            .pins
+            .iter()
+            .find(matches)
+            .or_else(|| setup.history.recents.iter().find(matches))
+    }
+
     pub(super) fn is_selected_pinned_with_draft(&self, draft: Option<&NewDraftView>) -> bool {
-        let Some(setup) = self.launch.ready() else {
-            return false;
-        };
-        let Some(pin_key) = draft.and_then(|d| d.pin_key.as_ref()) else {
-            return false;
-        };
-        let Some(profile) = setup.profile(pin_key.profile()) else {
-            return false;
-        };
-        setup.history.pins.iter().any(|pin| {
-            pin.key == *pin_key
-                || canonicalize_pin_key(&pin.key, profile, &setup.catalog) == *pin_key
-        })
+        self.draft_history_row(draft).is_some_and(|row| row.pinned)
     }
 
     #[cfg(test)]
