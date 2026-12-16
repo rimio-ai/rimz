@@ -98,7 +98,7 @@ pub(super) fn write(
                 &[(
                     columns.next_start(),
                     reason,
-                    text::reason_style(row.task.attention),
+                    reason_style(row.task.attention),
                 )],
                 cols,
             )?;
@@ -404,7 +404,7 @@ fn layout<'a>(tasks: &[&'a TaskRow], now: Timestamp, cols: usize) -> (Columns, V
     for row in &mut rows {
         let next_names_reason =
             !row.task.reason.is_empty() && row.next[0].contains(&row.task.reason);
-        row.next = text::wrap_trigger(&row.next[0], next_budget);
+        row.next = wrap_trigger(&row.next[0], next_budget);
         let reason_line = match row.task.attention {
             Some(
                 Attention::CheckoutGone
@@ -420,7 +420,7 @@ fn layout<'a>(tasks: &[&'a TaskRow], now: Timestamp, cols: usize) -> (Columns, V
             Some(Attention::Failing) | None => false,
         };
         if reason_line {
-            row.reason = text::wrap_trigger(
+            row.reason = wrap_trigger(
                 &format!("✗ {}", rimz::packs::one_line(&row.task.reason)),
                 cols.saturating_sub(columns.next_start()).max(1),
             );
@@ -455,6 +455,60 @@ fn write_line(
         position = offset + text.width();
     }
     writeln!(out)
+}
+
+fn reason_style(attention: Option<Attention>) -> anstyle::Style {
+    use ui::status::{StateRole, role};
+
+    match attention {
+        Some(
+            Attention::CheckoutGone
+            | Attention::Strikes
+            | Attention::Failing
+            | Attention::PrClosed
+            | Attention::NoForge
+            | Attention::Invalid
+            | Attention::Lost,
+        ) => role(StateRole::Failed),
+        Some(Attention::Held | Attention::Blocked | Attention::Parked) => role(StateRole::Waiting),
+        None => ui::palette::body(),
+    }
+}
+
+pub(super) fn wrap_trigger(text: &str, width: usize) -> Vec<String> {
+    fn wrap(text: &str, width: usize, separators: &[&str]) -> Vec<String> {
+        if text.width() <= width {
+            return vec![text.to_owned()];
+        }
+        let Some((separator, rest)) = separators.split_first() else {
+            return ui::wrap_words(text, width);
+        };
+        let mut lines = Vec::new();
+        let mut current = String::new();
+        for (index, part) in text.split(separator).enumerate() {
+            let part = if index == 0 {
+                part.to_owned()
+            } else {
+                format!("{} {part}", separator.trim())
+            };
+            if !current.is_empty() && current.width() + 1 + part.width() <= width {
+                current.push(' ');
+                current.push_str(&part);
+                continue;
+            }
+            if !current.is_empty() {
+                lines.push(std::mem::take(&mut current));
+            }
+            let mut wrapped = wrap(&part, width, rest);
+            current = wrapped.pop().unwrap_or_default();
+            lines.extend(wrapped);
+        }
+        if !current.is_empty() {
+            lines.push(current);
+        }
+        lines
+    }
+    wrap(text, width, &[" · ", " && "])
 }
 
 #[cfg(test)]

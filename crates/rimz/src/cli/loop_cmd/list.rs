@@ -1,10 +1,10 @@
 //! Room-scoped loop list model and presentation.
 
 use super::*;
-use crate::cli::wake_view::{self, checkout_name};
+use crate::cli::wake_view;
 use rimz::config::WatchSpec;
 use rimz::harness::schedule::attention::{self, Attention, InProgress};
-use rimz::harness::schedule::task_record::{self, FireMark, TaskRecords};
+use rimz::harness::schedule::task_record::{self, FireMark};
 use rimz::harness::schedule::{TaskKind, Trigger};
 use rimz::ids::TaskId;
 use serde::Serialize;
@@ -15,7 +15,7 @@ mod text;
 mod watch;
 pub(super) use crate::cli::wake_view::{action_text as action, worktree_name};
 #[cfg(test)]
-use text::wrap_trigger;
+use watch::wrap_trigger;
 
 #[cfg(test)]
 #[path = "list_tests.rs"]
@@ -119,27 +119,6 @@ pub(super) fn run(args: ListArgs, globals: &GlobalFlags) -> Result<()> {
     )
 }
 
-fn list_width_for_stdout() -> Option<usize> {
-    let tty = std::io::stdout().is_terminal();
-    list_width(
-        tty,
-        tty.then(|| ui::terminal_columns(100)),
-        (!tty).then(ui::columns_env).flatten(),
-    )
-}
-
-fn list_width(
-    stdout_is_tty: bool,
-    probed: Option<usize>,
-    columns_env: Option<usize>,
-) -> Option<usize> {
-    if stdout_is_tty {
-        Some(probed.unwrap_or(100))
-    } else {
-        columns_env
-    }
-}
-
 pub(super) fn render_watch_frame(
     out: &mut impl Write,
     workspace: &rimz::ResolvedWorkspace,
@@ -165,6 +144,7 @@ struct ListModel {
     warnings: Vec<String>,
     /// Whether the loop timer is active, read only when a loaded room is closed.
     timer_active: bool,
+    theme: rimz::config::ThemeConfig,
 }
 
 #[derive(Serialize)]
@@ -184,8 +164,6 @@ struct Retired {
     result: LoopRunResult,
     #[serde(skip_serializing_if = "Option::is_none")]
     checkout: Option<PathBuf>,
-    #[serde(skip)]
-    worktree_here: bool,
 }
 
 enum DoneEntry<'a> {
@@ -209,6 +187,13 @@ impl DoneEntry<'_> {
                 .or_else(|| row.last.as_ref().map(|last| last.at))
                 .unwrap_or(Timestamp::UNIX_EPOCH),
             Self::Retired(row) => row.at,
+        }
+    }
+
+    fn started_at(&self) -> Option<Timestamp> {
+        match self {
+            Self::Task(row) => row.last_started_at(),
+            Self::Retired(row) => Some(row.at),
         }
     }
 
@@ -476,11 +461,9 @@ pub(super) struct TaskRow {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     workflow_runs: Vec<WorkflowRunRow>,
     #[serde(rename = "capacity_wait", serialize_with = "capacity_wait_json")]
-    capacity: Vec<CapacityStart>,
+    capacity: Vec<CapacityWaitView>,
     #[serde(skip)]
     head: String,
-    #[serde(skip)]
-    continuation: String,
     #[serde(skip)]
     reason: String,
     #[serde(skip)]
@@ -490,36 +473,24 @@ pub(super) struct TaskRow {
     /// When each window holding back its unmet condition resets, as a reading shows it.
     #[serde(skip)]
     window_resets: BTreeMap<String, String>,
-    /// The latest of those resets, compared as instants.
-    #[serde(skip)]
-    latest_reset: Option<String>,
-    /// The task's run in progress, by [`attention::run_in_progress`]: it holds back a failure,
-    /// and reads as running while the lock is held or the run executes.
-    #[cfg(test)]
-    #[serde(skip)]
-    in_progress: Option<InProgress<Option<RunLockInfo>>>,
-    #[serde(skip)]
-    worktree_here: bool,
     #[serde(skip)]
     watcher_pid: Option<u32>,
     #[serde(skip)]
-    watcher_lost: bool,
-    #[serde(skip)]
-    launched_count: usize,
-    #[serde(skip)]
     launch: Option<FireMark>,
+    #[serde(skip)]
+    status: attention::Status,
+    #[serde(skip)]
+    fired: bool,
+    #[serde(skip)]
+    workflow_started_at: Option<Timestamp>,
     #[serde(skip)]
     exit: Option<String>,
 }
 
 struct RowContext<'a> {
     reader: &'a attention::RoomReader<'a>,
-    records: &'a TaskRecords,
-    /// The room is open, or the loop timer fires its clocks while it is closed.
     clocks_kept: bool,
     stats: Option<&'a run_log::LoopRunStats>,
-    here: bool,
-    workspace: Option<&'a rimz::ResolvedWorkspace>,
     zone: &'a jiff::tz::TimeZone,
     now: Timestamp,
 }
@@ -559,20 +530,13 @@ impl CapacityWaitView {
     }
 }
 
-#[derive(Clone)]
-struct CapacityStart {
-    checkout: PathBuf,
-    wait: CapacityWaitView,
-}
-
 fn capacity_wait_json<S: serde::Serializer>(
-    starts: &[CapacityStart],
+    starts: &[CapacityWaitView],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     starts
         .iter()
-        .min_by_key(|start| start.wait.since)
-        .map(|start| &start.wait)
+        .min_by_key(|wait| wait.since)
         .serialize(serializer)
 }
 
@@ -690,11 +654,8 @@ fn load(
                 reading,
                 RowContext {
                     reader: &reader,
-                    records: &records,
                     clocks_kept,
                     stats: stats.get(name),
-                    here,
-                    workspace,
                     zone: now_zoned.time_zone(),
                     now,
                 },
@@ -736,10 +697,6 @@ fn load(
                 at: last.at,
                 result: last.result,
                 checkout: last.checkout.clone(),
-                worktree_here: here
-                    && workspace.is_some_and(|workspace| {
-                        last.checkout.as_ref() == Some(&workspace.worktree_root)
-                    }),
             });
         }
         rooms.push(Room {
@@ -760,6 +717,7 @@ fn load(
         now,
         warnings,
         timer_active: timer_active.get().copied().unwrap_or(false),
+        theme: config.theme.clone(),
     })
 }
 
@@ -780,11 +738,8 @@ impl TaskRow {
     ) -> Self {
         let RowContext {
             reader,
-            records,
             clocks_kept,
             stats,
-            here,
-            workspace,
             zone,
             now,
         } = context;
@@ -795,11 +750,11 @@ impl TaskRow {
             timing,
             resets,
             attention,
+            status,
             fired,
             launch,
             in_progress,
             watcher_pid,
-            watcher_lost,
             ..
         } = reading;
         let state = TaskState::observe(
@@ -841,10 +796,7 @@ impl TaskRow {
         };
         let workflows = reader.workflows();
         let capacity = capacity_waits(workflows, id.as_ref())
-            .map(|(checkout, wait)| CapacityStart {
-                checkout: checkout.to_path_buf(),
-                wait,
-            })
+            .map(|(_, wait)| wait)
             .collect();
         let workflow_runs = if id.as_ref().is_some_and(|id| {
             workflows
@@ -855,9 +807,17 @@ impl TaskRow {
         } else {
             Vec::new()
         };
-        let worktree_here =
-            here && workspace.is_some_and(|workspace| run_dir == workspace.worktree_root);
-        let launched_count = launched_count(entry, id.as_ref().and_then(|id| records.get(id)));
+        let workflow_started_at = id.as_ref().and_then(|id| {
+            workflows
+                .iter()
+                .filter(|run| {
+                    run.parent_run.is_none()
+                        && attention::started_by(run, id)
+                        && since_wait_armed(Some(task), run.created_at)
+                })
+                .map(|run| run.created_at)
+                .max()
+        });
         let mut row = Self {
             name: name.into(),
             section,
@@ -889,23 +849,16 @@ impl TaskRow {
             workflow_runs,
             capacity,
             head,
-            continuation,
             reason,
             task: Some(task.clone()),
             window_resets: wake_view::reset_minutes(&resets, zone),
-            latest_reset: resets
-                .values()
-                .max()
-                .map(|at| wake_view::reset_minute(*at, zone)),
             timing: Some(timing),
-            #[cfg(test)]
-            in_progress,
-            worktree_here,
             watcher_pid,
-            watcher_lost,
-            launched_count,
             quiet: None,
             launch,
+            status,
+            fired,
+            workflow_started_at,
             exit: None,
         };
         row.set_stats(stats);
@@ -942,29 +895,6 @@ impl TaskRow {
         .unwrap_or_else(|| "never fired".into())
     }
 
-    /// A task owning a run whose step waits on the user needs you, unless a stronger reason
-    /// already does.
-    #[cfg(test)]
-    fn attach_workflow_runs(&mut self, runs: Vec<WorkflowRunRow>, now: Timestamp) {
-        self.workflow_runs = runs;
-        if !attention::parked_overrides(self.attention) {
-            return;
-        }
-        let Some((text, age)) = self.parked_reason(now) else {
-            return;
-        };
-        self.attention = Some(Attention::Parked);
-        self.section = Section::NeedsYou;
-        self.reason = format!("{text} {age}");
-    }
-
-    fn parked_reason(&self, now: Timestamp) -> Option<(String, String)> {
-        let mut waiting = self.workflow_runs.iter().filter(|run| run.reason.is_some());
-        let first = waiting.next()?;
-        let more = waiting.count();
-        Some(attention::parked_words(first.summary(now), more))
-    }
-
     /// A row for a run in progress no catalog row claims: a held run lock, or a consumed
     /// one-shot's executing run.
     fn rowless(
@@ -999,20 +929,16 @@ impl TaskRow {
             workflow_runs: Vec::new(),
             capacity: Vec::new(),
             head: "one-shot fired".into(),
-            continuation: String::new(),
             reason: String::new(),
             task: None,
             timing: None,
             window_resets: BTreeMap::new(),
-            latest_reset: None,
-            #[cfg(test)]
-            in_progress: Some(in_progress),
-            worktree_here: false,
             watcher_pid: None,
-            watcher_lost: false,
-            launched_count: 0,
             quiet: None,
             launch: None,
+            status: attention::Status::Running,
+            fired: matches!(in_progress, InProgress::Run { .. }),
+            workflow_started_at: None,
             exit: None,
         };
         row.set_stats(stats);
@@ -1079,64 +1005,25 @@ impl TaskRow {
     fn self_clearing_count(&self) -> usize {
         self.capacity
             .iter()
-            .filter(|start| !start.wait.hold.is_some_and(|kind| kind.needs_fix()))
+            .filter(|wait| !wait.hold.is_some_and(|kind| kind.needs_fix()))
             .count()
     }
 
-    fn last_text(&self, now: Timestamp) -> String {
-        let mut parts = vec![match self.state {
-            TaskState::Running => self.state_text(now),
-            TaskState::Off | TaskState::NotEnabled => self.state.label().into(),
-            _ => last_run_text(
-                self.last.as_ref(),
-                self.newest.as_ref(),
-                self.heard.as_ref(),
-                self.action.as_ref().map(|action| action.kind),
-                self.exit.as_deref(),
-                now,
-            )
-            .unwrap_or_else(|| {
-                if !self
-                    .task
-                    .as_ref()
-                    .is_some_and(|task| task.entry().watch.is_some())
-                {
-                    return "never fired".into();
-                }
-                if self.watcher_lost {
-                    return "lost".into();
-                }
-                let elapsed = self
-                    .task
-                    .as_ref()
-                    .and_then(|task| task.entry().wait_meta.as_ref())
-                    .map(|meta| format!(" {}", elapsed(meta.armed_at, now)))
-                    .unwrap_or_default();
-                format!("watching{elapsed}")
-            }),
-        }];
-        if self
-            .action
-            .as_ref()
-            .is_some_and(|action| action.kind == ActionKind::Wake)
-            && let Some(last) = &self.last
-            && last.ok
-            && last.streak > 1
-        {
-            parts.push(format!("{} delivered", last.streak));
-        }
-        if self
-            .task
-            .as_ref()
-            .is_some_and(|task| task.entry().each_worktree)
-            && self.launched_count > 0
-        {
-            parts.push(format!("{} worktrees", self.launched_count));
-        }
-        if self.spend_today_usd > 0.0 {
-            parts.push(format!("${:.2} today", self.spend_today_usd));
-        }
-        parts.join(" · ")
+    fn last_started_at(&self) -> Option<Timestamp> {
+        [
+            self.quiet.as_ref().map(|quiet| quiet.last.at),
+            self.last.as_ref().map(|last| last.at),
+            self.newest
+                .as_ref()
+                .filter(|record| record.result == LoopRunResult::Canceled)
+                .map(|record| record.at),
+            self.launch.as_ref().map(|launch| launch.at),
+            self.workflow_started_at,
+            self.running_since,
+        ]
+        .into_iter()
+        .flatten()
+        .max()
     }
 }
 
@@ -1205,20 +1092,6 @@ fn acting_run_text(last: &LastRun, exit: Option<&str>, now: Timestamp) -> String
                 .unwrap_or_default()
         )
     }
-}
-
-/// How many checkouts a `once-per-checkout` task's fires hold.
-fn launched_count(entry: &TaskEntry, record: Option<&task_record::TaskRecord>) -> usize {
-    if !entry.dedupes_checkout() {
-        return 0;
-    }
-    record.map_or(0, |record| {
-        record
-            .marks
-            .values()
-            .filter(|mark| mark.holds_checkout())
-            .count()
-    })
 }
 
 /// A finished fire's result as a run state: the state's own word where one says the same thing,
@@ -1382,18 +1255,6 @@ impl WorkflowRunRow {
     pub(super) fn short_name(&self) -> &str {
         self.id.short()
     }
-
-    /// `<name> <step> <reason>[: <text>]` and its age, kept apart so only the text clips.
-    pub(super) fn summary(&self, now: Timestamp) -> (String, String) {
-        attention::run_summary(
-            self.name(),
-            &self.step,
-            self.reason.unwrap_or(self.state),
-            self.text.as_deref(),
-            self.since,
-            now,
-        )
-    }
 }
 
 fn elapsed(at: Timestamp, now: Timestamp) -> String {
@@ -1460,36 +1321,4 @@ fn trigger_text(
         continuation.push("each worktree".into());
     }
     (head, continuation.join(" · "))
-}
-
-#[cfg(test)]
-fn attention(row: &TaskRow, count: u32) -> (Option<Attention>, String) {
-    let facts = attention::Facts {
-        holds: row
-            .capacity
-            .iter()
-            .map(|start| attention::Hold {
-                since: start.wait.since,
-                kind: start.wait.hold,
-                reason: &start.wait.reason,
-            })
-            .collect(),
-        task: row.task.as_ref().map(|task| attention::TaskFacts {
-            task,
-            timing: row.timing.as_ref(),
-            checkout: row.dir.as_deref(),
-            fired: attention::fired(task, row.launch.as_ref()),
-            in_progress: row.in_progress.is_some(),
-            disabled: matches!(row.state, TaskState::Off | TaskState::NotEnabled),
-            last_failed: row.last.as_ref().is_some_and(|last| !last.ok),
-            exit: row.exit.as_deref(),
-            strikes: count,
-            watcher_lost: row.watcher_lost,
-            you: row.you,
-        }),
-    };
-    match attention::decide(&facts) {
-        Some((attention, reason)) => (Some(attention), reason),
-        None => (None, String::new()),
-    }
 }

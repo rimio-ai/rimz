@@ -441,10 +441,6 @@ fn signal_names(mut signals: Vec<String>) -> String {
         .join(" ")
 }
 
-pub(super) fn checkout_name(path: &Path) -> String {
-    rimz::theme::fmt::checkout_name(path)
-}
-
 pub(super) fn action_text(
     kind: TaskActionKind,
     subject: &str,

@@ -1628,16 +1628,36 @@ fn watch_entry(
     }
 }
 
-fn trust_refusal(name: &str, state: crate::trust::ItemState) -> crate::trust::HeldItemRefusal {
-    crate::trust::HeldItemRefusal::direct(
-        crate::trust::ItemId {
-            kind: crate::trust::ItemKind::Task,
-            name: name.to_owned(),
-        },
-        state,
-        (state == crate::trust::ItemState::Unreadable).then(|| "unreadable config".to_owned()),
-        None,
+fn load_project_task(root: &Path, state: &StatePaths, toml: &str, name: &str) -> LoadedTask {
+    let config = root.join(".rimz/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, toml).unwrap();
+    TaskCatalog::load_room_lenient(root, state)
+        .visible()
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| panic!("project task `{name}` missing from catalog"))
+}
+
+fn load_unreadable_project_task(root: &Path, state: &StatePaths, name: &str) -> LoadedTask {
+    let config = root.join(".rimz/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        format!("[tasks.{name}]\ncron = '0 * * * *'\nargs = ['true']\ntimeout = '1m'\n"),
     )
+    .unwrap();
+    crate::trust::grant_item(
+        root,
+        &crate::trust::ItemId::new(crate::trust::ItemKind::Task, name),
+    )
+    .unwrap();
+    std::fs::write(&config, "[[[").unwrap();
+    TaskCatalog::load_room_lenient(root, state)
+        .visible()
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| panic!("unreadable project task `{name}` missing from catalog"))
 }
 
 fn records_for(
@@ -1731,7 +1751,6 @@ fn eval_room(
 fn status_precedence_table_picks_the_higher_for_every_adjacent_pair() {
     use super::super::catalog::TaskSource::{self, Config, Instance, Project};
     use crate::agents::LifecycleSignal;
-    use crate::trust::ItemState;
 
     let now = utc_ts(2026, 6, 24, 12, 5, 0).to_zoned_datetime(jiff::tz::TimeZone::UTC);
     let now_ts = now.timestamp();
@@ -1766,13 +1785,14 @@ fn status_precedence_table_picks_the_higher_for_every_adjacent_pair() {
         r.arming = Some(arming(true, None, None, None));
     });
     let proj_recs = records_for("ask-invalid", Project, &ask_room.0, |_| {});
-    let refused_held = bare("ask-invalid", &ask_room.0, Project, |e| {
-        e.refused = Some(crate::config::RefusedRow {
-            raw: serde_json::Value::Null,
-            detail: "bad key".into(),
-        });
-    })
-    .with_held(Some(trust_refusal("ask-invalid", ItemState::New)));
+    let refused_held = load_project_task(
+        &ask_room.0,
+        &ask_room.1,
+        "[tasks.ask-invalid]\nargs = ['true']\n",
+        "ask-invalid",
+    );
+    assert!(refused_held.held().is_some());
+    assert!(refused_held.entry().refused.is_some());
     let bad_machine = bare("ask-invalid", &ask_room.0, Config, |e| {
         e.cron = Some("0 * * * *".into());
     });
@@ -1787,8 +1807,13 @@ fn status_precedence_table_picks_the_higher_for_every_adjacent_pair() {
         );
         assert!(matches!(r.status, Status::Invalid(_)));
     }
-    let held_valid = hourly("ask-invalid", &ask_room.0, Project)
-        .with_held(Some(trust_refusal("ask-invalid", ItemState::New)));
+    let held_valid = load_project_task(
+        &ask_room.0,
+        &ask_room.1,
+        "[tasks.ask-invalid]\ncron = '0 * * * *'\nargs = ['true']\ntimeout = '1m'\n",
+        "ask-invalid",
+    );
+    assert!(held_valid.held().is_some());
     let r = eval_room(
         &ask_room,
         &proj_recs,
@@ -1855,9 +1880,13 @@ fn status_precedence_table_picks_the_higher_for_every_adjacent_pair() {
     }
     let fix_recs = records_for("fix", Project, &fix_room.0, |_| {});
     let fix_unheld = hourly("fix", &fix_room.0, Project);
-    let fix_held = fix_unheld
-        .clone()
-        .with_held(Some(trust_refusal("fix", ItemState::New)));
+    let fix_held = load_project_task(
+        &fix_room.0,
+        &fix_room.1,
+        "[tasks.fix]\ncron = '0 * * * *'\nargs = ['true']\ntimeout = '1m'\n",
+        "fix",
+    );
+    assert!(fix_held.held().is_some());
     let held_r = eval_room(
         &fix_room,
         &fix_recs,
@@ -1915,8 +1944,23 @@ fn status_precedence_table_picks_the_higher_for_every_adjacent_pair() {
 
     let arm_recs = |n, a| Some(records_for(n, Config, &root, |r| r.arming = Some(a)));
     let bad = bare("t", &root, Config, |e| e.cron = Some("not a cron".into()));
-    let unreadable = bare("unreadable", &root, Project, |_| {})
-        .with_held(Some(trust_refusal("unreadable", ItemState::Unreadable)));
+    let unreadable_dir = tempfile::tempdir().unwrap();
+    let unreadable_state = StatePaths::for_project_root_under(
+        unreadable_dir.path(),
+        &unreadable_dir.path().join("home"),
+    )
+    .unwrap();
+    let unreadable =
+        load_unreadable_project_task(unreadable_dir.path(), &unreadable_state, "unreadable");
+    let unreadable_reason = unreadable
+        .held()
+        .expect("unreadable refusal")
+        .reason()
+        .expect("unreadable reason");
+    let unreadable_label = format!(
+        "task:unreadable unreadable: {}",
+        one_line(unreadable_reason)
+    );
     let gone_task = |n, src: TaskSource| {
         shell_task(n, &root, src, |e| {
             e.cron = Some("0 * * * *".into());
@@ -1930,11 +1974,9 @@ fn status_precedence_table_picks_the_higher_for_every_adjacent_pair() {
     let pause_recs = arm_recs("t", arming(true, None, Some(pause_until), None));
     let off_recs = arm_recs("t", arming(false, Some(old), None, None));
     let strike_recs = arm_recs("struck", arming(false, Some(old), None, Some(3)));
-    let unread_st = Status::NeedsTrust("task:unreadable unreadable: unreadable config".into());
-    let blocked_att = Some((
-        Attention::Blocked,
-        "blocked · task:unreadable unreadable: unreadable config",
-    ));
+    let unread_st = Status::NeedsTrust(unreadable_label.clone());
+    let blocked_att_str = format!("blocked · {unreadable_label}");
+    let blocked_att = Some((Attention::Blocked, blocked_att_str.as_str()));
     let no_room = Status::NoRoom(NoRoomKind::Clock);
     let disabled = Status::Disabled {
         strikes: 3,
@@ -2291,4 +2333,283 @@ impl<'a, H> TaskInput<'a, H> {
             lock: None,
         }
     }
+}
+
+#[test]
+fn capacity_held_non_executing_run_reads_waiting_and_suppresses_late_and_failing() {
+    use crate::harness::schedule::catalog::TaskSource::Config;
+    use crate::ids::HoldKind;
+    use crate::store::workflow_run::{Hold, Work};
+
+    let now_ts: Timestamp = "2026-06-15T12:30:00Z".parse().unwrap();
+    let now = now_ts.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let old = now_ts - jiff::SignedDuration::from_hours(3);
+    let dir = tempfile::tempdir().unwrap();
+    let hourly_cap = |r: &Path| {
+        shell_task("cap", r, Config, |e| {
+            e.cron = Some("0 * * * *".into());
+        })
+    };
+    let room = seeded_room(
+        dir.path(),
+        "cap",
+        |r| hourly_cap(r).entry().clone(),
+        serde_json::json!({}),
+    );
+    let hold = Hold::Room {
+        reason: "claude: no capacity".into(),
+        kind: Some(HoldKind::Capacity),
+        key: None,
+    };
+    let work = Work::Held {
+        since: now_ts - jiff::SignedDuration::from_mins(2),
+        hold,
+    };
+    seed_run(
+        &room,
+        run_record(
+            "cap",
+            &room.0,
+            "cap",
+            now_ts - jiff::SignedDuration::from_mins(2),
+        )
+        .with_step(1, "cap", work),
+    );
+    let recs = records_for("cap", Config, &room.0, |_| {});
+    let task = hourly_cap(&room.0);
+    let fail = failed_stats("cap", old, None);
+    let reading = eval_room(
+        &room,
+        &recs,
+        true,
+        &now,
+        ("cap", &task),
+        TaskInput {
+            stats: Some(&fail),
+            lock: None,
+        },
+    );
+    assert_eq!(reading.status, Status::Waiting);
+    assert_eq!(reading.attention, None);
+    assert!(matches!(
+        reading.in_progress,
+        Some(InProgress::Run {
+            executing: false,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn causes_status_evaluates_late_only_when_no_higher_status_wins() {
+    let ts = Timestamp::from_second(1_700_000_000).unwrap();
+    let base = || Causes {
+        arm_state: ArmState::Live,
+        needs_fix: None,
+        checkout_gone: None,
+        refused: None,
+        needs_trust: None,
+        other_invalid: None,
+        strikes: None,
+        failing: None,
+        pr_closed: None,
+        no_forge: None,
+        lost: None,
+        in_progress: false,
+        executing: false,
+        fired: false,
+        ok_when_idle: true,
+    };
+
+    let higher: Vec<(&str, Causes, Option<&str>, Option<NoRoomKind>)> = vec![
+        (
+            "paused",
+            Causes {
+                arm_state: ArmState::Paused(ts),
+                ..base()
+            },
+            None,
+            None,
+        ),
+        (
+            "off",
+            Causes {
+                arm_state: ArmState::Disabled(DisabledReason::Manual),
+                ..base()
+            },
+            None,
+            None,
+        ),
+        (
+            "invalid",
+            Causes {
+                other_invalid: Some("bad".into()),
+                ..base()
+            },
+            None,
+            None,
+        ),
+        ("asking", base(), Some("waiting"), None),
+        (
+            "needs-trust",
+            Causes {
+                needs_trust: Some("new".into()),
+                ..base()
+            },
+            None,
+            None,
+        ),
+        (
+            "needs-fix",
+            Causes {
+                needs_fix: Some("disk".into()),
+                ..base()
+            },
+            None,
+            None,
+        ),
+        ("no-room", base(), None, Some(NoRoomKind::Clock)),
+        (
+            "not-enabled",
+            Causes {
+                arm_state: ArmState::Disabled(DisabledReason::NotEnabledHere),
+                ..base()
+            },
+            None,
+            None,
+        ),
+        (
+            "disabled",
+            Causes {
+                arm_state: ArmState::Disabled(DisabledReason::Strikes(3)),
+                strikes: Some((3, "disabled after 3 strikes".into())),
+                ..base()
+            },
+            None,
+            None,
+        ),
+        (
+            "checkout-gone",
+            Causes {
+                checkout_gone: Some("gone".into()),
+                ..base()
+            },
+            None,
+            None,
+        ),
+        (
+            "lost",
+            Causes {
+                lost: Some("lost".into()),
+                ..base()
+            },
+            None,
+            None,
+        ),
+        (
+            "pr-closed",
+            Causes {
+                pr_closed: Some("closed".into()),
+                ..base()
+            },
+            None,
+            None,
+        ),
+        (
+            "no-forge",
+            Causes {
+                no_forge: Some("no forge".into()),
+                ..base()
+            },
+            None,
+            None,
+        ),
+        (
+            "running",
+            Causes {
+                in_progress: true,
+                executing: true,
+                ..base()
+            },
+            None,
+            None,
+        ),
+    ];
+
+    for (label, causes, parked, no_room) in higher {
+        let called = std::cell::Cell::new(false);
+        let _ = causes.status(parked, no_room, || {
+            called.set(true);
+            Some((1, false, ts))
+        });
+        assert!(!called.get(), "{label} must not evaluate late closure");
+    }
+
+    let called = std::cell::Cell::new(false);
+    let late = base().status(None, None, || {
+        called.set(true);
+        Some((2, false, ts))
+    });
+    assert!(called.get());
+    assert_eq!(
+        late,
+        Status::Late {
+            missed: 2,
+            capped: false,
+            floor: ts,
+        }
+    );
+}
+
+#[test]
+fn no_room_with_trouble_carries_open_status_while_healthy_no_room_does_not() {
+    use crate::harness::schedule::catalog::TaskSource::Config;
+
+    let now_ts: Timestamp = "2026-06-15T12:30:00Z".parse().unwrap();
+    let now = now_ts.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let old = now_ts - jiff::SignedDuration::from_hours(3);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    let task = shell_task("job", &root, Config, |e| {
+        e.cron = Some("0 * * * *".into());
+    });
+    let empty = TaskRecords::default();
+
+    let healthy = RoomReader::new(&root, None, None, &empty, false, &now).evaluate(
+        "job",
+        &task,
+        TaskInput::<()>::default_empty(),
+    );
+    assert_eq!(healthy.status, Status::NoRoom(NoRoomKind::Clock));
+    assert_eq!(healthy.attention, None);
+    assert_eq!(healthy.open_status, None);
+
+    let strike_recs = records_for("job", Config, &root, |r| {
+        r.arming = Some(arming(false, Some(old), None, Some(3)));
+    });
+    let disabled = RoomReader::new(&root, None, None, &strike_recs, false, &now).evaluate(
+        "job",
+        &task,
+        TaskInput::<()>::default_empty(),
+    );
+    assert_eq!(disabled.status, Status::NoRoom(NoRoomKind::Clock));
+    assert!(matches!(disabled.attention, Some((Attention::Strikes, _))));
+    assert!(matches!(
+        disabled.open_status,
+        Some(Status::Disabled { strikes: 3, .. })
+    ));
+
+    let fail = failed_stats("job", old, None);
+    let failing = RoomReader::new(&root, None, None, &empty, false, &now).evaluate(
+        "job",
+        &task,
+        TaskInput {
+            stats: Some(&fail),
+            lock: None::<()>,
+        },
+    );
+    assert_eq!(failing.status, Status::NoRoom(NoRoomKind::Clock));
+    assert!(matches!(failing.attention, Some((Attention::Failing, _))));
+    assert!(matches!(failing.open_status, Some(Status::Failing(_))));
 }

@@ -281,7 +281,7 @@ impl LoadedTask {
         }
     }
 
-    pub(super) fn with_held(mut self, held: Option<HeldItemRefusal>) -> Self {
+    fn with_held(mut self, held: Option<HeldItemRefusal>) -> Self {
         self.held = held;
         self
     }

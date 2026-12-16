@@ -1350,32 +1350,27 @@ fn window_condition_waits_for_room_in_the_provider_window() {
         ],
     );
     let list = loop_ok(&env, &["loop", "list"]);
-    assert!(
-        !list.contains("resets"),
-        "a row reads no window before the tick's first sight: {list}"
-    );
+    for (name, trigger) in [
+        ("roomy", "when window.5h.left>=40"),
+        ("refill", "when window.5h.left>=40"),
+        ("drain", "when window.5h.left<=4"),
+    ] {
+        assert!(
+            list.lines()
+                .any(|line| line.contains(name) && line.contains(trigger)),
+            "{name}: {list}"
+        );
+    }
     loop_ok(&env, &["loop", "tick"]);
-    let list = loop_ok(&env, &["loop", "list"]);
+    for name in ["roomy", "refill"] {
+        let shown = loop_ok(&env, &["loop", "show", name]);
+        assert!(shown.contains(&resets), "{name}: {shown}");
+    }
+    let drain_show = loop_ok(&env, &["loop", "show", "drain"]);
     assert!(
-        list.contains(&format!(
-            "roomy  when window.5h.left>=40 · 0 of 1 met · {resets}  run true"
-        )),
-        "{list}"
+        !drain_show.contains("resets"),
+        "a term waiting for the window to be spent names no reset: {drain_show}"
     );
-    let routine = list
-        .lines()
-        .find(|line| line.trim_start().starts_with("refill "))
-        .unwrap_or_else(|| panic!("{list}"));
-    assert!(routine.contains(&format!("  {resets}  ")), "{list}");
-    let drain = list
-        .lines()
-        .find(|line| line.trim_start().starts_with("drain "))
-        .unwrap_or_else(|| panic!("{list}"));
-    assert!(
-        !drain.contains("resets"),
-        "a term waiting for the window to be spent names no reset: {list}"
-    );
-    assert_eq!(list.matches(&resets).count(), 2, "{list}");
     // `refill` would fire beside `roomy` once the window refills, and two
     // runners birthing one cold room race on its claim, so only `roomy` stays.
     loop_ok(&env, &["loop", "remove", "refill"]);
@@ -4533,12 +4528,15 @@ fn loop_project_trust_controls_visibility_execution_and_precedence() {
     );
 
     let list = loop_ok(&env, &["loop", "list"]);
+    for name in ["repo-check", "shared"] {
+        assert!(
+            list.lines()
+                .any(|line| line.starts_with("⊘ needs trust") && line.contains(name)),
+            "{name}: {list}"
+        );
+    }
     assert!(
-        list.contains("repo-check")
-            && list.contains("blocked · task:repo-check new")
-            && list.contains("NEEDS YOU")
-            && list.contains("rimz trust grant task:repo-check")
-            && list.contains("rimz trust grant task:shared"),
+        !list.contains("NEEDS YOU") && !list.contains("→ "),
         "{list}"
     );
     let list_json: serde_json::Value =
@@ -4582,14 +4580,23 @@ fn loop_project_trust_controls_visibility_execution_and_precedence() {
     loop_ok(&env, &["trust", "grant", "task:shared"]);
     let partial_list = loop_ok(&env, &["loop", "list"]);
     assert!(
-        partial_list.contains("blocked · task:repo-check new"),
+        partial_list
+            .lines()
+            .any(|line| line.starts_with("⊘ needs trust") && line.contains("repo-check"))
+            && partial_list
+                .lines()
+                .any(|line| line.starts_with("○ off") && line.contains("shared")),
         "{partial_list}"
     );
 
     grant_project_trust(&env);
     let list = loop_ok(&env, &["loop", "list"]);
     assert!(
-        list.contains("repo-check") && list.contains("off · repo task, enable here to run"),
+        list.lines()
+            .any(|line| line.starts_with("○ off") && line.contains("repo-check"))
+            && list
+                .lines()
+                .any(|line| line.starts_with("○ off") && line.contains("shared")),
         "{list}"
     );
     let mark = run_mark(&env, "shared");
@@ -4615,26 +4622,50 @@ fn project_task_enablement_is_scoped_by_project_root() {
         &other,
         "[tasks.nightly]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"*/15 * * * *\"\n",
     );
+    let open_room = |root: &Path| {
+        let runtime =
+            rimz::RuntimePaths::for_state_under(&env.state_path_for(root), &env.runtime_root);
+        crate::common::room::seed_sidebar_heartbeat(
+            &runtime,
+            MuxName::Tmux,
+            "rimz-test",
+            "sidebar",
+        );
+    };
+    open_room(&env.project_root);
+    open_room(&other);
     loop_ok_root(&env, &env.project_root, &["trust", "grant"]);
     loop_ok_root(&env, &other, &["trust", "grant"]);
 
+    let list_here = loop_ok_root(&env, &env.project_root, &["loop", "list"]);
     assert!(
-        loop_ok_root(&env, &env.project_root, &["loop", "list"])
-            .contains("off · repo task, enable here to run")
+        list_here
+            .lines()
+            .any(|line| line.starts_with("○ off") && line.contains("nightly")),
+        "{list_here}"
     );
+    let list_other = loop_ok_root(&env, &other, &["loop", "list"]);
     assert!(
-        loop_ok_root(&env, &other, &["loop", "list"])
-            .contains("off · repo task, enable here to run")
+        list_other
+            .lines()
+            .any(|line| line.starts_with("○ off") && line.contains("nightly")),
+        "{list_other}"
     );
 
     loop_ok_root(&env, &env.project_root, &["loop", "enable", "nightly"]);
+    let list_here = loop_ok_root(&env, &env.project_root, &["loop", "list"]);
     assert!(
-        !loop_ok_root(&env, &env.project_root, &["loop", "list"])
-            .contains("off · repo task, enable here to run")
+        list_here
+            .lines()
+            .any(|line| line.starts_with("✓ ok") && line.contains("nightly")),
+        "{list_here}"
     );
+    let list_other = loop_ok_root(&env, &other, &["loop", "list"]);
     assert!(
-        loop_ok_root(&env, &other, &["loop", "list"])
-            .contains("off · repo task, enable here to run")
+        list_other
+            .lines()
+            .any(|line| line.starts_with("○ off") && line.contains("nightly")),
+        "{list_other}"
     );
 
     let arming = read_loop_arming(&env);
@@ -6541,8 +6572,10 @@ fn loop_list_uses_room_arm_stamp_for_next_fire() {
     );
     let list = loop_ok(&env, &["loop", "list"]);
     assert!(
-        list.lines()
-            .any(|line| { line.trim_start().starts_with("next") && line.contains("never fired") })
+        list.lines().any(|line| {
+            line.starts_with("⊘ no room") && line.contains("next") && line.contains("every minute")
+        }),
+        "{list}"
     );
     write_loop_fire_state(
         &env,
@@ -6559,8 +6592,10 @@ fn loop_list_uses_room_arm_stamp_for_next_fire() {
     );
     let list = loop_ok(&env, &["loop", "list"]);
     assert!(
-        list.lines()
-            .any(|line| line.trim_start().starts_with("next") && line.contains("due"))
+        list.lines().any(|line| line.starts_with("! late")
+            && line.contains("next")
+            && line.contains("due")),
+        "{list}"
     );
 }
 
@@ -6581,9 +6616,11 @@ fn malformed_schedule_stays_visible_and_manual_action_remains_runnable() {
     let fire = loop_ok(&env, &["loop", "fire", "invalid"]);
 
     assert!(
-        list.lines()
-            .any(|line| { line.trim_start().starts_with("invalid") && line.contains("invalid:") })
-            && show.contains("invalid · routine · invalid:")
+        list.lines().any(|line| {
+            line.starts_with("✗ invalid")
+                && line.contains("invalid")
+                && line.contains("invalid trigger")
+        }) && show.contains("invalid · routine · invalid:")
             && fire.contains("launched"),
         "{list}\n{show}\n{fire}"
     );
@@ -6620,9 +6657,9 @@ fn loop_legacy_run_record_renders_through_list_and_show() {
     let list = loop_ok(&env, &["loop", "list"]);
     let show = loop_ok(&env, &["loop", "show", "legacy"]);
     assert!(
-        list.lines()
-            .any(|line| { line.trim_start().starts_with("legacy") && line.contains('✓') })
-            && show.contains("✓ healthy · last run")
+        list.lines().any(|line| {
+            line.contains("legacy") && line.contains("ago") && line.contains("every 15m")
+        }) && show.contains("✓ healthy · last run")
             && show.contains(", completed")
             && !show.contains("LAST RUN")
             && !show.contains("RECENT RUNS")
@@ -6782,6 +6819,12 @@ fn loop_overlap_records_the_holder_and_keeps_the_task() {
 fn loop_list_shows_a_running_task_beside_its_last_result() {
     let env = Env::new();
     env.record(&env.project_root);
+    crate::common::room::seed_sidebar_heartbeat(
+        &env.runtime_paths(),
+        MuxName::Tmux,
+        "rimz-test",
+        "sidebar",
+    );
     loop_ok(
         &env,
         &["loop", "add", "busy", "--cron", "0 * * * *", "--", "true"],
@@ -6789,10 +6832,10 @@ fn loop_list_shows_a_running_task_beside_its_last_result() {
     loop_ok(&env, &["loop", "fire", "busy"]);
     // The fire returns once its run starts; LAST reads the run's report.
     wait_for_loop_report(&env, "busy");
-    let row = |list: &str, head: &str| -> Vec<String> {
+    let row = |list: &str, needle: &str| -> Vec<String> {
         list.lines()
-            .find(|line| line.trim_start().starts_with(head))
-            .unwrap_or_else(|| panic!("no `{head}` line: {list}"))
+            .find(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("no `{needle}` line: {list}"))
             .split_whitespace()
             .map(str::to_owned)
             .collect()
@@ -6800,11 +6843,11 @@ fn loop_list_shows_a_running_task_beside_its_last_result() {
 
     let list = loop_ok(&env, &["loop", "list"]);
     assert_eq!(
-        row(&list, "NAME"),
-        ["NAME", "RUNS", "NEXT", "ACTION", "LAST"]
+        row(&list, "STATUS"),
+        ["STATUS", "NAME", "LAST", "NEXT", "TRIGGER"]
     );
     let idle = row(&list, "busy");
-    assert!(idle.contains(&"✓".to_owned()), "{list}");
+    assert_eq!(&idle[..3], ["✓", "ok", "busy"], "{list}");
     assert!(!list.contains("▸ running"), "{list}");
 
     let holder = RunLockInfo {
@@ -6814,10 +6857,7 @@ fn loop_list_shows_a_running_task_beside_its_last_result() {
     let lock_file = hold_loop_run_lock(&task_run_lock_path(&env, "busy"), &holder);
     let list = loop_ok(&env, &["loop", "list"]);
     let running = row(&list, "busy");
-    assert!(
-        running.ends_with(&["▸".into(), "running".into(), "3m".into()]),
-        "{list}"
-    );
+    assert_eq!(&running[..3], ["▸", "running", "busy"], "{list}");
     let value: serde_json::Value =
         serde_json::from_str(&loop_ok(&env, &["loop", "list", "--json"])).unwrap();
     assert_eq!(value["rooms"][0]["tasks"][0]["last"]["result"], "completed");
@@ -6832,6 +6872,12 @@ fn loop_list_shows_a_running_task_beside_its_last_result() {
 fn loop_list_adds_one_row_per_held_lock_no_task_claims() {
     let env = Env::new();
     env.record(&env.project_root);
+    crate::common::room::seed_sidebar_heartbeat(
+        &env.runtime_paths(),
+        MuxName::Tmux,
+        "rimz-test",
+        "sidebar",
+    );
     loop_ok(
         &env,
         &["loop", "add", "fan", "--cron", "0 * * * *", "--", "true"],
@@ -6844,20 +6890,31 @@ fn loop_list_adds_one_row_per_held_lock_no_task_claims() {
         .map(|name| hold_loop_run_lock(&loop_run_lock_path(&env, name), &holder));
 
     let list = loop_ok(&env, &["loop", "list"]);
-    assert!(list.contains("ROUTINE") && list.contains("DONE"), "{list}");
-    let fan = list
-        .lines()
-        .find(|line| line.trim_start().starts_with("fan "))
-        .unwrap();
-    let later = list
-        .lines()
-        .find(|line| line.trim_start().starts_with("later "))
-        .unwrap();
     assert!(
-        fan.contains("cron `0 * * * *`") && fan.contains("▸ running 3m"),
+        list.lines().any(|line| {
+            line.starts_with("▸ running")
+                && line.contains("fan")
+                && line.contains("3m ago")
+                && line.contains("hourly")
+        }),
         "{list}"
     );
-    assert!(later.contains("▸ running 3m"), "{list}");
+    assert!(
+        list.lines().any(|line| {
+            line.starts_with("▸ running")
+                && line.contains("later")
+                && line.contains("3m ago")
+                && line.contains("one-shot fired")
+        }),
+        "{list}"
+    );
+    assert!(!list.contains("ONE-OFFS"), "{list}");
+    assert!(!list.contains("fan-ws_0123456789abcdef01234567"), "{list}");
+    let expanded = loop_ok(&env, &["loop", "list", "--all"]);
+    assert!(
+        !expanded.contains("fan-ws_0123456789abcdef01234567"),
+        "{expanded}"
+    );
 }
 
 #[test]
@@ -7749,8 +7806,15 @@ fn loop_stop_terminates_holder_and_records_cancellation() {
     assert_eq!(record.result, LoopRunResult::Canceled);
     let list = loop_ok(&env, &["loop", "list"]);
     assert!(
-        list.contains("DONE") && list.contains("stuck") && list.contains("canceled"),
+        list.contains("ONE-OFFS  1 fired") && list.contains("rimz loop list --all"),
         "{list}"
+    );
+    let expanded = loop_ok(&env, &["loop", "list", "--all"]);
+    assert!(
+        expanded.contains("ONE-OFFS")
+            && expanded.contains("stuck")
+            && expanded.contains("canceled"),
+        "{expanded}"
     );
 }
 
@@ -9350,14 +9414,20 @@ fn project_condition_add_round_trips_and_closed_room_notices_cover_enable_and_li
         "{non_forge}"
     );
 
-    // Closed room: `loop list` prints the hint per forge-reading task (including `each-worktree`),
-    // leaves the heading intact, and adds no JSON field.
     let listing = loop_ok(&env, &["loop", "list"]);
-    assert_eq!(listing.matches(hint).count(), 1, "{listing}");
     assert!(
-        listing
-            .lines()
-            .any(|line| line.trim() == "for 5m · each worktree"),
+        listing.contains("room closed · loop timer off")
+            && !listing.contains(hint)
+            && listing.lines().any(|line| {
+                line.starts_with("⊘ no room")
+                    && line.contains("review")
+                    && line.contains("each worktree: pr=open, for 5m")
+            })
+            && listing.lines().any(|line| {
+                line.starts_with("⊘ no room")
+                    && line.contains("stage")
+                    && line.contains("when team.stage=Done")
+            }),
         "{listing}"
     );
     let listed_json: serde_json::Value =
@@ -9543,10 +9613,12 @@ fn project_window_condition_add_persists_explicit_provider_and_account_with_auto
 
     let listing = loop_ok(&env, &["loop", "list"]);
     assert!(
-        listing.contains("budgeted")
-            && listing.contains("run true · account work")
-            && !listing.contains("off · repo task, enable here to run"),
-        "loop list must show budgeted enabled with account work:\n{listing}"
+        listing.lines().any(|line| {
+            line.starts_with("⊘ no room")
+                && line.contains("budgeted")
+                && line.contains("when window.5h.left>=40")
+        }),
+        "loop list must show budgeted as no room:\n{listing}"
     );
     let listed_json: serde_json::Value =
         serde_json::from_str(&loop_ok(&env, &["loop", "list", "--json"])).unwrap();
@@ -10431,7 +10503,11 @@ fn t7_gc_keeps_enablement_when_repo_task_is_held_or_project_config_is_unparseabl
     loop_ok(&env, &["gc"]);
     let listed = loop_ok(&env, &["loop", "list"]);
     assert!(
-        listed.contains("blocked · task:nightly unreadable"),
+        listed.lines().any(|line| {
+            line.starts_with("⊘ needs trust")
+                && line.contains("nightly")
+                && line.contains("unreadable")
+        }),
         "unparseable config must hold previously granted task unreadable:\n{listed}"
     );
     assert!(
@@ -10557,10 +10633,19 @@ fn t6_granted_repo_task_targeting_held_repo_workflow_and_agent_stays_held_until_
     loop_ok(&env, &["trust", "grant", "task:run-wf"]);
     loop_ok(&env, &["trust", "grant", "task:run-agent"]);
 
+    crate::common::room::seed_sidebar_heartbeat(
+        &env.runtime_paths(),
+        MuxName::Tmux,
+        "rimz-test",
+        "sidebar",
+    );
     let list = loop_ok(&env, &["loop", "list"]);
     assert!(
-        list.contains("blocked · reaches workflow:ship new")
-            && list.contains("blocked · reaches agent:coder new"),
+        list.lines()
+            .any(|line| line.starts_with("⊘ needs trust") && line.contains("run-wf"))
+            && list
+                .lines()
+                .any(|line| line.starts_with("⊘ needs trust") && line.contains("run-agent")),
         "{list}"
     );
     let (_out, wf_err) = loop_fail(&env, &["loop", "run", "run-wf"]);
@@ -10579,9 +10664,12 @@ fn t6_granted_repo_task_targeting_held_repo_workflow_and_agent_stays_held_until_
     loop_ok(&env, &["trust", "grant", "workflow:ship"]);
     let after_wf = loop_ok(&env, &["loop", "list"]);
     assert!(
-        !after_wf.contains("blocked · reaches workflow:ship new")
-            && after_wf.contains("off · repo task, enable here to run")
-            && after_wf.contains("blocked · reaches agent:coder new"),
+        after_wf
+            .lines()
+            .any(|line| line.starts_with("○ off") && line.contains("run-wf"))
+            && after_wf
+                .lines()
+                .any(|line| line.starts_with("⊘ needs trust") && line.contains("run-agent")),
         "{after_wf}"
     );
 }
@@ -10758,11 +10846,11 @@ fn unparseable_project_config_keeps_previously_granted_task_shadowing_machine_an
 
     let listed = loop_ok(&env, &["loop", "list"]);
     assert!(
-        listed.contains("nightly")
-            && listed.contains("blocked · task:nightly unreadable")
-            && listed.contains("cannot parse")
-            && listed.contains("fix readability")
-            && listed.contains("other"),
+        listed.lines().any(|line| {
+            line.starts_with("⊘ needs trust")
+                && line.contains("nightly")
+                && line.contains("unreadable")
+        }) && listed.lines().any(|line| line.contains("other")),
         "{listed}"
     );
 

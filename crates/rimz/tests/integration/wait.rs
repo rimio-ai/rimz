@@ -3410,7 +3410,9 @@ fn shadowed_running_instance_watch_settles_on_completion() {
     assert!(list_output.status.success());
     let listed = String::from_utf8_lossy(&list_output.stdout);
     assert!(
-        listed.contains(&format!("blocked · task:{name} new")),
+        listed
+            .lines()
+            .any(|line| line.contains("⊘ needs trust") && line.contains(&name)),
         "{listed}"
     );
 }

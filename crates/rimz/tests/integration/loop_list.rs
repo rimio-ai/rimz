@@ -121,8 +121,11 @@ fn capacity_waits_reach_list_and_show_as_text_and_json() {
     assert!(output.contains(&phrase), "{output}");
     let output = loop_ok(&env, &["loop", "list"]);
     assert!(
-        output.contains("HELD  starts waiting for capacity")
-            && output.contains("○ 1 held")
+        output
+            .lines()
+            .any(|line| line.starts_with("⊘ no room") && line.contains("owed"))
+            && !output.contains("⊘ needs fix")
+            && !output.contains("HELD")
             && !output.contains("NEEDS YOU"),
         "{output}"
     );
@@ -133,10 +136,11 @@ fn capacity_waits_reach_list_and_show_as_text_and_json() {
     rimz::disk::atomic::write_temp_then_rename(&path, &run).unwrap();
     let needs_fix = loop_ok(&env, &["loop", "list"]);
     assert!(
-        needs_fix.contains("NEEDS YOU")
-            && needs_fix.contains("free disk low at checkout")
-            && needs_fix.contains("→ rimz doctor")
-            && !needs_fix.contains("HELD  starts"),
+        needs_fix
+            .lines()
+            .any(|line| line.starts_with("⊘ needs fix") && line.contains("owed"))
+            && !needs_fix.contains("NEEDS YOU")
+            && !needs_fix.contains("→ rimz doctor"),
         "{needs_fix}"
     );
     let listed: serde_json::Value =
@@ -866,23 +870,29 @@ fn lifecycle_sections_and_retired_one_offs_are_explicit() {
     history.push(changed);
     write_loop_run_records(&env, &history);
     let text = loop_ok(&env, &["loop", "list"]);
-    for section in ["ROUTINE", "WAITING", "DONE", "WAKE-UPS"] {
-        assert!(text.contains(section), "{text}");
+    for expected in [
+        "STATUS", "clock", "fleet", "once", "resident", "ONE-OFFS", "WAKE-UPS",
+    ] {
+        assert!(text.contains(expected), "{text}");
     }
-    assert!(text.contains("2 subscriptions · all healthy"), "{text}");
-    assert!(text.contains("(and 2 older · --all)"), "{text}");
     assert!(
-        !text.contains("retired-6")
+        text.contains("ONE-OFFS  7 fired in the last") && text.contains("rimz loop list --all"),
+        "{text}"
+    );
+    assert!(text.contains("2 subscriptions · all healthy"), "{text}");
+    assert!(
+        !text.contains("retired-0")
+            && !text.contains("retired-6")
             && !text.contains("removed-routine")
             && !text.contains("legacy")
             && !text.contains("formerly-once"),
         "{text}"
     );
-    assert!(
-        text.find("retired-0").unwrap() < text.find("retired-1").unwrap(),
-        "{text}"
-    );
     let all = loop_ok(&env, &["loop", "list", "--all"]);
+    assert!(
+        all.find("retired-0").unwrap() < all.find("retired-1").unwrap(),
+        "{all}"
+    );
     assert!(
         all.contains("retired-6") && all.contains("team forge#lane") && all.contains("wake"),
         "{all}"
@@ -962,7 +972,11 @@ fn disabled_one_off_displays_its_state() {
     loop_ok(&env, &["loop", "disable", "disabled"]);
     let text = list_in_utc(&env);
     assert!(
-        text.contains("once at 2099-06-15 12:00") && text.contains(" · off"),
+        text.lines().any(|line| {
+            line.starts_with("○ off")
+                && line.contains("disabled")
+                && line.contains("once at 2099-06-15 12:00")
+        }),
         "{text}"
     );
 }
@@ -1035,8 +1049,19 @@ fn condition_counts_and_unhealthy_wake_ups_are_visible() {
         &env,
         &[record("wake", &env.project_root, LoopRunResult::Failed, 1)],
     );
+    crate::common::room::seed_sidebar_heartbeat(
+        &env.runtime_paths(),
+        MuxName::Tmux,
+        "rimz-test",
+        "sidebar",
+    );
     let text = loop_ok(&env, &["loop", "list"]);
     assert!(!text.contains("of 3 met"), "{text}");
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("✗ failing") && line.contains("wake")),
+        "{text}"
+    );
     assert!(text.contains("1 subscription · 1 need you"), "{text}");
     let value: serde_json::Value =
         serde_json::from_str(&loop_ok(&env, &["loop", "list", "--json"])).unwrap();
@@ -1090,9 +1115,15 @@ fn acting_history_and_heard_are_not_skips() {
         ],
     );
     let text = loop_ok(&env, &["loop", "list"]);
-    assert!(text.contains("✓ 10m ago"), "{text}");
     assert!(
-        text.contains("never fired · heard ci.passed 3m ago") && !text.contains("skipped"),
+        text.lines()
+            .any(|line| line.contains("acted") && line.contains("10m ago")),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.contains("heard") && !line.contains("3m ago"))
+            && !text.contains("skipped"),
         "{text}"
     );
     let show = loop_ok(&env, &["loop", "show", "acted"]);
@@ -1200,17 +1231,29 @@ fn gone_checkout_recovers_without_mutating_definition() {
     let mut entry = task(&env.project_root);
     entry.dir = Some(checkout.clone());
     config(&env, BTreeMap::from([("bound".into(), entry)]));
+    crate::common::room::seed_sidebar_heartbeat(
+        &env.runtime_paths(),
+        MuxName::Tmux,
+        "rimz-test",
+        "sidebar",
+    );
     let before = std::fs::read(loop_config_path(&env)).unwrap();
     let text = loop_ok(&env, &["loop", "list"]);
     assert!(
-        text.contains("NEEDS YOU") && text.contains("checkout returning is gone"),
+        text.lines().any(|line| {
+            line.starts_with("✗ checkout gone")
+                && line.contains("bound")
+                && line.contains("in returning")
+        }),
         "{text}"
     );
-    assert!(text.contains("→ rimz loop remove bound"), "{text}");
+    assert!(!text.contains("→ rimz loop remove"), "{text}");
     std::fs::create_dir(&checkout).unwrap();
     let text = loop_ok(&env, &["loop", "list"]);
     assert!(
-        text.contains("ROUTINE") && !text.contains("NEEDS YOU"),
+        text.lines()
+            .any(|line| line.starts_with("✓ ok") && line.contains("bound"))
+            && !text.contains("checkout gone"),
         "{text}"
     );
     assert_eq!(std::fs::read(loop_config_path(&env)).unwrap(), before);
@@ -1271,12 +1314,23 @@ fn default_scope_only_names_other_rooms_attention() {
         },
     );
     write_loop_arming(&env, &arming);
+    let closed_other = loop_ok(&env, &["loop", "list"]);
+    assert!(!closed_other.contains("elsewhere:"), "{closed_other}");
+    let other_runtime =
+        rimz::RuntimePaths::for_state_under(&env.state_path_for(&other), &env.runtime_root);
+    crate::common::room::seed_sidebar_heartbeat(
+        &other_runtime,
+        MuxName::Tmux,
+        "rimz-other",
+        "sidebar",
+    );
     let text = loop_ok(&env, &["loop", "list"]);
     assert!(!text.contains("remote-healthy"), "{text}");
     assert!(
-        text.lines()
-            .any(|line| line.starts_with("elsewhere: remote-disabled")
-                && line.contains("disabled after 3 strikes")),
+        text.lines().any(|line| {
+            line.starts_with("✗ elsewhere: remote-disabled disabled")
+                && line.contains("rimz loop list --all")
+        }),
         "{text}"
     );
     let all = loop_ok(&env, &["loop", "list", "--all"]);
@@ -1329,44 +1383,45 @@ fn other_room_hints_act_on_that_room() {
     )
     .unwrap();
     write_loop_run_records(&env, &[record("failed", &other, LoopRunResult::Failed, 2)]);
+    let other_runtime =
+        rimz::RuntimePaths::for_state_under(&env.state_path_for(&other), &env.runtime_root);
+    crate::common::room::seed_sidebar_heartbeat(
+        &other_runtime,
+        MuxName::Tmux,
+        "rimz-other",
+        "sidebar",
+    );
     let text = loop_ok(&env, &["loop", "list", "--all"]);
     let remote_text = text.split("other ' room · ").nth(1).unwrap();
-    let hints = remote_text
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("→ "))
-        .map(|line| shlex::split(line).unwrap())
-        .collect::<Vec<_>>();
-    for suffix in [
-        vec!["trust", "grant", "task:blocked"],
-        vec!["loop", "show", "failed"],
-        vec!["loop", "remove", "missing"],
+    assert!(!remote_text.contains("→ "), "{text}");
+    for (status, name) in [
+        ("⊘ needs trust", "blocked"),
+        ("✗ checkout gone", "missing"),
+        ("✗ failing", "failed"),
     ] {
-        let words = hints
-            .iter()
-            .find(|words| {
-                words.ends_with(
-                    &suffix
-                        .iter()
-                        .map(|word| word.to_string())
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .unwrap();
-        assert_eq!(
-            &words[..3],
-            ["rimz", "--root", other.to_str().unwrap()],
-            "{text}"
+        assert!(
+            remote_text
+                .lines()
+                .any(|line| line.starts_with(status) && line.contains(name)),
+            "{name}: {remote_text}"
         );
-        let output = env.rimz().args(&words[1..]).output().unwrap();
+    }
+    let other_root = other.to_str().unwrap();
+    for args in [
+        vec!["--root", other_root, "trust", "grant", "task:blocked"],
+        vec!["--root", other_root, "loop", "show", "failed"],
+        vec!["--root", other_root, "loop", "remove", "missing"],
+    ] {
+        let output = env.rimz().args(&args).output().unwrap();
         assert!(
             output.status.success(),
-            "{}",
+            "{args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
     let remote: serde_json::Value = serde_json::from_str(&loop_ok(
         &env,
-        &["--root", other.to_str().unwrap(), "loop", "list", "--json"],
+        &["--root", other_root, "loop", "list", "--json"],
     ))
     .unwrap();
     assert!(
@@ -1379,7 +1434,10 @@ fn other_room_hints_act_on_that_room() {
     );
     let local = loop_ok(&env, &["loop", "list"]);
     assert!(
-        local.contains("blocked · task:local new") && local.contains("missing"),
+        local
+            .lines()
+            .any(|line| line.starts_with("⊘ needs trust") && line.contains("local"))
+            && local.contains("missing"),
         "{local}"
     );
     let remaining: Tasks = serde_json::from_slice(&std::fs::read(instances).unwrap()).unwrap();
@@ -1520,7 +1578,7 @@ fn subscriptions_collapse_but_json_keeps_real_names() {
     assert!(text.contains("in 1 worktree\n"), "{text}");
     assert!(!text.contains("rimz loop list --all"), "{text}");
     assert!(
-        text.contains("4 tasks")
+        text.contains("4 subscriptions")
             && !text.contains("generated-")
             && !text.contains("[path=")
             && !text.contains(checkout.to_str().unwrap()),
@@ -1602,10 +1660,7 @@ fn empty_room_read_leaves_state_absent() {
     let paths = env.state_path_for(&env.project_root);
     assert!(!paths.root.exists());
     let text = loop_ok(&env, &["loop", "list"]);
-    assert!(
-        text.contains("ROUTINE") && text.contains("remote"),
-        "{text}"
-    );
+    assert!(text.contains("STATUS") && text.contains("remote"), "{text}");
     let scoped = loop_ok(
         &env,
         &["--root", env.project_root.to_str().unwrap(), "loop", "list"],
@@ -1645,10 +1700,20 @@ fn inactive_tasks_do_not_request_attention_for_old_failures() {
             record("not-enabled", &env.project_root, LoopRunResult::Failed, 2),
         ],
     );
+    crate::common::room::seed_sidebar_heartbeat(
+        &env.runtime_paths(),
+        MuxName::Tmux,
+        "rimz-test",
+        "sidebar",
+    );
     let text = loop_ok(&env, &["loop", "list"]);
-    assert!(!text.contains("NEEDS YOU"), "{text}");
+    assert!(!text.contains("✗ failing"), "{text}");
     assert!(
-        text.contains("off · repo task, enable here to run"),
+        text.lines()
+            .any(|line| line.starts_with("○ off") && line.contains("off"))
+            && text
+                .lines()
+                .any(|line| line.starts_with("○ off") && line.contains("not-enabled")),
         "{text}"
     );
     let value: serde_json::Value =
@@ -1773,12 +1838,11 @@ fn each_worktree_uses_acting_history_and_launch_count() {
     });
     let text = loop_ok(&env, &["loop", "list"]);
     assert!(
-        text.contains("✓ 30m ago · 2 worktrees") && !text.contains("never fired"),
-        "{text}"
-    );
-    assert!(
-        text.lines()
-            .any(|line| line.trim() == "for 3m · each worktree"),
+        text.lines().any(|line| {
+            line.contains("sweep")
+                && line.contains("30m ago")
+                && line.contains("each worktree: pr=merged, for 3m")
+        }),
         "{text}"
     );
 }
@@ -1843,14 +1907,17 @@ fn lost_watch_needs_attention_and_keeps_caller_markers() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        text.contains("feature (here)") && text.contains("@coder (you)"),
+        text.lines().any(|line| {
+            line.starts_with("✗ lost")
+                && line.contains("wait-docs")
+                && line.contains("on command exit · in feature · gate docs")
+        }),
         "{text}"
     );
     assert!(
-        text.contains("on command exit · gate docs")
-            && text.contains("watcher gone · will not wake @coder (you)")
-            && text.contains("NEEDS YOU")
-            && text.contains("→ rimz loop remove wait-docs")
+        text.contains("WAKE-UPS  1 wait · 1 need you · rimz loop list --all")
+            && !text.contains("NEEDS YOU")
+            && !text.contains("→ rimz loop remove")
             && !text.contains("private command"),
         "{text}"
     );
@@ -1927,9 +1994,10 @@ fn reused_wait_names_ignore_history_before_arming() {
     let _watcher = hold_loop_run_lock(&runtime.lock_path("loop-watch-wait-reused.lock"), &holder);
     let text = loop_ok(&env, &["loop", "list", "--all"]);
     assert!(
-        text.contains("watching 12m")
-            && text.contains("watcher gone")
-            && text.contains("NEEDS YOU")
+        text.lines()
+            .any(|line| line.starts_with("✗ lost") && line.contains("wait-failed"))
+            && text.contains("watching 12m")
+            && text.contains("lost · armed 12m ago")
             && !text.contains("failing"),
         "{text}"
     );
@@ -2213,8 +2281,22 @@ fn every_cause_reads_alike_in_list_and_reader() {
         (name.to_owned(), root)
     })
     .collect::<BTreeMap<_, _>>();
+    let safe_hour = (Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .hour()
+        + 12)
+        % 24;
+    let safe_cron = format!("0 {safe_hour} * * *");
     let mut runs = Vec::new();
     for (name, root) in &rooms {
+        let state = env.state_path_for(root);
+        let runtime = rimz::RuntimePaths::for_state_under(&state, &env.runtime_root);
+        crate::common::room::seed_sidebar_heartbeat(
+            &runtime,
+            MuxName::Tmux,
+            &format!("rimz-{name}"),
+            "sidebar",
+        );
         let mut entry = match name.as_str() {
             "lost" | "parked-lost" => wake(root),
             "invalid" => TaskEntry {
@@ -2231,7 +2313,10 @@ fn every_cause_reads_alike_in_list_and_reader() {
                 repeat: true,
                 ..TaskEntry::default()
             },
-            _ => task(root),
+            _ => TaskEntry {
+                cron: Some(safe_cron.clone()),
+                ..task(root)
+            },
         };
         if matches!(name.as_str(), "failing" | "parked-failing") {
             entry.max_strikes = Some(0);
@@ -2239,7 +2324,9 @@ fn every_cause_reads_alike_in_list_and_reader() {
         if name == "blocked" {
             write_project_config_at(
                 root,
-                "[tasks.blocked]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 * * * *\"\n",
+                &format!(
+                    "[tasks.blocked]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"{safe_cron}\"\n"
+                ),
             );
             continue;
         }
@@ -2451,29 +2538,37 @@ fn every_cause_reads_alike_in_list_and_reader() {
         if let Some(reason) = reason {
             assert_eq!(read_reason, reason, "{name}");
         }
-        if cause.is_none() {
-            continue;
-        }
+        let expected_cell = match name {
+            "failing" | "failing-strikes" | "failing-exit" | "retried" | "retry-sibling" => {
+                "✗ failing"
+            }
+            "strikes" | "retry-struck" => "✗ disabled",
+            "held-wait" => "⊘ needs fix",
+            "parked-one" | "parked-two" | "parked-lost" | "parked-failing" => "! asking",
+            "lost" => "✗ lost",
+            "blocked" => "⊘ needs trust",
+            "invalid" => "✗ invalid",
+            "running-failed" | "running-each" | "retrying" | "retry-waiting" | "first-fire"
+            | "first-wait" => "▸ running",
+            other => panic!("unexpected cause fixture {other}"),
+        };
         assert!(
             text.lines().any(|line| {
-                line.trim_start().starts_with(&format!("{name} ")) && line.contains(read_reason)
+                line.starts_with(expected_cell) && line.contains(&format!(" {name} "))
             }),
-            "{name}: list prints the reader's reason `{read_reason}`\n{text}"
+            "{name}: list prints `{expected_cell}`\n{text}"
         );
     }
-    // The executing retry reads as a lock-held run does, aged from the run's creation; the
-    // waiting one keeps the failure it follows. A first fire's run reads the same, with no
-    // result before it.
     for (name, running, last) in [
-        ("retrying", true, "▸ running 2m"),
-        ("retry-waiting", false, "✗ failed 5m ago"),
-        ("first-fire", true, "▸ running 2m"),
-        ("first-wait", false, "launched 2m ago"),
+        ("retrying", true, "2m ago"),
+        ("retry-waiting", false, "2m ago"),
+        ("first-fire", true, "2m ago"),
+        ("first-wait", false, "2m ago"),
     ] {
         let row = &listed[name];
         assert_eq!(
             row["state"].as_str(),
-            Some(if running { "running" } else { "waits_for_room" }),
+            Some(if running { "running" } else { "live" }),
             "{name}: {row}"
         );
         assert_eq!(
@@ -2486,10 +2581,12 @@ fn every_cause_reads_alike_in_list_and_reader() {
             "{name}: {row}"
         );
         assert!(
-            text.lines()
-                .any(|line| line.trim_start().starts_with(&format!("{name} "))
-                    && line.contains(last)),
-            "{name}: LAST reads `{last}`\n{text}"
+            text.lines().any(|line| {
+                line.starts_with("▸ running")
+                    && line.contains(&format!(" {name} "))
+                    && line.contains(last)
+            }),
+            "{name}: STATUS reads `▸ running` and LAST reads `{last}`\n{text}"
         );
     }
     for (name, more) in [
@@ -2667,17 +2764,17 @@ fn show_logs_and_watch_read_a_lock_free_run_as_list_does() {
             "{name}:\n{logs}"
         );
     }
-    // The consumed one-shot's executing run reads running in DONE and its rowless show; the
-    // one whose run ended reads as it always did.
     assert!(
-        text.lines()
-            .any(|line| line.trim_start().starts_with("consumed ") && line.contains("▸ running 4m")),
+        text.lines().any(|line| {
+            line.trim_start().starts_with("▸ running")
+                && line.contains(" consumed ")
+                && line.contains("4m ago")
+        }),
         "{text}"
     );
     assert!(
-        text.lines().any(|line| {
-            line.trim_start().starts_with("consumed-ended ") && !line.contains("▸ running")
-        }),
+        text.lines()
+            .any(|line| { line.contains(" consumed-ended ") && !line.contains("▸ running") }),
         "{text}"
     );
     let show = loop_ok(&env, &["loop", "show", "consumed"]);
@@ -2788,7 +2885,7 @@ fn read_causes_in_child(path: &Path) {
                 &state,
                 &runtime,
                 attention::ReadContext {
-                    open: false,
+                    open: true,
                     stats: &stats,
                     now: &now,
                 },
@@ -2809,14 +2906,28 @@ fn read_causes_in_child(path: &Path) {
 fn active_timer_shows_closed_room_clocks_as_live() {
     let (env, shims, log) = timer_fixture(0, true);
     let (text, text_reads) = list_with_timer(&env, &shims, &log, &[]);
-    assert!(text.contains("no room open"), "{text}");
-    assert!(text.contains("clocks use the active timer"), "{text}");
-    assert_eq!(text.matches("waits for room").count(), 0, "{text}");
-    let nightly = text
-        .lines()
-        .find(|line| line.trim_start().starts_with("nightly"))
-        .unwrap();
-    assert!(!nightly.contains('—'), "{text}");
+    assert!(text.contains("room closed · loop timer on"), "{text}");
+    assert!(!text.contains("rimz loop timer install"), "{text}");
+    assert!(
+        text.lines().any(|line| {
+            line.starts_with("✓ ok")
+                && line.contains("nightly")
+                && line.contains("in ")
+                && line.contains("hourly")
+        }),
+        "{text}"
+    );
+    assert!(
+        text.lines().any(|line| line.starts_with("○ waiting")
+            && line.contains("once")
+            && line.contains("in ")),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("⊘ no room") && line.contains("merged")),
+        "{text}"
+    );
     let (json, json_reads) = list_with_timer(&env, &shims, &log, &["--json"]);
     let (room, tasks) = json_tasks(&json);
     assert_eq!(room["open"], false, "{json}");
@@ -2842,15 +2953,18 @@ fn clocks_wait_for_the_room_without_an_active_timer() {
             assert_eq!(std::fs::read_to_string(&log).unwrap(), "", "{text}");
         }
         assert!(
-            text.contains("clocks and CI/PR signals wait until"),
+            text.contains("room closed · loop timer off")
+                && text
+                    .contains("→ tasks fire only with the room open or: rimz loop timer install"),
             "{text}"
         );
-        for name in ["nightly", "once"] {
-            let row = text
-                .lines()
-                .find(|line| line.trim_start().starts_with(name))
-                .unwrap();
-            assert_eq!(row.matches("waits for room").count(), 1, "{text}");
+        for name in ["nightly", "once", "merged"] {
+            assert!(
+                text.lines().any(|line| {
+                    line.starts_with("⊘ no room") && line.contains(name) && !line.contains(" in ")
+                }),
+                "{name}: {text}"
+            );
         }
         let (json, json_reads) = list_with_timer(&env, &shims, &log, &["--json"]);
         assert_eq!(
@@ -3026,13 +3140,18 @@ fn closed_pull_requests_and_fired_gone_checkouts_read_alike_in_list_and_reader()
         assert_eq!(fired, name == "fired-gone", "{name}");
     }
     assert!(
-        text.contains("pr[x] closed without merging")
-            && text.contains("checkout never-made is gone")
-            && text.contains("→ rimz loop remove closed-x")
-            && text.contains("→ rimz loop remove unfired-gone"),
+        text.lines()
+            .any(|line| line.starts_with("✗ checkout gone") && line.contains("unfired-gone"))
+            && text
+                .lines()
+                .any(|line| line.starts_with("✗ PR closed") && line.contains("closed-x"))
+            && text
+                .lines()
+                .any(|line| line.starts_with("○ waiting") && line.contains("either-xy"))
+            && text.contains("ONE-OFFS  1 fired"),
         "{text}"
     );
-    assert!(!text.contains("fired-checkout is gone"), "{text}");
+    assert!(!text.contains(" fired-gone "), "{text}");
 }
 
 /// A loop condition on the forge refuses at `loop add` only when the room's reading already
@@ -3155,7 +3274,17 @@ fn forge_conditions_refuse_and_need_you_without_a_supported_forge() {
         assert_eq!(row["unread"][key], NO_FORGE, "{name}: {row}");
         assert_eq!(read(name), Some(json!("no_forge")), "{name}: reader agrees");
     }
-    assert!(text.contains(&format!("pr: {NO_FORGE}")), "{text}");
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("✗ no forge") && line.contains("closed-room"))
+            && text
+                .lines()
+                .any(|line| line.starts_with("✗ no forge") && line.contains("unprobed"))
+            && text
+                .lines()
+                .any(|line| line.starts_with("✓ ok") && line.contains("fan-out")),
+        "{text}"
+    );
     for row in [unprobed_fan_out, fan_out_row()] {
         assert!(
             row.get("unread").is_none() && row.get("attention").is_none(),
@@ -3580,17 +3709,22 @@ dir = "/tmp"
         }
 
         let (list_out, list_err) = run(&["loop", "list"]);
-        assert!(
-            list_out.contains("bad-row")
-                && list_out.contains("refused row")
-                && list_out.contains("invalid:")
-                && list_out.contains("must repeat"),
-            "trusted={trusted} list stdout:\n{list_out}"
-        );
-        assert!(
-            list_out.contains("sync") && list_out.contains("timeout"),
-            "trusted={trusted} action-invalid row missing from list stdout:\n{list_out}"
-        );
+        for name in [
+            "bad-row",
+            "sync",
+            "bad-prompt",
+            "bad-window",
+            "shell-target",
+        ] {
+            assert!(
+                list_out.lines().any(|line| {
+                    line.starts_with("✗ invalid")
+                        && line.contains(name)
+                        && line.contains("refused row")
+                }),
+                "trusted={trusted} missing refused row `{name}` in list stdout:\n{list_out}"
+            );
+        }
         assert!(
             list_err.contains("warning:")
                 && list_err.contains("tasks.alpha.expires")
@@ -3712,10 +3846,6 @@ dir = "/tmp"
             "trusted={trusted} list stdout must not carry machine re-add text:\n{list_out}"
         );
         assert!(
-            list_out.contains(repo_advice),
-            "trusted={trusted} list stdout must carry repo advice:\n{list_out}"
-        );
-        assert!(
             !bad_show_err.contains("tasks.alpha.expires")
                 && !bad_show_err.contains("tasks.beta.dir")
                 && !bad_show_err.contains("tiers"),
@@ -3780,8 +3910,13 @@ fn loop_list_and_show_escape_control_chars_in_refused_repo_task_name() {
         "loop list missing escaped task name:\n{list_out}"
     );
     assert!(
-        list_out.contains(&format!("loop show {escaped}")),
-        "loop list NEEDS YOU hint missing escaped task name:\n{list_out}"
+        list_out.lines().any(|line| {
+            let plain = anstream::adapter::strip_str(line).to_string();
+            plain.starts_with("✗ invalid")
+                && plain.contains(escaped)
+                && plain.contains("refused row")
+        }),
+        "loop list missing invalid row for escaped task name:\n{list_out}"
     );
 
     let show = env
