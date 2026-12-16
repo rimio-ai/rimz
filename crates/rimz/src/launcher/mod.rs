@@ -427,9 +427,9 @@ pub trait Interaction {
 pub enum UnattendedRefusal {
     #[error(
         "room root {} differs from current Git root {}; pass --root {} (or run from the room's checkout) for a non-interactive launch",
-        room_root.display(),
-        git_root.display(),
-        git_root.display()
+        crate::theme::fmt::home_relative_path(room_root),
+        crate::theme::fmt::home_relative_path(git_root),
+        crate::utils::path::normalize_path_lexical(git_root).display()
     )]
     CrossRepo {
         room_root: PathBuf,

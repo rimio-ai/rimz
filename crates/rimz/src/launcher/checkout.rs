@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 pub fn unmanaged_checkout_prompt(name: &str, path: &Path) -> String {
     format!(
         "Worktree `{name}` at {} is not RimZ-managed. Enter it without adopting it or enabling automatic cleanup?",
-        path.display()
+        crate::theme::fmt::home_relative_path(path)
     )
 }
 
@@ -17,8 +17,8 @@ pub fn cross_repo_prompt(room_root: &Path, git_root: &Path) -> (String, &'static
         "  room root: {}\n  current git root: {}\n  \
          the worktree will be created under the current Git root's configured worktree directory\n  \
          this room will not list, remove, or garbage-collect that cross-repo worktree",
-        room_root.display(),
-        git_root.display(),
+        crate::theme::fmt::home_relative_path(room_root),
+        crate::theme::fmt::home_relative_path(git_root),
     );
     (
         details,
@@ -135,17 +135,18 @@ pub fn anchor_caller_workspace(
         tracing::debug!("caller has no recorded checkout; keeping invoking cwd");
         return Ok(workspace);
     };
+    let display_path = crate::theme::fmt::home_relative_path(Path::new(path));
     if !Path::new(path).is_dir() {
         anyhow::bail!(
-            "the calling agent's checkout `{path}` no longer exists; restart that agent from an existing checkout before it launches another"
+            "the calling agent's checkout `{display_path}` no longer exists; restart that agent from an existing checkout before it launches another"
         );
     }
     let mut anchored =
         crate::workspace::WorkspaceResolver::resolve_participant(path, root.map(Path::to_path_buf))
-            .with_context(|| format!("resolving the calling agent's checkout `{path}`"))?;
-    anchored.worktree_root = Path::new(path)
-        .canonicalize()
-        .with_context(|| format!("resolving the calling agent's launch directory `{path}`"))?;
+            .with_context(|| format!("resolving the calling agent's checkout `{display_path}`"))?;
+    anchored.worktree_root = Path::new(path).canonicalize().with_context(|| {
+        format!("resolving the calling agent's launch directory `{display_path}`")
+    })?;
     Ok(anchored)
 }
 
@@ -212,5 +213,43 @@ pub(super) fn discard_created_tree(
     memo.save();
     if let Err(error) = removed {
         tracing::warn!(%error, path = %marker.worktree_path.display(), "the refused launch's tree was not removed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn checkout_prompts_normalize_and_abbreviate_home_paths() {
+        let env = BTreeMap::from([("HOME".to_owned(), "/home/tester".to_owned())]);
+        let cwd = PathBuf::from("/home/tester/room");
+        crate::utils::env::with_frame(env, cwd, || {
+            let under_home = unmanaged_checkout_prompt(
+                "old-spike",
+                Path::new("/home/tester/room/../room-worktrees/old-spike"),
+            );
+            assert_eq!(
+                under_home,
+                "Worktree `old-spike` at ~/room-worktrees/old-spike is not RimZ-managed. Enter it without adopting it or enabling automatic cleanup?"
+            );
+
+            let outside_home = unmanaged_checkout_prompt(
+                "old-spike",
+                Path::new("/srv/repo/../worktrees/old-spike"),
+            );
+            assert_eq!(
+                outside_home,
+                "Worktree `old-spike` at /srv/worktrees/old-spike is not RimZ-managed. Enter it without adopting it or enabling automatic cleanup?"
+            );
+
+            let (details, _) = cross_repo_prompt(
+                Path::new("/home/tester/room/../room"),
+                Path::new("/home/tester/other/sub/.."),
+            );
+            assert!(details.contains("room root: ~/room\n"), "{details}");
+            assert!(details.contains("current git root: ~/other\n"), "{details}");
+        });
     }
 }

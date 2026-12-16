@@ -3723,11 +3723,12 @@ fn workflow_run_worktree_unattended_refusals_exit_3() {
         Some(i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE)),
         "{cross_stderr}"
     );
+    let expected_room = rimz::theme::fmt::home_relative_path_to(env.home_root.to_str(), &room_root);
+    let expected_other =
+        rimz::theme::fmt::home_relative_path_to(env.home_root.to_str(), &other_root);
     assert!(
         cross_stderr.contains(&format!(
-            "room root {} differs from current Git root {}; pass --root {} (or run from the room's checkout) for a non-interactive launch",
-            room_root.display(),
-            other_root.display(),
+            "room root {expected_room} differs from current Git root {expected_other}; pass --root {} (or run from the room's checkout) for a non-interactive launch",
             other_root.display(),
         )),
         "{cross_stderr}"

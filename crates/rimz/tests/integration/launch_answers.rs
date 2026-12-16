@@ -340,8 +340,8 @@ fn answer_channel_cross_repo_ask_carries_both_roots_without_root_advice() {
         })) => {
             assert_eq!(got_room, room_root.display().to_string());
             assert_eq!(got_git, git_root.display().to_string());
-            assert!(text.contains(&got_room), "{text}");
-            assert!(text.contains(&got_git), "{text}");
+            assert!(text.contains("room root: ~/project\n"), "{text}");
+            assert!(text.contains("current git root: ~/other-repo\n"), "{text}");
             assert!(!text.contains("--root"), "{text}");
         }
         other => panic!("expected CrossRepo ask, got {other:?}; stderr:\n{stderr_so_far}"),

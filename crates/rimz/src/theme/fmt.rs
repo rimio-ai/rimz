@@ -176,6 +176,18 @@ pub fn home_relative_to(home: Option<&str>, path: &str) -> String {
     }
 }
 
+pub fn home_relative_path(path: &std::path::Path) -> String {
+    let home = crate::utils::env::var_os("HOME");
+    home_relative_path_to(home.as_ref().and_then(|home| home.to_str()), path)
+}
+
+pub fn home_relative_path_to(home: Option<&str>, path: &std::path::Path) -> String {
+    home_relative_to(
+        home,
+        &crate::utils::path::normalize_path_lexical(path).to_string_lossy(),
+    )
+}
+
 pub fn one_line(message: &str) -> String {
     message
         .lines()
@@ -744,5 +756,23 @@ mod tests {
         ] {
             assert_eq!(cpu_duration(seconds), expected, "{seconds}s");
         }
+    }
+
+    #[test]
+    fn home_relative_path_normalizes_parents_before_abbreviating_home() {
+        assert_eq!(
+            home_relative_path_to(
+                Some("/home/tester"),
+                std::path::Path::new("/home/tester/room/../room-worktrees/old-spike"),
+            ),
+            "~/room-worktrees/old-spike"
+        );
+        assert_eq!(
+            home_relative_path_to(
+                Some("/home/tester"),
+                std::path::Path::new("/srv/repo/../worktrees/old-spike"),
+            ),
+            "/srv/worktrees/old-spike"
+        );
     }
 }

@@ -6806,12 +6806,18 @@ fn build_ask_unmanaged() -> PaletteState {
     let mut state = build_new_where_not_managed();
     let args = begin_fixture_launch(&mut state);
     let ask = replay_channel_ask(|interaction| {
-        interaction
-            .unmanaged_checkout(
-                "old-spike",
-                Path::new("/workspace/rimz-worktrees/old-spike"),
-            )
-            .expect("unmanaged checkout ask")
+        rimz::utils::env::with_frame(
+            BTreeMap::from([("HOME".to_owned(), "/workspace".to_owned())]),
+            PathBuf::from("/workspace/rimz"),
+            || {
+                interaction
+                    .unmanaged_checkout(
+                        "old-spike",
+                        Path::new("/workspace/rimz/../rimz-worktrees/old-spike"),
+                    )
+                    .expect("unmanaged checkout ask")
+            },
+        )
     });
     state.open_launch_ask(ask, &args);
     state
@@ -7965,12 +7971,18 @@ fn build_mouse_asks_guard() -> PaletteState {
         .clone();
     let args = begin_fixture_launch(&mut state);
     let ask = replay_channel_ask(|interaction| {
-        interaction
-            .unmanaged_checkout(
-                "old-spike",
-                Path::new("/workspace/rimz-worktrees/old-spike"),
-            )
-            .expect("unmanaged checkout ask")
+        rimz::utils::env::with_frame(
+            BTreeMap::from([("HOME".to_owned(), "/workspace".to_owned())]),
+            PathBuf::from("/workspace/rimz"),
+            || {
+                interaction
+                    .unmanaged_checkout(
+                        "old-spike",
+                        Path::new("/workspace/rimz/../rimz-worktrees/old-spike"),
+                    )
+                    .expect("unmanaged checkout ask")
+            },
+        )
     });
     let t1 = t0 + Duration::from_secs(1);
     state.open_launch_ask_at(ask, &args, Some(t1));
