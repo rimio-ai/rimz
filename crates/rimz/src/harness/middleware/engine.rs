@@ -1927,6 +1927,40 @@ fn install_eval_prelude<'js>(
         )?
     })?;
 
+    host.set("readCount", {
+        let state = Rc::clone(state);
+        let heap = Rc::clone(heap);
+        let interrupted = Rc::clone(interrupted);
+        let to_host = Rc::clone(to_host);
+        let to_worker = Rc::clone(to_worker);
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, key: String| {
+            {
+                let mut held = state.borrow_mut();
+                if held.fault.is_some() || record_cap_if_hit(&mut held, &heap, &interrupted, None) {
+                    return status_fault(&ctx, false);
+                }
+                if held.latched.is_some() {
+                    return status_simple(&ctx, "latched");
+                }
+            }
+            if let Err(message) = validate_label_key(&key) {
+                let obj = Object::new(ctx)?;
+                obj.set("status", "type_error")?;
+                obj.set("message", message)?;
+                return Ok(obj);
+            }
+            read_fact_js(
+                &ctx,
+                &state,
+                &heap,
+                &interrupted,
+                &to_host,
+                &to_worker,
+                FactKey::Count { key },
+            )
+        })?
+    })?;
+
     host.set("addNote", {
         let state = Rc::clone(state);
         let heap = Rc::clone(heap);

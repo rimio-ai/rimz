@@ -731,6 +731,7 @@ fn evaluate_override_molt(
     let source_ctx = middleware::seat_source_context(source, peers);
     let start = refill::OffKernelStart {
         automation_stamped: source.automation.is_some(),
+        exclude_launch: Some(source.launch_key()),
         ..refill::OffKernelStart::human(workspace, caller.store, machine, Some(source))
     };
     let meta = refill::SingleSeatMeta {

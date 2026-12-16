@@ -2079,6 +2079,7 @@ fn format_fact_key(fact: &rimz::harness::middleware::FactKey) -> String {
                 format!("ctx.reading({key:?}, provider={provider:?}, account={account:?})")
             }
         },
+        FactKey::Count { key } => format!("ctx.count({key:?})"),
     }
 }
 
@@ -2359,5 +2360,55 @@ mod tests {
         assert!(combined.contains(r#""a, b""#), "{combined}");
         assert!(separate.contains(r#""a", "b""#), "{separate}");
         assert!(spaces.contains(r#""   ""#), "{spaces}");
+    }
+
+    #[test]
+    fn format_fact_key_and_middleware_trace_render_count_facts() {
+        use rimz::harness::middleware::{EvalTrace, FactKey, TraceOutcome};
+        use std::path::PathBuf;
+
+        assert_eq!(
+            format_fact_key(&FactKey::Property("machine".to_owned())),
+            "ctx.machine"
+        );
+        assert_eq!(
+            format_fact_key(&FactKey::Reading {
+                key: "window.5h.left".to_owned(),
+                provider: Some("claude".to_owned()),
+                account: Some("work".to_owned()),
+            }),
+            r#"ctx.reading("window.5h.left", provider="claude", account="work")"#
+        );
+        assert_eq!(
+            format_fact_key(&FactKey::Count {
+                key: "heavy".to_owned(),
+            }),
+            r#"ctx.count("heavy")"#
+        );
+
+        let trace = EvalTrace {
+            chain: Vec::new(),
+            next_calls: Vec::new(),
+            result: TraceOutcome::Reject {
+                stem: "gate".to_owned(),
+                file: PathBuf::from("/mw/gate.js"),
+                reason: "busy".to_owned(),
+                fixes: Vec::new(),
+            },
+            logs: Vec::new(),
+            facts: vec![
+                FactKey::Property("machine".to_owned()),
+                FactKey::Count {
+                    key: "heavy".to_owned(),
+                },
+            ],
+        };
+        let mut out = Vec::new();
+        write_middleware_trace(&trace, false, &mut out).unwrap();
+        let rendered = String::from_utf8(out).unwrap();
+        assert!(
+            rendered.contains("  facts:\n    ctx.machine\n    ctx.count(\"heavy\")\n"),
+            "unexpected middleware trace render:\n{rendered}"
+        );
     }
 }

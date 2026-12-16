@@ -548,12 +548,43 @@
     })
   }
 
+  const installCountHelper = target => {
+    const countCache = new NativeMap()
+    const count = key => {
+      if (typeof key !== 'string') {
+        throw new NativeTypeError('`ctx.count` requires a string key')
+      }
+      if (apply(mapHas, countCache, [key])) {
+        return apply(mapGet, countCache, [key])
+      }
+      const res = host.readCount(key)
+      if (res.status === 'fault') {
+        if (res.needsStack) {
+          host.attachFaultStack((new NativeError()).stack || '')
+        }
+        throw FAULT_SENTINEL
+      }
+      if (res.status === 'latched') throw OUTCOME_SENTINEL
+      if (res.status === 'type_error') throw new NativeTypeError(res.message)
+      apply(mapSet, countCache, [key, res.value])
+      return res.value
+    }
+    freeze(count)
+    defineProperty(target, 'count', {
+      value: count,
+      enumerable: false,
+      writable: false,
+      configurable: false,
+    })
+  }
+
   const runChain = (middlewares, initialReq, rawCtx, lazyProps) => {
     if (rawCtx !== null && typeof rawCtx === 'object') {
       for (let i = 0; i < lazyProps.length; i++) {
         installLazyProperty(rawCtx, lazyProps[i])
       }
       installReadingHelper(rawCtx)
+      installCountHelper(rawCtx)
     }
     const frozenCtx = deepFreeze(rawCtx)
     const frozenInitialReq = deepFreeze(initialReq)

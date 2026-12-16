@@ -6359,6 +6359,7 @@ fn middleware_machine_log_records_launch_outcomes_load_errors_and_dedupes_repeat
             fact_memo: None,
             now,
             context_override: None,
+            exclude_launch: None,
         },
     )
     .unwrap();
@@ -7956,4 +7957,293 @@ fn labeled_lane_fresh_seats_reserve_replan_and_materialize() {
         launch_reservation_files().is_empty(),
         "stale reservations from waited pass must be dropped on replan"
     );
+}
+
+#[test]
+fn ctx_count_spans_earlier_tabs_in_multi_tab_lane_fresh() {
+    let name = concat!(
+        module_path!(),
+        "::ctx_count_spans_earlier_tabs_in_multi_tab_lane_fresh"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_COUNT_MULTI_TAB", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.write_duo_team();
+    std::fs::write(
+        room.rimz_home.join("teams/duo_b.md"),
+        "---\ndescription: Duo B\nstages: [Plan, Build]\nroles:\n  - role: lead\n    profile: lead_prof\n    owns: [Plan]\n  - role: worker\n    profile: worker_prof\n    owns: [Build]\nleader: lead\nlayout: lead,worker\n---\nDuo B.\n",
+    )
+    .unwrap();
+    room.write_middleware(
+        "count-tabs",
+        r#"
+        export default function (req, ctx, next) {
+            const seen = ctx.count("heavy");
+            return note(label(next(req), "heavy"), "seen=" + seen);
+        }
+        "#,
+    );
+    let machine = room.write_config("[middleware]\nlaunch = [\"count-tabs\"]\n");
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("codex", "default", &machine);
+
+    room.seed_agent(
+        "claude",
+        "external-live-heavy",
+        "ext-heavy",
+        LaunchLogin::RoomDefault,
+        LaunchParams {
+            labels: ["heavy"].into_iter().map(str::to_owned).collect(),
+            ..Default::default()
+        },
+    );
+
+    let now = jiff::Timestamp::now();
+    let lane = crate::worktree::own_lane(&room.repo, &room.repo).adopt(Some("feat"));
+    let mut lead_a = crate::testkit::agent_state("claude", "lead-a-closed", now);
+    lead_a.worktree_path = Some(room.repo.display().to_string());
+    lead_a.team = Some("duo".to_owned());
+    lead_a.role = Some("lead".to_owned());
+    lead_a.launch_group = Some("grp-a".to_owned());
+    lead_a.lane = Some(lane.clone());
+    lead_a.ended_at = Some(now);
+
+    let mut lead_b = crate::testkit::agent_state(
+        "claude",
+        "lead-b-closed",
+        now - jiff::SignedDuration::from_secs(10),
+    );
+    lead_b.worktree_path = Some(room.repo.display().to_string());
+    lead_b.team = Some("duo_b".to_owned());
+    lead_b.role = Some("lead".to_owned());
+    lead_b.launch_group = Some("grp-b".to_owned());
+    lead_b.lane = Some(lane);
+    lead_b.ended_at = Some(now - jiff::SignedDuration::from_secs(10));
+
+    let closed_agents = [lead_a, lead_b];
+    let mut action = crate::harness::resume::plan_lane_resume(
+        crate::harness::resume::LaneResumeRequest {
+            selector: crate::harness::resume::LaneResumeSelector::Scope("feat".to_owned()),
+            fresh: true,
+            agents: &closed_agents,
+            worktrees: &[],
+            current_root: &room.repo,
+            project_root: &room.repo,
+            workspace_id: &room.workspace.workspace_id,
+            max: 8,
+            rimz_bin: Path::new("/usr/bin/rimz"),
+            runtime: room.store.runtime_paths(),
+            accounts: &machine.accounts,
+        },
+        |_| true,
+        |_| true,
+        |_| crate::store::runtime::AgentLiveness::Dead,
+        |_| Vec::new(),
+        || {
+            crate::harness::resume::LaneRestoreConfig::load(&machine, &room.repo, |_, _, _| None)
+                .map_err(
+                    |err| crate::harness::resume::LaneResumeError::RestoreConfig {
+                        message: err.to_string(),
+                    },
+                )
+        },
+    )
+    .expect("plan two-tab lane resume fresh");
+
+    if let crate::harness::resume::LaneResumeAction::RestoreClosed { plan, .. } = &action {
+        assert_eq!(plan.fresh_team_tabs().len(), 2, "expected two fresh tabs");
+    } else {
+        panic!("expected RestoreClosed");
+    }
+
+    let (resolved_seats, guard) = super::super::refill::resolve_lane_fresh_seats(
+        &room.workspace,
+        &room.store,
+        &machine,
+        None,
+        &mut action,
+        &mut RecordingInteraction::default(),
+        || panic!("unexpected replan without wait"),
+    )
+    .expect("resolve two-tab lane fresh seats");
+    assert_eq!(resolved_seats.len(), 4);
+    let seen_notes: Vec<String> = resolved_seats
+        .iter()
+        .map(|seat| {
+            seat.cell
+                .launch
+                .middleware
+                .as_ref()
+                .expect("note stamp")
+                .notes[0]
+                .clone()
+        })
+        .collect();
+    assert_eq!(
+        seen_notes,
+        vec!["seen=1", "seen=2", "seen=3", "seen=4"],
+        "intra-launch tally must accumulate across both seats and refill tabs on top of external census"
+    );
+    drop(guard);
+    assert!(launch_reservation_files().is_empty());
+}
+
+#[test]
+fn ctx_count_sees_live_rows_and_another_launch_uncommitted_reservation() {
+    let name = concat!(
+        module_path!(),
+        "::ctx_count_sees_live_rows_and_another_launch_uncommitted_reservation"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_COUNT_CROSS_LAUNCH", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.write_middleware(
+        "probe-and-tag",
+        r#"
+        export default function (req, ctx, next) {
+            const heavy = ctx.count("heavy");
+            const ephemeral = ctx.count("ephemeral");
+            let plan = note(next(req), `heavy=${heavy},ephemeral=${ephemeral}`);
+            if (req.model === "sonnet") {
+                plan = label(plan, "heavy");
+            }
+            if (req.model === "haiku") {
+                plan = label(plan, "ephemeral");
+            }
+            return plan;
+        }
+        "#,
+    );
+    let machine = room.write_config("[middleware]\nlaunch = [\"probe-and-tag\"]\n");
+    room.setup_provider("claude", "default", &machine);
+
+    room.seed_agent(
+        "claude",
+        "committed-live-1",
+        "live-one",
+        LaunchLogin::RoomDefault,
+        LaunchParams {
+            labels: ["heavy"].into_iter().map(str::to_owned).collect(),
+            ..Default::default()
+        },
+    );
+
+    let run_prepare = |model: Option<&str>| {
+        let mut seat = crate::harness::seat::SeatRequest::for_profile("claude");
+        seat.model = model.map(str::to_owned);
+        let Preparation::Prepared(prepared) = prepare_layout(
+            room.layout_request(
+                machine.clone(),
+                LayoutLaunch {
+                    ask: LayoutAsk::fresh(seat, LaunchKnobs::default()),
+                    ..Default::default()
+                },
+            ),
+            &mut RecordingInteraction::default(),
+        )
+        .expect("prepare layout") else {
+            panic!("expected prepared");
+        };
+        let PreparedState::Layout(prepared_layout) = prepared.state else {
+            panic!("expected layout");
+        };
+        prepared_layout
+    };
+    let read_note = |prepared: &super::super::PreparedLayout| -> String {
+        prepared
+            .layout
+            .agent_cells()
+            .next()
+            .unwrap()
+            .launch
+            .middleware
+            .as_ref()
+            .expect("note stamp")
+            .notes[0]
+            .clone()
+    };
+
+    let mut launch_a = run_prepare(Some("sonnet"));
+    assert_eq!(read_note(&launch_a), "heavy=1,ephemeral=0");
+    assert_eq!(launch_reservation_files().len(), 1);
+    let reserved_a_id = launch_a
+        .layout
+        .agent_cells()
+        .next()
+        .unwrap()
+        .seat_id
+        .clone()
+        .expect("reserved seat_id");
+
+    let launch_b = run_prepare(None);
+    assert_eq!(
+        read_note(&launch_b),
+        "heavy=2,ephemeral=0",
+        "second launch's ctx.count must see first launch's uncommitted reservation"
+    );
+    drop(launch_b);
+
+    let reqs_a = crate::harness::plan::launch_identity_requests(
+        &launch_a.layout,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(reqs_a[0].agent_id, reserved_a_id);
+    let _batch_a = room
+        .store
+        .begin_agent_launch_batch(
+            &reqs_a,
+            AgentLaunchScope {
+                session_name: room.workspace.session_name.clone(),
+                cwd: room.repo.clone(),
+                branch: None,
+                description: None,
+            },
+        )
+        .unwrap();
+
+    let launch_c = run_prepare(None);
+    assert_eq!(
+        read_note(&launch_c),
+        "heavy=2,ephemeral=0",
+        "simultaneous reservation and committed row must not double-count in ctx.count"
+    );
+    drop(launch_c);
+
+    launch_a
+        .launch_reservations
+        .take()
+        .expect("launch_a guard")
+        .release();
+    assert!(launch_reservation_files().is_empty());
+
+    let launch_d = run_prepare(None);
+    assert_eq!(read_note(&launch_d), "heavy=2,ephemeral=0");
+    drop(launch_d);
+
+    let launch_e = run_prepare(Some("haiku"));
+    assert_eq!(read_note(&launch_e), "heavy=2,ephemeral=0");
+    let launch_e_during = run_prepare(None);
+    assert_eq!(read_note(&launch_e_during), "heavy=2,ephemeral=1");
+    drop(launch_e_during);
+    drop(launch_e);
+    assert!(launch_reservation_files().is_empty());
+
+    let launch_f = run_prepare(None);
+    assert_eq!(
+        read_note(&launch_f),
+        "heavy=2,ephemeral=0",
+        "dropped uncommitted reservation must disappear from ctx.count"
+    );
+    drop(launch_f);
 }

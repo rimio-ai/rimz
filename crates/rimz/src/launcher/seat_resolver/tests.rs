@@ -3361,6 +3361,7 @@ fn team_layout_cell_effort_rewrite_preserves_owning_team_lookup_scope() {
             fact_memo: None,
             now,
             context_override: None,
+            exclude_launch: None,
         },
     )
     .unwrap();
@@ -3501,6 +3502,7 @@ fn one_seat_profile_rewrite_updates_qualified_spec_and_inferred_lane_in_both_dir
             fact_memo: None,
             now,
             context_override: None,
+            exclude_launch: None,
         },
     )
     .unwrap();
@@ -3652,6 +3654,7 @@ fn resolve_layout_pass_with_chain_writes_accepted_labels_and_exposes_prior_seat_
             fact_memo: None,
             now,
             context_override: None,
+            exclude_launch: None,
         },
     )
     .unwrap();
@@ -3697,4 +3700,171 @@ fn resolve_layout_pass_with_chain_writes_accepted_labels_and_exposes_prior_seat_
     let layout_cells: Vec<_> = pass.layout.agent_cells().collect();
     assert_eq!(layout_cells[0].launch.labels, expected_lead);
     assert_eq!(layout_cells[1].launch.labels, expected_helper);
+}
+
+#[test]
+fn resolve_layout_pass_with_chain_counts_earlier_accepted_seats_via_ctx_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo_root = dir.path().join("repo");
+    let config_home = dir.path().join("config-home");
+    let cache_root = dir.path().join(".rimz-test");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    std::fs::create_dir_all(config_home.join("agents")).unwrap();
+    std::fs::create_dir_all(config_home.join("teams")).unwrap();
+    std::fs::create_dir_all(config_home.join("middleware")).unwrap();
+
+    std::fs::write(
+        config_home.join("agents/worker.md"),
+        "---\ndescription: Worker\nharness: claude\n---\nWork.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        config_home.join("teams/duo.md"),
+        "---\ndescription: Duo\nstages: [Plan, Build]\nroles:\n  - role: lead\n    profile: worker\n    owns: [Plan]\n  - role: helper\n    profile: worker\n    owns: [Build]\nleader: lead\nlayout: lead,helper\n---\nDuo.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        config_home.join("middleware/count_seats.js"),
+        r#"
+        export default function (req, ctx, next) {
+            if (ctx.seat.index === 0) {
+                if (ctx.count("heavy") !== 0) {
+                    throw new Error("seat 0 expected heavy=0, got " + ctx.count("heavy"));
+                }
+                attempt(() => label(next({ ...req, model: "sonnet" }), "dropped"));
+                return label(next(req), "heavy");
+            }
+            if (ctx.count("heavy") !== 1) {
+                throw new Error("seat 1 expected heavy=1, got " + ctx.count("heavy"));
+            }
+            if (ctx.count("dropped") !== 0) {
+                throw new Error("seat 1 must not count dropped attempt label, got " + ctx.count("dropped"));
+            }
+            return label(next(req), "heavy");
+        }
+        "#,
+    )
+    .unwrap();
+
+    let mut frame_env = crate::utils::env::snapshot();
+    frame_env.insert("HOME".to_owned(), dir.path().to_string_lossy().into_owned());
+    frame_env.insert(
+        "RIMZ_HOME".to_owned(),
+        config_home.to_string_lossy().into_owned(),
+    );
+    frame_env.insert(
+        "XDG_STATE_HOME".to_owned(),
+        dir.path().join("xdg-state").to_string_lossy().into_owned(),
+    );
+    frame_env.insert(
+        "XDG_CACHE_HOME".to_owned(),
+        dir.path().join("xdg-cache").to_string_lossy().into_owned(),
+    );
+    crate::utils::env::with_frame(frame_env, repo_root.clone(), || {
+        let workspace = crate::workspace::WorkspaceResolver::resolve(&repo_root, None).unwrap();
+        let id = crate::WorkspaceId::from_project_root(&workspace.project_root);
+        let runtime = RuntimePaths::under(id.clone(), &cache_root).unwrap();
+        let state = StatePaths::under(id, &cache_root).unwrap();
+        let machine = MachineConfig::parse_text(
+            &config_home.join("config.toml"),
+            "[middleware]\nlaunch = [\"count_seats\"]\n",
+            &config_home,
+        )
+        .unwrap();
+        let effective = crate::config::effective::load_with_roots(
+            &machine,
+            &workspace.project_root,
+            &config_home,
+        )
+        .unwrap();
+        let now = Timestamp::from_millisecond(1_700_000_000_000).unwrap();
+        let facts = ResolveFacts::read(&runtime, &state, &workspace.project_root, &machine, now);
+        let chain = crate::harness::middleware::Chain::load(
+            &config_home.join("middleware"),
+            &machine.middleware.launch,
+        )
+        .unwrap();
+        let origin = super::super::middleware::LaunchOriginContext::resolve(
+            super::super::Starter::Human,
+            None,
+            None,
+            None,
+            false,
+            false,
+        );
+        let ctx_input = super::super::middleware::build_launch_ctx_input(
+            &chain,
+            super::super::middleware::LaunchCtxParams {
+                origin: &origin,
+                caller: None,
+                paths: super::super::middleware::LaunchCtxPaths::Pending {
+                    cwd: Some(&repo_root),
+                    workspace: &workspace,
+                    worktree_config: &machine.agents.worktree,
+                    worktree_name: None,
+                },
+                facts: super::super::middleware::LaunchFactScope {
+                    runtime: &runtime,
+                    state: &state,
+                    workspace: &workspace,
+                    machine: &machine,
+                },
+                fact_memo: None,
+                now,
+                context_override: None,
+                exclude_launch: None,
+            },
+        )
+        .unwrap();
+        let knobs = LaunchKnobs::default();
+        let request = SeatRequest::for_profile("duo");
+        let LayoutPassOutcome::Ready(pass) = resolve_layout_pass_with_chain(
+            &LayoutPassRequest {
+                seat: &request,
+                knobs: &knobs,
+                scope: ProfileScope::Agents,
+                prompt: None,
+                budget: None,
+                lane: None,
+                enforce_name_cardinality: false,
+                embedded: EmbeddedAdmission::None,
+                teams_scene: false,
+                one_seat: false,
+                single_agent_only: false,
+                call: None,
+                leader_default_mode: None,
+                disallow_team: false,
+            },
+            None,
+            &machine,
+            &effective,
+            &facts,
+            &chain,
+            ctx_input.as_ref(),
+        )
+        .unwrap_or_else(|err| panic!("duo count resolve failed: {:#}", err.error)) else {
+            panic!("unexpected hold");
+        };
+        let expected: std::collections::BTreeSet<String> =
+            ["heavy"].into_iter().map(str::to_owned).collect();
+        assert_eq!(pass.seats[0].cell.launch.labels, expected);
+        assert_eq!(pass.seats[1].cell.launch.labels, expected);
+        assert_eq!(
+            pass.traces[0].trace.facts,
+            vec![crate::harness::middleware::FactKey::Count {
+                key: "heavy".to_owned(),
+            }]
+        );
+        assert_eq!(
+            pass.traces[1].trace.facts,
+            vec![
+                crate::harness::middleware::FactKey::Count {
+                    key: "heavy".to_owned(),
+                },
+                crate::harness::middleware::FactKey::Count {
+                    key: "dropped".to_owned(),
+                },
+            ]
+        );
+    });
 }

@@ -1578,7 +1578,7 @@ pub(super) fn resolve_layout_pass_with_chain(
                 seat.cell.launch.middleware = stamp;
                 seat.cell.launch.labels = labels;
                 if let Some(builder) = &mut ctx_builder {
-                    builder.record_plan(slot_index, plan_json);
+                    builder.record_plan(slot_index, plan_json, &seat.cell.launch.labels);
                 }
                 if let Some(notice) = change_notice {
                     change_notices.push(notice);

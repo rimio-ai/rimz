@@ -2178,8 +2178,10 @@ fn fact_trace_records_touch_order_once_across_all_four_outcomes_and_empty_chain(
     let touch_snippet = r#"
         void ctx.reading("team.stage");
         void ctx.machine;
+        void ctx.count("heavy");
         void ctx.reading("window.5h.left", { provider: "claude", account: "work" });
         void ctx.machine;
+        void ctx.count("heavy");
         void ctx.reading("team.stage");
     "#;
     write_file(
@@ -2214,6 +2216,9 @@ fn fact_trace_records_touch_order_once_across_all_four_outcomes_and_empty_chain(
             account: None,
         },
         FactKey::Property("machine".to_owned()),
+        FactKey::Count {
+            key: "heavy".to_owned(),
+        },
         FactKey::Reading {
             key: "window.5h.left".to_owned(),
             provider: Some("claude".to_owned()),
@@ -2222,7 +2227,12 @@ fn fact_trace_records_touch_order_once_across_all_four_outcomes_and_empty_chain(
     ];
 
     let base = SeatRequest::for_profile("claude");
-    let make_facts = || RecordingFacts::new(&["machine"], |_| Ok(json!({ "ok": true })));
+    let make_facts = || {
+        RecordingFacts::new(&["machine"], |fact| match fact {
+            FactKey::Count { .. } => Ok(json!(2)),
+            _ => Ok(json!({ "ok": true })),
+        })
+    };
 
     let plan_eval = Chain::load(tmp.path(), &stems(&["plan"]))
         .unwrap()
@@ -2781,6 +2791,7 @@ fn trace_json_round_trips_all_variants_and_omits_ctx_prompt_and_handle() {
         export default function (req, ctx, next) {
             void ctx.machine;
             void ctx.reading("window.5h.left", { provider: "claude", account: "work" });
+            void ctx.count("heavy");
             log("picked model");
             return note(next({ ...req, model: "opus" }), "rerouted");
         }
@@ -2793,8 +2804,9 @@ fn trace_json_round_trips_all_variants_and_omits_ctx_prompt_and_handle() {
 
     let chain = Chain::load(tmp.path(), &stems(&["plan_mw"])).unwrap();
     let base = SeatRequest::for_profile("claude");
-    let mut facts = RecordingFacts::new(&["machine"], |_| {
-        Ok(json!({ "sentinel": "CTX_SENTINEL_VALUE" }))
+    let mut facts = RecordingFacts::new(&["machine"], |fact| match fact {
+        FactKey::Count { .. } => Ok(json!(3)),
+        _ => Ok(json!({ "sentinel": "CTX_SENTINEL_VALUE" })),
     });
     let eval = chain.evaluate(&base, &ctx, &mut facts, |req| {
         let mut fields = sample_fields(req);
@@ -2837,6 +2849,8 @@ fn trace_json_round_trips_all_variants_and_omits_ctx_prompt_and_handle() {
     assert_eq!(json_val["facts"][1]["key"], "window.5h.left");
     assert_eq!(json_val["facts"][1]["provider"], "claude");
     assert_eq!(json_val["facts"][1]["account"], "work");
+    assert_eq!(json_val["facts"][2]["kind"], "count");
+    assert_eq!(json_val["facts"][2]["key"], "heavy");
     assert_eq!(json_val["logs"][0]["next_call"], Value::Null);
     assert_eq!(json_val["logs"][0]["returned"], true);
 }
@@ -3140,4 +3154,190 @@ fn label_helper_charges_engine_heap_cap() {
         .expect_err("120-byte UTF-8 labels must exceed cap via host label byte charge");
     assert!(err.to_string().contains("label_utf8.js"), "{err}");
     assert!(err.message.contains("memory"), "{err}");
+}
+
+#[test]
+fn count_helper_is_non_enumerable_frozen_caches_per_key_and_validates_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "untouched.js",
+        r#"
+        export default function (req, ctx, next) {
+            const desc = Object.getOwnPropertyDescriptor(ctx, "count");
+            if (!desc || desc.enumerable || desc.configurable || desc.writable) {
+                throw new Error("bad count descriptor: " + JSON.stringify(desc));
+            }
+            if (typeof ctx.count !== "function" || !Object.isFrozen(ctx.count)) {
+                throw new Error("ctx.count must be a frozen function");
+            }
+            if (Object.keys(ctx).includes("count") || JSON.stringify(ctx).includes("count")) {
+                throw new Error("count must not be enumerable");
+            }
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "counts.js",
+        r#"
+        export default function (req, ctx, next) {
+            const a1 = ctx.count("heavy");
+            const a2 = ctx.count("heavy");
+            const b1 = ctx.count("acct:work");
+            const c1 = ctx.count(" spaced ");
+            const c2 = ctx.count(" spaced ");
+            if (a1 !== 2 || a2 !== 2 || b1 !== 0 || c1 !== 1 || c2 !== 1) {
+                throw new Error(`unexpected counts: ${a1},${a2},${b1},${c1},${c2}`);
+            }
+            for (const bad of [
+                () => ctx.count(),
+                () => ctx.count(123),
+                () => ctx.count(null),
+                () => ctx.count(undefined),
+                () => ctx.count({}),
+                () => ctx.count(["heavy"]),
+                () => ctx.count(""),
+                () => ctx.count("\0"),
+                () => ctx.count("a\nb"),
+                () => ctx.count("a\u0085b"),
+                () => ctx.count("é".repeat(65)),
+                () => ctx.count("a".repeat(129)),
+            ]) {
+                let caught = null;
+                try {
+                    bad();
+                } catch (err) {
+                    caught = err;
+                }
+                if (!(caught instanceof TypeError)) {
+                    throw new Error("expected TypeError for bad ctx.count arg, got " + caught);
+                }
+            }
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "bad_count_key.js",
+        "export default (req, ctx, next) => { ctx.count(''); return next(req); };\n",
+    );
+    write_file(
+        tmp.path(),
+        "bad_count_type.js",
+        "export default (req, ctx, next) => { ctx.count(42); return next(req); };\n",
+    );
+    write_file(
+        tmp.path(),
+        "swallow_fault.js",
+        r#"
+        export default function (req, ctx, next) {
+            try { ctx.count("heavy"); } catch {}
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "attempt_fault.js",
+        r#"
+        export default function (req, ctx, next) {
+            attempt(() => {
+                ctx.count("heavy");
+                return next(req);
+            });
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "after_latch.js",
+        r#"
+        export default function (req, ctx, next) {
+            try { next(req); } catch {}
+            ctx.count("heavy");
+            return next(req);
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+
+    let untouched = Chain::load(tmp.path(), &stems(&["untouched"])).unwrap();
+    let mut untouched_facts = RecordingFacts::new(&[], |_| {
+        panic!("untouched ctx.count must not invoke FactReader")
+    });
+    let untouched_eval = untouched.evaluate(&base, &sample_ctx(), &mut untouched_facts, ok_next);
+    assert!(matches!(
+        untouched_eval.outcome.unwrap(),
+        EvalOutcome::Plan(_)
+    ));
+    assert!(untouched_eval.trace.facts.is_empty());
+
+    let counts = Chain::load(tmp.path(), &stems(&["counts"])).unwrap();
+    let mut count_facts = RecordingFacts::new(&[], |fact| match fact {
+        FactKey::Count { key } => match key.as_str() {
+            "heavy" => Ok(json!(2)),
+            "acct:work" => Ok(json!(0)),
+            " spaced " => Ok(json!(1)),
+            other => Err(format!("unexpected count key `{other}`")),
+        },
+        other => Err(format!("unexpected fact {other:?}")),
+    });
+    let counts_eval = counts.evaluate(&base, &sample_ctx(), &mut count_facts, ok_next);
+    assert!(matches!(counts_eval.outcome.unwrap(), EvalOutcome::Plan(_)));
+    let expected_keys = vec![
+        FactKey::Count {
+            key: "heavy".to_owned(),
+        },
+        FactKey::Count {
+            key: "acct:work".to_owned(),
+        },
+        FactKey::Count {
+            key: " spaced ".to_owned(),
+        },
+    ];
+    assert_eq!(count_facts.calls, expected_keys);
+    assert_eq!(counts_eval.trace.facts, expected_keys);
+
+    for stem in ["bad_count_key", "bad_count_type"] {
+        let bad_chain = Chain::load(tmp.path(), &stems(&[stem])).unwrap();
+        let mut bad_facts = RecordingFacts::new(&[], |_| {
+            panic!("invalid ctx.count key must fail before FactReader")
+        });
+        let eval = bad_chain.evaluate(&base, &sample_ctx(), &mut bad_facts, ok_next);
+        let err = eval.outcome.expect_err(&format!("{stem} must fail"));
+        assert!(err.to_string().contains(&format!("{stem}.js:1")), "{err}");
+        assert!(eval.trace.facts.is_empty());
+        assert!(bad_facts.calls.is_empty());
+    }
+
+    for stem in ["swallow_fault", "attempt_fault"] {
+        let fault_chain = Chain::load(tmp.path(), &stems(&[stem])).unwrap();
+        let mut failing = RecordingFacts::new(&[], |_| Err("count census fault".to_owned()));
+        let err = fault_chain
+            .evaluate(&base, &sample_ctx(), &mut failing, ok_next)
+            .outcome
+            .expect_err("host count error must not be catchable");
+        assert!(err.to_string().contains(&format!("{stem}.js")), "{err}");
+        assert!(err.location.is_some(), "expected source location: {err:?}");
+        assert!(err.message.contains("count census fault"), "{err}");
+    }
+
+    let latch_chain = Chain::load(tmp.path(), &stems(&["after_latch"])).unwrap();
+    let mut latch_facts = RecordingFacts::new(&[], |_| {
+        panic!("ctx.count after latched refusal must not execute")
+    });
+    let latch_eval = latch_chain.evaluate(&base, &sample_ctx(), &mut latch_facts, |_| {
+        Err::<ResolvedPlan<String>, _>("refused")
+    });
+    assert!(matches!(
+        latch_eval.outcome.unwrap(),
+        EvalOutcome::Refusal(_)
+    ));
+    assert!(latch_eval.trace.facts.is_empty());
+    assert!(latch_facts.calls.is_empty());
 }

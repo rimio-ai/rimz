@@ -258,7 +258,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1578
+surface-budget = 1579
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -963,7 +963,7 @@ allowed-dependencies = [
     # Reuses QuickJS capped heap, JSON bridge, relative import resolution, and stack frame lookup.
     "harness::workflow_script",
 ]
-surface-budget = 40
+surface-budget = 41
 
 [[module]]
 path = "crates/rimz/src/harness/workflow_run"

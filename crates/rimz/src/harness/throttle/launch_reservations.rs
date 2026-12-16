@@ -142,6 +142,11 @@ pub struct LabelCensus {
 }
 
 impl LabelCensus {
+    #[cfg(test)]
+    pub(crate) fn from_counts(counts: BTreeMap<String, usize>) -> Self {
+        Self { counts }
+    }
+
     pub fn count(&self, label: &str) -> usize {
         self.counts.get(label).copied().unwrap_or(0)
     }
