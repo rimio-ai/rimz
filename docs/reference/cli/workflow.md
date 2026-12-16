@@ -266,7 +266,7 @@ Each published change of a run fires `workflow.*` [signals](./loop.md) with `run
 
 ## Loop tasks
 
-A [loop task](./loop.md) with `--workflow` starts a run of the installed workflow its tail names, by name, at each fire, as the task's own: the run reports its ending to the task's history. `rimz loop add --workflow` and `schedule` check `args` against `meta.args` at booking time, and each fire checks again when its run starts. A shell loop task's fire is a run too, of a one-line script built into RimZ that runs the task's command under its timeout. `rimz loop list` and `rimz loop show` name each run a task started.
+A [loop task](./loop.md) with `--workflow` starts a run of the installed workflow its tail names, by name, at each fire, as the task's own: the run reports its ending to the task's history. `rimz loop add --workflow` and `schedule` check `args` against `meta.args` at booking time, and each fire checks again when its run starts. A shell loop task's fire is a run too, of a one-line script built into RimZ that runs the task's command under its timeout. `rimz loop show` and `rimz loop list --json` name each run a task started.
 
 ## Exit codes
 

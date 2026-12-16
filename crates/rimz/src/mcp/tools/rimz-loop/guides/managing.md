@@ -14,7 +14,7 @@ rimz loop stop <name>          # cancel the live run, and stop every agent and w
 rimz loop rename <old> <new>
 ```
 
-To halt a booking now, disable it, then stop it. A strike is a fire that fails: a launch that fails, or a workflow run that does not end done. A disabled booking shows under NEEDS YOU in `rimz loop list`, and no agent is told.
+To halt a booking now, disable it, then stop it. A strike is a fire that fails: a launch that fails, or a workflow run that does not end done. A strike-disabled booking shows as `✗ disabled` in `rimz loop list`, and no agent is told.
 
 Where the output of these commands and this text disagree, the output is right.
 

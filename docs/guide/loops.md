@@ -173,23 +173,23 @@ rimz loop add big-refactor --when 'window.5h.left>=80' --agent claude -- "Refact
 
 An agent task reads the windows of the kind it launches, on the account its launch names, and the receipt says so on a `windows:` line. `--provider` names the agent kind whose windows the condition reads for any other task, or overrides that default. `--account` picks one of its [named accounts](./accounts.md). Neither picks the account the command's own launches use. `add` reads the window first and refuses when it cannot, and the [conditions reference](../reference/cli/loop.md#conditions) lists those cases.
 
-Set the threshold to the room the work needs. The task fires as soon as the window has that much room, which may be before the window resets. While the window is short, the `add` receipt, `rimz loop list`, `rimz loop watch`, `rimz loop show`, and `rimz loop explain` say when it resets, when the provider reports one. A threshold of 100 can wait a whole window: one prompt spent from the fresh window before the next tick keeps it below 100 until the next reset.
+Set the threshold to the room the work needs. The task fires as soon as the window has that much room, which may be before the window resets. While the window is short, the `add` receipt, `rimz loop watch`, `rimz loop show`, and `rimz loop explain` say when it resets, when the provider reports one. A threshold of 100 can wait a whole window: one prompt spent from the fresh window before the next tick keeps it below 100 until the next reset.
 
 ## See what a task did
 
 Three commands answer, from the room's summary down to one run's output:
 
 ```sh
-rimz loop list            # every task in this room, grouped by what needs you
+rimz loop list            # every task in this room, status first
 rimz loop show ci-fix     # one task: is it healthy, when does it fire next, its recent runs
 rimz loop logs ci-fix     # the full record of recent runs, with each command's output
 ```
 
-`rimz loop list` opens with NEEDS YOU: failing tasks, tasks disabled after [strikes](#strikes), and tasks that cannot fire until you fix something, each with the command that fixes it. ROUTINE holds repeating tasks, WAITING holds one-shots that have not fired, and DONE holds the newest one-shots that have. LAST shows each task's latest result, such as `✓ 53m ago · 143 in a row` or `✗ failed 2m ago · exit 101`.
+`rimz loop list` prints one table (`STATUS`, `NAME`, `LAST`, `NEXT`, `TRIGGER`) sorted by status precedence, holding every routine task, unfired one-shot, and unhealthy wake-up. Each `STATUS` cell carries a glyph class and status word (`! late`, `✗ failing`, `⊘ needs trust`, `✓ ok`); inspect a task's cause and fix with `rimz loop show <name>`. Fired one-shots collapse to a single `ONE-OFFS` count line and wake-ups fold to `WAKE-UPS`, both expanded with `--all`.
 
 `rimz loop show <name>` opens with a verdict on the latest finished run, then that run's evidence, then the recent runs, LAUNCHES (what the task's fires launched that is still alive: each agent, `-p` run and workflow run, where it works, and its state) and the task's settings. `rimz loop logs <name>` prints one block per run, oldest first, with the trigger, the exit code, and the command's output. A signal fire's block includes the signal's payload.
 
-A fired one-shot needs no teardown: it has removed itself, and DONE keeps its result. A repeating task whose command exits `0` is a quiet fire. It keeps no history entry of its own, so a check that passes every five minutes does not bury the fires that failed. The task counts its quiet fires and keeps the last one's output. A fire that fails keeps its full record.
+A fired one-shot needs no teardown: it has removed itself, and `ONE-OFFS` in `rimz loop list --all` keeps its result. A repeating task whose command exits `0` is a quiet fire. It keeps no history entry of its own, so a check that passes every five minutes does not bury the fires that failed. The task counts its quiet fires and keeps the last one's output. A fire that fails keeps its full record.
 
 To test a task before its trigger comes, fire it by hand:
 
@@ -209,7 +209,7 @@ Exact screen layouts, sections, and JSON fields are in the reference for [`loop 
 
 ## Strikes
 
-Three failed fires in a row disable a task. `rimz loop list` then shows `disabled after 3 strikes` under NEEDS YOU, and [notification handlers](./notifications.md) fire with kind `loop_disabled`. A strike is a fire whose command exited non-zero or ran past its timeout. A `completed` fire resets the count, so a watchdog whose suite passes again is back to zero.
+Three failed fires in a row disable a task. `rimz loop list` shows `✗ disabled`, and [notification handlers](./notifications.md) fire with kind `loop_disabled`. A strike is a fire whose command exited non-zero or ran past its timeout. A `completed` fire resets the count, so a watchdog whose suite passes again is back to zero.
 
 Some fires count for nothing: a canceled run, a fire turned away before it ran (by the overlap rule, for example), and a fire that could not start a run at all. A machine that cannot start runners therefore never disables your tasks.
 
@@ -249,7 +249,7 @@ root = "/home/you/code/app"
 cron = "0 9 * * mon"
 ```
 
-A task holds the keys `rimz loop add` writes, plus a few you set by hand, such as `dir`. A task with a key RimZ does not know does not fire, and `rimz loop list` shows it under NEEDS YOU as `invalid` with the reason: delete and re-add a machine or state row with `rimz loop add`, or edit `.rimz/config.toml` or rewrite a project row with `rimz loop add --project` ([where tasks are stored](../reference/cli/loop.md#where-tasks-are-stored)). The other tasks in the file keep firing.
+A task holds the keys `rimz loop add` writes, plus a few you set by hand, such as `dir`. A task with a key RimZ does not know does not fire; `rimz loop list` shows it as `✗ invalid`, and `rimz loop show <name>` prints the reason: delete and re-add a machine or state row with `rimz loop add`, or edit `.rimz/config.toml` or rewrite a project row with `rimz loop add --project` ([where tasks are stored](../reference/cli/loop.md#where-tasks-are-stored)). The other tasks in the file keep firing.
 
 A task that fires once (`--at`, or a `--when` task without `--repeat`) belongs to the room. It lives in `~/.rimz/ws/<workspace-dir>/records/loop-instances.json`, beside the shells and watches agents arm, so start the room with `rimz start` before you add one. It removes itself after its fire. [Where tasks are stored](../reference/cli/loop.md#where-tasks-are-stored) covers name clashes between the files.
 
@@ -280,7 +280,7 @@ rimz watch 'window.5h.left>=50'
 
 An agent runs these from its own shell, and each wakes that agent alone. RimZ refuses one from a shell that is not an agent's. A shell's command runs in a detached session with no controlling terminal, and the wake message gives its exit status, the elapsed time, and the path of a file holding its full output. While a shell runs, RimZ sends a repeating status message every 20 minutes by default (`--check-in`), reporting its live or stopped processes from the host. A watch runs no process: the room's scheduler reads the expression on each tick, and sends one check-in after 30 minutes by default if the condition is still unmet. While the agent sleeps, RimZ can send short keepalive pings so the provider's prompt cache is still warm at the wake. [Configuration](./configuration.md#idle-compaction) owns those settings.
 
-A shell or watch lasts until it fires, is canceled, or its agent ends. `rimz agents restart` and `rimz agents molt` keep it. `rimz shell list` and `rimz watch list` show an agent's own, and `rimz loop list` folds every agent's under WAKE-UPS. A `pr` or `ci` watch needs the room's sidebar to read the forge: with the room closed it reads `readings paused (room closed)`, and in a checkout whose `origin` is on no forge RimZ reads (GitHub through `gh`, Gitea through `gt`) the watch refuses to arm, or, when that turns out only after arming, says `no supported forge for this checkout` and counts under NEEDS YOU. The [shell](../reference/cli/shell.md) and [watch](../reference/cli/watch.md) references own every flag and the exact message each delivers.
+A shell or watch lasts until it fires, is canceled, or its agent ends. `rimz agents restart` and `rimz agents molt` keep it. `rimz shell list` and `rimz watch list` show an agent's own, and `rimz loop list` folds every agent's under WAKE-UPS. A `pr` or `ci` watch needs the room's sidebar to read the forge: with the room closed it reads `readings paused (room closed)`, and in a checkout whose `origin` is on no forge RimZ reads (GitHub through `gh`, Gitea through `gt`) the watch refuses to arm, or, when that turns out only after arming, surfaces as `✗ no forge` in `rimz loop list` (with `no supported forge for this checkout` in `rimz loop show`). The [shell](../reference/cli/shell.md) and [watch](../reference/cli/watch.md) references own every flag and the exact message each delivers.
 
 To wake a teammate on a clock instead, make the task's command a [message](./messaging.md):
 
