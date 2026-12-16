@@ -2964,6 +2964,64 @@ fn footer_prompt_cut_works_for_apostrophe_and_single_token_prompts() {
 }
 
 #[test]
+fn launch_takeover_backtick_spans_render_bold_wrap_by_visible_width_and_keep_unmatched_literal() {
+    use ratatui::style::Modifier;
+    use rimz::launcher::answer_channel::LaunchAsk;
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut state, "brain -w old-spike");
+    let args = state.selected_action().expect("launch action").args;
+    let summary = state.current_launch_summary().expect("summary");
+    state.begin_launch(summary);
+    let text = format!("{} `exact-fit` trailing `lone", "x".repeat(30));
+    assert_eq!(text.chars().count(), 57);
+    let ask = LaunchAsk::UnmanagedCheckout {
+        text: text.clone(),
+        name: "old-spike".to_owned(),
+        path: "/workspace/old-spike".to_owned(),
+    };
+    state.open_launch_ask(ask, &args);
+    assert_eq!(
+        state.launch_ask().expect("ask").text(),
+        text,
+        "wire text in LaunchAskState must keep backticks untouched"
+    );
+
+    let buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let rendered = fixtures::buffer_text(&buf);
+    let prose_row = (0..buf.area.height)
+        .find(|&y| {
+            let line: String = (0..58).map(|x| buf[(x, y)].symbol()).collect();
+            line.contains("exact-fit")
+        })
+        .expect("prose row with exact-fit");
+    let prose_line: String = (0..58).map(|x| buf[(x, prose_row)].symbol()).collect();
+    assert!(
+        prose_line.contains("exact-fit trailing `lone") && !prose_line.contains("`exact-fit`"),
+        "55-cell stripped line must fit on one row with unmatched backtick literal:\n{rendered}"
+    );
+
+    let (bold_x, bold_y) = fixtures::find_text_cell(&buf, "exact-fit").expect("exact-fit");
+    let (lone_x, lone_y) = fixtures::find_text_cell(&buf, "`lone").expect("`lone");
+    assert!(buf[(bold_x, bold_y)].modifier.contains(Modifier::BOLD));
+    assert!(!buf[(lone_x, lone_y)].modifier.contains(Modifier::BOLD));
+
+    let (_, no_y) = fixtures::find_text_cell(&buf, "no, back to the form").expect("decline row");
+    let (_, yes_y) = fixtures::find_text_cell(&buf, "yes, enter old-spike").expect("accept row");
+    let hit_ys: Vec<u16> = state
+        .frame_hits()
+        .list_rows
+        .iter()
+        .map(|hit| hit.y)
+        .collect();
+    assert_eq!(
+        hit_ys,
+        vec![no_y, yes_y],
+        "option hit rows must align with painted rows after visible-width wrapping"
+    );
+}
+
+#[test]
 fn wrap_lines_keeps_backticked_span_on_one_line_when_it_fits() {
     let mut unpub = PaletteState::new(Mode::Cards, None, "room");
     unpub.refresh(Vec::new(), false);
@@ -15341,10 +15399,12 @@ fn launch_ask_navigation_yes_no_and_rendering_at_large_and_small() {
         "LaunchAsk takeover must not be full width"
     );
 
-    let large = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let large_buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let large = fixtures::buffer_text(&large_buf);
     assert!(
         large.contains("THE LAUNCH ASKS")
-            && large.contains("Worktree `old-spike` at")
+            && large.contains("Worktree old-spike at")
+            && !large.contains("`old-spike`")
             && large.contains("▶  no, back to the form")
             && large.contains("yes, enter old-spike")
             && large.contains("brainstormer · claude")
@@ -15353,6 +15413,29 @@ fn launch_ask_navigation_yes_no_and_rendering_at_large_and_small() {
             && large.contains("⏎ answer  y yes  n no")
             && !large.contains('█'),
         "large LaunchAsk frame wrong:\n{large}"
+    );
+    assert!(
+        state
+            .launch_ask()
+            .expect("ask")
+            .text()
+            .contains("`old-spike`"),
+        "wire/state ask text must keep literal backticks"
+    );
+    let row4: String = (0..58).map(|x| large_buf[(x, 4)].symbol()).collect();
+    let span_x = row4.find("old-spike").expect("old-spike on prose row") as u16;
+    let plain_x = row4.find("Worktree").expect("Worktree on prose row") as u16;
+    assert!(
+        large_buf[(span_x, 4)]
+            .modifier
+            .contains(ratatui::style::Modifier::BOLD),
+        "backticked span in LaunchAsk must draw bold"
+    );
+    assert!(
+        !large_buf[(plain_x, 4)]
+            .modifier
+            .contains(ratatui::style::Modifier::BOLD),
+        "surrounding prose in LaunchAsk must stay regular"
     );
 
     let small = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
@@ -15724,11 +15807,12 @@ fn work_in_progress_refusal_vs_plain_exit_one_and_actions() {
         })
     );
 
-    let back_frame =
-        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let back_buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let back_frame = fixtures::buffer_text(&back_buf);
     assert!(
         back_frame.contains("THE LAUNCH REFUSED")
-            && back_frame.contains("worktree `stage-file` has work in progress.")
+            && back_frame.contains("worktree stage-file has work in progress.")
+            && !back_frame.contains("`stage-file`")
             && back_frame.contains("created 7d ago")
             && back_frame.contains("▶  back to the form")
             && back_frame.contains("launch fresh in stage-file anyway")
@@ -15737,6 +15821,14 @@ fn work_in_progress_refusal_vs_plain_exit_one_and_actions() {
             && back_frame.contains("⏎ back  esc back")
             && back_frame.contains("brainstormer · claude"),
         "refused frame on back row wrong:\n{back_frame}"
+    );
+    let row4: String = (0..58).map(|x| back_buf[(x, 4)].symbol()).collect();
+    let span_x = row4.find("stage-file").expect("stage-file on prose row") as u16;
+    assert!(
+        back_buf[(span_x, 4)]
+            .modifier
+            .contains(ratatui::style::Modifier::BOLD),
+        "backticked span in LaunchRefused must draw bold"
     );
 
     let mut esc_state = state.clone();

@@ -458,6 +458,12 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
                 .modifier
                 .contains(Modifier::BOLD)
         );
+        let ask_span_x = find_substring_x(&ask_unmanaged_l, 4, "old-spike");
+        assert!(
+            ask_unmanaged_l[(ask_span_x, 4)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
         let cross_hdr_x = find_substring_x(&ask_cross_repo, 3, "THE LAUNCH ASKS");
         assert!(
             ask_cross_repo[(cross_hdr_x, 3)]
@@ -467,6 +473,12 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         let refused_hdr_x = find_substring_x(&refused_l, 3, "THE LAUNCH REFUSED");
         assert!(
             refused_l[(refused_hdr_x, 3)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        let refused_span_x = find_substring_x(&refused_l, 4, "stage-file");
+        assert!(
+            refused_l[(refused_span_x, 4)]
                 .modifier
                 .contains(Modifier::BOLD)
         );

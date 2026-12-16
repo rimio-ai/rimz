@@ -6,9 +6,9 @@ expression: buffer_text(&buffer)
  + brain -w old-spike                                                                             1
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  THE LAUNCH ASKS                                          │ brainstormer · claude
- Worktree `old-spike` at ~/rimz-worktrees/old-spike is    │ Talks a fuzzy problem, hunch, or
- not RimZ-managed. Enter it without adopting it or        │ direction through with the user,
- enabling automatic cleanup?                              │ arguing its own view, until they can
+ Worktree old-spike at ~/rimz-worktrees/old-spike is not  │ Talks a fuzzy problem, hunch, or
+ RimZ-managed. Enter it without adopting it or enabling   │ direction through with the user,
+ automatic cleanup?                                       │ arguing its own view, until they can
                                                           │ say what they want and what to do next.
 ▶  no, back to the form                                   │ For a question not yet a defined…
    yes, enter old-spike                                   │ ───────────────────────────────────────
