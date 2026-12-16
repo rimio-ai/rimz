@@ -7452,6 +7452,97 @@ fn hibernate_swap_and_startup_relaunch_wait_parse_bare_numbers_and_validate() {
 }
 
 #[test]
+fn auto_approve_delay_parses_bare_numbers_and_validates() {
+    let raw_key = "agents.auto-approve-delay";
+    let key = parse_key(raw_key).unwrap();
+    assert_eq!(
+        parse_set_value(&key, "5").as_str(),
+        Some("5"),
+        "{raw_key} must keep bare numbers as strings"
+    );
+    for bad in ["5", "0s", "179s", "2m", "off", "soon", ""] {
+        let err = validate_set_value(&key, &parse_set_value(&key, bad))
+            .expect_err(&format!("{raw_key}={bad}"))
+            .to_string();
+        assert!(err.contains(raw_key), "{raw_key}={bad}: {err}");
+        assert!(
+            err.contains("rimz config set agents.auto-approve-delay 5m"),
+            "{raw_key}={bad}: {err}"
+        );
+    }
+    assert_eq!(
+        validate_set_value(&key, &toml_edit::Value::from(180))
+            .expect_err("non-string value must refuse")
+            .to_string(),
+        "agents.auto-approve-delay must be a duration string",
+    );
+    for good in ["3m", "180s", "5m", "2h", "30d"] {
+        validate_set_value(&key, &parse_set_value(&key, good))
+            .unwrap_or_else(|err| panic!("{raw_key}={good}: {err}"));
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        config_path,
+        dir.path().join("definitions"),
+    ));
+
+    editor.set(raw_key, "3m").unwrap();
+    assert_eq!(editor.get(Some(raw_key)).unwrap().as_str(), Some("3m"));
+    editor.set(raw_key, "30d").unwrap();
+    assert_eq!(editor.get(Some(raw_key)).unwrap().as_str(), Some("30d"));
+    for bad in ["2m", "179s", "5", "soon"] {
+        let err = editor
+            .set(raw_key, bad)
+            .expect_err(&format!("set {raw_key}={bad} must refuse"))
+            .to_string();
+        assert!(err.contains(raw_key), "{raw_key}={bad}: {err}");
+    }
+    assert_eq!(editor.get(Some(raw_key)).unwrap().as_str(), Some("30d"));
+
+    let leaf_sub_floor_err = editor
+        .set(raw_key, "2m")
+        .expect_err("leaf sub-floor must refuse")
+        .to_string();
+    let parent_sub_floor_err = editor
+        .set("agents", "{ auto-approve-delay = \"2m\" }")
+        .expect_err("parent table sub-floor must refuse")
+        .to_string();
+    assert_eq!(parent_sub_floor_err, leaf_sub_floor_err);
+
+    let leaf_garbage_err = editor
+        .set(raw_key, "soon")
+        .expect_err("leaf garbage must refuse")
+        .to_string();
+    let parent_garbage_err = editor
+        .set("agents", "{ auto-approve-delay = \"soon\" }")
+        .expect_err("parent table garbage must refuse")
+        .to_string();
+    assert_eq!(parent_garbage_err, leaf_garbage_err);
+
+    assert!(
+        editor
+            .set("agents", "{ auto-approve-delay = 180 }")
+            .is_err(),
+        "parent table non-string auto-approve-delay must refuse"
+    );
+    assert_eq!(editor.get(Some(raw_key)).unwrap().as_str(), Some("30d"));
+
+    editor
+        .set("agents", "{ auto-approve-delay = \"3m\" }")
+        .unwrap();
+    assert_eq!(editor.get(Some(raw_key)).unwrap().as_str(), Some("3m"));
+    editor.unset("agents").unwrap();
+    assert_eq!(editor.get(Some(raw_key)).unwrap().as_str(), Some("5m"));
+
+    editor.set(raw_key, "10m").unwrap();
+    assert_eq!(editor.get(Some(raw_key)).unwrap().as_str(), Some("10m"));
+    editor.unset(raw_key).unwrap();
+    assert_eq!(editor.get(Some(raw_key)).unwrap().as_str(), Some("5m"));
+}
+
+#[test]
 fn empty_named_account_upsert_and_check_validate_merged_config() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");

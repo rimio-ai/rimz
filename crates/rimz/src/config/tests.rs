@@ -1395,6 +1395,83 @@ fn startup_relaunch_wait_accepts_zero_through_a_day_and_refuses_the_rest_with_th
 }
 
 #[test]
+fn auto_approve_delay_accepts_floor_and_above_and_refuses_below_floor_and_invalid_with_fix() {
+    let with_delay = |delay: &str| AgentsConfig {
+        auto_approve_delay: delay.to_owned(),
+        ..AgentsConfig::default()
+    };
+    assert_eq!(AgentsConfig::default().auto_approve_delay, "5m");
+    assert_eq!(
+        AgentsConfig::default()
+            .auto_approve_delay()
+            .expect("default"),
+        Duration::from_secs(5 * 60),
+    );
+    for (delay, secs) in [
+        ("3m", 3 * 60),
+        ("180s", 180),
+        ("5m", 5 * 60),
+        ("2h", 2 * 3_600),
+        ("30d", 30 * 86_400),
+        ("365d", 365 * 86_400),
+    ] {
+        assert_eq!(
+            with_delay(delay).auto_approve_delay().expect(delay),
+            Duration::from_secs(secs),
+        );
+    }
+    for delay in ["0s", "179s", "2m"] {
+        let message = with_delay(delay)
+            .auto_approve_delay()
+            .expect_err(delay)
+            .to_string();
+        assert_eq!(
+            message,
+            format!(
+                "invalid agents.auto-approve-delay `{delay}`: must be at least 3m; use a whole number with s, m, h or d of at least 3m, e.g. `rimz config set agents.auto-approve-delay 5m`"
+            ),
+            "{delay:?}: {message}"
+        );
+    }
+    for (delay, expected_reason) in [
+        ("", "duration is empty"),
+        (
+            "m",
+            "duration `m` is not an integer: cannot parse integer from empty string",
+        ),
+        ("soon", "unknown duration unit `soon`; use s/m/h/d"),
+        ("5", "unknown duration unit ``; use s/m/h/d"),
+        ("3.5m", "unknown duration unit `.5m`; use s/m/h/d"),
+        (
+            "99999999999999999999999s",
+            "duration `99999999999999999999999s` is not an integer: number too large to fit in target type",
+        ),
+    ] {
+        let message = with_delay(delay)
+            .auto_approve_delay()
+            .expect_err(delay)
+            .to_string();
+        assert_eq!(
+            message,
+            format!(
+                "invalid agents.auto-approve-delay `{delay}`: {expected_reason}; use a whole number with s, m, h or d of at least 3m, e.g. `rimz config set agents.auto-approve-delay 5m`"
+            ),
+            "{delay:?}: {message}"
+        );
+    }
+
+    let dir = tempdir().expect("tempdir");
+    let loaded = load_no_fragments(&write_named(
+        &dir,
+        "config.toml",
+        "[agents]\nauto-approve-delay = \"2m\"\n",
+    ))
+    .expect("sub-floor auto-approve-delay must not break config.toml deserialize");
+    assert_eq!(loaded.agents.auto_approve_delay, "2m");
+    assert!(loaded.agents.auto_approve_delay().is_err());
+}
+
+#[test]
 fn agent_chain_length_defaults_parses_override_and_rejects_retired_key() {
     let dir = tempdir().expect("tempdir");
     let defaulted = load_no_fragments(&write_named(&dir, "config.toml", ""))

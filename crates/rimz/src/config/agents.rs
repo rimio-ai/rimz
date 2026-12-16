@@ -72,6 +72,8 @@ pub struct AgentsConfig {
     pub startup_relaunches: u8,
     #[serde(rename = "startup-relaunch-wait")]
     pub startup_relaunch_wait: String,
+    #[serde(rename = "auto-approve-delay")]
+    pub auto_approve_delay: String,
     #[serde(rename = "env-reminder")]
     pub env_reminder: bool,
     #[serde(rename = "runtime-env")]
@@ -104,6 +106,7 @@ impl Default for AgentsConfig {
             max_workflow_depth: default_max_workflow_depth(),
             startup_relaunches: 3,
             startup_relaunch_wait: "3s".to_owned(),
+            auto_approve_delay: "5m".to_owned(),
             env_reminder: true,
             runtime_env: true,
             allow_routine_rimz: true,
@@ -137,6 +140,24 @@ impl AgentsConfig {
         }
         Self::parse_startup_relaunch_wait(&self.startup_relaunch_wait)
     }
+
+    pub(super) fn parse_auto_approve_delay(value: &str) -> Result<Duration, AutoApproveDelayErr> {
+        const FLOOR: Duration = Duration::from_secs(3 * 60);
+        let refuse = |reason: String| AutoApproveDelayErr {
+            value: value.to_owned(),
+            reason,
+        };
+        let duration = crate::utils::time::parse_compact_duration(value)
+            .map_err(|err| refuse(err.to_string()))?;
+        if duration < FLOOR {
+            return Err(refuse("must be at least 3m".to_owned()));
+        }
+        Ok(duration)
+    }
+
+    pub fn auto_approve_delay(&self) -> Result<Duration, AutoApproveDelayErr> {
+        Self::parse_auto_approve_delay(&self.auto_approve_delay)
+    }
 }
 
 fn parse_duration_under(
@@ -169,6 +190,23 @@ fn parse_duration_under(
 pub struct StartupRelaunchWaitErr {
     value: String,
     reason: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "invalid agents.auto-approve-delay `{value}`: {reason}; use a whole number with s, m, h or d of at least 3m, e.g. `rimz config set agents.auto-approve-delay 5m`"
+)]
+pub struct AutoApproveDelayErr {
+    value: String,
+    reason: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AutoApproveDelayLoadErr {
+    #[error(transparent)]
+    UnreadableCore(#[from] Box<super::ConfigErr>),
+    #[error(transparent)]
+    Invalid(#[from] AutoApproveDelayErr),
 }
 
 const fn default_max_chain_length() -> u8 {

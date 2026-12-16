@@ -791,6 +791,9 @@ fn apply_logical_key(
             if let Some(message) = matching_hibernate_error(&parsed.agents.hibernate, logical) {
                 return Err(ConfigEditErr::InvalidValue(message));
             }
+            if let Some(message) = matching_auto_approve_delay_error(&parsed.agents, logical) {
+                return Err(ConfigEditErr::InvalidValue(message));
+            }
             Ok(())
         }
         Err(source) => match MachineConfig::parse_text_for_edit(path, &pre_image, agents_home) {
@@ -842,6 +845,18 @@ fn matching_hibernate_error(
         ["agents", "hibernate", "deep_after"] => {
             super::HibernateConfig::parse_swap_duration("after", &hibernate.after).ok()?;
             hibernate.swap_schedule().err().map(|err| err.to_string())
+        }
+        _ => None,
+    }
+}
+
+fn matching_auto_approve_delay_error(
+    agents: &super::AgentsConfig,
+    logical: &[String],
+) -> Option<String> {
+    match path_segments(logical).as_slice() {
+        ["agents"] | ["agents", "auto-approve-delay"] => {
+            agents.auto_approve_delay().err().map(|err| err.to_string())
         }
         _ => None,
     }
@@ -2244,7 +2259,7 @@ fn is_string_set_key(path: &[&str]) -> bool {
             "hibernate",
             "after" | "deep_after" | "unload_after",
         ]
-        | ["agents", "startup-relaunch-wait"]
+        | ["agents", "startup-relaunch-wait" | "auto-approve-delay"]
         | ["theme"]
         | ["theme", "scheme" | "glyphs"]
         | ["theme", "glyphs", "set"] => true,
@@ -2403,6 +2418,14 @@ fn validate_set_value(path: &[String], value: &Value) -> Result<()> {
                 invalid_value!("agents.startup-relaunch-wait must be a duration string");
             };
             if let Err(err) = super::AgentsConfig::parse_startup_relaunch_wait(raw) {
+                invalid_value!("{err}");
+            }
+        }
+        ["agents", "auto-approve-delay"] => {
+            let Some(raw) = value.as_str() else {
+                invalid_value!("agents.auto-approve-delay must be a duration string");
+            };
+            if let Err(err) = super::AgentsConfig::parse_auto_approve_delay(raw) {
                 invalid_value!("{err}");
             }
         }

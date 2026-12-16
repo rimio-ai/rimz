@@ -166,6 +166,9 @@ fn judge_with_config_root(
     if let Err(error) = machine.agents.subagents.linger() {
         warn("agents.subagents.linger".into(), error.to_string());
     }
+    if let Err(error) = machine.agents.auto_approve_delay() {
+        warn("agents.auto-approve-delay".into(), error.to_string());
+    }
     let swap_schedule_err = machine.agents.hibernate.swap_schedule().err();
     if let Some(error) = &swap_schedule_err {
         warn("agents.hibernate".into(), error.to_string());

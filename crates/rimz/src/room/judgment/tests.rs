@@ -479,6 +479,48 @@ fn judgment_warns_about_invalid_subagents_linger() {
 }
 
 #[test]
+fn judgment_warns_about_invalid_auto_approve_delay() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = crate::WorkspaceResolver::resolve(root.path(), None).unwrap();
+    let default_machine = MachineConfig::default();
+    let admission = crate::harness::hibernate::admit(&default_machine.agents.hibernate).unwrap();
+    let default_judgment = judge(
+        &default_machine,
+        &workspace,
+        MuxName::Tmux,
+        &admission,
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(
+        !default_judgment
+            .skipped
+            .iter()
+            .any(|entry| entry.setting == "agents.auto-approve-delay"),
+        "{:?}",
+        default_judgment.skipped
+    );
+
+    for (raw, expected_reason) in [("2m", "must be at least 3m"), ("soon", "unknown duration")] {
+        let mut machine = MachineConfig::default();
+        machine.agents.auto_approve_delay = raw.to_owned();
+        let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+        assert!(
+            judgment.skipped.iter().any(|entry| {
+                entry.setting == "agents.auto-approve-delay"
+                    && entry.message.contains(expected_reason)
+                    && entry
+                        .message
+                        .contains("rimz config set agents.auto-approve-delay 5m")
+            }),
+            "{raw:?}: {:?}",
+            judgment.skipped
+        );
+    }
+}
+
+#[test]
 fn judgment_warns_about_out_of_range_tmux_options() {
     let root = tempfile::tempdir().unwrap();
     let workspace = crate::WorkspaceResolver::resolve(root.path(), None).unwrap();
