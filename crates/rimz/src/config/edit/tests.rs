@@ -7543,6 +7543,99 @@ fn auto_approve_delay_parses_bare_numbers_and_validates() {
 }
 
 #[test]
+fn agents_parent_tables_validate_startup_relaunch_wait_and_linger() {
+    let dir = tempfile::tempdir().unwrap();
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        dir.path().join("config.toml"),
+        dir.path().join("definitions"),
+    ));
+
+    let cases = [
+        (
+            "agents.startup-relaunch-wait",
+            "48h",
+            "agents",
+            "{ startup-relaunch-wait = \"48h\" }",
+        ),
+        (
+            "agents.subagents.linger",
+            "5w",
+            "agents",
+            "{ subagents = { linger = \"5w\" } }",
+        ),
+        (
+            "agents.subagents.linger",
+            "30s",
+            "agents.subagents",
+            "{ linger = \"30s\" }",
+        ),
+    ];
+    for (leaf, bad, parent, table) in cases {
+        let leaf_err = editor
+            .set(leaf, bad)
+            .expect_err(&format!("set {leaf}={bad} must refuse"))
+            .to_string();
+        let parent_err = editor
+            .set(parent, table)
+            .expect_err(&format!("set {parent}={table} must refuse"))
+            .to_string();
+        assert_eq!(parent_err, leaf_err, "{parent}={table}");
+    }
+    assert_eq!(
+        editor
+            .get(Some("agents.startup-relaunch-wait"))
+            .unwrap()
+            .as_str(),
+        Some("3s")
+    );
+    assert_eq!(
+        editor
+            .get(Some("agents.subagents.linger"))
+            .unwrap()
+            .as_str(),
+        Some("10m")
+    );
+
+    editor
+        .set("agents", "{ startup-relaunch-wait = \"24h\" }")
+        .unwrap();
+    assert_eq!(
+        editor
+            .get(Some("agents.startup-relaunch-wait"))
+            .unwrap()
+            .as_str(),
+        Some("24h")
+    );
+    editor.unset("agents").unwrap();
+    assert_eq!(
+        editor
+            .get(Some("agents.startup-relaunch-wait"))
+            .unwrap()
+            .as_str(),
+        Some("3s")
+    );
+
+    editor
+        .set("agents.subagents", "{ linger = \"2m\" }")
+        .unwrap();
+    assert_eq!(
+        editor
+            .get(Some("agents.subagents.linger"))
+            .unwrap()
+            .as_str(),
+        Some("2m")
+    );
+    editor.unset("agents.subagents").unwrap();
+    assert_eq!(
+        editor
+            .get(Some("agents.subagents.linger"))
+            .unwrap()
+            .as_str(),
+        Some("10m")
+    );
+}
+
+#[test]
 fn empty_named_account_upsert_and_check_validate_merged_config() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");
