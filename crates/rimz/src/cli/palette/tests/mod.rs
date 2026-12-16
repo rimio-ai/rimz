@@ -4308,6 +4308,167 @@ fn ctrl_s_pins_typed_combination_on_profile_row_and_ignores_blocked_draft() {
 }
 
 #[test]
+fn new_details_pin_and_history_follow_draft_not_selected_row() {
+    const CASE_ENV: &str = "RIMZ_TEST_PALETTE_DRAFT_DETAILS_CASE";
+    let test_name = concat!(
+        module_path!(),
+        "::new_details_pin_and_history_follow_draft_not_selected_row"
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    use jiff::SignedDuration;
+    use rimz::config::{CombinationFields, CombinationKey};
+    use rimz::launch_history::{self, LaunchOrigin};
+
+    let now = fixtures::fixture_now();
+    let catalog = fixtures::fixture_catalog();
+    let brain_profile = Profile {
+        name: "brainstormer".to_owned(),
+        kind: "claude".to_owned(),
+        brand_kind: Some("claude".to_owned()),
+        model: "sonnet".to_owned(),
+        tier: None,
+        effort: "xhigh".to_owned(),
+        fast: false,
+        description: "Brainstorm architecture and design options".to_owned(),
+    };
+    let brain_sonnet = CombinationKey::for_profile("brainstormer").unwrap();
+    let brain_opus = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("opus".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    launch_history::pin(&brain_sonnet).unwrap();
+    launch_history::record(
+        &brain_sonnet,
+        LaunchOrigin::Shell,
+        now.checked_sub(SignedDuration::from_mins(3)).unwrap(),
+    )
+    .unwrap();
+    launch_history::record(
+        &brain_opus,
+        LaunchOrigin::Palette,
+        now.checked_sub(SignedDuration::from_secs(39)).unwrap(),
+    )
+    .unwrap();
+    launch_history::record(
+        &brain_opus,
+        LaunchOrigin::Shell,
+        now.checked_sub(SignedDuration::from_secs(39)).unwrap(),
+    )
+    .unwrap();
+    let view = launch_history::view(now, |name| name == "brainstormer").unwrap();
+
+    let mut s = setup();
+    s.profiles = vec![brain_profile];
+    s.history = FoldedHistory::from_view(view, &s.profiles, &catalog);
+    let mut state = launch_state(s, None);
+
+    let details_and_footer = |state: &mut PaletteState| -> (String, String) {
+        let buf = fixtures::render_state_buffer(state, 100, 30, true);
+        let details = (3..28)
+            .map(|y| (59..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let footer: String = (0..100).map(|x| buf[(x, 29)].symbol()).collect();
+        (details, footer)
+    };
+
+    type_text(&mut state, "brainstormer");
+    let (details, footer) = details_and_footer(&mut state);
+    assert!(
+        details.contains("★ pinned · "),
+        "matching pinned draft must show pin line:\n{details}"
+    );
+    assert!(
+        details.contains("1 launch · 0 palette, 1 shell"),
+        "matching pinned draft must show its launch count:\n{details}"
+    );
+    assert!(
+        footer.contains("^s unpin"),
+        "matching pinned draft footer must show ^s unpin:\n{footer}"
+    );
+
+    type_text(&mut state, " --model neon");
+    let entries = state.entries();
+    assert!(matches!(
+        entries[state.selected].new_row,
+        Some(NewRowRef::Pin(_))
+    ));
+    let (details, footer) = details_and_footer(&mut state);
+    assert!(
+        !details.contains("★ pinned"),
+        "unpinned draft on pinned row must omit pin line:\n{details}"
+    );
+    assert!(
+        !details.contains("1 launch") && !details.contains("no launches yet"),
+        "unlaunched draft on pinned row must omit history lines:\n{details}"
+    );
+    assert!(
+        footer.contains("^s pin") && !footer.contains("^s unpin"),
+        "unpinned draft footer must show ^s pin:\n{footer}"
+    );
+
+    state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+    let after_entries = state.entries();
+    assert!(matches!(
+        after_entries[state.selected].new_row,
+        Some(NewRowRef::Pin(_))
+    ));
+    let (details, footer) = details_and_footer(&mut state);
+    assert!(
+        details.contains("★ pinned · "),
+        "pinned never-launched draft must show pin line:\n{details}"
+    );
+    assert!(
+        !details.contains("launch") && !details.contains("last "),
+        "pinned never-launched draft must show no history lines:\n{details}"
+    );
+    assert!(
+        footer.contains("^s unpin"),
+        "pinned draft footer must show ^s unpin:\n{footer}"
+    );
+
+    state.set_query("+brainstormer --model opus".to_owned());
+    let entries = state.entries();
+    let profile_idx = entries
+        .iter()
+        .position(|e| matches!(e.new_row, Some(NewRowRef::Profile(_))))
+        .expect("profile row");
+    state.selected = profile_idx;
+    let (details, footer) = details_and_footer(&mut state);
+    assert!(
+        !details.contains("★ pinned"),
+        "unpinned historical draft must omit pin line:\n{details}"
+    );
+    assert!(
+        details.contains("2 launches · 1 palette, 1 shell"),
+        "profile row whose draft matches history must show draft history:\n{details}"
+    );
+    assert!(
+        footer.contains("^s pin") && !footer.contains("^s unpin"),
+        "unpinned historical draft footer must show ^s pin:\n{footer}"
+    );
+
+    state.set_query("+brainstormer --model".to_owned());
+    state.selected = 0;
+    let (details, _) = details_and_footer(&mut state);
+    assert!(
+        !details.contains("★ pinned") && !details.contains("1 launch"),
+        "pending draft with no pin key must omit pin and history lines:\n{details}"
+    );
+}
+
+#[test]
 fn ctrl_s_settles_pinned_effort_when_pending_preview_arrives() {
     const CASE_ENV: &str = "RIMZ_TEST_PALETTE_PENDING_PIN_EFFORT_CASE";
     let test_name =

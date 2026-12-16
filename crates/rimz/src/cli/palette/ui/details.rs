@@ -2054,7 +2054,9 @@ fn render_new_details(
         }
     }
 
-    if let SelectedNewRow::Recent { row, .. } = &selected {
+    if let Some(row) = state.draft_history_row(new_draft)
+        && (row.pinned || row.stats.is_some())
+    {
         cur.rule(buf, theme);
         if row.pinned {
             let pin_rest = format!(" pinned · {}", setup.history.config_path);
@@ -2080,8 +2082,6 @@ fn render_new_details(
                 rimz::theme::fmt::rel_age(stats.last_used, setup.now())
             );
             cur.text_line(buf, &last, theme.muted());
-        } else {
-            cur.text_line(buf, "no launches yet", theme.muted());
         }
     }
 }

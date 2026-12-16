@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands   ? Keys                                                    rimz-7552
+ + brainstormer --model neon█                                                                     3
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ BEST MATCH                                               │ brainstormer · antigravity
+▶★ brainstormer · sonnet · xhigh        claude   ×1   3m  │ Talks a fuzzy problem, hunch, or
+   brainstormer · opus · xhigh          claude   ×2   1m  │ direction through with the user,
+   brainstormer    claude · opus · high                   │ arguing its own view, until they can
+                                                          │ say what they want and what to do next.
+                                                          │ For a question not yet a defined…
+                                                          │ ───────────────────────────────────────
+                                                          │   model   neon  → antigravity    ← opus
+                                                          │   effort  high
+                                                          │   account —
+                                                          │   where   main  current checkout
+                                                          │   open    new tab
+                                                          │   mode    profile default
+                                                          │   fast    not on antigravity
+                                                          │   name    generated
+                                                          │   prompt  none
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz agents launch brainstormer --model neon  ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin  esc for j/k
