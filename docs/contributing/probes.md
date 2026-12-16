@@ -13,6 +13,7 @@ What a probe or live check you build by hand needs so that it measures the thing
 - `sandbox in` puts the held room's stub directory first, then the directory of the room's binary. A program named by path runs as written.
 - The sandbox replaces HOME, every persistent XDG root, `TMUX_TMPDIR`, the Zellij runtime and config roots, and `TMPDIR`. It tears down both private mux servers when the command exits. It drives both multiplexers from inside a scoped agent pane.
 - A bare `rimz start` outside `cargo xtask sandbox` is a real product invocation, and it addresses the user's normal multiplexer server.
+- A launch that a middleware holds retries for `[throttle] wait-timeout` (default `4m`) before it exits 122. A probe that expects a hold sets a short `wait-timeout` under `[throttle]` in the sandbox home's `config.toml` first.
 
 ## Palette latency probe
 
