@@ -48,6 +48,7 @@ pub(super) struct OffKernelStart<'a> {
     pub(super) caller: Option<&'a AgentState>,
     pub(super) automation_stamped: bool,
     pub(super) skip_capacity: bool,
+    pub(super) exclude_launch: Option<&'a AgentSessionId>,
 }
 
 impl<'a> OffKernelStart<'a> {
@@ -68,6 +69,7 @@ impl<'a> OffKernelStart<'a> {
             caller,
             automation_stamped: false,
             skip_capacity: false,
+            exclude_launch: None,
         }
     }
 }
@@ -143,6 +145,7 @@ impl OffKernelAttempt<'_> {
                 fact_memo: Some(Rc::clone(&self.fact_memo)),
                 now: self.now,
                 context_override: None,
+                exclude_launch: self.start.exclude_launch,
             },
         )
     }
@@ -599,7 +602,7 @@ fn evaluate_refill_tab(
                 seat.cell.launch.middleware = stamp;
                 seat.cell.launch.labels = labels;
                 if let Some(builder) = &mut ctx_builder {
-                    builder.record_plan(fresh_index, plan_json);
+                    builder.record_plan(fresh_index, plan_json, &seat.cell.launch.labels);
                 }
                 if let Some(notice) = change_notice {
                     change_notices.push(notice);

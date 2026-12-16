@@ -502,6 +502,7 @@ pub(super) fn prepare(
                         fact_memo: None,
                         now: attempt_now,
                         context_override: None,
+                        exclude_launch: None,
                     },
                 )?;
                 let mut pass = match seat_resolver::resolve_layout_pass_with_chain(
@@ -742,6 +743,7 @@ pub(super) fn prepare(
                         fact_memo: None,
                         now: attempt_now,
                         context_override: None,
+                        exclude_launch: None,
                     },
                 )?;
                 let mut builder = ctx_input

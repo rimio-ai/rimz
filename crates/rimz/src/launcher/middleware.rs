@@ -360,6 +360,21 @@ pub(super) struct AttemptFactMemo {
     properties: BTreeMap<(Option<PathBuf>, String), Value>,
     readings: BTreeMap<ReadingMemoKey, Option<String>>,
     ci_source: Option<crate::harness::when::CiSource>,
+    label_census: Option<crate::harness::throttle::LabelCensus>,
+    accepted_labels: BTreeMap<String, usize>,
+}
+
+impl AttemptFactMemo {
+    fn record_accepted_labels(&mut self, labels: &BTreeSet<String>) {
+        for label in labels {
+            let entry = self.accepted_labels.entry(label.clone()).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
+    }
+
+    fn accepted_label_count(&self, key: &str) -> usize {
+        self.accepted_labels.get(key).copied().unwrap_or(0)
+    }
 }
 
 trait MachineHost {
@@ -369,6 +384,12 @@ trait MachineHost {
     ) -> Option<crate::proc::pressure::Pressure>;
     fn memory_available_bytes(&self) -> Option<u64>;
     fn disk_free_bytes(&self, checkout: &Path) -> Option<u64>;
+    fn label_census(
+        &self,
+        _exclude_launch: Option<&crate::ids::AgentSessionId>,
+    ) -> crate::harness::throttle::LabelCensus {
+        crate::harness::throttle::LabelCensus::default()
+    }
 }
 
 struct SystemMachineHost;
@@ -394,6 +415,13 @@ impl MachineHost for SystemMachineHost {
         crate::disk::usage::disk_space(checkout)
             .ok()
             .map(|space| space.free)
+    }
+
+    fn label_census(
+        &self,
+        exclude_launch: Option<&crate::ids::AgentSessionId>,
+    ) -> crate::harness::throttle::LabelCensus {
+        crate::harness::throttle::label_census(exclude_launch)
     }
 }
 
@@ -425,6 +453,7 @@ pub(super) struct LaunchFactReader<'a> {
     windows: crate::harness::when::WindowReadings<'a>,
     machine_host: Box<dyn MachineHost + 'a>,
     overrides: Option<&'a ContextOverride>,
+    exclude_launch: Option<&'a crate::ids::AgentSessionId>,
 }
 
 struct CanonicalReading {
@@ -499,11 +528,20 @@ impl<'a> LaunchFactReader<'a> {
             windows,
             machine_host: Box::new(SystemMachineHost),
             overrides: None,
+            exclude_launch: None,
         }
     }
 
     pub(super) fn with_overrides(mut self, overrides: Option<&'a ContextOverride>) -> Self {
         self.overrides = overrides;
+        self
+    }
+
+    pub(super) fn with_exclude_launch(
+        mut self,
+        exclude_launch: Option<&'a crate::ids::AgentSessionId>,
+    ) -> Self {
+        self.exclude_launch = exclude_launch;
         self
     }
 
@@ -711,6 +749,28 @@ impl<'a> LaunchFactReader<'a> {
             },
         ))
     }
+
+    fn read_count(&mut self, raw_key: &str) -> std::result::Result<(FactKey, Value), String> {
+        crate::harness::middleware::validate_label_key(raw_key)?;
+        let fact = FactKey::Count {
+            key: raw_key.to_owned(),
+        };
+        let external = if let Some(overridden) = self
+            .overrides
+            .and_then(|overrides| overrides.lookup_count(raw_key))
+        {
+            overridden
+        } else {
+            let mut memo = self.memo.borrow_mut();
+            let census = memo
+                .label_census
+                .get_or_insert_with(|| self.machine_host.label_census(self.exclude_launch));
+            census.count(raw_key)
+        };
+        let intra = self.memo.borrow().accepted_label_count(raw_key);
+        let total = external.saturating_add(intra);
+        Ok((fact, Value::from(total)))
+    }
 }
 
 impl FactReader for LaunchFactReader<'_> {
@@ -738,13 +798,14 @@ impl FactReader for LaunchFactReader<'_> {
                 provider,
                 account,
             } => self.read_reading(key, provider.as_deref(), account.as_deref()),
+            FactKey::Count { key } => self.read_count(key),
         }
     }
 }
 
 const VALID_CONTEXT_KEYS: &[&str] = &[
     "origin", "loop", "workflow", "caller", "launch", "seat", "now", "accounts", "agents",
-    "machine", "reading",
+    "machine", "reading", "counts",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -758,6 +819,7 @@ pub(super) struct ContextOverride {
     eager: serde_json::Map<String, Value>,
     properties: BTreeMap<String, Value>,
     readings: BTreeMap<String, ReadingOverride>,
+    counts: BTreeMap<String, usize>,
     now: Option<jiff::Timestamp>,
 }
 
@@ -766,6 +828,7 @@ impl ContextOverride {
         let mut eager = serde_json::Map::new();
         let mut properties = BTreeMap::new();
         let mut readings = BTreeMap::new();
+        let mut counts = BTreeMap::new();
         let mut now = None;
         for (key, value) in map {
             if !VALID_CONTEXT_KEYS.contains(&key.as_str()) {
@@ -838,6 +901,23 @@ impl ContextOverride {
                         readings.insert(canonical, entry);
                     }
                 }
+                "counts" => {
+                    let obj = value
+                        .as_object()
+                        .ok_or_else(|| "context `counts` must be a JSON object".to_owned())?;
+                    for (raw_key, raw_value) in obj {
+                        crate::harness::middleware::validate_label_key(raw_key).map_err(|err| {
+                            format!("invalid context count key `{raw_key}`: {err}")
+                        })?;
+                        let count = raw_value
+                            .as_u64()
+                            .and_then(|value| usize::try_from(value).ok())
+                            .ok_or_else(|| {
+                                format!("context count `{raw_key}` must be a non-negative integer")
+                            })?;
+                        counts.insert(raw_key.clone(), count);
+                    }
+                }
                 name if PROPERTY_FACTS.contains(&name) => {
                     properties.insert(key.clone(), value.clone());
                 }
@@ -850,6 +930,7 @@ impl ContextOverride {
             eager,
             properties,
             readings,
+            counts,
             now,
         })
     }
@@ -885,6 +966,10 @@ impl ContextOverride {
                 })
             }
         }
+    }
+
+    fn lookup_count(&self, key: &str) -> Option<usize> {
+        self.counts.get(key).copied()
     }
 }
 
@@ -937,6 +1022,7 @@ pub(super) struct LaunchCtxParams<'a, 'f> {
     pub(super) fact_memo: Option<Rc<RefCell<AttemptFactMemo>>>,
     pub(super) now: jiff::Timestamp,
     pub(super) context_override: Option<&'f ContextOverride>,
+    pub(super) exclude_launch: Option<&'f crate::ids::AgentSessionId>,
 }
 
 pub(super) struct LaunchCtxInput<'f> {
@@ -951,6 +1037,7 @@ pub(super) struct LaunchCtxInput<'f> {
     fact_scope: LaunchFactScope<'f>,
     fact_memo: Rc<RefCell<AttemptFactMemo>>,
     context_override: Option<&'f ContextOverride>,
+    exclude_launch: Option<&'f crate::ids::AgentSessionId>,
 }
 
 pub(super) fn build_launch_ctx_input<'f>(
@@ -996,6 +1083,7 @@ pub(super) fn build_launch_ctx_input<'f>(
         fact_scope: params.facts,
         fact_memo,
         context_override: params.context_override,
+        exclude_launch: params.exclude_launch,
     }))
 }
 
@@ -1022,7 +1110,8 @@ impl<'a> SeatCtxBuilder<'a> {
             input.now,
             Rc::clone(&input.fact_memo),
         )
-        .with_overrides(input.context_override);
+        .with_overrides(input.context_override)
+        .with_exclude_launch(input.exclude_launch);
         Ok(Self {
             input,
             team: team.map(str::to_owned),
@@ -1031,14 +1120,24 @@ impl<'a> SeatCtxBuilder<'a> {
         })
     }
 
+    #[cfg(test)]
+    fn with_machine_host(mut self, host: impl MachineHost + 'a) -> Self {
+        self.facts = self.facts.with_machine_host(host);
+        self
+    }
+
     pub(super) fn facts_mut(&mut self) -> &mut dyn FactReader {
         &mut self.facts
     }
 
-    pub(super) fn record_plan(&mut self, index: usize, plan: Value) {
+    pub(super) fn record_plan(&mut self, index: usize, plan: Value, labels: &BTreeSet<String>) {
         if let Some(entry) = self.seats.get_mut(index) {
             entry.1 = plan;
         }
+        self.input
+            .fact_memo
+            .borrow_mut()
+            .record_accepted_labels(labels);
     }
 
     pub(super) fn seat_ctx(

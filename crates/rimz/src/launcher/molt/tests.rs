@@ -1803,3 +1803,188 @@ fn override_molt_reserves_commits_seat_id_and_plain_molt_skips_reservations() {
         .release();
     assert!(reservation_files().is_empty());
 }
+
+#[test]
+fn override_molt_ctx_count_excludes_source_row_while_counting_peers_and_fork_counts_both() {
+    let env_key = "RIMZ_TEST_MOLT_CTX_COUNT";
+    if std::env::var_os(env_key).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let rimz_dir = home.path().join(".rimz");
+        std::fs::create_dir_all(&rimz_dir).unwrap();
+        let test_name = concat!(
+            module_path!(),
+            "::override_molt_ctx_count_excludes_source_row_while_counting_peers_and_fork_counts_both"
+        );
+        let test_name = test_name.strip_prefix("rimz::").unwrap_or(test_name);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env("HOME", home.path())
+            .env("XDG_STATE_HOME", home.path().join("xdg-state"))
+            .env("XDG_CACHE_HOME", home.path().join("xdg-cache"))
+            .env("RIMZ_HOME", &rimz_dir)
+            .env("RIMZ_AGENTS_HOME", &rimz_dir)
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", &rimz_dir)
+            .env(env_key, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "isolated molt ctx.count test failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let rimz_home = crate::disk::paths::rimz_home();
+    std::fs::create_dir_all(rimz_home.join("middleware")).unwrap();
+    std::fs::write(
+        rimz_home.join("middleware/check-count.js"),
+        r#"
+        export default function (req, ctx, next) {
+            const heavy = ctx.count("heavy");
+            return note(label(next(req), "heavy"), "heavy=" + heavy);
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        rimz_home.join("config.toml"),
+        "[middleware]\nlaunch = [\"check-count\"]\n",
+    )
+    .unwrap();
+    let machine = MachineConfig::load().unwrap();
+    let effective = crate::config::effective::load(&machine, &project).unwrap();
+    let workspace = crate::WorkspaceResolver::resolve(&project, None).unwrap();
+    let state = crate::StatePaths::for_project_root(&project).unwrap();
+    std::fs::create_dir_all(&state.root).unwrap();
+    crate::workspace::record::write(
+        &state,
+        &crate::workspace::record::WorkspaceRecord::from_resolved(&workspace),
+    )
+    .unwrap();
+    let runtime = crate::RuntimePaths::for_state(&state).unwrap();
+    let store = crate::Store::open(state, runtime).unwrap();
+
+    let heavy_labels: std::collections::BTreeSet<String> =
+        ["heavy"].into_iter().map(str::to_owned).collect();
+    let _batch = store
+        .begin_agent_launch_batch(
+            &[
+                AgentLaunchRequest {
+                    kind: AgentKind::new_unchecked("claude"),
+                    login: crate::store::writer::LaunchLogin::RoomDefault,
+                    agent_id: crate::ids::AgentSessionId::from("molt-src-launch"),
+                    name: AgentLaunchName::Explicit("source".to_owned()),
+                    launch: crate::agents::LaunchParams {
+                        labels: heavy_labels.clone(),
+                        ..Default::default()
+                    },
+                    run_id: None,
+                    prompt: None,
+                },
+                AgentLaunchRequest {
+                    kind: AgentKind::new_unchecked("claude"),
+                    login: crate::store::writer::LaunchLogin::RoomDefault,
+                    agent_id: crate::ids::AgentSessionId::from("molt-peer-launch"),
+                    name: AgentLaunchName::Explicit("peer".to_owned()),
+                    launch: crate::agents::LaunchParams {
+                        labels: heavy_labels,
+                        ..Default::default()
+                    },
+                    run_id: None,
+                    prompt: None,
+                },
+            ],
+            AgentLaunchScope {
+                session_name: workspace.session_name.clone(),
+                cwd: project.clone(),
+                branch: None,
+                description: None,
+            },
+        )
+        .unwrap();
+    let agents = store
+        .runtime_projection(crate::RuntimeScope::Audit)
+        .unwrap()
+        .agents;
+    let source = agents
+        .iter()
+        .find(|row| row.agent_id.as_str() == "molt-src-launch")
+        .unwrap()
+        .clone();
+
+    let caller = MoltSource {
+        store: &store,
+        agents: agents.clone(),
+        source: source.clone(),
+    };
+    let overrides = MoltOverrides {
+        model: Some("sonnet".to_owned()),
+        ..Default::default()
+    };
+    let molted = evaluate_override_molt(
+        &workspace,
+        &caller,
+        "handover",
+        &machine,
+        &effective,
+        &overrides,
+        &mut |_| Ok(()),
+    )
+    .expect("override molt evaluates");
+    let molt_notes = &molted
+        .posture
+        .launch
+        .middleware
+        .as_ref()
+        .expect("molt note")
+        .notes;
+    assert_eq!(
+        molt_notes,
+        &vec!["heavy=1".to_owned()],
+        "override molt ctx.count must exclude source row while counting peer"
+    );
+    drop(molted);
+
+    let fork_ctx = crate::launcher::LaunchContext {
+        workspace: workspace.clone(),
+        store: store.clone(),
+        machine: std::sync::Arc::new(machine),
+        mux: None,
+        root: None,
+        channel: None,
+    };
+    let mut fork_req = crate::harness::seat::SeatRequest::for_profile("claude");
+    fork_req.account = Some(crate::ids::LoginName::default());
+    let fork_posture = crate::harness::resume::ResumePosture {
+        launch: crate::harness::plan::ResumeLaunchPosture::default(),
+        degraded: None,
+    };
+    let forked = crate::launcher::refill::evaluate_fork_seat(
+        &fork_ctx,
+        &source,
+        &agents,
+        None,
+        &fork_req,
+        &fork_posture,
+        &mut crate::launcher::Unattended,
+    )
+    .expect("fork evaluates");
+    let fork_notes = &forked
+        .posture
+        .launch
+        .middleware
+        .as_ref()
+        .expect("fork note")
+        .notes;
+    assert_eq!(
+        fork_notes,
+        &vec!["heavy=2".to_owned()],
+        "fork ctx.count must count both source and peer"
+    );
+    drop(forked);
+}

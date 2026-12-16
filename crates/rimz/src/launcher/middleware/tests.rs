@@ -372,6 +372,7 @@ fn seat_ctx_builder_populates_seats_and_updates_plans() {
         },
         fact_memo: Rc::new(RefCell::new(AttemptFactMemo::default())),
         context_override: None,
+        exclude_launch: None,
     };
     let base = vec![
         SeatRequest::for_profile("duo.lead"),
@@ -393,7 +394,7 @@ fn seat_ctx_builder_populates_seats_and_updates_plans() {
     assert!(ctx0["seat"]["source"].is_null());
     assert_eq!(ctx0["now"], "2023-11-14T22:13:20Z");
 
-    builder.record_plan(0, serde_json::json!({ "kind": "claude" }));
+    builder.record_plan(0, serde_json::json!({ "kind": "claude" }), &BTreeSet::new());
     let mut source_agent =
         crate::testkit::agent_state("claude", "sess-1", jiff::Timestamp::UNIX_EPOCH);
     source_agent.name = Some("bright-otter".to_owned());
@@ -463,6 +464,7 @@ fn build_launch_ctx_input_skips_launch_paths_on_empty_chain() {
         fact_memo: None,
         now,
         context_override: None,
+        exclude_launch: None,
     };
 
     let empty_result = build_launch_ctx_input(&Chain::empty(), make_params(Some("..")))
@@ -2198,6 +2200,11 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
             runtime.ensure_dirs().unwrap();
             state.ensure_dirs().unwrap();
             state.bind_runtime_checkpoint(&runtime);
+            crate::workspace::record::write(
+                &state,
+                &crate::workspace::record::WorkspaceRecord::from_resolved(&workspace),
+            )
+            .unwrap();
 
             let work_home = install_claude_home(&env.home, "claude-work");
             let config_toml = format!(
@@ -2335,6 +2342,43 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
             live_agent.status = crate::agents::AgentStatus::Idle;
             live_agent.worktree_path = Some(project_root.to_string_lossy().into_owned());
             live_agent.pane = Some(pane_ref.clone());
+            live_agent.labels = ["heavy"].into_iter().map(str::to_owned).collect();
+
+            let reservations_dir = env.rimz_home.join("launch-reservations");
+            std::fs::create_dir_all(&reservations_dir).unwrap();
+            let live_reservation_path = reservations_dir.join("other-launch-seat.json");
+            std::fs::write(
+                &live_reservation_path,
+                serde_json::to_vec(&json!({
+                    "version": 1,
+                    "seat_id": "other-launch-seat",
+                    "workspace_id": workspace.workspace_id,
+                    "owner": { "pid": std::process::id() },
+                    "labels": ["heavy"],
+                    "created_ms": now_ms,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let dead_child = std::process::Command::new("/bin/true")
+                .spawn()
+                .expect("spawn /bin/true");
+            let dead_pid = dead_child.id();
+            let _ = dead_child.wait_with_output();
+            let dead_reservation_path = reservations_dir.join("dead-launch-seat.json");
+            std::fs::write(
+                &dead_reservation_path,
+                serde_json::to_vec(&json!({
+                    "version": 1,
+                    "seat_id": "dead-launch-seat",
+                    "workspace_id": workspace.workspace_id,
+                    "owner": { "pid": dead_pid },
+                    "labels": ["heavy", "dead-only"],
+                    "created_ms": now_ms,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
 
             let mut snap = crate::store::snapshot::SidebarSnapshot::build_with_agents(
                 state.workspace_id.clone(),
@@ -2425,6 +2469,9 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
                     if (ctx.reading("pr.review") !== "approved") throw new Error("bad pr.review");
                     if (ctx.reading("window.5h.left", { provider: "claude" }) !== "75") throw new Error("bad 5h");
                     if (ctx.reading("window.7d.left", { provider: "claude" }) !== "60") throw new Error("bad 7d");
+                    if (ctx.count("heavy") !== 2) throw new Error("bad count(heavy): " + ctx.count("heavy"));
+                    if (ctx.count("dead-only") !== 0) throw new Error("dead-only reservation must not count");
+                    if (ctx.count("absent") !== 0) throw new Error("absent label must read 0");
                     return next(req);
                 }
                 "#,
@@ -2457,6 +2504,7 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
                 let missing_chain = Chain::load(&mw_dir, &["missing_disk".to_owned()]).unwrap();
                 let roots = [
                     env.home.as_path(),
+                    env.rimz_home.as_path(),
                     env.xdg_state.as_path(),
                     env.xdg_cache.as_path(),
                     env.xdg_runtime.as_path(),
@@ -2489,6 +2537,7 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
                         fact_memo: None,
                         now,
                         context_override: None,
+                        exclude_launch: None,
                     },
                 )
                 .unwrap()
@@ -2541,6 +2590,14 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
                 assert!(
                     stale_wake_path.exists(),
                     "reading ctx.agents must leave stale hibernate wake marker in place"
+                );
+                assert!(
+                    dead_reservation_path.exists(),
+                    "reading ctx.count must leave dead-owner reservation in place"
+                );
+                assert!(
+                    !crate::disk::paths::loop_throttle_queue_lock().exists(),
+                    "reading ctx.count must not create loops/throttle.lock"
                 );
                 let after = crate::testkit::read_only::snapshot_tree(&roots);
                 assert_eq!(before, after, "reading ctx facts must write nothing");
@@ -3058,7 +3115,7 @@ fn context_override_parse_validates_keys_now_and_readings() {
     assert!(err.contains("bogus"), "unexpected error: {err}");
     for valid in [
         "origin", "loop", "workflow", "caller", "launch", "seat", "now", "accounts", "agents",
-        "machine", "reading",
+        "machine", "reading", "counts",
     ] {
         assert!(err.contains(valid), "missing valid key `{valid}` in: {err}");
     }
@@ -3075,6 +3132,28 @@ fn context_override_parse_validates_keys_now_and_readings() {
     assert!(parse_obj(r#"{"reading": {"window.5h.left": {"claude@bad name": "10"}}}"#).is_err());
     assert!(parse_obj(r#"{"reading": {"window.5h.left": {"claude": 10}}}"#).is_err());
 
+    let too_long_count = format!(r#"{{"counts": {{{:?}: 1}}}}"#, "a".repeat(129));
+    for bad_counts in [
+        r#"{"counts": "bad"}"#,
+        r#"{"counts": [1]}"#,
+        r#"{"counts": {"": 1}}"#,
+        r#"{"counts": {"bad\nkey": 1}}"#,
+        too_long_count.as_str(),
+        r#"{"counts": {"heavy": -1}}"#,
+        r#"{"counts": {"heavy": 1.5}}"#,
+        r#"{"counts": {"heavy": 1.0}}"#,
+        r#"{"counts": {"heavy": "2"}}"#,
+        r#"{"counts": {"heavy": null}}"#,
+        r#"{"counts": {"heavy": true}}"#,
+        r#"{"counts": {"heavy": {}}}"#,
+        r#"{"counts": {"heavy": []}}"#,
+    ] {
+        assert!(
+            parse_obj(bad_counts).is_err(),
+            "expected invalid counts override to fail: {bad_counts}"
+        );
+    }
+
     let parsed = parse_obj(
         r#"{
             "origin": "loop",
@@ -3087,6 +3166,11 @@ fn context_override_parse_validates_keys_now_and_readings() {
                 "pr": null,
                 "window.5h.left": { "claude": "12", "claude@work": "80" },
                 "window.7d.left": "45"
+            },
+            "counts": {
+                "heavy": 0,
+                "acct:work": 3,
+                " spaced ": 1
             }
         }"#,
     )
@@ -3094,6 +3178,461 @@ fn context_override_parse_validates_keys_now_and_readings() {
     assert_eq!(
         parsed.now(),
         Some("2026-06-01T12:00:00Z".parse::<jiff::Timestamp>().unwrap())
+    );
+}
+
+#[test]
+fn ctx_count_memoizes_census_per_attempt_adds_earlier_seats_and_applies_overrides() {
+    struct FakeCountHost {
+        counts: Rc<RefCell<BTreeMap<String, usize>>>,
+        calls: Rc<std::cell::Cell<usize>>,
+        seen_excludes: Rc<RefCell<Vec<Option<crate::ids::AgentSessionId>>>>,
+    }
+
+    impl MachineHost for FakeCountHost {
+        fn pressure(
+            &self,
+            _resource: crate::proc::pressure::Resource,
+        ) -> Option<crate::proc::pressure::Pressure> {
+            None
+        }
+
+        fn memory_available_bytes(&self) -> Option<u64> {
+            None
+        }
+
+        fn disk_free_bytes(&self, _checkout: &Path) -> Option<u64> {
+            None
+        }
+
+        fn label_census(
+            &self,
+            exclude_launch: Option<&crate::ids::AgentSessionId>,
+        ) -> crate::harness::throttle::LabelCensus {
+            self.calls.set(self.calls.get() + 1);
+            self.seen_excludes
+                .borrow_mut()
+                .push(exclude_launch.cloned());
+            crate::harness::throttle::LabelCensus::from_counts(self.counts.borrow().clone())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("repo");
+    let mw_dir = dir.path().join("mw");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    let workspace = dir_workspace(&project_root);
+    let state = crate::StatePaths::for_project_root_under(&project_root, dir.path()).unwrap();
+    let runtime = crate::RuntimePaths::for_state_under(&state, dir.path());
+    let machine = MachineConfig::default();
+    let now = jiff::Timestamp::from_second(2_000_000_000).unwrap();
+    let scope = LaunchFactScope {
+        runtime: &runtime,
+        state: &state,
+        workspace: &workspace,
+        machine: &machine,
+    };
+    let origin = LaunchOriginContext::resolve(Starter::Human, None, None, None, false, false);
+
+    std::fs::write(
+        mw_dir.join("pass.js"),
+        "export default (req, _ctx, next) => next(req);\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("count_and_tag.js"),
+        r#"
+        export default function (req, ctx, next) {
+            const h1 = ctx.count("heavy");
+            const h2 = ctx.count("heavy");
+            const w = ctx.count("acct:work");
+            const m = ctx.count("missing");
+            if (h1 !== h2) throw new Error(`inconsistent heavy: ${h1} vs ${h2}`);
+            log(`heavy=${h1} work=${w} missing=${m}`);
+            let plan = next(req);
+            plan = label(plan, "heavy");
+            if (ctx.seat.index === 1) {
+                plan = label(plan, "acct:work");
+            }
+            return plan;
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("only_heavy.js"),
+        r#"
+        export default function (req, ctx, next) {
+            log(`heavy=${ctx.count("heavy")}`);
+            return label(next(req), "heavy");
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("heavy_then_work.js"),
+        r#"
+        export default function (req, ctx, next) {
+            log(`heavy=${ctx.count("heavy")} work=${ctx.count("acct:work")}`);
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+
+    let pass_chain = Chain::load(&mw_dir, &["pass".to_owned()]).unwrap();
+    let tag_chain = Chain::load(&mw_dir, &["count_and_tag".to_owned()]).unwrap();
+    let only_heavy_chain = Chain::load(&mw_dir, &["only_heavy".to_owned()]).unwrap();
+    let heavy_then_work_chain = Chain::load(&mw_dir, &["heavy_then_work".to_owned()]).unwrap();
+
+    let counts = Rc::new(RefCell::new(BTreeMap::from([
+        ("heavy".to_owned(), 2usize),
+        ("acct:work".to_owned(), 1usize),
+    ])));
+    let calls = Rc::new(std::cell::Cell::new(0usize));
+    let seen_excludes = Rc::new(RefCell::new(Vec::new()));
+    let make_host = || FakeCountHost {
+        counts: Rc::clone(&counts),
+        calls: Rc::clone(&calls),
+        seen_excludes: Rc::clone(&seen_excludes),
+    };
+    let resolve = |_: &SeatRequest| -> std::result::Result<((), PlanFields), ResolveSeatError> {
+        Ok(((), plan_fields_with_posture(Some("ask"), "host")))
+    };
+    let base_two = vec![
+        SeatRequest::for_profile("claude"),
+        SeatRequest::for_profile("claude"),
+    ];
+    let base_one = vec![SeatRequest::for_profile("claude")];
+
+    let unused_input = build_launch_ctx_input(
+        &pass_chain,
+        LaunchCtxParams {
+            origin: &origin,
+            caller: None,
+            paths: LaunchCtxPaths::Settled {
+                checkout: &project_root,
+                worktree_name: None,
+            },
+            facts: scope,
+            fact_memo: None,
+            now,
+            context_override: None,
+            exclude_launch: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let mut unused_builder = SeatCtxBuilder::new(&unused_input, None, &base_one)
+        .unwrap()
+        .with_machine_host(make_host());
+    let ctx = unused_builder.seat_ctx(0, None, None, None);
+    let report = evaluate_seat(
+        &pass_chain,
+        "claude",
+        &base_one[0],
+        &ctx,
+        Some(unused_builder.facts_mut()),
+        resolve,
+    );
+    assert!(matches!(
+        report.result.unwrap(),
+        SeatEvalOutcome::Accepted { .. }
+    ));
+    assert_eq!(calls.get(), 0, "untouched chain must not run label census");
+
+    let attempt1_memo = Rc::new(RefCell::new(AttemptFactMemo::default()));
+    let tab0_input = build_launch_ctx_input(
+        &tag_chain,
+        LaunchCtxParams {
+            origin: &origin,
+            caller: None,
+            paths: LaunchCtxPaths::Settled {
+                checkout: &project_root,
+                worktree_name: None,
+            },
+            facts: scope,
+            fact_memo: Some(Rc::clone(&attempt1_memo)),
+            now,
+            context_override: None,
+            exclude_launch: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let mut tab0_builder = SeatCtxBuilder::new(&tab0_input, Some("duo"), &base_two)
+        .unwrap()
+        .with_machine_host(make_host());
+
+    let ctx0 = tab0_builder.seat_ctx(0, Some("lead"), None, None);
+    let report0 = evaluate_seat(
+        &tag_chain,
+        "lead",
+        &base_two[0],
+        &ctx0,
+        Some(tab0_builder.facts_mut()),
+        resolve,
+    );
+    let SeatEvalOutcome::Accepted {
+        plan_json, labels, ..
+    } = report0.result.unwrap()
+    else {
+        panic!("expected accepted seat 0");
+    };
+    assert_eq!(
+        report0.trace.as_ref().unwrap().logs[0].message,
+        "heavy=2 work=1 missing=0"
+    );
+    assert_eq!(calls.get(), 1);
+    tab0_builder.record_plan(0, plan_json, &labels);
+
+    counts.borrow_mut().insert("heavy".to_owned(), 99);
+
+    let ctx1 = tab0_builder.seat_ctx(1, Some("worker"), None, None);
+    let report1 = evaluate_seat(
+        &tag_chain,
+        "worker",
+        &base_two[1],
+        &ctx1,
+        Some(tab0_builder.facts_mut()),
+        resolve,
+    );
+    let SeatEvalOutcome::Accepted {
+        plan_json: plan1,
+        labels: labels1,
+        ..
+    } = report1.result.unwrap()
+    else {
+        panic!("expected accepted seat 1");
+    };
+    assert_eq!(
+        report1.trace.as_ref().unwrap().logs[0].message,
+        "heavy=3 work=1 missing=0"
+    );
+    assert_eq!(calls.get(), 1, "seat 1 must reuse attempt census");
+    tab0_builder.record_plan(1, plan1, &labels1);
+
+    let empty_seats_doc: serde_json::Map<String, Value> =
+        serde_json::from_str(r#"{"launch": {"seats": []}}"#).unwrap();
+    let empty_seats_override = ContextOverride::parse(&empty_seats_doc).unwrap();
+    let tab1_input = build_launch_ctx_input(
+        &tag_chain,
+        LaunchCtxParams {
+            origin: &origin,
+            caller: None,
+            paths: LaunchCtxPaths::Settled {
+                checkout: &project_root,
+                worktree_name: None,
+            },
+            facts: scope,
+            fact_memo: Some(Rc::clone(&attempt1_memo)),
+            now,
+            context_override: Some(&empty_seats_override),
+            exclude_launch: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let mut tab1_builder = SeatCtxBuilder::new(&tab1_input, Some("duo"), &base_one)
+        .unwrap()
+        .with_machine_host(make_host());
+    let tab1_ctx = tab1_builder.seat_ctx(0, Some("lead"), None, None);
+    assert_eq!(tab1_ctx["launch"]["seats"], json!([]));
+    let tab1_report = evaluate_seat(
+        &tag_chain,
+        "lead",
+        &base_one[0],
+        &tab1_ctx,
+        Some(tab1_builder.facts_mut()),
+        resolve,
+    );
+    assert!(matches!(
+        tab1_report.result.unwrap(),
+        SeatEvalOutcome::Accepted { .. }
+    ));
+    assert_eq!(
+        tab1_report.trace.as_ref().unwrap().logs[0].message,
+        "heavy=4 work=2 missing=0"
+    );
+    assert_eq!(
+        calls.get(),
+        1,
+        "second tab in the same attempt must reuse attempt census and keep intra-launch tally"
+    );
+
+    let attempt2_input = build_launch_ctx_input(
+        &tag_chain,
+        LaunchCtxParams {
+            origin: &origin,
+            caller: None,
+            paths: LaunchCtxPaths::Settled {
+                checkout: &project_root,
+                worktree_name: None,
+            },
+            facts: scope,
+            fact_memo: None,
+            now,
+            context_override: None,
+            exclude_launch: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let mut attempt2_builder = SeatCtxBuilder::new(&attempt2_input, None, &base_one)
+        .unwrap()
+        .with_machine_host(make_host());
+    let attempt2_ctx = attempt2_builder.seat_ctx(0, None, None, None);
+    let attempt2_report = evaluate_seat(
+        &tag_chain,
+        "claude",
+        &base_one[0],
+        &attempt2_ctx,
+        Some(attempt2_builder.facts_mut()),
+        resolve,
+    );
+    assert!(matches!(
+        attempt2_report.result.unwrap(),
+        SeatEvalOutcome::Accepted { .. }
+    ));
+    assert_eq!(
+        attempt2_report.trace.as_ref().unwrap().logs[0].message,
+        "heavy=99 work=1 missing=0"
+    );
+    assert_eq!(calls.get(), 2, "fresh attempt must refresh census");
+
+    let count_override_doc: serde_json::Map<String, Value> =
+        serde_json::from_str(r#"{"counts": {"heavy": 5}}"#).unwrap();
+    let count_override = ContextOverride::parse(&count_override_doc).unwrap();
+    let ov_input = build_launch_ctx_input(
+        &only_heavy_chain,
+        LaunchCtxParams {
+            origin: &origin,
+            caller: None,
+            paths: LaunchCtxPaths::Settled {
+                checkout: &project_root,
+                worktree_name: None,
+            },
+            facts: scope,
+            fact_memo: None,
+            now,
+            context_override: Some(&count_override),
+            exclude_launch: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let mut ov_builder = SeatCtxBuilder::new(&ov_input, None, &base_two)
+        .unwrap()
+        .with_machine_host(make_host());
+    let ov_ctx0 = ov_builder.seat_ctx(0, None, None, None);
+    let ov_report0 = evaluate_seat(
+        &only_heavy_chain,
+        "seat0",
+        &base_two[0],
+        &ov_ctx0,
+        Some(ov_builder.facts_mut()),
+        resolve,
+    );
+    let SeatEvalOutcome::Accepted {
+        plan_json: ov_plan0,
+        labels: ov_labels0,
+        ..
+    } = ov_report0.result.unwrap()
+    else {
+        panic!("expected accepted override seat 0");
+    };
+    assert_eq!(
+        ov_report0.trace.as_ref().unwrap().logs[0].message,
+        "heavy=5"
+    );
+    assert_eq!(
+        calls.get(),
+        2,
+        "overridden key must not trigger live label census"
+    );
+    ov_builder.record_plan(0, ov_plan0, &ov_labels0);
+
+    let ov_ctx1 = ov_builder.seat_ctx(1, None, None, None);
+    let ov_report1 = evaluate_seat(
+        &only_heavy_chain,
+        "seat1",
+        &base_two[1],
+        &ov_ctx1,
+        Some(ov_builder.facts_mut()),
+        resolve,
+    );
+    assert!(matches!(
+        ov_report1.result.unwrap(),
+        SeatEvalOutcome::Accepted { .. }
+    ));
+    assert_eq!(
+        ov_report1.trace.as_ref().unwrap().logs[0].message,
+        "heavy=6",
+        "intra-launch tally must still add on top of --context counts override"
+    );
+    assert_eq!(calls.get(), 2);
+
+    let ov_mixed = evaluate_seat(
+        &heavy_then_work_chain,
+        "seat1",
+        &base_two[1],
+        &ov_ctx1,
+        Some(ov_builder.facts_mut()),
+        resolve,
+    );
+    assert!(matches!(
+        ov_mixed.result.unwrap(),
+        SeatEvalOutcome::Accepted { .. }
+    ));
+    assert_eq!(
+        ov_mixed.trace.as_ref().unwrap().logs[0].message,
+        "heavy=6 work=1"
+    );
+    assert_eq!(
+        calls.get(),
+        3,
+        "non-overridden key must fall back to live label census"
+    );
+
+    let exclude_id = crate::ids::AgentSessionId::from("source-launch-42");
+    let exclude_input = build_launch_ctx_input(
+        &only_heavy_chain,
+        LaunchCtxParams {
+            origin: &origin,
+            caller: None,
+            paths: LaunchCtxPaths::Settled {
+                checkout: &project_root,
+                worktree_name: None,
+            },
+            facts: scope,
+            fact_memo: None,
+            now,
+            context_override: None,
+            exclude_launch: Some(&exclude_id),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let mut exclude_builder = SeatCtxBuilder::new(&exclude_input, None, &base_one)
+        .unwrap()
+        .with_machine_host(make_host());
+    let exclude_ctx = exclude_builder.seat_ctx(0, None, None, None);
+    let exclude_report = evaluate_seat(
+        &only_heavy_chain,
+        "claude",
+        &base_one[0],
+        &exclude_ctx,
+        Some(exclude_builder.facts_mut()),
+        resolve,
+    );
+    assert!(matches!(
+        exclude_report.result.unwrap(),
+        SeatEvalOutcome::Accepted { .. }
+    ));
+    assert_eq!(
+        seen_excludes.borrow().last(),
+        Some(&Some(exclude_id.clone()))
     );
 }
 
@@ -3129,6 +3668,11 @@ fn explain_layout_launch_runs_chain_with_context_overrides_and_writes_nothing() 
             runtime.ensure_dirs().unwrap();
             state.ensure_dirs().unwrap();
             state.bind_runtime_checkpoint(&runtime);
+            crate::workspace::record::write(
+                &state,
+                &crate::workspace::record::WorkspaceRecord::from_resolved(&workspace),
+            )
+            .unwrap();
 
             let work_home = install_claude_home(&env.home, "claude-work");
             let now = jiff::Timestamp::now();
@@ -3267,6 +3811,36 @@ fn explain_layout_launch_runs_chain_with_context_overrides_and_writes_nothing() 
                     return plan;
                 }
                 "#,
+            )
+            .unwrap();
+            std::fs::write(
+                mw_dir.join("count_branch.js"),
+                r#"
+                export default function (req, ctx, next) {
+                    const heavy = ctx.count("heavy");
+                    const liveOnly = ctx.count("live-only");
+                    log(`heavy=${heavy} liveOnly=${liveOnly}`);
+                    if (heavy === 2 && liveOnly === 1) {
+                        return next({ ...req, model: "haiku" });
+                    }
+                    return next({ ...req, model: "sonnet" });
+                }
+                "#,
+            )
+            .unwrap();
+            let explain_reservations = env.rimz_home.join("launch-reservations");
+            std::fs::create_dir_all(&explain_reservations).unwrap();
+            std::fs::write(
+                explain_reservations.join("live-only-seat.json"),
+                serde_json::to_vec(&json!({
+                    "version": 1,
+                    "seat_id": "live-only-seat",
+                    "workspace_id": workspace.workspace_id,
+                    "owner": { "pid": std::process::id() },
+                    "labels": ["live-only"],
+                    "created_ms": now_ms,
+                }))
+                .unwrap(),
             )
             .unwrap();
 
@@ -3644,6 +4218,107 @@ fn explain_layout_launch_runs_chain_with_context_overrides_and_writes_nothing() 
                     Some("haiku")
                 );
 
+                let count_machine = load_machine(&["count_branch"]);
+                let count_live = explain_layout_launch(ExplainLaunchRequest {
+                    workspace: &workspace,
+                    runtime: &runtime,
+                    state: &state,
+                    snapshot: None,
+                    machine: &count_machine,
+                    effective: &effective,
+                    seat: &base_seat,
+                    knobs: &knobs,
+                    scope: ProfileScope::Agents,
+                    budget: None,
+                    lane: None,
+                    embedded: EmbeddedAdmission::Inspect,
+                    agents: &[],
+                    context: None,
+                    now,
+                })
+                .expect("live count explain must succeed");
+                assert_eq!(
+                    count_live
+                        .layout
+                        .agent_cells()
+                        .next()
+                        .unwrap()
+                        .launch
+                        .model
+                        .as_deref(),
+                    Some("sonnet")
+                );
+                let count_live_trace = count_live.trace.expect("trace present");
+                assert_eq!(
+                    count_live_trace.facts,
+                    vec![
+                        FactKey::Count {
+                            key: "heavy".to_owned(),
+                        },
+                        FactKey::Count {
+                            key: "live-only".to_owned(),
+                        },
+                    ]
+                );
+
+                let counts_doc: serde_json::Map<String, Value> =
+                    serde_json::from_str(r#"{"counts": {"heavy": 2}}"#).unwrap();
+                let count_overridden = explain_layout_launch(ExplainLaunchRequest {
+                    workspace: &workspace,
+                    runtime: &runtime,
+                    state: &state,
+                    snapshot: None,
+                    machine: &count_machine,
+                    effective: &effective,
+                    seat: &base_seat,
+                    knobs: &knobs,
+                    scope: ProfileScope::Agents,
+                    budget: None,
+                    lane: None,
+                    embedded: EmbeddedAdmission::Inspect,
+                    agents: &[],
+                    context: Some(&counts_doc),
+                    now,
+                })
+                .expect("counts override explain must succeed");
+                assert_eq!(
+                    count_overridden
+                        .layout
+                        .agent_cells()
+                        .next()
+                        .unwrap()
+                        .launch
+                        .model
+                        .as_deref(),
+                    Some("haiku")
+                );
+
+                let bad_counts_doc: serde_json::Map<String, Value> =
+                    serde_json::from_str(r#"{"counts": {"heavy": -1}}"#).unwrap();
+                let bad_counts_err = explain_layout_launch(ExplainLaunchRequest {
+                    workspace: &workspace,
+                    runtime: &runtime,
+                    state: &state,
+                    snapshot: None,
+                    machine: &count_machine,
+                    effective: &effective,
+                    seat: &base_seat,
+                    knobs: &knobs,
+                    scope: ProfileScope::Agents,
+                    budget: None,
+                    lane: None,
+                    embedded: EmbeddedAdmission::Inspect,
+                    agents: &[],
+                    context: Some(&bad_counts_doc),
+                    now,
+                })
+                .err()
+                .expect("negative count must fail");
+                assert!(matches!(
+                    bad_counts_err,
+                    ExplainLaunchError::InvalidContext(_)
+                ));
+
                 let after = crate::testkit::read_only::snapshot_tree(&roots);
                 assert_eq!(before, after, "explain_layout_launch must write nothing");
                 assert!(
@@ -3817,6 +4492,7 @@ fn middleware_parses_exposed_timestamps_at_nanosecond_precision() {
                     .and_then(ContextOverride::now)
                     .unwrap_or(now),
                 context_override: active_override,
+                exclude_launch: None,
             },
         )
         .unwrap()

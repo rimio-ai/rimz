@@ -20451,3 +20451,183 @@ fn explain_context_document_flips_branches_and_refuses_invalid_documents() {
         .unwrap();
     assert_eq!(missing_file.status.code(), Some(2));
 }
+
+#[test]
+fn explain_context_counts_overrides_live_census_and_refuses_invalid_counts() {
+    let env = Env::new();
+    assert!(init_launch_repo(&env.project_root));
+    let rimz_home = env.rimz_home();
+    let mw_dir = rimz_home.join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude\ntools: []",
+        "Work.",
+    );
+    std::fs::write(
+        mw_dir.join("by_count.js"),
+        r#"
+        export default function (req, ctx, next) {
+            const heavy = ctx.count("heavy");
+            const liveOnly = ctx.count("live-only");
+            const resOnly = ctx.count("res-only");
+            log(`heavy=${heavy} liveOnly=${liveOnly} resOnly=${resOnly}`);
+            if (heavy === 2 && liveOnly === 1 && resOnly === 1) {
+                return next({ ...req, model: "haiku" });
+            }
+            return next({ ...req, model: "sonnet" });
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        rimz_home.join("config.toml"),
+        "[agents]\nisolation = \"host\"\n[middleware]\nlaunch = [\"by_count\"]\n",
+    )
+    .unwrap();
+
+    let workspace = env.resolve_workspace(&env.project_root);
+    env.store().record_workspace(&workspace).unwrap();
+    env.store()
+        .begin_agent_launch_batch(
+            &[rimz::store::writer::AgentLaunchRequest {
+                kind: AgentKind::new_unchecked("claude"),
+                login: rimz::store::writer::LaunchLogin::RoomDefault,
+                agent_id: rimz::ids::AgentSessionId::from("live-labeled-1"),
+                name: rimz::store::writer::AgentLaunchName::Explicit("live-one".to_owned()),
+                launch: LaunchParams {
+                    labels: ["live-only"].into_iter().map(str::to_owned).collect(),
+                    ..Default::default()
+                },
+                run_id: None,
+                prompt: None,
+            }],
+            rimz::store::writer::AgentLaunchScope {
+                session_name: workspace.session_name.clone(),
+                cwd: env.project_root.clone(),
+                branch: None,
+                description: None,
+            },
+        )
+        .unwrap();
+
+    let res_dir = rimz_home.join("launch-reservations");
+    std::fs::create_dir_all(&res_dir).unwrap();
+    std::fs::write(
+        res_dir.join("res-only-seat.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "seat_id": "res-only-seat",
+            "workspace_id": workspace.workspace_id,
+            "owner": { "pid": std::process::id() },
+            "labels": ["res-only"],
+            "created_ms": 1_700_000_000_000u64,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let live_text = String::from_utf8(
+        env.rimz()
+            .args(["agents", "explain", "worker"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap();
+    assert!(live_text.contains(r#"ctx.count("heavy")"#), "{live_text}");
+    assert!(
+        live_text.contains(r#"ctx.count("live-only")"#),
+        "{live_text}"
+    );
+    assert!(
+        live_text.contains(r#"ctx.count("res-only")"#),
+        "{live_text}"
+    );
+    assert!(
+        live_text.contains("heavy=0 liveOnly=1 resOnly=1"),
+        "{live_text}"
+    );
+
+    let live_json: serde_json::Value = serde_json::from_slice(
+        &env.rimz()
+            .args(["agents", "explain", "worker", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(live_json["model"], "sonnet");
+    assert_eq!(
+        live_json["middleware"]["facts"],
+        serde_json::json!([
+            { "kind": "count", "key": "heavy" },
+            { "kind": "count", "key": "live-only" },
+            { "kind": "count", "key": "res-only" },
+        ])
+    );
+
+    let overridden: serde_json::Value = serde_json::from_slice(
+        &env.rimz()
+            .args([
+                "agents",
+                "explain",
+                "worker",
+                "--json",
+                "--context",
+                r#"{"counts":{"heavy":2}}"#,
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(overridden["model"], "haiku");
+    assert_eq!(
+        overridden["middleware"]["facts"],
+        serde_json::json!([
+            { "kind": "count", "key": "heavy" },
+            { "kind": "count", "key": "live-only" },
+            { "kind": "count", "key": "res-only" },
+        ])
+    );
+
+    let unknown_key = env
+        .rimz()
+        .args(["agents", "explain", "worker", "--context", r#"{"bogus":1}"#])
+        .output()
+        .unwrap();
+    assert_eq!(unknown_key.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&unknown_key.stderr).contains("counts"),
+        "{}",
+        String::from_utf8_lossy(&unknown_key.stderr)
+    );
+
+    for bad in [
+        r#"{"counts":"bad"}"#,
+        r#"{"counts":{"":1}}"#,
+        r#"{"counts":{"heavy":-1}}"#,
+        r#"{"counts":{"heavy":1.5}}"#,
+        r#"{"counts":{"heavy":"2"}}"#,
+    ] {
+        let out = env
+            .rimz()
+            .args(["agents", "explain", "worker", "--context", bad])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit 2 for {bad}, got {:?}, stderr: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

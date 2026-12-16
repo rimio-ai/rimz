@@ -241,6 +241,9 @@ pub enum FactKey {
         provider: Option<String>,
         account: Option<String>,
     },
+    Count {
+        key: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -255,6 +258,9 @@ enum FactKeyWire {
         provider: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<String>,
+    },
+    Count {
+        key: String,
     },
 }
 
@@ -271,6 +277,7 @@ impl Serialize for FactKey {
                 provider: provider.clone(),
                 account: account.clone(),
             },
+            Self::Count { key } => FactKeyWire::Count { key: key.clone() },
         };
         wire.serialize(serializer)
     }
@@ -289,6 +296,7 @@ impl<'de> Deserialize<'de> for FactKey {
                 provider,
                 account,
             },
+            FactKeyWire::Count { key } => Self::Count { key },
         })
     }
 }
@@ -307,6 +315,7 @@ impl FactKey {
                         + provider.as_ref().map_or(0, String::len)
                         + account.as_ref().map_or(0, String::len)
                 }
+                Self::Count { key } => key.len(),
             }
     }
 }
@@ -323,7 +332,11 @@ impl FactReader for () {
     }
 
     fn read(&mut self, fact: &FactKey) -> Result<(FactKey, Value), String> {
-        Ok((fact.clone(), Value::Null))
+        let value = match fact {
+            FactKey::Count { .. } => Value::from(0u64),
+            FactKey::Property(_) | FactKey::Reading { .. } => Value::Null,
+        };
+        Ok((fact.clone(), value))
     }
 }
 
@@ -345,7 +358,7 @@ pub struct TraceMiddleware {
 
 const MAX_LABEL_KEY_BYTES: usize = 128;
 
-fn validate_label_key(key: &str) -> Result<(), String> {
+pub(crate) fn validate_label_key(key: &str) -> Result<(), String> {
     if key.is_empty() {
         return Err("label key must be non-empty".to_owned());
     }
