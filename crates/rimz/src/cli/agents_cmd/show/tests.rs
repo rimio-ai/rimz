@@ -1287,3 +1287,81 @@ fn hidden_system_messages_count_in_number_and_name_the_agent_by_its_target() {
         assert!(text.contains(line), "{text}");
     }
 }
+
+#[test]
+fn show_renders_labels_in_identity_and_json_only_when_non_empty() {
+    let now = jiff::Timestamp::from_second(200).unwrap();
+    let mut labeled = rimz::testkit::agent_state("claude", "labeled", now);
+    labeled.labels = ["heavy", "acct:work"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let labeled_entry = build_entry(
+        &Default::default(),
+        &labeled,
+        None,
+        None,
+        "@labeled".into(),
+        None,
+        now,
+        ReportOverrides::default(),
+    );
+    let labeled_text = strip(|w| render_identity_section(w, &labeled_entry, None, Some(&labeled)));
+    assert!(
+        labeled_text.contains("labels") && labeled_text.contains(r#""acct:work", "heavy""#),
+        "expected labels row in show identity:\n{labeled_text}"
+    );
+    let labeled_json = serde_json::to_value(&labeled_entry).unwrap();
+    assert_eq!(
+        labeled_json["labels"],
+        serde_json::json!(["acct:work", "heavy"])
+    );
+
+    let plain = rimz::testkit::agent_state("claude", "plain", now);
+    let plain_entry = build_entry(
+        &Default::default(),
+        &plain,
+        None,
+        None,
+        "@plain".into(),
+        None,
+        now,
+        ReportOverrides::default(),
+    );
+    let plain_text = strip(|w| render_identity_section(w, &plain_entry, None, Some(&plain)));
+    assert!(
+        !plain_text.contains("labels"),
+        "unlabeled agent must omit labels row:\n{plain_text}"
+    );
+    let plain_json = serde_json::to_value(&plain_entry).unwrap();
+    assert!(plain_json.get("labels").is_none(), "{plain_json:#}");
+}
+
+#[test]
+fn show_quotes_labels_so_commas_and_spaces_stay_distinct() {
+    let now = jiff::Timestamp::from_second(200).unwrap();
+    let render_with = |keys: &[&str]| {
+        let mut state = rimz::testkit::agent_state("claude", "labeled", now);
+        state.labels = keys.iter().map(|key| (*key).to_owned()).collect();
+        let entry = build_entry(
+            &Default::default(),
+            &state,
+            None,
+            None,
+            "@labeled".into(),
+            None,
+            now,
+            ReportOverrides::default(),
+        );
+        strip(|w| render_identity_section(w, &entry, None, Some(&state)))
+    };
+
+    let combined = render_with(&["a, b"]);
+    let separate = render_with(&["a", "b"]);
+    let spaces = render_with(&["   "]);
+
+    assert_ne!(combined, separate);
+    assert!(combined.contains(r#""a, b""#), "{combined}");
+    assert!(separate.contains(r#""a", "b""#), "{separate}");
+    assert!(spaces.contains(r#""   ""#), "{spaces}");
+}

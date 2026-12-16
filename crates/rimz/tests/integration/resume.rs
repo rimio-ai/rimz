@@ -6958,6 +6958,376 @@ mod agent_ref {
     }
 
     #[test]
+    fn middleware_labels_lifecycle_across_launch_visibility_resume_refill_molt_and_fork() {
+        let initial_labels: std::collections::BTreeSet<String> = ["acct:work", "heavy"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+
+        let launch_fixture = Fixture::new(LaunchParams::default(), false, None);
+        write_launch_middleware(
+            &launch_fixture.env,
+            "tag-only",
+            "export default (req, _ctx, next) => label(label(next(req), 'heavy'), 'acct:work');\n",
+        );
+        std::fs::write(
+            launch_fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['tag-only']\n",
+        )
+        .unwrap();
+        let launch_out = launch_fixture
+            .command_args(&["worker"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            launch_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&launch_out.stderr)
+        );
+        let launch_params = launch_fixture.request().identity.params;
+        assert_eq!(launch_params.labels, initial_labels);
+        assert!(launch_params.middleware.is_none());
+        assert!(
+            rimz::harness::assist_log::recent(&launch_fixture.env.rimz_home().join("logs"), None)
+                .is_empty()
+        );
+        assert!(
+            !launch_fixture
+                .env
+                .rimz_home()
+                .join("logs/middleware.log.jsonl")
+                .exists()
+        );
+
+        let publish_live_pane = |fixture: &Fixture| {
+            let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+            let runtime = fixture.env.runtime_paths();
+            runtime.ensure_dirs().unwrap();
+            let frame = rimz::sidebar::frame::assemble_frame(
+                vec![rimz::pane::PaneRef {
+                    pane_id: PaneId::from_parts(MuxName::Zellij, "terminal_2"),
+                    session_name: workspace.session_name.clone(),
+                    view_id: Some("1".to_owned()),
+                    view_kind: Some(rimz::ids::ViewKind::Tab),
+                    view_name: Some("room".to_owned()),
+                    title: None,
+                    is_floating: false,
+                    command: Some("claude".to_owned()),
+                    foreground_cmdline: None,
+                    spawn_command: None,
+                    cwd: Some(fixture.cwd.display().to_string()),
+                    pane_pid: None,
+                    pane_process_start: None,
+                    hosted_agent_kind: None,
+                    hosted_agent_process_start: None,
+                    resumed_session_id: None,
+                    elevated_agent: None,
+                    first_seen_at_ms: None,
+                }],
+                rimz::utils::time::unix_now_ms(),
+                &workspace.session_name,
+            );
+            rimz::disk::atomic::write_temp_then_rename_cache(&runtime.pane_frame_path(), &frame)
+                .unwrap();
+        };
+
+        let plain_live = Fixture::new(LaunchParams::default(), true, None);
+        publish_live_pane(&plain_live);
+        std::fs::write(
+            plain_live.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n",
+        )
+        .unwrap();
+        let plain_list_out = plain_live
+            .command_args(&["list", "--all", "--json"])
+            .bounded_output()
+            .unwrap();
+        assert!(plain_list_out.status.success());
+        let plain_list: serde_json::Value = serde_json::from_slice(&plain_list_out.stdout).unwrap();
+        assert_eq!(plain_list["agents"].as_array().unwrap().len(), 1);
+        assert!(plain_list["agents"][0].get("labels").is_none());
+        let plain_show_out = plain_live
+            .command_args(&["show", "@bright-otter"])
+            .bounded_output()
+            .unwrap();
+        assert!(plain_show_out.status.success());
+        assert!(!String::from_utf8_lossy(&plain_show_out.stdout).contains("labels"));
+        let plain_explain_out = plain_live
+            .command_args(&["explain", "@bright-otter", "--json"])
+            .bounded_output()
+            .unwrap();
+        assert!(plain_explain_out.status.success());
+        let plain_explain: serde_json::Value =
+            serde_json::from_slice(&plain_explain_out.stdout).unwrap();
+        assert!(plain_explain.get("labels").is_none());
+
+        let labeled_live = Fixture::new(
+            LaunchParams {
+                labels: initial_labels.clone(),
+                ..Default::default()
+            },
+            true,
+            None,
+        );
+        publish_live_pane(&labeled_live);
+        std::fs::write(
+            labeled_live.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n",
+        )
+        .unwrap();
+        let list_out = labeled_live
+            .command_args(&["list", "--all", "--json"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            list_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&list_out.stderr)
+        );
+        let list_json: serde_json::Value = serde_json::from_slice(&list_out.stdout).unwrap();
+        assert_eq!(list_json["agents"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            list_json["agents"][0]["labels"],
+            serde_json::json!(["acct:work", "heavy"])
+        );
+        assert!(list_json["agents"][0].get("middleware").is_none());
+
+        let show_text_out = labeled_live
+            .command_args(&["show", "@bright-otter"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            show_text_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&show_text_out.stderr)
+        );
+        let show_text = String::from_utf8_lossy(&show_text_out.stdout);
+        assert!(
+            show_text.contains("labels") && show_text.contains(r#""acct:work", "heavy""#),
+            "{show_text}"
+        );
+
+        let show_json_out = labeled_live
+            .command_args(&["show", "@bright-otter", "--json"])
+            .bounded_output()
+            .unwrap();
+        assert!(show_json_out.status.success());
+        let show_json: serde_json::Value = serde_json::from_slice(&show_json_out.stdout).unwrap();
+        assert_eq!(
+            show_json["agent"]["labels"],
+            serde_json::json!(["acct:work", "heavy"])
+        );
+
+        let explain_text_out = labeled_live
+            .command_args(&["explain", "@bright-otter"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            explain_text_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&explain_text_out.stderr)
+        );
+        let explain_text = String::from_utf8_lossy(&explain_text_out.stdout);
+        assert!(
+            explain_text.contains("labels") && explain_text.contains(r#""acct:work", "heavy""#),
+            "{explain_text}"
+        );
+        let explain_json_out = labeled_live
+            .command_args(&["explain", "@bright-otter", "--json"])
+            .bounded_output()
+            .unwrap();
+        assert!(explain_json_out.status.success());
+        let explain_json: serde_json::Value =
+            serde_json::from_slice(&explain_json_out.stdout).unwrap();
+        assert_eq!(
+            explain_json["labels"],
+            serde_json::json!(["acct:work", "heavy"])
+        );
+
+        write_launch_middleware(
+            &labeled_live.env,
+            "molt-retag",
+            "export default function (req, ctx, next) {\n\
+             const src = ctx.seat.source;\n\
+             if (!src || JSON.stringify(src.labels) !== JSON.stringify(['acct:work', 'heavy'])) {\n\
+               return reject('unexpected molt source labels: ' + JSON.stringify(src));\n\
+             }\n\
+             return label(next(req), 'molted');\n\
+             }\n",
+        );
+        std::fs::write(
+            labeled_live.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['molt-retag']\n",
+        )
+        .unwrap();
+        let molt_out = labeled_live
+            .command_args(&["molt", "--model", "claude-sonnet-4-6", "retag"])
+            .env("RIMZ_AGENT_KIND", "claude")
+            .env("RIMZ_AGENT_ID", "saved-launch")
+            .bounded_output()
+            .unwrap();
+        assert!(
+            molt_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&molt_out.stderr)
+        );
+        let molt_rows = labeled_live.env.store().audit_rows().unwrap();
+        let molt_replacement = molt_rows
+            .iter()
+            .find(|row| row.launch_id.as_deref() == Some("saved-launch") && row.epoch == 1)
+            .expect("override molt replacement row");
+        assert_eq!(
+            molt_replacement.labels,
+            ["molted"].into_iter().map(str::to_owned).collect()
+        );
+        assert!(molt_replacement.middleware.is_none());
+        assert!(
+            !rimz::harness::assist_log::recent(&labeled_live.env.rimz_home().join("logs"), None)
+                .iter()
+                .any(|entry| matches!(
+                    entry.assist,
+                    rimz::harness::assist_log::Assist::MiddlewareChange { .. }
+                ))
+        );
+
+        let closed_labeled = Fixture::new(
+            LaunchParams {
+                labels: initial_labels.clone(),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        let closed_cfg = closed_labeled.env.rimz_home().join("config.toml");
+        std::fs::write(&closed_cfg, "[agents]\nisolation = 'host'\n").unwrap();
+        let resume_out = closed_labeled.output("@bright-otter");
+        assert!(
+            resume_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&resume_out.stderr)
+        );
+        assert_eq!(
+            closed_labeled.request().identity.params.labels,
+            initial_labels
+        );
+
+        write_launch_middleware(
+            &closed_labeled.env,
+            "fork-drop",
+            "export default function (req, ctx, next) {\n\
+             const src = ctx.seat.source;\n\
+             if (!src || JSON.stringify(src.labels) !== JSON.stringify(['acct:work', 'heavy'])) {\n\
+               return reject('unexpected fork source labels: ' + JSON.stringify(src));\n\
+             }\n\
+             return next(req);\n\
+             }\n",
+        );
+        std::fs::write(
+            &closed_cfg,
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['fork-drop']\n",
+        )
+        .unwrap();
+        let fork_drop_out = closed_labeled
+            .command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin-drop"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            fork_drop_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&fork_drop_out.stderr)
+        );
+        assert!(closed_labeled.request().identity.params.labels.is_empty());
+
+        write_launch_middleware(
+            &closed_labeled.env,
+            "fork-retag",
+            "export default function (req, ctx, next) {\n\
+             const src = ctx.seat.source;\n\
+             if (!src || JSON.stringify(src.labels) !== JSON.stringify(['acct:work', 'heavy'])) {\n\
+               return reject('unexpected fork source labels: ' + JSON.stringify(src));\n\
+             }\n\
+             return label(next(req), 'forked');\n\
+             }\n",
+        );
+        std::fs::write(
+            &closed_cfg,
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['fork-retag']\n",
+        )
+        .unwrap();
+        let fork_retag_out = closed_labeled
+            .command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin-retag"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            fork_retag_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&fork_retag_out.stderr)
+        );
+        let fork_retag_params = closed_labeled.request().identity.params;
+        assert_eq!(
+            fork_retag_params.labels,
+            ["forked"].into_iter().map(str::to_owned).collect()
+        );
+        assert!(fork_retag_params.middleware.is_none());
+        assert!(
+            rimz::harness::assist_log::recent(&closed_labeled.env.rimz_home().join("logs"), None)
+                .is_empty()
+        );
+
+        let refill_fixture = Fixture::new(
+            LaunchParams {
+                team: Some("pair".into()),
+                role: Some("planner".into()),
+                labels: initial_labels.clone(),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        write_definition(
+            &refill_fixture.env,
+            "teams",
+            "pair",
+            "description: Pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - {role: planner, profile: worker, owns: [Plan]}\n  - {role: coder, profile: worker, owns: [Build]}",
+            "Pair.",
+        );
+        write_launch_middleware(
+            &refill_fixture.env,
+            "refill-tag",
+            "export default (req, _ctx, next) => label(next(req), 'refilled');\n",
+        );
+        std::fs::write(
+            refill_fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['refill-tag']\n",
+        )
+        .unwrap();
+        let refill_out = refill_fixture
+            .command_args(&["pair", "--continue"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            refill_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&refill_out.stderr)
+        );
+        let refill_requests = all_exec_requests(&refill_fixture.trace());
+        let planner = refill_requests
+            .iter()
+            .find(|req| req.identity.params.role.as_deref() == Some("planner"))
+            .expect("recorded planner seat");
+        let coder = refill_requests
+            .iter()
+            .find(|req| req.identity.params.role.as_deref() == Some("coder"))
+            .expect("refilled coder seat");
+        assert_eq!(planner.identity.params.labels, initial_labels);
+        assert_eq!(
+            coder.identity.params.labels,
+            ["refilled"].into_iter().map(str::to_owned).collect()
+        );
+        assert!(coder.identity.params.middleware.is_none());
+    }
+
+    #[test]
     fn lane_resume_non_fresh_ignores_unresolved_caller_env() {
         let fixture = Fixture::new(LaunchParams::default(), false, None);
         for args in [&["resume"][..], &["resume", "saved"][..]] {

@@ -992,6 +992,8 @@ struct ExplainReport<'a> {
     auto_compact: Option<u64>,
     auto_compact_source: Option<String>,
     budget: Option<&'a str>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    labels: &'a BTreeSet<String>,
     grant: GrantReport<'a>,
     skills: SkillsReport<'a>,
     program: &'a str,
@@ -1340,6 +1342,7 @@ impl<'a> ExplainReport<'a> {
                 .map_or(&[], |stamp| stamp.unbuildable.as_slice()),
             tier_stamp: params.tier.as_deref(),
             budget: params.budget.as_deref(),
+            labels: &params.labels,
             grant: GrantReport {
                 tools: request
                     .tools
@@ -1588,7 +1591,10 @@ fn write_prompt(prompt: &PromptReport<'_>, output: &mut impl Write) -> std::io::
 }
 
 fn render_explain(report: &ExplainReport<'_>) -> Result<()> {
-    let mut output = render::out();
+    write_explain(report, &mut render::out())
+}
+
+fn write_explain(report: &ExplainReport<'_>, output: &mut impl Write) -> Result<()> {
     writeln!(output, "Plan")?;
     let mut plan = render::KeyVals::new().indent(2);
     plan.push(
@@ -1687,6 +1693,9 @@ fn render_explain(report: &ExplainReport<'_>) -> Result<()> {
         }
     }
     plan.push("budget", render::cell(report.budget.unwrap_or("no cap")));
+    if !report.labels.is_empty() {
+        plan.push("labels", render::cell(super::format_labels(report.labels)));
+    }
     plan.push(
         "overrides",
         render::cell(if report.overrides.is_empty() {
@@ -1695,9 +1704,9 @@ fn render_explain(report: &ExplainReport<'_>) -> Result<()> {
             report.overrides.join(", ")
         }),
     );
-    plan.render(&mut output)?;
+    plan.render(output)?;
     if let Some(trace) = report.middleware {
-        write_middleware_trace(trace, true, &mut output)?;
+        write_middleware_trace(trace, true, output)?;
     }
     writeln!(output, "\nCommand")?;
     let mut command = render::KeyVals::new().indent(2);
@@ -1713,7 +1722,7 @@ fn render_explain(report: &ExplainReport<'_>) -> Result<()> {
         "via login shell",
         report.argv.iter().map(|arg| vec![render::cell(arg)]),
     );
-    command.render(&mut output)?;
+    command.render(output)?;
     writeln!(output, "\nEnvironment")?;
     for (key, value) in &report.env {
         writeln!(output, "  {key}={value}")?;
@@ -1725,7 +1734,7 @@ fn render_explain(report: &ExplainReport<'_>) -> Result<()> {
             report.unset.iter().cloned().collect::<Vec<_>>().join(", ")
         )?;
     }
-    write_grant(&report.grant, &mut output)?;
+    write_grant(&report.grant, output)?;
     writeln!(output, "\nSkills")?;
     writeln!(
         output,
@@ -1825,7 +1834,7 @@ fn render_explain(report: &ExplainReport<'_>) -> Result<()> {
                 render::cell(target.display().to_string()),
             ]);
         }
-        mounts.render(&mut output)?;
+        mounts.render(output)?;
         for (key, pin) in &sandbox.pins {
             match pin {
                 EnvPin::Set(value) => writeln!(output, "  pin: {key}={value}")?,
@@ -2047,6 +2056,10 @@ fn format_trace_plan(plan: &rimz::harness::middleware::TracePlan) -> String {
         let notes = serde_json::to_string(&plan.notes).unwrap_or_else(|_| "[]".to_owned());
         parts.push(format!("notes: {notes}"));
     }
+    if !plan.labels.is_empty() {
+        let labels = serde_json::to_string(&plan.labels).unwrap_or_else(|_| "[]".to_owned());
+        parts.push(format!("labels: {labels}"));
+    }
     format!("plan: {} ({})", fields.kind, parts.join(", "))
 }
 
@@ -2222,5 +2235,129 @@ mod tests {
             bytes,
             b"base\n\nfragment\n\n\n<system_reminder>\nmodel\n</system_reminder>"
         );
+    }
+
+    #[test]
+    fn format_trace_plan_includes_labels_only_when_non_empty() {
+        let fields = rimz::harness::middleware::PlanFields {
+            kind: "claude".to_owned(),
+            harness: "claude".to_owned(),
+            model: Some("sonnet".to_owned()),
+            tier: None,
+            account: "default".to_owned(),
+            mode: Some("ask".to_owned()),
+            isolation: "host".to_owned(),
+            budget: None,
+            readiness: rimz::harness::middleware::PlanReadiness::Yes,
+            passes: Vec::new(),
+            read_at: None,
+        };
+        let plain = rimz::harness::middleware::TracePlan {
+            request: rimz::harness::seat::SeatRequest::for_profile("worker"),
+            fields: fields.clone(),
+            notes: Vec::new(),
+            labels: BTreeSet::new(),
+        };
+        assert!(!format_trace_plan(&plain).contains("labels:"));
+
+        let labeled = rimz::harness::middleware::TracePlan {
+            request: rimz::harness::seat::SeatRequest::for_profile("worker"),
+            fields,
+            notes: Vec::new(),
+            labels: ["heavy", "acct:work"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        };
+        let rendered = format_trace_plan(&labeled);
+        assert!(
+            rendered.contains(r#"labels: ["acct:work","heavy"]"#),
+            "expected labels in trace plan: {rendered}"
+        );
+    }
+
+    #[test]
+    fn explain_quotes_labels_so_commas_and_spaces_stay_distinct() {
+        let kind = rimz::ids::AgentKind::new_unchecked("claude");
+        let empty = BTreeSet::new();
+        let render_with = |keys: &[&str]| {
+            let labels: BTreeSet<String> = keys.iter().map(|key| (*key).to_owned()).collect();
+            let report = ExplainReport {
+                isolation: Isolation::Host,
+                isolation_source: "machine policy".to_owned(),
+                target: "worker",
+                kind: &kind,
+                action: "launch",
+                action_note: None,
+                account: "claude@default".to_owned(),
+                name: None,
+                launch_id: None,
+                cwd: Path::new("/repo"),
+                profile: None,
+                overrides: Vec::new(),
+                mode: None,
+                model: None,
+                tier: None,
+                tier_skipped: &[],
+                tier_unbuildable: &[],
+                tier_stamp: None,
+                effort: None,
+                effort_source: None,
+                fast: None,
+                fast_source: None,
+                code_mode: None,
+                code_mode_source: None,
+                auto_compact: None,
+                auto_compact_source: None,
+                budget: None,
+                labels: &labels,
+                grant: GrantReport {
+                    tools: None,
+                    rimz_capabilities: Vec::new(),
+                    subagents: None,
+                    cannot_delegate: false,
+                    allowed_tools: None,
+                },
+                skills: SkillsReport {
+                    callable: None,
+                    hidden: &[],
+                    no_skill_tool: false,
+                    grant: false,
+                    applied: false,
+                    host: None,
+                },
+                program: "claude",
+                provider_argv: Vec::new(),
+                argv: Vec::new(),
+                env: BTreeMap::new(),
+                unset: &empty,
+                redacted_keys: &empty,
+                prompt: PromptReport {
+                    sources: Vec::new(),
+                    composed: None,
+                    channel: None,
+                    artifact: None,
+                    reminder: None,
+                    reminder_channel: None,
+                    reminder_delivered: false,
+                },
+                sandbox: None,
+                skill_links: None,
+                middleware: None,
+                warnings: Vec::new(),
+            };
+            let mut stream = anstream::StripStream::new(Vec::new());
+            write_explain(&report, &mut stream).unwrap();
+            String::from_utf8(stream.into_inner()).unwrap()
+        };
+
+        let combined = render_with(&["a, b"]);
+        let separate = render_with(&["a", "b"]);
+        let spaces = render_with(&["   "]);
+
+        assert_ne!(combined, separate);
+        assert!(combined.contains(r#""a, b""#), "{combined}");
+        assert!(separate.contains(r#""a", "b""#), "{separate}");
+        assert!(spaces.contains(r#""   ""#), "{spaces}");
     }
 }

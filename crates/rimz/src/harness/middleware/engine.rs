@@ -25,7 +25,7 @@ use super::{
     AcceptedPlan, Chain, ChainError, EntrySpec, EvalOutcome, EvalTrace, Evaluation, FactKey,
     FactReader, HoldOutcome, Limits, LogEntry, MiddlewareChange, NextCallTrace, PlanFields,
     PlanPassReason, RefusalOutcome, RejectOutcome, RequestField, ResolvedPlan, TraceOutcome,
-    TracePlan, build_plan_json, changed_fields,
+    TracePlan, build_plan_json, changed_fields, validate_label_key,
 };
 use crate::harness::seat::{SeatRequest, normalized_preset_value};
 use crate::harness::workflow_script::heap::Heap;
@@ -60,6 +60,7 @@ enum JsRunOutcome {
         request: SeatRequest,
         fields: Box<PlanFields>,
         notes: Vec<String>,
+        labels: BTreeSet<String>,
     },
     Reject(RejectOutcome),
     Hold(HoldOutcome),
@@ -89,6 +90,7 @@ struct PendingNextCall {
     outcome: Option<TraceOutcome>,
 }
 
+#[derive(Clone)]
 struct StoredPlan {
     owner_inv_id: u64,
     origin_next_call: u64,
@@ -96,6 +98,15 @@ struct StoredPlan {
     request: SeatRequest,
     fields: Box<PlanFields>,
     notes: Vec<String>,
+    labels: BTreeSet<String>,
+}
+
+impl StoredPlan {
+    fn heap_bytes(&self) -> usize {
+        let notes_bytes: usize = self.notes.iter().map(String::len).sum();
+        let labels_bytes: usize = self.labels.iter().map(String::len).sum();
+        std::mem::size_of::<Self>() + notes_bytes + labels_bytes
+    }
 }
 
 enum LatchedOutcome {
@@ -327,6 +338,7 @@ where
                             request: base.clone(),
                             fields: fields.clone(),
                             notes: Vec::new(),
+                            labels: BTreeSet::new(),
                         }),
                     },
                     logs: Vec::new(),
@@ -338,6 +350,7 @@ where
                         request: base.clone(),
                         fields,
                         notes: Vec::new(),
+                        labels: BTreeSet::new(),
                     }))),
                     trace,
                 }
@@ -473,6 +486,7 @@ where
             request,
             fields,
             notes,
+            labels,
         } => {
             let Some(handle) = handles.get_mut(handle_id).and_then(Option::take) else {
                 let err = fallback_chain_error(
@@ -491,6 +505,7 @@ where
                     request,
                     fields: *fields,
                     notes,
+                    labels,
                 }))),
                 trace,
             }
@@ -729,6 +744,7 @@ fn trace_outcome_heap_bytes(outcome: &TraceOutcome) -> usize {
                     + seat_request_heap_bytes(&plan.request)
                     + plan_fields_heap_bytes(&plan.fields)
                     + plan.notes.iter().map(String::len).sum::<usize>()
+                    + plan.labels.iter().map(String::len).sum::<usize>()
             }
             TraceOutcome::Reject {
                 stem,
@@ -1055,6 +1071,122 @@ fn read_fact_js<'js>(
         obj.set("provider", provider)?;
         obj.set("account", account)?;
     }
+    Ok(obj)
+}
+
+struct PlanDeriveCall {
+    inv_id: u64,
+    plan_id: u64,
+    helper: &'static str,
+    foreign_action: &'static str,
+}
+
+fn derive_plan_js<'js, F>(
+    ctx: &Ctx<'js>,
+    state: &Rc<RefCell<EvalState>>,
+    heap: &Rc<Heap>,
+    interrupted: &Rc<Cell<bool>>,
+    call: PlanDeriveCall,
+    mutate: F,
+) -> rquickjs::Result<Object<'js>>
+where
+    F: FnOnce(&mut StoredPlan) -> Result<(), String>,
+{
+    let (plan_json, updated) = {
+        let mut held = state.borrow_mut();
+        if held.fault.is_some()
+            || record_cap_if_hit(&mut held, heap, interrupted, Some(call.inv_id))
+        {
+            return status_simple(ctx, "fault");
+        }
+        let Some(existing) = held.plans.get(&call.plan_id) else {
+            let (stem, file) = held.target_for_invocation(call.inv_id);
+            held.fault.get_or_insert(ChainError {
+                stem,
+                file,
+                location: None,
+                message: format!("`{}` expects a plan returned by `next`", call.helper),
+            });
+            return status_simple(ctx, "fault");
+        };
+        if existing.owner_inv_id != call.inv_id {
+            let (stem, file) = held.target_for_invocation(call.inv_id);
+            held.fault.get_or_insert(ChainError {
+                stem,
+                file,
+                location: None,
+                message: format!(
+                    "`{}` cannot {} a plan from another invocation",
+                    call.helper, call.foreign_action
+                ),
+            });
+            return status_simple(ctx, "fault");
+        }
+        let mut updated = existing.clone();
+        if let Err(message) = mutate(&mut updated) {
+            let obj = Object::new(ctx.clone())?;
+            obj.set("status", "type_error")?;
+            obj.set("message", message)?;
+            return Ok(obj);
+        }
+        if !heap.hold(updated.heap_bytes()) {
+            record_cap_if_hit(&mut held, heap, interrupted, Some(call.inv_id));
+            return status_simple(ctx, "fault");
+        }
+        let plan_json = match build_plan_json(
+            &updated.request,
+            &updated.fields,
+            &updated.notes,
+            &updated.labels,
+        ) {
+            Ok(val) => val,
+            Err(err) => {
+                let (stem, file) = held.target_for_invocation(call.inv_id);
+                held.fault.get_or_insert(ChainError {
+                    stem,
+                    file,
+                    location: None,
+                    message: format!("failed to build plan object: {err}"),
+                });
+                return status_simple(ctx, "fault");
+            }
+        };
+        (plan_json, updated)
+    };
+
+    let plan_js = match json_value(ctx, Some(&plan_json)).catch(ctx) {
+        Ok(js) => js,
+        Err(caught) => {
+            let mut held = state.borrow_mut();
+            if record_cap_if_hit(&mut held, heap, interrupted, Some(call.inv_id)) {
+                return status_simple(ctx, "fault");
+            }
+            let display = held.display.clone();
+            let (stem, file) = held.target_for_invocation(call.inv_id);
+            drop(held);
+            let (message, location) = extract_caught(ctx, caught, &display, heap);
+            state.borrow_mut().fault.get_or_insert(ChainError {
+                stem,
+                file,
+                location,
+                message,
+            });
+            return status_simple(ctx, "fault");
+        }
+    };
+
+    let new_plan_id = {
+        let mut held = state.borrow_mut();
+        held.next_plan_id += 1;
+        let id = held.next_plan_id;
+        held.plans.insert(id, updated);
+        id
+    };
+
+    let obj = Object::new(ctx.clone())?;
+    obj.set("status", "ok")?;
+    obj.set("planId", new_plan_id)?;
+    obj.set("plan", plan_js)?;
     Ok(obj)
 }
 
@@ -1454,36 +1586,36 @@ fn install_eval_prelude<'js>(
                         });
                         return status_simple(&ctx, "fault");
                     };
-                    let notes_bytes: usize = inner.notes.iter().map(String::len).sum();
                     let trace_outcome = TraceOutcome::Plan {
                         plan: Box::new(TracePlan {
                             request: inner.request.clone(),
                             fields: (*inner.fields).clone(),
                             notes: inner.notes.clone(),
+                            labels: inner.labels.clone(),
                         }),
                     };
-                    if !heap.hold(
-                        std::mem::size_of::<StoredPlan>()
-                            + notes_bytes
-                            + trace_outcome_heap_bytes(&trace_outcome),
-                    ) {
+                    if !heap.hold(inner.heap_bytes() + trace_outcome_heap_bytes(&trace_outcome)) {
                         record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id));
                         return status_simple(&ctx, "fault");
                     }
-                    let plan_json =
-                        match build_plan_json(&inner.request, &inner.fields, &inner.notes) {
-                            Ok(val) => val,
-                            Err(err) => {
-                                let (stem, file) = held.target_for_invocation(inv_id);
-                                held.fault.get_or_insert(ChainError {
-                                    stem,
-                                    file,
-                                    location: None,
-                                    message: format!("failed to build plan object: {err}"),
-                                });
-                                return status_simple(&ctx, "fault");
-                            }
-                        };
+                    let plan_json = match build_plan_json(
+                        &inner.request,
+                        &inner.fields,
+                        &inner.notes,
+                        &inner.labels,
+                    ) {
+                        Ok(val) => val,
+                        Err(err) => {
+                            let (stem, file) = held.target_for_invocation(inv_id);
+                            held.fault.get_or_insert(ChainError {
+                                stem,
+                                file,
+                                location: None,
+                                message: format!("failed to build plan object: {err}"),
+                            });
+                            return status_simple(&ctx, "fault");
+                        }
+                    };
                     (
                         plan_json,
                         StoredPlan {
@@ -1493,6 +1625,7 @@ fn install_eval_prelude<'js>(
                             request: inner.request.clone(),
                             fields: inner.fields.clone(),
                             notes: inner.notes.clone(),
+                            labels: inner.labels.clone(),
                         },
                         trace_outcome,
                     )
@@ -1646,7 +1779,8 @@ fn install_eval_prelude<'js>(
                     status_simple(&ctx, "latched")
                 }
                 HostReply::Plan { handle_id, fields } => {
-                    let plan_json = match build_plan_json(&req, &fields, &[]) {
+                    let empty_labels = BTreeSet::new();
+                    let plan_json = match build_plan_json(&req, &fields, &[], &empty_labels) {
                         Ok(val) => val,
                         Err(err) => {
                             let mut held = state.borrow_mut();
@@ -1665,6 +1799,7 @@ fn install_eval_prelude<'js>(
                             request: req.clone(),
                             fields: (*fields).clone(),
                             notes: Vec::new(),
+                            labels: BTreeSet::new(),
                         }),
                     };
                     if !heap.hold(
@@ -1721,6 +1856,7 @@ fn install_eval_prelude<'js>(
                                 request: req,
                                 fields,
                                 notes: Vec::new(),
+                                labels: BTreeSet::new(),
                             },
                         );
                         id
@@ -1798,102 +1934,50 @@ fn install_eval_prelude<'js>(
         Function::new(
             ctx.clone(),
             move |ctx: Ctx<'js>, inv_id: u64, plan_id: u64, text: String| {
-                let (plan_json, updated) = {
-                    let mut held = state.borrow_mut();
-                    if held.fault.is_some()
-                        || record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id))
-                    {
-                        return status_simple(&ctx, "fault");
-                    }
-                    let Some(existing) = held.plans.get(&plan_id) else {
-                        let (stem, file) = held.target_for_invocation(inv_id);
-                        held.fault.get_or_insert(ChainError {
-                            stem,
-                            file,
-                            location: None,
-                            message: "`note` expects a plan returned by `next`".to_owned(),
-                        });
-                        return status_simple(&ctx, "fault");
-                    };
-                    if existing.owner_inv_id != inv_id {
-                        let (stem, file) = held.target_for_invocation(inv_id);
-                        held.fault.get_or_insert(ChainError {
-                            stem,
-                            file,
-                            location: None,
-                            message: "`note` cannot annotate a plan from another invocation"
-                                .to_owned(),
-                        });
-                        return status_simple(&ctx, "fault");
-                    }
-                    let mut notes = existing.notes.clone();
-                    notes.push(text);
-                    let notes_bytes: usize = notes.iter().map(String::len).sum();
-                    if !heap.hold(std::mem::size_of::<StoredPlan>() + notes_bytes) {
-                        record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id));
-                        return status_simple(&ctx, "fault");
-                    }
-                    let plan_json =
-                        match build_plan_json(&existing.request, &existing.fields, &notes) {
-                            Ok(val) => val,
-                            Err(err) => {
-                                let (stem, file) = held.target_for_invocation(inv_id);
-                                held.fault.get_or_insert(ChainError {
-                                    stem,
-                                    file,
-                                    location: None,
-                                    message: format!("failed to build plan object: {err}"),
-                                });
-                                return status_simple(&ctx, "fault");
-                            }
-                        };
-                    (
-                        plan_json,
-                        StoredPlan {
-                            owner_inv_id: inv_id,
-                            origin_next_call: existing.origin_next_call,
-                            handle_id: existing.handle_id,
-                            request: existing.request.clone(),
-                            fields: existing.fields.clone(),
-                            notes,
-                        },
-                    )
-                };
+                derive_plan_js(
+                    &ctx,
+                    &state,
+                    &heap,
+                    &interrupted,
+                    PlanDeriveCall {
+                        inv_id,
+                        plan_id,
+                        helper: "note",
+                        foreign_action: "annotate",
+                    },
+                    |plan| {
+                        plan.notes.push(text);
+                        Ok(())
+                    },
+                )
+            },
+        )?
+    })?;
 
-                let plan_js = match json_value(&ctx, Some(&plan_json)).catch(&ctx) {
-                    Ok(js) => js,
-                    Err(caught) => {
-                        let mut held = state.borrow_mut();
-                        if record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id)) {
-                            return status_simple(&ctx, "fault");
-                        }
-                        let display = held.display.clone();
-                        let (stem, file) = held.target_for_invocation(inv_id);
-                        drop(held);
-                        let (message, location) = extract_caught(&ctx, caught, &display, &heap);
-                        state.borrow_mut().fault.get_or_insert(ChainError {
-                            stem,
-                            file,
-                            location,
-                            message,
-                        });
-                        return status_simple(&ctx, "fault");
-                    }
-                };
-
-                let new_plan_id = {
-                    let mut held = state.borrow_mut();
-                    held.next_plan_id += 1;
-                    let id = held.next_plan_id;
-                    held.plans.insert(id, updated);
-                    id
-                };
-
-                let obj = Object::new(ctx)?;
-                obj.set("status", "ok")?;
-                obj.set("planId", new_plan_id)?;
-                obj.set("plan", plan_js)?;
-                Ok(obj)
+    host.set("addLabel", {
+        let state = Rc::clone(state);
+        let heap = Rc::clone(heap);
+        let interrupted = Rc::clone(interrupted);
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, inv_id: u64, plan_id: u64, key: String| {
+                derive_plan_js(
+                    &ctx,
+                    &state,
+                    &heap,
+                    &interrupted,
+                    PlanDeriveCall {
+                        inv_id,
+                        plan_id,
+                        helper: "label",
+                        foreign_action: "label",
+                    },
+                    |plan| {
+                        validate_label_key(&key)?;
+                        plan.labels.insert(key);
+                        Ok(())
+                    },
+                )
             },
         )?
     })?;
@@ -2638,6 +2722,7 @@ fn run_worker(
                     request: plan.request.clone(),
                     fields: (*plan.fields).clone(),
                     notes: plan.notes.clone(),
+                    labels: plan.labels.clone(),
                 }),
             };
             let trace = build_eval_trace(
@@ -2654,6 +2739,7 @@ fn run_worker(
                     request: plan.request,
                     fields: plan.fields,
                     notes: plan.notes,
+                    labels: plan.labels,
                 }),
                 trace,
             }

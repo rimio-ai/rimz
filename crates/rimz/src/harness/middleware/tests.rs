@@ -2840,3 +2840,304 @@ fn trace_json_round_trips_all_variants_and_omits_ctx_prompt_and_handle() {
     assert_eq!(json_val["logs"][0]["next_call"], Value::Null);
     assert_eq!(json_val["logs"][0]["returned"], true);
 }
+
+#[test]
+fn validate_label_key_enforces_non_empty_no_control_chars_and_utf8_byte_cap() {
+    assert!(validate_label_key("heavy").is_ok());
+    assert!(validate_label_key("acct:work").is_ok());
+    assert!(validate_label_key(" has spaces ").is_ok());
+    assert!(validate_label_key(&"a".repeat(128)).is_ok());
+    assert!(validate_label_key(&"é".repeat(64)).is_ok());
+
+    for bad in [
+        "",
+        "\0",
+        "bad\nkey",
+        "bad\tkey",
+        "bad\x7fkey",
+        "bad\u{0085}key",
+        "bad\u{009f}key",
+    ] {
+        assert!(
+            validate_label_key(bad).is_err(),
+            "expected invalid label key {bad:?} to fail"
+        );
+    }
+    assert!(validate_label_key(&"a".repeat(129)).is_err());
+    assert!(validate_label_key(&"é".repeat(65)).is_err());
+}
+
+#[test]
+fn label_helper_builds_frozen_sorted_unique_labels_across_layers_and_drops_discarded_candidates() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "outer.js",
+        r#"
+        export default function (req, ctx, next) {
+            const dropped = label(next({ ...req, model: "sonnet" }), "dropped-only");
+            if (!Array.isArray(dropped.labels) || !Object.isFrozen(dropped.labels)) {
+                throw new Error("dropped.labels must be a frozen array");
+            }
+            const inner = next(req);
+            if (JSON.stringify(inner.labels) !== JSON.stringify(["acct:work", "heavy"])) {
+                throw new Error("outer must see inner sorted unique labels: " + JSON.stringify(inner.labels));
+            }
+            const withNote = note(inner, "kept note");
+            if (JSON.stringify(withNote.labels) !== JSON.stringify(["acct:work", "heavy"])) {
+                throw new Error("note must preserve labels: " + JSON.stringify(withNote.labels));
+            }
+            const labeled = label(label(withNote, "beta"), "heavy");
+            if (inner.labels.length !== 2) {
+                throw new Error("label must not mutate original plan");
+            }
+            if (!Object.isFrozen(labeled) || !Object.isFrozen(labeled.labels)) {
+                throw new Error("labeled plan and labels array must be frozen");
+            }
+            if (JSON.stringify(labeled.labels) !== JSON.stringify(["acct:work", "beta", "heavy"])) {
+                throw new Error("unexpected outer labels: " + JSON.stringify(labeled.labels));
+            }
+            if (JSON.stringify(labeled.notes) !== JSON.stringify(["kept note"])) {
+                throw new Error("label must preserve notes: " + JSON.stringify(labeled.notes));
+            }
+            return labeled;
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "inner.js",
+        r#"
+        export default function (req, ctx, next) {
+            const base = next(req);
+            if (!Array.isArray(base.labels) || base.labels.length !== 0 || !Object.isFrozen(base.labels)) {
+                throw new Error("initial plan.labels must be empty frozen array");
+            }
+            const first = label(base, "heavy");
+            const second = label(first, "acct:work");
+            const dup = label(second, "heavy");
+            return dup;
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+    let empty_eval = Chain::empty().evaluate(&base, &sample_ctx(), &mut (), ok_next);
+    let EvalOutcome::Plan(empty_plan) = empty_eval.outcome.unwrap() else {
+        panic!("expected empty chain plan");
+    };
+    assert!(empty_plan.labels.is_empty());
+    assert_eq!(empty_plan.plan_json().unwrap()["labels"], json!([]));
+    assert!(matches!(
+        &empty_eval.trace.result,
+        TraceOutcome::Plan { plan } if plan.labels.is_empty()
+    ));
+
+    let chain = Chain::load(tmp.path(), &stems(&["outer", "inner"])).unwrap();
+    let eval = chain.evaluate(&base, &sample_ctx(), &mut (), ok_next);
+    let EvalOutcome::Plan(plan) = eval.outcome.unwrap() else {
+        panic!("expected plan");
+    };
+    let expected: std::collections::BTreeSet<String> = ["acct:work", "beta", "heavy"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(plan.labels, expected);
+    assert_eq!(plan.notes, vec!["kept note"]);
+    assert_eq!(
+        plan.plan_json().unwrap()["labels"],
+        json!(["acct:work", "beta", "heavy"])
+    );
+    assert!(matches!(
+        &eval.trace.result,
+        TraceOutcome::Plan { plan: trace_plan } if trace_plan.labels == expected
+    ));
+}
+
+#[test]
+fn label_helper_rejects_invalid_keys_fake_or_foreign_plans_and_top_level_calls() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "top_level.js",
+        "label({}, 'heavy');\nexport default (req, _ctx, next) => next(req);\n",
+    );
+    let top_err = Chain::load(tmp.path(), &stems(&["top_level"]))
+        .expect_err("top-level label must fail load");
+    assert!(top_err.to_string().contains("top_level.js"), "{top_err}");
+    assert!(
+        top_err.message.contains("only be called inside"),
+        "{top_err}"
+    );
+
+    write_file(
+        tmp.path(),
+        "catches_type_error.js",
+        r#"
+        export default function (req, _ctx, next) {
+            const p = next(req);
+            let caught = null;
+            try {
+                label(p, "");
+            } catch (e) {
+                caught = e;
+            }
+            if (!(caught instanceof TypeError)) {
+                throw new Error("expected TypeError, got " + caught);
+            }
+            return label(p, " spaced key ");
+        }
+        "#,
+    );
+    let base = SeatRequest::for_profile("claude");
+    let catch_chain = Chain::load(tmp.path(), &stems(&["catches_type_error"])).unwrap();
+    let EvalOutcome::Plan(plan) = catch_chain
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .outcome
+        .unwrap()
+    else {
+        panic!("expected plan after caught TypeError");
+    };
+    assert_eq!(
+        plan.labels,
+        [" spaced key "].into_iter().map(str::to_owned).collect()
+    );
+
+    for (stem, script) in [
+        (
+            "bad_non_string",
+            "export default (req, _ctx, next) => label(next(req), 42);\n",
+        ),
+        (
+            "bad_empty",
+            "export default (req, _ctx, next) => label(next(req), '');\n",
+        ),
+        (
+            "bad_ascii_ctrl",
+            "export default (req, _ctx, next) => label(next(req), 'a\\nb');\n",
+        ),
+        (
+            "bad_unicode_ctrl",
+            "export default (req, _ctx, next) => label(next(req), 'a\\u0085b');\n",
+        ),
+        (
+            "bad_utf8_len",
+            "export default (req, _ctx, next) => label(next(req), 'é'.repeat(65));\n",
+        ),
+        (
+            "bad_fake_plan",
+            "export default (req, _ctx, next) => { next(req); return label({}, 'heavy'); };\n",
+        ),
+    ] {
+        write_file(tmp.path(), &format!("{stem}.js"), script);
+        let chain = Chain::load(tmp.path(), &stems(&[stem])).unwrap();
+        let err = chain
+            .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+            .outcome
+            .expect_err(&format!("{stem} must fail"));
+        assert!(err.to_string().contains(&format!("{stem}.js:1")), "{err}");
+    }
+
+    write_file(
+        tmp.path(),
+        "capture_foreign.js",
+        r#"
+        let saved = null;
+        export default function (req, _ctx, next) {
+            if (saved === null) {
+                saved = next(req);
+                return saved;
+            }
+            next(req);
+            return label(saved, "heavy");
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "calls_twice.js",
+        r#"
+        export default function (req, _ctx, next) {
+            next(req);
+            return next(req);
+        }
+        "#,
+    );
+    let foreign_chain =
+        Chain::load(tmp.path(), &stems(&["calls_twice", "capture_foreign"])).unwrap();
+    let foreign_err = foreign_chain
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .outcome
+        .expect_err("labeling a plan from another invocation must fail");
+    assert!(
+        foreign_err.to_string().contains("capture_foreign.js"),
+        "{foreign_err}"
+    );
+}
+
+#[test]
+fn label_helper_charges_engine_heap_cap() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "label_ascii.js",
+        r#"
+        export default function (req, _ctx, next) {
+            let p = next(req);
+            const pad = "a".repeat(56);
+            for (let i = 0; i < 200; i++) {
+                p = label(p, String(i).padStart(8, "0") + pad);
+            }
+            return p;
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "label_utf8.js",
+        r#"
+        export default function (req, _ctx, next) {
+            let p = next(req);
+            const pad = "\u00e9".repeat(56);
+            for (let i = 0; i < 200; i++) {
+                p = label(p, String(i).padStart(8, "0") + pad);
+            }
+            return p;
+        }
+        "#,
+    );
+    let ascii_chain = Chain::load(tmp.path(), &stems(&["label_ascii"])).unwrap();
+    let utf8_chain = Chain::load(tmp.path(), &stems(&["label_utf8"])).unwrap();
+    let base = SeatRequest::for_profile("claude");
+
+    let mut lo = 1usize;
+    let mut hi = Limits::DEFAULT.memory;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let limits = Limits {
+            memory: mid,
+            ..Limits::DEFAULT
+        };
+        if engine::evaluate_chain(&ascii_chain, &base, &sample_ctx(), &mut (), limits, ok_next)
+            .outcome
+            .is_ok()
+        {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let cap = lo + (256 << 10);
+    let limits = Limits {
+        memory: cap,
+        ..Limits::DEFAULT
+    };
+    engine::evaluate_chain(&ascii_chain, &base, &sample_ctx(), &mut (), limits, ok_next)
+        .outcome
+        .expect("64-byte ASCII labels must fit under baseline cap + 256 KiB");
+    let err = engine::evaluate_chain(&utf8_chain, &base, &sample_ctx(), &mut (), limits, ok_next)
+        .outcome
+        .expect_err("120-byte UTF-8 labels must exceed cap via host label byte charge");
+    assert!(err.to_string().contains("label_utf8.js"), "{err}");
+    assert!(err.message.contains("memory"), "{err}");
+}

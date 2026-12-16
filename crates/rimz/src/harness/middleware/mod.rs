@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -343,6 +343,23 @@ pub struct TraceMiddleware {
     pub file: PathBuf,
 }
 
+const MAX_LABEL_KEY_BYTES: usize = 128;
+
+fn validate_label_key(key: &str) -> Result<(), String> {
+    if key.is_empty() {
+        return Err("label key must be non-empty".to_owned());
+    }
+    if key.chars().any(char::is_control) {
+        return Err("label key cannot contain control characters".to_owned());
+    }
+    if key.len() > MAX_LABEL_KEY_BYTES {
+        return Err(format!(
+            "label key must be at most {MAX_LABEL_KEY_BYTES} UTF-8 bytes"
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TracePlan {
     pub request: SeatRequest,
@@ -350,6 +367,8 @@ pub struct TracePlan {
     pub fields: PlanFields,
     #[serde(default)]
     pub notes: Vec<String>,
+    #[serde(default)]
+    pub labels: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -420,11 +439,12 @@ pub struct AcceptedPlan<H> {
     pub request: SeatRequest,
     pub fields: PlanFields,
     pub notes: Vec<String>,
+    pub labels: BTreeSet<String>,
 }
 
 impl<H> AcceptedPlan<H> {
     pub fn plan_json(&self) -> Result<Value, String> {
-        build_plan_json(&self.request, &self.fields, &self.notes)
+        build_plan_json(&self.request, &self.fields, &self.notes, &self.labels)
     }
 }
 
@@ -579,6 +599,7 @@ fn build_plan_json(
     request: &SeatRequest,
     fields: &PlanFields,
     notes: &[String],
+    labels: &BTreeSet<String>,
 ) -> Result<Value, String> {
     #[derive(Serialize)]
     struct PlanView<'a> {
@@ -586,11 +607,13 @@ fn build_plan_json(
         #[serde(flatten)]
         fields: &'a PlanFields,
         notes: &'a [String],
+        labels: &'a BTreeSet<String>,
     }
     serde_json::to_value(PlanView {
         request,
         fields,
         notes,
+        labels,
     })
     .map_err(|err| err.to_string())
 }

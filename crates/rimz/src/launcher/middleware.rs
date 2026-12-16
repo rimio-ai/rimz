@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -282,6 +282,7 @@ pub(super) struct SeatSourceContext {
     kind: String,
     account: String,
     profile: Option<String>,
+    labels: BTreeSet<String>,
 }
 
 pub(super) fn seat_source_context(agent: &AgentState, peers: &[AgentState]) -> SeatSourceContext {
@@ -298,6 +299,7 @@ pub(super) fn seat_source_context(agent: &AgentState, peers: &[AgentState]) -> S
             .as_deref()
             .map(crate::config::public_profile_name)
             .map(str::to_owned),
+        labels: agent.labels.clone(),
     }
 }
 
@@ -1081,6 +1083,7 @@ impl<'a> SeatCtxBuilder<'a> {
                     "kind": source.kind,
                     "account": source.account,
                     "profile": source.profile,
+                    "labels": source.labels,
                 })),
             },
             "now": self.input.now.to_string(),
@@ -1365,6 +1368,7 @@ pub(super) enum SeatEvalOutcome<H> {
         plan_json: Value,
         change_notice: Option<String>,
         stamp: Option<Box<MiddlewareStamp>>,
+        labels: BTreeSet<String>,
     },
     Hold {
         reason: String,
@@ -1395,6 +1399,7 @@ where
             plan_json: Value::Null,
             change_notice: None,
             stamp: None,
+            labels: BTreeSet::new(),
         });
         return SeatEvalReport {
             result,
@@ -1444,6 +1449,7 @@ where
                     plan_json,
                     change_notice,
                     stamp,
+                    labels: accepted.labels,
                 })
             }
             Err(err) => Err(ResolveSeatError::plain(anyhow::anyhow!("{err}"))),

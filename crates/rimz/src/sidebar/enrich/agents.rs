@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use serde::Serialize;
@@ -125,6 +125,8 @@ pub struct AgentReportEntry {
     pub model: ModelReport,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub middleware: Option<Box<crate::agents::MiddlewareStamp>>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub labels: BTreeSet<String>,
     pub context: ContextReport,
     pub stats: StatsReport,
     pub timeline: TimelineReport,
@@ -442,6 +444,7 @@ pub fn build_entry(
         description,
         model,
         middleware: agent.middleware.clone(),
+        labels: agent.labels.clone(),
         context: {
             let fill = agent.context_fill();
             let window = agent.context_window();
