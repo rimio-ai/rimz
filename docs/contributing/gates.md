@@ -46,7 +46,7 @@ Both gates run, so one pass reports every signal. A vet exemption in `supply-cha
 Escalate when the change touches the matching surface:
 
 - `cargo xtask cross-check` when a change touches platform-gated or platform-crate code ([cross-target checks](./running-gates.md#cross-target-checks)).
-- `cargo xtask test -P live` for the live-backend tests and deep mux smokes.
+- `cargo xtask test -P live` when a change touches a mux backend (the `backend::` live tests) or the launch, resume, restart, molt, or rebirth paths the deep mux smokes drive (`cargo xtask test -P live -E 'binary(integration) & test(/^journey::deep::/)'`). The deep smokes run real tmux and Zellij servers with stub agents and need no provider login.
 - `cargo xtask test -P journey` for rendered journeys.
 - `cargo xtask externals` when a `Cargo.toml` dependency changes, optional and feature-gated ones included.
 - `cargo xtask perf` for the benches and their regression ceilings.
