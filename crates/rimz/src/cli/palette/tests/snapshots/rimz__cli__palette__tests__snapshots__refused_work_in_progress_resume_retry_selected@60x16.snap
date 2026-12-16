@@ -5,8 +5,8 @@ expression: buffer_text(&buffer)
   Agents  [+ New]  > Commands   ? Keys            rimz-7552
  + forge -w stage-file                                    1
  THE LAUNCH REFUSED
- worktree `stage-file` has work in progress.
- worktree `stage-file`: created 7d ago
+ worktree stage-file has work in progress.
+ worktree stage-file: created 7d ago
  last agent activity: 7d ago
  2 uncommitted files; not landed (3 commits ahead of main)
 

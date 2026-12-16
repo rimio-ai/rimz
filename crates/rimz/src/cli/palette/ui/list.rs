@@ -12,7 +12,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{
     FrameView, PaletteTheme, StyledSeg, put_char, put_highlighted, put_str, put_styled_segments,
-    put_truncated, wrap_lines,
+    put_truncated, wrap_backtick_lines, wrap_lines,
 };
 use crate::cli::palette::Mode;
 use crate::cli::palette::actions::{ActionTarget, CardActionsState};
@@ -3365,7 +3365,7 @@ enum LaunchTakeoverRow {
         label: &'static str,
         warn: bool,
     },
-    Text(String),
+    Text(Vec<(String, bool)>),
     Blank,
     Option {
         idx: usize,
@@ -3675,7 +3675,7 @@ fn push_wrapped_paragraphs(rows: &mut Vec<LaunchTakeoverRow>, text: &str, max_wi
             rows.push(LaunchTakeoverRow::Blank);
             continue;
         }
-        for line in wrap_lines(paragraph, max_width) {
+        for line in wrap_backtick_lines(paragraph, max_width) {
             rows.push(LaunchTakeoverRow::Text(line));
         }
     }
@@ -3740,13 +3740,20 @@ fn paint_launch_takeover_row(
                 style,
             );
         }
-        LaunchTakeoverRow::Text(text) => {
-            put_truncated(
+        LaunchTakeoverRow::Text(segments) => {
+            let segs: Vec<StyledSeg<'_>> = segments
+                .iter()
+                .map(|(text, bold)| {
+                    let style = if *bold { theme.title() } else { theme.body() };
+                    StyledSeg::plain(text.as_str(), style)
+                })
+                .collect();
+            put_styled_segments(
                 buf,
                 area.x + 1,
                 y,
                 usize::from(area.width).saturating_sub(3),
-                text,
+                &segs,
                 theme.body(),
             );
         }
