@@ -1377,7 +1377,6 @@ fn startup_relaunch_wait_accepts_zero_through_a_day_and_refuses_the_rest_with_th
             .to_string();
         for part in [
             "agents.startup-relaunch-wait",
-            "s, m, h or d",
             "0s through 24h",
             "rimz config set agents.startup-relaunch-wait 3s",
         ] {
@@ -1428,7 +1427,7 @@ fn auto_approve_delay_accepts_floor_and_above_and_refuses_below_floor_and_invali
         assert_eq!(
             message,
             format!(
-                "invalid agents.auto-approve-delay `{delay}`: must be at least 3m; use a whole number with s, m, h or d of at least 3m, e.g. `rimz config set agents.auto-approve-delay 5m`"
+                "invalid agents.auto-approve-delay `{delay}`: must be at least 3m; use a duration of at least 3m, e.g. `rimz config set agents.auto-approve-delay 5m`"
             ),
             "{delay:?}: {message}"
         );
@@ -1454,7 +1453,7 @@ fn auto_approve_delay_accepts_floor_and_above_and_refuses_below_floor_and_invali
         assert_eq!(
             message,
             format!(
-                "invalid agents.auto-approve-delay `{delay}`: {expected_reason}; use a whole number with s, m, h or d of at least 3m, e.g. `rimz config set agents.auto-approve-delay 5m`"
+                "invalid agents.auto-approve-delay `{delay}`: {expected_reason}; use a duration of at least 3m, e.g. `rimz config set agents.auto-approve-delay 5m`"
             ),
             "{delay:?}: {message}"
         );
@@ -4469,7 +4468,7 @@ fn duration_over_ceiling_refusals_keep_display_text() {
     .to_string();
     assert_eq!(
         startup_err,
-        "invalid agents.startup-relaunch-wait `25h`: longer than 24h; use a whole number with s, m, h or d from 0s through 24h, e.g. `rimz config set agents.startup-relaunch-wait 3s`"
+        "invalid agents.startup-relaunch-wait `25h`: longer than 24h; use a duration from 0s through 24h, e.g. `rimz config set agents.startup-relaunch-wait 3s`"
     );
 
     let after_err = HibernateConfig {
