@@ -9,7 +9,7 @@ expression: buffer_text(&buffer)
  worktree `stage-file` has work in progress.              │ Talks a fuzzy problem, hunch, or
  worktree `stage-file`: created 7d ago                    │ direction through with the user,
  last agent activity: 7d ago                              │ arguing its own view, until they can
- 2 uncommitted file(s); not landed (3 commits ahead of    │ say what they want and what to do next.
+ 2 uncommitted files; not landed (3 commits ahead of      │ say what they want and what to do next.
  main)                                                    │ For a question not yet a defined…
                                                           │ ───────────────────────────────────────
    back to the form                                       │   model   opus                  profile
