@@ -4945,3 +4945,100 @@ fn tab_select_queued_while_busy_is_discarded_when_busy_ends() {
         let _ = state.handle_key_at(KeyCode::Esc, KeyModifiers::NONE, 10, Some(t0));
     });
 }
+
+#[test]
+fn new_picker_double_click_tracks_cursor_across_longer_and_shorter_values() {
+    let t0 = Instant::now();
+    let mut state = fixture_state("new.profiles");
+    for ch in "brain --model neon".chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    assert_eq!(state.query, "+brain --model neon");
+    assert_eq!(state.cursor, state.query.len());
+
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let (mx, my) = form_row_center(&state, &FormRowTarget::NewField(FormField::Model));
+    assert_eq!(
+        send_left_click(&mut state, mx, my, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.active_form_field(), Some(FormField::Model));
+
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let haiku_idx = state
+        .frame_hits()
+        .list_rows
+        .iter()
+        .position(|r| {
+            matches!(
+                &r.id,
+                RowHitId::NewPicker(FormField::Model, PickerChoice::ModelEntry(name))
+                    if name == "haiku"
+            )
+        })
+        .expect("haiku model row");
+    let (hx, hy) = row_center(&state, haiku_idx);
+    assert_eq!(
+        send_left_click(&mut state, hx, hy, t0 + Duration::from_millis(50)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        send_left_click(&mut state, hx, hy, t0 + Duration::from_millis(150)),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(state.field.is_none());
+    assert_eq!(state.query, "+brain --model haiku");
+    assert_eq!(
+        state.cursor,
+        state.query.len(),
+        "double-clicking a longer model value must move cursor to end of replacement token"
+    );
+    let after_haiku = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let haiku_input: String = (0..100).map(|x| after_haiku[(x, 1)].symbol()).collect();
+    assert!(
+        haiku_input.contains("+ brain --model haiku█"),
+        "rendered input line must show cursor after replacement token: {haiku_input:?}"
+    );
+    assert!(
+        state.footer().contains("--model haiku"),
+        "footer must carry the committed model: {}",
+        state.footer()
+    );
+
+    let (mx2, my2) = form_row_center(&state, &FormRowTarget::NewField(FormField::Model));
+    assert_eq!(
+        send_left_click(&mut state, mx2, my2, t0 + Duration::from_millis(800)),
+        Some(KeyOutcome::Continue)
+    );
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let neon_idx = state
+        .frame_hits()
+        .list_rows
+        .iter()
+        .position(|r| {
+            matches!(
+                &r.id,
+                RowHitId::NewPicker(FormField::Model, PickerChoice::ModelEntry(name))
+                    if name == "neon"
+            )
+        })
+        .expect("neon model row");
+    let (nx, ny) = row_center(&state, neon_idx);
+    assert_eq!(
+        send_left_click(&mut state, nx, ny, t0 + Duration::from_millis(850)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        send_left_click(&mut state, nx, ny, t0 + Duration::from_millis(950)),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(state.field.is_none());
+    assert_eq!(state.query, "+brain --model neon");
+    assert_eq!(state.cursor, state.query.len());
+    let after_neon = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let neon_input: String = (0..100).map(|x| after_neon[(x, 1)].symbol()).collect();
+    assert!(
+        neon_input.contains("+ brain --model neon█"),
+        "rendered input line must show cursor after shorter replacement token: {neon_input:?}"
+    );
+}
