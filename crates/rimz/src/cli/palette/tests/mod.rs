@@ -39199,6 +39199,7 @@ fn ask_plan_action_listed_only_for_waiting_cards_with_plan_excerpt_and_excluded_
         petname: Some("child-plan".to_owned()),
         provider_native: false,
         status: AgentStatus::Waiting,
+        outcome: None,
         stalled: false,
         compacting: false,
         phase: rimz::agents::TurnPhase::Idle,

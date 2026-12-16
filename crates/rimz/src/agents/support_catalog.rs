@@ -1884,7 +1884,7 @@ pub(super) const USABLE: [&str; 8] = [
 
 /// Adapter-supplied observation elements, grouped in [`Area::ALL`] order.
 pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
-    // State (42)
+    // State (43)
     ObservationElement::new(
         "state.card_before_first_prompt",
         "S1",
@@ -2319,7 +2319,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     ),
     ObservationElement::new(
         "state.live_permission_mode",
-        "S71",
+        "S74",
         Area::State,
         "Projected card live permission mode (AgentCard::live_permission_mode) reports the active mode reported in AgentContext::permission_mode.",
     )

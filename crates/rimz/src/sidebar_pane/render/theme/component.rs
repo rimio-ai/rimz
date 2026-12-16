@@ -481,7 +481,9 @@ impl Component {
             | NotTrackedTip | NeedsYouFilter | BookingWaiting | BookingEnded | LaunchedEnded
             | LaunchedStarting | EntryLane | EntryTeamTag | EntryStage | CardClosing
             | DelegationPager | DelegationDone | SubagentReopening | CurrentTool
-            | SubagentCancelled | PermissionModeAsk | PredecessorEnded | RequestRetry => palette.muted,
+            | SubagentCancelled | PermissionModeAsk | PredecessorEnded | RequestRetry => {
+                palette.muted
+            }
         })
     }
 }
