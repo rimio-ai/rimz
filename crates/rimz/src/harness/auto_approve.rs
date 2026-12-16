@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{AgentState, AskKind, OpenAsk, PermissionMode};
@@ -9,8 +9,6 @@ use crate::disk::atomic::write_temp_then_rename_cache;
 use crate::ids::{AgentKind, AgentSessionId, AskId, PaneId, WorkspaceId};
 use crate::store::snapshot::SidebarSnapshot;
 use crate::{RuntimePaths, StatePaths};
-
-const AUTO_APPROVE_DELAY: Duration = Duration::from_secs(5 * 60);
 
 const RESPAWN_THROTTLE: Duration = Duration::from_secs(5);
 
@@ -31,9 +29,9 @@ pub struct AutoApproveRequest {
     pub ask_since: Timestamp,
 }
 
-fn clock_is_due(clock_start: Timestamp, now: Timestamp) -> bool {
-    now.duration_since(clock_start)
-        >= SignedDuration::from_secs(AUTO_APPROVE_DELAY.as_secs() as i64)
+fn clock_is_due(clock_start: Timestamp, now: Timestamp, delay: Duration) -> bool {
+    let elapsed = now.duration_since(clock_start);
+    !elapsed.is_negative() && elapsed.unsigned_abs() >= delay
 }
 
 fn timestamp_from_unix_ms(at_ms: u64) -> Timestamp {
@@ -69,17 +67,15 @@ pub fn eligible_permission_ask(agent: &AgentState) -> Option<&OpenAsk> {
         .then_some(ask)
 }
 
-/// [`eligible_permission_ask`] once `AUTO_APPROVE_DELAY` has elapsed since the
-/// later of the ask's open time and any `clock_floor` (such as a
-/// helper-recorded focus sighting).
 pub fn due_permission_ask(
     agent: &AgentState,
     clock_floor: Option<Timestamp>,
     now: Timestamp,
+    delay: Duration,
 ) -> Option<&OpenAsk> {
     eligible_permission_ask(agent).filter(|ask| {
         let start = clock_floor.map_or(ask.since, |floor| ask.since.max(floor));
-        clock_is_due(start, now)
+        clock_is_due(start, now, delay)
     })
 }
 
@@ -159,6 +155,7 @@ impl AutoApprover {
         state_paths: &StatePaths,
         runtime: &RuntimePaths,
         now: Timestamp,
+        delay: Duration,
     ) {
         // Only bound agent panes can hold an ask; a frameless fold binds none.
         if snapshot.panes_produced_at_ms.is_some() {
@@ -203,7 +200,7 @@ impl AutoApprover {
             if let Some(&floor) = self.restarted_at.get(&ask.id) {
                 clock_start = clock_start.max(floor);
             }
-            if !clock_is_due(clock_start, now) {
+            if !clock_is_due(clock_start, now, delay) {
                 continue;
             }
             candidates.push((agent, ask, pane_id, clock_start));
@@ -244,7 +241,7 @@ impl AutoApprover {
             }
             if let Some(&floor) = state.restarts.get(&ask.id) {
                 clock_start = clock_start.max(floor);
-                if !clock_is_due(clock_start, now) {
+                if !clock_is_due(clock_start, now, delay) {
                     continue;
                 }
             }

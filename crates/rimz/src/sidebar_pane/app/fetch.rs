@@ -512,6 +512,7 @@ struct FetchWorker {
     heal: heal::HealGate,
     spawn_heal: fn(heal::HealPass),
     auto_approve: crate::harness::auto_approve::AutoApprover,
+    auto_approve_delay_error: Option<String>,
     session_listed: fn(crate::MuxName, &str) -> bool,
     read_stall: fn() -> Vec<SidebarStallItem>,
     #[cfg(test)]
@@ -885,6 +886,7 @@ impl FetchWorker {
             observer: None,
             config,
             auto_approve,
+            auto_approve_delay_error: None,
             runtime,
             diag,
             cursor: RollupCursor::new(),
@@ -1299,11 +1301,40 @@ impl FetchWorker {
                 }
             }
         }
+        let snapshot = fold.workspace.snapshot();
+        let has_eligible = snapshot
+            .agents
+            .iter()
+            .any(|agent| crate::harness::auto_approve::eligible_permission_ask(agent).is_some());
+        let delay = if has_eligible {
+            match crate::config::MachineConfig::load_auto_approve_delay() {
+                Ok(delay) => {
+                    self.auto_approve_delay_error = None;
+                    delay
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    if self.auto_approve_delay_error.as_deref() != Some(message.as_str()) {
+                        tracing::warn!(
+                            workspace = %self.runtime.workspace_id,
+                            %error,
+                            "sidebar: pressing no auto-approve prompt on unreadable config.toml or invalid agents.auto-approve-delay",
+                        );
+                        self.auto_approve_delay_error = Some(message);
+                    }
+                    Duration::MAX
+                }
+            }
+        } else {
+            self.auto_approve_delay_error = None;
+            Duration::MAX
+        };
         self.auto_approve.run(
-            fold.workspace.snapshot(),
+            snapshot,
             state,
             &self.runtime,
             self.clock.timestamp(),
+            delay,
         );
     }
 
