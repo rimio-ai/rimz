@@ -33952,11 +33952,91 @@ fn commands_ranking_short_query_danger_threshold_recency_and_for_fit() {
     state.set_query(">sto".to_owned());
     let sto_labels = labels(&state);
     assert_eq!(sto_labels.first().map(String::as_str), Some("agents stop"));
-    assert_eq!(
-        sto_labels.get(1).map(String::as_str),
-        Some("agents restart")
+    assert_eq!(sto_labels.get(1).map(String::as_str), Some("web stop"));
+    let sto_restart = sto_labels
+        .iter()
+        .position(|l| l == "agents restart")
+        .expect("agents restart");
+    for path_stop in ["web stop", "lsp stop", "loop stop", "teams stop"] {
+        let pos = sto_labels
+            .iter()
+            .position(|l| l == path_stop)
+            .unwrap_or_else(|| panic!("missing {path_stop} in {sto_labels:?}"));
+        assert!(
+            pos < sto_restart,
+            "{path_stop} path hit must outrank FOR help hit agents restart: {sto_labels:?}"
+        );
+    }
+    let sto_unshare = sto_labels
+        .iter()
+        .position(|l| l == "web unshare")
+        .expect("web unshare");
+    assert!(
+        sto_restart < sto_unshare,
+        "FOR help hit agents restart must outrank non-FOR help hit web unshare: {sto_labels:?}"
     );
-    assert_eq!(sto_labels.get(2).map(String::as_str), Some("web stop"));
+    let sto_entries = state.entries();
+    assert_eq!(
+        sto_entries[0].highlight.as_ref().map(|h| h.field),
+        Some(MatchField::Command)
+    );
+    assert_eq!(
+        sto_entries[1].highlight.as_ref().map(|h| h.field),
+        Some(MatchField::Command)
+    );
+    assert!(sto_entries[sto_restart].highlight.is_none());
+    assert!(
+        !sto_entries[sto_restart]
+            .command_row
+            .as_deref()
+            .expect("restart row")
+            .help_match_indices
+            .is_empty(),
+        "agents restart must match >sto in help prose"
+    );
+
+    state.set_query(">message".to_owned());
+    let message_labels = labels(&state);
+    let logs_pos = message_labels
+        .iter()
+        .position(|l| l == "agents logs -n 40")
+        .expect("agents logs -n 40");
+    for msg_cmd in [
+        "message list",
+        "message show",
+        "message cancel",
+        "message clear",
+    ] {
+        let pos = message_labels
+            .iter()
+            .position(|l| l == msg_cmd)
+            .unwrap_or_else(|| panic!("missing {msg_cmd} in {message_labels:?}"));
+        assert!(
+            pos < logs_pos,
+            "{msg_cmd} path hit must outrank FOR help hit agents logs -n 40: {message_labels:?}"
+        );
+    }
+    let message_entries = state.entries();
+    let logs_row = message_entries[logs_pos]
+        .command_row
+        .as_deref()
+        .expect("logs row");
+    assert_eq!(logs_row.about_prefix.as_deref(), Some("@coder#feature · "));
+    assert!(
+        !logs_row.help_match_indices.is_empty(),
+        "agents logs -n 40 must highlight help prose for >message"
+    );
+
+    let mut failed_cards = cards();
+    failed_cards[0].status_head = RowStatusHead::Agent(rimz::config::AnimationRole::Failed);
+    let mut failed_state = PaletteState::new(Mode::Commands, Some(pane(1)), "rimz-7552");
+    failed_state.with_command_keymap(fixture_rimz_keymap(""));
+    failed_state.refresh(failed_cards, true);
+    failed_state.set_query(">logs".to_owned());
+    assert_eq!(
+        labels(&failed_state).first().map(String::as_str),
+        Some("agents logs -n 40")
+    );
 
     state.set_query(">stopped".to_owned());
     let stopped_labels = labels(&state);
