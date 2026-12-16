@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -10,10 +11,12 @@ use super::{Interaction, Notice, Starter};
 use crate::agents::AgentState;
 use crate::config::{ThrottleConfig, WorktreeConfig};
 use crate::harness::middleware::ChainError;
+use crate::harness::spec::AgentCell;
 use crate::harness::throttle::{
-    AdmitOutcome, POLL_INTERVAL, StartRequest, ThrottleError, Turn, admit_once, try_admit,
+    AdmitOutcome, AdmittedStart, LaunchReservationSeat, POLL_INTERVAL, StartRequest, ThrottleError,
+    admit_once, try_admit, write_launch_reservations,
 };
-use crate::ids::{AgentKind, HoldKind};
+use crate::ids::{AgentKind, AgentSessionId, HoldKind, WorkspaceId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StartClass {
@@ -58,6 +61,37 @@ pub(super) fn group_seat_kinds<'a>(
         }
     }
     groups
+}
+
+pub(super) fn prepare_seat_reservation(
+    workspace_id: &WorkspaceId,
+    labels: &BTreeSet<String>,
+) -> (Option<AgentSessionId>, Option<LaunchReservationSeat>) {
+    if labels.is_empty() {
+        return (None, None);
+    }
+    let seat_id = crate::harness::plan::mint_launch_id();
+    let reservation = LaunchReservationSeat {
+        seat_id: seat_id.clone(),
+        workspace_id: workspace_id.clone(),
+        labels: labels.iter().cloned().collect(),
+    };
+    (Some(seat_id), Some(reservation))
+}
+
+pub(super) fn prepare_cell_reservations<'a>(
+    workspace_id: &WorkspaceId,
+    cells: impl IntoIterator<Item = &'a mut AgentCell>,
+) -> Vec<LaunchReservationSeat> {
+    let mut reservations = Vec::new();
+    for cell in cells {
+        let (seat_id, reservation) = prepare_seat_reservation(workspace_id, &cell.launch.labels);
+        cell.seat_id = seat_id;
+        if let Some(reservation) = reservation {
+            reservations.push(reservation);
+        }
+    }
+    reservations
 }
 
 pub(super) fn existing_checkout(
@@ -126,6 +160,7 @@ pub(super) enum AttemptStep<T> {
     Ready {
         value: T,
         admission: Option<MachineAdmission>,
+        reservations: Vec<LaunchReservationSeat>,
         traces: Vec<SeatTraceEntry>,
     },
     Hold {
@@ -192,13 +227,22 @@ impl From<crate::harness::spec::LayoutErr> for AttemptError {
     }
 }
 
-enum AdmissionCall {
-    WorkflowOnce { skip: bool },
-    AutomatedShot { gives_up_ms: u64 },
+enum AdmissionCall<'a> {
+    WorkflowOnce {
+        request: StartRequest<'a>,
+        skip: bool,
+    },
+    AutomatedShot {
+        request: StartRequest<'a>,
+        gives_up_ms: u64,
+    },
+    ReserveOnly {
+        reservations: &'a [LaunchReservationSeat],
+    },
 }
 
 enum AdmissionResult {
-    Turn(Option<Turn>),
+    Admitted(AdmittedStart),
     Held { kind: HoldKind, text: String },
 }
 
@@ -273,23 +317,32 @@ pub(super) fn run_attempts<T>(
         jiff::Timestamp,
         &mut dyn Interaction,
     ) -> std::result::Result<AttemptStep<T>, AttemptError>,
-) -> Result<(T, Option<Turn>)> {
+) -> Result<(T, AdmittedStart)> {
     run_attempts_with(
         class,
         ctx,
         interaction,
         clock,
         Some(logger),
-        |config, request, call| match call {
-            AdmissionCall::WorkflowOnce { skip } => {
-                admit_once(config, request, skip).map(AdmissionResult::Turn)
+        |config, call| match call {
+            AdmissionCall::WorkflowOnce { request, skip } => {
+                admit_once(config, &request, skip).map(AdmissionResult::Admitted)
             }
-            AdmissionCall::AutomatedShot { gives_up_ms } => {
-                match try_admit(config, request, Some(gives_up_ms))? {
-                    AdmitOutcome::Turn(turn) => Ok(AdmissionResult::Turn(Some(turn))),
-                    AdmitOutcome::Held { kind, text } => Ok(AdmissionResult::Held { kind, text }),
-                }
-            }
+            AdmissionCall::AutomatedShot {
+                request,
+                gives_up_ms,
+            } => match try_admit(config, &request, Some(gives_up_ms))? {
+                AdmitOutcome::Admitted(admitted) => Ok(AdmissionResult::Admitted(admitted)),
+                AdmitOutcome::Held { kind, text } => Ok(AdmissionResult::Held { kind, text }),
+            },
+            AdmissionCall::ReserveOnly { reservations } => write_launch_reservations(reservations)
+                .map(|guard| {
+                    AdmissionResult::Admitted(AdmittedStart {
+                        turn: None,
+                        reservations: Some(guard),
+                    })
+                })
+                .map_err(ThrottleError::from),
         },
         attempt,
     )
@@ -303,14 +356,13 @@ fn run_attempts_with<T>(
     mut logger: Option<&mut AttemptMiddlewareLogger>,
     mut admit: impl FnMut(
         &ThrottleConfig,
-        &StartRequest<'_>,
-        AdmissionCall,
+        AdmissionCall<'_>,
     ) -> std::result::Result<AdmissionResult, ThrottleError>,
     mut attempt: impl FnMut(
         jiff::Timestamp,
         &mut dyn Interaction,
     ) -> std::result::Result<AttemptStep<T>, AttemptError>,
-) -> Result<(T, Option<Turn>)> {
+) -> Result<(T, AdmittedStart)> {
     let wait = ctx.throttle.wait_timeout();
     let mut attempt_ms = clock.now_ms();
     let deadline_ms = attempt_ms.saturating_add(duration_ms(wait));
@@ -352,6 +404,7 @@ fn run_attempts_with<T>(
             Ok(AttemptStep::Ready {
                 value,
                 admission,
+                reservations,
                 traces,
             }) => {
                 if let Some(logger) = logger.as_deref_mut() {
@@ -362,28 +415,33 @@ fn run_attempts_with<T>(
                 {
                     return Err(held.clone().into_timeout(wait));
                 }
-                let Some(admission) = admission.filter(|admission| !admission.groups.is_empty())
-                else {
-                    return Ok((value, None));
-                };
-                let call = match class {
-                    StartClass::Typed => return Ok((value, None)),
-                    StartClass::WorkflowStep => AdmissionCall::WorkflowOnce {
+                let request = admission
+                    .as_ref()
+                    .filter(|admission| !admission.groups.is_empty() && should_gate(class))
+                    .map(|admission| StartRequest {
+                        root: ctx.root,
+                        checkout: &admission.checkout,
+                        groups: &admission.groups,
+                        task: ctx.task,
+                        automation_stamped: ctx.automation_stamped,
+                        reservations: &reservations,
+                    });
+                let call = match (class, request) {
+                    (StartClass::WorkflowStep, Some(request)) => AdmissionCall::WorkflowOnce {
+                        request,
                         skip: ctx.skip_capacity,
                     },
-                    StartClass::Automated => AdmissionCall::AutomatedShot {
+                    (StartClass::Automated, Some(request)) => AdmissionCall::AutomatedShot {
+                        request,
                         gives_up_ms: deadline_ms,
                     },
+                    _ if !reservations.is_empty() => AdmissionCall::ReserveOnly {
+                        reservations: &reservations,
+                    },
+                    _ => return Ok((value, AdmittedStart::default())),
                 };
-                let request = StartRequest {
-                    root: ctx.root,
-                    checkout: &admission.checkout,
-                    groups: &admission.groups,
-                    task: ctx.task,
-                    automation_stamped: ctx.automation_stamped,
-                };
-                match admit(ctx.throttle, &request, call)? {
-                    AdmissionResult::Turn(turn) => return Ok((value, turn)),
+                match admit(ctx.throttle, call)? {
+                    AdmissionResult::Admitted(admitted) => return Ok((value, admitted)),
                     AdmissionResult::Held { kind, text } => HeldBy::Machine { kind, text },
                 }
             }

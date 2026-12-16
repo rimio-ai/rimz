@@ -108,6 +108,8 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
     let posture = evaluated.posture;
     let resume_model_override = evaluated.resume_model_override;
     let rerouted = evaluated.rerouted;
+    let seat_id = evaluated.seat_id;
+    let mut launch_reservations = evaluated.launch_reservations;
     seed.launch.isolation = evaluated.requested_isolation;
     seed.launch.profile = evaluated.profile;
     let isolation = evaluated.isolation;
@@ -190,7 +192,7 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
     let request = AgentLaunchRequest {
         login: rimz::store::writer::LaunchLogin::Pinned(seed.login.name().clone()),
         kind: seed.kind.clone(),
-        agent_id: mint_launch_id(),
+        agent_id: seat_id.unwrap_or_else(mint_launch_id),
         name: args
             .name
             .map_or(AgentLaunchName::Mint, AgentLaunchName::Explicit),
@@ -207,6 +209,9 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
             description: None,
         },
     )?;
+    if let Some(reservations) = launch_reservations.take() {
+        reservations.release();
+    }
     let launch = launch_batch.single_identity()?;
     let argv = rimz::harness::launch::exec_argv(
         &rimz::proc::rimz_exe(),

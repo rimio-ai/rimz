@@ -116,6 +116,7 @@ pub(super) struct FreshLaunch {
     pub(super) entry: RoomEntry,
     pub(super) soft_name: bool,
     pub(super) throttle_turn: Option<crate::harness::throttle::Turn>,
+    pub(super) launch_reservations: Option<crate::harness::throttle::LaunchReservationGuard>,
     pub(super) fallback_assist: Option<crate::harness::assist_log::Assist>,
     pub(super) call: Option<crate::harness::call::CallSpec>,
     pub(super) history: Option<super::history::HistoryCandidate>,
@@ -435,6 +436,12 @@ fn open_fresh(
             description: fresh.description.clone(),
         },
     )?;
+    if let Some(reservations) = fresh.launch_reservations.take() {
+        reservations.release();
+    }
+    for cell in fresh.layout.agent_cells_mut() {
+        cell.seat_id = None;
+    }
     let launched_at = leader
         .as_ref()
         .and_then(|leader| leader.launched_at)

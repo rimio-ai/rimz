@@ -2353,6 +2353,7 @@ fn cell_posture_projection_covers_every_agent_cell_field() {
         degraded_to_bare: true,
         tier_passes: Vec::new(),
         variant: None,
+        seat_id: None,
         launch: LaunchParams {
             mode: Some(PermissionMode::Yolo),
             model: Some("o3".to_owned()),
@@ -2392,6 +2393,7 @@ fn cell_posture_projection_covers_every_agent_cell_field() {
         degraded_to_bare,
         tier_passes: _,
         variant: _,
+        seat_id: _,
         launch,
     } = cell.clone();
 
@@ -2492,6 +2494,7 @@ fn agent_cell_with_role(role: Option<&str>) -> Cell {
         degraded_to_bare: false,
         tier_passes: Vec::new(),
         variant: None,
+        seat_id: None,
         launch: LaunchParams {
             profile: role.map(|role| format!("{role}-profile")),
             role: role.map(ToOwned::to_owned),
@@ -2600,6 +2603,7 @@ fn preset_cell(kind: &str, args: &[&str], model: Option<&str>, effort: Option<&s
         degraded_to_bare: false,
         tier_passes: Vec::new(),
         variant: None,
+        seat_id: None,
         launch: LaunchParams {
             profile: Some(format!("{kind}-coder")),
             model: model.map(str::to_owned),
@@ -4836,6 +4840,7 @@ fn launch_options_apply_without_overwriting_spec_identity() {
             degraded_to_bare: false,
             tier_passes: Vec::new(),
             variant: None,
+            seat_id: None,
             launch: LaunchParams {
                 profile: Some("codex-coder".to_owned()),
                 mode,
@@ -4949,6 +4954,7 @@ fn codex_launch_leaves_native_default_unset_and_preserves_explicit_model() {
         degraded_to_bare: false,
         tier_passes: Vec::new(),
         variant: None,
+        seat_id: None,
         launch: LaunchParams {
             model: Some("gpt-6-astra".to_owned()),
             ..Default::default()
@@ -5477,6 +5483,7 @@ fn launch_request_names_and_metadata() {
         degraded_to_bare: false,
         tier_passes: Vec::new(),
         variant: None,
+        seat_id: None,
         launch: LaunchParams {
             profile: Some("codex-coder".to_owned()),
             mode: Some(PermissionMode::Yolo),
@@ -6357,6 +6364,7 @@ fn pane_command_stamps_cli_identity_and_close_policy() {
         degraded_to_bare: false,
         tier_passes: Vec::new(),
         variant: None,
+        seat_id: None,
         launch: LaunchParams::default(),
     });
     let launch = AgentLaunchIdentity {
@@ -6485,6 +6493,7 @@ fn pane_command_resume_keeps_prior_identity_and_replays_cell_posture() {
         degraded_to_bare: false,
         tier_passes: Vec::new(),
         variant: None,
+        seat_id: None,
         launch: LaunchParams {
             profile: Some("new-profile".to_owned()),
             role: Some("new-role".to_owned()),
@@ -8849,4 +8858,71 @@ fn held_repo_agent_does_not_block_home_team_launch() {
         ),
         "held repo team must refuse team launch, got: {err}"
     );
+}
+
+#[test]
+fn launch_identity_requests_uses_preallocated_seat_id_and_mints_when_absent() {
+    let mut prealloc = Cell::agent(AgentKind::new_unchecked("claude"));
+    if let Cell::Agent(cell) = &mut prealloc {
+        cell.seat_id = Some(crate::ids::AgentSessionId::from("prealloc-seat-0"));
+    }
+    let late = Cell::agent(AgentKind::new_unchecked("codex"));
+    let layout = LayoutSpec {
+        columns: vec![crate::harness::spec::Column {
+            rows: vec![prealloc, late],
+            stacked: false,
+        }],
+    };
+    let requests = launch_identity_requests(&layout, None, None, None, None, None, None, None)
+        .expect("identity requests");
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].agent_id.as_str(), "prealloc-seat-0");
+    assert!(!requests[1].agent_id.as_str().is_empty());
+    assert_ne!(requests[1].agent_id.as_str(), "prealloc-seat-0");
+
+    let mut resumed_cell = Cell::agent(AgentKind::new_unchecked("claude"));
+    if let Cell::Agent(cell) = &mut resumed_cell {
+        cell.seat_id = Some(crate::ids::AgentSessionId::from("ignored-resumed-id"));
+    }
+    let mut fresh_cell = Cell::agent(AgentKind::new_unchecked("codex"));
+    if let Cell::Agent(cell) = &mut fresh_cell {
+        cell.seat_id = Some(crate::ids::AgentSessionId::from("prealloc-refill-1"));
+    }
+    let refill_layout = LayoutSpec {
+        columns: vec![crate::harness::spec::Column {
+            rows: vec![resumed_cell, fresh_cell],
+            stacked: false,
+        }],
+    };
+    let plan = CohortResumePlan {
+        spec: "duo".to_owned(),
+        lane_label: "main".to_owned(),
+        matching_lanes: 1,
+        cwd: Some(PathBuf::from("/repo")),
+        channel: None,
+        seeds: vec![
+            CohortSeed::Resume(Box::new(crate::testkit::agent_state(
+                "claude",
+                "existing-0",
+                jiff::Timestamp::UNIX_EPOCH,
+            ))),
+            CohortSeed::Fresh,
+        ],
+        fresh: Vec::new(),
+        refilled: std::collections::BTreeSet::new(),
+        launch_group: None,
+    };
+    let refill_requests = launch_identity_requests(
+        &refill_layout,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(&plan),
+        None,
+    )
+    .expect("refill identity requests");
+    assert_eq!(refill_requests.len(), 1);
+    assert_eq!(refill_requests[0].agent_id.as_str(), "prealloc-refill-1");
 }

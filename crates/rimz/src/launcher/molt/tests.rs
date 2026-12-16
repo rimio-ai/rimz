@@ -519,7 +519,7 @@ fn molt_request_copies_the_seat_and_lineage_without_opening_a_peer_turn() {
         launch: Default::default(),
         degraded: None,
     };
-    let request = molt_request(&agent, &posture, Some("work".parse().unwrap())).unwrap();
+    let request = molt_request(&agent, &posture, Some("work".parse().unwrap()), None).unwrap();
     assert_eq!(request.launch.launch_depth, agent.launch_depth);
     assert_eq!(
         request.launch.launched_by.as_deref(),
@@ -549,7 +549,7 @@ fn molt_request_copies_the_seat_and_lineage_without_opening_a_peer_turn() {
     assert!(request.run_id.is_none());
     assert_eq!(request.launch.profile_scope, Some(ProfileScope::Subagents));
 
-    let default_req = molt_request(&agent, &posture, None).unwrap();
+    let default_req = molt_request(&agent, &posture, None, None).unwrap();
     assert_eq!(
         default_req.login,
         crate::store::writer::LaunchLogin::Pinned(crate::ids::LoginName::default())
@@ -607,7 +607,7 @@ fn plain_molt_takes_code_mode_from_profile_while_replaying_other_recorded_tuning
         let (posture, warning) = plain_molt_posture(&source, &[], &workspace, &machine).unwrap();
         assert!(warning.is_none(), "{warning:?}");
         assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
-        let launch_req = molt_request(&source, &posture, None).unwrap();
+        let launch_req = molt_request(&source, &posture, None, None).unwrap();
         let exec_req = swap::relaunch_request(
             &source,
             &posture,
@@ -698,7 +698,7 @@ fn plain_molt_takes_code_mode_from_profile_while_replaying_other_recorded_tuning
 
         let (posture, warning) = plain_molt_posture(&source, &[], &workspace, &machine).unwrap();
         assert!(warning.is_none(), "{warning:?}");
-        let launch_req = molt_request(&source, &posture, None).unwrap();
+        let launch_req = molt_request(&source, &posture, None, None).unwrap();
         let exec_req = swap::relaunch_request(
             &source,
             &posture,
@@ -1617,4 +1617,189 @@ fn override_molt_checks_source_account_on_same_kind_and_room_default_on_other_ki
         pinned_fields.readiness,
         PlanReadiness::No(PlanUnavailableReason::Exhausted)
     );
+}
+
+#[test]
+fn override_molt_reserves_commits_seat_id_and_plain_molt_skips_reservations() {
+    let env_key = "RIMZ_TEST_MOLT_LAUNCH_RESERVATIONS";
+    if std::env::var_os(env_key).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let rimz_dir = home.path().join(".rimz");
+        std::fs::create_dir_all(&rimz_dir).unwrap();
+        let test_name = concat!(
+            module_path!(),
+            "::override_molt_reserves_commits_seat_id_and_plain_molt_skips_reservations"
+        );
+        let test_name = test_name.strip_prefix("rimz::").unwrap_or(test_name);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env("HOME", home.path())
+            .env("XDG_STATE_HOME", home.path().join("xdg-state"))
+            .env("XDG_CACHE_HOME", home.path().join("xdg-cache"))
+            .env("RIMZ_HOME", &rimz_dir)
+            .env("RIMZ_AGENTS_HOME", &rimz_dir)
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", &rimz_dir)
+            .env(env_key, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "isolated molt test failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        return;
+    }
+
+    let reservation_files = || -> Vec<String> {
+        let dir = crate::disk::paths::launch_reservations_dir();
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(std::result::Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().to_str()?.to_owned();
+                (!name.starts_with('.')).then_some(name)
+            })
+            .collect();
+        names.sort();
+        names
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let rimz_home = crate::disk::paths::rimz_home();
+    std::fs::create_dir_all(rimz_home.join("middleware")).unwrap();
+    std::fs::write(
+        rimz_home.join("middleware/tag-molt.js"),
+        "export default (req, _ctx, next) => label(next(req), 'molted');\n",
+    )
+    .unwrap();
+    std::fs::write(
+        rimz_home.join("config.toml"),
+        "[middleware]\nlaunch = [\"tag-molt\"]\n",
+    )
+    .unwrap();
+    let machine = MachineConfig::load().unwrap();
+    let effective = crate::config::effective::load(&machine, &project).unwrap();
+    let workspace = crate::WorkspaceResolver::resolve(&project, None).unwrap();
+    let state = crate::StatePaths::for_project_root(&project).unwrap();
+    std::fs::create_dir_all(&state.root).unwrap();
+    crate::workspace::record::write(
+        &state,
+        &crate::workspace::record::WorkspaceRecord::from_resolved(&workspace),
+    )
+    .unwrap();
+    let runtime = crate::RuntimePaths::for_state(&state).unwrap();
+    let store = crate::Store::open(state, runtime).unwrap();
+
+    let batch = store
+        .begin_agent_launch_batch(
+            &[AgentLaunchRequest {
+                kind: AgentKind::new_unchecked("claude"),
+                login: crate::store::writer::LaunchLogin::RoomDefault,
+                agent_id: crate::ids::AgentSessionId::from("molt-src-launch"),
+                name: AgentLaunchName::Explicit("otter".to_owned()),
+                launch: crate::agents::LaunchParams::default(),
+                run_id: None,
+                prompt: None,
+            }],
+            AgentLaunchScope {
+                session_name: workspace.session_name.clone(),
+                cwd: project.clone(),
+                branch: None,
+                description: None,
+            },
+        )
+        .unwrap();
+    let _ = batch;
+    let agents = store
+        .runtime_projection(crate::RuntimeScope::Audit)
+        .unwrap()
+        .agents;
+    let source = agents
+        .iter()
+        .find(|row| row.agent_id.as_str() == "molt-src-launch")
+        .unwrap()
+        .clone();
+
+    let throttle_lock = crate::disk::paths::loop_throttle_queue_lock();
+    let (plain_posture, _) = plain_molt_posture(&source, &agents, &workspace, &machine).unwrap();
+    let plain_req = molt_request(&source, &plain_posture, None, None).unwrap();
+    assert!(!plain_req.agent_id.as_str().is_empty());
+    assert!(
+        !throttle_lock.exists(),
+        "plain molt must not touch throttle.lock"
+    );
+    assert!(reservation_files().is_empty());
+
+    let caller = MoltSource {
+        store: &store,
+        agents: agents.clone(),
+        source: source.clone(),
+    };
+    let overrides = MoltOverrides {
+        model: Some("sonnet".to_owned()),
+        ..Default::default()
+    };
+    let aborted = evaluate_override_molt(
+        &workspace,
+        &caller,
+        "handover",
+        &machine,
+        &effective,
+        &overrides,
+        &mut |_| Ok(()),
+    )
+    .expect("override molt evaluates");
+    let aborted_id = aborted
+        .seat_id
+        .clone()
+        .expect("labeled override molt must mint seat_id");
+    assert_eq!(reservation_files(), vec![format!("{aborted_id}.json")]);
+    drop(aborted);
+    assert!(
+        reservation_files().is_empty(),
+        "aborting override molt before swap must drop reservation"
+    );
+
+    let evaluated = evaluate_override_molt(
+        &workspace,
+        &caller,
+        "handover",
+        &machine,
+        &effective,
+        &overrides,
+        &mut |_| Ok(()),
+    )
+    .expect("override molt evaluates for swap");
+    let reserved_id = evaluated
+        .seat_id
+        .clone()
+        .expect("labeled override molt must mint seat_id");
+    assert_eq!(reservation_files(), vec![format!("{reserved_id}.json")]);
+    let swap_req =
+        molt_request(&source, &evaluated.posture, None, evaluated.seat_id.clone()).unwrap();
+    assert_eq!(swap_req.agent_id, reserved_id);
+    let swap_batch = swap::reserve_swap(
+        &store,
+        &source,
+        &swap_req,
+        AgentLaunchScope {
+            session_name: workspace.session_name.clone(),
+            cwd: project,
+            branch: None,
+            description: None,
+        },
+        "molt",
+    )
+    .unwrap();
+    assert_eq!(swap_batch.single_identity().unwrap().agent_id, reserved_id);
+    evaluated
+        .launch_reservations
+        .expect("labeled override molt guard")
+        .release();
+    assert!(reservation_files().is_empty());
 }

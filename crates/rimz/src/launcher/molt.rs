@@ -371,7 +371,15 @@ fn launch_replacement(
     let cwd = caller.cwd(workspace);
     let fresh_overrides = !overrides.is_empty();
     let mut agent = source.clone();
-    let (kind, posture, isolation, provider_login, loaded_effective) = if fresh_overrides {
+    let (
+        kind,
+        posture,
+        isolation,
+        provider_login,
+        loaded_effective,
+        seat_id,
+        mut launch_reservations,
+    ) = if fresh_overrides {
         machine
             .require_readable_core_for_launch()
             .map_err(MoltErr::other)?;
@@ -393,6 +401,8 @@ fn launch_replacement(
             evaluated.isolation,
             evaluated.login,
             Some(effective),
+            evaluated.seat_id,
+            evaluated.launch_reservations,
         )
     } else {
         let (posture, warning) = plain_molt_posture(source, &caller.agents, workspace, machine)?;
@@ -417,7 +427,7 @@ fn launch_replacement(
             },
             &machine.accounts,
         )?;
-        (kind, posture, isolation, provider_login, None)
+        (kind, posture, isolation, provider_login, None, None, None)
     };
     let adapter =
         agents::find_definition(kind.as_str()).ok_or_else(|| MoltErr::UnknownKind(kind.clone()))?;
@@ -523,7 +533,7 @@ fn launch_replacement(
         Err(err) => return Err(MoltErr::Find(Box::new(err))),
     };
     super::lsp_admission::admit(&cwd, machine, &mut Reported(report)).map_err(MoltErr::other)?;
-    let mut request = molt_request(&agent, &posture, login.clone())?;
+    let mut request = molt_request(&agent, &posture, login.clone(), seat_id)?;
     request.prompt = swap::swap_briefing(
         store,
         source,
@@ -550,6 +560,9 @@ fn launch_replacement(
         },
         "molt",
     )?;
+    if let Some(reservations) = launch_reservations.take() {
+        reservations.release();
+    }
     let launch = batch.single_identity().map_err(MoltErr::other)?;
     let mut invocation = swap::relaunch_request(&agent, &posture, action, login, Some(launch));
     if let Some(run) = handover {
@@ -655,6 +668,8 @@ struct ResolvedMoltReplacement {
     profile_scope: Option<ProfileScope>,
     profile_changed: bool,
     warnings: Vec<crate::harness::plan::LaunchFinalizeWarning>,
+    seat_id: Option<crate::ids::AgentSessionId>,
+    launch_reservations: Option<crate::harness::throttle::LaunchReservationGuard>,
 }
 
 fn replacement_spec<'a>(
@@ -731,7 +746,9 @@ fn evaluate_override_molt(
             change_notice,
             stamp,
             labels,
+            seat_id,
         },
+        launch_reservations,
         _waited,
     ) = refill::run_off_kernel_chain(&start, &mut Reported(report), |attempt| {
         attempt.evaluate_single_seat(&base_request, &meta, |request, facts| {
@@ -749,6 +766,8 @@ fn evaluate_override_molt(
     .map_err(MoltErr::other)?;
     replacement.posture.launch.middleware = stamp;
     replacement.posture.launch.labels = labels;
+    replacement.seat_id = seat_id;
+    replacement.launch_reservations = launch_reservations;
     if let Some(notice) = change_notice {
         report(notice)?;
     }
@@ -874,6 +893,8 @@ fn resolve_molt_seat(
             profile_scope: seat.cell.launch.profile_scope,
             profile_changed: request.profile != base_request.profile,
             warnings: seat.warnings,
+            seat_id: None,
+            launch_reservations: None,
         },
         fields,
     ))
@@ -917,12 +938,13 @@ fn molt_request(
     agent: &AgentState,
     posture: &ResumePosture,
     login: Option<crate::ids::LoginName>,
+    seat_id: Option<crate::ids::AgentSessionId>,
 ) -> Result<AgentLaunchRequest> {
-    let mut request = swap::fresh_launch_request(
-        agent,
-        swap::restart_cell(agent, posture),
-        posture.launch.mode,
-    )?;
+    let mut cell = swap::restart_cell(agent, posture);
+    if let crate::harness::spec::Cell::Agent(agent_cell) = &mut cell {
+        agent_cell.seat_id = seat_id;
+    }
+    let mut request = swap::fresh_launch_request(agent, cell, posture.launch.mode)?;
     request.login = crate::store::writer::LaunchLogin::Pinned(login.unwrap_or_default());
     Ok(request)
 }

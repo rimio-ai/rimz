@@ -308,6 +308,7 @@ fn run(task: &str) -> Run {
         gives_up_ms: None,
         skip: false,
         automation_stamped: true,
+        reservations: Vec::new(),
     }
 }
 
@@ -329,7 +330,9 @@ fn launched(reference: &str) -> AgentState {
 
 fn admitted(attempt: Attempt) -> (Turn, Option<Duration>) {
     match attempt {
-        Attempt::Turn(turn) => (turn, None),
+        Attempt::Admitted(AdmittedStart {
+            turn: Some(turn), ..
+        }) => (turn, None),
         other => panic!("expected a turn, got {other:?}"),
     }
 }
@@ -345,7 +348,7 @@ pub(crate) fn assert_committed_launch_counts_once(launch: impl FnOnce(Turn) -> V
     fake.set_agents(&candidate.workspace, rows);
     let next = try_admit_in(&fake.host(), &configured, &candidate).unwrap();
     assert!(
-        matches!(next, Attempt::Turn(_)),
+        matches!(next, Attempt::Admitted(_)),
         "one slot is still free: {next:?}"
     );
 }
@@ -451,7 +454,9 @@ fn cap_holds_name_the_incoming_group_separately_from_open_agents() {
 fn machine_stagger_is_stamped_by_a_report_and_releases_at_the_exact_gap() {
     let fake = FakeHost::new();
     let configured = config("stagger='30s'\nmax-parallel-agents=10");
-    let Attempt::Turn(turn) = try_admit_in(&fake.host(), &configured, &run("first")).unwrap()
+    let Attempt::Admitted(AdmittedStart {
+        turn: Some(turn), ..
+    }) = try_admit_in(&fake.host(), &configured, &run("first")).unwrap()
     else {
         panic!("a gated start takes a turn");
     };
@@ -469,7 +474,7 @@ fn machine_stagger_is_stamped_by_a_report_and_releases_at_the_exact_gap() {
     fake.clock.fetch_add(1, Ordering::SeqCst);
     assert!(matches!(
         try_admit_in(&fake.host(), &configured, &run("next")).unwrap(),
-        Attempt::Turn(_)
+        Attempt::Admitted(_)
     ));
 }
 
@@ -511,7 +516,7 @@ fn nonblocking_holds_leave_no_ticket() {
 fn admitted_turn_holds_queue_without_holding_the_queue_lock() {
     let fake = FakeHost::new();
     let attempt = try_admit_in(&fake.host(), &config(""), &run("first")).unwrap();
-    assert!(matches!(attempt, Attempt::Turn(_)), "{attempt:?}");
+    assert!(matches!(attempt, Attempt::Admitted(_)), "{attempt:?}");
     let lock = WorkspaceLock::try_acquire(&fake.queue_lock()).unwrap();
     assert!(
         lock.is_some(),
@@ -538,12 +543,12 @@ fn admitted_turn_holds_queue_without_holding_the_queue_lock() {
 fn a_skipped_start_passes_a_live_turn_ahead_of_it() {
     let fake = FakeHost::new();
     let first = try_admit_in(&fake.host(), &config(""), &run("first")).unwrap();
-    assert!(matches!(first, Attempt::Turn(_)), "{first:?}");
+    assert!(matches!(first, Attempt::Admitted(_)), "{first:?}");
     let mut second = run("second");
     second.skip = true;
     let skipped = try_admit_in(&fake.host(), &config(""), &second).unwrap();
     assert!(
-        matches!(&skipped, Attempt::Turn(_)),
+        matches!(&skipped, Attempt::Admitted(_)),
         "the skipped start passed the live turn ahead of it: {skipped:?}"
     );
     assert_eq!(fake.tickets(), 2);
@@ -575,14 +580,14 @@ fn try_admit_holds_when_wait_deadline_already_passed_and_skip_bypasses_it() {
     let mut skipped = expired.clone();
     skipped.skip = true;
     let granted = try_admit_in(&fake.host(), &configured, &skipped).unwrap();
-    assert!(matches!(granted, Attempt::Turn(_)), "{granted:?}");
+    assert!(matches!(granted, Attempt::Admitted(_)), "{granted:?}");
     drop(granted);
     assert_eq!(fake.tickets(), 0);
 
     let mut live = run("live");
     live.gives_up_ms = Some(fake.now_ms() + 1);
     let granted = try_admit_in(&fake.host(), &configured, &live).unwrap();
-    assert!(matches!(granted, Attempt::Turn(_)), "{granted:?}");
+    assert!(matches!(granted, Attempt::Admitted(_)), "{granted:?}");
     drop(granted);
     assert_eq!(fake.tickets(), 0);
 }
@@ -596,7 +601,7 @@ fn a_pressure_limit_holds_until_both_averages_are_under_it() {
         fake.set_pressure(avg10, avg60);
         let attempt = try_admit_in(&fake.host(), &limited, &run("nightly")).unwrap();
         assert_eq!(
-            matches!(attempt, Attempt::Turn(_)),
+            matches!(attempt, Attempt::Admitted(_)),
             admits,
             "{avg10}/{avg60}: {attempt:?}"
         );
@@ -629,7 +634,12 @@ fn the_next_start_waits_for_the_report_then_the_provider_or_the_ceiling() {
         fake.become_owner(2);
         let _second = loop {
             match try_admit_in(&fake.host(), &configured, &run("second")).unwrap() {
-                Attempt::Turn(turn) => break turn,
+                Attempt::Admitted(AdmittedStart {
+                    turn: Some(turn), ..
+                }) => break turn,
+                Attempt::Admitted(AdmittedStart { turn: None, .. }) => {
+                    panic!("expected a turn")
+                }
                 Attempt::Held(_) => fake.sleep(Duration::from_secs(1)),
             }
         };
@@ -684,7 +694,7 @@ fn a_dropped_turn_and_a_dead_owner_both_release_the_next_run() {
     assert_eq!(fake.tickets(), 1);
     fake.kill(2);
     let granted = try_admit_in(&fake.host(), &configured, &run("third")).unwrap();
-    assert!(matches!(granted, Attempt::Turn(_)), "{granted:?}");
+    assert!(matches!(granted, Attempt::Admitted(_)), "{granted:?}");
     assert_eq!(fake.tickets(), 1);
 }
 
@@ -803,7 +813,7 @@ fn queue_holds_count_the_in_scope_starts_ahead_across_owners() {
     fake.become_owner(4);
     let arriving = || match try_admit_in(&fake.host(), &configured, &run("task-4")).unwrap() {
         Attempt::Held(hold) => Some(hold.text),
-        Attempt::Turn(_) => None,
+        Attempt::Admitted(_) => None,
     };
     assert_eq!(arriving().as_deref(), Some("queued: 3 starts ahead"));
     remove_ticket(&tickets[0]);
@@ -1080,7 +1090,7 @@ fn automation_cap_applies_only_to_automation_stamped_starts() {
     );
     let granted = try_admit_in(&fake.host(), &auto_cap, &unstamped).unwrap();
     assert!(
-        matches!(granted, Attempt::Turn(_)),
+        matches!(granted, Attempt::Admitted(_)),
         "unstamped start must bypass max-parallel-automation: {granted:?}"
     );
     drop(granted);
@@ -1103,7 +1113,7 @@ fn automation_cap_applies_only_to_automation_stamped_starts() {
     assert!(
         matches!(
             try_admit_in(&fake.host(), &auto_cap, &big_unstamped).unwrap(),
-            Attempt::Turn(_)
+            Attempt::Admitted(_)
         ),
         "unstamped multi-agent start must admit when only max-parallel-automation is set"
     );
@@ -1129,7 +1139,7 @@ fn automation_cap_applies_only_to_automation_stamped_starts() {
     );
     let granted = try_admit_in(&broken.host(), &auto_cap, &unstamped).unwrap();
     assert!(
-        matches!(granted, Attempt::Turn(_)),
+        matches!(granted, Attempt::Admitted(_)),
         "unstamped start should not fail on unreadable workspace when only automation cap is set: {granted:?}"
     );
     assert_eq!(broken.agent_reads.load(Ordering::SeqCst), 0);
@@ -1147,6 +1157,7 @@ fn admit_once_holds_refuses_oversized_and_honours_skip() {
         groups: &groups,
         task: "",
         automation_stamped: true,
+        reservations: &[],
     };
 
     let held = admit_once_in(&fake.host(), &configured, &request, false)
@@ -1185,7 +1196,7 @@ fn admit_once_holds_refuses_oversized_and_honours_skip() {
     let skipped = admit_once_in(&fake.host(), &configured, &big_request, true)
         .expect("skip must pass cap holds and oversized caps");
     assert!(
-        skipped.is_some(),
+        skipped.turn.is_some(),
         "skip must still take its turn when the queue lock succeeds"
     );
     assert_eq!(fake.tickets(), 1);
@@ -1208,6 +1219,7 @@ fn try_admit_returns_turn_or_hold_enforces_deadline_and_propagates_hard_errors()
         groups: &groups,
         task: "nightly",
         automation_stamped: true,
+        reservations: &[],
     };
 
     let deadline = fake.now_ms() + 10_000;
@@ -1266,7 +1278,10 @@ fn try_admit_returns_turn_or_hold_enforces_deadline_and_propagates_hard_errors()
 
     let granted = try_admit_request(&fake.host(), &configured, &request, Some(deadline))
         .expect("clear queue and stagger must grant a turn");
-    let AdmitOutcome::Turn(turn) = granted else {
+    let AdmitOutcome::Admitted(AdmittedStart {
+        turn: Some(turn), ..
+    }) = granted
+    else {
         panic!("expected turn, got: {granted:?}");
     };
     assert_eq!(fake.tickets(), 1);
@@ -1294,4 +1309,222 @@ fn try_admit_returns_turn_or_hold_enforces_deadline_and_propagates_hard_errors()
         "expected Unreadable, got: {unreadable:?}"
     );
     assert_eq!(fake.tickets(), 0);
+}
+
+fn reservation_files(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_owned();
+            (!name.starts_with('.')).then_some(name)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn try_admit_writes_reservations_with_ticket_skips_on_hold_and_drops_on_deadline() {
+    let configured = config("max-parallel-agents = 1\n");
+    let fake = FakeHost::new();
+    let ws = workspace();
+    let seats = [LaunchReservationSeat {
+        seat_id: AgentSessionId::from("seat-auto-1"),
+        workspace_id: ws.clone(),
+        labels: vec!["heavy".to_owned()],
+    }];
+    let groups = [(AgentKind::new_unchecked("claude"), 1)];
+    let request = StartRequest {
+        root: Path::new("/repo"),
+        checkout: Path::new("/repo"),
+        groups: &groups,
+        task: "nightly",
+        automation_stamped: true,
+        reservations: &seats,
+    };
+
+    fake.set_agents(&ws, vec![agent("busy", AgentStatus::Running)]);
+    let held = try_admit_request(
+        &fake.host(),
+        &configured,
+        &request,
+        Some(fake.now_ms() + 10_000),
+    )
+    .expect("cap must hold");
+    assert!(matches!(
+        held,
+        AdmitOutcome::Held {
+            kind: HoldKind::MachineCap,
+            ..
+        }
+    ));
+    assert_eq!(fake.tickets(), 0);
+    assert!(
+        reservation_files(&fake.launch_reservations_dir()).is_empty(),
+        "throttle hold must write no launch reservation"
+    );
+
+    fake.set_agents(&ws, Vec::new());
+    let expired = try_admit_request(&fake.host(), &configured, &request, Some(fake.now_ms()))
+        .expect("elapsed deadline must hold");
+    assert!(matches!(
+        expired,
+        AdmitOutcome::Held {
+            kind: HoldKind::Capacity,
+            ref text,
+        } if text == "wait deadline reached"
+    ));
+    assert_eq!(fake.tickets(), 0, "deadline hold must unlink ticket");
+    assert!(
+        reservation_files(&fake.launch_reservations_dir()).is_empty(),
+        "deadline hold must unlink launch reservation"
+    );
+
+    let AdmitOutcome::Admitted(admitted) = try_admit_request(
+        &fake.host(),
+        &configured,
+        &request,
+        Some(fake.now_ms() + 10_000),
+    )
+    .expect("clear cap must admit") else {
+        panic!("expected admitted outcome");
+    };
+    assert_eq!(fake.tickets(), 1);
+    assert_eq!(
+        reservation_files(&fake.launch_reservations_dir()),
+        vec!["seat-auto-1.json".to_owned()]
+    );
+    let guard = admitted
+        .reservations
+        .expect("labeled admit must return reservation guard");
+    guard.release();
+    assert!(reservation_files(&fake.launch_reservations_dir()).is_empty());
+    assert_eq!(fake.tickets(), 1, "releasing reservation keeps ticket");
+    drop(admitted.turn);
+    assert_eq!(fake.tickets(), 0);
+}
+
+#[test]
+fn admit_once_with_skip_still_reserves_and_refuses_foreign_pid_ns() {
+    let configured = config("max-parallel-agents = 1\n");
+    let fake = FakeHost::new();
+    let ws = workspace();
+    fake.set_agents(&ws, vec![agent("busy", AgentStatus::Running)]);
+    let seats = [LaunchReservationSeat {
+        seat_id: AgentSessionId::from("seat-wf-skip"),
+        workspace_id: ws,
+        labels: vec!["gpu".to_owned()],
+    }];
+    let groups = [(AgentKind::new_unchecked("claude"), 2)];
+    let labeled = StartRequest {
+        root: Path::new("/repo"),
+        checkout: Path::new("/repo"),
+        groups: &groups,
+        task: "wf",
+        automation_stamped: true,
+        reservations: &seats,
+    };
+
+    let held = admit_once_in(&fake.host(), &configured, &labeled, false)
+        .expect_err("non-skip oversized must refuse");
+    assert!(matches!(held, ThrottleError::Oversized { .. }), "{held:?}");
+    assert!(reservation_files(&fake.launch_reservations_dir()).is_empty());
+
+    let skipped = admit_once_in(&fake.host(), &configured, &labeled, true)
+        .expect("skip-capacity must still admit and reserve");
+    assert_eq!(
+        reservation_files(&fake.launch_reservations_dir()),
+        vec!["seat-wf-skip.json".to_owned()]
+    );
+    let guard = skipped
+        .reservations
+        .expect("skip-capacity labeled admit must return reservation guard");
+    guard.release();
+    drop(skipped.turn);
+    assert!(reservation_files(&fake.launch_reservations_dir()).is_empty());
+
+    fake.set_allows_maintenance(false);
+    let foreign_err = admit_once_in(&fake.host(), &configured, &labeled, true)
+        .expect_err("skip-capacity must not swallow ForeignPidNamespace for labeled launch");
+    assert!(
+        matches!(
+            foreign_err,
+            ThrottleError::LaunchReservation(LaunchReservationErr::ForeignPidNamespace)
+        ),
+        "expected ForeignPidNamespace, got: {foreign_err:?}"
+    );
+    assert!(reservation_files(&fake.launch_reservations_dir()).is_empty());
+
+    let unlabeled = StartRequest {
+        reservations: &[],
+        ..labeled
+    };
+    let unlabeled_skip = admit_once_in(&fake.host(), &configured, &unlabeled, true)
+        .expect("unlabeled skip-capacity still degrades when foreign PID ns blocks ticket");
+    assert!(unlabeled_skip.turn.is_none());
+    assert!(unlabeled_skip.reservations.is_none());
+}
+
+#[test]
+fn concurrent_launch_reservations_racing_lock_keep_each_launchs_own_files() {
+    let fake = FakeHost::new();
+    let ws = workspace();
+    let ready = std::sync::Barrier::new(2);
+    let release_first = std::sync::Barrier::new(2);
+    let seat_a = LaunchReservationSeat {
+        seat_id: AgentSessionId::from("race-seat-a"),
+        workspace_id: ws.clone(),
+        labels: vec!["heavy".to_owned()],
+    };
+    let seat_b = LaunchReservationSeat {
+        seat_id: AgentSessionId::from("race-seat-b"),
+        workspace_id: ws,
+        labels: vec!["heavy".to_owned()],
+    };
+
+    std::thread::scope(|scope| {
+        let host_a = fake.host();
+        let dir_a = fake.launch_reservations_dir();
+        let ready_ref = &ready;
+        let release_ref = &release_first;
+        let first = scope.spawn(move || {
+            let guard = launch_reservations::write_launch_reservations_in(
+                host_a.as_ref(),
+                std::slice::from_ref(&seat_a),
+            )
+            .expect("first launch reserves");
+            ready_ref.wait();
+            assert_eq!(
+                reservation_files(&dir_a),
+                vec!["race-seat-a.json".to_owned(), "race-seat-b.json".to_owned()]
+            );
+            guard.release();
+            release_ref.wait();
+        });
+
+        let host_b = fake.host();
+        let dir_b = fake.launch_reservations_dir();
+        let second = scope.spawn(move || {
+            let guard = launch_reservations::write_launch_reservations_in(
+                host_b.as_ref(),
+                std::slice::from_ref(&seat_b),
+            )
+            .expect("second launch reserves");
+            ready_ref.wait();
+            release_ref.wait();
+            assert_eq!(
+                reservation_files(&dir_b),
+                vec!["race-seat-b.json".to_owned()]
+            );
+            guard.release();
+        });
+
+        first.join().unwrap();
+        second.join().unwrap();
+    });
+
+    assert!(reservation_files(&fake.launch_reservations_dir()).is_empty());
 }
