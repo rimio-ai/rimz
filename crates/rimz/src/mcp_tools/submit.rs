@@ -17,8 +17,7 @@ struct Receipt {
     replaced: bool,
 }
 
-/// Store the calling agent's answer on its own launch's call record. The caller is the agent's
-/// own row, so a child of that agent cannot answer for it.
+/// Store the calling agent's answer on its own launch's call record.
 pub(super) fn submit(tools: &Tools, args: &SubmitArgs) -> Result<Answer, Failure> {
     let outside = || {
         Failure::new(
