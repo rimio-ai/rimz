@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use rimz::store::snapshot::SidebarWorktreeKind;
 use rimz::workspace::ResolvedWorkspace;
+use rimz::worktree::{LandedVerdict, ProtectionSet, WorktreeStateWord};
 use rimz::{RuntimePaths, StatePaths};
 
 use super::commands::{
@@ -1641,6 +1642,14 @@ pub(super) enum CompleterLoadState {
     Failed(String),
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum WorktreeVerdictState {
+    #[default]
+    Loading,
+    Ready(BTreeMap<String, WorktreeStateWord>),
+    Failed,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CommandPickerOptionId {
     pub(super) value: String,
@@ -1659,6 +1668,7 @@ pub(super) struct CommandFieldState {
     pub(super) base_args: Vec<String>,
     pub(super) original_query: String,
     pub(super) completer_state: CompleterLoadState,
+    pub(super) worktree_verdicts: WorktreeVerdictState,
     pub(super) editing_new_worktree: bool,
     pub(super) force_text_fallback: bool,
     pub(super) request_id: u64,
@@ -1704,6 +1714,7 @@ impl CommandFieldState {
             base_args,
             original_query,
             completer_state: CompleterLoadState::Idle,
+            worktree_verdicts: WorktreeVerdictState::Loading,
             editing_new_worktree: false,
             force_text_fallback: false,
             request_id: 0,
@@ -1867,6 +1878,7 @@ pub(super) struct CommandPickerOption {
     pub(super) label: String,
     pub(super) right: String,
     pub(super) right_faint: bool,
+    pub(super) reserve_right_slot: bool,
     pub(super) checked: bool,
     pub(super) agent_status: Option<(RowStatusHead, String)>,
     pub(super) is_new_worktree: bool,
@@ -2002,6 +2014,7 @@ fn build_command_picker_view_inner(
                             String::new()
                         },
                         right_faint: true,
+                        reserve_right_slot: false,
                         checked,
                         agent_status: None,
                         is_new_worktree: false,
@@ -2044,6 +2057,7 @@ fn build_command_picker_view_inner(
                     label: flag,
                     right: help,
                     right_faint: false,
+                    reserve_right_slot: false,
                     checked: extracted.flags.contains(&spec.id),
                     agent_status: None,
                     is_new_worktree: false,
@@ -2100,6 +2114,7 @@ fn build_command_picker_view_inner(
                     label: label.to_owned(),
                     right: right.to_owned(),
                     right_faint: true,
+                    reserve_right_slot: false,
                     checked,
                     agent_status: None,
                     is_new_worktree: false,
@@ -2146,6 +2161,7 @@ fn build_command_picker_view_inner(
                     label: card.label.clone(),
                     right,
                     right_faint: false,
+                    reserve_right_slot: false,
                     checked: current == Some(card.target.as_str()),
                     agent_status: Some((card.status_head, card.kind.clone())),
                     is_new_worktree: false,
@@ -2187,6 +2203,7 @@ fn build_command_picker_view_inner(
                             label: new_label.to_owned(),
                             right: "type a new worktree name".to_owned(),
                             right_faint: true,
+                            reserve_right_slot: false,
                             checked: false,
                             agent_status: None,
                             is_new_worktree: true,
@@ -2245,7 +2262,19 @@ fn build_command_picker_view_inner(
                     let visible_candidates: Vec<&CompleteCandidate> =
                         candidates.iter().filter(|c| !c.hidden).collect();
                     for item in &visible_candidates {
-                        let right = worktree_right_meta(&item.value, cards, groups);
+                        let unknown_verdict = WorktreeStateWord {
+                            landed: LandedVerdict::Unknown,
+                            dirty: false,
+                            external: false,
+                        };
+                        let verdict = match &field.worktree_verdicts {
+                            WorktreeVerdictState::Loading => None,
+                            WorktreeVerdictState::Ready(map) => {
+                                Some(map.get(&item.value).copied().unwrap_or(unknown_verdict))
+                            }
+                            WorktreeVerdictState::Failed => Some(unknown_verdict),
+                        };
+                        let right = worktree_right_meta(&item.value, cards, groups, verdict);
                         if !filter.is_empty()
                             && match_field(filter, &item.value, FieldKind::Identity).is_none()
                             && match_field(filter, &right, FieldKind::Prose).is_none()
@@ -2261,6 +2290,7 @@ fn build_command_picker_view_inner(
                             label: item.value.clone(),
                             right,
                             right_faint: false,
+                            reserve_right_slot: true,
                             checked: current == Some(item.value.as_str()),
                             agent_status: None,
                             is_new_worktree: false,
@@ -2347,6 +2377,7 @@ fn build_command_picker_view_inner(
                             label: item.value.clone(),
                             right: item.help.clone().unwrap_or_default(),
                             right_faint: false,
+                            reserve_right_slot: false,
                             checked: current == Some(item.value.as_str()),
                             agent_status: None,
                             is_new_worktree: false,
@@ -2393,6 +2424,7 @@ fn build_command_picker_view_inner(
                     label,
                     right: help,
                     right_faint: false,
+                    reserve_right_slot: false,
                     checked: false,
                     agent_status: None,
                     is_new_worktree: false,
@@ -2436,7 +2468,12 @@ fn flag_override_help(entry: &CatalogEntry, spec: &ArgSpec) -> Option<String> {
     Some(desc.to_owned())
 }
 
-fn worktree_right_meta(name: &str, cards: &[Candidate], groups: &[RoomGroup]) -> String {
+fn worktree_right_meta(
+    name: &str,
+    cards: &[Candidate],
+    groups: &[RoomGroup],
+    verdict: Option<WorktreeStateWord>,
+) -> String {
     let group = groups
         .iter()
         .find(|g| !g.root_lane && g.kind == SidebarWorktreeKind::Worktree && g.label == name)
@@ -2448,28 +2485,28 @@ fn worktree_right_meta(name: &str, cards: &[Candidate], groups: &[RoomGroup]) ->
                     && g.label == name
             })
         });
-    let state = if group.is_some_and(|g| g.landed_glyph) {
-        "landed"
-    } else {
-        "unlanded"
-    };
     let holders: Vec<&Candidate> = cards.iter().filter(|c| c.worktree == name).collect();
-    if holders.is_empty() {
-        if let Some(team) = group.and_then(|g| g.team.as_deref()) {
-            return format!("{state} · team {team}");
-        }
-        return state.to_owned();
-    }
-    if let Some(team) = group.and_then(|g| g.team.as_deref())
+    let holder_text = if holders.is_empty() {
+        group
+            .and_then(|g| g.team.as_deref())
+            .map(|team| format!("team {team}"))
+    } else if let Some(team) = group.and_then(|g| g.team.as_deref())
         && holders.iter().all(|c| c.team.as_deref() == Some(team))
     {
-        return format!("{state} · team {team}");
-    }
-    let first = &holders[0].label;
-    if holders.len() == 1 {
-        format!("{state} · {first}")
+        Some(format!("team {team}"))
     } else {
-        format!("{state} · {first} +{}", holders.len() - 1)
+        let first = &holders[0].label;
+        if holders.len() == 1 {
+            Some(first.clone())
+        } else {
+            Some(format!("{first} +{}", holders.len() - 1))
+        }
+    };
+    match (verdict.map(|word| word.to_string()), holder_text) {
+        (Some(state), Some(holders)) => format!("{state} · {holders}"),
+        (Some(state), None) => state,
+        (None, Some(holders)) => holders,
+        (None, None) => String::new(),
     }
 }
 
@@ -2738,6 +2775,139 @@ impl CommandCompleterLoader {
                 Err(TryRecvError::Disconnected) => {
                     self.worker = None;
                     self.in_flight_request_id = None;
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+pub(super) struct WorktreeVerdictResult {
+    pub(super) request_id: u64,
+    pub(super) outcome: Result<BTreeMap<String, WorktreeStateWord>, String>,
+}
+
+struct WorktreeVerdictWorker {
+    req_tx: mpsc::Sender<u64>,
+    res_rx: mpsc::Receiver<WorktreeVerdictResult>,
+}
+
+pub(super) struct WorktreeVerdictLoader {
+    project_root: PathBuf,
+    worker: Option<WorktreeVerdictWorker>,
+    in_flight_request_id: Option<u64>,
+    immediate_result: Option<WorktreeVerdictResult>,
+}
+
+impl WorktreeVerdictLoader {
+    pub(super) fn new(project_root: PathBuf) -> Self {
+        Self {
+            project_root,
+            worker: None,
+            in_flight_request_id: None,
+            immediate_result: None,
+        }
+    }
+
+    fn ensure_worker(&mut self) -> Result<&WorktreeVerdictWorker, String> {
+        if self.worker.is_none() {
+            let project_root = self.project_root.clone();
+            let (req_tx, req_rx) = mpsc::channel::<u64>();
+            let (res_tx, res_rx) = mpsc::channel::<WorktreeVerdictResult>();
+            std::thread::Builder::new()
+                .name("rimz-palette-wt-verdicts".to_owned())
+                .spawn(move || {
+                    while let Ok(mut request_id) = req_rx.recv() {
+                        while let Ok(newer) = req_rx.try_recv() {
+                            request_id = newer;
+                        }
+                        let outcome =
+                            rimz::worktree::inspect_owned(&project_root, &ProtectionSet::default())
+                                .map(|entries| {
+                                    entries
+                                        .iter()
+                                        .map(|entry| {
+                                            (
+                                                entry.managed.marker.name.clone(),
+                                                WorktreeStateWord::from_inspected(entry),
+                                            )
+                                        })
+                                        .collect()
+                                })
+                                .map_err(|err| err.to_string());
+                        if res_tx
+                            .send(WorktreeVerdictResult {
+                                request_id,
+                                outcome,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|err| err.to_string())?;
+            self.worker = Some(WorktreeVerdictWorker { req_tx, res_rx });
+        }
+        self.worker
+            .as_ref()
+            .ok_or_else(|| "worktree verdict worker unavailable".to_owned())
+    }
+
+    pub(super) fn request(&mut self, request_id: u64) {
+        self.immediate_result = None;
+        let send_once = |loader: &mut Self| -> Result<(), String> {
+            let worker = loader.ensure_worker()?;
+            worker
+                .req_tx
+                .send(request_id)
+                .map_err(|err| err.to_string())
+        };
+        if send_once(self).is_err() {
+            self.worker = None;
+            if let Err(err) = send_once(self) {
+                self.in_flight_request_id = None;
+                self.immediate_result = Some(WorktreeVerdictResult {
+                    request_id,
+                    outcome: Err(err),
+                });
+                return;
+            }
+        }
+        self.in_flight_request_id = Some(request_id);
+    }
+
+    pub(super) fn is_busy(&self) -> bool {
+        self.in_flight_request_id.is_some() || self.immediate_result.is_some()
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.in_flight_request_id = None;
+        self.immediate_result = None;
+    }
+
+    pub(super) fn poll(&mut self) -> Option<WorktreeVerdictResult> {
+        if let Some(result) = self.immediate_result.take() {
+            return Some(result);
+        }
+        let worker = self.worker.as_ref()?;
+        loop {
+            match worker.res_rx.try_recv() {
+                Ok(result) => {
+                    if self.in_flight_request_id == Some(result.request_id) {
+                        self.in_flight_request_id = None;
+                        return Some(result);
+                    }
+                }
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => {
+                    self.worker = None;
+                    if let Some(request_id) = self.in_flight_request_id.take() {
+                        return Some(WorktreeVerdictResult {
+                            request_id,
+                            outcome: Err("worktree verdict worker disconnected".to_owned()),
+                        });
+                    }
                     return None;
                 }
             }

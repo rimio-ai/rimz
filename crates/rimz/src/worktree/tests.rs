@@ -4065,3 +4065,75 @@ fn checkout_on_branch_if_cached_reads_only_warm_rows_without_spawning_git() {
         "expired cache read must not spawn git"
     );
 }
+
+#[test]
+fn worktree_state_word_formats_landed_unlanded_unknown_dirty_and_external() {
+    let cases = [
+        (
+            WorktreeStateWord {
+                landed: LandedVerdict::Landed,
+                dirty: false,
+                external: false,
+            },
+            "landed",
+            vec![],
+            "landed",
+        ),
+        (
+            WorktreeStateWord {
+                landed: LandedVerdict::Unlanded,
+                dirty: false,
+                external: false,
+            },
+            "unlanded",
+            vec![],
+            "unlanded",
+        ),
+        (
+            WorktreeStateWord {
+                landed: LandedVerdict::Unknown,
+                dirty: false,
+                external: false,
+            },
+            "unknown",
+            vec![],
+            "unknown",
+        ),
+        (
+            WorktreeStateWord {
+                landed: LandedVerdict::Landed,
+                dirty: true,
+                external: false,
+            },
+            "landed",
+            vec!["· dirty"],
+            "landed · dirty",
+        ),
+        (
+            WorktreeStateWord {
+                landed: LandedVerdict::Unlanded,
+                dirty: false,
+                external: true,
+            },
+            "unlanded",
+            vec!["· external"],
+            "unlanded · external",
+        ),
+        (
+            WorktreeStateWord {
+                landed: LandedVerdict::Unknown,
+                dirty: true,
+                external: true,
+            },
+            "unknown",
+            vec!["· dirty", "· external"],
+            "unknown · dirty · external",
+        ),
+    ];
+
+    for (word, expected_base, expected_suffixes, expected_text) in cases {
+        assert_eq!(word.base_word(), expected_base);
+        assert_eq!(word.suffixes(), expected_suffixes);
+        assert_eq!(word.to_string(), expected_text);
+    }
+}

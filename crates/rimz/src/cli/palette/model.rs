@@ -51,9 +51,9 @@ use super::command_form::{
     COMPLETER_SLOW_THRESHOLD, CommandArgEdit, CommandCompleterResult, CommandFieldState,
     CommandFormFieldId, CommandFormView, CommandParseStatus, CommandPickerKind,
     CommandPickerOptionId, CommandPickerView, CompleterLoadState, ParsedCommandLine,
-    build_command_form, build_command_picker_view, format_command_query, missing_required_via_clap,
-    parse_command_argv, parse_command_line, preview_args_for_field, rewrite_command_argv,
-    text_edit_for_field,
+    WorktreeVerdictResult, WorktreeVerdictState, build_command_form, build_command_picker_view,
+    format_command_query, missing_required_via_clap, parse_command_argv, parse_command_line,
+    preview_args_for_field, rewrite_command_argv, text_edit_for_field,
 };
 pub(super) use super::commands::CommandGroup;
 use super::commands::{
@@ -3026,6 +3026,7 @@ pub(super) struct PaletteState {
     reload_act_in_flight: bool,
     command_completer_seq: u64,
     command_completer_pending: Option<(u64, CompleterId)>,
+    worktree_verdict_pending: Option<u64>,
     takeover: Option<BodyTakeover>,
     act_running: Option<ActRunningState>,
     act_running_owner: Option<LaunchFailureOwner>,
@@ -3096,6 +3097,7 @@ impl PaletteState {
             reload_act_in_flight: false,
             command_completer_seq: 0,
             command_completer_pending: None,
+            worktree_verdict_pending: None,
             takeover: None,
             act_running: None,
             act_running_owner: None,
@@ -3550,7 +3552,7 @@ impl PaletteState {
             let form = build_command_form(active.entry, &next_args, None, 4);
             if !form.field_ids().contains(&target_id) {
                 self.command_field = None;
-                self.command_completer_pending = None;
+                self.clear_command_field_pending();
                 self.input_mode = active.return_input_mode;
                 self.clear_transient_notice(false);
                 return true;
@@ -4176,7 +4178,7 @@ impl PaletteState {
             let updated = rewrite_command_argv(active.entry, &active.base_args, &edit);
             self.commit_command_args_to_query(active.entry, &updated);
         }
-        self.command_completer_pending = None;
+        self.clear_command_field_pending();
         self.input_mode = active.return_input_mode;
         if clear_notice {
             self.clear_transient_notice(false);
@@ -4713,6 +4715,7 @@ impl PaletteState {
         );
         self.clear_notice();
         self.command_field = None;
+        self.clear_command_field_pending();
         self.takeover = Some(BodyTakeover::Output(Box::new(view)));
     }
 
@@ -4732,6 +4735,7 @@ impl PaletteState {
         );
         self.clear_notice();
         self.command_field = None;
+        self.clear_command_field_pending();
         self.takeover = Some(BodyTakeover::Output(Box::new(view)));
     }
 
@@ -10330,8 +10334,82 @@ impl PaletteState {
         self.command_field.as_mut()
     }
 
+    fn clear_command_field_pending(&mut self) {
+        self.command_completer_pending = None;
+        self.worktree_verdict_pending = None;
+    }
+
+    pub(super) fn is_worktree_command_field_open(&self) -> bool {
+        self.command_field
+            .as_ref()
+            .is_some_and(|field| matches!(field.kind, CommandPickerKind::Worktree { .. }))
+    }
+
     pub(super) fn take_pending_command_completer(&mut self) -> Option<(u64, CompleterId)> {
         self.command_completer_pending.take()
+    }
+
+    pub(super) fn take_pending_worktree_verdicts(&mut self) -> Option<u64> {
+        let req_id = self.worktree_verdict_pending.take()?;
+        self.command_field
+            .as_ref()
+            .is_some_and(|field| {
+                field.request_id == req_id
+                    && matches!(field.kind, CommandPickerKind::Worktree { .. })
+            })
+            .then_some(req_id)
+    }
+
+    pub(super) fn apply_worktree_verdicts(&mut self, result: WorktreeVerdictResult) -> bool {
+        let Some(field) = self.command_field.as_ref() else {
+            return false;
+        };
+        if field.request_id != result.request_id
+            || !matches!(field.kind, CommandPickerKind::Worktree { .. })
+        {
+            return false;
+        }
+        let before_selected = if matches!(field.completer_state, CompleterLoadState::Ready(_)) {
+            let view = self.resolve_command_picker_view(field);
+            view.selected_row().map(|row| (view.selected, row.id()))
+        } else {
+            None
+        };
+        let new_verdicts = match result.outcome {
+            Ok(verdicts) => WorktreeVerdictState::Ready(verdicts),
+            Err(_) => WorktreeVerdictState::Failed,
+        };
+        if let Some(field) = self.command_field.as_mut() {
+            field.worktree_verdicts = new_verdicts;
+            if let Some((_, ref before_id)) = before_selected
+                && field.selected.as_ref() != Some(before_id)
+            {
+                field.selected = Some(before_id.clone());
+            }
+        }
+        if let Some((before_idx, _)) = before_selected
+            && let Some(field) = self.command_field.as_ref()
+        {
+            let after_idx = self.resolve_command_picker_view(field).selected;
+            if let Some(field) = self.command_field.as_mut() {
+                if after_idx > before_idx {
+                    field.scroll = field.scroll.saturating_add(after_idx - before_idx);
+                } else if after_idx < before_idx {
+                    field.scroll = field.scroll.saturating_sub(before_idx - after_idx);
+                }
+            }
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_worktree_verdicts(
+        &mut self,
+        verdicts: std::collections::BTreeMap<String, rimz::worktree::WorktreeStateWord>,
+    ) {
+        if let Some(field) = self.command_field.as_mut() {
+            field.worktree_verdicts = WorktreeVerdictState::Ready(verdicts);
+        }
     }
 
     pub(super) fn apply_command_completer_result(
@@ -10753,8 +10831,10 @@ impl PaletteState {
                 slow: false,
             };
             self.command_completer_pending = Some((req_id, completer));
+            self.worktree_verdict_pending =
+                matches!(field.kind, CommandPickerKind::Worktree { .. }).then_some(req_id);
         } else {
-            self.command_completer_pending = None;
+            self.clear_command_field_pending();
         }
         let is_text = field.is_text_editor();
         self.command_field = Some(field);
@@ -10812,7 +10892,7 @@ impl PaletteState {
         let active = self.command_field.clone()?;
         if matches!(active.kind, CommandPickerKind::Flags) {
             self.command_field = None;
-            self.command_completer_pending = None;
+            self.clear_command_field_pending();
             self.input_mode = active.return_input_mode;
             return Some(KeyOutcome::Continue);
         }
@@ -10843,7 +10923,7 @@ impl PaletteState {
         let updated = preview_args_for_field(&active, &picker);
         self.commit_command_args_to_query(active.entry, &updated);
         self.command_field = None;
-        self.command_completer_pending = None;
+        self.clear_command_field_pending();
         self.input_mode = active.return_input_mode;
         Some(KeyOutcome::Continue)
     }
@@ -10887,7 +10967,7 @@ impl PaletteState {
         let ids = form.field_ids();
         if ids.is_empty() {
             self.command_field = None;
-            self.command_completer_pending = None;
+            self.clear_command_field_pending();
             self.input_mode = active.return_input_mode;
             return;
         }
@@ -10967,7 +11047,7 @@ impl PaletteState {
                         self.commit_command_args_to_query(active.entry, &updated);
                     }
                     self.command_field = None;
-                    self.command_completer_pending = None;
+                    self.clear_command_field_pending();
                     self.input_mode = active.return_input_mode;
                     KeyOutcome::Continue
                 }
@@ -11951,7 +12031,7 @@ impl PaletteState {
         self.query = query;
         self.cursor = cursor.min(self.query.len());
         self.command_field = None;
-        self.command_completer_pending = None;
+        self.clear_command_field_pending();
         self.setting_picker = None;
         self.initial_selection_pending = false;
         if !same_new_filter {
@@ -12242,7 +12322,7 @@ impl PaletteState {
         let prev_result_row = self.has_launch_result().then(|| self.selected_entry_id());
         self.field = None;
         self.command_field = None;
-        self.command_completer_pending = None;
+        self.clear_command_field_pending();
         self.setting_picker = None;
         if self.prompt_editor().is_some() || self.prompt_history().is_some() {
             self.takeover = None;

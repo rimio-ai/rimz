@@ -58,7 +58,7 @@ use crate::cli::catalog::TerminalAfter;
 use super::usage::UsageError;
 use super::{Ctx, GlobalFlags};
 use actions::TeamSeatLoader;
-use command_form::CommandCompleterLoader;
+use command_form::{CommandCompleterLoader, WorktreeVerdictLoader};
 use commands::{CommandCatalogCache, CommandExec};
 use keys::KeysData;
 use launch::{
@@ -1317,6 +1317,8 @@ fn run_terminal(
         Some(ctx.runtime().clone()),
         Some(ctx.workspace.project_root.clone()),
     );
+    let mut worktree_verdict_loader =
+        WorktreeVerdictLoader::new(ctx.workspace.project_root.clone());
     let mut preview_worker = PreviewWorker::new();
     let mut last_snapshot: Option<Arc<SidebarSnapshot>> = None;
     let mut next_refresh = Instant::now();
@@ -1424,11 +1426,20 @@ fn run_terminal(
         if let Some((req_id, completer)) = state.take_pending_command_completer() {
             command_completer_loader.request(req_id, completer);
         }
+        if let Some(req_id) = state.take_pending_worktree_verdicts() {
+            worktree_verdict_loader.request(req_id);
+        }
         if state.command_field().is_none() {
             command_completer_loader.cancel();
         }
+        if !state.is_worktree_command_field_open() {
+            worktree_verdict_loader.cancel();
+        }
         if let Some(result) = command_completer_loader.poll() {
             driver.mark_dirty(state.apply_command_completer_result(result));
+        }
+        if let Some(result) = worktree_verdict_loader.poll() {
+            driver.mark_dirty(state.apply_worktree_verdicts(result));
         }
         driver.mark_dirty(state.tick_command_completer(now));
         driver.mark_dirty(launch_loader.poll(now, &mut state, Some(&mut preview_worker)));
@@ -1583,7 +1594,8 @@ fn run_terminal(
                 || state.is_checking()
                 || state.is_waiting_continue_focus()
                 || team_seat_loader.is_busy()
-                || command_completer_loader.is_busy(),
+                || command_completer_loader.is_busy()
+                || worktree_verdict_loader.is_busy(),
             preview_worker.is_busy()
                 || closed_loader.is_pending()
                 || catalog_loader.is_pending()

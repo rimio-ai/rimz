@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
+ > worktree merge › name: █                                                                      29
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ NAME for worktree merge                                  │ worktree merge
+▶  lane-closed  @closed-solo                              │ Rebase a clean worktree onto its base
+   lane-cont    team forge                                │ branch and fast-forward that branch to
+   lane-done    @done-agent                               │ it; the tree stays
+   lane-fail    @fail-agent                               │ ───────────────────────────────────────
+   probe        @reviewer +2                              │ › name    lane-closed
+   rec-lane     @scout +2                                 │   flags   none of 1 set
+   scroll-01                                              │ ───────────────────────────────────────
+   scroll-02                                              │   then    runs in this terminal; a key
+   scroll-03                                              │           brings you back
+   scroll-04                                              │   key     none bound
+   scroll-05                                              │
+   scroll-06                                              │
+   scroll-07                                              │
+   scroll-08                                              │
+   scroll-09                                              │
+   scroll-10                                              │
+   scroll-11                                              │
+   scroll-12                                              │
+   scroll-13                                              │
+   scroll-14                                              │
+   scroll-15                                              │
+   scroll-16                                              │
+   scroll-17                                              │
+   scroll-18                                             ↓│
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz worktree merge lane-closed                             ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k

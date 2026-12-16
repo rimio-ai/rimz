@@ -35,6 +35,7 @@ use rimz::store::snapshot::{
     WorktreePrState, WorktreeTrunkSync,
 };
 use rimz::workspace::{ResolvedWorkspace, RootClass};
+use rimz::worktree::{LandedVerdict, WorktreeStateWord};
 use rimz::{RuntimePaths, StatePaths};
 use serde::{Deserialize, Serialize};
 
@@ -625,6 +626,18 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::S],
         isolated_home: false,
         build: build_commands_picker_worktree,
+    },
+    PaletteFixture {
+        name: "commands.worktree-picker-landed",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_worktree_picker_landed,
+    },
+    PaletteFixture {
+        name: "commands.worktree-picker-loading",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_commands_worktree_picker_loading,
     },
     PaletteFixture {
         name: "commands.picker-loading",
@@ -5065,6 +5078,36 @@ fn build_commands_picker_flags() -> PaletteState {
     state
 }
 
+fn fixture_worktree_verdicts() -> BTreeMap<String, WorktreeStateWord> {
+    let specs = [
+        ("add-comments", LandedVerdict::Landed),
+        ("age-clock-hour", LandedVerdict::Landed),
+        ("agent-transcript", LandedVerdict::Landed),
+        ("agy-join", LandedVerdict::Landed),
+        ("agy-limit-report", LandedVerdict::Landed),
+        ("agy-rest", LandedVerdict::Unlanded),
+        ("ask-checks", LandedVerdict::Unlanded),
+        ("board-seats", LandedVerdict::Landed),
+        ("cache-clocks", LandedVerdict::Landed),
+        ("ci-test-archive", LandedVerdict::Landed),
+        ("ci-testkit-split", LandedVerdict::Unlanded),
+        ("stage-file", LandedVerdict::Unlanded),
+    ];
+    specs
+        .into_iter()
+        .map(|(name, landed)| {
+            (
+                name.to_owned(),
+                WorktreeStateWord {
+                    landed,
+                    dirty: false,
+                    external: false,
+                },
+            )
+        })
+        .collect()
+}
+
 fn build_commands_picker_worktree() -> PaletteState {
     let now = inbox_fixture_now();
     let snap = fixture_worktree_picker_snapshot(now);
@@ -5080,7 +5123,197 @@ fn build_commands_picker_worktree() -> PaletteState {
     type_chars(&mut state, "worktree remove");
     press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
     state.set_command_completer_state(CompleterLoadState::Ready(fixture_worktree_candidates()));
+    state.set_worktree_verdicts(fixture_worktree_verdicts());
     state
+}
+
+fn worktree_merge_picker_fixture_state(with_verdicts: bool) -> PaletteState {
+    let now = inbox_fixture_now();
+    let root = PathBuf::from("/workspace/main");
+    let group_specs: &[(&str, Option<&str>, &[&str])] = &[
+        ("lane-closed", None, &["closed-solo"]),
+        ("lane-cont", Some("forge"), &[]),
+        ("lane-done", None, &["done-agent"]),
+        ("lane-fail", None, &["fail-agent"]),
+        ("probe", None, &["reviewer", "r1", "r2"]),
+        ("rec-lane", None, &["scout", "s1", "s2"]),
+    ];
+
+    let mut groups = Vec::new();
+    let mut agents = Vec::new();
+    let mut channels = BTreeMap::new();
+    let mut pane_num = 20u32;
+    for (wt, team, holders) in group_specs {
+        let wt_path = PathBuf::from(format!("/workspace/worktrees/{wt}"));
+        let lane: Lane = serde_json::from_value(serde_json::json!({
+            "home": "worktree",
+            "path": wt_path.display().to_string(),
+        }))
+        .expect("fixture worktree lane");
+        let mut rows = Vec::new();
+        for (idx, handle) in holders.iter().enumerate() {
+            let id = format!("merge-{wt}-{idx}");
+            let (mut row, mut agent) = inbox_fixture_agent(
+                &id,
+                pane_num,
+                "claude",
+                handle,
+                AgentStatus::Idle,
+                false,
+                now,
+                AgentCard::default(),
+            );
+            pane_num += 1;
+            row.worktree_path = Some(wt_path.display().to_string());
+            row.checkout = Some(wt_path.display().to_string());
+            row.worktree_branch = Some(format!("feat/{wt}"));
+            row.channel = Some((*wt).to_owned());
+            row.lane = Some(lane.clone());
+            agent.worktree_path = Some(wt_path.display().to_string());
+            agent.checkout = Some(wt_path.display().to_string());
+            agent.channel = Some((*wt).to_owned());
+            agent.lane = Some(lane.clone());
+            rows.push(row);
+            agents.push(agent);
+        }
+        let mut group = inbox_fixture_group(
+            &format!("channel:{wt}"),
+            wt,
+            Some(&format!("feat/{wt}")),
+            SidebarWorktreeKind::Worktree,
+            false,
+            rows,
+        );
+        group.place = Some(SidebarPlace {
+            path: wt_path.clone(),
+            foreign: false,
+        });
+        group.team = team.map(str::to_owned);
+        channels.insert(wt_path, (*wt).to_owned());
+        groups.push(group);
+    }
+
+    let ws = WorkspaceId::from_project_root(&root);
+    let mut snap = SidebarSnapshot::build_with_agents(ws, agents, now);
+    snap.agent_panes = snap
+        .agents
+        .iter()
+        .filter_map(|agent| {
+            let pane_id = agent.pane.as_ref()?.pane_id.clone();
+            Some(rimz::store::snapshot::PaneAgent {
+                checkout: agent.lane_checkout().map(ToOwned::to_owned),
+                root_lane: agent.in_trunk(),
+                lane: agent.lane.clone(),
+                kind: agent.kind.clone(),
+                kind_ordinal: agent.kind_ordinal,
+                name: agent.name.clone(),
+                name_explicit: agent.name_explicit,
+                profile: agent.profile.clone(),
+                role: agent.role.clone(),
+                channel: agent.channel.clone(),
+                agent_id: Some(agent.agent_id.clone()),
+                pane_id,
+                pane_pid: None,
+                worktree_path: agent.worktree_path.clone(),
+                worktree_branch: agent.worktree_branch.clone(),
+            })
+        })
+        .collect::<Vec<_>>()
+        .into();
+    snap.project_root = Some(root);
+    snap.worktree_channels = channels;
+    snap.worktree_groups = groups.into();
+
+    let mut candidates = vec![
+        CompleteCandidate {
+            value: "lane-closed".to_owned(),
+            help: Some("feat/lane-closed".to_owned()),
+            hidden: false,
+        },
+        CompleteCandidate {
+            value: "lane-cont".to_owned(),
+            help: Some("feat/lane-cont".to_owned()),
+            hidden: false,
+        },
+        CompleteCandidate {
+            value: "lane-done".to_owned(),
+            help: Some("feat/lane-done".to_owned()),
+            hidden: false,
+        },
+        CompleteCandidate {
+            value: "lane-fail".to_owned(),
+            help: Some("feat/lane-fail".to_owned()),
+            hidden: false,
+        },
+        CompleteCandidate {
+            value: "probe".to_owned(),
+            help: Some("feat/probe".to_owned()),
+            hidden: false,
+        },
+        CompleteCandidate {
+            value: "rec-lane".to_owned(),
+            help: Some("feat/rec-lane".to_owned()),
+            hidden: false,
+        },
+    ];
+    let mut verdicts = BTreeMap::new();
+    let verdict = |landed, dirty| WorktreeStateWord {
+        landed,
+        dirty,
+        external: false,
+    };
+    verdicts.insert(
+        "lane-closed".to_owned(),
+        verdict(LandedVerdict::Unlanded, false),
+    );
+    verdicts.insert(
+        "lane-cont".to_owned(),
+        verdict(LandedVerdict::Landed, false),
+    );
+    verdicts.insert(
+        "lane-done".to_owned(),
+        verdict(LandedVerdict::Landed, false),
+    );
+    verdicts.insert(
+        "lane-fail".to_owned(),
+        verdict(LandedVerdict::Landed, false),
+    );
+    verdicts.insert("probe".to_owned(), verdict(LandedVerdict::Landed, false));
+    verdicts.insert("rec-lane".to_owned(), verdict(LandedVerdict::Landed, true));
+    for idx in 1..=23 {
+        let name = format!("scroll-{idx:02}");
+        candidates.push(CompleteCandidate {
+            value: name.clone(),
+            help: Some(format!("feat/{name}")),
+            hidden: false,
+        });
+        verdicts.insert(name, verdict(LandedVerdict::Landed, true));
+    }
+
+    let mut state = PaletteState::new(Mode::Commands, None, SESSION);
+    state.refresh_room_at(
+        room_roster_with_root_at(&snap, snap.project_root.as_deref(), now),
+        true,
+        now,
+    );
+    state.with_settings(fixture_settings_values(false));
+    state.with_command_keymap(fixture_commands_keymap());
+    state.with_command_history(fixture_command_history(now));
+    type_chars(&mut state, "worktree merge");
+    press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
+    state.set_command_completer_state(CompleterLoadState::Ready(candidates));
+    if with_verdicts {
+        state.set_worktree_verdicts(verdicts);
+    }
+    state
+}
+
+fn build_commands_worktree_picker_landed() -> PaletteState {
+    worktree_merge_picker_fixture_state(true)
+}
+
+fn build_commands_worktree_picker_loading() -> PaletteState {
+    worktree_merge_picker_fixture_state(false)
 }
 
 fn build_commands_picker_loading() -> PaletteState {
