@@ -1106,3 +1106,20 @@ fn scroll_by_detaches_viewport_hides_offscreen_caret_and_snaps_back_on_input() {
     assert_eq!(row_text(&buf, rect, 0), "r4");
     assert!(buf[(1, 1)].modifier.contains(Modifier::REVERSED));
 }
+
+#[test]
+fn byte_offset_for_column_maps_ascii_wide_and_past_end() {
+    use super::byte_offset_for_column;
+
+    assert_eq!(byte_offset_for_column("alpha", 0), 0);
+    assert_eq!(byte_offset_for_column("alpha", 2), 2);
+    assert_eq!(byte_offset_for_column("alpha", 5), 5);
+    assert_eq!(byte_offset_for_column("alpha", 20), 5);
+
+    assert_eq!(byte_offset_for_column("漢a字", 0), 0);
+    assert_eq!(byte_offset_for_column("漢a字", 1), 0);
+    assert_eq!(byte_offset_for_column("漢a字", 2), "漢".len());
+    assert_eq!(byte_offset_for_column("漢a字", 3), "漢a".len());
+    assert_eq!(byte_offset_for_column("漢a字", 4), "漢a".len());
+    assert_eq!(byte_offset_for_column("漢a字", 5), "漢a字".len());
+}

@@ -1222,8 +1222,10 @@ impl LoopDriver {
     ) -> Option<KeyOutcome> {
         let is_resize = matches!(event, PaletteEvent::Terminal(Event::Resize(_, _)));
         let is_paste = matches!(event, PaletteEvent::Terminal(Event::Paste(_)));
-        let ignore_paste_dirty =
-            is_paste && (state.is_busy_without_ask() || state.launch_ask().is_some());
+        let ignore_paste_dirty = is_paste
+            && (state.is_viewport_too_small()
+                || state.is_busy_without_ask()
+                || state.launch_ask().is_some());
         let outcome = state.handle_event(event, self.page_size, now);
         if is_resize {
             self.dirty = true;

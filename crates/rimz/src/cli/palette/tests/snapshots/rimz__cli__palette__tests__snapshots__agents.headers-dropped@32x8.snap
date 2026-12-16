@@ -2,7 +2,7 @@
 source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
- [Agents]  + New   > Commands
+ [Agents] +  >  ?     rimz-7552
  █                           16
 ▶? @tidy-valley           ~11m
  ? @level-kernel            4m

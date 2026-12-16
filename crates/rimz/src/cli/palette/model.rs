@@ -75,7 +75,7 @@ use super::launch::{
 };
 use super::mouse::{
     BreadcrumbTarget, CLICK_GUARD, ClickGuard, DOUBLE_CLICK_WINDOW, FormRowTarget, FrameHits,
-    HitTarget, LastClick, RowHitId, TabMemory, TabSnapshot, WheelZoneKind,
+    HitTarget, InputFieldHit, LastClick, RowHitId, TabMemory, TabSnapshot, WheelZoneKind,
 };
 use super::new_draft::{
     CachedWorktreeClass, DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary,
@@ -2743,6 +2743,7 @@ pub(super) struct PaletteState {
     click_guard: Option<ClickGuard>,
     last_click: Option<LastClick>,
     tab_memory: TabMemory,
+    viewport_too_small: bool,
 }
 
 impl PaletteState {
@@ -2812,7 +2813,33 @@ impl PaletteState {
             click_guard: None,
             last_click: None,
             tab_memory: TabMemory::default(),
+            viewport_too_small: false,
         }
+    }
+
+    pub(super) fn set_viewport_too_small(&mut self, too_small: bool) {
+        self.viewport_too_small = too_small;
+    }
+
+    pub(super) fn is_viewport_too_small(&self) -> bool {
+        self.viewport_too_small
+    }
+
+    pub(super) fn editable_query_parts(&self) -> (usize, &str, usize) {
+        let prefix_len = self.input_sigil().map_or(0, str::len);
+        let editable = if self.query.len() >= prefix_len && self.query.is_char_boundary(prefix_len)
+        {
+            &self.query[prefix_len..]
+        } else {
+            ""
+        };
+        let raw = self.cursor.saturating_sub(prefix_len).min(editable.len());
+        let cursor_in_editable = if editable.is_char_boundary(raw) {
+            raw
+        } else {
+            editable.len()
+        };
+        (prefix_len, editable, cursor_in_editable)
     }
 
     #[cfg(test)]
@@ -2882,8 +2909,14 @@ impl PaletteState {
     ) -> Option<KeyOutcome> {
         match event.into() {
             PaletteEvent::SelectTab(mode) => self.switch_tab(mode).then_some(KeyOutcome::Continue),
-            PaletteEvent::Terminal(Event::Resize(_, _)) => {
+            PaletteEvent::Terminal(Event::Resize(width, height)) => {
+                self.set_viewport_too_small(super::ui::is_too_small(width, height));
                 self.clear_frame_hits();
+                None
+            }
+            PaletteEvent::Terminal(Event::Paste(_) | Event::Mouse(_))
+                if self.viewport_too_small =>
+            {
                 None
             }
             PaletteEvent::Terminal(Event::Paste(text)) => {
@@ -2891,6 +2924,9 @@ impl PaletteState {
                 None
             }
             PaletteEvent::Terminal(Event::Key(key)) if key.kind != KeyEventKind::Release => {
+                if self.viewport_too_small && !is_too_small_allowed_key(key.code, key.modifiers) {
+                    return None;
+                }
                 let busy_without_ask = self.is_busy_without_ask();
                 let was_checking = self.is_checking();
                 let ask_before = self
@@ -2924,16 +2960,10 @@ impl PaletteState {
         page_size: usize,
         now: Option<Instant>,
     ) -> Option<KeyOutcome> {
-        let is_horiz_wheel = matches!(
-            mouse.kind,
-            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight
-        );
-        let disallowed_mods = if is_horiz_wheel {
-            KeyModifiers::CONTROL | KeyModifiers::ALT
-        } else {
-            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT
-        };
-        if mouse.modifiers.intersects(disallowed_mods) {
+        if mouse
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT)
+        {
             return None;
         }
         let in_launch_ask = self.launch_ask().is_some();
@@ -2982,9 +3012,9 @@ impl PaletteState {
                         self.handle_breadcrumb_click(crumb)
                             .then_some(KeyOutcome::Continue)
                     }
-                    Some(HitTarget::InputField) => {
+                    Some(HitTarget::InputField { hit, x }) => {
                         self.last_click = None;
-                        self.handle_input_field_click()
+                        self.handle_input_field_click(hit, x)
                             .then_some(KeyOutcome::Continue)
                     }
                     Some(HitTarget::FormRow(FormRowTarget::NewField(field))) => {
@@ -3767,7 +3797,7 @@ impl PaletteState {
         true
     }
 
-    fn handle_input_field_click(&mut self) -> bool {
+    fn handle_input_field_click(&mut self, hit: InputFieldHit, click_x: u16) -> bool {
         if self.setting_picker.is_some() || self.command_field.is_some() || self.field.is_some() {
             if self.input_mode == InputMode::Navigating {
                 self.input_mode = InputMode::Typing;
@@ -3778,9 +3808,33 @@ impl PaletteState {
         if self.takeover.is_some() {
             return false;
         }
-        let changed = self.input_mode != InputMode::Typing || self.cursor != self.query.len();
+        let (prefix_len, editable, cursor_in_editable) = self.editable_query_parts();
+        let (before, after) = editable.split_at(cursor_in_editable);
+        let offset_in_editable = if let Some(cursor_x) = hit.cursor_x {
+            if click_x < cursor_x {
+                scrolled_click_byte_offset(before, hit.text_x, hit.scroll, click_x)
+            } else if click_x == cursor_x {
+                before.len()
+            } else {
+                let after_col = usize::from(click_x - cursor_x - 1);
+                before.len() + rimz::tui::text_area::byte_offset_for_column(after, after_col)
+            }
+        } else if hit.nav_trimmed_leading_space && click_x < hit.text_x && hit.scroll == 0 {
+            0
+        } else {
+            let nav_skip = usize::from(hit.nav_trimmed_leading_space).min(editable.len());
+            let nav_text = if editable.is_char_boundary(nav_skip) {
+                &editable[nav_skip..]
+            } else {
+                editable
+            };
+            let actual_skip = editable.len() - nav_text.len();
+            actual_skip + scrolled_click_byte_offset(nav_text, hit.text_x, hit.scroll, click_x)
+        };
+        let next_cursor = prefix_len + offset_in_editable;
+        let changed = self.input_mode != InputMode::Typing || self.cursor != next_cursor;
         self.input_mode = InputMode::Typing;
-        self.cursor = self.query.len();
+        self.cursor = next_cursor;
         changed
     }
 
@@ -5294,7 +5348,7 @@ impl PaletteState {
     }
 
     pub(super) fn drops_tab_select(&self) -> bool {
-        self.launch_ask().is_some() || self.ignores_non_wheel_mouse()
+        self.viewport_too_small || self.launch_ask().is_some() || self.ignores_non_wheel_mouse()
     }
 
     pub(super) fn is_waiting_continue_focus(&self) -> bool {
@@ -12575,4 +12629,21 @@ fn adjust_raw_cursor_after_rewrite(old_raw: &str, new_raw: &str, cursor: usize) 
         }
     }
     new.last().map_or(0, |word| word.end)
+}
+
+fn is_too_small_allowed_key(code: KeyCode, modifiers: KeyModifiers) -> bool {
+    matches!(code, KeyCode::Esc)
+        || (code == KeyCode::Char('c') && modifiers.contains(KeyModifiers::CONTROL))
+}
+
+fn scrolled_click_byte_offset(text: &str, text_x: u16, scroll: usize, click_x: u16) -> usize {
+    let visible = super::ui::scrolled_text_slice(text, scroll);
+    let scroll_byte = text.len() - visible.len();
+    let content_x = if scroll > 0 {
+        text_x.saturating_add(1)
+    } else {
+        text_x
+    };
+    let desired_col = usize::from(click_x.saturating_sub(content_x));
+    scroll_byte + rimz::tui::text_area::byte_offset_for_column(visible, desired_col)
 }

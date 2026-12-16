@@ -682,6 +682,19 @@ fn locate_cursor(
     (rows.len().saturating_sub(1), 0)
 }
 
+pub fn byte_offset_for_column(text: &str, desired_col: usize) -> usize {
+    offset_for_column(
+        text,
+        VisualRow {
+            start: 0,
+            end: text.len(),
+            soft_wrap: false,
+        },
+        desired_col,
+        usize::MAX,
+    )
+}
+
 fn offset_for_column(text: &str, row: VisualRow, desired_col: usize, wrap_width: usize) -> usize {
     let width = wrap_width.max(1);
     let max_offset = if row.soft_wrap {
