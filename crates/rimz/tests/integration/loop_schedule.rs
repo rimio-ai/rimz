@@ -55,8 +55,9 @@ fn loop_show_condition_evidence_and_watch_command_are_not_repeated_or_cut() {
         BTreeMap::from([("condition".into(), Timestamp::now())]),
     );
     let text = loop_ok(&env, &["loop", "show", "condition"]);
+    assert!(text.starts_with("condition · ⊘ no room\n"), "{text}");
     assert!(
-        text.starts_with("condition · routine · unknown · 0 of 2 met\n"),
+        text.contains("when pr=merged && ci=passed · will not fire"),
         "{text}"
     );
     assert!(!text.contains("condition:"), "{text}");
@@ -86,13 +87,8 @@ fn loop_show_watch_command_is_not_cut_inside_a_token() {
         )])),
     );
     let text = loop_ok(&env, &["loop", "show", "watch"]);
-    assert!(
-        text.lines()
-            .next()
-            .unwrap()
-            .contains("watch · one-off · on command exit"),
-        "{text}"
-    );
+    assert!(text.starts_with("watch · ✗ invalid\n"), "{text}");
+    assert!(text.contains("on command exit · will not fire"), "{text}");
     assert!(text.contains(&"long-token-".repeat(20)), "{text}");
     assert!(text.contains("echo") && text.contains("tail"), "{text}");
     assert!(!text.contains("try `rimz loop fire"), "{text}");
@@ -718,7 +714,9 @@ fn condition_tick_observes_board_and_records_evidence() {
     assert!(listing.contains("when team.stage=Done"), "{listing}");
     let shown = loop_ok(&env, &["loop", "show", "ready"]);
     assert!(
-        shown.contains("waiting · 0 of 1 met") && shown.contains("team.stage=Done   ✗ Review"),
+        shown.contains("ready · ⊘ no room\n")
+            && shown.contains("when team.stage=Done")
+            && shown.contains("team.stage=Done   · Review"),
         "{shown}"
     );
     std::fs::write(&root_board, "Stage: Done\n").unwrap();
@@ -1037,7 +1035,7 @@ fn resident_show_keeps_the_screen_on_room_catalog_failure() {
         .unwrap();
     let shown = String::from_utf8_lossy(&human.stdout);
     assert!(
-        shown.contains("WORKTREES (0 owned)") && shown.contains("action:"),
+        shown.contains("WORKTREES (0 owned)") && shown.contains("from ~/rimz-home/loop.toml"),
         "{human:?}"
     );
     assert_eq!(
@@ -1301,7 +1299,7 @@ fn window_condition_waits_for_room_in_the_provider_window() {
     let show = loop_ok(&env, &["loop", "show", "roomy"]);
     let term = show
         .lines()
-        .find(|line| line.starts_with("  window.5h.left>=40   "))
+        .find(|line| line.starts_with("    window.5h.left>=40   "))
         .unwrap_or_else(|| panic!("{show}"));
     assert!(term.ends_with(&format!(" 8 ({resets})")), "{show}");
     let explain = env
@@ -1317,7 +1315,7 @@ fn window_condition_waits_for_room_in_the_provider_window() {
         .unwrap();
     let explain = String::from_utf8_lossy(&explain.stdout);
     assert!(
-        explain.contains(&format!("  window.5h.left>=40   ✗ 8 ({resets})\n")),
+        explain.contains(&format!("  window.5h.left>=40   · 8 ({resets})\n")),
         "{explain}"
     );
     loop_ok(
@@ -4191,9 +4189,10 @@ fn emitted_signal_reaches_the_matching_wait_consumer() {
     assert!(message.text.ends_with("\n\nInspect deployment"));
 
     let show = loop_ok(&env, &["loop", "show", "ci-wait"]);
-    assert!(show.contains(" · signal deploy.finished\n"), "{show}");
     assert!(
-        show.contains(&format!("message: {}", message.message_id)),
+        show.starts_with("ci-wait · ○ waiting\n")
+            && show.contains("on deploy.finished [outcome=failure]")
+            && show.contains("✓ delivered"),
         "{show}"
     );
 
@@ -5430,7 +5429,7 @@ fn loop_enable_disable_pause_workflow() {
                 .is_some_and(|entry| entry.pause_until.is_some()),
         "{timed}"
     );
-    assert!(loop_ok(&env, &["loop", "show", "probe"]).contains("· paused"));
+    assert!(loop_ok(&env, &["loop", "show", "probe"]).contains("· ○ paused"));
     // Both fires are quiet, so only the quiet summary's run tells this fire's report from the
     // first one's; until it lands, the report's settle can still rewrite the task record.
     let mark = run_mark(&env, "probe");
@@ -5711,11 +5710,13 @@ fn loop_rename_keeps_the_tasks_runs_by_their_fire_id() {
         );
     }
     let shown = loop_ok(&env, &["loop", "show", "new"]);
-    assert!(shown.contains("RUNS"), "{shown}");
+    assert!(shown.contains("HISTORY (newest first)"), "{shown}");
     let json: serde_json::Value =
         serde_json::from_str(&loop_ok(&env, &["loop", "show", "new", "--json"])).unwrap();
     for (record, _) in &records[..5] {
-        assert!(shown.contains(record.id.as_str()), "{shown}");
+        let id = record.id.as_str();
+        let short = format!("wf_…{}", &id[id.len() - 4..]);
+        assert!(shown.contains(&short), "{shown}");
         assert!(
             json["workflow_runs"]
                 .as_array()
@@ -6193,7 +6194,10 @@ fn quiet_fires_leave_only_their_summary_until_a_failure_or_a_one_shot_keeps_them
     );
     let show = loop_ok(&env, &["loop", "show", "steady"]);
     assert!(
-        show.contains("LAST RUN — ✗ failed") && show.contains("LAST QUIET FIRE"),
+        show.contains("HISTORY (newest first)")
+            && show.contains("quiet successes: 2, newest")
+            && show.contains("✗ exit 1")
+            && show.contains("last output: pass-3"),
         "{show}"
     );
     let quiet_then_failure = shown(&env);
@@ -6225,7 +6229,8 @@ fn quiet_fires_leave_only_their_summary_until_a_failure_or_a_one_shot_keeps_them
     fire(&env, "steady");
     let show = loop_ok(&env, &["loop", "show", "steady"]);
     assert!(
-        show.contains("3 quiet fires · 1 in a row") && show.contains("pass-4"),
+        show.contains("quiet successes: 1 since the failure")
+            && show.contains("last output: pass-4"),
         "{show}"
     );
     let failure_then_quiet = shown(&env);
@@ -6407,8 +6412,8 @@ fn loop_check_outcomes_report_once_and_render_from_their_runs() {
     // The views read each fire's command output from its run's journal.
     let show = loop_ok(&env, &["loop", "show", "history"]);
     assert!(
-        show.contains("LAST RUN — ✗ failed")
-            && show.contains("the command exited 127")
+        show.contains("HISTORY (newest first)")
+            && show.contains("✗ exit 127")
             && show.contains("broken"),
         "{show}"
     );
@@ -6620,7 +6625,8 @@ fn malformed_schedule_stays_visible_and_manual_action_remains_runnable() {
             line.starts_with("✗ invalid")
                 && line.contains("invalid")
                 && line.contains("invalid trigger")
-        }) && show.contains("invalid · routine · invalid:")
+        }) && show.contains("invalid · ✗ invalid\n")
+            && show.contains("✗ invalid: schedule `invalid`")
             && fire.contains("launched"),
         "{list}\n{show}\n{fire}"
     );
@@ -6659,17 +6665,19 @@ fn loop_legacy_run_record_renders_through_list_and_show() {
     assert!(
         list.lines().any(|line| {
             line.contains("legacy") && line.contains("ago") && line.contains("every 15m")
-        }) && show.contains("✓ healthy · last run")
-            && show.contains(", completed")
+        }) && show.contains("legacy · ⊘ no room\n")
+            && show.contains("HISTORY (newest first)")
+            && show.contains("✓ ok")
             && !show.contains("LAST RUN")
             && !show.contains("RECENT RUNS")
             && !show.contains("MODE")
             && !show.contains("last failure"),
         "{list}\n{show}"
     );
-    assert!(show.contains("  action:  run true"), "{show}");
+    assert!(show.contains("  runs true\n"), "{show}");
     assert!(
-        show.lines().any(|line| line.starts_with("  source: "))
+        show.lines()
+            .any(|line| line.trim_start().starts_with("from "))
             && !show.contains("throttle:")
             && !show.contains("THROTTLE"),
         "{show}"
@@ -6741,6 +6749,12 @@ fn loop_show_wait_survives_unreadable_store_enrichment() {
 fn loop_overlap_records_the_holder_and_keeps_the_task() {
     let env = Env::new();
     env.record(&env.project_root);
+    crate::common::room::seed_sidebar_heartbeat(
+        &env.runtime_paths(),
+        MuxName::Zellij,
+        &env.resolve_workspace(&env.project_root).session_name,
+        "overlap",
+    );
     loop_ok(
         &env,
         &["loop", "add", "busy", "--cron", "0 * * * *", "--", "true"],
@@ -6763,13 +6777,11 @@ fn loop_overlap_records_the_holder_and_keeps_the_task() {
     assert_eq!(record.result, LoopRunResult::Overlapped);
     let show = loop_ok(&env, &["loop", "show", "busy"]);
     assert!(
-        show.starts_with("busy · routine · cron `0 * * * *` · ▸ running 25m · pid 42424\n")
-            && show.contains("  1 fire skipped while the active run holds the lock\n")
-            && show.contains("  stop with `rimz loop stop busy`\n")
-            && !show
-                .lines()
-                .any(|line| line.trim_start().starts_with("active:"))
-            && !show.contains("○ overlapped")
+        show.starts_with("busy · ▸ running\n")
+            && show.contains("hourly · running 25m of 2h timeout\n")
+            && show.contains("  → stop it: rimz loop stop busy\n")
+            && show.contains("○ overlapped")
+            && show.contains("waited on pid 42424")
             && !show.contains("LAST RUN"),
         "{show}"
     );
@@ -7350,10 +7362,7 @@ fn loop_stop_ends_and_loop_show_lists_each_alive_launch_of_the_tasks_fires() {
     );
     let text = loop_ok(&env, &["loop", "show", "stamped"]);
     assert!(text.contains("LAUNCHES"), "{text}");
-    assert!(
-        text.contains("  stop with `rimz loop stop stamped`\n"),
-        "{text}"
-    );
+    assert!(!text.contains("rimz loop stop stamped"), "{text}");
     for (address, ..) in &listed {
         assert_eq!(text.matches(address.as_str()).count(), 1, "{text}");
     }
@@ -7898,7 +7907,7 @@ fn loop_show_and_logs_drop_only_the_active_run_when_the_lock_lookup_fails() {
 
     let show = display("show");
     assert!(
-        show.contains("cron `0 * * * *`") && show.contains("manual"),
+        show.contains("hourly") && show.contains("✗ exit 1"),
         "{show}"
     );
     loop_ok(&env, &["loop", "remove", "probe"]);
@@ -8976,7 +8985,7 @@ fn branch_conditions_show_distinct_live_readings() {
     let show = loop_ok(&env, &["loop", "show", "branches"]);
     for (term, glyph, reading) in [
         ("pr[a]=merged", '✓', "merged"),
-        ("pr[b]=merged", '✗', "open"),
+        ("pr[b]=merged", '·', "open"),
     ] {
         let line = show
             .lines()
@@ -9634,7 +9643,7 @@ fn project_window_condition_add_persists_explicit_provider_and_account_with_auto
 
     let shown = loop_ok(&env, &["loop", "show", "budgeted"]);
     assert!(
-        shown.contains("run true · account work")
+        shown.contains("runs true · account work")
             && shown.contains("window.5h.left>=40")
             && shown.contains(&format!(" 25 ({resets})")),
         "loop show must read persisted provider and account window:\n{shown}"

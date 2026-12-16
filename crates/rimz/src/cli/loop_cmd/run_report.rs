@@ -391,87 +391,10 @@ fn outcome_failure_tail(summary: &RunSummary<'_>) -> Option<String> {
     (!tail.trim().is_empty()).then(|| tail.to_owned())
 }
 
-/// How much of a record `write_record_forensics` prints: `loop logs` prints it
-/// whole, `loop show` a summary whose header already names the signal.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Forensics {
     Full,
     Folded { holder: RunLockInfo, count: usize },
-    Summary,
-}
-
-const SUMMARY_CHECK_LINES: usize = 5;
-
-/// The tail a summary prints in place of a passing check's output, when that
-/// output is longer. A failed check keeps every line.
-fn summary_check_tail<'a>(record: &LoopRunRecord, check: &'a CheckRecord) -> Option<&'a str> {
-    if render::record_is_failure(record) || RunStage::Check(check).verdict() != Some(true) {
-        return None;
-    }
-    let output = check.output.trim_end();
-    let (cut, _) = output.rmatch_indices('\n').nth(SUMMARY_CHECK_LINES - 1)?;
-    Some(&output[cut + 1..])
-}
-
-/// `full_output` is the `loop logs` command whose first block is this record,
-/// printed when the summary cut its check output.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the record, its title and full-output command, its workflow-run join, and the clock"
-)]
-pub(super) fn render_record_detail(
-    out: &mut impl Write,
-    entry: &TaskEntry,
-    record: &LoopRunRecord,
-    title: &str,
-    full_output: &str,
-    workflow_runs: Option<&[list::WorkflowRunRow]>,
-    now: Timestamp,
-    prose: ui::prose::Prose,
-) -> std::io::Result<()> {
-    write!(out, "{} — ", ui::paint(anstyle::Style::new().bold(), title))?;
-    let status = render::run_status(record);
-    write!(
-        out,
-        "{}",
-        ui::paint(status.style, &format!("{} {}", status.glyph, status.label))
-    )?;
-    write!(out, " · {}", ui::rel_age(record.at, now))?;
-    if let Some(took) = render::run_duration_label(record) {
-        write!(out, " · {took}")?;
-    }
-    if let Some(exit) = detail_exit_segment(record) {
-        write!(out, " · {exit}")?;
-    }
-    if record.mode != Some(LoopRunMode::Scheduled) {
-        write!(
-            out,
-            " · {}",
-            record.mode.map_or("legacy", LoopRunMode::label)
-        )?;
-    }
-    if let Some(signal) = &record.signal {
-        write!(out, " · signal {}", signal.name.as_str())?;
-    }
-    if let Some(late) = render::late_note(record) {
-        write!(out, " · {late}")?;
-    }
-    writeln!(out)?;
-    write_record_forensics(
-        out,
-        Some(entry),
-        record,
-        workflow_runs,
-        prose,
-        Forensics::Summary,
-    )?;
-    let is_cut = record.stages().next().is_some_and(|stage| {
-        matches!(stage, RunStage::Check(check) if summary_check_tail(record, check).is_some())
-    });
-    if is_cut {
-        write_detail_link(out, "full output", full_output)?;
-    }
-    Ok(())
 }
 
 pub(super) fn write_record_forensics(
@@ -515,7 +438,7 @@ pub(super) fn write_record_forensics(
     {
         write_detail_link(out, "launched", launched)?;
     }
-    write_check_section(out, record, run_record.as_ref(), prose, detail)?;
+    write_check_section(out, record, run_record.as_ref(), prose)?;
     write_verify_section(out, run_record.as_ref())?;
     if let Some(spend) = record_spend_label(record) {
         writeln!(
@@ -524,9 +447,7 @@ pub(super) fn write_record_forensics(
             ui::paint(ui::palette::muted(), &format!("  cost: {spend}"))
         )?;
     }
-    if detail != Forensics::Summary
-        && let Some(signal) = &record.signal
-    {
+    if let Some(signal) = &record.signal {
         write_detail_link(out, "signal", signal.name.as_str())?;
         if !signal.payload.is_empty() {
             writeln!(out, "  {}", serde_json::to_string(&signal.payload)?)?;
@@ -537,16 +458,7 @@ pub(super) fn write_record_forensics(
             .hold
             .as_ref()
             .map_or_else(String::new, |hold| format!(" · held {hold}"));
-        let current = entry
-            .and_then(|entry| entry.when.as_deref())
-            .and_then(|clauses| rimz::harness::when::WhenExpr::parse(clauses).ok());
-        if detail != Forensics::Summary
-            || !current.is_some_and(|expr| expr.to_string() == condition.when)
-        {
-            write_detail_link(out, "when", &format!("{}{held}", condition.when))?;
-        } else if let Some(hold) = &condition.hold {
-            write_detail_link(out, "held", hold)?;
-        }
+        write_detail_link(out, "when", &format!("{}{held}", condition.when))?;
         write!(out, "  ")?;
         let mut serializer = serde_json::Serializer::new(&mut *out);
         let mut readings = serializer.serialize_map(None)?;
@@ -580,7 +492,6 @@ fn write_check_section(
     record: &LoopRunRecord,
     run_record: Option<&rimz::store::run::RunRecord>,
     prose: ui::prose::Prose,
-    detail: Forensics,
 ) -> std::io::Result<()> {
     for stage in record.stages() {
         if let RunStage::Judge(judge) = stage {
@@ -642,11 +553,7 @@ fn write_check_section(
             } else {
                 None
             };
-            let tail = match detail {
-                Forensics::Full | Forensics::Folded { .. } => None,
-                Forensics::Summary => summary_check_tail(record, check),
-            };
-            write_gutter_block(out, first_style, tail.unwrap_or(&check.output))?;
+            write_gutter_block(out, first_style, &check.output)?;
         }
     }
     if let Some(error) = &record.error {
@@ -959,14 +866,7 @@ mod tests {
             });
             assert_eq!(detail_exit_segment(&record), None);
             let mut out = Vec::new();
-            write_check_section(
-                &mut out,
-                &record,
-                None,
-                ui::prose::Prose::Raw,
-                Forensics::Full,
-            )
-            .unwrap();
+            write_check_section(&mut out, &record, None, ui::prose::Prose::Raw).unwrap();
             let text = String::from_utf8(out).unwrap();
             assert!(text.contains(&format!("judge haiku: {expected}")), "{text}");
             assert!(!text.contains("retried after"), "{text}");
@@ -1008,45 +908,6 @@ mod tests {
         assert!(
             text.contains("  {\"pr\":\"open\",\"ci\":\"passed\"}\n"),
             "{text}"
-        );
-        let entry = TaskEntry {
-            when: Some(vec!["pr=open && ci=passed && pr=open".into()]),
-            ..TaskEntry::default()
-        };
-        let mut out = Vec::new();
-        write_record_forensics(
-            &mut out,
-            Some(&entry),
-            &record,
-            None,
-            ui::prose::Prose::Raw,
-            Forensics::Summary,
-        )
-        .unwrap();
-        let text = String::from_utf8(out).unwrap();
-        assert!(!text.contains("when:"), "{text}");
-        assert!(
-            text.contains("  {\"pr\":\"open\",\"ci\":\"passed\"}\n"),
-            "{text}"
-        );
-        let entry = TaskEntry {
-            when: Some(vec!["pr=merged".into()]),
-            ..entry
-        };
-        let mut out = Vec::new();
-        write_record_forensics(
-            &mut out,
-            Some(&entry),
-            &record,
-            None,
-            ui::prose::Prose::Raw,
-            Forensics::Summary,
-        )
-        .unwrap();
-        assert!(
-            String::from_utf8(out)
-                .unwrap()
-                .contains("when: pr=open && ci=passed && pr=open")
         );
     }
 }

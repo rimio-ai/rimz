@@ -1,19 +1,7 @@
-use super::super::run_report::render_record_detail;
 use super::*;
 
 fn collapsed_run_rows(records: &[LoopRunRecord]) -> Vec<CollapsedRunRow<'_>> {
     super::collapsed_run_rows(records, &refused_fire_attribution(records), true)
-}
-
-/// `has_active_run` is a run that holds the run lock.
-fn stale_clause(records: &[LoopRunRecord], has_active_run: bool) -> Option<String> {
-    let holder = has_active_run.then_some(InProgress::Locked(()));
-    super::stale_clause(
-        records,
-        &refused_fire_attribution(records),
-        None,
-        holder.as_ref(),
-    )
 }
 
 fn write_runs_table(
@@ -22,8 +10,12 @@ fn write_runs_table(
     limit: usize,
     now: Timestamp,
 ) -> std::io::Result<()> {
-    let rows = collapsed_run_rows(records);
-    super::write_runs_table(out, &rows, limit, now)
+    let mut view = show_view(false);
+    view.records = records.to_vec();
+    view.now_zoned = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    view.quiet = None;
+    view.workflow_runs.clear();
+    write_history(out, &view, limit, now)
 }
 
 fn show_view(each_worktree: bool) -> ShowView {
@@ -55,13 +47,19 @@ fn show_view(each_worktree: bool) -> ShowView {
         source: TaskSource::Config,
         held: None,
         timing,
+        status: attention::Status::Ok,
+        theme: rimz::config::ThemeConfig::default(),
+        timer_active: false,
+        other_root: None,
+        width: None,
+        blocker_states: BTreeMap::new(),
         now_zoned: now.to_zoned_datetime(jiff::tz::TimeZone::UTC),
         records: vec![failed],
         quiet: None,
         heard: None,
         in_progress: None,
         backlog: None,
-        condition: "  pr=open   ✓ open\n  ci=passed   ? not checked yet\n".into(),
+        condition: "    pr=open     ✓ open\n    ci=passed   ? not checked yet\n".into(),
         subscriptions: vec![SubscriptionView {
             name: "wake".into(),
             checkout: "/repo/newer".into(),
@@ -85,7 +83,6 @@ fn show_view(each_worktree: bool) -> ShowView {
             .into(),
         worktrees_error: None,
         workflow_runs: Vec::new(),
-        runs_workflows: false,
         launches: Vec::new(),
         all: false,
     }
@@ -99,7 +96,6 @@ fn show_text(view: &ShowView) -> String {
 
 fn workflow_view() -> ShowView {
     let mut view = show_view(true);
-    view.runs_workflows = true;
     view.entry.once_per_checkout = None;
     view.records.clear();
     view.subscriptions.clear();
@@ -280,12 +276,13 @@ fn workflow_worktrees_keep_attention_and_unfold_finished_runs() {
         "{text}"
     );
     assert!(
-        text.contains("newest gone") && text.contains("reasons and runs:"),
+        text.contains("newest gone")
+            && text.contains("→ all worktrees: rimz loop show sweep --all"),
         "{text}"
     );
     view.all = true;
     let all = show_text(&view);
-    assert!(!all.contains("… 3 launched"), "{all}");
+    assert!(!all.contains("3  launched:"), "{all}");
     for (index, state) in ["done", "canceled", "gone"].into_iter().enumerate() {
         let CheckoutState::Workflow { run, .. } = &view.worktrees[index + 2].state else {
             panic!("workflow fixture");
@@ -428,47 +425,28 @@ fn marks_with_a_result_show_it_as_their_run_state() {
 }
 
 #[test]
-fn workflow_runs_table_omits_worktree_runs_including_folded_rows() {
+fn history_includes_workflow_runs_with_short_ids_and_gone_state() {
     let mut view = workflow_view();
-    let text = show_text(&view);
-    assert!(!text.contains("\nRUNS\n"), "{text}");
     view.entry.each_worktree = false;
     view.worktrees.clear();
     let text = show_text(&view);
-    assert!(text.contains("\nRUNS\n"), "{text}");
+    assert!(text.contains("\nHISTORY (newest first)\n"), "{text}");
+    assert!(!text.contains("\nRUNS\n"), "{text}");
     for run in &view.workflow_runs {
-        assert_eq!(text.matches(run.id.as_str()).count(), 1, "{text}");
+        assert_eq!(text.matches(&short_run_id(&run.id)).count(), 1, "{text}");
     }
-    assert!(text.contains("gone"), "{text}");
+    assert!(text.contains("○ gone"), "{text}");
 }
 
 #[test]
-fn show_header_names_kind_checkout_and_condition_progress_once() {
+fn show_header_names_status_and_worktree_scope_once() {
     let mut view = show_view(false);
     view.entry.dir = Some("/repo/card-ux".into());
-    view.timing = schedule::TaskTiming::evaluate(
-        schedule::TaskShape::compile("sweep", &view.entry).trigger(),
-        TaskSource::Config,
-        None,
-        Some(view.now_zoned.timestamp()),
-        None,
-        &view.now_zoned,
-    )
-    .with_condition(
-        &Verdict {
-            truth: Some(false),
-            readings: BTreeMap::from([("pr".into(), Some("open".into())), ("ci".into(), None)]),
-            unread: Default::default(),
-        },
-        None,
-        view.now_zoned.timestamp(),
-    );
+    view.status = attention::Status::Waiting;
     let text = show_text(&view);
-    assert_eq!(
-        text.lines().next(),
-        Some("sweep · routine · worktree card-ux · waiting · 1 of 2 met"),
-        "{text}"
-    );
+    assert_eq!(text.lines().next(), Some("sweep · ○ waiting"), "{text}");
+    assert!(text.contains(" · in card-ux"), "{text}");
+    assert!(text.contains("  dir /repo/card-ux\n"), "{text}");
 }
 
 #[test]
@@ -488,7 +466,11 @@ fn show_keeps_grouped_condition_and_hold_once_for_each_scope() {
         let text = show_text(&view);
         let expression = "when pr=open || ci=passed && !pr.queue=queued, for 5m";
         assert_eq!(text.matches(expression).count(), 1, "{text}");
-        let following = if each { "WORKTREES" } else { "pr=open   ✓" };
+        let following = if each {
+            "WORKTREES"
+        } else {
+            "    pr=open     ✓"
+        };
         assert!(
             text.find(expression).unwrap() < text.find(following).unwrap(),
             "{text}"
@@ -504,7 +486,7 @@ fn show_keeps_recent_overlapping_runs() {
         record(20, LoopRunResult::Completed),
     ];
     let text = show_text(&view);
-    assert!(text.contains("RECENT RUNS"), "{text}");
+    assert!(text.contains("HISTORY (newest first)"), "{text}");
     assert!(text.contains("skipped"), "{text}");
 }
 
@@ -523,7 +505,7 @@ fn worktrees_unread_cells_are_unknown_with_a_reason() {
 }
 
 #[test]
-fn show_keeps_folded_evidence_but_omits_empty_single_run_detail() {
+fn show_keeps_folded_history_without_last_run_block() {
     let mut view = show_view(false);
     view.records = [(10, 900), (20, 450_489), (30, 900)]
         .into_iter()
@@ -535,21 +517,21 @@ fn show_keeps_folded_evidence_but_omits_empty_single_run_detail() {
         })
         .collect();
     let text = show_text(&view);
-    assert!(text.contains("RECENT RUNS"), "{text}");
+    assert!(text.contains("HISTORY (newest first)"), "{text}");
     assert!(
-        text.contains("✓ completed ×3") && text.contains("900ms–7m") && text.contains("over 20s"),
+        text.contains("✓ ok ×3") && text.contains("900ms–7m") && text.contains("over 20s"),
         "{text}"
     );
     assert!(!text.contains("LAST RUN"), "{text}");
 
     view.records.truncate(1);
     let text = show_text(&view);
-    assert!(!text.contains("RECENT RUNS"), "{text}");
+    assert!(text.contains("HISTORY (newest first)"), "{text}");
     assert!(!text.contains("LAST RUN"), "{text}");
 }
 
 #[test]
-fn show_header_leads_with_the_finished_verdict_before_waiting_fires() {
+fn show_header_places_running_stop_and_backlog_lines_before_condition_terms() {
     use rimz::config::OverlapPolicy;
     let cases = [
         (
@@ -573,11 +555,13 @@ fn show_header_leads_with_the_finished_verdict_before_waiting_fires() {
     ];
     let actual = cases.map(|(policy, count, absorbed, _)| {
         let mut view = show_view(false);
+        view.entry.repeat = true;
+        view.status = attention::Status::Running;
         let mut completed = scheduled(20, LoopRunResult::Completed);
         completed.duration_ms = Some(10);
         view.records = vec![completed];
         view.entry.overlap = Some(policy);
-        view.entry.overlap_limit = Some(10);
+        view.entry.overlap_limit = (policy == OverlapPolicy::Queue).then_some(10);
         view.in_progress = Some(InProgress::Locked(InFlightRun {
             holder: None,
             run: None,
@@ -607,32 +591,17 @@ fn show_header_leads_with_the_finished_verdict_before_waiting_fires() {
     });
     let expected = cases.map(|(_, _, _, waiting)| {
         vec![
-            "sweep · routine · ▸ running".to_owned(),
-            "  ✓ healthy · last finished run 1m ago, completed in 10ms".to_owned(),
+            "sweep · ▸ running".to_owned(),
+            "  runs true".to_owned(),
+            "  when pr=open && ci=passed · running (timeout 1m) · previous 1m ago, took 10ms"
+                .to_owned(),
+            "  → stop it: rimz loop stop sweep".to_owned(),
             waiting.to_owned(),
-            "  stop with `rimz loop stop sweep`".to_owned(),
-            "  when pr=open && ci=passed".to_owned(),
-            "  pr=open   ✓ open".to_owned(),
-            "  ci=passed   ? not checked yet".to_owned(),
+            "    pr=open     ✓ open".to_owned(),
+            "    ci=passed   ? not checked yet".to_owned(),
         ]
     });
     assert_eq!(actual, expected);
-}
-
-#[test]
-fn last_run_ignores_fifty_heard_siblings() {
-    let mut completed = record(10, LoopRunResult::Completed);
-    completed.check = Some(check(Some(0), "ok"));
-    let mut records = vec![completed];
-    for second in 11..61 {
-        let mut heard = record(second, LoopRunResult::SignalSkipped);
-        heard.signal = Some(run_log::SignalRecord {
-            name: "ci.passed".parse().unwrap(),
-            payload: serde_json::Map::new(),
-        });
-        records.push(heard);
-    }
-    assert!(last_run(&records).contains("LAST RUN — ✓ completed"));
 }
 
 #[test]
@@ -656,7 +625,7 @@ fn empty_history_hints_only_for_clock_triggers() {
         },
     ] {
         let mut out = Vec::new();
-        write_empty_history(&mut out, "sweep", Some(&entry)).unwrap();
+        write_empty_history(&mut out, "sweep", Some(&entry), true).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert_eq!(
             text.contains("try `rimz loop fire sweep`"),
@@ -664,6 +633,46 @@ fn empty_history_hints_only_for_clock_triggers() {
             "{text}"
         );
         assert!(text.starts_with("no runs recorded"), "{text}");
+
+        let mut suppressed = Vec::new();
+        write_empty_history(&mut suppressed, "sweep", Some(&entry), false).unwrap();
+        assert_eq!(String::from_utf8(suppressed).unwrap(), "no runs recorded\n");
+    }
+
+    let now_secs = 1_700_000_000;
+    for (status, expect_hint) in [
+        (attention::Status::Ok, true),
+        (attention::Status::Waiting, true),
+        (
+            attention::Status::Paused {
+                until: Timestamp::from_second(now_secs + 3600).unwrap(),
+            },
+            false,
+        ),
+        (attention::Status::NeedsTrust("task:job new".into()), false),
+        (
+            attention::Status::Late {
+                missed: 3,
+                capped: false,
+                floor: Timestamp::from_second(now_secs - 10_800).unwrap(),
+            },
+            false,
+        ),
+        (
+            attention::Status::NoRoom(attention::NoRoomKind::Clock),
+            false,
+        ),
+        (attention::Status::Off, false),
+    ] {
+        let mut view = cron_show_view("job", "0 * * * *", now_secs);
+        view.status = status;
+        let text = show_text(&view);
+        assert_eq!(
+            text.contains("try `rimz loop fire job`"),
+            expect_hint,
+            "{text}"
+        );
+        assert!(text.contains("no runs recorded"), "{text}");
     }
 }
 
@@ -682,7 +691,7 @@ fn empty_delivery_history_names_the_wake_target_without_a_fire_hint() {
             ..TaskEntry::default()
         };
         let mut out = Vec::new();
-        write_empty_history(&mut out, "wake", Some(&entry)).unwrap();
+        write_empty_history(&mut out, "wake", Some(&entry), true).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "wakes @planner#topic; not fired yet\n",
@@ -692,13 +701,53 @@ fn empty_delivery_history_names_the_wake_target_without_a_fire_hint() {
 }
 
 #[test]
+fn condition_write_show_indents_and_aligns_terms_and_leaves_explain_compact() {
+    let expr =
+        rimz::harness::when::WhenExpr::parse(&["pr=open && !ci=pending,failed".into()]).unwrap();
+    let reading = crate::cli::wake_view::ConditionReading {
+        verdict: rimz::harness::when::Verdict {
+            truth: Some(false),
+            readings: BTreeMap::from([
+                ("pr".into(), Some("open".into())),
+                ("ci".into(), Some("failed".into())),
+            ]),
+            unread: Default::default(),
+        },
+        unread: Default::default(),
+        resets: BTreeMap::new(),
+    };
+    let mut aligned = Vec::new();
+    condition::write_terms_indented(
+        &mut aligned,
+        &expr,
+        &reading,
+        &jiff::tz::TimeZone::UTC,
+        "    ",
+        true,
+    )
+    .unwrap();
+    let aligned = anstream::adapter::strip_str(std::str::from_utf8(&aligned).unwrap()).to_string();
+    assert_eq!(
+        aligned,
+        "    pr=open              ✓ open\n    !ci=pending,failed   · failed\n"
+    );
+    let mut compact = Vec::new();
+    condition::write_terms(&mut compact, &expr, &reading, &jiff::tz::TimeZone::UTC).unwrap();
+    let compact = anstream::adapter::strip_str(std::str::from_utf8(&compact).unwrap()).to_string();
+    assert_eq!(
+        compact,
+        "  pr=open   ✓ open\n  !ci=pending,failed   · failed\n"
+    );
+}
+
+#[test]
 fn watch_timeout_is_a_check_in() {
     let mut view = show_view(false);
     view.entry.watch = Some(rimz::config::WatchSpec::Command("true".into()));
     view.entry.timeout = Some("5m".into());
     let text = show_text(&view);
     assert!(
-        text.contains("check-in:") && !text.contains("timeout:"),
+        text.contains("check-in 5m") && !text.contains("timeout 5m"),
         "{text}"
     );
 }
@@ -721,20 +770,18 @@ fn logs_name_signal_or_manual_trigger() {
 }
 
 #[test]
-fn show_fanout_verdict_precedes_worktrees_and_has_no_subscriptions_section() {
-    let view = show_view(true);
+fn show_fanout_header_precedes_worktrees_and_has_no_subscriptions_section() {
+    let mut view = show_view(true);
+    view.entry.repeat = true;
+    view.status = attention::Status::Failing("launch failed".into());
     let text = show_text(&view);
-    assert!(
-        text.lines()
-            .nth(1)
-            .is_some_and(|line| line.starts_with("  ✗ failing")),
-        "{text}"
-    );
-    assert!(
-        text.lines().next().unwrap().ends_with(" · each worktree"),
-        "{text}"
-    );
-    let sections = ["WORKTREES (2 owned · 2 launched)", "LAST RUN", "  action:"];
+    assert_eq!(text.lines().next(), Some("sweep · ✗ failing"), "{text}");
+    assert!(text.contains("runs true · in each worktree"), "{text}");
+    let sections = [
+        "WORKTREES (2 owned · 2 launched)",
+        "HISTORY (newest first)",
+        "from ~/.rimz/loop.toml",
+    ];
     let positions = sections.map(|section| text.find(section).expect(section));
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
     assert!(!text.contains("SUBSCRIPTIONS"), "{text}");
@@ -979,7 +1026,10 @@ fn negated_leaf_glyphs_and_short_read_through_the_negation() {
     };
     verdict.readings.insert("ci".into(), Some("failed".into()));
     let row = ready_row(&view);
-    assert!(row.contains("✗ failed"), "{row}");
+    assert!(
+        row.contains("· failed") && !row.contains("✗ failed"),
+        "{row}"
+    );
     assert_eq!(short(&view), serde_json::json!(["ci"]));
 
     let CheckoutState::Ready { verdict, .. } = &mut view.worktrees[0].state else {
@@ -1025,7 +1075,7 @@ fn negated_leaf_glyphs_and_short_read_through_the_negation() {
     let out = terms(verdict);
     assert_eq!(
         anstream::adapter::strip_str(&String::from_utf8(out).unwrap()).to_string(),
-        "  pr=open   ✓ open\n  !ci=pending,failed   ✗ failed\n"
+        "  pr=open   ✓ open\n  !ci=pending,failed   · failed\n"
     );
     let mut unread = verdict.clone();
     unread.readings.insert("ci".into(), None);
@@ -1066,7 +1116,7 @@ fn a_window_reset_sits_only_beside_the_unmet_term_on_its_key() {
         .unwrap();
     assert_eq!(
         anstream::adapter::strip_str(&String::from_utf8(out).unwrap()).to_string(),
-        "  window.5h.left>=20   ✗ 10 (resets 2099-06-15 12:00)\n  window.5h.left<=60   ✓ 10\n"
+        "  window.5h.left>=20   · 10 (resets 2099-06-15 12:00)\n  window.5h.left<=60   ✓ 10\n"
     );
 }
 
@@ -1084,7 +1134,7 @@ fn worktrees_order_counts_terms_and_fold_lines() {
         .split("WORKTREES")
         .nth(1)
         .unwrap()
-        .split("RECENT RUNS")
+        .split("HISTORY")
         .next()
         .unwrap();
     let positions = [
@@ -1093,8 +1143,6 @@ fn worktrees_order_counts_terms_and_fold_lines() {
         "  holding ",
         "  running ",
         "  newer ",
-        "  waiting-many ",
-        "  waiting-one ",
     ]
     .map(|name| table.find(name).expect(name));
     assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
@@ -1108,12 +1156,10 @@ fn worktrees_order_counts_terms_and_fold_lines() {
         header.find("pr").unwrap() < header.find("ci").unwrap(),
         "{text}"
     );
-    let waiting = table
-        .lines()
-        .find(|line| line.starts_with("  waiting-one "))
-        .unwrap();
     assert!(
-        waiting.contains("✓ open") && waiting.contains("✗ failed"),
+        table.contains("2  waiting: ci=failed")
+            && !table.contains("  waiting-many ")
+            && !table.contains("  waiting-one "),
         "{text}"
     );
     let blocked = table
@@ -1138,15 +1184,14 @@ fn worktrees_order_counts_terms_and_fold_lines() {
         .find(|line| line.starts_with("  running "))
         .unwrap();
     assert!(fired.contains("fired · no run yet"), "{text}");
-    assert!(
-        table.contains(&format!(
-            "… 4 launched: 2 done · 1 canceled · 1 gone · newest success {} 1m ago",
-            run_of(&view, "success")
-        )),
-        "{text}"
+    let success_id = run_of(&view, "success");
+    let expected_fold = format!(
+        "4  launched: 2 done · 1 canceled · 1 gone · newest success wf_…{} 1m ago",
+        &success_id[success_id.len() - 4..]
     );
+    assert!(table.contains(&expected_fold), "{text}");
     assert!(
-        table.contains("→ reasons and runs: rimz loop show sweep --all"),
+        table.contains("→ all worktrees: rimz loop show sweep --all"),
         "{text}"
     );
     assert!(
@@ -1159,14 +1204,6 @@ fn worktrees_order_counts_terms_and_fold_lines() {
             .all(|name| !table.contains(&format!("  {name} "))),
         "{text}"
     );
-    let above = text.split("WORKTREES").next().unwrap();
-    assert!(
-        above.contains(
-            "\n  ci and pr readings come from the room's sidebar; the loop timer alone never sees them\n"
-        ),
-        "{text}"
-    );
-    assert!(!table.contains("ci and pr readings"), "{text}");
 }
 
 #[test]
@@ -1180,20 +1217,16 @@ fn worktrees_all_unfolds_launched_rows() {
         .split("WORKTREES")
         .nth(1)
         .unwrap()
-        .split("RECENT RUNS")
+        .split("HISTORY")
         .next()
         .unwrap();
-    assert!(
-        !table.lines().any(|line| line.trim_start().starts_with('…'))
-            && !table.contains("→ reasons and runs:"),
-        "{text}"
-    );
+    assert!(!table.contains("→ all worktrees:"), "{text}");
     let many = table
         .lines()
         .find(|line| line.starts_with("  waiting-many "))
         .expect("unfolded waiting row");
     assert!(
-        many.contains("? not checked yet") && many.contains("✗ failed"),
+        many.contains("? not checked yet") && many.contains("· failed"),
         "{text}"
     );
     assert!(
@@ -1230,27 +1263,19 @@ fn worktrees_all_unfolds_launched_rows() {
 }
 
 #[test]
-fn show_single_checkout_condition_follows_verdict_and_keeps_subscriptions() {
-    let view = show_view(false);
+fn show_single_checkout_condition_follows_header_and_keeps_subscriptions() {
+    let mut view = show_view(false);
+    view.status = attention::Status::Failing("launch failed".into());
     let text = show_text(&view);
+    assert_eq!(text.lines().next(), Some("sweep · ✗ failing"), "{text}");
+    assert!(text.contains("  when pr=open && ci=passed"), "{text}");
+    assert!(text.contains("    pr=open     ✓ open\n"), "{text}");
     assert!(
-        text.lines()
-            .nth(1)
-            .is_some_and(|line| line.starts_with("  ✗ failing")),
-        "{text}"
-    );
-    assert_eq!(
-        text.lines().nth(2),
-        Some("  when pr=open && ci=passed"),
-        "{text}"
-    );
-    assert_eq!(text.lines().nth(3), Some("  pr=open   ✓ open"), "{text}");
-    assert!(
-        text.find("LAST RUN").unwrap() < text.find("SUBSCRIPTIONS").unwrap(),
+        text.find("HISTORY").unwrap() < text.find("SUBSCRIPTIONS").unwrap(),
         "{text}"
     );
     assert!(
-        text.find("SUBSCRIPTIONS").unwrap() < text.find("  action:").unwrap(),
+        text.find("SUBSCRIPTIONS").unwrap() < text.find("from ~/.rimz/loop.toml").unwrap(),
         "{text}"
     );
 }
@@ -1259,13 +1284,12 @@ fn show_single_checkout_condition_follows_verdict_and_keeps_subscriptions() {
 fn worktrees_launched_fold_counts_only_folded_runs() {
     let view = worktree_view();
     let text = show_text(&view);
-    assert!(
-        text.contains(&format!(
-            "… 4 launched: 2 done · 1 canceled · 1 gone · newest success {} 1m ago",
-            run_of(&view, "success")
-        )),
-        "{text}"
+    let success_id = run_of(&view, "success");
+    let expected_fold = format!(
+        "4  launched: 2 done · 1 canceled · 1 gone · newest success wf_…{} 1m ago",
+        &success_id[success_id.len() - 4..]
     );
+    assert!(text.contains(&expected_fold), "{text}");
 }
 
 #[test]
@@ -1273,6 +1297,7 @@ fn worktrees_reason_cell_clips_to_terminal_width() {
     use unicode_width::UnicodeWidthStr;
     let mut view = worktree_view();
     view.all = true;
+    view.width = Some(80);
     view.worktrees.retain(|row| row.name == "blocked");
     view.records[0].error = Some("A long refusal paragraph. ".repeat(20));
     let text = show_text(&view);
@@ -1280,10 +1305,7 @@ fn worktrees_reason_cell_clips_to_terminal_width() {
         .lines()
         .find(|line| line.starts_with("  blocked "))
         .unwrap();
-    assert!(
-        row.width() <= ui::terminal_columns(120) && row.ends_with('…'),
-        "{text}"
-    );
+    assert!(row.width() <= 80 && row.ends_with('…'), "{text}");
 }
 
 #[test]
@@ -1360,43 +1382,6 @@ fn worktrees_json_preserves_the_full_accepted_hold_duration() {
 }
 
 #[test]
-fn show_facts_follow_the_reference_order() {
-    let mut view = show_view(false);
-    view.source = TaskSource::Project;
-    view.held = Some(rimz::trust::HeldItemRefusal::direct(
-        rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "sweep"),
-        rimz::trust::ItemState::New,
-        None,
-        None,
-    ));
-    view.entry.label = Some("repair the build".into());
-    view.entry.dir = Some("/repo/lane".into());
-    view.strike_count = 1;
-    let mut out = Vec::new();
-    write_show_facts(&mut out, &view).unwrap();
-    let text = String::from_utf8(out).unwrap();
-    let text = anstream::adapter::strip_str(&text).to_string();
-    let keys = text
-        .lines()
-        .map(|line| line.trim_start().split_once(':').unwrap().0)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        keys,
-        [
-            "action",
-            "label",
-            "root",
-            "dir",
-            "source",
-            "timeout",
-            "will not fire",
-            "strikes",
-        ],
-        "{text}"
-    );
-}
-
-#[test]
 fn show_no_limits_omits_throttle_and_load() {
     let text = show_text(&show_view(true));
     assert!(
@@ -1435,7 +1420,7 @@ fn takeover_refusals_fold_alternating_checkouts_with_latest_reason_and_oldest_ag
         text.find("beta ·").unwrap() < text.find("alpha ·").unwrap(),
         "{text}"
     );
-    assert!(text.contains("RECENT RUNS (newest first)"), "{text}");
+    assert!(text.contains("HISTORY (newest first)"), "{text}");
     assert!(!text.contains("/repo/") && !text.contains("@old"), "{text}");
     let limited = runs_table(&records, 1);
     assert!(
@@ -1476,7 +1461,7 @@ fn takeover_refusal_folding_preserves_other_rows_and_overlap_counts() {
     );
     assert!(text.contains("✗ failed ×2"), "{text}");
     assert_eq!(text.matches("✗ failed").count(), 2, "{text}");
-    assert!(text.contains("RECENT RUNS (newest first)"), "{text}");
+    assert!(text.contains("HISTORY (newest first)"), "{text}");
     let limited = runs_table(&records, 2);
     assert!(limited.contains("2 of 5 rows"), "{limited}");
 }
@@ -1503,7 +1488,7 @@ fn takeover_refusal_runs_have_separate_counts_and_ages_matching_current_block() 
     let launched = text.find("✓ launched").unwrap();
     let oldest = text.find("alpha · @old is working · since 1m ago").unwrap();
     assert!(newest < launched && launched < oldest, "{text}");
-    assert!(text.contains("RECENT RUNS (newest first)"), "{text}");
+    assert!(text.contains("HISTORY (newest first)"), "{text}");
     let blocks = takeover_refusals(&records);
     let block = &blocks[Path::new("/repo/alpha")];
     assert_eq!(block.count, 3);
@@ -1536,7 +1521,7 @@ fn takeover_refusal_run_ends_at_an_overlapped_fire_in_the_same_checkout() {
         text.contains("alpha · @old is working · since 1m ago"),
         "{text}"
     );
-    assert!(text.contains("RECENT RUNS (newest first)"), "{text}");
+    assert!(text.contains("HISTORY (newest first)"), "{text}");
 }
 
 #[test]
@@ -1579,13 +1564,9 @@ fn show_attention_warns_at_30m_only_for_current_unledgered_blocks() {
         }),
     );
     let text = show_text(&view);
-    assert_eq!(
-        text.lines().nth(2),
-        Some("  ! 2 ready but blocked over 30m: alpha, beta"),
-        "{text}"
-    );
+    assert_eq!(text.lines().next(), Some("sweep · ✓ ok"), "{text}");
     assert!(
-        text.lines().nth(1).unwrap().starts_with("  ✓ healthy"),
+        text.contains("  ! 2 ready but blocked over 30m: alpha, beta\n"),
         "{text}"
     );
     view.now_zoned = Timestamp::from_second(3940)
@@ -1611,13 +1592,16 @@ fn show_fanout_refusals_do_not_override_waiting_conditions() {
     let text = show_text(&view);
     assert!(text.contains("WORKTREES (1 owned · 1 waiting)"), "{text}");
     assert!(!text.contains("ready but blocked over 30m"), "{text}");
-    let row = text
+    assert!(text.contains("1  waiting: ci=failed"), "{text}");
+    view.all = true;
+    let expanded = show_text(&view);
+    let row = expanded
         .lines()
         .find(|line| line.starts_with("  blocked "))
         .unwrap();
     assert!(
-        row.contains("waiting") && row.contains("✗ failed"),
-        "{text}"
+        row.contains("waiting") && row.contains("· failed"),
+        "{expanded}"
     );
     let json = serde_json::to_value(worktrees_json(&view)).unwrap();
     assert_eq!(json[0]["state"], "waiting");
@@ -1638,13 +1622,19 @@ fn show_fanout_unknown_is_a_state_of_its_own() {
     let text = show_text(&view);
     assert!(text.contains("WORKTREES (1 owned · 1 unknown)"), "{text}");
     assert!(!text.contains("ready but blocked over 30m"), "{text}");
-    let row = text
+    assert!(
+        text.contains("1  waiting: ci forge lookup failing"),
+        "{text}"
+    );
+    view.all = true;
+    let expanded = show_text(&view);
+    let row = expanded
         .lines()
         .find(|line| line.starts_with("  blocked "))
         .unwrap();
     assert!(
         row.contains("unknown") && row.contains("forge lookup failing"),
-        "{text}"
+        "{expanded}"
     );
     let json = serde_json::to_value(worktrees_json(&view)).unwrap();
     assert_eq!(json[0]["state"], "unknown");
@@ -1701,13 +1691,9 @@ fn show_attention_names_a_checkout_ready_but_blocked() {
         },
     });
     let text = show_text(&view);
+    assert_eq!(text.lines().next(), Some("sweep · ✓ ok"), "{text}");
     assert!(
-        text.lines().nth(1).unwrap().starts_with("  ✓ healthy"),
-        "{text}"
-    );
-    assert_eq!(
-        text.lines().nth(2),
-        Some("  ! 1 ready but blocked over 30m: blocked"),
+        text.contains("  ! 1 ready but blocked over 30m: blocked\n"),
         "{text}"
     );
     assert!(!text.contains("failed leader"), "{text}");
@@ -1909,23 +1895,6 @@ fn runs_table(records: &[LoopRunRecord], limit: usize) -> String {
         records,
         limit,
         Timestamp::from_second(100).unwrap(),
-    )
-    .unwrap();
-    anstream::adapter::strip_str(&String::from_utf8(out).unwrap()).to_string()
-}
-
-fn last_run(records: &[LoopRunRecord]) -> String {
-    let mut out = Vec::new();
-    write_last_run(
-        &mut out,
-        "wait",
-        &TaskEntry::default(),
-        records,
-        &refused_fire_attribution(records),
-        &[],
-        None,
-        Timestamp::from_second(100).unwrap(),
-        ui::prose::Prose::Raw,
     )
     .unwrap();
     anstream::adapter::strip_str(&String::from_utf8(out).unwrap()).to_string()
@@ -2284,15 +2253,10 @@ fn logs_heard_without_heard_records_matches_plain_logs_and_limits() {
 }
 
 #[test]
-fn last_run_hint_counts_trailing_blocks_instead_of_fire_records() {
+fn logs_limit_counts_trailing_blocks_instead_of_fire_records() {
     let mut passed = scheduled(10, LoopRunResult::Completed);
     passed.check = Some(check(Some(0), "l1\nl2\nl3\nl4\nl5\nl6\n"));
     let records = [passed, overlap(20), overlap(30)];
-    let text = last_run(&records);
-    assert!(
-        text.ends_with("full output: rimz loop logs wait -n 2\n"),
-        "{text}"
-    );
     assert!(logs_text(&records, 2, false).starts_with("✓ completed"));
 }
 
@@ -2307,33 +2271,30 @@ fn throttle_skip_is_a_refused_fire_with_a_visible_reason_and_a_waited_row_says_q
 
     let mut waited = record(0, LoopRunResult::Launched);
     waited.throttle_wait_ms = Some(192_000);
-    assert_eq!(record_note(&waited).as_deref(), Some("queued 3m"));
+    let table = runs_table(std::slice::from_ref(&waited), 10);
+    assert!(table.contains("queued 3m"), "{table}");
     waited.target = Some("@fixer".into());
-    assert_eq!(record_note(&waited).as_deref(), Some("queued 3m · @fixer"));
+    let table = runs_table(std::slice::from_ref(&waited), 10);
+    assert!(table.contains("queued 3m · @fixer"), "{table}");
     waited.checkout = Some(PathBuf::from("/repo/lane"));
-    assert_eq!(
-        record_note(&waited).as_deref(),
-        Some("lane queued 3m · @fixer")
-    );
+    let table = runs_table(std::slice::from_ref(&waited), 10);
+    assert!(table.contains("lane · queued 3m · @fixer"), "{table}");
 }
 
 #[test]
 fn a_late_one_shot_says_how_late_it_fired_beside_its_other_notes() {
     let mut late = record(0, LoopRunResult::Launched);
     late.late_ms = Some((2 * 86_400 + 3 * 3_600) * 1_000);
-    assert_eq!(record_note(&late).as_deref(), Some("fired 2d 3h late"));
+    assert!(runs_table(std::slice::from_ref(&late), 10).contains("fired 2d 3h late"));
     late.throttle_wait_ms = Some(192_000);
     late.target = Some("@fixer".into());
-    assert_eq!(
-        record_note(&late).as_deref(),
-        Some("fired 2d 3h late · queued 3m · @fixer")
+    assert!(
+        runs_table(std::slice::from_ref(&late), 10)
+            .contains("fired 2d 3h late · queued 3m · @fixer")
     );
     late.late_ms = Some(5 * 60_000);
     late.throttle_wait_ms = None;
-    assert_eq!(
-        record_note(&late).as_deref(),
-        Some("fired 5m late · @fixer")
-    );
+    assert!(runs_table(std::slice::from_ref(&late), 10).contains("fired 5m late · @fixer"));
 }
 
 #[test]
@@ -2350,29 +2311,24 @@ fn show_runs_and_log_rows_say_how_late_a_one_shot_fired() {
     let on_time = logs_text(&[scheduled(10, LoopRunResult::Completed)], 10, false);
     assert!(!on_time.contains("late"), "{on_time}");
 
-    // A reused name's late fire keeps its own row beside an on-time one.
     let records = [late.clone(), scheduled(20, LoopRunResult::Completed)];
     let runs = runs_table(&records, 10);
     assert_eq!(runs.matches("fired 2d 3h late").count(), 1, "{runs}");
     assert!(!runs.contains("×2"), "{runs}");
-    for output in ["ok", ""] {
-        late.check = Some(check(Some(0), output));
-        let detail = last_run(std::slice::from_ref(&late));
-        let header = detail
-            .lines()
-            .find(|line| line.starts_with("LAST RUN"))
-            .unwrap_or_else(|| panic!("no LAST RUN for output {output:?}: {detail}"));
-        assert!(header.ends_with(" · fired 2d 3h late"), "{header}");
-    }
 }
 
 #[test]
 fn checkout_without_a_note_has_no_trailing_separator() {
     let mut row = record(0, LoopRunResult::Launched);
     row.checkout = Some(PathBuf::from("/repo/lane"));
-    assert_eq!(record_note(&row).as_deref(), Some("lane"));
+    let table = runs_table(std::slice::from_ref(&row), 10);
+    assert!(
+        table.lines().any(|line| line.trim_end().ends_with("lane")),
+        "{table}"
+    );
     row.target = Some("@fixer".into());
-    assert_eq!(record_note(&row).as_deref(), Some("lane @fixer"));
+    let table = runs_table(std::slice::from_ref(&row), 10);
+    assert!(table.contains("lane · @fixer"), "{table}");
 }
 
 #[test]
@@ -2408,71 +2364,6 @@ fn spend_label_renders_today_last_and_cost_window() {
 }
 
 #[test]
-fn verdict_names_the_newest_run_and_the_bound_of_its_streak() {
-    let now = Timestamp::from_second(50).unwrap();
-    let failed = record(10, LoopRunResult::Failed);
-    let mut passed_check = record(20, LoopRunResult::CheckSkipped);
-    passed_check.check = Some(check(Some(0), "ok"));
-    let neutral = record(30, LoopRunResult::Overlapped);
-    let mut completed = record(40, LoopRunResult::Completed);
-    completed.duration_ms = Some(5_000);
-
-    let (healthy, style) = verdict_line(
-        &[failed, passed_check, neutral.clone(), completed.clone()],
-        None,
-        false,
-        now,
-    )
-    .unwrap();
-    assert_eq!(
-        healthy,
-        "✓ healthy · last run 10s ago, completed in 5.0s · 2 runs in a row since a failure 40s ago"
-    );
-    assert_eq!(style, ui::palette::good());
-
-    let errored = record(40, LoopRunResult::Errored);
-    let failed = record(20, LoopRunResult::Failed);
-    let (failing, style) = verdict_line(
-        &[completed.clone(), failed, neutral.clone(), errored.clone()],
-        None,
-        false,
-        now,
-    )
-    .unwrap();
-    assert_eq!(
-        failing,
-        "✗ failing · last run 10s ago, error · 2 runs in a row since a good run 10s ago"
-    );
-    assert_eq!(style, ui::palette::alarm());
-
-    let (first, _) = verdict_line(&[completed.clone(), errored.clone()], None, false, now).unwrap();
-    assert_eq!(
-        first,
-        "✗ failing · last run 10s ago, error · first since a good run 10s ago"
-    );
-    let (unbounded, _) =
-        verdict_line(&[completed.clone(), completed.clone()], None, false, now).unwrap();
-    assert_eq!(
-        unbounded,
-        "✓ healthy · last run 10s ago, completed in 5.0s · 2 runs in a row"
-    );
-    assert!(verdict_line(&[neutral], None, false, now).is_none());
-    // A run in progress takes `failing` back; a good result keeps `healthy`.
-    let (yielded, style) =
-        verdict_line(&[completed.clone(), errored.clone()], None, true, now).unwrap();
-    assert_eq!(
-        yielded,
-        "✗ last finished run 10s ago, error · first since a good run 10s ago"
-    );
-    assert_eq!(style, ui::palette::alarm());
-    let (healthy, _) = verdict_line(&[errored, completed], None, true, now).unwrap();
-    assert_eq!(
-        healthy,
-        "✓ healthy · last finished run 10s ago, completed in 5.0s · first since a failure 10s ago"
-    );
-}
-
-#[test]
 fn check_failure_line_uses_last_non_empty_failed_check_line() {
     let mut failed = record(10, LoopRunResult::Failed);
     failed.check = Some(CheckRecord {
@@ -2501,7 +2392,7 @@ fn check_failure_line_uses_last_non_empty_failed_check_line() {
 }
 
 #[test]
-fn record_note_prefers_error_then_failed_check_output() {
+fn history_note_prefers_failed_check_output_then_error() {
     let mut failed = record(10, LoopRunResult::Failed);
     failed.check = Some(CheckRecord {
         duration_ms: None,
@@ -2511,11 +2402,21 @@ fn record_note_prefers_error_then_failed_check_output() {
         timed_out: false,
         output: "first\ncheck failed".to_owned(),
     });
+    failed.error = Some("the command exited 1".to_owned());
     failed.last_message = Some("last message".to_owned());
-    assert_eq!(record_note(&failed), Some("check failed".to_owned()));
+    let table = runs_table(std::slice::from_ref(&failed), 10);
+    assert!(
+        table.contains("check failed") && !table.contains("the command exited 1"),
+        "{table}"
+    );
 
+    failed.check = None;
     failed.error = Some("outer error\nignored detail".to_owned());
-    assert_eq!(record_note(&failed), Some("outer error".to_owned()));
+    let table = runs_table(std::slice::from_ref(&failed), 10);
+    assert!(
+        table.contains("outer error") && !table.contains("ignored detail"),
+        "{table}"
+    );
 }
 
 #[test]
@@ -2728,132 +2629,12 @@ fn run_result_marks_and_static_labels_cover_every_variant() {
 }
 
 #[test]
-fn team_source_label_requires_an_instance_row() {
-    let entry = TaskEntry {
-        root: PathBuf::from("/tmp/project"),
-        team: Some("forge#feat-x".parse().unwrap()),
-        ..TaskEntry::default()
-    };
-    let held = rimz::trust::HeldItemRefusal::direct(
-        rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "nightly"),
-        rimz::trust::ItemState::New,
-        None,
-        None,
-    );
-    assert_eq!(
-        source_description(TaskSource::Instance, None, &entry),
-        "team forge#feat-x"
-    );
-    assert_eq!(
-        source_description(TaskSource::Config, None, &entry),
-        "machine"
-    );
-    assert_eq!(
-        source_description(TaskSource::Project, Some(&held), &entry),
-        "project · new"
-    );
-    let reached = rimz::trust::HeldItemRefusal::reached(
-        rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "nightly"),
-        rimz::trust::ItemId::new(rimz::trust::ItemKind::Workflow, "ship"),
-        rimz::trust::ItemState::Changed,
-        None,
-        None,
-    );
-    assert_eq!(
-        source_description(TaskSource::Project, Some(&reached), &entry),
-        "project · reaches workflow:ship changed"
-    );
-    assert_eq!(
-        source_description(TaskSource::Instance, None, &TaskEntry::default()),
-        "state"
-    );
-    assert!(source_detail(TaskSource::Instance, None, &entry).starts_with("team forge#feat-x — "));
-}
-
-#[test]
-fn source_detail_names_definition_path() {
-    let entry = TaskEntry {
-        root: PathBuf::from("/repo"),
-        ..TaskEntry::default()
-    };
-    let held = rimz::trust::HeldItemRefusal::direct(
-        rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "nightly"),
-        rimz::trust::ItemState::New,
-        None,
-        None,
-    );
-
-    assert_eq!(
-        source_detail(TaskSource::Config, None, &entry),
-        format!(
-            "machine — {}",
-            ui::home_relative(MachineConfig::loop_path().to_string_lossy().as_ref())
-        )
-    );
-    assert_eq!(
-        source_detail(TaskSource::Project, Some(&held), &entry),
-        "project · new — /repo/.rimz/config.toml"
-    );
-    assert_eq!(
-        source_detail(TaskSource::Instance, None, &entry),
-        format!(
-            "state — {}",
-            ui::home_relative(
-                StatePaths::for_project_root(&entry.resolved_root())
-                    .expect("state paths")
-                    .root
-                    .join("records/loop-instances.json")
-                    .to_string_lossy()
-                    .as_ref(),
-            )
-        )
-    );
-}
-
-#[test]
-fn blocked_project_rendering_names_the_gate_and_fix() {
-    let refusal = rimz::trust::HeldItemRefusal::direct(
-        rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "nightly"),
-        rimz::trust::ItemState::New,
-        None,
-        None,
-    );
-    assert_eq!(
-        blocked_notice(&refusal),
-        "repository item task:nightly is held (new); run `rimz trust grant task:nightly`"
-    );
-}
-
-fn interval_timing(
-    blocked: Option<&rimz::trust::HeldItemRefusal>,
-    last_fire: Option<Timestamp>,
-    arming: Option<&Arming>,
-    now: Timestamp,
-) -> schedule::TaskTiming {
-    let entry = TaskEntry {
-        args: vec!["true".to_owned()],
-        timeout: Some("1m".to_owned()),
-        cron: Some("*/15 * * * *".to_owned()),
-        ..TaskEntry::default()
-    };
-    schedule::TaskTiming::evaluate(
-        schedule::TaskShape::compile("task", &entry).trigger(),
-        if blocked.is_some() {
-            TaskSource::Project
-        } else {
-            TaskSource::Config
-        },
-        blocked,
-        last_fire,
-        arming,
-        &now.to_zoned_datetime(jiff::tz::TimeZone::UTC),
-    )
-}
-
-#[test]
-fn signal_timing_renders_trigger_matches_and_listening_state() {
+fn signal_trigger_renders_matches_in_show_header() {
     let now = Timestamp::from_second(10_000).unwrap();
-    let entry = TaskEntry {
+    let mut view = show_view(false);
+    view.entry = TaskEntry {
+        root: "/repo".into(),
+        args: vec!["true".to_owned()],
         signal: Some("ci.failed".to_owned()),
         matches: Some(BTreeMap::from([(
             "branch".to_owned(),
@@ -2861,35 +2642,25 @@ fn signal_timing_renders_trigger_matches_and_listening_state() {
         )])),
         ..TaskEntry::default()
     };
-    let timing = schedule::TaskTiming::evaluate(
-        schedule::TaskShape::compile("task", &entry).trigger(),
+    view.timing = schedule::TaskTiming::evaluate(
+        schedule::TaskShape::compile("task", &view.entry).trigger(),
         TaskSource::Config,
         None,
         None,
         None,
         &now.to_zoned_datetime(jiff::tz::TimeZone::UTC),
     );
-
-    let mut out = Vec::new();
-    write_show_headline(
-        &mut out,
-        "task",
-        &timing,
-        None,
-        now,
-        &entry,
-        schedule::TaskKind::Routine,
-    )
-    .unwrap();
-    let show = String::from_utf8(out).unwrap();
-    assert!(
-        show.contains("on ci.failed [branch=feature] · listening"),
-        "{show}"
-    );
+    view.status = attention::Status::Waiting;
+    view.now_zoned = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    view.records.clear();
+    view.condition.clear();
+    let show = show_text(&view);
+    assert!(show.contains("sweep · ○ waiting\n"), "{show}");
+    assert!(show.contains("  on ci.failed [branch=feature]"), "{show}");
 }
 
 #[test]
-fn running_replaces_the_headline_state_and_scales_its_elapsed_time() {
+fn running_text_scales_its_elapsed_time_and_show_renders_running_header() {
     let now = Timestamp::from_second(100_000).unwrap();
     let holder = |age: i64| RunLockInfo {
         pid: 4_162_080,
@@ -2909,42 +2680,23 @@ fn running_replaces_the_headline_state_and_scales_its_elapsed_time() {
     };
     assert_eq!(running_text_full(&holderless, now), "▸ running");
 
-    let pause = Arming {
-        enabled: true,
-        at: None,
-        pause_until: Some(now + jiff::SignedDuration::from_secs(300)),
-        strikes: None,
-    };
-    let timing = interval_timing(None, None, Some(&pause), now);
-    let in_flight = InFlightRun {
+    let mut view = cron_show_view("task", "*/15 * * * *", 100_000);
+    view.status = attention::Status::Running;
+    view.in_progress = Some(InProgress::Locked(InFlightRun {
         holder: Some(holder(180)),
         run: None,
-    };
-    let mut out = Vec::new();
-    write_show_headline(
-        &mut out,
-        "task",
-        &timing,
-        Some(&InProgress::Locked(in_flight)),
-        now,
-        &TaskEntry::default(),
-        schedule::TaskKind::Routine,
-    )
-    .unwrap();
-    let show = anstream::adapter::strip_str(&String::from_utf8(out).unwrap()).to_string();
-    assert!(
-        show.ends_with(" · ▸ running 3m · pid 4162080\n") && !show.contains("paused"),
-        "{show}"
-    );
+    }));
+    let show = show_text(&view);
+    assert!(show.starts_with("task · ▸ running\n"), "{show}");
+    assert!(show.contains("running 3m of 30m timeout"), "{show}");
+    assert!(show.contains("→ stop it: rimz loop stop task"), "{show}");
 }
 
-/// A run in progress without the run lock reads as the lock does: an executing run takes the
-/// headline from its creation and offers the stop; a waiting one keeps the timing state. Either
-/// way, and under the lock, the verdict after a failure drops `failing`.
 #[test]
-fn a_run_in_progress_takes_the_headline_and_withholds_failing() {
-    let lines = |in_progress| {
+fn a_run_in_progress_renders_running_status_elapsed_and_stop_only_when_running() {
+    let lines = |status, in_progress| {
         let mut view = show_view(false);
+        view.status = status;
         view.in_progress = in_progress;
         show_text(&view)
             .lines()
@@ -2952,83 +2704,65 @@ fn a_run_in_progress_takes_the_headline_and_withholds_failing() {
             .map(str::to_owned)
             .collect::<Vec<_>>()
     };
-    let idle = lines(None);
+    let idle = lines(attention::Status::Failing("launch failed".into()), None);
+    assert_eq!(idle[0], "sweep · ✗ failing", "{idle:?}");
     assert!(
-        idle[1].starts_with("  ✗ failing · last run 1m ago, "),
+        !idle.iter().any(|line| line.contains("loop stop")),
         "{idle:?}"
     );
-    let yielded = idle[1].replace("✗ failing · last run", "✗ last finished run");
     let since = Timestamp::from_second(70).unwrap();
-    let executing = lines(Some(InProgress::Run {
-        since,
-        executing: true,
-    }));
-    assert_eq!(
-        executing[0], "sweep · routine · ▸ running 30s",
-        "{executing:?}"
-    );
-    assert_eq!(executing[1], yielded, "{executing:?}");
-    assert!(
-        executing.contains(&"  stop with `rimz loop stop sweep`".to_owned()),
-        "{executing:?}"
-    );
-    let waiting = lines(Some(InProgress::Run {
-        since,
-        executing: false,
-    }));
-    assert_eq!(waiting[0], idle[0], "{waiting:?}");
-    assert_eq!(waiting[1], yielded, "{waiting:?}");
-    assert!(
-        !waiting.iter().any(|line| line.contains("stop with")),
-        "{waiting:?}"
-    );
-    let locked = lines(Some(InProgress::Locked(InFlightRun {
-        holder: Some(RunLockInfo {
-            pid: 42,
-            started_at: since,
+    let executing = lines(
+        attention::Status::Running,
+        Some(InProgress::Run {
+            since,
+            executing: true,
         }),
-        run: None,
-    })));
-    assert_eq!(
-        locked[0], "sweep · routine · ▸ running 30s · pid 42",
+    );
+    assert_eq!(executing[0], "sweep · ▸ running", "{executing:?}");
+    assert!(
+        executing
+            .iter()
+            .any(|line| line.contains("running 30s of 1m timeout")),
+        "{executing:?}"
+    );
+    assert!(
+        executing.contains(&"  → stop it: rimz loop stop sweep".to_owned()),
+        "{executing:?}"
+    );
+    let locked = lines(
+        attention::Status::Running,
+        Some(InProgress::Locked(InFlightRun {
+            holder: Some(RunLockInfo {
+                pid: 42,
+                started_at: since,
+            }),
+            run: None,
+        })),
+    );
+    assert_eq!(locked[0], "sweep · ▸ running", "{locked:?}");
+    assert!(
+        locked
+            .iter()
+            .any(|line| line.contains("running 30s of 1m timeout")),
         "{locked:?}"
     );
-    assert_eq!(locked[1], yielded, "{locked:?}");
-}
-
-#[test]
-fn show_headline_keeps_blocked_before_pause() {
-    let now = Timestamp::from_second(10_000).unwrap();
-    let pause = Arming {
-        enabled: true,
-        at: None,
-        pause_until: Timestamp::from_second(10_300).ok(),
-        strikes: None,
-    };
-    let held = rimz::trust::HeldItemRefusal::direct(
-        rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "task"),
-        rimz::trust::ItemState::New,
-        None,
-        None,
+    let held = lines(
+        attention::Status::Running,
+        Some(InProgress::Run {
+            since,
+            executing: false,
+        }),
     );
-    let timing = interval_timing(Some(&held), None, Some(&pause), now);
-    let mut out = Vec::new();
-
-    write_show_headline(
-        &mut out,
-        "task",
-        &timing,
-        None,
-        now,
-        &TaskEntry::default(),
-        schedule::TaskKind::Routine,
-    )
-    .unwrap();
-
-    let out = anstream::adapter::strip_str(&String::from_utf8(out).unwrap()).to_string();
-    assert!(out.contains("next blocked · trust"), "{out}");
-    assert!(!out.contains("paused"), "{out}");
-    assert!(!out.contains("loop enable"), "{out}");
+    assert_eq!(held[0], "sweep · ▸ running", "{held:?}");
+    assert!(
+        held.iter()
+            .any(|line| line.contains("running 30s of 1m timeout")),
+        "{held:?}"
+    );
+    assert!(
+        held.contains(&"  → stop it: rimz loop stop sweep".to_owned()),
+        "{held:?}"
+    );
 }
 
 #[test]
@@ -3088,7 +2822,7 @@ fn runs_table_shows_tokens_only_when_present() {
     let mut out = Vec::new();
     write_runs_table(&mut out, &[without_tokens], 10, now).unwrap();
     let out = anstream::adapter::strip_str(&String::from_utf8(out).unwrap()).to_string();
-    assert!(!out.contains("TOKENS"), "{out}");
+    assert!(!out.contains('↘'), "{out}");
 
     let mut with_tokens = record(20, LoopRunResult::Completed);
     with_tokens.input_tokens = Some(14_000);
@@ -3097,7 +2831,6 @@ fn runs_table_shows_tokens_only_when_present() {
     let mut out = Vec::new();
     write_runs_table(&mut out, &[without_tokens, with_tokens], 10, now).unwrap();
     let out = anstream::adapter::strip_str(&String::from_utf8(out).unwrap()).to_string();
-    assert!(out.contains("TOKENS"), "{out}");
     assert!(out.contains("↘ 14k ↗ 269"), "{out}");
     assert!(
         out.lines()
@@ -3112,20 +2845,40 @@ fn sub_second_run_folds_keep_counts_without_a_note_column() {
     let mut latest = first.clone();
     latest.at += jiff::SignedDuration::from_millis(999);
     let table = runs_table(&[first.clone(), latest.clone()], 10);
-    assert!(table.contains("✓ completed ×2"), "{table}");
-    assert!(!table.contains("NOTE"), "{table}");
+    assert!(table.contains("✓ ok ×2"), "{table}");
     assert!(!table.contains("over"), "{table}");
+    let ok_line = table
+        .lines()
+        .find(|line| line.contains("✓ ok ×2"))
+        .expect(&table);
+    assert_eq!(
+        ok_line
+            .split("  ")
+            .map(str::trim)
+            .filter(|cell| !cell.is_empty())
+            .count(),
+        3,
+        "note column must be omitted when no row has a note:\n{table}"
+    );
 
     let mut failed = scheduled(9, LoopRunResult::Failed);
     failed.error = Some("boom".into());
     let table = runs_table(&[failed, first, latest], 10);
-    assert!(table.contains("NOTE"), "{table}");
-    assert!(
-        table
-            .lines()
-            .any(|line| line.contains("✓ completed ×2") && line.ends_with('-')),
-        "{table}"
+    assert!(table.contains("boom"), "{table}");
+    let ok_line = table
+        .lines()
+        .find(|line| line.contains("✓ ok ×2"))
+        .expect(&table);
+    assert_eq!(
+        ok_line
+            .split("  ")
+            .map(str::trim)
+            .filter(|cell| !cell.is_empty())
+            .count(),
+        4,
+        "note column appears once a row carries a note:\n{table}"
     );
+    assert!(ok_line.ends_with('-'), "{table}");
 }
 
 #[test]
@@ -3163,7 +2916,7 @@ fn collapsed_run_rows_ignore_reason_text_and_keep_the_newest_note() {
             .map(|row| (
                 row.count,
                 row.latest.at.as_second(),
-                record_note(row.latest)
+                check_failure_line(row.latest),
             ))
             .collect::<Vec<_>>(),
         [(3, 30, Some("different".into()))]
@@ -3173,7 +2926,7 @@ fn collapsed_run_rows_ignore_reason_text_and_keep_the_newest_note() {
         record.at = Timestamp::from_millisecond(millis).unwrap();
     }
     let table = runs_table(&records, 10);
-    assert!(table.contains("✗ failed (exit 1) ×3"), "{table}");
+    assert!(table.contains("✗ exit 1 ×3"), "{table}");
     assert!(!table.contains("over"), "{table}");
     assert!(
         table
@@ -3238,13 +2991,13 @@ fn refused_fires_stay_with_the_holder_that_refused_them() {
     let lines = table.lines().collect::<Vec<_>>();
     assert_eq!(
         (
-            lines.iter().position(|line| line.contains("✓ completed")
+            lines.iter().position(|line| line.contains("✓ ok")
                 && line.contains("47s")
                 && line.ends_with("1 fire waited on it")),
-            lines.len(),
-            table.contains("RECENT RUNS (newest first)"),
+            lines.iter().position(|line| line.contains("○ deferred ×6")),
+            table.contains("HISTORY (newest first)"),
         ),
-        (Some(3), 4, true),
+        (Some(2), Some(3), true),
         "{table}"
     );
 }
@@ -3279,13 +3032,16 @@ fn an_uncontended_run_does_not_take_an_unrecorded_holders_fires() {
     assert_eq!(
         collapsed_run_rows(&records)
             .iter()
-            .map(|row| (row.count, row.waited))
+            .map(|row| (row.latest.result, row.count, row.waited))
             .collect::<Vec<_>>(),
-        [(1, 0)],
+        [
+            (LoopRunResult::Deferred, 6, 0),
+            (LoopRunResult::Completed, 1, 0),
+        ],
         "{table}"
     );
     assert!(!table.contains("waited on it"), "{table}");
-    assert!(table.contains("RECENT RUNS (newest first)"), "{table}");
+    assert!(table.contains("HISTORY (newest first)"), "{table}");
 }
 
 #[test]
@@ -3304,12 +3060,15 @@ fn a_new_holder_separates_old_fires_even_when_its_record_has_no_stamp() {
     assert_eq!(
         collapsed_run_rows(&records)
             .iter()
-            .map(|row| (row.count, row.waited))
+            .map(|row| (row.latest.result, row.count, row.waited))
             .collect::<Vec<_>>(),
-        [(1, 1)],
+        [
+            (LoopRunResult::Deferred, 6, 0),
+            (LoopRunResult::Completed, 1, 1),
+        ],
         "{table}"
     );
-    assert!(table.contains("RECENT RUNS (newest first)"), "{table}");
+    assert!(table.contains("HISTORY (newest first)"), "{table}");
 }
 
 #[test]
@@ -3325,12 +3084,15 @@ fn stamped_runs_take_holderless_fires_but_not_another_tenures_fires() {
     assert_eq!(
         collapsed_run_rows(&records)
             .iter()
-            .map(|row| (row.count, row.waited))
+            .map(|row| (row.latest.result, row.count, row.waited))
             .collect::<Vec<_>>(),
-        [(1, 1)],
+        [
+            (LoopRunResult::Deferred, 1, 0),
+            (LoopRunResult::Completed, 1, 1),
+        ],
         "{table}"
     );
-    assert!(table.contains("RECENT RUNS (newest first)"), "{table}");
+    assert!(table.contains("HISTORY (newest first)"), "{table}");
 }
 
 #[test]
@@ -3358,20 +3120,19 @@ fn stopped_holders_take_their_fires_without_a_checkout_on_the_record() {
         ],
         "{table}"
     );
-    assert!(table.contains("RECENT RUNS (newest first)"), "{table}");
+    assert!(table.contains("HISTORY (newest first)"), "{table}");
 }
 
 #[test]
 fn recorded_gate_refusals_keep_their_fire_count_on_the_row() {
     let holder = run_lock_info(11, 0);
-    let clauses = [
+    for result in [
         LoopRunResult::ThrottleSkipped,
         LoopRunResult::CapacityHeld,
         LoopRunResult::BudgetSkipped,
         LoopRunResult::AccountSkipped,
         LoopRunResult::SurplusSkipped,
-    ]
-    .map(|result| {
+    ] {
         let records = [
             refused_by(overlap(10), holder),
             refused_by(deferred(11), holder),
@@ -3380,13 +3141,8 @@ fn recorded_gate_refusals_keep_their_fire_count_on_the_row() {
         let table = runs_table(&records, 10);
         let rows = collapsed_run_rows(&records);
         assert_eq!((rows[0].skipped, rows[0].waited), (1, 1), "{table}");
-        assert!(table.contains("RECENT RUNS (newest first)"), "{table}");
-        stale_clause(&records, false)
-    });
-    assert_eq!(
-        clauses.each_ref().map(|clause| clause.as_deref()),
-        [Some("a fire skipped, nothing has run since"); 5]
-    );
+        assert!(table.contains("HISTORY (newest first)"), "{table}");
+    }
 }
 
 #[test]
@@ -3399,109 +3155,11 @@ fn late_skip_policy_refusals_fold_back_into_their_recorded_holder() {
     let table = runs_table(&records, 10);
     let rows = collapsed_run_rows(&records);
     assert_eq!((rows.len(), rows[0].skipped), (1, 1), "{table}");
-    assert!(table.contains("RECENT RUNS (newest first)"), "{table}");
-    assert_eq!(
-        stale_clause(&records, false).as_deref(),
-        Some("a fire skipped, nothing has run since")
-    );
+    assert!(table.contains("HISTORY (newest first)"), "{table}");
 }
 
 #[test]
-fn stale_tail_names_row_counts_and_counts_only_rowless_fires_while_running() {
-    let recorded = run_lock_info(11, 15);
-    let active = run_lock_info(22, 35);
-    let clauses = [false, true].map(|rowless| {
-        let mut records = vec![
-            scheduled(10, LoopRunResult::Completed),
-            refused_by(overlap(20), recorded),
-            with_run_lock(scheduled(30, LoopRunResult::ThrottleSkipped), recorded),
-        ];
-        if rowless {
-            records.push(refused_by(overlap(40), active));
-        }
-        [false, true].map(|running| stale_clause(&records, running))
-    });
-    assert_eq!(
-        clauses,
-        [
-            [Some("a fire skipped, nothing has run since".into()), None],
-            [
-                Some("fires skipped, nothing has run since".into()),
-                Some("1 fire skipped while the active run holds the lock".into()),
-            ],
-        ]
-    );
-}
-
-#[test]
-fn a_fire_skipped_behind_a_lock_free_run_names_no_lock() {
-    let holder = task_run("running", "c", "gate", 20);
-    let mut refused = scheduled(30, LoopRunResult::Overlapped);
-    refused.blocking_run = Some(holder.id.clone());
-    let records = [scheduled(10, LoopRunResult::Failed), refused];
-    let verdict = |in_progress: InProgress<InFlightRun>| {
-        let mut out = Vec::new();
-        let now = Timestamp::from_second(100).unwrap();
-        let attribution = refused_fire_attribution(&records);
-        write_verdict(
-            &mut out,
-            &records,
-            None,
-            &attribution,
-            Some(&in_progress),
-            now,
-        )
-        .unwrap();
-        anstream::adapter::strip_str(&String::from_utf8(out).unwrap()).to_string()
-    };
-    let since = Timestamp::from_second(20).unwrap();
-    for executing in [true, false] {
-        assert_eq!(
-            verdict(InProgress::Run { since, executing }),
-            "  ✗ last finished run 1m ago, failed · 1 fire skipped while a run is in progress\n",
-            "executing: {executing}"
-        );
-    }
-    assert_eq!(
-        stale_clause(&records, true).as_deref(),
-        Some("1 fire skipped while the active run holds the lock")
-    );
-}
-
-#[test]
-fn show_verdict_names_a_gate_rows_refused_fire_without_recounting_it() {
-    let holder = run_lock_info(11, 15);
-    let mut completed = scheduled(10, LoopRunResult::Completed);
-    completed.duration_ms = Some(1600);
-    let mut gate = with_run_lock(scheduled(30, LoopRunResult::ThrottleSkipped), holder);
-    gate.error = Some("throttle: 6 agents working, limit 6".into());
-    let records = [completed, refused_by(overlap(20), holder), gate];
-    let mut out = Vec::new();
-    let now = Timestamp::from_second(100).unwrap();
-    write_verdict(
-        &mut out,
-        &records,
-        None,
-        &refused_fire_attribution(&records),
-        None,
-        now,
-    )
-    .unwrap();
-    write_runs_table(&mut out, &records, 10, now).unwrap();
-    let output = anstream::adapter::strip_str(&String::from_utf8(out).unwrap()).to_string();
-    assert_eq!(
-        output.lines().next().unwrap(),
-        "  ✓ healthy · last run 1m ago, completed in 1.6s · a fire skipped, nothing has run since",
-        "{output}"
-    );
-    assert!(
-        output.contains("throttle: 6 agents working, limit 6 · 1 fire skipped, run already active"),
-        "{output}"
-    );
-}
-
-#[test]
-fn late_refusals_of_an_earlier_run_do_not_make_the_newest_run_stale() {
+fn late_refusals_of_an_earlier_run_fold_only_into_their_holder() {
     let first = run_lock_info(11, 0);
     let newest = run_lock_info(22, 25);
     let records = [
@@ -3509,38 +3167,8 @@ fn late_refusals_of_an_earlier_run_do_not_make_the_newest_run_stale() {
         refused_by(overlap(20), first),
         with_run_lock(scheduled(30, LoopRunResult::Completed), newest),
     ];
-    assert_eq!(stale_clause(&records, false), None);
     let rows = collapsed_run_rows(&records);
     assert_eq!((rows[0].skipped, rows[1].skipped), (1, 0));
-
-    let holderless = |mut record: LoopRunRecord| {
-        record.holder = None;
-        record
-    };
-    let in_checkout = |mut record: LoopRunRecord, checkout: &str| {
-        record.checkout = Some(checkout.into());
-        record
-    };
-    let newest_run = with_run_lock(scheduled(30, LoopRunResult::Completed), newest);
-    for records in [
-        [holderless(overlap(20)), newest_run.clone()],
-        [refused_by(overlap(20), newest), newest_run.clone()],
-        // A killed holder's fire in one fan-out checkout, then a run in another: no row takes it.
-        [
-            in_checkout(refused_by(overlap(20), first), "/repo/alpha"),
-            in_checkout(newest_run.clone(), "/repo/beta"),
-        ],
-        // A legacy `stay` history ending in a stop-ladder record, which names no checkout.
-        [
-            in_checkout(holderless(overlap(20)), "/repo"),
-            scheduled(30, LoopRunResult::Canceled),
-        ],
-    ] {
-        assert_eq!(
-            stale_clause(&records, false).as_deref(),
-            Some("a fire skipped during the last run, nothing has run since")
-        );
-    }
 }
 
 #[test]
@@ -3565,13 +3193,13 @@ fn lock_holding_at_lock_records_keep_their_own_row_and_matched_fires() {
             (
                 lines
                     .iter()
-                    .position(|line| line.contains("✓ completed") && !line.contains("fire")),
+                    .position(|line| line.contains("✓ ok") && !line.contains("fire")),
                 lines.iter().position(|line| line.contains(label)
                     && line.contains("2.0s")
                     && line.ends_with(&format!("{detail} · 1 fire waited on it"))),
-                table.contains("RECENT RUNS (newest first)"),
+                table.contains("HISTORY (newest first)"),
             ),
-            (Some(3), Some(4), true),
+            (Some(2), Some(3), true),
             "{table}"
         );
         let rows = collapsed_run_rows(&records);
@@ -3586,7 +3214,6 @@ fn lock_holding_at_lock_records_keep_their_own_row_and_matched_fires() {
                 .collect::<Vec<_>>(),
             [(20, 1, 0, 1), (30, 1, 0, 0)]
         );
-        assert_eq!(stale_clause(&records, false), None, "{table}");
 
         let records = [held, scheduled(30, LoopRunResult::Completed)];
         let table = runs_table(&records, 10);
@@ -3601,7 +3228,7 @@ fn lock_holding_at_lock_records_keep_their_own_row_and_matched_fires() {
             (1, LoopRunResult::Completed, skipped, waited),
             "{table}"
         );
-        assert!(table.contains("RECENT RUNS (newest first)"), "{table}");
+        assert!(table.contains("HISTORY (newest first)"), "{table}");
     }
 }
 
@@ -3618,12 +3245,15 @@ fn late_refusals_of_unrecorded_holders_keep_the_already_observed_new_tenure() {
     assert_eq!(
         collapsed_run_rows(&records)
             .iter()
-            .map(|row| (row.count, row.skipped))
+            .map(|row| (row.latest.result, row.count, row.skipped))
             .collect::<Vec<_>>(),
-        [(2, 0)],
+        [
+            (LoopRunResult::Completed, 1, 0),
+            (LoopRunResult::Overlapped, 1, 0),
+            (LoopRunResult::Completed, 1, 0),
+        ],
         "{table}"
     );
-    assert_eq!(stale_clause(&records, false), None);
 }
 
 #[test]
@@ -3647,42 +3277,11 @@ fn legacy_run_boundaries_preserve_single_holder_gaps_even_for_late_refusals() {
         [(3, 3)],
         "{table}"
     );
-    assert!(table.contains("RECENT RUNS (newest first)"), "{table}");
+    assert!(table.contains("HISTORY (newest first)"), "{table}");
 }
 
 #[test]
-fn unrecorded_holders_do_not_make_a_later_run_stale() {
-    let gone = run_lock_info(11, 0);
-    let next = run_lock_info(22, 30);
-    let records = [
-        refused_by(overlap(10), gone),
-        refused_by(overlap(20), gone),
-        with_run_lock(scheduled(40, LoopRunResult::Completed), next),
-    ];
-    assert_eq!(stale_clause(&records, false), None);
-}
-
-#[test]
-fn stale_clause_excludes_spent_fires_from_its_tail() {
-    let gone = run_lock_info(11, 11);
-    let next = run_lock_info(22, 31);
-    let records = [
-        scheduled(10, LoopRunResult::Completed),
-        refused_by(overlap(20), gone),
-        refused_by(overlap(30), gone),
-        refused_by(overlap(40), next),
-    ];
-    assert_eq!(
-        [false, true].map(|running| stale_clause(&records, running)),
-        [
-            Some("last fire skipped, nothing has run since".into()),
-            Some("1 fire skipped while the active run holds the lock".into()),
-        ]
-    );
-}
-
-#[test]
-fn spent_fires_take_no_row_and_no_count() {
+fn spent_fires_keep_their_own_folded_rows_without_inflating_later_run_counts() {
     let first = run_lock_info(11, 0);
     let second = run_lock_info(22, 30);
     let third = run_lock_info(33, 50);
@@ -3702,22 +3301,29 @@ fn spent_fires_take_no_row_and_no_count() {
     assert_eq!(
         collapsed_run_rows(&records)
             .iter()
-            .map(|row| (row.latest.at.as_second(), row.count, row.waited))
+            .map(|row| (
+                row.latest.result,
+                row.latest.at.as_second(),
+                row.count,
+                row.waited
+            ))
             .collect::<Vec<_>>(),
-        [(90, 1, 0)],
+        [
+            (LoopRunResult::Deferred, 20, 2, 0),
+            (LoopRunResult::Deferred, 40, 1, 0),
+            (LoopRunResult::Completed, 90, 1, 0),
+        ],
         "{table}"
     );
-    assert!(!table.contains("MODE") && !table.contains("pid"), "{table}");
     assert!(!table.contains("waited on it"), "{table}");
-    assert!(runs_table(&records, 1).contains("RECENT RUNS (newest first)\n"));
-    assert_eq!(stale_clause(&records, false), None, "{table}");
+    assert!(runs_table(&records, 1).contains("HISTORY (newest first · 1 of 3 rows)\n"));
 
     let mut manual = record(95, LoopRunResult::Completed);
     manual.mode = Some(LoopRunMode::Manual);
     records.push(manual);
     let table = runs_table(&records, 10);
-    assert!(table.contains("MODE"), "{table}");
-    assert_eq!(collapsed_run_rows(&records).len(), 2, "{table}");
+    assert!(table.contains("manual"), "{table}");
+    assert_eq!(collapsed_run_rows(&records).len(), 4, "{table}");
 }
 
 #[test]
@@ -3750,7 +3356,10 @@ fn holderless_fires_join_only_the_run_their_blocking_run_names() {
             .map(|row| (row.latest.result, row.skipped, row.waited))
             .collect::<Vec<_>>(),
         [
+            (LoopRunResult::Overlapped, 0, 0),
             (LoopRunResult::Completed, 0, 1),
+            (LoopRunResult::Overlapped, 0, 0),
+            (LoopRunResult::Deferred, 0, 0),
             (LoopRunResult::Errored, 0, 0),
         ],
         "{table}"
@@ -3759,7 +3368,6 @@ fn holderless_fires_join_only_the_run_their_blocking_run_names() {
         table.matches("waited on it").count() == 1 && !table.contains("run already active"),
         "{table}"
     );
-    assert_eq!(stale_clause(&records, false), None, "{table}");
     let logs = logs_text(&records, 10, false);
     assert_eq!(
         (
@@ -3771,40 +3379,6 @@ fn holderless_fires_join_only_the_run_their_blocking_run_names() {
         (2, 1, 1, false),
         "{logs}"
     );
-}
-
-#[test]
-fn a_quiet_fire_answers_the_refusals_before_it() {
-    let mut refused = scheduled(20, LoopRunResult::Overlapped);
-    refused.blocking_run = Some(rimz::ids::WorkflowRunId::new());
-    let records = [scheduled(10, LoopRunResult::Completed), refused];
-    let verdict = |quiet_at: Option<i64>| {
-        let quiet = quiet_at.map(|second| run_log::QuietFires {
-            count: 3,
-            streak: 3,
-            last: scheduled(second, LoopRunResult::Completed),
-        });
-        let mut out = Vec::new();
-        write_verdict(
-            &mut out,
-            &records,
-            quiet.as_ref(),
-            &refused_fire_attribution(&records),
-            None,
-            Timestamp::from_second(100).unwrap(),
-        )
-        .unwrap();
-        anstream::adapter::strip_str(&String::from_utf8(out).unwrap()).to_string()
-    };
-    for quiet_at in [None, Some(15)] {
-        let line = verdict(quiet_at);
-        assert!(
-            line.contains("last fire skipped, nothing has run since"),
-            "{quiet_at:?}: {line}"
-        );
-    }
-    let line = verdict(Some(30));
-    assert!(!line.contains("skipped"), "{line}");
 }
 
 #[test]
@@ -3821,9 +3395,9 @@ fn coalesce_history_separates_the_busy_run_and_folds_the_follow_up() {
             table
                 .lines()
                 .any(|line| line.contains("7m") && line.ends_with("7 fires waited on it")),
-            table.matches("✓ completed ×3").count(),
+            table.matches("✓ ok ×3").count(),
             table.contains("840ms–1.7s  over 1m"),
-            table.contains("RECENT RUNS (newest first)"),
+            table.contains("HISTORY (newest first)"),
         ),
         (vec![3, 1, 3], false, true, 2, true, true),
         "{table}"
@@ -3854,7 +3428,7 @@ fn at_lock_fires_wait_for_a_run_in_their_own_checkout_past_other_gates() {
     let table = runs_table(&records, 10);
     let notes = table
         .lines()
-        .filter(|line| line.contains("✓ completed"))
+        .filter(|line| line.contains("✓ ok"))
         .collect::<Vec<_>>();
     assert_eq!(
         (
@@ -3862,7 +3436,7 @@ fn at_lock_fires_wait_for_a_run_in_their_own_checkout_past_other_gates() {
             notes.iter().any(|line| line
                 .ends_with("alpha · 1 fire waited on it · 1 fire skipped, run already active")),
             notes.iter().any(|line| line.ends_with("beta")),
-            table.contains("RECENT RUNS (newest first)"),
+            table.contains("HISTORY (newest first)"),
         ),
         (3, true, true, true),
         "{table}"
@@ -3935,7 +3509,12 @@ fn typed_run_keys_fold_watch_times_and_gate_reasons_but_keep_identities_and_verd
         ]
     );
     let table = runs_table(&cases[1], 10);
-    assert!(table.contains("over 10s · room budget reached"), "{table}");
+    assert!(
+        table
+            .lines()
+            .any(|line| line.contains("over 10s") && line.contains("room budget reached")),
+        "{table}"
+    );
 }
 
 #[test]
@@ -3974,195 +3553,12 @@ fn collapsed_judge_skips_sum_spend_and_tokens_and_range_durations() {
 }
 
 #[test]
-fn detail_index_keeps_the_acting_run_across_refusals() {
-    let mut error = record(10, LoopRunResult::Errored);
-    error.error = Some("reading prompt-file\nmissing".to_owned());
-    let mut failed = record(20, LoopRunResult::Failed);
-    failed.run_id = Some("run_0123456789abcdef01234567".to_owned());
-    let mut records = vec![error, failed];
-    assert_eq!(detail_index(&records, None), Some(1));
-
-    let mut skipped = record(30, LoopRunResult::BudgetSkipped);
-    skipped.error = Some("daily budget reached".to_owned());
-    records.push(skipped);
-    assert_eq!(detail_index(&records, None), Some(1));
-
-    let mut recovered = record(40, LoopRunResult::Completed);
-    recovered.check = Some(check(Some(0), "ok"));
-    records.push(recovered);
-    assert_eq!(detail_index(&records, None), Some(3));
-}
-
-#[test]
-fn detail_indices_skip_a_trailing_overlap() {
-    let mut completed = record(10, LoopRunResult::Completed);
-    completed.check = Some(check(Some(0), "ok"));
-    let records = vec![completed, overlap(20)];
-
-    assert_eq!(detail_index(&records, None), Some(0));
-    assert!(last_run(&records).contains("LAST RUN — ✓ completed"));
-}
-
-#[test]
-fn detail_indices_skip_last_run_after_a_clean_launch_even_with_a_trailing_overlap() {
-    let mut error = record(10, LoopRunResult::Errored);
-    error.error = Some("launch failed".to_owned());
-    let mut launched = record(20, LoopRunResult::Launched);
-    launched.checkout = Some(PathBuf::from("/repo/lane"));
-    launched.target = Some("@fixer".to_owned());
-    let mut records = vec![error, launched];
-
-    assert_eq!(detail_index(&records, None), None);
-    records.push(overlap(30));
-    assert!(!last_run(&records).contains("LAST RUN"));
-}
-
-#[test]
-fn render_record_detail_titles_status_age_and_mode() {
-    let mut detail = record(20, LoopRunResult::Errored);
-    detail.mode = Some(LoopRunMode::Manual);
-    detail.error = Some("outer error\ninner detail".to_owned());
-    detail.cost_usd = Some(0.42);
-    detail.input_tokens = Some(12_000);
-    detail.output_tokens = Some(3_400);
-    let entry = TaskEntry {
-        root: PathBuf::from("/tmp/rimz-run"),
-        ..TaskEntry::default()
-    };
-    let mut out = Vec::new();
-
-    render_record_detail(
-        &mut out,
-        &entry,
-        &detail,
-        "LAST FAILURE",
-        "rimz loop logs wait -n 1",
-        None,
-        Timestamp::from_second(30).expect("timestamp"),
-        ui::prose::Prose::Raw,
-    )
-    .unwrap();
-
-    let raw = String::from_utf8(out).unwrap();
-    assert!(raw.contains(&ui::paint(ui::palette::muted(), "  error:")));
-    let out = anstream::adapter::strip_str(&raw).to_string();
-    assert!(out.contains("LAST FAILURE — ✗ error · "));
-    assert!(out.contains(" · manual"));
-    assert!(out.contains("  error:\n  │ outer error\n  │ inner detail"));
-    assert!(out.contains("  cost: $0.42 · ↘ 12k ↗ 3k"));
-}
-
-#[test]
-fn render_record_detail_marks_failed_check_output() {
-    let mut detail = record(20, LoopRunResult::Failed);
-    detail.check = Some(CheckRecord {
-        duration_ms: None,
-        agent: None,
-        output_path: None,
-        code: Some(2),
-        timed_out: false,
-        output: "first line\nsecond line".to_owned(),
-    });
-    let entry = TaskEntry {
-        root: PathBuf::from("/tmp/rimz-run"),
-        ..TaskEntry::default()
-    };
-    let mut out = Vec::new();
-
-    render_record_detail(
-        &mut out,
-        &entry,
-        &detail,
-        "LAST FAILURE",
-        "rimz loop logs wait -n 1",
-        None,
-        Timestamp::from_second(30).expect("timestamp"),
-        ui::prose::Prose::Raw,
-    )
-    .unwrap();
-
-    let raw = String::from_utf8(out).unwrap();
-    assert!(raw.contains(&ui::paint(ui::palette::alarm(), "first line")));
-    let out = anstream::adapter::strip_str(&raw).to_string();
-    assert!(out.contains("LAST FAILURE — ✗ failed (exit 2)"));
-    assert!(out.contains("  │ first line\n  │ second line"));
-}
-
-#[test]
-fn last_run_header_carries_duration_exit_and_signal() {
-    let mut completed = scheduled(90, LoopRunResult::Completed);
-    completed.duration_ms = Some(5_000);
-    completed.check = Some(check(Some(0), "ok"));
-    completed.signal = Some(rimz::harness::schedule::run_log::SignalRecord {
-        name: "trunk.moved".parse().unwrap(),
-        payload: Default::default(),
-    });
-
-    let out = last_run(&[completed.clone()]);
-    assert!(
-        out.contains("LAST RUN — ✓ completed · 10s ago · 5.0s · exit 0 · signal trunk.moved\n"),
-        "{out}"
-    );
-    assert!(!out.contains("signal:"), "{out}");
-
-    completed.mode = Some(LoopRunMode::Manual);
-    completed.signal = None;
-    let out = last_run(&[completed]);
-    assert!(
-        out.contains("LAST RUN — ✓ completed · 10s ago · 5.0s · exit 0 · manual\n"),
-        "{out}"
-    );
-}
-
-#[test]
-fn last_run_omits_empty_scheduled_output_but_keeps_manual_and_signal_context() {
-    let mut completed = scheduled(90, LoopRunResult::Completed);
-    completed.check = Some(check(Some(0), " \n\t"));
-    let scheduled = last_run(&[completed.clone()]);
-    completed.mode = Some(LoopRunMode::Manual);
-    let manual = last_run(&[completed.clone()]);
-    completed.mode = Some(LoopRunMode::Scheduled);
-    completed.signal = Some(run_log::SignalRecord {
-        name: "ci.passed".parse().unwrap(),
-        payload: Default::default(),
-    });
-    let signal = last_run(&[completed]);
-    assert_eq!(
-        (
-            scheduled.is_empty(),
-            manual.contains("LAST RUN") && manual.contains(" · manual\n  │ -\n"),
-            signal.contains("LAST RUN") && signal.contains(" · signal ci.passed\n  │ -\n"),
-        ),
-        (true, true, true),
-        "{scheduled}\n{manual}\n{signal}"
-    );
-}
-
-#[test]
-fn last_run_cuts_a_passing_check_to_its_tail_and_points_at_the_rest() {
+fn logs_keep_full_check_output_for_failed_and_gated_records() {
     let seven = "l1\nl2\nl3\nl4\nl5\nl6\nl7\n";
-    let mut passed = scheduled(80, LoopRunResult::Completed);
-    passed.check = Some(check(Some(0), seven));
-    let out = last_run(&[passed.clone(), overlap(90)]);
-    assert!(
-        out.contains("exit 0\n  │ l3\n  │ l4\n  │ l5\n  │ l6\n  │ l7\n"),
-        "{out}"
-    );
-    assert!(
-        out.ends_with("  full output: rimz loop logs wait -n 2\n"),
-        "{out}"
-    );
-
-    passed.check = Some(check(Some(0), "l1\nl2\nl3\nl4\nl5\n"));
-    let out = last_run(&[passed]);
-    assert!(out.contains("  │ l1\n  │ l2\n"), "{out}");
-    assert!(!out.contains("full output"), "{out}");
-
     let mut failed = scheduled(80, LoopRunResult::Failed);
     failed.check = Some(check(Some(1), seven));
     let mut gated = scheduled(80, LoopRunResult::CheckSkipped);
     gated.check = Some(check(Some(1), seven));
-    assert!(last_run(&[gated.clone()]).is_empty());
     for record in [failed, gated] {
         let out = logs_text(std::slice::from_ref(&record), 10, false);
         assert!(out.contains("  │ l1\n  │ l2\n  │ l3\n"), "{out}");
@@ -4186,7 +3582,7 @@ fn overlaps_fold_into_the_run_that_follows_them() {
         table.contains("checkout changed · 4 fires skipped, run already active"),
         "{table}"
     );
-    assert!(table.contains("RECENT RUNS (newest first)"), "{table}");
+    assert!(table.contains("HISTORY (newest first)"), "{table}");
 
     let records = vec![
         scheduled(10, LoopRunResult::Completed),
@@ -4200,8 +3596,8 @@ fn overlaps_fold_into_the_run_that_follows_them() {
             rows.iter()
                 .map(|row| (row.count, row.skipped))
                 .collect::<Vec<_>>(),
-            table.matches("✓ completed").count(),
-            table.contains("✓ completed ×2"),
+            table.matches("✓ ok").count(),
+            table.contains("✓ ok ×2"),
         ),
         (vec![(1, 0), (1, 1)], 2, false),
         "{table}"
@@ -4213,128 +3609,20 @@ fn overlaps_fold_into_the_run_that_follows_them() {
 }
 
 #[test]
-fn trailing_at_lock_fires_take_no_row_and_keep_the_stale_verdict() {
-    let mut records = vec![
+fn trailing_at_lock_fires_keep_their_folded_rows_in_show() {
+    let records = vec![
         scheduled(10, LoopRunResult::Completed),
         overlap(20),
         overlap(30),
     ];
     let table = runs_table(&records, 10);
-    let views = [false, true].map(|running| {
-        let mut view = show_view(false);
-        view.records = records.clone();
-        view.records.push(deferred(40));
-        view.in_progress = running.then_some(InProgress::Locked(InFlightRun {
-            holder: None,
-            run: None,
-        }));
-        show_text(&view)
-    });
-    assert_eq!(
-        (
-            table.contains("overlapped"),
-            table.matches("✓ completed").count(),
-            runs_table(&[overlap(10), deferred(20)], 10).is_empty(),
-            views
-                .iter()
-                .all(|view| !view.contains("○ overlapped") && !view.contains("○ deferred")),
-        ),
-        (false, 1, true, true),
-        "{table}\n{views:?}"
+    assert!(table.contains("○ overlapped ×2"), "{table}");
+    assert_eq!(table.matches("✓ ok").count(), 1, "{table}");
+    let only_trailing = runs_table(&[overlap(10), deferred(20)], 10);
+    assert!(
+        only_trailing.contains("○ overlapped") && only_trailing.contains("○ deferred"),
+        "{only_trailing}"
     );
-    assert_eq!(
-        stale_clause(&records, false).as_deref(),
-        Some("last 2 fires skipped, nothing has run since")
-    );
-    assert_eq!(
-        stale_clause(&records, true).as_deref(),
-        Some("2 fires skipped while the active run holds the lock")
-    );
-
-    records.push(scheduled(40, LoopRunResult::Completed));
-    assert_eq!(
-        stale_clause(&records, false).as_deref(),
-        Some("fires skipped during the last run, nothing has run since")
-    );
-    assert_eq!(stale_clause(&records, true), None);
-
-    records.push(scheduled(50, LoopRunResult::Completed));
-    assert_eq!(stale_clause(&records, false), None);
-    assert_eq!(
-        stale_clause(&[overlap(10)], false).as_deref(),
-        Some("last fire skipped, nothing has run since")
-    );
-
-    // A fire refused at an earlier gate ran nothing: it is neither the run a
-    // skipped fire waits for nor a skipped fire itself, and it does not end a count.
-    let completed = |second| scheduled(second, LoopRunResult::Completed);
-    for refused in [
-        LoopRunResult::BudgetSkipped,
-        LoopRunResult::AccountSkipped,
-        LoopRunResult::SurplusSkipped,
-    ] {
-        let refused = |second| scheduled(second, refused);
-        let clause = |records: &[LoopRunRecord], has_active_run| {
-            stale_clause(records, has_active_run).unwrap_or_default()
-        };
-        assert_eq!(
-            clause(&[overlap(10), completed(20), refused(30)], false),
-            "a fire skipped during the last run, nothing has run since"
-        );
-        assert_eq!(clause(&[overlap(10), completed(20), refused(30)], true), "");
-        assert_eq!(
-            clause(&[completed(10), overlap(20), refused(30)], true),
-            "1 fire skipped while the active run holds the lock"
-        );
-        // An overlap with another refused fire after it is no longer the last fire.
-        assert_eq!(
-            clause(&[completed(10), overlap(20), refused(30)], false),
-            "1 fire skipped, nothing has run since"
-        );
-        assert_eq!(
-            clause(&[overlap(10), refused(20)], false),
-            "1 fire skipped, nothing has run since"
-        );
-        assert_eq!(
-            clause(&[completed(10), refused(20), overlap(30)], false),
-            "last fire skipped, nothing has run since"
-        );
-        assert_eq!(
-            clause(
-                &[completed(10), refused(20), overlap(30), overlap(40)],
-                false
-            ),
-            "last 2 fires skipped, nothing has run since"
-        );
-        assert_eq!(
-            clause(
-                &[
-                    completed(10),
-                    overlap(20),
-                    refused(30),
-                    overlap(40),
-                    completed(50)
-                ],
-                false
-            ),
-            "fires skipped during the last run, nothing has run since"
-        );
-        assert_eq!(
-            clause(
-                &[
-                    completed(10),
-                    refused(20),
-                    overlap(30),
-                    refused(40),
-                    overlap(50)
-                ],
-                false
-            ),
-            "2 fires skipped, nothing has run since"
-        );
-        assert_eq!(clause(&[completed(10), refused(20)], false), "");
-        assert_eq!(clause(&[refused(10)], false), "");
-    }
 }
 
 #[test]
@@ -4345,15 +3633,15 @@ fn runs_table_is_newest_first_and_limits_from_the_newest() {
     ];
     let table = runs_table(&records, 10);
     assert!(
-        table.find("✓ completed").unwrap() < table.find("✗ failed").unwrap(),
+        table.find("✓ ok").unwrap() < table.find("✗ failed").unwrap(),
         "{table}"
     );
 
     let table = runs_table(&records, 1);
-    assert!(table.contains("✓ completed"), "{table}");
+    assert!(table.contains("✓ ok"), "{table}");
     assert!(!table.contains("✗ failed"), "{table}");
     assert!(
-        table.contains("RECENT RUNS (newest first · 1 of 2 rows)"),
+        table.contains("HISTORY (newest first · 1 of 2 rows)"),
         "{table}"
     );
 }
@@ -4366,7 +3654,7 @@ fn runs_table_drops_uniform_mode_and_empty_cost() {
     ];
     let table = runs_table(&records, 10);
     assert!(
-        !table.contains("MODE") && !table.contains("COST"),
+        !table.contains("scheduled") && !table.contains('$'),
         "{table}"
     );
 
@@ -4375,9 +3663,8 @@ fn runs_table_drops_uniform_mode_and_empty_cost() {
     manual.cost_usd = Some(0.25);
     records.push(manual);
     let table = runs_table(&records, 10);
-    assert!(table.contains("MODE"), "{table}");
     assert!(table.contains("manual"), "{table}");
-    assert!(table.contains("COST"), "{table}");
+    assert!(table.contains("scheduled"), "{table}");
     assert!(table.contains("$0.25"), "{table}");
 }
 
@@ -4475,26 +3762,13 @@ fn watch_history_uses_verdict_words_and_output_path() {
                 output_path: Some("/tmp/wait.log".into()),
             });
             assert_eq!(record_exit(&detail).as_deref(), Some(expected));
-            let mut out = Vec::new();
-            render_record_detail(
-                &mut out,
-                &TaskEntry::default(),
-                &detail,
-                "last run",
-                "rimz loop logs wait -n 1",
-                None,
-                Timestamp::from_second(30).unwrap(),
-                ui::prose::Prose::Raw,
-            )
-            .unwrap();
-            let raw = String::from_utf8(out).unwrap();
-            let out = anstream::adapter::strip_str(&raw).to_string();
-            assert_eq!(out.matches(expected).count(), 1, "{out}");
+            let logs = logs_text(std::slice::from_ref(&detail), 5, false);
+            assert_eq!(logs.matches(expected).count(), 1, "{logs}");
             assert!(
-                out.contains("  output: /tmp/wait.log\n  │ last line"),
-                "{out}"
+                logs.contains("  output: /tmp/wait.log\n  │ last line"),
+                "{logs}"
             );
-            assert!(!out.contains("after 3s in"), "{out}");
+            assert!(!logs.contains("after 3s in"), "{logs}");
             let mut table = Vec::new();
             write_runs_table(
                 &mut table,
@@ -4652,14 +3926,14 @@ fn runs_section(view: &ShowView, runs: usize) -> String {
     let mut out = Vec::new();
     render_show(&mut out, view, runs).unwrap();
     let text = anstream::adapter::strip_str(&String::from_utf8(out).unwrap()).to_string();
-    text.split("\nRUNS")
+    text.split("\nHISTORY")
         .nth(1)
-        .map(|section| format!("RUNS{section}"))
-        .unwrap_or_else(|| panic!("no RUNS section: {text}"))
+        .map(|section| format!("HISTORY{section}"))
+        .unwrap_or_else(|| panic!("no HISTORY section: {text}"))
 }
 
 #[test]
-fn workflow_runs_fold_finished_rows_and_cap_them_by_runs() {
+fn workflow_runs_keep_distinct_ids_and_cap_by_runs() {
     let mut view = workflow_view();
     view.worktrees.clear();
     view.entry.each_worktree = false;
@@ -4675,41 +3949,32 @@ fn workflow_runs_fold_finished_rows_and_cap_them_by_runs() {
     view.workflow_runs = task_rows(&records);
     let text = runs_section(&view, 10);
     let lines = text.lines().collect::<Vec<_>>();
-    assert!(lines[0] == "RUNS", "{text}");
-    let folded = lines
-        .iter()
-        .filter(|line| line.contains("done ×3"))
-        .collect::<Vec<_>>();
-    assert_eq!(folded.len(), 1, "{text}");
-    assert!(
-        folded[0].contains("over ") && folded[0].contains(records[1].id.as_str()),
-        "{text}"
+    assert_eq!(lines[0], "HISTORY (newest first)", "{text}");
+    assert_eq!(
+        lines.iter().filter(|line| line.contains("✓ done")).count(),
+        4,
+        "distinct workflow run ids keep distinct rows:\n{text}"
     );
     assert_eq!(
         lines
             .iter()
-            .filter(|line| line.contains(" failed "))
+            .filter(|line| line.contains("✗ failed"))
             .count(),
         1,
-        "{text}"
-    );
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.contains(records[5].id.as_str())
-                && line.contains(" done ")
-                && !line.contains('×')),
         "{text}"
     );
     assert!(
         text.contains(&format!("→ rimz workflow show {}", live.id)),
         "{text}"
     );
-    let capped = runs_section(&view, 1);
-    assert!(capped.starts_with("RUNS (2 of 4 rows)\n"), "{capped}");
-    assert!(capped.contains(live.id.as_str()), "{capped}");
-    assert!(capped.contains("done ×3"), "{capped}");
-    assert!(!capped.contains(" failed "), "{capped}");
+    let capped = runs_section(&view, 2);
+    assert!(
+        capped.starts_with("HISTORY (newest first · 2 of 6 rows)\n"),
+        "{capped}"
+    );
+    assert!(capped.contains(&short_run_id(&live.id)), "{capped}");
+    assert!(capped.contains(&short_run_id(&records[1].id)), "{capped}");
+    assert!(!capped.contains("✗ failed"), "{capped}");
 }
 
 fn workflow_logs(records: &[LoopRunRecord], runs: &[list::WorkflowRunRow], failed: bool) -> String {
@@ -4832,80 +4097,72 @@ fn show_reads_quiet_fires_beside_the_rows_they_left_out() {
     view.quiet = Some(quiet_fires(3, 3, 90));
     let quiet_only = show_text(&view);
     assert_ne!(quiet_only, empty);
-    assert!(quiet_only.contains("✓ healthy"), "{quiet_only}");
-    assert!(quiet_only.contains("LAST RUN"), "{quiet_only}");
-    assert_eq!(
-        quiet_only.matches("nothing to do").count(),
-        1,
+    assert!(quiet_only.starts_with("sweep · ✓ ok\n"), "{quiet_only}");
+    assert!(
+        quiet_only.contains("last output: nothing to do"),
         "{quiet_only}"
     );
     assert!(
-        quiet_only.contains("command exited 0 · no row of its own kept"),
+        quiet_only.contains("quiet successes: 3, newest 10s ago"),
         "{quiet_only}"
     );
-    assert!(
-        quiet_only.contains("3 quiet fires · 3 in a row"),
-        "{quiet_only}"
-    );
-    assert!(!quiet_only.contains("workflow show"), "{quiet_only}");
+    assert!(!quiet_only.contains("LAST RUN"), "{quiet_only}");
     assert!(!quiet_only.contains("LAST QUIET FIRE"), "{quiet_only}");
+    assert!(
+        !quiet_only.contains("no row of its own kept"),
+        "{quiet_only}"
+    );
 
     let mut failed = scheduled(95, LoopRunResult::Failed);
     failed.error = Some("check exited 1".into());
     view.records = vec![failed.clone()];
+    view.status = attention::Status::Failing("check exited 1".into());
     let quiet_then_failure = show_text(&view);
     assert!(
-        quiet_then_failure.contains("✗ failing"),
+        quiet_then_failure.starts_with("sweep · ✗ failing\n"),
         "{quiet_then_failure}"
     );
     assert!(
-        quiet_then_failure.contains("3 quiet fires · 0 in a row"),
+        quiet_then_failure.contains("quiet successes: 3, newest 10s ago"),
         "{quiet_then_failure}"
     );
     assert!(
-        quiet_then_failure.contains("LAST QUIET FIRE"),
-        "{quiet_then_failure}"
-    );
-    assert_eq!(
-        quiet_then_failure.matches("nothing to do").count(),
-        1,
+        !quiet_then_failure.contains("LAST QUIET FIRE"),
         "{quiet_then_failure}"
     );
 
     failed.at = Timestamp::from_second(50).unwrap();
     view.records = vec![failed];
+    view.status = attention::Status::Ok;
     view.quiet = Some(quiet_fires(4, 1, 90));
     let failure_then_quiet = show_text(&view);
     assert!(
-        failure_then_quiet.contains("✓ healthy"),
+        failure_then_quiet.starts_with("sweep · ✓ ok\n"),
         "{failure_then_quiet}"
     );
     assert!(
-        failure_then_quiet.contains("command exited 0 · no row of its own kept")
-            && !failure_then_quiet.contains("LAST QUIET FIRE"),
+        failure_then_quiet.contains("quiet successes: 1 since the failure 50s ago, newest 10s ago"),
         "{failure_then_quiet}"
     );
 
-    // Views that differ only in the quiet summary render apart.
     let mut other = quiet_fires(4, 1, 90);
     other.last.check = Some(check(Some(0), "something else"));
     view.quiet = Some(other);
     let other_quiet = show_text(&view);
     assert_ne!(other_quiet, failure_then_quiet);
-    assert!(other_quiet.contains("something else"), "{other_quiet}");
+    assert!(
+        other_quiet.contains("last output: something else"),
+        "{other_quiet}"
+    );
 
-    // A run in flight after quiet fires.
     let mut launched = scheduled(100, LoopRunResult::Launched);
     launched.run_id = Some("wf_live".into());
     view.records = vec![launched];
     view.quiet = Some(quiet_fires(3, 3, 90));
-    // A run in flight after quiet fires: LAST RUN stays the quiet fire, the streak stands, and
-    // the run is listed as launched.
     let in_flight = show_text(&view);
     assert!(
-        in_flight.contains("LAST RUN — ✓ completed")
-            && in_flight.contains("command exited 0 · no row of its own kept")
-            && in_flight.contains("3 quiet fires · 3 in a row"),
+        in_flight.contains("quiet successes: 3, newest 10s ago")
+            && in_flight.contains("last output: nothing to do"),
         "{in_flight}"
     );
     assert!(in_flight.contains("0s ago  ✓ launched"), "{in_flight}");
@@ -5007,11 +4264,15 @@ fn worktrees_render_and_json_show_fired_state_after_waiting_and_never_as_ready()
     });
     let mut out = Vec::new();
     render_show(&mut out, &view, 10).unwrap();
-    let text = anstream::adapter::strip_str(std::str::from_utf8(&out).unwrap()).to_string();
+    let compact = anstream::adapter::strip_str(std::str::from_utf8(&out).unwrap()).to_string();
     assert!(
-        text.contains("2 fired"),
-        "WORKTREES heading must count fired checkouts:\n{text}"
+        compact.contains("2 fired") && compact.contains("2  fired"),
+        "WORKTREES heading and fold must count fired checkouts:\n{compact}"
     );
+    view.all = true;
+    let mut out = Vec::new();
+    render_show(&mut out, &view, 10).unwrap();
+    let text = anstream::adapter::strip_str(std::str::from_utf8(&out).unwrap()).to_string();
     let waiting_pos = text.find("waiting-one").expect(&text);
     let fired_pos = text.find("wt-durable-latch").expect(&text);
     assert!(
@@ -5054,5 +4315,1054 @@ fn worktrees_render_and_json_show_fired_state_after_waiting_and_never_as_ready()
         cached["since"],
         serde_json::to_value(fired_at).unwrap(),
         "{cached}"
+    );
+}
+
+fn cron_show_view(name: &str, cron: &str, now_secs: i64) -> ShowView {
+    let now = Timestamp::from_second(now_secs).unwrap();
+    let entry = TaskEntry {
+        root: "/repo".into(),
+        args: vec!["./scripts/job".to_owned()],
+        cron: Some(cron.to_owned()),
+        timeout: Some("30m".to_owned()),
+        ..TaskEntry::default()
+    };
+    let timing = schedule::TaskTiming::evaluate(
+        schedule::TaskShape::compile(name, &entry).trigger(),
+        TaskSource::Config,
+        None,
+        Some(Timestamp::from_second(now_secs - 26).unwrap()),
+        None,
+        &now.to_zoned_datetime(jiff::tz::TimeZone::UTC),
+    );
+    ShowView {
+        capacity: BTreeMap::new(),
+        name: name.into(),
+        kind: schedule::TaskKind::Routine,
+        entry,
+        source: TaskSource::Config,
+        held: None,
+        timing,
+        status: attention::Status::Ok,
+        theme: rimz::config::ThemeConfig::default(),
+        timer_active: false,
+        other_root: None,
+        width: None,
+        blocker_states: BTreeMap::new(),
+        now_zoned: now.to_zoned_datetime(jiff::tz::TimeZone::UTC),
+        records: Vec::new(),
+        quiet: None,
+        heard: None,
+        in_progress: None,
+        backlog: None,
+        condition: String::new(),
+        subscriptions: Vec::new(),
+        room_is_open: true,
+        strike_count: 0,
+        you: false,
+        booker: None,
+        worktrees: Vec::new(),
+        worktrees_error: None,
+        workflow_runs: Vec::new(),
+        launches: Vec::new(),
+        all: false,
+    }
+}
+
+#[test]
+fn show_header_status_matches_list_and_renders_cause_and_fix_by_status() {
+    use rimz::harness::schedule::attention::{NoRoomKind, Status};
+    use rimz::trust::{HeldItemRefusal, ItemId, ItemKind, ItemState};
+
+    let now_secs = 1_700_000_000;
+    let gone_id = rimz::ids::WorkflowRunId::parse("wf_01950000000070008000000000003d44").unwrap();
+
+    let check = |label: &str,
+                 view: ShowView,
+                 expected_head: &str,
+                 must_contain: &[&str],
+                 must_omit: &[&str],
+                 review_before_grant: bool| {
+        let text = show_text(&view);
+        assert_eq!(
+            text.lines().next().unwrap_or(""),
+            expected_head,
+            "[{label}] header line 1 mismatch:\n{text}"
+        );
+        for needle in must_contain {
+            assert!(
+                text.contains(needle),
+                "[{label}] missing `{needle}` in:\n{text}"
+            );
+        }
+        for needle in must_omit {
+            assert!(
+                !text.contains(needle),
+                "[{label}] unexpected `{needle}` in:\n{text}"
+            );
+        }
+        if review_before_grant {
+            let review_pos = text.find("trust status").expect(label);
+            let grant_pos = text.find("trust grant").expect(label);
+            assert!(
+                review_pos < grant_pos,
+                "[{label}] review must precede grant:\n{text}"
+            );
+        }
+    };
+
+    let mut ok = cron_show_view("trunk-install", "* * * * *", now_secs);
+    ok.status = Status::Ok;
+    let mut ok_rec = record(now_secs - 26, LoopRunResult::Completed);
+    ok_rec.duration_ms = Some(393);
+    ok_rec.check = Some(CheckRecord {
+        code: Some(0),
+        timed_out: false,
+        output: "first line\nmain has local changes; skipping\n".into(),
+        output_path: Some("/tmp/out.log".into()),
+        duration_ms: None,
+        agent: None,
+    });
+    ok.quiet = Some(run_log::QuietFires {
+        count: 10,
+        streak: 10,
+        last: ok_rec,
+    });
+    check(
+        "ok",
+        ok,
+        "trunk-install · ✓ ok",
+        &[
+            "runs ./scripts/job",
+            "every minute · next ",
+            "last 26s ago, took 393ms",
+            "last output: main has local changes; skipping",
+        ],
+        &[
+            "healthy",
+            "loop stop",
+            "LAST RUN",
+            "RECENT RUNS",
+            "/tmp/out.log",
+        ],
+        false,
+    );
+
+    let mut waiting = show_view(false);
+    waiting.status = Status::Waiting;
+    waiting.records.clear();
+    waiting.subscriptions.clear();
+    waiting.room_is_open = true;
+    check(
+        "waiting",
+        waiting,
+        "sweep · ○ waiting",
+        &["when pr=open && ci=passed", "    pr=open     ✓ open"],
+        &["loop stop", "healthy", "will not fire"],
+        false,
+    );
+
+    let mut running = cron_show_view("sync", "0 * * * *", now_secs);
+    running.status = Status::Running;
+    running.in_progress = Some(InProgress::Locked(InFlightRun {
+        holder: Some(RunLockInfo {
+            pid: 4242,
+            started_at: Timestamp::from_second(now_secs - 12).unwrap(),
+        }),
+        run: None,
+    }));
+    check(
+        "running",
+        running,
+        "sync · ▸ running",
+        &[
+            "running 12s of 30m timeout",
+            "→ stop it: rimz loop stop sync",
+        ],
+        &["will not fire"],
+        false,
+    );
+
+    let mut paused = cron_show_view("dep", "0 * * * *", now_secs);
+    paused.status = Status::Paused {
+        until: Timestamp::from_second(now_secs + 7200).unwrap(),
+    };
+    check(
+        "paused",
+        paused,
+        "dep · ○ paused",
+        &["resumes in 2h"],
+        &["paused until", "rimz loop enable", "loop stop", "next in"],
+        false,
+    );
+
+    let mut off = cron_show_view("dep", "0 * * * *", now_secs);
+    off.status = Status::Off;
+    check(
+        "off",
+        off,
+        "dep · ○ off",
+        &["will not fire", "rimz loop enable dep"],
+        &["loop stop", "next in"],
+        false,
+    );
+
+    let mut not_enabled = cron_show_view("repo-job", "0 * * * *", now_secs);
+    not_enabled.source = TaskSource::Project;
+    not_enabled.status = Status::NotEnabled;
+    check(
+        "not-enabled",
+        not_enabled,
+        "repo-job · ○ off",
+        &[
+            "will not fire",
+            "repo task, not enabled here",
+            "rimz loop enable repo-job",
+        ],
+        &["loop stop"],
+        false,
+    );
+
+    let mut struck = cron_show_view("codex-ping", "*/10 * * * *", now_secs);
+    struck.other_root = Some(PathBuf::from("/other/room"));
+    struck.status = Status::Disabled {
+        strikes: 3,
+        reason: "disabled after 3 strikes".into(),
+    };
+    check(
+        "disabled-strikes-other-root",
+        struck,
+        "codex-ping · ✗ disabled",
+        &[
+            "will not fire",
+            "disabled after 3 failures",
+            "rimz --root /other/room loop enable codex-ping",
+            "rimz --root /other/room loop logs codex-ping",
+        ],
+        &["loop stop"],
+        false,
+    );
+
+    let mut trust_changed = cron_show_view("dep", "0 * * * *", now_secs);
+    trust_changed.other_root = Some(PathBuf::from("/other/repo"));
+    trust_changed.held = Some(HeldItemRefusal::direct(
+        ItemId::new(ItemKind::Task, "dep"),
+        ItemState::Changed,
+        None,
+        Some(PathBuf::from("/other/repo")),
+    ));
+    trust_changed.status = Status::NeedsTrust("task:dep changed".into());
+    check(
+        "needs-trust-changed-other-root",
+        trust_changed,
+        "dep · ⊘ needs trust",
+        &[
+            "will not fire",
+            "⊘ task:dep changed",
+            "rimz --root /other/repo trust status",
+            "rimz --root /other/repo trust grant task:dep",
+        ],
+        &["blocked ·", "loop stop", "next in"],
+        true,
+    );
+
+    let mut trust_unreadable = cron_show_view("dep", "0 * * * *", now_secs);
+    trust_unreadable.held = Some(HeldItemRefusal::direct(
+        ItemId::new(ItemKind::Task, "dep"),
+        ItemState::Unreadable,
+        Some("bad toml".into()),
+        None,
+    ));
+    trust_unreadable.status = Status::NeedsTrust("task:dep unreadable: bad toml".into());
+    check(
+        "needs-trust-unreadable",
+        trust_unreadable,
+        "dep · ⊘ needs trust",
+        &[
+            "⊘ task:dep unreadable: bad toml",
+            "fix readability",
+            "rimz trust status",
+            "rimz trust grant task:dep",
+        ],
+        &["blocked ·", "loop stop"],
+        true,
+    );
+
+    let mut trust_reached = cron_show_view("dep", "0 * * * *", now_secs);
+    trust_reached.held = Some(HeldItemRefusal::reached(
+        ItemId::new(ItemKind::Task, "dep"),
+        ItemId::new(ItemKind::Workflow, "land"),
+        ItemState::New,
+        None,
+        None,
+    ));
+    trust_reached.status = Status::NeedsTrust("reaches workflow:land new".into());
+    check(
+        "needs-trust-reached",
+        trust_reached,
+        "dep · ⊘ needs trust",
+        &[
+            "⊘ reaches workflow:land new",
+            "rimz trust status",
+            "rimz trust grant workflow:land",
+        ],
+        &["blocked ·", "loop stop"],
+        true,
+    );
+
+    let mut late = cron_show_view("dep", "0 * * * *", now_secs);
+    late.status = Status::Late {
+        missed: 47,
+        capped: false,
+        floor: Timestamp::from_second(now_secs - 48 * 3600).unwrap(),
+    };
+    check(
+        "late-plain-gap",
+        late,
+        "dep · ! late",
+        &["47 hourly slots passed without a run", "rimz loop fire dep"],
+        &["loop stop", "which is gone"],
+        false,
+    );
+
+    let mut late_gone = cron_show_view("trunk-install", "* * * * *", now_secs);
+    late_gone.status = Status::Late {
+        missed: 293,
+        capped: false,
+        floor: Timestamp::from_second(now_secs - 24 * 3600).unwrap(),
+    };
+    let mut def = record(now_secs - 60, LoopRunResult::Deferred);
+    def.blocking_run = Some(gone_id);
+    late_gone.records.push(def);
+    check(
+        "late-gone-run-deferral",
+        late_gone,
+        "trunk-install · ! late",
+        &[
+            "293 slots passed without a run",
+            "each fire waits on run wf_01950000000070008000000000003d44, which is gone",
+        ],
+        &["loop stop", "loop fire"],
+        false,
+    );
+
+    let mut failing = cron_show_view("trunk-install", "* * * * *", now_secs);
+    failing.status = Status::Failing("exit 128".into());
+    let mut fail = record(now_secs - 40, LoopRunResult::Failed);
+    fail.duration_ms = Some(10_000);
+    fail.error = Some("the command exited 128".into());
+    fail.check = Some(CheckRecord {
+        code: Some(128),
+        timed_out: false,
+        output: "fetching\ngit fetch --prune --quiet origin exited with status 128\n".into(),
+        output_path: None,
+        duration_ms: None,
+        agent: None,
+    });
+    failing.records.push(fail);
+    check(
+        "failing",
+        failing,
+        "trunk-install · ✗ failing",
+        &[
+            "✗ exit 128: git fetch --prune --quiet origin exited with status 128",
+            "→ rimz loop logs trunk-install",
+        ],
+        &["loop stop", "the command exited 128", "last output:"],
+        false,
+    );
+
+    let mut failing_fallback = cron_show_view("trunk-install", "* * * * *", now_secs);
+    failing_fallback.status = Status::Failing("1/3 strikes · exit 2".into());
+    check(
+        "failing-fallback-reason",
+        failing_fallback,
+        "trunk-install · ✗ failing",
+        &["✗ 1/3 strikes · exit 2", "→ rimz loop logs trunk-install"],
+        &["✗ failing ·", "loop stop"],
+        false,
+    );
+
+    let mut no_room_clock = cron_show_view("dep", "0 * * * *", now_secs);
+    no_room_clock.room_is_open = false;
+    no_room_clock.status = Status::NoRoom(NoRoomKind::Clock);
+    check(
+        "no-room-clock",
+        no_room_clock,
+        "dep · ⊘ no room",
+        &[
+            "will not fire",
+            "no room open and no loop timer active",
+            "rimz loop timer install",
+        ],
+        &["loop stop"],
+        false,
+    );
+
+    let mut no_room_forge = show_view(false);
+    no_room_forge.room_is_open = false;
+    no_room_forge.status = Status::NoRoom(NoRoomKind::Forge);
+    check(
+        "no-room-forge",
+        no_room_forge,
+        "sweep · ⊘ no room",
+        &["will not fire", "sidebar"],
+        &["loop stop"],
+        false,
+    );
+
+    let mut invalid = cron_show_view("bad", "0 * * * *", now_secs);
+    invalid.status = Status::Invalid("invalid: bad cron".into());
+    check(
+        "invalid",
+        invalid,
+        "bad · ✗ invalid",
+        &["will not fire", "invalid: bad cron"],
+        &["loop stop"],
+        false,
+    );
+
+    let mut asking = cron_show_view("review", "0 * * * *", now_secs);
+    asking.status = Status::Asking("1 run(s) waiting on you: wf_1 step 1 asking".into());
+    check(
+        "asking",
+        asking,
+        "review · ! asking",
+        &["1 run(s) waiting on you"],
+        &["loop stop"],
+        false,
+    );
+
+    let mut needs_fix = cron_show_view("review", "0 * * * *", now_secs);
+    needs_fix.status = Status::NeedsFix("missing tool".into());
+    check(
+        "needs-fix",
+        needs_fix,
+        "review · ⊘ needs fix",
+        &["will not fire", "missing tool"],
+        &["loop stop"],
+        false,
+    );
+
+    let mut gone = cron_show_view("wt-job", "0 * * * *", now_secs);
+    gone.status = Status::CheckoutGone("checkout feat is gone".into());
+    check(
+        "checkout-gone",
+        gone,
+        "wt-job · ✗ checkout gone",
+        &["checkout feat is gone", "rimz loop remove wt-job"],
+        &["loop stop"],
+        false,
+    );
+
+    let mut lost = cron_show_view("watch-job", "0 * * * *", now_secs);
+    lost.status = Status::Lost("watcher gone".into());
+    check(
+        "lost",
+        lost,
+        "watch-job · ✗ lost",
+        &["watcher gone", "rimz loop logs watch-job"],
+        &["loop stop"],
+        false,
+    );
+
+    let mut pr_closed = cron_show_view("pr-job", "0 * * * *", now_secs);
+    pr_closed.status = Status::PrClosed("pr closed without merging".into());
+    check(
+        "pr-closed",
+        pr_closed,
+        "pr-job · ✗ PR closed",
+        &["pr closed without merging", "rimz loop remove pr-job"],
+        &["loop stop"],
+        false,
+    );
+
+    let mut no_forge = cron_show_view("forge-job", "0 * * * *", now_secs);
+    no_forge.status = Status::NoForge("ci: no forge remote".into());
+    check(
+        "no-forge",
+        no_forge,
+        "forge-job · ✗ no forge",
+        &["ci: no forge remote"],
+        &["loop stop"],
+        false,
+    );
+}
+
+#[test]
+fn show_history_joins_runs_once_keeps_workflow_only_quiet_count_and_deferred_rows() {
+    let now_secs = 1_700_200_000;
+    let mut view = cron_show_view("trunk-install", "* * * * *", now_secs);
+
+    let wf_both = rimz::ids::WorkflowRunId::parse("wf_01950000000070008000000000000001").unwrap();
+    let wf_fail_a = rimz::ids::WorkflowRunId::parse("wf_01950000000070008000000000000002").unwrap();
+    let wf_fail_b = rimz::ids::WorkflowRunId::parse("wf_01950000000070008000000000000003").unwrap();
+    let wf_only = rimz::ids::WorkflowRunId::parse("wf_01950000000070008000000000000004").unwrap();
+    let wf_child = rimz::ids::WorkflowRunId::parse("wf_01950000000070008000000000000005").unwrap();
+    let gone_old = rimz::ids::WorkflowRunId::parse("wf_0195000000007000800000000000fefd").unwrap();
+    let gone_new = rimz::ids::WorkflowRunId::parse("wf_01950000000070008000000000003d44").unwrap();
+
+    let mut def_old_1 = record(now_secs - 200_000, LoopRunResult::Deferred);
+    def_old_1.blocking_run = Some(gone_old.clone());
+    let mut def_old_2 = record(now_secs - 190_000, LoopRunResult::Deferred);
+    def_old_2.blocking_run = Some(gone_old.clone());
+
+    let mut fail_a = record(now_secs - 180_000, LoopRunResult::Failed);
+    fail_a.run_id = Some(wf_fail_a.to_string());
+    fail_a.duration_ms = Some(9_000);
+    fail_a.error = Some("the command exited 128".into());
+    fail_a.check = Some(CheckRecord {
+        code: Some(128),
+        timed_out: false,
+        output: "stderr\ngit fetch failed on alpha\n".into(),
+        output_path: None,
+        duration_ms: None,
+        agent: None,
+    });
+
+    let mut fail_b = record(now_secs - 172_800, LoopRunResult::Failed);
+    fail_b.run_id = Some(wf_fail_b.to_string());
+    fail_b.duration_ms = Some(10_000);
+    fail_b.error = Some("the command exited 128".into());
+    fail_b.check = Some(CheckRecord {
+        code: Some(128),
+        timed_out: false,
+        output: "stderr\ngit fetch failed on beta\n".into(),
+        output_path: None,
+        duration_ms: None,
+        agent: None,
+    });
+
+    let mut both_fire = record(now_secs - 100_000, LoopRunResult::Launched);
+    both_fire.run_id = Some(wf_both.to_string());
+
+    let mut def_new_1 = record(now_secs - 25_000, LoopRunResult::Deferred);
+    def_new_1.blocking_run = Some(gone_new.clone());
+    let mut def_new_2 = record(now_secs - 20_000, LoopRunResult::Deferred);
+    def_new_2.blocking_run = Some(gone_new.clone());
+    let mut def_new_3 = record(now_secs - 18_000, LoopRunResult::Deferred);
+    def_new_3.blocking_run = Some(gone_new.clone());
+
+    view.records = vec![
+        def_old_1, def_old_2, fail_a, fail_b, both_fire, def_new_1, def_new_2, def_new_3,
+    ];
+
+    let mut quiet_last = record(now_secs - 26, LoopRunResult::Completed);
+    quiet_last.duration_ms = Some(393);
+    view.quiet = Some(run_log::QuietFires {
+        count: 2807,
+        streak: 2807,
+        last: quiet_last,
+    });
+
+    let fire = rimz::ids::FireId::new(sweep_id());
+    let agents = rimz::store::workflow_run::StepAgents::new(&[], &[]);
+    let now = view.now_zoned.timestamp();
+    let rec_both = run_record(
+        &wf_both,
+        &fire,
+        Path::new("/repo"),
+        "done",
+        "step",
+        now_secs - 100_030,
+    );
+    let rec_only = run_record(
+        &wf_only,
+        &fire,
+        Path::new("/repo"),
+        "done",
+        "step",
+        now_secs - 250_030,
+    );
+    let mut rec_child = run_record(
+        &wf_child,
+        &fire,
+        Path::new("/repo"),
+        "done",
+        "step",
+        now_secs - 50_030,
+    );
+    rec_child.parent_run = Some(wf_both.clone());
+    let mut wf_rows = vec![
+        list::WorkflowRunRow::of_record(&rec_both, &agents, now),
+        list::WorkflowRunRow::of_record(&rec_only, &agents, now),
+        list::WorkflowRunRow::of_record(&rec_child, &agents, now),
+    ];
+    for row in &mut wf_rows {
+        let id = row.id.to_string();
+        row.named(id.clone(), format!("rimz workflow show {id}"));
+    }
+    view.workflow_runs = wf_rows;
+
+    let text = show_text(&view);
+    assert!(text.contains("HISTORY (newest first)\n"), "{text}");
+    assert!(!text.contains("RECENT RUNS"), "{text}");
+    assert!(!text.contains("\nRUNS"), "{text}");
+    assert!(
+        text.contains("quiet successes: 2807 since the failure 2d ago, newest 26s ago"),
+        "quiet successes must render as a count line:\n{text}"
+    );
+    assert!(
+        !text.contains("✓ ok ×2807"),
+        "quiet successes must not render as a table row:\n{text}"
+    );
+    assert_eq!(
+        text.matches("0001").count(),
+        2,
+        "joined run should appear once in table plus once in workflow show hint:\n{text}"
+    );
+    assert!(
+        text.contains("wf_…0004"),
+        "workflow-only top-level run must appear in HISTORY:\n{text}"
+    );
+    assert!(
+        !text.contains("0005"),
+        "child workflow run must be excluded from HISTORY:\n{text}"
+    );
+    assert!(
+        text.contains("git fetch failed on alpha") && text.contains("git fetch failed on beta"),
+        "distinct run_ids must keep distinct failure rows with output's last line:\n{text}"
+    );
+    assert!(
+        !text.contains("the command exited 128"),
+        "output's last line must beat generic exit message:\n{text}"
+    );
+    assert!(
+        text.contains("deferred ×3") && text.contains("waited on run wf_…3d44, gone"),
+        "trailing deferred rows must be kept and folded:\n{text}"
+    );
+    assert!(
+        text.contains("deferred ×2") && text.contains("waited on run wf_…fefd, gone"),
+        "spent deferred rows must be kept and folded:\n{text}"
+    );
+}
+
+#[test]
+fn show_clips_one_line_fields_and_keeps_header_and_footer_under_80_columns() {
+    use rimz::harness::schedule::attention::Status;
+    use rimz::trust::{HeldItemRefusal, ItemId, ItemKind, ItemState};
+    use unicode_width::UnicodeWidthStr;
+
+    let now_secs = 1_700_000_000;
+    let long_cmd = "uv run --no-project --script loops/dependabot/dependabot.py run --very-long-flag-that-definitely-exceeds-eighty-columns-in-terminal";
+    let long_out = "idle · no uncovered failed Dependabot PRs across all repositories in this organization right now";
+    let long_root =
+        PathBuf::from("/very/long/workspace/path/for/organization/project-alpha-beta-gamma-delta");
+    let long_dir = long_root.join("worktrees/feature-branch-with-an-unusually-long-name");
+
+    let mut view = cron_show_view("dependabot-repair", "0 * * * *", now_secs);
+    view.entry.args = vec![long_cmd.to_owned()];
+    view.entry.root = long_root.clone();
+    view.entry.dir = Some(long_dir);
+    view.source = TaskSource::Project;
+    view.other_root = Some(long_root.clone());
+    view.booker = Some("@steward-very-long-handle#root (@active-badge-long-name)".into());
+    view.held = Some(HeldItemRefusal::direct(
+        ItemId::new(ItemKind::Task, "dependabot-repair"),
+        ItemState::Changed,
+        None,
+        Some(long_root),
+    ));
+    view.status = Status::NeedsTrust("blocked · changed".into());
+    let mut rec = record(now_secs - 60, LoopRunResult::Completed);
+    rec.check = Some(CheckRecord {
+        code: Some(0),
+        timed_out: false,
+        output: format!("{long_out}\n"),
+        output_path: None,
+        duration_ms: None,
+        agent: None,
+    });
+    view.quiet = Some(run_log::QuietFires {
+        count: 1,
+        streak: 1,
+        last: rec,
+    });
+
+    view.width = Some(80);
+    let clipped = show_text(&view);
+    for line in clipped.lines() {
+        assert!(
+            line.width() <= 80,
+            "line exceeds 80 columns ({} cols): `{line}`\nfull:\n{clipped}",
+            line.width()
+        );
+    }
+    assert!(
+        clipped.contains('…'),
+        "expected clipping at 80 cols:\n{clipped}"
+    );
+
+    view.width = None;
+    let piped = show_text(&view);
+    assert!(
+        piped.contains(long_cmd),
+        "piped output must not clip action:\n{piped}"
+    );
+    assert!(
+        piped.contains(long_out),
+        "piped output must not clip last output:\n{piped}"
+    );
+}
+
+#[test]
+fn show_fanout_folds_waiting_by_blocking_term_keeps_active_expands_all_and_paints_neutral() {
+    use rimz::harness::when::Verdict;
+    use schedule::fanout::{CheckoutCondition, CheckoutState};
+
+    let now_secs = 1_700_000_000;
+    let mut view = show_view(true);
+    view.now_zoned = Timestamp::from_second(now_secs)
+        .unwrap()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    view.room_is_open = true;
+    view.entry.repeat = true;
+    view.status = attention::Status::Ok;
+    view.entry.when = Some(vec!["pr=open && team.stage=Done".into()]);
+    view.timing = schedule::TaskTiming::evaluate(
+        schedule::TaskShape::compile("fan", &view.entry).trigger(),
+        TaskSource::Config,
+        None,
+        None,
+        None,
+        &view.now_zoned,
+    );
+    view.records.clear();
+    view.subscriptions.clear();
+
+    let verdict = |pr: Option<&str>, stage: Option<&str>, truth: Option<bool>| Verdict {
+        truth,
+        readings: BTreeMap::from([
+            ("pr".into(), pr.map(str::to_owned)),
+            ("team.stage".into(), stage.map(str::to_owned)),
+        ]),
+        unread: Default::default(),
+    };
+
+    let wf_live = rimz::ids::WorkflowRunId::parse("wf_01950000000070008000000000001111").unwrap();
+    let wf_fail = rimz::ids::WorkflowRunId::parse("wf_01950000000070008000000000002222").unwrap();
+    let wf_done_1 = rimz::ids::WorkflowRunId::parse("wf_01950000000070008000000000003333").unwrap();
+    let wf_done_2 = rimz::ids::WorkflowRunId::parse("wf_01950000000070008000000000004444").unwrap();
+    let fire = rimz::ids::FireId::new(sweep_id());
+    let agents = rimz::store::workflow_run::StepAgents::new(&[], &[]);
+    let now = view.now_zoned.timestamp();
+    let recs = [
+        run_record(
+            &wf_live,
+            &fire,
+            Path::new("/repo/wt-live"),
+            "running",
+            "s1",
+            now_secs - 100,
+        ),
+        run_record(
+            &wf_fail,
+            &fire,
+            Path::new("/repo/wt-fail"),
+            "failed",
+            "s1",
+            now_secs - 200,
+        ),
+        run_record(
+            &wf_done_1,
+            &fire,
+            Path::new("/repo/wt-done-1"),
+            "done",
+            "s1",
+            now_secs - 300,
+        ),
+        run_record(
+            &wf_done_2,
+            &fire,
+            Path::new("/repo/wt-done-2"),
+            "done",
+            "s1",
+            now_secs - 400,
+        ),
+    ];
+    view.workflow_runs = recs
+        .iter()
+        .map(|rec| list::WorkflowRunRow::of_record(rec, &agents, now))
+        .collect();
+
+    let mut block_rec = record(now_secs - 50, LoopRunResult::TakeoverBlocked);
+    block_rec.checkout = Some("/repo/wt-blocked".into());
+    block_rec.error = Some("dirty tree".into());
+    view.records.push(block_rec);
+
+    view.worktrees = vec![
+        CheckoutCondition {
+            checkout: "/repo/wt-blocked".into(),
+            name: "wt-blocked".into(),
+            state: CheckoutState::Ready {
+                since: Timestamp::from_second(now_secs - 60).unwrap(),
+                verdict: verdict(Some("open"), Some("Done"), Some(true)),
+            },
+        },
+        CheckoutCondition {
+            checkout: "/repo/wt-ready".into(),
+            name: "wt-ready".into(),
+            state: CheckoutState::Ready {
+                since: Timestamp::from_second(now_secs - 60).unwrap(),
+                verdict: verdict(Some("open"), Some("Done"), Some(true)),
+            },
+        },
+        CheckoutCondition {
+            checkout: "/repo/wt-holding".into(),
+            name: "wt-holding".into(),
+            state: CheckoutState::Holding {
+                since: Timestamp::from_second(now_secs - 30).unwrap(),
+                hold: Duration::from_secs(180),
+                verdict: verdict(Some("open"), Some("Done"), Some(true)),
+            },
+        },
+        CheckoutCondition {
+            checkout: "/repo/wt-live".into(),
+            name: "wt-live".into(),
+            state: CheckoutState::Workflow {
+                at: Timestamp::from_second(now_secs - 100).unwrap(),
+                run: wf_live,
+            },
+        },
+        CheckoutCondition {
+            checkout: "/repo/wt-fail".into(),
+            name: "wt-fail".into(),
+            state: CheckoutState::Workflow {
+                at: Timestamp::from_second(now_secs - 200).unwrap(),
+                run: wf_fail,
+            },
+        },
+        CheckoutCondition {
+            checkout: "/repo/wt-merged-1".into(),
+            name: "wt-merged-1".into(),
+            state: CheckoutState::Waiting {
+                verdict: verdict(Some("merged"), Some("Done"), Some(false)),
+            },
+        },
+        CheckoutCondition {
+            checkout: "/repo/wt-merged-2".into(),
+            name: "wt-merged-2".into(),
+            state: CheckoutState::Waiting {
+                verdict: verdict(Some("merged"), Some("Plan"), Some(false)),
+            },
+        },
+        CheckoutCondition {
+            checkout: "/repo/wt-none".into(),
+            name: "wt-none".into(),
+            state: CheckoutState::Waiting {
+                verdict: verdict(Some("none"), Some("Plan"), Some(false)),
+            },
+        },
+        CheckoutCondition {
+            checkout: "/repo/wt-unread".into(),
+            name: "wt-unread".into(),
+            state: CheckoutState::Unknown {
+                verdict: verdict(Some("open"), None, None),
+            },
+        },
+        CheckoutCondition {
+            checkout: "/repo/wt-fired".into(),
+            name: "wt-fired".into(),
+            state: CheckoutState::Fired {
+                since: Some(Timestamp::from_second(now_secs - 500).unwrap()),
+                verdict: verdict(Some("open"), Some("Done"), Some(true)),
+            },
+        },
+        CheckoutCondition {
+            checkout: "/repo/wt-done-1".into(),
+            name: "wt-done-1".into(),
+            state: CheckoutState::Workflow {
+                at: Timestamp::from_second(now_secs - 300).unwrap(),
+                run: wf_done_1,
+            },
+        },
+        CheckoutCondition {
+            checkout: "/repo/wt-done-2".into(),
+            name: "wt-done-2".into(),
+            state: CheckoutState::Workflow {
+                at: Timestamp::from_second(now_secs - 400).unwrap(),
+                run: wf_done_2,
+            },
+        },
+    ];
+
+    let compact = show_text(&view);
+    let worktrees_section = compact.split("\nHISTORY").next().unwrap_or(&compact);
+    for active in ["wt-blocked", "wt-ready", "wt-holding", "wt-live", "wt-fail"] {
+        assert!(
+            worktrees_section.contains(active),
+            "active/problem row `{active}` must stay visible:\n{compact}"
+        );
+    }
+    for folded in ["wt-merged-1", "wt-merged-2", "wt-fired", "wt-done-2"] {
+        assert!(
+            !worktrees_section.contains(folded),
+            "waiting/finished row `{folded}` must fold by default:\n{compact}"
+        );
+    }
+    assert!(
+        compact.contains("2  waiting: pr=merged"),
+        "waiting rows must fold by blocking (term, reading):\n{compact}"
+    );
+    assert!(
+        compact.contains("1  waiting: pr=none"),
+        "distinct blocking reading gets its own fold line:\n{compact}"
+    );
+    assert!(
+        compact.contains("1  waiting: team.stage not read"),
+        "unknown blocking term folds generically:\n{compact}"
+    );
+    assert!(
+        compact.contains("1  fired") && compact.contains("2  launched: 2 done"),
+        "fired and finished-launched rows must fold:\n{compact}"
+    );
+    assert!(
+        compact.contains("rimz loop show sweep --all"),
+        "folded worktrees must offer --all:\n{compact}"
+    );
+
+    view.all = true;
+    let mut raw = Vec::new();
+    render_show(&mut raw, &view, 10).unwrap();
+    let expanded_ansi = String::from_utf8(raw).unwrap();
+    let expanded = anstream::adapter::strip_str(&expanded_ansi).to_string();
+    for row in [
+        "wt-merged-1",
+        "wt-merged-2",
+        "wt-none",
+        "wt-unread",
+        "wt-fired",
+        "wt-done-1",
+        "wt-done-2",
+    ] {
+        assert!(
+            expanded.contains(row),
+            "--all must expand `{row}`:\n{expanded}"
+        );
+    }
+    let merged_line = expanded
+        .lines()
+        .find(|line| line.contains("wt-merged-1"))
+        .expect(&expanded);
+    assert!(
+        merged_line.contains("· merged") && !merged_line.contains("✗ merged"),
+        "neutral non-match in worktrees must use `·`, not `✗`:\n{merged_line}"
+    );
+    let alarm_render = ui::palette::alarm().render().to_string();
+    let merged_ansi = expanded_ansi
+        .lines()
+        .find(|line| line.contains("wt-merged-1"))
+        .expect(&expanded_ansi);
+    assert!(
+        merged_ansi.contains(&ui::paint(
+            ui::status::role(ui::status::StateRole::Neutral),
+            "· merged"
+        )) && !merged_ansi.contains(&format!("{alarm_render}· merged")),
+        "neutral non-match must be painted neutral, not failed:\n{merged_ansi:?}"
+    );
+
+    let expr =
+        rimz::harness::when::WhenExpr::parse(&["pr=open && window.5h.left>=40".into()]).unwrap();
+    let reset_at = Timestamp::from_second(now_secs + 3600).unwrap();
+    let reading = crate::cli::wake_view::ConditionReading {
+        verdict: Verdict {
+            truth: Some(false),
+            readings: BTreeMap::from([
+                ("pr".into(), Some("merged".into())),
+                ("window.5h.left".into(), Some("10".into())),
+            ]),
+            unread: Default::default(),
+        },
+        unread: Default::default(),
+        resets: BTreeMap::from([("window.5h.left".into(), reset_at)]),
+    };
+    let mut terms_raw = Vec::new();
+    condition::write_terms(&mut terms_raw, &expr, &reading, &jiff::tz::TimeZone::UTC).unwrap();
+    let terms_text =
+        anstream::adapter::strip_str(std::str::from_utf8(&terms_raw).unwrap()).to_string();
+    assert!(
+        terms_text.contains("pr=open   · merged") && !terms_text.contains("✗ merged"),
+        "condition::write_terms must paint neutral non-match with `·`:\n{terms_text}"
+    );
+    assert!(
+        terms_text.contains("window.5h.left>=40   · 10 (resets "),
+        "window reset must stay attached to unmet neutral term:\n{terms_text}"
+    );
+}
+
+#[test]
+fn show_footer_rules_cover_dir_booker_and_logs_link() {
+    let now_secs = 1_700_000_000;
+    let mut view = cron_show_view("job", "0 * * * *", now_secs);
+    view.entry.dir = Some(PathBuf::from("/repo"));
+    let no_history = show_text(&view);
+    assert!(
+        !no_history.contains("  dir "),
+        "dir equal to root must be omitted:\n{no_history}"
+    );
+    assert!(!no_history.contains("booked by"), "{no_history}");
+    assert!(
+        !no_history.contains("full output:"),
+        "no fire log means no logs link:\n{no_history}"
+    );
+
+    view.entry.dir = Some(PathBuf::from("/repo/sub"));
+    view.booker = Some("@steward#root".into());
+    view.other_root = Some(PathBuf::from("/repo"));
+    view.records
+        .push(record(now_secs - 60, LoopRunResult::Completed));
+    let with_all = show_text(&view);
+    assert!(with_all.contains("dir /repo/sub"), "{with_all}");
+    assert!(with_all.contains("booked by @steward#root"), "{with_all}");
+    assert!(
+        with_all.contains("full output: rimz --root /repo loop logs job"),
+        "{with_all}"
+    );
+
+    view.source = TaskSource::Project;
+    let project = show_text(&view);
+    assert!(
+        project.contains("from /repo/.rimz/config.toml"),
+        "{project}"
+    );
+
+    view.source = TaskSource::Instance;
+    let instance = show_text(&view);
+    assert!(
+        instance.contains("from ") && instance.contains("records/loop-instances.json"),
+        "{instance}"
+    );
+}
+
+#[test]
+fn record_forensics_paints_muted_error_and_alarm_failed_check_output() {
+    let mut rec = record(100, LoopRunResult::Failed);
+    rec.error = Some("command failed".into());
+    rec.check = Some(CheckRecord {
+        code: Some(2),
+        timed_out: false,
+        output: "boom line\nsecond line\n".into(),
+        output_path: None,
+        duration_ms: None,
+        agent: None,
+    });
+    let mut out = Vec::new();
+    run_report::write_record_forensics(
+        &mut out,
+        None,
+        &rec,
+        None,
+        ui::prose::Prose::Raw,
+        run_report::Forensics::Full,
+    )
+    .unwrap();
+    let ansi = String::from_utf8(out).unwrap();
+    assert!(
+        ansi.contains(&ui::paint(ui::palette::muted(), "  error:")),
+        "error label must be muted:\n{ansi:?}"
+    );
+    assert!(
+        ansi.contains(&ui::paint(ui::palette::alarm(), "boom line")),
+        "failed check first line must use alarm style:\n{ansi:?}"
     );
 }

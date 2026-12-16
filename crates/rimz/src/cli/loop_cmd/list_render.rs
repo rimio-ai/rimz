@@ -292,65 +292,6 @@ fn next_text(row: &TaskRow, now: Timestamp) -> (String, bool) {
     }
 }
 
-fn human_cron(raw: &str) -> String {
-    let spec = raw.trim();
-    match spec.to_ascii_lowercase().as_str() {
-        "@hourly" => return "hourly".into(),
-        "@daily" | "@midnight" => return "daily".into(),
-        "@weekly" => return "weekly".into(),
-        "@monthly" => return "monthly".into(),
-        "@yearly" | "@annually" => return "yearly".into(),
-        _ => {}
-    }
-    let fields: Vec<&str> = spec.split_whitespace().collect();
-    if let [min, hour, "*", "*", "*"] = fields.as_slice() {
-        if *min == "*" && *hour == "*" {
-            return "every minute".into();
-        }
-        if *hour == "*"
-            && let Some(step) = min.strip_prefix("*/").and_then(|n| n.parse::<u32>().ok())
-        {
-            return if step == 1 {
-                "every minute".into()
-            } else if step > 1 {
-                format!("every {step}m")
-            } else {
-                format!("cron `{spec}`")
-            };
-        }
-        if *min == "0" && *hour == "*" {
-            return "hourly".into();
-        }
-        if *hour == "*"
-            && let Ok(minute) = min.parse::<u32>()
-            && minute < 60
-        {
-            return format!("hourly at :{minute:02}");
-        }
-        if *min == "0"
-            && let Some(step) = hour.strip_prefix("*/").and_then(|n| n.parse::<u32>().ok())
-        {
-            return if step == 1 {
-                "hourly".into()
-            } else if step > 1 {
-                format!("every {step}h")
-            } else {
-                format!("cron `{spec}`")
-            };
-        }
-        if *min == "0" && *hour == "0" {
-            return "daily".into();
-        }
-        if let (Ok(minute), Ok(hour)) = (min.parse::<u32>(), hour.parse::<u32>())
-            && minute < 60
-            && hour < 24
-        {
-            return format!("daily at {hour:02}:{minute:02}");
-        }
-    }
-    format!("cron `{spec}`")
-}
-
 fn human_trigger(row: &TaskRow) -> String {
     let mut text = if let (Some(task), Some(timing)) = (&row.task, &row.timing) {
         let entry = task.entry();

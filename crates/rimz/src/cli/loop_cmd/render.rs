@@ -2,35 +2,15 @@
 
 use super::*;
 use rimz::config::CheckOn;
-use rimz::harness::schedule::attention::{self, InProgress};
+use rimz::harness::schedule::attention::{self, InProgress, NoRoomKind, Status};
 use rimz::harness::when::{Verdict, WhenExpr};
 use rimz::ids::TaskId;
 use schedule::fanout::{CheckoutCondition, CheckoutState};
+use unicode_width::UnicodeWidthStr;
 
-const NOTE_MAX: usize = 60;
 const BLOCKED_WARN_AFTER_SECS: i64 = 30 * 60;
 
 pub(super) use crate::cli::wake_view::room_open;
-
-fn root_with_room(root: &Path, room_is_open: bool) -> String {
-    format!(
-        "{} · {}",
-        ui::home_relative(root.to_string_lossy().as_ref()),
-        room_label(room_is_open)
-    )
-}
-
-fn room_label(room_is_open: bool) -> &'static str {
-    if room_is_open { "room open" } else { "no room" }
-}
-
-fn schedule_style<T, E>(parsed: std::result::Result<&T, &E>) -> anstyle::Style {
-    if parsed.is_ok() {
-        anstyle::Style::new()
-    } else {
-        ui::palette::alarm()
-    }
-}
 
 struct ActionWords {
     subject: String,
@@ -76,28 +56,6 @@ pub(super) fn check_skip_decision(entry: &TaskEntry, task_action: &TaskAction) -
     )
 }
 
-fn source_description(
-    source: TaskSource,
-    held: Option<&rimz::trust::HeldItemRefusal>,
-    entry: &TaskEntry,
-) -> String {
-    if source == TaskSource::Instance
-        && let Some(team) = &entry.team
-    {
-        return format!("team {team}");
-    }
-    match held {
-        Some(refusal) if refusal.requested().is_some() => format!(
-            "{} · reaches {} {}",
-            source.label(),
-            refusal.held().display_escaped(),
-            refusal.state().as_str()
-        ),
-        Some(refusal) => format!("{} · {}", source.label(), refusal.state().as_str()),
-        None => source.label().to_owned(),
-    }
-}
-
 fn spend_label(records: &[LoopRunRecord], now: &jiff::ZonedDateTime) -> Option<String> {
     let spend_today_usd = run_log::spend_on_local_day(records, now);
     let mut segments = Vec::new();
@@ -116,18 +74,6 @@ fn spend_label(records: &[LoopRunRecord], now: &jiff::ZonedDateTime) -> Option<S
     (!segments.is_empty()).then(|| segments.join(" · "))
 }
 
-fn source_detail(
-    source: TaskSource,
-    held: Option<&rimz::trust::HeldItemRefusal>,
-    entry: &TaskEntry,
-) -> String {
-    format!(
-        "{} — {}",
-        source_description(source, held, entry),
-        display_path(&source_path(source, entry))
-    )
-}
-
 fn source_path(source: TaskSource, entry: &TaskEntry) -> PathBuf {
     source.path(entry)
 }
@@ -143,6 +89,12 @@ struct ShowView {
     source: TaskSource,
     held: Option<rimz::trust::HeldItemRefusal>,
     timing: schedule::TaskTiming,
+    status: attention::Status,
+    theme: rimz::config::ThemeConfig,
+    timer_active: bool,
+    other_root: Option<PathBuf>,
+    width: Option<usize>,
+    blocker_states: BTreeMap<rimz::ids::WorkflowRunId, &'static str>,
     now_zoned: jiff::ZonedDateTime,
     records: Vec<LoopRunRecord>,
     heard: Option<run_log::HeardSummary>,
@@ -162,8 +114,6 @@ struct ShowView {
     worktrees: Vec<schedule::fanout::CheckoutCondition>,
     worktrees_error: Option<String>,
     workflow_runs: Vec<list::WorkflowRunRow>,
-    /// The task's fires start workflow runs, named or compiled from its row.
-    runs_workflows: bool,
     /// What the task's fires launched that is still alive.
     launches: Vec<LaunchView>,
     all: bool,
@@ -246,12 +196,19 @@ fn launch_views(id: Option<&TaskId>, root: &Path, now: Timestamp) -> Result<Vec<
         .collect())
 }
 
-fn write_launches(out: &mut impl Write, launches: &[LaunchView]) -> Result<()> {
+fn write_launches(
+    out: &mut impl Write,
+    launches: &[LaunchView],
+    width: Option<usize>,
+) -> Result<()> {
     if launches.is_empty() {
         return Ok(());
     }
     writeln!(out, "\nLAUNCHES")?;
     let mut table = ui::Table::new(["WHAT", "ADDRESS", "STATE", "WHERE", "FIRE"]).indent(2);
+    if let Some(width) = width {
+        table = table.max_width(width);
+    }
     for launch in launches {
         let address = match &launch.name {
             Some(name) => format!("{} @{name}", launch.address),
@@ -347,18 +304,12 @@ fn write_attention(
         .map(|(name, _)| name)
         .collect::<Vec<_>>();
     if !blocked.is_empty() {
-        writeln!(
-            out,
-            "  {}",
-            ui::paint(
-                ui::palette::warn(),
-                &format!(
-                    "! {} ready but blocked over 30m: {}",
-                    blocked.len(),
-                    blocked.join(", ")
-                )
-            )
-        )?;
+        let text = format!(
+            "! {} ready but blocked over 30m: {}",
+            blocked.len(),
+            blocked.join(", ")
+        );
+        write_indented_line(out, &text, view.width, Some(ui::palette::warn()))?;
     }
     Ok(())
 }
@@ -550,167 +501,217 @@ fn write_worktrees(
     sort_worktree_rows(&mut rows);
     let rendered = rows
         .iter()
-        .filter(|row| view.all || row.rank() < 6)
+        .filter(|row| view.all || row.rank() <= 3)
         .collect::<Vec<_>>();
     let source = runtime_for_root(&view.entry.resolved_root())
         .filter(|_| view.room_is_open)
         .map(|runtime| rimz::harness::when::CiSource::read(&runtime));
-    let has_launch = rendered.iter().any(|row| {
-        matches!(
-            row.condition.state,
-            CheckoutState::Launched { .. } | CheckoutState::Workflow { .. }
-        )
-    });
-    let has_reason = rendered.iter().any(|row| row.blocked.is_some());
-    let mut headers = vec!["WORKTREE".to_owned(), "STATE".to_owned()];
-    headers.extend(terms.iter().map(|(term, negated)| {
-        if *negated && !repeated_keys.contains(term.key.as_str()) {
-            format!("!{}", term.key)
-        } else {
-            term.key.clone()
-        }
-    }));
-    if has_launch {
-        headers.push("RUN".to_owned());
-    }
-    if has_reason {
-        headers.push("REASON".to_owned());
-    }
-    let width = ui::terminal_columns(120);
-    let mut table = ui::Table::new(headers).indent(2);
-    if !view.runs_workflows || has_reason {
-        table = table.max_width(width);
-    }
-    let now = view.now_zoned.timestamp();
-    for row in rendered {
-        let state = if let Some(wait) = row.capacity {
-            format!("{} · {}", wait.text(now), wait.reason())
-        } else if let Some((since, _)) = &row.blocked {
-            format!("ready · blocked {}", ui::rel_age(*since, now))
-        } else {
-            match &row.condition.state {
-                CheckoutState::Launched { at, .. } | CheckoutState::Workflow { at, .. } => {
-                    format!("launched {}", ui::rel_age(*at, now))
-                }
-                CheckoutState::Holding { since, hold, .. } => schedule::TaskTimingState::Holding {
-                    elapsed: Duration::from_millis(
-                        u64::try_from(now.duration_since(*since).as_millis()).unwrap_or(0),
-                    ),
-                    hold: *hold,
-                }
-                .condition_label()
-                .unwrap_or_default(),
-                CheckoutState::Ready { .. } => "ready".into(),
-                CheckoutState::Fired { .. } => "fired".into(),
-                CheckoutState::Waiting { .. } => "waiting".into(),
-                CheckoutState::Unknown { .. } => "unknown".into(),
-            }
-        };
-        let mut cells = vec![ui::cell(&row.condition.name), ui::cell(state)];
-        for (term, negated) in &terms {
-            let Some(verdict) =
-                worktree_verdict(&row.condition.state).filter(|_| row.blocked.is_none())
-            else {
-                cells.push(ui::cell(""));
-                continue;
-            };
-            let Some(value) = verdict
-                .readings
-                .get(&term.key)
-                .and_then(|value| value.as_deref())
-            else {
-                let reason = if let Some(reason) = verdict.unread.get(&term.key) {
-                    reason.clone()
-                } else if term.reads_forge() {
-                    source
-                        .as_ref()
-                        .and_then(|source| source.unread_reason(&term.key, &row.condition.checkout))
-                        .map(|reason| condition::unread_reason(Some(reason)))
-                        .unwrap_or_else(|| "not read".into())
-                } else {
-                    "not read".into()
-                };
-                let (glyph, style) = ui::verdict(ui::status::StateRole::Unknown);
-                cells.push(ui::cell(format!("{glyph} {reason}")).fg(style));
-                continue;
-            };
-            if repeated_keys.contains(term.key.as_str()) {
-                cells.push(ui::cell(value));
-                continue;
-            }
-            let role = if term.matches(value) != *negated {
-                ui::status::StateRole::Success
+    if !rendered.is_empty() {
+        let has_launch = rendered.iter().any(|row| {
+            matches!(
+                row.condition.state,
+                CheckoutState::Launched { .. } | CheckoutState::Workflow { .. }
+            )
+        });
+        let has_reason = rendered.iter().any(|row| row.blocked.is_some());
+        let mut headers = vec!["WORKTREE".to_owned(), "STATE".to_owned()];
+        headers.extend(terms.iter().map(|(term, negated)| {
+            if *negated && !repeated_keys.contains(term.key.as_str()) {
+                format!("!{}", term.key)
             } else {
-                ui::status::StateRole::Failed
-            };
-            let (glyph, style) = ui::verdict(role);
-            cells.push(ui::cell(format!("{glyph} {value}")).fg(style));
-        }
+                term.key.clone()
+            }
+        }));
         if has_launch {
-            let launch = if let Some(run) = row.run {
-                let mut text = format!("{}  {}", run.short_name(), run.state);
-                if !run.step.is_empty() {
-                    text.push_str(&format!(" · {}", run.step));
-                }
-                if !run.detail.is_empty() {
-                    text.push_str(&format!(" · {}", run.detail));
-                }
-                text
-            } else if matches!(row.condition.state, CheckoutState::Launched { .. }) {
-                "fired · no run yet".to_owned()
-            } else {
-                String::new()
-            };
-            cells.push(ui::cell(launch));
+            headers.push("RUN".to_owned());
         }
         if has_reason {
-            let reason = row
-                .blocked
-                .as_ref()
-                .map_or_else(String::new, |(_, refusal)| refusal.reason.to_owned());
-            cells.push(ui::cell(reason));
+            headers.push("REASON".to_owned());
         }
-        table.row(cells);
+        let mut table = ui::Table::new(headers).indent(2);
+        if let Some(width) = view.width {
+            table = table.max_width(width);
+        }
+        let now = view.now_zoned.timestamp();
+        for row in rendered {
+            let state = if let Some(wait) = row.capacity {
+                format!("{} · {}", wait.text(now), wait.reason())
+            } else if let Some((since, _)) = &row.blocked {
+                format!("ready · blocked {}", ui::rel_age(*since, now))
+            } else {
+                match &row.condition.state {
+                    CheckoutState::Launched { at, .. } | CheckoutState::Workflow { at, .. } => {
+                        format!("launched {}", ui::rel_age(*at, now))
+                    }
+                    CheckoutState::Holding { since, hold, .. } => {
+                        schedule::TaskTimingState::Holding {
+                            elapsed: Duration::from_millis(
+                                u64::try_from(now.duration_since(*since).as_millis()).unwrap_or(0),
+                            ),
+                            hold: *hold,
+                        }
+                        .condition_label()
+                        .unwrap_or_default()
+                    }
+                    CheckoutState::Ready { .. } => "ready".into(),
+                    CheckoutState::Fired { .. } => "fired".into(),
+                    CheckoutState::Waiting { .. } => "waiting".into(),
+                    CheckoutState::Unknown { .. } => "unknown".into(),
+                }
+            };
+            let mut cells = vec![ui::cell(&row.condition.name), ui::cell(state)];
+            for (term, negated) in &terms {
+                let Some(verdict) =
+                    worktree_verdict(&row.condition.state).filter(|_| row.blocked.is_none())
+                else {
+                    cells.push(ui::cell(""));
+                    continue;
+                };
+                let Some(value) = verdict
+                    .readings
+                    .get(&term.key)
+                    .and_then(|value| value.as_deref())
+                else {
+                    let reason =
+                        unread_term_reason(term, verdict, &row.condition.checkout, source.as_ref());
+                    let (glyph, style) = ui::verdict(ui::status::StateRole::Unknown);
+                    cells.push(ui::cell(format!("{glyph} {reason}")).fg(style));
+                    continue;
+                };
+                if repeated_keys.contains(term.key.as_str()) {
+                    cells.push(ui::cell(value));
+                    continue;
+                }
+                let role = if term.matches(value) != *negated {
+                    ui::status::StateRole::Success
+                } else {
+                    ui::status::StateRole::Neutral
+                };
+                let (glyph, style) = ui::verdict(role);
+                cells.push(ui::cell(format!("{glyph} {value}")).fg(style));
+            }
+            if has_launch {
+                let launch = if let Some(run) = row.run {
+                    let mut text = format!("{}  {}", run.short_name(), run.state);
+                    if !run.step.is_empty() {
+                        text.push_str(&format!(" · {}", run.step));
+                    }
+                    if !run.detail.is_empty() {
+                        text.push_str(&format!(" · {}", run.detail));
+                    }
+                    text
+                } else if matches!(row.condition.state, CheckoutState::Launched { .. }) {
+                    "fired · no run yet".to_owned()
+                } else {
+                    String::new()
+                };
+                cells.push(ui::cell(launch));
+            }
+            if has_reason {
+                let reason = row
+                    .blocked
+                    .as_ref()
+                    .map_or_else(String::new, |(_, refusal)| refusal.reason.to_owned());
+                cells.push(ui::cell(reason));
+            }
+            table.row(cells);
+        }
+        table.render(out)?;
     }
-    table.render(out)?;
     if !view.all {
-        write_worktree_folds(out, view, &rows, width)?;
+        write_worktree_folds(out, view, expr, &rows, source.as_ref())?;
     }
     Ok(())
+}
+
+fn unread_term_reason(
+    term: &rimz::harness::when::WhenTerm,
+    verdict: &Verdict,
+    checkout: &Path,
+    source: Option<&rimz::harness::when::CiSource>,
+) -> String {
+    if let Some(reason) = verdict.unread.get(&term.key) {
+        reason.clone()
+    } else if term.reads_forge() {
+        source
+            .and_then(|source| source.unread_reason(&term.key, checkout))
+            .map(|reason| condition::unread_reason(Some(reason)))
+            .unwrap_or_else(|| "not read".into())
+    } else {
+        "not read".into()
+    }
+}
+
+fn blocking_fold_label(
+    row: &WorktreeRow<'_>,
+    expr: Option<&WhenExpr>,
+    source: Option<&rimz::harness::when::CiSource>,
+) -> String {
+    let Some((expr, verdict)) = expr.zip(worktree_verdict(&row.condition.state)) else {
+        return "waiting".to_owned();
+    };
+    let (term, _) = expr.blocking_term(verdict);
+    match verdict
+        .readings
+        .get(&term.key)
+        .and_then(|value| value.as_deref())
+    {
+        Some(value) => format!("waiting: {}={value}", term.key),
+        None => {
+            let reason = unread_term_reason(term, verdict, &row.condition.checkout, source);
+            format!("waiting: {} {reason}", term.key)
+        }
+    }
 }
 
 fn write_worktree_folds(
     out: &mut impl Write,
     view: &ShowView,
+    expr: Option<&WhenExpr>,
     rows: &[WorktreeRow<'_>],
-    width: usize,
+    source: Option<&rimz::harness::when::CiSource>,
 ) -> Result<()> {
     let now = view.now_zoned.timestamp();
-    let folds = [fold_launched(rows, now)];
-    for line in folds.iter().flatten() {
-        writeln!(
-            out,
-            "{}",
-            ui::paint(
-                ui::palette::muted(),
-                &ui::clip_to_width(&format!("  {line}"), width)
-            )
-        )?;
+    let mut waiting = BTreeMap::<String, usize>::new();
+    for row in rows.iter().filter(|row| row.rank() == 4) {
+        *waiting
+            .entry(blocking_fold_label(row, expr, source))
+            .or_insert(0) += 1;
     }
-    if folds.iter().any(Option::is_some) {
-        writeln!(
-            out,
-            "  {}",
-            ui::paint(
-                ui::palette::muted(),
-                &format!("→ reasons and runs: rimz loop show {} --all", view.name)
-            )
-        )?;
+    let mut waiting = waiting.into_iter().collect::<Vec<_>>();
+    waiting.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+
+    let mut items = Vec::<(usize, String)>::new();
+    for (label, count) in waiting {
+        items.push((count, label));
     }
+    let fired_count = rows.iter().filter(|row| row.rank() == 5).count();
+    if fired_count > 0 {
+        items.push((fired_count, "fired".to_owned()));
+    }
+    if let Some(launched) = fold_launched(rows, now) {
+        items.push(launched);
+    }
+    if items.is_empty() {
+        return Ok(());
+    }
+    let count_w = items
+        .iter()
+        .map(|(count, _)| count.to_string().len())
+        .max()
+        .unwrap_or(1);
+    for (count, label) in &items {
+        let line = format!("{count:>count_w$}  {label}");
+        write_indented_line(out, &line, view.width, Some(ui::palette::muted()))?;
+    }
+    let prefix = crate::cli::workflow_view::resolve::rimz_prefix(view.other_root.as_deref());
+    let name = quote_shell_arg(&view.name);
+    let hint = format!("→ all worktrees: {prefix} loop show {name} --all");
+    write_indented_line(out, &hint, view.width, Some(ui::palette::muted()))?;
     Ok(())
 }
 
-fn fold_launched(rows: &[WorktreeRow<'_>], now: Timestamp) -> Option<String> {
+fn fold_launched(rows: &[WorktreeRow<'_>], now: Timestamp) -> Option<(usize, String)> {
     let mut counts = BTreeMap::new();
     let mut newest = None;
     for row in rows.iter().filter(|row| row.rank() == 6) {
@@ -718,7 +719,7 @@ fn fold_launched(rows: &[WorktreeRow<'_>], now: Timestamp) -> Option<String> {
             CheckoutState::Workflow { at, run } => (
                 *at,
                 row.run
-                    .map_or_else(|| run.to_string(), |run| run.name().to_owned()),
+                    .map_or_else(|| short_run_id(run), |run| short_run_id(&run.id)),
                 row.run.map_or("gone", |run| run.state),
             ),
             _ => continue,
@@ -737,9 +738,12 @@ fn fold_launched(rows: &[WorktreeRow<'_>], now: Timestamp) -> Option<String> {
         .map(|(status, count)| format!("{count} {status}"))
         .collect::<Vec<_>>()
         .join(" · ");
-    Some(format!(
-        "… {count} launched: {breakdown} · newest {name} {subject} {}",
-        ui::rel_age(at, now)
+    Some((
+        count,
+        format!(
+            "launched: {breakdown} · newest {name} {subject} {}",
+            ui::rel_age(at, now)
+        ),
     ))
 }
 
@@ -855,16 +859,19 @@ fn write_empty_history(
     out: &mut impl Write,
     name: &str,
     entry: Option<&TaskEntry>,
+    allow_fire_hint: bool,
 ) -> std::io::Result<()> {
     if let Some(entry) = entry {
         let shape = schedule::TaskShape::compile(name, entry);
         if let Ok(TaskAction::Deliver(target)) = shape.action() {
             return writeln!(out, "wakes {}; not fired yet", target.handle);
         }
-        if matches!(
-            shape.trigger().as_ref().map(|parsed| &parsed.trigger),
-            Ok(schedule::Trigger::Schedule(_))
-        ) {
+        if allow_fire_hint
+            && matches!(
+                shape.trigger().as_ref().map(|parsed| &parsed.trigger),
+                Ok(schedule::Trigger::Schedule(_))
+            )
+        {
             return writeln!(
                 out,
                 "no runs recorded; try `rimz loop fire {}`",
@@ -875,29 +882,1042 @@ fn write_empty_history(
     writeln!(out, "no runs recorded")
 }
 
+fn quote_shell_arg(arg: &str) -> String {
+    shlex::try_quote(arg)
+        .map(std::borrow::Cow::into_owned)
+        .unwrap_or_else(|_| rimz::packs::one_line(arg))
+}
+
+fn short_run_id(id: &rimz::ids::WorkflowRunId) -> String {
+    let raw = id.as_str();
+    if let Some(rest) = raw.strip_prefix("wf_")
+        && rest.len() > 4
+    {
+        format!("wf_…{}", &rest[rest.len() - 4..])
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn write_indented_line(
+    out: &mut impl Write,
+    text: &str,
+    width: Option<usize>,
+    style: Option<anstyle::Style>,
+) -> std::io::Result<()> {
+    let body = match width {
+        Some(width) => ui::clip_to_width(text, width.saturating_sub(2)),
+        None => text.to_owned(),
+    };
+    match style {
+        Some(style) => writeln!(out, "  {}", ui::paint(style, &body)),
+        None => writeln!(out, "  {body}"),
+    }
+}
+
+fn show_action_line(view: &ShowView) -> Option<String> {
+    let shape = schedule::TaskShape::compile(&view.name, &view.entry);
+    let action = shape.action().ok()?;
+    let subject = rimz::packs::one_line(&action.subject());
+    let mut text = match action.kind() {
+        TaskActionKind::Shell | TaskActionKind::Workflow => format!("runs {subject}"),
+        TaskActionKind::Agent | TaskActionKind::Team => format!("launches {subject}"),
+        TaskActionKind::Deliver => {
+            let target = subject.split('#').next().unwrap_or(&subject);
+            format!("wakes {target}")
+        }
+    };
+    if view.you && action.kind() == TaskActionKind::Deliver {
+        text.push_str(" (you)");
+    }
+    if let Some(account) = view.entry.account.as_ref() {
+        text.push_str(&format!(" · account {account}"));
+    }
+    if view.entry.each_worktree {
+        text.push_str(" · in each worktree");
+    }
+    Some(text)
+}
+
+fn show_schedule_part(view: &ShowView) -> String {
+    match view.timing.parsed() {
+        Ok(parsed) => match &parsed.trigger {
+            schedule::Trigger::Schedule(_) => view
+                .entry
+                .cron
+                .as_deref()
+                .map(human_cron)
+                .unwrap_or_else(|| parsed.describe()),
+            schedule::Trigger::Watch(rimz::config::WatchSpec::Command(_)) => {
+                "on command exit".to_owned()
+            }
+            schedule::Trigger::Condition { .. } | schedule::Trigger::Signal { .. } => {
+                parsed.describe()
+            }
+        },
+        Err(_)
+            if view.held.as_ref().is_some_and(|refusal| {
+                refusal.state() == rimz::trust::ItemState::Unreadable
+                    && refusal.requested().is_none()
+            }) =>
+        {
+            "unreadable".to_owned()
+        }
+        Err(schedule::ScheduleErr::Refused(_)) => "refused row".to_owned(),
+        Err(_) => "invalid trigger".to_owned(),
+    }
+}
+
+fn late_slots_phrase(missed: usize, capped: bool, cron: Option<&str>) -> String {
+    let count = if capped {
+        format!("{missed}+")
+    } else {
+        missed.to_string()
+    };
+    let noun = if missed == 1 && !capped {
+        "slot"
+    } else {
+        "slots"
+    };
+    match cron.and_then(cron_slot_unit) {
+        Some(unit) => format!("{count} {unit} {noun} passed without a run"),
+        None => format!("{count} {noun} passed without a run"),
+    }
+}
+
+fn blocker_state<'a>(view: &'a ShowView, id: &rimz::ids::WorkflowRunId) -> &'a str {
+    view.blocker_states
+        .get(id)
+        .copied()
+        .or_else(|| {
+            view.workflow_runs
+                .iter()
+                .find(|row| &row.id == id)
+                .map(|row| row.state)
+        })
+        .unwrap_or("gone")
+}
+
+fn gone_run_blocker(view: &ShowView, floor: Timestamp) -> Option<&rimz::ids::WorkflowRunId> {
+    let latest = view
+        .records
+        .iter()
+        .rev()
+        .find(|record| record.at >= floor)?;
+    if !is_at_lock_fire(latest) {
+        return None;
+    }
+    let blocker = latest.blocking_run.as_ref()?;
+    (blocker_state(view, blocker) == "gone").then_some(blocker)
+}
+
+fn show_last_started<'a>(
+    view: &'a ShowView,
+) -> Option<(Timestamp, Option<String>, Option<&'a Path>)> {
+    let mut best: Option<(Timestamp, Option<String>, Option<&'a Path>)> = None;
+    let mut consider = |at: Timestamp, took: Option<String>, checkout: Option<&'a Path>| {
+        if best.as_ref().is_none_or(|(best_at, ..)| at > *best_at) {
+            best = Some((at, took, checkout));
+        }
+    };
+    if let Some(quiet) = &view.quiet {
+        consider(
+            quiet.last.at,
+            run_duration_label(&quiet.last),
+            quiet.last.checkout.as_deref(),
+        );
+    }
+    let running = matches!(view.status, Status::Running);
+    if let Some(record) = view.records.iter().rev().find(|record| {
+        if record.result == LoopRunResult::Launched && record.run_id.is_some() {
+            return false;
+        }
+        record.polarity().is_some()
+            || matches!(
+                record.result,
+                LoopRunResult::Launched | LoopRunResult::Canceled
+            )
+    }) {
+        consider(
+            record.at,
+            run_duration_label(record),
+            record.checkout.as_deref(),
+        );
+    }
+    if let Some(run) = view
+        .workflow_runs
+        .iter()
+        .filter(|row| !row.child && (!running || !row.live))
+        .max_by_key(|row| row.finished_at().unwrap_or(row.since))
+    {
+        consider(
+            run.finished_at().unwrap_or(run.since),
+            run.duration_ms.map(format_duration_ms),
+            Some(run.checkout.as_path()),
+        );
+    }
+    best
+}
+
+fn show_last_output_line(view: &ShowView) -> Option<String> {
+    let acting = run_log::with_quiet(run_log::acting_run(&view.records), view.quiet.as_ref())?;
+    if let Some(stage) = acting.record.stages().last() {
+        let line = match stage {
+            RunStage::Check(check) => check
+                .output
+                .lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .map(|line| rimz::packs::one_line(line.trim())),
+            RunStage::Judge(judge) => judge
+                .reason
+                .as_deref()
+                .or(judge.error.as_deref())
+                .and_then(|output| output.lines().rev().find(|line| !line.trim().is_empty()))
+                .map(|line| rimz::packs::one_line(line.trim())),
+        };
+        if line.is_some() {
+            return line;
+        }
+    }
+    acting
+        .record
+        .last_message
+        .as_deref()
+        .and_then(|msg| msg.lines().rev().find(|line| !line.trim().is_empty()))
+        .map(|line| rimz::packs::one_line(line.trim()))
+}
+
+enum FixLine {
+    Single(String),
+    Pair { first: String, second: String },
+}
+
+#[derive(Default)]
+struct StatusNotes {
+    cause: Option<String>,
+    fix: Option<FixLine>,
+    printed_logs_link: bool,
+    showed_failure_output: bool,
+}
+
+fn failing_cause(view: &ShowView, reason: &str) -> (String, bool) {
+    let Some(record) = view
+        .records
+        .iter()
+        .rev()
+        .find(|record| record_is_failure(record))
+    else {
+        return (rimz::packs::one_line(reason), false);
+    };
+    let head = record
+        .exit_detail()
+        .unwrap_or_else(|| record.result.label().to_owned());
+    let detail = check_failure_line(record)
+        .or_else(|| {
+            record
+                .error
+                .as_deref()
+                .map(first_line)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            record
+                .last_message
+                .as_deref()
+                .map(first_line)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+        });
+    match detail {
+        Some(detail) => (format!("{head}: {}", rimz::packs::one_line(&detail)), true),
+        None => (head, false),
+    }
+}
+
+fn write_pair_or_split(
+    out: &mut impl Write,
+    first: &str,
+    second: &str,
+    sep: &str,
+    width: Option<usize>,
+) -> std::io::Result<()> {
+    let combined = format!("→ {first}{sep}{second}");
+    if width.is_some_and(|w| 2 + combined.width() > w) {
+        write_indented_line(out, &format!("→ {first}"), width, None)?;
+        write_indented_line(out, &format!("→ {second}"), width, None)
+    } else {
+        write_indented_line(out, &combined, width, None)
+    }
+}
+
+fn write_show_header(
+    out: &mut impl Write,
+    view: &ShowView,
+    now: Timestamp,
+) -> std::io::Result<bool> {
+    let display_name = rimz::packs::one_line(&view.name);
+    let cell = status_cell(&view.status, &view.theme);
+    let suffix_w = " · ".width() + cell.text().width();
+    let head_name = match view.width {
+        Some(width) if display_name.width() + suffix_w > width => {
+            ui::clip_to_width(&display_name, width.saturating_sub(suffix_w))
+        }
+        _ => display_name,
+    };
+    writeln!(
+        out,
+        "{} · {cell}",
+        ui::paint(ui::palette::header(), &head_name)
+    )?;
+    if let Some(action) = show_action_line(view) {
+        write_indented_line(out, &action, view.width, None)?;
+    }
+    if let Some(rimz::config::WatchSpec::Command(command)) = &view.entry.watch {
+        write_indented_line(
+            out,
+            &format!("watches {}", rimz::packs::one_line(command)),
+            view.width,
+            None,
+        )?;
+    }
+
+    let mut meta = vec![show_schedule_part(view)];
+    let gone_blocker = match &view.status {
+        Status::Late { floor, .. } => gone_run_blocker(view, *floor),
+        _ => None,
+    };
+    let state_part = match &view.status {
+        Status::Running => {
+            let elapsed = view.in_progress.as_ref().and_then(|run| match run {
+                InProgress::Locked(in_flight) => in_flight
+                    .holder
+                    .map(|info| now.duration_since(info.started_at).as_secs().max(0) as u64),
+                InProgress::Run { since, .. } => {
+                    Some(now.duration_since(*since).as_secs().max(0) as u64)
+                }
+            });
+            match (elapsed, view.entry.timeout.as_deref()) {
+                (Some(secs), Some(timeout)) => Some(format!(
+                    "running {} of {timeout} timeout",
+                    ui::age_label(secs)
+                )),
+                (Some(secs), None) => Some(format!("running {}", ui::age_label(secs))),
+                (None, Some(timeout)) => Some(format!("running (timeout {timeout})")),
+                (None, None) => Some("running".to_owned()),
+            }
+        }
+        Status::Paused { until } => Some(format!("resumes {}", ui::rel_until(*until, now))),
+        Status::Off
+        | Status::NotEnabled
+        | Status::Disabled { .. }
+        | Status::NeedsTrust(_)
+        | Status::NeedsFix(_)
+        | Status::NoRoom(_)
+        | Status::Invalid(_)
+        | Status::CheckoutGone(_)
+        | Status::PrClosed(_)
+        | Status::NoForge(_) => Some("will not fire".to_owned()),
+        Status::Late { missed, capped, .. } if gone_blocker.is_some() => Some(late_slots_phrase(
+            *missed,
+            *capped,
+            view.entry.cron.as_deref(),
+        )),
+        Status::Late { .. }
+        | Status::Ok
+        | Status::Waiting
+        | Status::Failing(_)
+        | Status::Asking(_)
+        | Status::Lost(_) => match view.timing.state() {
+            schedule::TaskTimingState::Due(_)
+                if matches!(
+                    view.timing.parsed().map(|parsed| &parsed.trigger),
+                    Ok(schedule::Trigger::Condition { .. })
+                ) =>
+            {
+                Some("due".to_owned())
+            }
+            schedule::TaskTimingState::Upcoming(next) | schedule::TaskTimingState::Due(next) => {
+                Some(format!("next {}", ui::rel_until(next, now)))
+            }
+            state @ (schedule::TaskTimingState::Holding { .. }
+            | schedule::TaskTimingState::Fired)
+                if !view.entry.each_worktree =>
+            {
+                state.condition_label()
+            }
+            _ => None,
+        },
+    };
+    if let Some(part) = state_part {
+        meta.push(part);
+    }
+    if let Some((at, took, checkout)) = show_last_started(view) {
+        let verb = if matches!(view.status, Status::Running) {
+            "previous"
+        } else {
+            "last"
+        };
+        let mut last = format!("{verb} {}", ui::rel_age(at, now));
+        if view.entry.each_worktree
+            && let Some(wt) = checkout
+                .filter(|path| *path != view.entry.resolved_root().as_path())
+                .and_then(Path::file_name)
+                .map(|name| name.to_string_lossy())
+        {
+            last.push_str(&format!(" in {wt}"));
+        }
+        if let Some(took) = took {
+            last.push_str(&format!(", took {took}"));
+        }
+        meta.push(last);
+    }
+    if !view.entry.each_worktree
+        && let Some(worktree) = list::worktree_name(&view.entry, &view.entry.run_dir())
+    {
+        meta.push(format!("in {worktree}"));
+    }
+    write_indented_line(out, &meta.join(" · "), view.width, None)?;
+
+    let prefix = crate::cli::workflow_view::resolve::rimz_prefix(view.other_root.as_deref());
+    let name = quote_shell_arg(&view.name);
+    let status_notes = match &view.status {
+        Status::Ok | Status::Waiting | Status::Paused { .. } => StatusNotes::default(),
+        Status::Running => StatusNotes {
+            fix: Some(FixLine::Single(format!(
+                "stop it: {prefix} loop stop {name}"
+            ))),
+            ..Default::default()
+        },
+        Status::Off => StatusNotes {
+            fix: Some(FixLine::Single(format!("{prefix} loop enable {name}"))),
+            ..Default::default()
+        },
+        Status::NotEnabled => StatusNotes {
+            cause: Some("repo task, not enabled here".to_owned()),
+            fix: Some(FixLine::Single(format!(
+                "enable here: {prefix} loop enable {name}"
+            ))),
+            ..Default::default()
+        },
+        Status::Disabled { strikes, .. } => {
+            let noun = if *strikes == 1 { "failure" } else { "failures" };
+            StatusNotes {
+                cause: Some(format!("disabled after {strikes} {noun}")),
+                fix: Some(FixLine::Pair {
+                    first: format!("{prefix} loop enable {name}"),
+                    second: format!("why: {prefix} loop logs {name}"),
+                }),
+                printed_logs_link: true,
+                showed_failure_output: false,
+            }
+        }
+        Status::NeedsTrust(reason) => {
+            let review = format!("review: {prefix} trust status");
+            let fix = if let Some(refusal) = &view.held {
+                let grant_raw = refusal.grant_command();
+                let grant = grant_raw
+                    .strip_prefix("rimz ")
+                    .map_or(grant_raw.clone(), |rest| format!("{prefix} {rest}"));
+                let second = if refusal.state() == rimz::trust::ItemState::Unreadable {
+                    format!("fix readability, then: {grant}")
+                } else {
+                    format!("then: {grant}")
+                };
+                FixLine::Pair {
+                    first: review,
+                    second,
+                }
+            } else {
+                FixLine::Single(review)
+            };
+            StatusNotes {
+                cause: Some(rimz::packs::one_line(reason)),
+                fix: Some(fix),
+                ..Default::default()
+            }
+        }
+        Status::Late { missed, capped, .. } => match gone_blocker {
+            Some(blocker) => StatusNotes {
+                cause: Some(format!("each fire waits on run {blocker}, which is gone")),
+                ..Default::default()
+            },
+            None => StatusNotes {
+                cause: Some(late_slots_phrase(
+                    *missed,
+                    *capped,
+                    view.entry.cron.as_deref(),
+                )),
+                fix: Some(FixLine::Single(format!(
+                    "run it now: {prefix} loop fire {name}"
+                ))),
+                ..Default::default()
+            },
+        },
+        Status::Failing(reason) => {
+            let (cause, showed_failure_output) = failing_cause(view, reason);
+            StatusNotes {
+                cause: Some(cause),
+                fix: Some(FixLine::Single(format!("{prefix} loop logs {name}"))),
+                printed_logs_link: true,
+                showed_failure_output,
+            }
+        }
+        Status::NoRoom(kind) => StatusNotes {
+            cause: Some(kind.reason().to_owned()),
+            fix: Some(FixLine::Single(
+                match kind {
+                    NoRoomKind::Clock => "open the room, or: rimz loop timer install",
+                    NoRoomKind::Forge => "open the room so its sidebar probes the forge",
+                }
+                .to_owned(),
+            )),
+            ..Default::default()
+        },
+        Status::Invalid(reason) | Status::NeedsFix(reason) | Status::NoForge(reason) => {
+            StatusNotes {
+                cause: Some(rimz::packs::one_line(reason)),
+                ..Default::default()
+            }
+        }
+        Status::Asking(reason) => StatusNotes {
+            cause: Some(rimz::packs::one_line(reason)),
+            fix: view
+                .workflow_runs
+                .iter()
+                .find(|row| row.live && row.reason == Some("asking"))
+                .and_then(|row| row.command.as_deref())
+                .map(|command| FixLine::Single(command.to_owned())),
+            ..Default::default()
+        },
+        Status::CheckoutGone(reason) | Status::PrClosed(reason) => StatusNotes {
+            cause: Some(rimz::packs::one_line(reason)),
+            fix: Some(FixLine::Single(format!(
+                "remove it: {prefix} loop remove {name}"
+            ))),
+            ..Default::default()
+        },
+        Status::Lost(reason) => StatusNotes {
+            cause: Some(rimz::packs::one_line(reason)),
+            fix: Some(FixLine::Single(format!("{prefix} loop logs {name}"))),
+            printed_logs_link: true,
+            showed_failure_output: false,
+        },
+    };
+
+    if let Some(cause) = &status_notes.cause {
+        write_indented_line(
+            out,
+            &format!("{} {cause}", cell.glyph),
+            view.width,
+            Some(cell.style),
+        )?;
+    }
+    match &status_notes.fix {
+        Some(FixLine::Single(line)) => {
+            write_indented_line(out, &format!("→ {line}"), view.width, None)?;
+        }
+        Some(FixLine::Pair { first, second }) => {
+            write_pair_or_split(out, first, second, " · ", view.width)?;
+        }
+        None => {}
+    }
+
+    if !status_notes.showed_failure_output
+        && let Some(output) = show_last_output_line(view)
+    {
+        write_indented_line(out, &format!("last output: {output}"), view.width, None)?;
+    }
+
+    Ok(status_notes.printed_logs_link)
+}
+
+fn workflow_state_cell(state: &str) -> ui::Cell {
+    let (glyph, style) = match state {
+        "done" => ("✓", ui::palette::good()),
+        "failed" => ("✗", ui::palette::alarm()),
+        "running" => ("▸", ui::palette::cool()),
+        "canceled" => ("○", ui::palette::warn()),
+        _ => ("○", ui::palette::muted()),
+    };
+    ui::cell(format!("{glyph} {state}")).fg(style)
+}
+
+fn history_status_cell(
+    record: &LoopRunRecord,
+    count: usize,
+    wf: Option<&list::WorkflowRunRow>,
+) -> ui::Cell {
+    if record.result == LoopRunResult::Launched
+        && let Some(wf) = wf
+    {
+        return workflow_state_cell(wf.state);
+    }
+    let (glyph, mut label, style) = match (&record.watch, record.result) {
+        (None, LoopRunResult::Completed) => ("✓", "ok".to_owned(), ui::palette::good()),
+        (None, LoopRunResult::Failed) => {
+            let label = record
+                .exit_detail()
+                .unwrap_or_else(|| record.result.label().to_owned());
+            ("✗", label, ui::palette::alarm())
+        }
+        _ => {
+            let status = run_status(record);
+            (status.glyph, status.label, status.style)
+        }
+    };
+    if count > 1 || (record.result == LoopRunResult::TakeoverBlocked && record.checkout.is_some()) {
+        label.push_str(&format!(" ×{count}"));
+    }
+    ui::cell(format!("{glyph} {label}")).fg(style)
+}
+
+fn history_fire_note(
+    row: &CollapsedRunRow<'_>,
+    wf: Option<&list::WorkflowRunRow>,
+    view: &ShowView,
+    took_has_duration: bool,
+    now: Timestamp,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    let record = row.latest;
+    if row.key.result == LoopRunResult::TakeoverBlocked
+        && let Some(checkout) = row.key.checkout
+    {
+        parts.push(format!(
+            "{} · {} · since {}",
+            checkout.file_name().unwrap_or_default().to_string_lossy(),
+            record.error.as_deref().unwrap_or_default(),
+            ui::rel_age(row.oldest, now)
+        ));
+    } else if row.kind == RunRowKind::Trailing {
+        if let Some(blocker) = &record.blocking_run {
+            let state = blocker_state(view, blocker);
+            parts.push(format!("waited on run {}, {state}", short_run_id(blocker)));
+        } else if let Some(holder) = record.holder {
+            parts.push(format!("waited on pid {}", holder.pid));
+        } else if let Some(error) = record
+            .error
+            .as_deref()
+            .map(first_line)
+            .filter(|line| !line.is_empty())
+        {
+            parts.push(error.to_owned());
+        }
+    } else {
+        if let Some(checkout) = record
+            .checkout
+            .as_deref()
+            .filter(|path| {
+                view.entry.each_worktree || *path != view.entry.resolved_root().as_path()
+            })
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy())
+        {
+            parts.push(checkout.into_owned());
+        }
+        if took_has_duration && let Some(span) = row.span_note() {
+            parts.push(span);
+        }
+        if let Some(late) = late_note(record) {
+            parts.push(late);
+        }
+        if let Some(waited) = record.throttle_wait_ms {
+            parts.push(format!("queued {}", format_duration_ms(waited)));
+        }
+        if record.result == LoopRunResult::Launched
+            && let Some(wf) = wf
+        {
+            parts.push(short_run_id(&wf.id));
+            if wf.live && !wf.step.is_empty() {
+                parts.push(wf.step.clone());
+            }
+            if !wf.detail.is_empty() {
+                parts.push(wf.detail.clone());
+            }
+        } else {
+            let detail = check_failure_line(record)
+                .or_else(|| {
+                    record
+                        .error
+                        .as_deref()
+                        .map(first_line)
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_owned)
+                })
+                .or_else(|| {
+                    wf.filter(|w| !w.detail.is_empty() && w.state == "failed")
+                        .map(|w| w.detail.clone())
+                })
+                .or_else(|| {
+                    record
+                        .last_message
+                        .as_deref()
+                        .map(first_line)
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_owned)
+                })
+                .or_else(|| {
+                    record
+                        .target
+                        .as_deref()
+                        .map(first_line)
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_owned)
+                });
+            if let Some(detail) = detail {
+                parts.push(rimz::packs::one_line(&detail));
+            } else if let Some(wf) = wf {
+                parts.push(short_run_id(&wf.id));
+            }
+        }
+    }
+    parts.extend(row.fire_notes());
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn history_workflow_note(wf: &list::WorkflowRunRow, view: &ShowView) -> String {
+    let mut parts = Vec::new();
+    if (view.entry.each_worktree || wf.checkout != view.entry.resolved_root())
+        && let Some(checkout) = wf.checkout.file_name().map(|name| name.to_string_lossy())
+    {
+        parts.push(checkout.into_owned());
+    }
+    parts.push(short_run_id(&wf.id));
+    if wf.live && !wf.step.is_empty() {
+        parts.push(wf.step.clone());
+    }
+    if !wf.detail.is_empty() {
+        parts.push(wf.detail.clone());
+    }
+    parts.join(" · ")
+}
+
+struct HistoryRow<'a> {
+    at: Timestamp,
+    live: bool,
+    mode: Option<LoopRunMode>,
+    status: ui::Cell,
+    took: Option<String>,
+    cost_usd: Option<f64>,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    note: Option<String>,
+    warn_note: bool,
+    workflow_command: Option<&'a str>,
+}
+
+fn write_history(
+    out: &mut impl Write,
+    view: &ShowView,
+    limit: usize,
+    now: Timestamp,
+) -> std::io::Result<()> {
+    let attribution = refused_fire_attribution(&view.records);
+    let collapsed = collapsed_run_rows(&view.records, &attribution, true);
+    let wf_by_id: BTreeMap<&str, &list::WorkflowRunRow> = view
+        .workflow_runs
+        .iter()
+        .map(|row| (row.id.as_str(), row))
+        .collect();
+    let mut seen_wf = std::collections::BTreeSet::<&str>::new();
+    let mut entries = Vec::<HistoryRow<'_>>::new();
+
+    for row in &collapsed {
+        let wf = row
+            .latest
+            .run_id
+            .as_deref()
+            .and_then(|id| wf_by_id.get(id).copied());
+        if let Some(wf) = wf {
+            seen_wf.insert(wf.id.as_str());
+        }
+        let running_wf = wf.is_some_and(|w| w.live)
+            || (row.latest.result == LoopRunResult::Launched && row.latest.run_id.is_some());
+        let duration = (row.kind != RunRowKind::Trailing && !running_wf)
+            .then(|| {
+                row.took()
+                    .or_else(|| wf.and_then(|w| w.duration_ms).map(format_duration_ms))
+            })
+            .flatten();
+        let took_has_duration = duration.is_some();
+        let took = duration.or_else(|| row.span_note());
+        let note = history_fire_note(row, wf, view, took_has_duration, now);
+        entries.push(HistoryRow {
+            at: row.latest.at,
+            live: wf.is_some_and(|w| w.live),
+            mode: row.key.mode,
+            status: history_status_cell(row.latest, row.count, wf),
+            took,
+            cost_usd: row.cost_usd,
+            input_tokens: row.input_tokens,
+            output_tokens: row.output_tokens,
+            note,
+            warn_note: matches!(
+                row.latest.result,
+                LoopRunResult::ThrottleSkipped | LoopRunResult::LaunchRefused
+            ),
+            workflow_command: wf.and_then(|w| w.command.as_deref()),
+        });
+    }
+
+    for wf in &view.workflow_runs {
+        if wf.child || seen_wf.contains(wf.id.as_str()) {
+            continue;
+        }
+        entries.push(HistoryRow {
+            at: wf.finished_at().unwrap_or(wf.since),
+            live: wf.live,
+            mode: None,
+            status: workflow_state_cell(wf.state),
+            took: wf.duration_ms.map(format_duration_ms),
+            cost_usd: None,
+            input_tokens: None,
+            output_tokens: None,
+            note: Some(history_workflow_note(wf, view)),
+            warn_note: false,
+            workflow_command: wf.command.as_deref(),
+        });
+    }
+
+    if entries.is_empty() && view.quiet.is_none() {
+        writeln!(out)?;
+        return write_empty_history(
+            out,
+            &view.name,
+            Some(&view.entry),
+            matches!(view.status, Status::Ok | Status::Waiting),
+        );
+    }
+
+    entries.sort_by(|a, b| b.live.cmp(&a.live).then_with(|| b.at.cmp(&a.at)));
+    let total = entries.len();
+    entries.truncate(limit);
+
+    let heading = if entries.len() < total {
+        format!(
+            "HISTORY (newest first · {} of {} rows)",
+            entries.len(),
+            total
+        )
+    } else {
+        "HISTORY (newest first)".to_owned()
+    };
+    writeln!(out)?;
+    writeln!(out, "{}", ui::paint(ui::palette::header(), &heading))?;
+
+    if let Some(quiet) = &view.quiet {
+        let acting = run_log::acting_run(&view.records);
+        let streak = quiet.streak_beside(acting.as_ref());
+        let quiet_line = match acting {
+            Some(acting)
+                if acting.polarity == run_log::RunPolarity::Failure
+                    && acting.record.at < quiet.last.at
+                    && streak > 0 =>
+            {
+                format!(
+                    "quiet successes: {streak} since the failure {}, newest {}",
+                    ui::rel_age(acting.record.at, now),
+                    ui::rel_age(quiet.last.at, now)
+                )
+            }
+            _ => format!(
+                "quiet successes: {}, newest {}",
+                quiet.count,
+                ui::rel_age(quiet.last.at, now)
+            ),
+        };
+        write_indented_line(out, &quiet_line, view.width, Some(ui::palette::muted()))?;
+    }
+
+    if entries.is_empty() {
+        return Ok(());
+    }
+
+    let mut modes = entries.iter().filter_map(|row| row.mode);
+    let first_mode = modes.next();
+    let show_mode = modes.any(|mode| Some(mode) != first_mode);
+    let show_cost = entries.iter().any(|row| row.cost_usd.is_some());
+    let show_tokens = entries
+        .iter()
+        .any(|row| row.input_tokens.is_some() || row.output_tokens.is_some());
+    let show_note = entries.iter().any(|row| row.note.is_some());
+
+    let mut headers = vec!["WHEN"];
+    if show_mode {
+        headers.push("MODE");
+    }
+    headers.extend(["STATUS", "TOOK"]);
+    let cost_column = headers.len();
+    if show_cost {
+        headers.push("COST");
+    }
+    if show_tokens {
+        headers.push("TOKENS");
+    }
+    if show_note {
+        headers.push("NOTE");
+    }
+    let mut table = ui::Table::new(headers).without_headers().indent(2);
+    if show_cost {
+        table = table.right(&[cost_column]);
+    }
+    if let Some(width) = view.width {
+        table = table.max_width(width);
+    }
+    let newest_workflow_command = entries.iter().find_map(|row| row.workflow_command);
+    for row in entries {
+        let mut cells = vec![ui::cell(ui::rel_age(row.at, now))];
+        if show_mode {
+            cells.push(ui::cell(row.mode.map_or("-", LoopRunMode::label)).dash());
+        }
+        cells.push(row.status);
+        cells.push(ui::cell(row.took.as_deref().unwrap_or("-")).dash());
+        if show_cost {
+            cells.push(ui::cell(row.cost_usd.map(run_cost).as_deref().unwrap_or("-")).dash());
+        }
+        if show_tokens {
+            cells.push(
+                ui::cell(
+                    token_segments(row.input_tokens, row.output_tokens)
+                        .unwrap_or_else(|| "-".to_owned()),
+                )
+                .dash(),
+            );
+        }
+        if show_note {
+            let mut note = ui::cell(row.note.as_deref().unwrap_or("-")).dash();
+            if row.warn_note {
+                note = note.fg(ui::palette::warn());
+            }
+            cells.push(note);
+        }
+        table.row(cells);
+    }
+    table.render(out)?;
+    if let Some(command) = newest_workflow_command {
+        write_indented_line(out, &format!("→ {command}"), view.width, None)?;
+    }
+    Ok(())
+}
+
+fn write_footer_path_line(
+    out: &mut impl Write,
+    prefix: &str,
+    path: &str,
+    suffix: &str,
+    width: Option<usize>,
+) -> std::io::Result<()> {
+    let line = match width {
+        Some(width) if 2 + prefix.width() + path.width() + suffix.width() > width => {
+            let fixed = 2 + prefix.width() + suffix.width();
+            if width > fixed + 4 {
+                format!(
+                    "{prefix}{}{suffix}",
+                    ui::truncate_left_width(path, width - fixed)
+                )
+            } else {
+                ui::clip_to_width(&format!("{prefix}{path}{suffix}"), width.saturating_sub(2))
+            }
+        }
+        _ => format!("{prefix}{path}{suffix}"),
+    };
+    writeln!(out, "  {}", ui::paint(ui::palette::muted(), &line))
+}
+
+fn write_show_footer(
+    out: &mut impl Write,
+    view: &ShowView,
+    printed_logs_link: bool,
+) -> std::io::Result<()> {
+    writeln!(out)?;
+    let entry = &view.entry;
+    let root = entry.resolved_root();
+    let src = display_path(&source_path(view.source, entry));
+    let mut suffix_parts = Vec::new();
+    if let Some(timeout) = entry.timeout.as_deref() {
+        let label = if entry.watch.is_some() || entry.wait_meta.is_some() {
+            "check-in"
+        } else {
+            "timeout"
+        };
+        suffix_parts.push(format!("{label} {timeout}"));
+    }
+    if view.timing.arm_state() == ArmState::Live
+        && view.strike_count > 0
+        && let Some(max) = strikes::threshold(entry)
+    {
+        suffix_parts.push(format!("strikes {}/{max}", view.strike_count));
+    }
+    let suffix = if suffix_parts.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", suffix_parts.join(" · "))
+    };
+    let booker_seg = view.booker.as_deref().map(|b| format!("booked by {b}"));
+    if let Some(booker) = &booker_seg {
+        let combined = format!("from {src}{suffix} · {booker}");
+        if view.width.is_none_or(|w| 2 + combined.width() <= w) {
+            write_indented_line(out, &combined, view.width, Some(ui::palette::muted()))?;
+        } else {
+            write_footer_path_line(out, "from ", &src, &suffix, view.width)?;
+            write_indented_line(out, booker, view.width, Some(ui::palette::muted()))?;
+        }
+    } else {
+        write_footer_path_line(out, "from ", &src, &suffix, view.width)?;
+    }
+
+    let room_state = if view.room_is_open {
+        "room open"
+    } else if view.timer_active {
+        "room closed · loop timer on"
+    } else {
+        "room closed · loop timer off"
+    };
+    write_footer_path_line(
+        out,
+        "in ",
+        &display_path(&root),
+        &format!(" · {room_state}"),
+        view.width,
+    )?;
+
+    if let Some(dir) = entry.dir.as_deref().filter(|dir| *dir != root.as_path()) {
+        write_footer_path_line(out, "dir ", &display_path(dir), "", view.width)?;
+    }
+    if let Some(label) = entry.label.as_deref() {
+        write_indented_line(
+            out,
+            &format!("label: {label}"),
+            view.width,
+            Some(ui::palette::muted()),
+        )?;
+    }
+    if let Some(spend) = spend_label(&view.records, &view.now_zoned) {
+        write_indented_line(
+            out,
+            &format!("spend: {spend}"),
+            view.width,
+            Some(ui::palette::muted()),
+        )?;
+    }
+    if !printed_logs_link && (!view.records.is_empty() || view.quiet.is_some()) {
+        let prefix = crate::cli::workflow_view::resolve::rimz_prefix(view.other_root.as_deref());
+        let name = quote_shell_arg(&view.name);
+        write_indented_line(
+            out,
+            &format!("full output: {prefix} loop logs {name}"),
+            view.width,
+            Some(ui::palette::muted()),
+        )?;
+    }
+    Ok(())
+}
+
 fn render_show(out: &mut impl Write, view: &ShowView, runs: usize) -> Result<()> {
     let now = view.now_zoned.timestamp();
-    write_show_headline(
-        out,
-        &view.name,
-        &view.timing,
-        view.in_progress.as_ref(),
-        now,
-        &view.entry,
-        view.kind,
-    )?;
-    if let Some(rimz::config::WatchSpec::Command(command)) = &view.entry.watch {
-        write_watch_command(out, command)?;
-    }
-    let attribution = refused_fire_attribution(&view.records);
-    write_verdict(
-        out,
-        &view.records,
-        view.quiet.as_ref(),
-        &attribution,
-        view.in_progress.as_ref(),
-        now,
-    )?;
+    let printed_logs_link = write_show_header(out, view, now)?;
     let expr = worktree_expr(view);
     let rows = if view.entry.each_worktree {
         worktree_rows(view, expr)
@@ -907,13 +1927,13 @@ fn render_show(out: &mut impl Write, view: &ShowView, runs: usize) -> Result<()>
     write_attention(out, view, &rows)?;
     if !view.entry.each_worktree {
         for (checkout, wait) in &view.capacity {
-            writeln!(
-                out,
-                "  {} · {} · {}",
-                checkout.display(),
+            let line = format!(
+                "{} · {} · {}",
+                display_path(checkout),
                 wait.text(now),
                 wait.reason()
-            )?;
+            );
+            write_indented_line(out, &line, view.width, None)?;
         }
     }
     if let Some(backlog) = &view.backlog
@@ -943,7 +1963,7 @@ fn render_show(out: &mut impl Write, view: &ShowView, runs: usize) -> Result<()>
         {
             text.push_str(&format!(" · stopping pid {}", mark.pid));
         }
-        writeln!(out, "  {}", ui::paint(ui::palette::muted(), &text))?;
+        write_indented_line(out, &text, view.width, Some(ui::palette::muted()))?;
     }
     if let Some(heard) = &view.heard
         && heard.count > 0
@@ -951,80 +1971,25 @@ fn render_show(out: &mut impl Write, view: &ShowView, runs: usize) -> Result<()>
         let family = heard.latest.family();
         let plural = if heard.count == 1 { "" } else { "s" };
         let since = if heard.since.is_some() { " since" } else { "" };
-        writeln!(
-            out,
-            "  {}",
-            ui::paint(
-                ui::palette::muted(),
-                &format!(
-                    "heard {} other {family}.* signal{plural}{since}, latest {} {}",
-                    heard.count,
-                    heard.latest,
-                    ui::rel_age(heard.latest_at, now)
-                )
-            )
-        )?;
-    }
-    if view.in_progress.as_ref().is_some_and(InProgress::executing) || offers_stop(&view.launches) {
-        writeln!(
-            out,
-            "  stop with `rimz loop stop {}`",
-            rimz::packs::one_line(&view.name)
-        )?;
-    }
-    if let Ok(parsed) = view.timing.parsed()
-        && matches!(parsed.trigger, schedule::Trigger::Condition { .. })
-    {
-        writeln!(out, "  {}", parsed.describe())?;
-        if view.entry.each_worktree
-            && !view.room_is_open
-            && let Some(hint) = condition::no_room_hint(parsed)
-        {
-            writeln!(out, "  {hint}")?;
-        }
+        let text = format!(
+            "heard {} other {family}.* signal{plural}{since}, latest {} {}",
+            heard.count,
+            heard.latest,
+            ui::rel_age(heard.latest_at, now)
+        );
+        write_indented_line(out, &text, view.width, Some(ui::palette::muted()))?;
     }
     if view.entry.each_worktree {
         write_worktrees(out, view, expr, rows)?;
     } else {
         write!(out, "{}", view.condition)?;
     }
-    if view.records.is_empty() && view.quiet.is_none() {
-        writeln!(out)?;
-        write_empty_history(out, &view.name, Some(&view.entry))?;
-    } else {
-        write_last_run(
-            out,
-            &view.name,
-            &view.entry,
-            &view.records,
-            &attribution,
-            &view.workflow_runs,
-            view.quiet.as_ref(),
-            now,
-            ui::prose::Prose::for_stdout(),
-        )?;
-        if let Some(quiet) = &view.quiet {
-            write_quiet_fires(out, view, quiet, now)?;
-        }
-        let rows = collapsed_run_rows(&view.records, &attribution, true);
-        let repeats_detail = rows.len() == 1
-            && rows[0].count == 1
-            && rows[0].skipped == 0
-            && rows[0].waited == 0
-            && view.quiet.is_none()
-            && detail_index(&view.records, view.quiet.as_ref())
-                .is_some_and(|index| std::ptr::eq(rows[0].latest, &view.records[index]));
-        if !repeats_detail {
-            write_runs_table(out, &rows, runs, now)?;
-        }
-    }
+    write_history(out, view, runs, now)?;
     if !view.entry.each_worktree {
-        write_subscriptions(out, &view.subscriptions)?;
+        write_subscriptions(out, &view.subscriptions, view.width)?;
     }
-    write_launches(out, &view.launches)?;
-    writeln!(out)?;
-    write_show_facts(out, view)?;
-    write_workflow_runs(out, view, now, runs)?;
+    write_launches(out, &view.launches, view.width)?;
+    write_show_footer(out, view, printed_logs_link)?;
     Ok(())
 }
 
@@ -1341,7 +2306,7 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
             if running.is_some() || offers_stop(&launches) {
                 writeln!(out, "  stop with `rimz loop stop {}`", args.name)?;
             }
-            write_launches(&mut out, &launches)?;
+            write_launches(&mut out, &launches, None)?;
             writeln!(out)?;
             let attribution = refused_fire_attribution(&view.history.fires);
             write_log_records(
@@ -1363,7 +2328,7 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
             }
             for (root, subscriptions) in owners {
                 write_show_room(&root, caller.as_deref())?;
-                write_subscriptions(&mut ui::out(), &subscriptions)?;
+                write_subscriptions(&mut ui::out(), &subscriptions, None)?;
             }
             return Ok(());
         }
@@ -1385,44 +2350,42 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
         write_show_room(&root, caller.as_deref())?;
     }
     let runtime = runtime_for_root(&root);
-    let stamps = runtime
-        .as_ref()
-        .map(rimz::harness::schedule::last_stamps)
-        .unwrap_or_default();
+    let config = MachineConfig::load_lenient();
     let now = Timestamp::now();
     let key = task.key(&args.name);
     let task_records = task_record::load()?;
     let bound = task_records.named(&key);
     let id = bound.map(|(id, _)| id);
-    let arming = task_records
-        .live(&key)
-        .and_then(|(_, record)| record.arming);
-    let now_zoned = now.to_zoned_datetime(MachineConfig::load_lenient().time_zone());
-    let timing = if entry.each_worktree {
-        schedule::TaskTiming::evaluate(
-            task.trigger(),
-            task.source(),
-            task.held(),
-            attention::stamp(&stamps, &task_records, &key, &args.name).copied(),
-            arming.as_ref(),
-            &now_zoned,
-        )
-    } else {
-        observe_task_timing(
-            (&key, &args.name),
-            &task,
-            (&stamps, &task_records),
-            arming.as_ref(),
-            &now_zoned,
-        )
-    };
+    let now_zoned = now.to_zoned_datetime(config.time_zone());
+    let room_is_open = room_open(&root);
+    let timer_active = !room_is_open && timer::active();
+    let state_paths = StatePaths::for_project_root(&root).ok();
+    let room_stats = run_log::room_stats(&rimz::disk::paths::logs_dir(), &now_zoned, Some(&root));
+    let reader = attention::RoomReader::new(
+        &root,
+        state_paths.as_ref(),
+        runtime.as_ref(),
+        &task_records,
+        room_is_open,
+        &now_zoned,
+    )
+    .with_timer_active(timer_active)
+    .with_rotated_floor(room_stats.rotated_floor);
+    let in_flight = displayed_in_flight(&args.name, in_flight_run(&args.name, &root));
+    let reading = reader.evaluate(
+        &args.name,
+        &task,
+        attention::TaskInput {
+            stats: room_stats.tasks.get(&args.name),
+            lock: in_flight,
+        },
+    );
     let history = run_log::task_history(
         &rimz::disk::paths::logs_dir(),
         id,
         Some(&root),
         entry.wait_meta.as_ref().map(|meta| meta.armed_at),
     );
-    let in_flight = displayed_in_flight(&args.name, in_flight_run(&args.name, &root));
     let backlog = if entry.overlap.unwrap_or_default().retains_triggers() {
         let mut backlog = schedule::backlog::load(&StatePaths::for_project_root(&root)?)?;
         Some(
@@ -1433,7 +2396,6 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
     } else {
         None
     };
-    let room_is_open = room_open(&root);
     let worktrees = if entry.each_worktree {
         runtime
             .as_ref()
@@ -1462,7 +2424,7 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
             &mut condition,
             &args.name,
             entry,
-            &timing,
+            &reading.timing,
             now_zoned.time_zone(),
         )?;
     }
@@ -1508,9 +2470,7 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
         .filter(|_| !args.json)
         .map(|link| booker_label(store.as_ref(), link));
     let runs_workflows = runs_workflows(&task);
-    // Every row reads the room's runs, as `loop list` does: a row edited mid-run may no longer
-    // compile to a workflow while the run it started still goes.
-    let (workflow_runs, capacity, records) = if runs_workflows {
+    let (workflow_runs, capacity) = if runs_workflows {
         let paths = StatePaths::for_project_root(&root)?;
         let records = task_runs(&paths, bound)?;
         let capacity = list::capacity_waits(&records, id)
@@ -1524,13 +2484,26 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
             now_zoned.timestamp(),
         );
         name_workflow_runs(&mut rows, &root, globals);
-        (rows, capacity, records)
+        (rows, capacity)
     } else {
-        let records = workflow_records(&root).map(|(_, records)| records);
-        (Vec::new(), BTreeMap::new(), records.unwrap_or_default())
+        (Vec::new(), BTreeMap::new())
     };
-    let acting_at = history.acting().map(|acting| acting.record.at);
-    let in_progress = attention::run_in_progress(in_flight, &records, id, acting_at);
+    let blocker_states = history
+        .fires
+        .iter()
+        .filter_map(|fire| fire.blocking_run.as_ref())
+        .filter_map(|run_id| {
+            reader
+                .workflows()
+                .iter()
+                .find(|rec| &rec.id == run_id)
+                .map(|rec| (run_id.clone(), rec.state()))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let shell_root = WorkspaceResolver::resolve_participant(".", None)
+        .ok()
+        .map(|workspace| workspace.project_root);
+    let other_root = (shell_root.as_deref() != Some(root.as_path())).then(|| root.clone());
     let launches = launch_views(id, &root, now).unwrap_or_else(|error| {
         let _ = writeln!(
             ui::err(),
@@ -1542,21 +2515,25 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
     });
     let view = ShowView {
         capacity,
-        strike_count: task_records
-            .live(&key)
-            .map_or(0, |(_, record)| record.strikes),
+        strike_count: reading.strikes,
         room_is_open,
         name: args.name,
         kind: task.kind(),
         entry: entry.clone(),
         source: task.source(),
         held: task.held().cloned(),
-        timing,
+        timing: reading.timing,
+        status: reading.status,
+        theme: config.theme.clone(),
+        timer_active,
+        other_root,
+        width: list_width_for_stdout(),
+        blocker_states,
         now_zoned,
         records: history.fires,
         heard: history.heard,
         quiet: history.quiet,
-        in_progress,
+        in_progress: reading.in_progress,
         backlog,
         condition: String::from_utf8(condition)?,
         subscriptions,
@@ -1565,7 +2542,6 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
         worktrees,
         worktrees_error,
         workflow_runs,
-        runs_workflows,
         launches,
         all: args.all,
     };
@@ -1627,83 +2603,6 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
     subscriptions_error.map_or(Ok(()), Err)
 }
 
-/// One line per run not already named by a worktree: live runs first, then finished and gone
-/// runs newest first, adjacent ones that agree on checkout, state, and step folded, `limit`
-/// finished rows at most; then the `workflow show` command for the first row that has one.
-fn write_workflow_runs(
-    out: &mut impl Write,
-    view: &ShowView,
-    now: Timestamp,
-    limit: usize,
-) -> Result<()> {
-    let mut runs = view
-        .workflow_runs
-        .iter()
-        .filter(|record| {
-            !view.entry.each_worktree
-                || !view.worktrees.iter().any(|row| {
-                    matches!(&row.state, CheckoutState::Workflow { run, .. } if run == &record.id)
-                })
-        })
-        .collect::<Vec<_>>();
-    if runs.is_empty() {
-        return Ok(());
-    }
-    runs.sort_by_key(|run| run.finished_at().map(std::cmp::Reverse));
-    let mut rows: Vec<(&list::WorkflowRunRow, usize, Option<Timestamp>)> = Vec::new();
-    for run in runs {
-        if let Some(at) = run.finished_at()
-            && let Some((newest, count, oldest)) = rows.last_mut()
-            && newest.finished_at().is_some()
-            && (&newest.checkout, newest.state, &newest.step)
-                == (&run.checkout, run.state, &run.step)
-        {
-            *count += 1;
-            *oldest = Some(at);
-            continue;
-        }
-        rows.push((run, 1, run.finished_at()));
-    }
-    let total = rows.len();
-    let mut finished = 0;
-    rows.retain(|(run, ..)| {
-        finished += usize::from(run.finished_at().is_some());
-        run.finished_at().is_none() || finished <= limit
-    });
-    if rows.len() < total {
-        writeln!(out, "\nRUNS ({} of {total} rows)", rows.len())?;
-    } else {
-        writeln!(out, "\nRUNS")?;
-    }
-    let mut table = ui::Table::new(["RUN", "CHECKOUT", "STATE", "STEP", "DETAIL", "AGE"]).indent(2);
-    for (run, count, oldest) in &rows {
-        let at = run.finished_at().unwrap_or(run.since);
-        let (state, detail) = if *count > 1 {
-            (
-                format!("{} ×{count}", run.state),
-                oldest
-                    .and_then(|oldest| ui::folded_span(oldest, at))
-                    .unwrap_or_default(),
-            )
-        } else {
-            (run.state.to_owned(), run.detail.clone())
-        };
-        table.row([
-            ui::cell(run.name()),
-            ui::cell(display_path(&run.checkout)),
-            ui::cell(state),
-            ui::cell(&run.step),
-            ui::cell(detail),
-            ui::cell(ui::rel_age(at, now)),
-        ]);
-    }
-    table.render(out)?;
-    if let Some(command) = rows.iter().find_map(|(run, ..)| run.command.as_deref()) {
-        writeln!(out, "  → {command}")?;
-    }
-    Ok(())
-}
-
 fn load_subscriptions(
     root: &Path,
     now: &jiff::ZonedDateTime,
@@ -1740,12 +2639,19 @@ fn load_subscriptions(
         .collect())
 }
 
-fn write_subscriptions(out: &mut impl Write, subscriptions: &[SubscriptionView]) -> Result<()> {
+fn write_subscriptions(
+    out: &mut impl Write,
+    subscriptions: &[SubscriptionView],
+    width: Option<usize>,
+) -> Result<()> {
     if subscriptions.is_empty() {
         return Ok(());
     }
     writeln!(out, "\nSUBSCRIPTIONS")?;
     let mut table = ui::Table::new(["NAME", "CHECKOUT", "TARGET", "SIGNAL", "LAST"]).indent(2);
+    if let Some(width) = width {
+        table = table.max_width(width);
+    }
     for subscription in subscriptions {
         let target = subscription.target.as_ref().map_or_else(
             || ui::cell("-").dash(),
@@ -1760,27 +2666,6 @@ fn write_subscriptions(out: &mut impl Write, subscriptions: &[SubscriptionView])
         ]);
     }
     table.render(out)?;
-    Ok(())
-}
-
-/// The answer under the headline: the verdict and any fires nothing has answered.
-fn write_verdict(
-    out: &mut impl Write,
-    records: &[LoopRunRecord],
-    quiet: Option<&run_log::QuietFires>,
-    attribution: &[FireAttribution],
-    in_progress: Option<&InProgress<InFlightRun>>,
-    now: Timestamp,
-) -> std::io::Result<()> {
-    let verdict = verdict_line(records, quiet, in_progress.is_some(), now)
-        .map(|(verdict, style)| ui::paint(style, &verdict));
-    let stale = stale_clause(records, attribution, quiet, in_progress)
-        .map(|clause| ui::paint(ui::palette::warn(), &clause));
-    match (verdict, stale) {
-        (Some(verdict), Some(stale)) => writeln!(out, "  {verdict} · {stale}")?,
-        (Some(line), None) | (None, Some(line)) => writeln!(out, "  {line}")?,
-        (None, None) => {}
-    }
     Ok(())
 }
 
@@ -1924,235 +2809,7 @@ fn refused_fire_attribution(records: &[LoopRunRecord]) -> Vec<FireAttribution> {
     attribution
 }
 
-/// A skipped fire refused at the run lock is spent, and the run that refused it started
-/// before it. So fires refused during or after the newest run, with no run
-/// since, are fires nothing has answered. A run in flight with no refusal
-/// after the newest run started after every one of them, and answers them.
-/// Fires refused at the other gates ran nothing, so they neither bound the
-/// newest run nor end a count of overlaps.
-/// Spent fires are excluded, since later evidence answers them, and so are fires the last quiet
-/// fire followed: that fire ran and found nothing to do.
-/// Counts on recorded rows stay on those rows; the warning names them without a number.
-/// With a run in progress, only rowless fires remain in the warning, which names the lock only
-/// when that run holds it.
-/// The `during` count leaves out overlaps the table shows on another row; an overlap no row
-/// takes still counts. A record that held the lock itself counts only when it folds onto the
-/// newest run's row, not when it has a row of its own or no row to fold onto.
-fn stale_clause<H>(
-    records: &[LoopRunRecord],
-    attribution: &[FireAttribution],
-    quiet: Option<&run_log::QuietFires>,
-    in_progress: Option<&InProgress<H>>,
-) -> Option<String> {
-    let unanswered = |(record, destination): &(&LoopRunRecord, &FireAttribution)| {
-        !matches!(destination, FireAttribution::Spent)
-            && quiet.is_none_or(|quiet| record.at > quiet.last.at)
-    };
-    let newest_run = records.iter().rposition(|record| !is_refused_fire(record));
-    let start = newest_run.map_or(0, |idx| idx + 1);
-    let tail = records[start..]
-        .iter()
-        .zip(&attribution[start..])
-        .filter(unanswered);
-    if let Some(in_progress) = in_progress {
-        let after = tail
-            .filter(|(record, destination)| {
-                is_overlap(record) && matches!(destination, FireAttribution::Trailing)
-            })
-            .count();
-        let blocker = match in_progress {
-            InProgress::Locked(_) => "the active run holds the lock",
-            InProgress::Run { .. } => "a run is in progress",
-        };
-        return (after > 0).then(|| format!("{} skipped while {blocker}", fires(after)));
-    }
-    let after = tail
-        .clone()
-        .filter(|(record, _)| is_overlap(record))
-        .count();
-    if after > 0 {
-        let counted_on_row = tail.clone().any(|(record, destination)| {
-            is_overlap(record) && matches!(destination, FireAttribution::Recorded(_))
-        });
-        // The counted overlaps are "the last fires" only when no fire refused
-        // at another gate sits among or after them.
-        let trailing = tail
-            .rev()
-            .take_while(|(record, _)| is_overlap(record))
-            .count();
-        let skipped = match (counted_on_row, trailing == after, after) {
-            (true, _, 1) => "a fire".to_owned(),
-            (true, _, _) => "fires".to_owned(),
-            (false, true, 1) => "last fire".to_owned(),
-            (false, true, _) => format!("last {after} fires"),
-            (false, false, _) => fires(after),
-        };
-        return Some(format!("{skipped} skipped, nothing has run since"));
-    }
-    let newest_run = newest_run?;
-    let during = records[..newest_run]
-        .iter()
-        .zip(&attribution[..newest_run])
-        .rev()
-        .take_while(|(record, _)| is_refused_fire(record))
-        .filter(unanswered)
-        .filter(|(record, destination)| {
-            is_overlap(record)
-                && match **destination {
-                    FireAttribution::Recorded(index) => index == newest_run,
-                    FireAttribution::Spent => false,
-                    FireAttribution::Trailing => record.run_lock.is_none(),
-                }
-        })
-        .count();
-    let skipped = match during {
-        0 => return None,
-        1 => "a fire",
-        _ => "fires",
-    };
-    Some(format!(
-        "{skipped} skipped during the last run, nothing has run since"
-    ))
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the history, its two joins (attribution, workflow runs), and the screen's clock and prose"
-)]
-fn write_last_run(
-    out: &mut impl Write,
-    name: &str,
-    entry: &TaskEntry,
-    records: &[LoopRunRecord],
-    attribution: &[FireAttribution],
-    workflow_runs: &[list::WorkflowRunRow],
-    quiet: Option<&run_log::QuietFires>,
-    now: Timestamp,
-    prose: ui::prose::Prose,
-) -> std::io::Result<()> {
-    if let Some(quiet) = quiet.filter(|quiet| shows_quiet_last(records, quiet)) {
-        writeln!(out)?;
-        return write_quiet_detail(out, name, entry, quiet, "LAST RUN", now, prose);
-    }
-    let Some(idx) = detail_index(records, quiet) else {
-        return Ok(());
-    };
-    let record = &records[idx];
-    if record.mode != Some(LoopRunMode::Manual)
-        && record.signal.is_none()
-        && record.late_ms.is_none()
-        && record.run_id.is_none()
-    {
-        let mut summary = record.clone();
-        summary.check = summary.check.filter(|check| {
-            check.agent.is_some() || check.output_path.is_some() || !check.output.trim().is_empty()
-        });
-        let mut body = Vec::new();
-        run_report::write_record_forensics(
-            &mut body,
-            Some(entry),
-            &summary,
-            None,
-            prose,
-            run_report::Forensics::Summary,
-        )?;
-        if body.is_empty() {
-            return Ok(());
-        }
-    }
-    writeln!(out)?;
-    let blocks = collapsed_run_rows(records, attribution, false);
-    let blocks_since = blocks
-        .iter()
-        .skip_while(|row| !std::ptr::eq(row.latest, record))
-        .count();
-    run_report::render_record_detail(
-        out,
-        entry,
-        record,
-        "LAST RUN",
-        &format!("rimz loop logs {name} -n {blocks_since}"),
-        Some(workflow_runs),
-        now,
-        prose,
-    )
-}
-
-/// What holds for every quiet fire, printed under its row.
 const QUIET_FIRE_NOTE: &str = "command exited 0 · no row of its own kept";
-
-/// Whether LAST RUN is the task's last quiet fire: the newest conclusive run once quiet fires
-/// join the rows.
-fn shows_quiet_last(records: &[LoopRunRecord], quiet: &run_log::QuietFires) -> bool {
-    run_log::with_quiet(run_log::acting_run(records), Some(quiet))
-        .is_some_and(|acting| acting.record == quiet.last)
-}
-
-/// A quiet fire's detail: its time, duration, checkout, exit and output tail, from the row its
-/// summary keeps. Its run left no home, so the detail names no run to show.
-fn write_quiet_detail(
-    out: &mut impl Write,
-    name: &str,
-    entry: &TaskEntry,
-    quiet: &run_log::QuietFires,
-    title: &str,
-    now: Timestamp,
-    prose: ui::prose::Prose,
-) -> std::io::Result<()> {
-    let mut last = quiet.last.clone();
-    last.run_id = None;
-    run_report::render_record_detail(
-        out,
-        entry,
-        &last,
-        title,
-        &format!("rimz loop logs {name}"),
-        None,
-        now,
-        prose,
-    )?;
-    writeln!(
-        out,
-        "  {}",
-        ui::paint(ui::palette::muted(), QUIET_FIRE_NOTE)
-    )
-}
-
-/// The quiet summary, and the last quiet output when LAST RUN shows another run.
-fn write_quiet_fires(
-    out: &mut impl Write,
-    view: &ShowView,
-    quiet: &run_log::QuietFires,
-    now: Timestamp,
-) -> std::io::Result<()> {
-    let plural = if quiet.count == 1 { "" } else { "s" };
-    writeln!(
-        out,
-        "  {}",
-        ui::paint(
-            ui::palette::muted(),
-            &format!(
-                "{} quiet fire{plural} · {} in a row · last {}",
-                quiet.count,
-                quiet.streak_beside(run_log::acting_run(&view.records).as_ref()),
-                ui::rel_age(quiet.last.at, now)
-            )
-        )
-    )?;
-    if shows_quiet_last(&view.records, quiet) {
-        return Ok(());
-    }
-    writeln!(out)?;
-    write_quiet_detail(
-        out,
-        &view.name,
-        &view.entry,
-        quiet,
-        "LAST QUIET FIRE",
-        now,
-        ui::prose::Prose::for_stdout(),
-    )
-}
 
 /// `show` for a fired one-shot whose run consumed its row: the run is all there is.
 fn show_in_flight(args: &ShowArgs, root: &Path, in_flight: &InFlightRun) -> Result<()> {
@@ -2270,7 +2927,7 @@ pub(super) fn logs(args: LogsArgs, globals: &GlobalFlags) -> Result<()> {
                 args.name
             )?;
         } else {
-            write_empty_history(&mut out, &args.name, entry)?;
+            write_empty_history(&mut out, &args.name, entry, true)?;
         }
         return Ok(());
     }
@@ -2619,146 +3276,6 @@ fn in_progress_text(in_progress: &InProgress<InFlightRun>, now: Timestamp) -> Op
     }
 }
 
-fn write_show_headline(
-    out: &mut impl Write,
-    name: &str,
-    timing: &schedule::TaskTiming,
-    in_progress: Option<&InProgress<InFlightRun>>,
-    now: Timestamp,
-    entry: &TaskEntry,
-    kind: schedule::TaskKind,
-) -> std::io::Result<()> {
-    let each_worktree = entry.each_worktree;
-    let kind = match kind {
-        schedule::TaskKind::Routine => "routine",
-        schedule::TaskKind::OneOff => "one-off",
-        schedule::TaskKind::WakeUp => "wake-up",
-    };
-    let display_name = rimz::packs::one_line(name);
-    write!(
-        out,
-        "{} · {kind}",
-        ui::paint(ui::palette::header(), &display_name),
-    )?;
-    if let Some(worktree) = list::worktree_name(entry, &entry.run_dir()) {
-        write!(out, " · worktree {worktree}")?;
-    }
-    let trigger = match timing.parsed() {
-        Ok(parsed) => match &parsed.trigger {
-            schedule::Trigger::Condition { .. } => None,
-            schedule::Trigger::Watch(rimz::config::WatchSpec::Command(_)) => {
-                Some("on command exit".to_owned())
-            }
-            _ => Some(parsed.describe()),
-        },
-        Err(_)
-            if matches!(
-                timing.state(),
-                schedule::TaskTimingState::Blocked(refusal)
-                    if refusal.state() == rimz::trust::ItemState::Unreadable
-                        && refusal.requested().is_none()
-            ) =>
-        {
-            Some("unreadable".to_owned())
-        }
-        Err(err) => Some(format!(
-            "invalid: {}",
-            rimz::packs::one_line(&err.to_string())
-        )),
-    };
-    if let Some(trigger) = trigger {
-        write!(
-            out,
-            " · {}",
-            ui::paint(schedule_style(timing.parsed()), &trigger)
-        )?;
-    }
-    if each_worktree {
-        write!(out, " · each worktree")?;
-    }
-    if let Some(running) = in_progress.and_then(|run| in_progress_text(run, now)) {
-        return writeln!(out, " · {}", ui::paint(ui::palette::cool(), &running));
-    }
-    match timing.state() {
-        schedule::TaskTimingState::Blocked(refusal) => write!(
-            out,
-            " · next {}",
-            ui::paint(ui::status::trust_item(refusal.state()), "blocked · trust")
-        )?,
-        schedule::TaskTimingState::Disabled(DisabledReason::NotEnabledHere) => write!(
-            out,
-            " · disabled — enable here with `rimz loop enable {display_name}`",
-        )?,
-        schedule::TaskTimingState::Disabled(DisabledReason::Manual) => write!(
-            out,
-            " · disabled — enable with `rimz loop enable {display_name}`"
-        )?,
-        schedule::TaskTimingState::Disabled(DisabledReason::Strikes(strikes)) => write!(
-            out,
-            " · disabled after {strikes} strikes — enable with `rimz loop enable {display_name}`",
-        )?,
-        schedule::TaskTimingState::Paused(until) => {
-            write!(out, " · paused, resumes {}", pause_until_text(until, now))?
-        }
-        schedule::TaskTimingState::Due(_)
-            if matches!(
-                timing.parsed().map(|parsed| &parsed.trigger),
-                Ok(schedule::Trigger::Condition { .. })
-            ) =>
-        {
-            write!(out, " · due")?;
-        }
-        schedule::TaskTimingState::Upcoming(next) | schedule::TaskTimingState::Due(next) => {
-            write!(out, " · next {}", ui::rel_until(next, now))?;
-        }
-        schedule::TaskTimingState::Listening { .. } => write!(out, " · listening")?,
-        schedule::TaskTimingState::Watching { .. } => write!(out, " · watching")?,
-        schedule::TaskTimingState::Waiting { .. } if !each_worktree => write!(out, " · waiting")?,
-        schedule::TaskTimingState::Unknown { .. } if !each_worktree => write!(out, " · unknown")?,
-        state @ (schedule::TaskTimingState::Holding { .. } | schedule::TaskTimingState::Fired)
-            if !each_worktree =>
-        {
-            write!(out, " · {}", state.condition_label().unwrap_or_default())?
-        }
-        schedule::TaskTimingState::Invalid => write!(out, " · invalid")?,
-        schedule::TaskTimingState::Unarmed if !each_worktree => write!(out, " · unarmed")?,
-        schedule::TaskTimingState::NoOccurrence if !each_worktree => {
-            write!(out, " · no next fire")?
-        }
-        schedule::TaskTimingState::Unarmed | schedule::TaskTimingState::NoOccurrence => {}
-        schedule::TaskTimingState::Waiting { .. }
-        | schedule::TaskTimingState::Unknown { .. }
-        | schedule::TaskTimingState::Holding { .. }
-        | schedule::TaskTimingState::Fired => {}
-    }
-    if !each_worktree && let Some(count) = timing.condition_count() {
-        write!(out, " · {} of {} met", count.met, count.total)?;
-    }
-    writeln!(out)?;
-    Ok(())
-}
-
-fn write_watch_command(out: &mut impl Write, command: &str) -> std::io::Result<()> {
-    use unicode_width::UnicodeWidthStr;
-    let width = ui::terminal_columns(100);
-    let mut column = 2;
-    write!(out, "  ")?;
-    for word in command.split_inclusive(char::is_whitespace) {
-        let word_width = word.width();
-        if column > 2 && column + word_width > width {
-            write!(out, "\n  ")?;
-            column = 2;
-        }
-        write!(out, "{word}")?;
-        column += word_width;
-        if word.ends_with('\n') {
-            write!(out, "  ")?;
-            column = 2;
-        }
-    }
-    writeln!(out)
-}
-
 fn booker_label(store: Option<&rimz::Store>, link: &rimz::agents::LaunchedBy) -> String {
     store
         .and_then(|store| store.runtime_projection(rimz::RuntimeScope::Audit).ok())
@@ -2772,157 +3289,6 @@ fn booker_label(store: Option<&rimz::Store>, link: &rimz::agents::LaunchedBy) ->
                 .map(|agent| rimz::address::named_handle(agent, &peers, true))
         })
         .unwrap_or_else(|| link.agent_id.to_string())
-}
-
-fn write_show_facts(out: &mut impl Write, view: &ShowView) -> std::io::Result<()> {
-    let entry = &view.entry;
-    let source = view.source;
-    let root = entry.resolved_root();
-    let held = view.held.as_ref();
-    let mut kv = ui::KeyVals::new().indent(2);
-    let shape = schedule::TaskShape::compile(&view.name, entry);
-    let unreadable_row = held.is_some_and(|refusal| {
-        refusal.state() == rimz::trust::ItemState::Unreadable && refusal.requested().is_none()
-    });
-    let action_text = shape.action().map_or_else(
-        |error| match error {
-            // A refused row's headline states the refusal, so its action names none.
-            schedule::TaskActionErr::OverlapField { .. } => {
-                format!("<invalid> · {}", rimz::packs::one_line(&error.to_string()))
-            }
-            _ if unreadable_row => "<unreadable>".to_owned(),
-            _ => "<invalid>".to_owned(),
-        },
-        |action| list::action(action.kind(), &action.subject(), Some(entry), view.you),
-    );
-    kv.push("action", ui::cell(action_text));
-    if let Some(label) = entry.label.as_deref() {
-        kv.push("label", ui::cell(label));
-    }
-    kv.push("root", ui::cell(root_with_room(&root, view.room_is_open)));
-    if let Some(dir) = entry.dir.as_deref() {
-        kv.push("dir", ui::cell(display_path(dir)));
-    }
-    kv.push("source", ui::cell(source_detail(source, held, entry)));
-    if let Some(booker) = view.booker.as_deref() {
-        kv.push("booked by", ui::cell(booker));
-    }
-    if let Some(timeout) = entry.timeout.clone() {
-        kv.push(
-            if entry.watch.is_some() || entry.wait_meta.is_some() {
-                "check-in"
-            } else {
-                "timeout"
-            },
-            ui::cell(timeout),
-        );
-    }
-    if let Some(refusal) = held {
-        kv.push(
-            "will not fire",
-            ui::cell(blocked_notice(refusal)).fg(ui::status::trust_item(refusal.state())),
-        );
-    }
-    if let Some(spend) = spend_label(&view.records, &view.now_zoned) {
-        kv.push("spend", ui::cell(spend));
-    }
-    if view.timing.arm_state() == ArmState::Live
-        && view.strike_count > 0
-        && let Some(max) = strikes::threshold(entry)
-    {
-        kv.push(
-            "strikes",
-            ui::cell(format!("{}/{max}", view.strike_count)).fg(ui::palette::muted()),
-        );
-    }
-    kv.render(out)
-}
-
-fn write_runs_table(
-    out: &mut impl Write,
-    rows: &[CollapsedRunRow<'_>],
-    limit: usize,
-    now: Timestamp,
-) -> std::io::Result<()> {
-    let visible_rows = rows.iter().rev().take(limit).collect::<Vec<_>>();
-    if visible_rows.is_empty() {
-        return Ok(());
-    }
-    let heading = if visible_rows.len() < rows.len() {
-        format!(
-            "RECENT RUNS (newest first · {} of {} rows)",
-            visible_rows.len(),
-            rows.len()
-        )
-    } else {
-        "RECENT RUNS (newest first)".to_owned()
-    };
-    writeln!(out)?;
-    writeln!(out, "{}", ui::paint(ui::palette::header(), &heading))?;
-    let mut modes = visible_rows.iter().map(|row| row.key.mode);
-    let first_mode = modes.next().flatten();
-    let show_mode = modes.any(|mode| mode != first_mode);
-    let show_cost = visible_rows.iter().any(|row| row.cost_usd.is_some());
-    let show_tokens = visible_rows
-        .iter()
-        .any(|row| row.input_tokens.is_some() || row.output_tokens.is_some());
-    let show_note = visible_rows.iter().any(|row| row.note(now).is_some());
-    let mut headers = vec!["WHEN"];
-    if show_mode {
-        headers.push("MODE");
-    }
-    headers.extend(["STATUS", "TOOK"]);
-    let cost_column = headers.len();
-    if show_cost {
-        headers.push("COST");
-    }
-    if show_tokens {
-        headers.push("TOKENS");
-    }
-    if show_note {
-        headers.push("NOTE");
-    }
-    let mut table = ui::Table::new(headers).indent(2);
-    if show_cost {
-        table = table.right(&[cost_column]);
-    }
-    for row in visible_rows {
-        let record = row.latest;
-        let mut cells = vec![ui::cell(ui::rel_age(record.at, now))];
-        if show_mode {
-            cells.push(ui::cell(row.key.mode.map_or("-", LoopRunMode::label)).dash());
-        }
-        cells.push(run_status_cell(record, row.count));
-        cells.push(ui::cell(row.took().as_deref().unwrap_or("-")).dash());
-        if show_cost {
-            cells.push(ui::cell(row.cost_usd.map(run_cost).as_deref().unwrap_or("-")).dash());
-        }
-        if show_tokens {
-            cells.push(
-                ui::cell(
-                    token_segments(row.input_tokens, row.output_tokens)
-                        .unwrap_or_else(|| "-".to_owned()),
-                )
-                .dash(),
-            );
-        }
-        if show_note {
-            let mut note = ui::cell(row.note(now).as_deref().unwrap_or("-")).dash();
-            if matches!(
-                record.result,
-                LoopRunResult::ThrottleSkipped | LoopRunResult::LaunchRefused
-            ) {
-                note = note.fg(ui::palette::warn());
-            }
-            cells.push(note);
-        }
-        table.row(cells);
-    }
-    table.render(out)
-}
-
-fn blocked_notice(refusal: &rimz::trust::HeldItemRefusal) -> String {
-    refusal.to_string()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2984,10 +3350,6 @@ impl CheckSkipOutcome {
     }
 }
 
-/// The fields that keep two loop run records in separate rows: records equal on every field
-/// here fold into one block in [`collapsed_run_rows`]. A field `LoopRunRecord` gains that the
-/// view prints joins this key, or two runs that differ only there collapse; when that field
-/// alone should keep LAST RUN visible, it also joins `write_last_run`'s summary-only condition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RunRowKey<'a> {
     mode: Option<LoopRunMode>,
@@ -3108,25 +3470,6 @@ impl<'a> CollapsedRunRow<'a> {
         ))
     }
 
-    fn note(&self, now: Timestamp) -> Option<String> {
-        let mut parts = Vec::new();
-        if self.key.result == LoopRunResult::TakeoverBlocked
-            && let Some(checkout) = self.key.checkout
-        {
-            parts.push(format!(
-                "{} · {} · since {}",
-                checkout.file_name().unwrap_or_default().to_string_lossy(),
-                self.latest.error.as_deref().unwrap_or_default(),
-                ui::rel_age(self.oldest, now)
-            ));
-        } else {
-            parts.extend(self.span_note());
-            parts.extend(record_note(self.latest));
-        }
-        parts.extend(self.fire_notes());
-        (!parts.is_empty()).then(|| parts.join(" · "))
-    }
-
     fn span_note(&self) -> Option<String> {
         (self.count > 1)
             .then(|| ui::folded_span(self.oldest, self.latest.at))
@@ -3148,10 +3491,6 @@ impl<'a> CollapsedRunRow<'a> {
     }
 }
 
-/// Rows for both history views. Lock refusals follow their attributed record. Exact tenure joins
-/// outrank checkout and result. `for_show` merges equal adjacent runs and drops trailing and spent
-/// lock refusals; `loop logs` keeps a block for each.
-/// A lock-holding at-lock record with matched fires keeps its own status, note and record count.
 fn collapsed_run_rows<'a>(
     records: &'a [LoopRunRecord],
     attribution: &[FireAttribution],
@@ -3184,7 +3523,7 @@ fn collapsed_run_rows<'a>(
                 rows.push(Some(row));
                 continue;
             }
-            if for_show || matches!(attribution[index], FireAttribution::Recorded(_)) {
+            if matches!(attribution[index], FireAttribution::Recorded(_)) {
                 continue;
             }
             row.kind = RunRowKind::Trailing;
@@ -3202,7 +3541,9 @@ fn collapsed_run_rows<'a>(
             && let Some(previous) = rows.last_mut().and_then(Option::as_mut).filter(|previous| {
                 previous.key == row.key
                     && previous.kind == row.kind
-                    && (row.kind != RunRowKind::Trailing || previous.latest.holder == record.holder)
+                    && (row.kind != RunRowKind::Trailing
+                        || (previous.latest.holder == record.holder
+                            && (!for_show || previous.latest.blocking_run == record.blocking_run)))
             })
         {
             let older = std::mem::replace(previous, row);
@@ -3212,15 +3553,6 @@ fn collapsed_run_rows<'a>(
         rows.push(Some(row));
     }
     rows.into_iter().flatten().collect()
-}
-
-fn run_status_cell(record: &LoopRunRecord, count: usize) -> ui::Cell {
-    let status = run_status(record);
-    let mut label = format!("{} {}", status.glyph, status.label);
-    if count > 1 || (record.result == LoopRunResult::TakeoverBlocked && record.checkout.is_some()) {
-        label.push_str(&format!(" ×{count}"));
-    }
-    ui::cell(label).fg(status.style)
 }
 
 pub(super) struct RunStatusDisplay {
@@ -3271,61 +3603,6 @@ pub(super) fn run_status(record: &LoopRunRecord) -> RunStatusDisplay {
         label,
         style: mark.style,
     }
-}
-
-fn verdict_line(
-    records: &[LoopRunRecord],
-    quiet: Option<&run_log::QuietFires>,
-    is_running: bool,
-    now: Timestamp,
-) -> Option<(String, anstyle::Style)> {
-    let acting = run_log::with_quiet(run_log::acting_run(records), quiet)?;
-    let healthy = acting.polarity == run_log::RunPolarity::Good;
-    let newest = &acting.record;
-    let status = run_status(newest);
-    let last = if is_running {
-        "last finished run"
-    } else {
-        "last run"
-    };
-    // A run in progress holds a failure back, so the verdict names only the finished run.
-    let word = match (healthy, is_running) {
-        (true, _) => "healthy · ",
-        (false, false) => "failing · ",
-        (false, true) => "",
-    };
-    let mut line = format!(
-        "{} {word}{last} {}, {}",
-        status.glyph,
-        ui::rel_age(newest.at, now),
-        status.label
-    );
-    if let Some(took) = run_duration_label(newest) {
-        line.push_str(&format!(" in {took}"));
-    }
-    let since = acting.since.map(|at| {
-        format!(
-            " since a {} {}",
-            if healthy { "failure" } else { "good run" },
-            ui::rel_age(at, now)
-        )
-    });
-    match (acting.streak, since) {
-        (1, None) => {}
-        (1, Some(since)) => line.push_str(&format!(" · first{since}")),
-        (count, since) => line.push_str(&format!(
-            " · {count} runs in a row{}",
-            since.unwrap_or_default()
-        )),
-    }
-    Some((
-        line,
-        if healthy {
-            ui::palette::good()
-        } else {
-            ui::palette::alarm()
-        },
-    ))
 }
 
 pub(super) fn check_skip_display(record: &LoopRunRecord) -> (&'static str, anstyle::Style) {
@@ -3390,9 +3667,7 @@ pub(super) fn format_duration_ms(ms: u64) -> String {
     }
 }
 
-/// A run's own duration. A watched command's verdict label already states its
-/// elapsed time, so such a record has none to add.
-pub(super) fn run_duration_label(record: &LoopRunRecord) -> Option<String> {
+fn run_duration_label(record: &LoopRunRecord) -> Option<String> {
     record
         .duration_ms
         .filter(|_| record.watch.is_none())
@@ -3417,30 +3692,6 @@ pub(super) fn record_exit(record: &LoopRunRecord) -> Option<String> {
     record.exit_label()
 }
 
-fn record_note(record: &LoopRunRecord) -> Option<String> {
-    let check_failure = check_failure_line(record);
-    let note = record
-        .error
-        .as_deref()
-        .map(first_line)
-        .or(check_failure.as_deref())
-        .or_else(|| record.last_message.as_deref().map(first_line))
-        .or_else(|| record.target.as_deref().map(first_line))
-        .map(|note| truncate_note(note, NOTE_MAX))
-        .filter(|note| !note.is_empty());
-    let queued = record
-        .throttle_wait_ms
-        .map(|waited| format!("queued {}", format_duration_ms(waited)));
-    let notes = [late_note(record), queued, note]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
-    checkout_note(
-        record.checkout.as_deref(),
-        (!notes.is_empty()).then(|| notes.join(" · ")),
-    )
-}
-
 /// `fired 2d 3h late` for a one-shot no clock saw at its instant.
 pub(super) fn late_note(record: &LoopRunRecord) -> Option<String> {
     let late = record.late_ms?;
@@ -3453,17 +3704,6 @@ pub(super) fn late_note(record: &LoopRunRecord) -> Option<String> {
         (days, hours, _) => format!("{days}d {hours}h"),
     };
     Some(format!("fired {label} late"))
-}
-
-fn checkout_note(checkout: Option<&Path>, note: Option<String>) -> Option<String> {
-    let checkout = checkout
-        .and_then(Path::file_name)
-        .map(|name| name.to_string_lossy());
-    match (checkout, note) {
-        (Some(checkout), Some(note)) if !note.is_empty() => Some(format!("{checkout} {note}")),
-        (Some(checkout), _) => Some(checkout.into_owned()),
-        (None, note) => note,
-    }
 }
 
 fn check_failure_line(record: &LoopRunRecord) -> Option<String> {
@@ -3486,27 +3726,8 @@ pub(super) fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or("")
 }
 
-fn truncate_note(text: &str, max: usize) -> String {
-    let mut chars = text.chars();
-    let clipped: String = chars.by_ref().take(max).collect();
-    if chars.next().is_some() && max >= 3 {
-        format!("{}...", clipped.chars().take(max - 3).collect::<String>())
-    } else {
-        clipped
-    }
-}
-
 pub(super) fn record_is_failure(record: &LoopRunRecord) -> bool {
     record.polarity() == Some(run_log::RunPolarity::Failure)
-}
-
-/// The row LAST RUN details: none when the newest conclusive run is a quiet fire, which has no row.
-fn detail_index(records: &[LoopRunRecord], quiet: Option<&run_log::QuietFires>) -> Option<usize> {
-    let acting = run_log::with_quiet(run_log::acting_run(records), quiet)?;
-    if acting.record.result == LoopRunResult::Launched {
-        return None;
-    }
-    records.iter().rposition(|record| record == &acting.record)
 }
 
 pub(super) fn spend_segments(

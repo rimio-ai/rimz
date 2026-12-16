@@ -11219,17 +11219,17 @@ fn a_booking_reads_and_fires_in_the_checkout_it_was_booked_from() {
     };
     for (name, reading) in [
         ("at-root", "✓ merged"),
-        ("at-side", "✗ open"),
-        ("from-pkg", "✗ open"),
-        ("pkg-shell", "✗ open"),
-        ("into-pkg", "✗ open"),
+        ("at-side", "· open"),
+        ("from-pkg", "· open"),
+        ("pkg-shell", "· open"),
+        ("into-pkg", "· open"),
         ("wf-to-root", "✓ merged"),
         ("shell-to-root", "✓ merged"),
-        ("agent-to-root", "✗ open"),
+        ("agent-to-root", "· open"),
     ] {
         let shown = show(name);
         assert!(
-            shown.contains(&format!("\n  pr=merged   {reading}\n")),
+            shown.contains(&format!("\n    pr=merged   {reading}\n")),
             "{name}: {shown}"
         );
     }
@@ -12798,6 +12798,13 @@ fn tasks_full_condition_schedule_next_fire_matches_loop_show() {
         .expect("loop tick");
     assert!(tick.status.success(), "{tick:?}");
 
+    crate::common::room::seed_sidebar_heartbeat(
+        &env.runtime_paths(),
+        rimz::ids::MuxName::Zellij,
+        &env.resolve_workspace(&env.project_root).session_name,
+        "tasks-full",
+    );
+
     // Flip the board so the armed condition is met: `rimz loop show` reports `due`.
     std::fs::write(&board, "Stage: Done\n").unwrap();
     let show = env
@@ -12836,7 +12843,7 @@ fn tasks_full_condition_schedule_next_fire_matches_loop_show() {
     assert!(show_waiting.status.success(), "{show_waiting:?}");
     let show_waiting_text = String::from_utf8_lossy(&show_waiting.stdout);
     assert!(
-        show_waiting_text.contains(" · waiting"),
+        show_waiting_text.contains(" · ○ waiting"),
         "expected loop show headline to report waiting:\n{show_waiting_text}"
     );
 

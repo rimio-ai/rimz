@@ -1262,6 +1262,8 @@ fn workflow_run_json_includes_only_nonempty_detail() {
         live: true,
         target: None,
         command: None,
+        child: false,
+        duration_ms: None,
     };
     assert_eq!(
         serde_json::to_value(&row).unwrap()["detail"],

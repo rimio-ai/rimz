@@ -3949,13 +3949,10 @@ fn a_watch_cancelled_before_its_check_in_sends_none() {
     register_calling_agent(&env);
     let name = arm_false_watch(&env);
     let shown = wait_ok(&env, &["loop", "show", &name]);
-    let labels: Vec<_> = shown
-        .lines()
-        .filter_map(|line| line.split_whitespace().next())
-        .map(|label| label.trim_end_matches(':'))
-        .filter(|label| ["check-in", "timeout"].contains(label))
-        .collect();
-    assert_eq!(labels, ["check-in"], "{shown}");
+    assert!(
+        shown.contains("· check-in ") && !shown.contains("timeout"),
+        "{shown}"
+    );
     wait_ok(&env, &["watch", "cancel", &name]);
     std::thread::sleep(std::time::Duration::from_millis(1100));
     wait_ok(&env, &["loop", "tick"]);

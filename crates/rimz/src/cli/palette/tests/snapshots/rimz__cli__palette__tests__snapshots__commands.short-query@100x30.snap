@@ -3,7 +3,7 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
- > st█                                                                                          122
+ > st█                                                                                          123
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
 ▶ stats --window week  Spend, token activity, and agent…  │ stats
   stats                Spend, token activity, and agent…  │ Spend, token activity, and agent and
@@ -21,6 +21,7 @@ expression: buffer_text(&buffer)
   teams record …       Append a stamped entry to the bo…  │
   loop timer install   Install and start the one-minute…  │
   workflow list        …the runs still going across roo…  │
+  loop show …          …one task's status, schedule, ca…  │
   loop rename …        …in the store that owns it         │
   list                 …running, or stopped within 24h    │
   workflow show …      …of its steps                      │
@@ -28,7 +29,6 @@ expression: buffer_text(&buffer)
   workflow wait …      …for a step of one to wait on th…  │
   pane list            …each, its status, command, and …  │
   Keymap               rimz · default                     │
-  web url              …URL without starting the daemon   │
-  workflow try …       …by hand, starting nothing        ↓│
+  web url              …URL without starting the daemon  ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
  $ rimz stats --window week                      ⏎ show output  ⇥ arguments  esc for j/k  ^x forget
