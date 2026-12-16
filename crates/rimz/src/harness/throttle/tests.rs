@@ -8,11 +8,12 @@ use super::*;
 use crate::pane::{RuntimeOwner, RuntimeOwnerKind};
 
 type SleepHook = Box<dyn FnMut(&FakeHost) + Send>;
+type HostHook = Box<dyn FnOnce(&FakeHost) + Send>;
 
 /// A machine the test scripts: a queue in a tempdir, a clock that only
 /// `sleep` moves, and readings the sleep hook may change as time passes.
-struct FakeHost {
-    dir: tempfile::TempDir,
+pub(super) struct FakeHost {
+    pub(super) dir: tempfile::TempDir,
     clock: AtomicU64,
     owner: Mutex<Owner>,
     dead: Mutex<Vec<u32>>,
@@ -22,13 +23,18 @@ struct FakeHost {
     memory: Mutex<Result<u64, String>>,
     disk: Mutex<u64>,
     disk_reads: Mutex<Vec<PathBuf>>,
-    rooms: Mutex<BTreeMap<String, Result<Vec<AgentState>, String>>>,
-    agent_reads: AtomicUsize,
+    pub(super) rooms: Mutex<BTreeMap<String, Result<Vec<AgentState>, String>>>,
+    pub(super) audit_rooms: Mutex<BTreeMap<String, Result<Vec<AgentState>, String>>>,
+    pub(super) agent_reads: AtomicUsize,
+    pub(super) audit_reads: AtomicUsize,
     on_sleep: Mutex<Option<SleepHook>>,
+    on_reservations_dir: Mutex<Option<HostHook>>,
+    on_after_agents: Mutex<Option<HostHook>>,
+    on_before_audit: Mutex<Option<HostHook>>,
 }
 
 impl FakeHost {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             dir: tempfile::tempdir().expect("tempdir"),
             clock: AtomicU64::new(1_000_000),
@@ -47,8 +53,13 @@ impl FakeHost {
             disk: Mutex::new(u64::MAX),
             disk_reads: Mutex::new(Vec::new()),
             rooms: Mutex::new(BTreeMap::new()),
+            audit_rooms: Mutex::new(BTreeMap::new()),
             agent_reads: AtomicUsize::new(0),
+            audit_reads: AtomicUsize::new(0),
             on_sleep: Mutex::new(None),
+            on_reservations_dir: Mutex::new(None),
+            on_after_agents: Mutex::new(None),
+            on_before_audit: Mutex::new(None),
         })
     }
 
@@ -81,8 +92,12 @@ impl FakeHost {
     }
 
     /// Become another process, as a second `rimz loop run` would be.
-    fn become_owner(&self, pid: u32) {
+    pub(super) fn become_owner(&self, pid: u32) {
         self.owner.lock().unwrap().pid = pid;
+    }
+
+    pub(super) fn set_owner(&self, pid: u32, start: Option<String>) {
+        *self.owner.lock().unwrap() = Owner { pid, start };
     }
 
     /// Move the clock and run the sleep hook, as time passing between fires.
@@ -96,23 +111,42 @@ impl FakeHost {
         }
     }
 
-    fn kill(&self, pid: u32) {
+    pub(super) fn kill(&self, pid: u32) {
         self.dead.lock().unwrap().push(pid);
     }
 
-    fn mark_foreign(&self, pid: u32) {
+    pub(super) fn mark_foreign(&self, pid: u32) {
         self.foreign.lock().unwrap().push(pid);
     }
 
-    fn set_allows_maintenance(&self, allowed: bool) {
+    pub(super) fn set_allows_maintenance(&self, allowed: bool) {
         self.allows_maintenance.store(allowed, Ordering::SeqCst);
     }
 
-    fn set_agents(&self, workspace: &WorkspaceId, agents: Vec<AgentState>) {
+    pub(super) fn set_agents(&self, workspace: &WorkspaceId, agents: Vec<AgentState>) {
         self.rooms
             .lock()
             .unwrap()
             .insert(workspace.to_string(), Ok(agents));
+    }
+
+    pub(super) fn set_audit_agents(&self, workspace: &WorkspaceId, agents: Vec<AgentState>) {
+        self.audit_rooms
+            .lock()
+            .unwrap()
+            .insert(workspace.to_string(), Ok(agents));
+    }
+
+    pub(super) fn on_reservations_dir(&self, hook: impl FnOnce(&FakeHost) + Send + 'static) {
+        *self.on_reservations_dir.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    pub(super) fn on_after_agents(&self, hook: impl FnOnce(&FakeHost) + Send + 'static) {
+        *self.on_after_agents.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    pub(super) fn on_before_audit(&self, hook: impl FnOnce(&FakeHost) + Send + 'static) {
+        *self.on_before_audit.lock().unwrap() = Some(Box::new(hook));
     }
 }
 
@@ -131,6 +165,13 @@ impl Host for FakeHost {
 
     fn queue_lock(&self) -> PathBuf {
         self.dir.path().join("queue.lock")
+    }
+
+    fn launch_reservations_dir(&self) -> PathBuf {
+        if let Some(hook) = self.on_reservations_dir.lock().unwrap().take() {
+            hook(self);
+        }
+        self.dir.path().join("launch-reservations")
     }
 
     fn owner(&self) -> Owner {
@@ -178,12 +219,43 @@ impl Host for FakeHost {
 
     fn agents(&self, workspace: &WorkspaceId) -> Result<Vec<AgentState>, String> {
         self.agent_reads.fetch_add(1, Ordering::SeqCst);
-        self.rooms
+        let result = self
+            .rooms
             .lock()
             .unwrap()
             .get(&workspace.to_string())
             .cloned()
-            .unwrap_or_else(|| Ok(Vec::new()))
+            .unwrap_or_else(|| Ok(Vec::new()));
+        if let Some(hook) = self.on_after_agents.lock().unwrap().take() {
+            hook(self);
+        }
+        result
+    }
+
+    fn audit_agents(
+        &self,
+        workspace: &WorkspaceId,
+        seat_ids: &HashSet<AgentSessionId>,
+    ) -> Result<Vec<AgentState>, String> {
+        if let Some(hook) = self.on_before_audit.lock().unwrap().take() {
+            hook(self);
+        }
+        self.audit_reads.fetch_add(1, Ordering::SeqCst);
+        let key = workspace.to_string();
+        let rows = if let Some(entry) = self.audit_rooms.lock().unwrap().get(&key).cloned() {
+            entry?
+        } else {
+            self.rooms
+                .lock()
+                .unwrap()
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| Ok(Vec::new()))?
+        };
+        Ok(rows
+            .into_iter()
+            .filter(|agent| agent.identity_ids().any(|id| seat_ids.contains(id)))
+            .collect())
     }
 }
 
@@ -218,7 +290,7 @@ fn ticket_scopes_preserve_legacy_machine_turns_and_read_limited_turns() {
     );
 }
 
-fn workspace() -> WorkspaceId {
+pub(super) fn workspace() -> WorkspaceId {
     WorkspaceId::from_project_root(Path::new("/repo"))
 }
 
@@ -239,7 +311,7 @@ fn run(task: &str) -> Run {
     }
 }
 
-fn agent(id: &str, status: AgentStatus) -> AgentState {
+pub(super) fn agent(id: &str, status: AgentStatus) -> AgentState {
     AgentState {
         status,
         name: Some(id.to_owned()),

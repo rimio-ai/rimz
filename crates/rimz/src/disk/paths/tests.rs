@@ -1881,3 +1881,11 @@ fn palette_socket_path_is_keyed_by_pane_and_within_socket_budget() {
     assert_ne!(sock_a, sock_tmux);
     assert!(crate::sock::validate_socket_path(&sock_a).is_ok());
 }
+
+#[test]
+fn launch_reservations_dir_lives_at_home_root() {
+    assert_eq!(
+        launch_reservations_dir(),
+        rimz_home().join("launch-reservations")
+    );
+}

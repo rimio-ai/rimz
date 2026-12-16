@@ -245,7 +245,7 @@ allowed-dependencies = [
     "sock",
     "utils",
 ]
-surface-budget = 367
+surface-budget = 368
 
 [[module]]
 path = "crates/rimz/src/packs"
@@ -258,7 +258,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1571
+surface-budget = 1577
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -1102,7 +1102,7 @@ allowed-dependencies = [
     "workspace",
     "worktree",
 ]
-surface-budget = 14
+surface-budget = 20
 
 [[module]]
 path = "crates/rimz/src/harness/when"
