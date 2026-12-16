@@ -15,6 +15,13 @@ fn task(root: &Path) -> TaskEntry {
     }
 }
 
+fn cron_away_from_now() -> String {
+    let hour = Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .hour();
+    format!("0 {} * * *", (hour + 12) % 24)
+}
+
 fn config(env: &Env, tasks: BTreeMap<String, TaskEntry>) {
     write_loop_config(
         env,
@@ -1396,7 +1403,13 @@ fn other_room_hints_act_on_that_room() {
                     ..task(&other)
                 },
             ),
-            ("failed".into(), task(&other)),
+            (
+                "failed".into(),
+                TaskEntry {
+                    cron: Some(cron_away_from_now()),
+                    ..task(&other)
+                },
+            ),
         ])))
         .unwrap(),
     )
@@ -1530,7 +1543,11 @@ fn show_uses_the_selected_tasks_room_history() {
     let env = Env::new();
     let other = env.home_root.join("other");
     std::fs::create_dir(&other).unwrap();
-    config(&env, BTreeMap::from([("remote".into(), task(&other))]));
+    let remote = TaskEntry {
+        cron: Some(cron_away_from_now()),
+        ..task(&other)
+    };
+    config(&env, BTreeMap::from([("remote".into(), remote)]));
     write_loop_run_records(
         &env,
         &[
@@ -2151,10 +2168,7 @@ fn timer_fixture(code: i32, units: bool) -> (Env, PathBuf, PathBuf) {
     );
     write_loop_fire_state(
         &env,
-        BTreeMap::from([(
-            "nightly".to_owned(),
-            Timestamp::now() - SignedDuration::from_mins(10),
-        )]),
+        BTreeMap::from([("nightly".to_owned(), Timestamp::now())]),
     );
     let shims = env.home_root.join("timer-shims");
     let log = env.home_root.join("systemctl.log");
@@ -2323,12 +2337,7 @@ fn every_cause_reads_alike_in_list_and_reader() {
         (name.to_owned(), root)
     })
     .collect::<BTreeMap<_, _>>();
-    let safe_hour = (Timestamp::now()
-        .to_zoned_datetime(jiff::tz::TimeZone::system())
-        .hour()
-        + 12)
-        % 24;
-    let safe_cron = format!("0 {safe_hour} * * *");
+    let safe_cron = cron_away_from_now();
     let mut runs = Vec::new();
     for (name, root) in &rooms {
         let state = env.state_path_for(root);
@@ -2674,11 +2683,15 @@ fn show_logs_and_watch_read_a_lock_free_run_as_list_does() {
     env.record(&root);
     seed_loop_watch_room(&env);
     let names = ["retry", "first", "first-wait", "sibling"];
+    let entry = TaskEntry {
+        cron: Some(cron_away_from_now()),
+        ..task(&root)
+    };
     config(
         &env,
         names
             .into_iter()
-            .map(|name| (name.to_owned(), task(&root)))
+            .map(|name| (name.to_owned(), entry.clone()))
             .collect(),
     );
     let minutes_ago = |minutes| Timestamp::now() - SignedDuration::from_mins(minutes);
