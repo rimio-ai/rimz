@@ -55,7 +55,7 @@ class FakeRimz:
 
     def __init__(self, root, roster=(), refusal=None):
         self.root, self.roster, self.refusal, self.calls = root, list(roster), refusal, []
-        self.skills = {"coder": ["commit", "fix-ci"], "reviewer": ["pr"]}
+        self.skills = {"coder": ["commit", "ci"], "reviewer": ["pr"]}
         self.stop_refusal = None
 
     def __call__(self, *args):
@@ -430,9 +430,9 @@ class CheckoutFixture(unittest.TestCase):
         self.assertTrue((self.root / ".git" / "rimz-dependabot-repair.lock").is_file())
 
     def test_missing_seat_skills_refuse_before_publish_or_launch(self):
-        for role, available, missing in (("coder", ["commit"], "fix-ci"), ("reviewer", [], "pr")):
+        for role, available, missing in (("coder", ["commit"], "ci"), ("reviewer", [], "pr")):
             with self.subTest(role=role):
-                self.rimz.skills = {"coder": ["commit", "fix-ci"], "reviewer": ["pr"]}
+                self.rimz.skills = {"coder": ["commit", "ci"], "reviewer": ["pr"]}
                 self.rimz.skills[role] = available
                 with self.planned(), patch.object(repair, "launch") as launch, \
                      patch.object(repair, "open_checkout", side_effect=AssertionError("missing seat skills must refuse before publishing")), \

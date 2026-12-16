@@ -16,7 +16,7 @@ Reclaim tries one unforced `rimz worktree remove <branch>` per repair checkout, 
 
 An empty batch branch has its tip already in `origin/<default_base>`, no worktree, and no open PR head. It is deleted on origin with `git push --force-with-lease=refs/heads/<branch>:<tip> origin :refs/heads/<branch>`, or locally with `git branch -D`; each deletion prints a `pruned_batch_branch` line. A team that stops without writing therefore leaves nothing behind for the next plan. `plan` never locks, prunes, reclaims, or calls RimZ.
 
-When the plan calls for repair, the coordinator first checks the seats' callable skills: `rimz agents explain spot.coder --json` must admit `commit` and `fix-ci`, and `spot.reviewer` must admit `pr`. A missing skill refuses the fire before publishing a branch, naming the role, skills, and fix. No callable-skills list means native discovery and is admitted. Then checkout creation proceeds in this order:
+When the plan calls for repair, the coordinator first checks the seats' callable skills: `rimz agents explain spot.coder --json` must admit `commit` and `ci`, and `spot.reviewer` must admit `pr`. A missing skill refuses the fire before publishing a branch, naming the role, skills, and fix. No callable-skills list means native discovery and is admitted. Then checkout creation proceeds in this order:
 
 1. A tree still on the planned branch after a refusal other than `is in use by` needs human inspection. Stop with its path and branch: push the work, or discard it with `rimz worktree remove <branch> --force`. Never relaunch into a previous cohort's tree.
 2. When `origin/<branch>` does not exist, publish it at the default base: `git push origin origin/<default_base>:refs/heads/<branch>`, then `git fetch origin <branch>`.

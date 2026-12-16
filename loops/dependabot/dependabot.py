@@ -18,7 +18,7 @@ TASK_DIR = Path(__file__).resolve().parent
 ROOT = TASK_DIR.parents[1]
 PREFIX = "deps/repair-"
 MARKER = "rimz-dependabot-repair:v1 sources="
-SEAT_SKILLS = {"coder": ("commit", "fix-ci"), "reviewer": ("pr",)}
+SEAT_SKILLS = {"coder": ("commit", "ci"), "reviewer": ("pr",)}
 
 
 def command(*args, root=None):
