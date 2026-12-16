@@ -149,6 +149,7 @@ max-parallel-agents = 1
 
 [agents]
 placement = "pane"
+auto-approve-delay = "3m"
 
 [nonsense]
 x = 1
@@ -157,6 +158,7 @@ x = 1
     assert_eq!(
         found,
         vec![
+            machine_only("agents.auto-approve-delay"),
             machine_only("agents.placement"),
             machine_only("keys"),
             unknown("nonsense"),

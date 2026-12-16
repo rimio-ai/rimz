@@ -65,7 +65,7 @@ pub use accounts::{
     AccountBudgetConfigError, AccountCap, AccountCapacityOverrides, AccountHistory, AccountsConfig,
     NamedAccount,
 };
-use agents::{AgentsConfig, SubagentProfilesConfig, split_repo_profile};
+use agents::{AgentsConfig, AutoApproveDelayLoadErr, SubagentProfilesConfig, split_repo_profile};
 pub use agents::{
     CommandsConfig, DONE_STAGE, FlipCompact, HibernateConfig, HibernateScheduleErr, Isolation,
     LaunchPlacement, Profile, ProfilesConfig, PromptSource, RoleBinding, Schedule, SubagentsConfig,
@@ -1207,6 +1207,14 @@ impl MachineConfig {
 
     pub(crate) fn load_time_zone_lenient() -> jiff::tz::TimeZone {
         resolve_time_zone(read_core_lenient(&Self::config_path()).timezone.as_deref())
+    }
+
+    pub fn load_auto_approve_delay() -> std::result::Result<Duration, AutoApproveDelayLoadErr> {
+        let config = Self::load_lenient();
+        config
+            .require_readable_core("auto-approve")
+            .map_err(Box::new)?;
+        Ok(config.agents.auto_approve_delay()?)
     }
 
     pub fn definition_failure_for(&self, name: &str) -> Option<String> {
