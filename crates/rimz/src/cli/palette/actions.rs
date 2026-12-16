@@ -6,7 +6,7 @@ use rimz::address::closed::{ClosedBlock, Reopen};
 use rimz::agents::AgentState;
 use rimz::config::{MachineConfig, effective};
 use rimz::harness::spec::resolve_team;
-use rimz::ids::Lane;
+use rimz::ids::{AskId, Lane};
 use rimz::store::snapshot::{SidebarRow, SidebarSnapshot, SidebarWorktreeGroup};
 use rimz::utils::path::normalize_path_lexical;
 
@@ -306,6 +306,7 @@ pub(super) enum TargetActionKind {
     NewAgentHere,
     Continue,
     Reopen,
+    AskPlan,
     Show,
     Logs,
     Compact,
@@ -319,6 +320,7 @@ pub(super) enum CardActionInvoke {
     SeedNew(CardPlace),
     ContinueTeam(PendingLaunch),
     RunAction(Action),
+    ShowAskPlan { agent_id: String, ask_id: AskId },
     Muted(String),
 }
 
@@ -878,6 +880,34 @@ pub(super) fn target_actions(
                         &card.place,
                         team_load,
                     ));
+                }
+                if let Some(ask_id) = card.plan_ask_id.clone() {
+                    actions.push(TargetAction {
+                        kind: TargetActionKind::AskPlan,
+                        in_actions: true,
+                        label: "Plan".to_owned(),
+                        right: "full plan".to_owned(),
+                        muted: false,
+                        footer_hint: Some("show plan"),
+                        for_label: None,
+                        for_muted_suffix: None,
+                        invoke: CardActionInvoke::ShowAskPlan {
+                            agent_id: card.id.clone(),
+                            ask_id,
+                        },
+                        footer_command: FooterCommand {
+                            text: format!("shows {}'s full plan here", card.label),
+                            prompt: None,
+                            muted_suffix: None,
+                            enabled: false,
+                        },
+                        details_title: "Plan".to_owned(),
+                        details_body: format!(
+                            "Shows {}'s full plan from the transcript here; esc returns to the actions.",
+                            card.label
+                        ),
+                        details_warn: None,
+                    });
                 }
                 actions.push(command_target_action(
                     TargetActionKind::Show,

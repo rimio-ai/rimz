@@ -170,6 +170,7 @@ fn cards() -> Vec<Candidate> {
             registered_at: None,
             context_percent: None,
             resumable: true,
+            plan_ask_id: None,
         })
         .collect()
 }
@@ -5676,6 +5677,7 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
             registered_at: None,
             context_percent: None,
             resumable: agent,
+            plan_ask_id: None,
         }
     };
     state.refresh(
@@ -6421,6 +6423,7 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
             registered_at: None,
             context_percent: None,
             resumable: true,
+            plan_ask_id: None,
         }],
         true,
     );
@@ -6545,6 +6548,7 @@ fn repeat_retry_keeps_channel_record_verbatim_from_unmanaged_opener() {
             registered_at: None,
             context_percent: None,
             resumable: true,
+            plan_ask_id: None,
         }],
         true,
     );
@@ -6684,6 +6688,7 @@ fn repeat_retry_keeps_root_record_when_opener_card_lands_after_prepare_repeat() 
         registered_at: None,
         context_percent: None,
         resumable: true,
+        plan_ask_id: None,
     };
 
     let recorded_plain: Vec<String> = ["agents", "launch", "brainstormer"]
@@ -6859,6 +6864,7 @@ fn repeat_pin_drops_on_query_edit_and_row_move_returning_to_normal_resolution() 
                 registered_at: None,
                 context_percent: None,
                 resumable: true,
+                plan_ask_id: None,
             }],
             true,
         );
@@ -7741,6 +7747,7 @@ fn root_lane_cards_and_reserved_root_name_follow_trunk_rename() {
             registered_at: None,
             context_percent: None,
             resumable: true,
+            plan_ask_id: None,
         };
 
     let mut with_named_trees = setup();
@@ -9906,6 +9913,7 @@ fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
         registered_at: None,
         context_percent: None,
         resumable: true,
+        plan_ask_id: None,
     }];
     let changed = state.refresh(same_cards.clone(), true);
     assert!(changed);
@@ -11457,6 +11465,7 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
                 registered_at: None,
                 context_percent: None,
                 resumable: true,
+                plan_ask_id: None,
             }],
             true,
         );
@@ -17524,6 +17533,7 @@ fn actions_test_card(
         registered_at: None,
         context_percent: None,
         resumable: true,
+        plan_ask_id: None,
     }
 }
 
@@ -20871,6 +20881,7 @@ fn team_cohort_card(pane_num: u32, team: &str, lane: &str, role: &str) -> Candid
         registered_at: None,
         context_percent: None,
         resumable: true,
+        plan_ask_id: None,
     }
 }
 
@@ -27874,6 +27885,7 @@ fn closed_test_live_card(
         registered_at: None,
         context_percent: None,
         resumable: true,
+        plan_ask_id: None,
     }
 }
 
@@ -39046,4 +39058,734 @@ fn m5_digest_capped_output_stream_preserves_scroll_without_resanitizing() {
         wrapped.scroll.offset, 0,
         "full ring eviction when follow is off must reset scroll to top marker"
     );
+}
+
+#[test]
+fn ask_plan_action_listed_only_for_waiting_cards_with_plan_excerpt_and_excluded_from_for() {
+    use rimz::agents::{AskKind, OpenAsk};
+    use rimz::ids::{AgentKind, AskId};
+    use rimz::store::snapshot::SidebarWorktreeKind;
+
+    let now = fixtures::fixture_now();
+    let ask_at = now - jiff::SignedDuration::from_secs(90);
+    let root = PathBuf::from("/tmp/rimz-ask-plan-test");
+
+    let parent_plan_id = AskId::parse("ask_0000000000000001").unwrap();
+    let child_plan_id = AskId::parse("ask_0000000000000002").unwrap();
+    let no_body_plan_id = AskId::parse("ask_0000000000000003").unwrap();
+    let perm_id = AskId::parse("ask_0000000000000004").unwrap();
+    let question_id = AskId::parse("ask_0000000000000005").unwrap();
+
+    let (_, mut child_agent) = inbox_agent_row(
+        "child-plan",
+        21,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        ask_at,
+        AgentCard::default(),
+    );
+    child_agent.parent_agent_id = Some("with-plan".into());
+    child_agent.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+    child_agent.launch_depth = Some(1);
+    child_agent.waiting_since = Some(ask_at);
+    child_agent.open_ask = Some(OpenAsk {
+        id: child_plan_id.clone(),
+        kind: AskKind::PlanApproval,
+        detail: Some("Requesting plan approval:".to_owned()),
+        extra_questions: 0,
+        native_key: None,
+        granted_mode: None,
+        since: ask_at,
+        permission_tool: None,
+        plan_excerpt: Some("# Child Plan: update sidebar tests".to_owned()),
+    });
+
+    let child_sub = SidebarSubAgent {
+        id: "child-plan".to_owned(),
+        kind: AgentKind::new_unchecked("claude"),
+        pane: Some(pane(21)),
+        prior_turn: false,
+        reopenable: false,
+        name: "child-plan".to_owned(),
+        petname: Some("child-plan".to_owned()),
+        provider_native: false,
+        status: AgentStatus::Waiting,
+        stalled: false,
+        compacting: false,
+        phase: rimz::agents::TurnPhase::Idle,
+        turn_error_label: None,
+        task: None,
+        first_prompt: None,
+        profile: None,
+        lane: None,
+        model: None,
+        fast: false,
+        effort: None,
+        description: None,
+        tokens: None,
+        context_window: None,
+        compaction_count: 0,
+        cost_usd: None,
+        elapsed_secs: None,
+        started_at: None,
+        finished_at: None,
+        rested_at: None,
+        last_activity: ask_at,
+        quiet_since: None,
+        registered_at: None,
+    };
+
+    let (with_plan_row, mut with_plan_agent) = inbox_agent_row(
+        "with-plan",
+        10,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        ask_at,
+        AgentCard {
+            ask_detail: Some("Requesting plan approval:".to_owned()),
+            plan_excerpt: Some("# Plan: Add Plan card action in palette".to_owned()),
+            sub_agents: vec![child_sub],
+            ..Default::default()
+        },
+    );
+    with_plan_agent.waiting_since = Some(ask_at);
+    with_plan_agent.open_ask = Some(OpenAsk {
+        id: parent_plan_id.clone(),
+        kind: AskKind::PlanApproval,
+        detail: Some("Requesting plan approval:".to_owned()),
+        extra_questions: 0,
+        native_key: None,
+        granted_mode: None,
+        since: ask_at,
+        permission_tool: None,
+        plan_excerpt: Some("# Plan: Add Plan card action in palette".to_owned()),
+    });
+
+    let (no_body_row, mut no_body_agent) = inbox_agent_row(
+        "no-plan-body",
+        11,
+        "grok",
+        AgentStatus::Waiting,
+        false,
+        ask_at,
+        AgentCard {
+            ask_detail: Some("Requesting plan approval:".to_owned()),
+            ..Default::default()
+        },
+    );
+    no_body_agent.waiting_since = Some(ask_at);
+    no_body_agent.open_ask = Some(OpenAsk {
+        id: no_body_plan_id,
+        kind: AskKind::PlanApproval,
+        detail: Some("Requesting plan approval:".to_owned()),
+        extra_questions: 0,
+        native_key: None,
+        granted_mode: None,
+        since: ask_at,
+        permission_tool: None,
+        plan_excerpt: None,
+    });
+
+    let (perm_row, mut perm_agent) = inbox_agent_row(
+        "perm-wait",
+        12,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        ask_at,
+        AgentCard {
+            ask_detail: Some("Run Bash: cargo test".to_owned()),
+            ..Default::default()
+        },
+    );
+    perm_agent.waiting_since = Some(ask_at);
+    perm_agent.open_ask = Some(OpenAsk {
+        id: perm_id,
+        kind: AskKind::Permission,
+        detail: Some("Run Bash: cargo test".to_owned()),
+        extra_questions: 0,
+        native_key: None,
+        granted_mode: None,
+        since: ask_at,
+        permission_tool: None,
+        plan_excerpt: None,
+    });
+
+    let (question_row, mut question_agent) = inbox_agent_row(
+        "question-wait",
+        13,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        ask_at,
+        AgentCard {
+            ask_detail: Some("Which branch?".to_owned()),
+            ..Default::default()
+        },
+    );
+    question_agent.waiting_since = Some(ask_at);
+    question_agent.open_ask = Some(OpenAsk {
+        id: question_id,
+        kind: AskKind::Question,
+        detail: Some("Which branch?".to_owned()),
+        extra_questions: 0,
+        native_key: None,
+        granted_mode: None,
+        since: ask_at,
+        permission_tool: None,
+        plan_excerpt: None,
+    });
+
+    let (running_row, running_agent) = inbox_agent_row(
+        "running-card",
+        14,
+        "claude",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            description: Some("refactoring store".to_owned()),
+            ..Default::default()
+        },
+    );
+
+    let group = inbox_group(
+        "root",
+        "root",
+        Some("main"),
+        SidebarWorktreeKind::Root,
+        true,
+        vec![
+            with_plan_row,
+            no_body_row,
+            perm_row,
+            question_row,
+            running_row,
+        ],
+    );
+    let snap = inbox_snapshot(
+        root,
+        std::collections::BTreeMap::new(),
+        vec![
+            with_plan_agent,
+            child_agent,
+            no_body_agent,
+            perm_agent,
+            question_agent,
+            running_agent,
+        ],
+        vec![group],
+        now,
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+
+    let select_by_id = |st: &mut PaletteState, id: &str| {
+        let pos = st
+            .entries()
+            .iter()
+            .position(|entry| entry.id == id)
+            .unwrap_or_else(|| panic!("expected entry for {id}"));
+        while st.selected < pos {
+            st.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+        }
+        while st.selected > pos {
+            st.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+        }
+        assert_eq!(st.selected, pos);
+    };
+
+    select_by_id(&mut state, "with-plan");
+    let details_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        details_frame.contains("# Plan: Add Plan card action in")
+            && details_frame.contains("  palette"),
+        "Agents details pane must display the bounded plan excerpt:\n{details_frame}"
+    );
+    assert!(
+        !details_frame.contains("Requesting plan approval:"),
+        "Agents details pane must prefer plan excerpt over generic preamble:\n{details_frame}"
+    );
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let actions = state.card_actions().expect("card actions open");
+    let kinds: Vec<TargetActionKind> = actions.rows().into_iter().map(|r| r.kind).collect();
+    let plan_pos = kinds
+        .iter()
+        .position(|k| *k == TargetActionKind::AskPlan)
+        .expect("waiting card with plan excerpt must list Plan action");
+    let show_pos = kinds
+        .iter()
+        .position(|k| *k == TargetActionKind::Show)
+        .expect("Show action present");
+    assert_eq!(plan_pos + 1, show_pos, "Plan should sit right before Show");
+    assert_eq!(actions.rows()[plan_pos].label, "Plan");
+    assert_eq!(actions.rows()[plan_pos].right, "full plan");
+
+    state.card_actions_mut().expect("actions").selected = plan_pos;
+    let actions_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        actions_frame.contains("show plan")
+            && actions_frame.contains("full plan from")
+            && actions_frame.contains("transcript"),
+        "Plan action details and footer hint must render in ACTIONS:\n{actions_frame}"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::ShowAskPlan {
+            agent_id: "with-plan".to_owned(),
+            ask_id: parent_plan_id,
+        }
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    select_by_id(&mut state, "child-plan");
+    let child_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        child_frame.contains("# Child Plan: update sidebar") && child_frame.contains("tests"),
+        "pane-backed child plan card must show bounded plan excerpt in details:\n{child_frame}"
+    );
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let child_plan_pos = state
+        .card_actions()
+        .expect("child actions")
+        .rows()
+        .iter()
+        .position(|r| r.kind == TargetActionKind::AskPlan)
+        .expect("pane-backed child with plan excerpt must list Plan action");
+    state.card_actions_mut().expect("actions").selected = child_plan_pos;
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::ShowAskPlan {
+            agent_id: "child-plan".to_owned(),
+            ask_id: child_plan_id,
+        }
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    for non_plan_id in ["no-plan-body", "perm-wait", "question-wait", "running-card"] {
+        select_by_id(&mut state, non_plan_id);
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        let rows = state.card_actions().expect("actions").rows();
+        assert!(
+            rows.iter().all(|r| r.kind != TargetActionKind::AskPlan),
+            "{non_plan_id} must not list Plan action: {rows:?}"
+        );
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    }
+
+    select_by_id(&mut state, "with-plan");
+    state.set_query(">".to_owned());
+    let for_entries: Vec<String> = state
+        .entries()
+        .into_iter()
+        .filter(|e| e.group == Some(super::commands::CommandGroup::Target))
+        .map(|e| e.label)
+        .collect();
+    assert!(
+        for_entries
+            .iter()
+            .all(|label| label != "Plan" && label != "plan"),
+        "Plan action must not appear in > Commands FOR section: {for_entries:?}"
+    );
+}
+
+#[test]
+fn ask_plan_action_loads_exact_ask_id_into_scrollable_output_viewer_and_returns_to_actions() {
+    use rimz::agents::{AskKind, OpenAsk};
+    use rimz::ids::{AgentKind, AskId, WorkspaceId};
+    use rimz::store::snapshot::SidebarWorktreeKind;
+    use rimz::transcript::{AskQuestion, TranscriptEntry, TranscriptKind, append};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let paths =
+        rimz::StatePaths::under(WorkspaceId::from_project_root(tmp.path()), tmp.path()).unwrap();
+    let now = jiff::Timestamp::now();
+    let old_ask_id = AskId::parse("ask_0000000000000011").unwrap();
+    let current_ask_id = AskId::parse("ask_0000000000000012").unwrap();
+
+    let mut stale_entry = TranscriptEntry::new(
+        now - jiff::SignedDuration::from_secs(60),
+        AgentKind::new_unchecked("claude"),
+        "planner".into(),
+        TranscriptKind::Ask,
+        String::new(),
+    );
+    stale_entry.id = Some(old_ask_id);
+    stale_entry.questions = vec![AskQuestion {
+        question: "Requesting plan approval:\n\n# STALE PLAN MUST NOT APPEAR".to_owned(),
+        options: Vec::new(),
+        multi_select: false,
+        has_option_previews: false,
+    }];
+    append(&paths, &stale_entry).unwrap();
+
+    let mut plan_lines = vec![
+        "# Plan: Full Scrollable Rollout".to_owned(),
+        format!(
+            "WIDE-LINE-PREFIX {} WIDE-LINE-SUFFIX",
+            "segment-".repeat(16)
+        ),
+    ];
+    for step in 3..=39 {
+        plan_lines.push(format!("Step {step}: verify invariant {step}"));
+    }
+    plan_lines.push("STEP-40-FINAL-VERIFICATION".to_owned());
+    let full_plan_text = plan_lines.join("\n");
+
+    let mut current_entry = TranscriptEntry::new(
+        now,
+        AgentKind::new_unchecked("claude"),
+        "planner".into(),
+        TranscriptKind::Ask,
+        String::new(),
+    );
+    current_entry.id = Some(current_ask_id.clone());
+    current_entry.questions = vec![AskQuestion {
+        question: format!("Requesting plan approval:\n\n{full_plan_text}"),
+        options: Vec::new(),
+        multi_select: false,
+        has_option_previews: false,
+    }];
+    append(&paths, &current_entry).unwrap();
+
+    let (row, mut agent) = inbox_agent_row(
+        "planner",
+        10,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        now,
+        AgentCard {
+            ask_detail: Some("Requesting plan approval:".to_owned()),
+            plan_excerpt: Some("# Plan: Full Scrollable Rollout".to_owned()),
+            ..Default::default()
+        },
+    );
+    agent.waiting_since = Some(now);
+    agent.open_ask = Some(OpenAsk {
+        id: current_ask_id.clone(),
+        kind: AskKind::PlanApproval,
+        detail: Some("Requesting plan approval:".to_owned()),
+        extra_questions: 0,
+        native_key: None,
+        granted_mode: None,
+        since: now,
+        permission_tool: None,
+        plan_excerpt: Some("# Plan: Full Scrollable Rollout".to_owned()),
+    });
+    let group = inbox_group(
+        "root",
+        "root",
+        Some("main"),
+        SidebarWorktreeKind::Root,
+        true,
+        vec![row],
+    );
+    let snap = inbox_snapshot(
+        tmp.path().to_path_buf(),
+        std::collections::BTreeMap::new(),
+        vec![agent],
+        vec![group],
+        now,
+    );
+
+    let loaded = load_ask_plan_lines(&paths, Some(&snap), "planner", &current_ask_id);
+    assert_eq!(loaded.len(), 40);
+    assert_eq!(loaded[0], "# Plan: Full Scrollable Rollout");
+    assert_eq!(loaded[39], "STEP-40-FINAL-VERIFICATION");
+    assert!(loaded.iter().all(|line| !line.contains("STALE PLAN")));
+    assert!(
+        loaded
+            .iter()
+            .all(|line| !line.contains("Requesting plan approval:"))
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let plan_pos = state
+        .card_actions()
+        .expect("actions")
+        .rows()
+        .iter()
+        .position(|r| r.kind == TargetActionKind::AskPlan)
+        .expect("Plan row");
+    state.card_actions_mut().expect("actions").selected = plan_pos;
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::ShowAskPlan {
+            agent_id: "planner".to_owned(),
+            ask_id: current_ask_id,
+        }
+    );
+
+    state.open_static_output_from_actions("plan".to_owned(), loaded);
+    assert_eq!(
+        state.output_view().expect("output view").status,
+        super::output::OutputStatus::Static
+    );
+
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        frame.contains("plan › output"),
+        "input breadcrumb must show plan › output:\n{frame}"
+    );
+    assert!(
+        frame.contains("40 lines"),
+        "wide output view must show line count:\n{frame}"
+    );
+    assert!(
+        frame.contains("# Plan: Full Scrollable Rollout"),
+        "top of plan must be visible:\n{frame}"
+    );
+    assert!(
+        !frame.contains("STEP-40-FINAL-VERIFICATION"),
+        "40-line plan must overflow the 30-row pane before scrolling:\n{frame}"
+    );
+    assert!(
+        frame.contains("full plan from transcript")
+            && !frame.contains("$ ")
+            && !frame.contains("exit 0")
+            && !frame.contains("rerun")
+            && frame.contains("esc back")
+            && frame.contains("/ find")
+            && frame.contains("w no wrap"),
+        "static plan output chrome must omit command/exit/rerun:\n{frame}"
+    );
+
+    let no_color_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(no_color_frame.contains("# Plan: Full Scrollable Rollout"));
+    assert!(no_color_frame.contains("full plan from transcript"));
+
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 20),
+        KeyOutcome::Continue,
+        "Enter must be inert on static plan output"
+    );
+    assert_eq!(state.restart_output_view(), None);
+    assert_eq!(
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 20),
+        KeyOutcome::Continue,
+        "Tab must be inert on static plan output"
+    );
+    assert!(state.output_view().is_some());
+
+    state.handle_key(KeyCode::Char('G'), KeyModifiers::NONE, 20);
+    let bottom_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        bottom_frame.contains("STEP-40-FINAL-VERIFICATION"),
+        "G must scroll to the bottom of the full plan:\n{bottom_frame}"
+    );
+
+    state.handle_key(KeyCode::Char('g'), KeyModifiers::NONE, 20);
+    state.handle_key(KeyCode::Char('w'), KeyModifiers::NONE, 20);
+    let unwrapped_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        unwrapped_frame.contains("w wrap") && unwrapped_frame.contains("← → scroll"),
+        "unwrapped static plan must advertise wrap toggle and horizontal scroll:\n{unwrapped_frame}"
+    );
+    assert!(!unwrapped_frame.contains("rerun"));
+
+    state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 20);
+    for ch in "STEP-40".chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 20);
+    }
+    let find_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        find_frame.contains("1/1") && find_frame.contains("STEP-40-FINAL-VERIFICATION"),
+        "find inside static plan must jump to matching line:\n{find_frame}"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 20);
+    assert!(state.output_view().is_some());
+
+    let narrow_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
+    assert!(
+        narrow_frame.contains("plan › output")
+            && !narrow_frame.contains("exit 0")
+            && !narrow_frame.contains("rerun"),
+        "narrow static plan output must render cleanly:\n{narrow_frame}"
+    );
+
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 20);
+    assert!(state.output_view().is_none());
+    assert!(
+        state.card_actions().is_some(),
+        "Esc from static plan output must return to ACTIONS"
+    );
+}
+
+#[test]
+fn ask_plan_action_missing_or_mismatched_ask_shows_unavailable_message() {
+    use rimz::agents::{AskKind, OpenAsk};
+    use rimz::ids::{AgentKind, AskId, WorkspaceId};
+    use rimz::store::snapshot::SidebarWorktreeKind;
+    use rimz::transcript::{AskQuestion, TranscriptEntry, TranscriptKind, append};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let paths =
+        rimz::StatePaths::under(WorkspaceId::from_project_root(tmp.path()), tmp.path()).unwrap();
+    let now = jiff::Timestamp::now();
+    let current_ask_id = AskId::parse("ask_0000000000000021").unwrap();
+    let other_ask_id = AskId::parse("ask_0000000000000022").unwrap();
+
+    let (row, mut agent) = inbox_agent_row(
+        "planner",
+        10,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        now,
+        AgentCard {
+            ask_detail: Some("Requesting plan approval:".to_owned()),
+            plan_excerpt: Some("# Plan: excerpt exists".to_owned()),
+            ..Default::default()
+        },
+    );
+    agent.waiting_since = Some(now);
+    agent.open_ask = Some(OpenAsk {
+        id: current_ask_id.clone(),
+        kind: AskKind::PlanApproval,
+        detail: Some("Requesting plan approval:".to_owned()),
+        extra_questions: 0,
+        native_key: None,
+        granted_mode: None,
+        since: now,
+        permission_tool: None,
+        plan_excerpt: Some("# Plan: excerpt exists".to_owned()),
+    });
+    let group = inbox_group(
+        "root",
+        "root",
+        Some("main"),
+        SidebarWorktreeKind::Root,
+        true,
+        vec![row],
+    );
+    let snap = inbox_snapshot(
+        tmp.path().to_path_buf(),
+        std::collections::BTreeMap::new(),
+        vec![agent],
+        vec![group],
+        now,
+    );
+
+    let missing_lines = load_ask_plan_lines(&paths, Some(&snap), "planner", &current_ask_id);
+    assert_eq!(missing_lines, vec!["plan text not available".to_owned()]);
+
+    let mut wrong_entry = TranscriptEntry::new(
+        now,
+        AgentKind::new_unchecked("claude"),
+        "planner".into(),
+        TranscriptKind::Ask,
+        String::new(),
+    );
+    wrong_entry.id = Some(other_ask_id);
+    wrong_entry.questions = vec![AskQuestion {
+        question: "Requesting plan approval:\n\n# WRONG PLAN BODY".to_owned(),
+        options: Vec::new(),
+        multi_select: false,
+        has_option_previews: false,
+    }];
+    append(&paths, &wrong_entry).unwrap();
+
+    let mismatched_lines = load_ask_plan_lines(&paths, Some(&snap), "planner", &current_ask_id);
+    assert_eq!(
+        mismatched_lines,
+        vec!["plan text not available".to_owned()],
+        "mismatched ask id in transcript must never leak another ask's plan body"
+    );
+
+    let unknown_agent = load_ask_plan_lines(&paths, Some(&snap), "ghost", &current_ask_id);
+    assert_eq!(unknown_agent, vec!["plan text not available".to_owned()]);
+
+    let (other_row, other_agent) = inbox_agent_row(
+        "planner",
+        9,
+        "codex",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard::default(),
+    );
+    let mut matching_entry = TranscriptEntry::new(
+        now + jiff::SignedDuration::from_secs(1),
+        AgentKind::new_unchecked("claude"),
+        "planner".into(),
+        TranscriptKind::Ask,
+        String::new(),
+    );
+    matching_entry.id = Some(current_ask_id.clone());
+    matching_entry.questions = vec![AskQuestion {
+        question: "Requesting plan approval:\n\n# Matched Plan\n\nStep 1".to_owned(),
+        options: Vec::new(),
+        multi_select: false,
+        has_option_previews: false,
+    }];
+    append(&paths, &matching_entry).unwrap();
+    let colliding_snap = inbox_snapshot(
+        tmp.path().to_path_buf(),
+        std::collections::BTreeMap::new(),
+        vec![other_agent, snap.agents[0].clone()],
+        vec![inbox_group(
+            "root",
+            "root",
+            Some("main"),
+            SidebarWorktreeKind::Root,
+            true,
+            vec![other_row, snap.worktree_groups[0].rows[0].clone()],
+        )],
+        now,
+    );
+    assert_eq!(
+        load_ask_plan_lines(&paths, Some(&colliding_snap), "planner", &current_ask_id),
+        vec![
+            "# Matched Plan".to_owned(),
+            String::new(),
+            "Step 1".to_owned(),
+        ],
+        "session-id lookup must disambiguate colliding providers by open ask id"
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.open_static_output_from_actions("plan".to_owned(), mismatched_lines);
+
+    for (w, h) in [(100, 30), (60, 16)] {
+        let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, w, h, false));
+        assert!(
+            frame.contains("plan text not available"),
+            "missing ask must show unavailable message at {w}x{h}:\n{frame}"
+        );
+        assert!(
+            !frame.contains("no output") && !frame.contains("WRONG PLAN BODY"),
+            "missing ask must never show 'no output' or wrong plan at {w}x{h}:\n{frame}"
+        );
+    }
 }

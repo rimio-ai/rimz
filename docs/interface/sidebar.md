@@ -690,7 +690,7 @@ When a waiting permission ask reports its tool (and optional target), the tool n
 ▌  ▤ 76k · ◌ 68k ◍ 6k ↘ 1k ↗ 2k                      ▐
 ```
 
-When a waiting plan-approval ask supplies a plan body, `plan` leads the second line in `warn` followed by the bounded single-line plan excerpt inside the same two-row budget:
+When a waiting plan-approval ask supplies a plan body, `plan` leads the second line in `warn` followed by the bounded single-line plan excerpt inside the same two-row budget (open the palette on that card, press `Tab` for `ACTIONS`, and choose `Plan` to read the full plan in the scrollable output view):
 
 ```
 ▌? claude · Opus 4.8 · high · 200k              $1.27▐
