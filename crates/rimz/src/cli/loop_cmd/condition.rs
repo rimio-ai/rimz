@@ -121,9 +121,8 @@ pub(super) fn no_room_hint(parsed: &schedule::ParsedTrigger) -> Option<&'static 
     let schedule::Trigger::Condition { expr, .. } = &parsed.trigger else {
         return None;
     };
-    expr.reads_forge().then_some(
-        "ci and pr readings come from the room's sidebar; the loop timer alone never sees them",
-    )
+    expr.reads_forge()
+        .then_some(schedule::attention::NoRoomKind::Forge.reason())
 }
 
 pub(super) fn write_no_room_hint(

@@ -162,20 +162,19 @@ pub(super) fn disabled_if_live(
     true
 }
 
+pub(super) fn arming_edge(record: Option<&Arming>, now: Timestamp) -> Option<Timestamp> {
+    let record = record?;
+    let enabled_at = record.enabled.then_some(record.at).flatten();
+    let ended_pause = record.pause_until.filter(|until| *until <= now);
+    enabled_at.into_iter().chain(ended_pause).max()
+}
+
 pub(super) fn effective_last_fire(
     stamp: Timestamp,
     record: Option<&Arming>,
     now: Timestamp,
 ) -> Timestamp {
-    let Some(record) = record else {
-        return stamp;
-    };
-    let enabled_at = record.enabled.then_some(record.at).flatten();
-    let ended_pause = record.pause_until.filter(|until| *until <= now);
-    enabled_at
-        .into_iter()
-        .chain(ended_pause)
-        .fold(stamp, Timestamp::max)
+    arming_edge(record, now).map_or(stamp, |edge| edge.max(stamp))
 }
 
 #[cfg(test)]

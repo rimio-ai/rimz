@@ -1647,3 +1647,151 @@ fn report_run_notifies_once_on_strike_out_with_task_root_and_count() {
     report(&third, &mut notices);
     assert_eq!(notices.len(), 1, "{notices:?}");
 }
+
+#[test]
+fn room_stats_tracks_late_floor_across_conclusive_runs_deliberate_skips_and_excludes_deferrals() {
+    if reexec_with_tasks(
+        "harness::schedule::run_log::tests::room_stats_tracks_late_floor_across_conclusive_runs_deliberate_skips_and_excludes_deferrals",
+        &["cron"],
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ts = |sec| Timestamp::from_second(sec).unwrap();
+    let now = ts(1000).to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    append_to(dir.path(), &record("cron", 100, LoopRunResult::Completed));
+    for (sec, result) in [
+        (110, LoopRunResult::Deferred),
+        (120, LoopRunResult::Overlapped),
+        (130, LoopRunResult::SignalSkipped),
+        (140, LoopRunResult::WorkflowSkipped),
+        (150, LoopRunResult::CapacityHeld),
+        (160, LoopRunResult::TakeoverBlocked),
+    ] {
+        append_to(dir.path(), &record("cron", sec, result));
+    }
+    let after_excluded = room_stats(dir.path(), &now, None);
+    assert_eq!(after_excluded.rotated_floor, None);
+    assert_eq!(after_excluded.tasks["cron"].last_floor, Some(ts(100)));
+
+    for (sec, mode, result) in [
+        (170, Some(LoopRunMode::Manual), LoopRunResult::CheckSkipped),
+        (175, Some(LoopRunMode::Manual), LoopRunResult::BudgetSkipped),
+        (
+            180,
+            Some(LoopRunMode::Manual),
+            LoopRunResult::ThrottleSkipped,
+        ),
+        (185, Some(LoopRunMode::Manual), LoopRunResult::LaunchRefused),
+        (190, None, LoopRunResult::CheckSkipped),
+        (192, None, LoopRunResult::BudgetSkipped),
+        (194, None, LoopRunResult::ThrottleSkipped),
+        (196, None, LoopRunResult::LaunchRefused),
+    ] {
+        let mut row = record("cron", sec, result);
+        row.mode = mode;
+        append_to(dir.path(), &row);
+    }
+    let after_manual_skips = room_stats(dir.path(), &now, None);
+    assert_eq!(
+        after_manual_skips.tasks["cron"].last_floor,
+        Some(ts(100)),
+        "manual or untagged skips must not raise last_floor"
+    );
+
+    for (sec, mode, result) in [
+        (
+            200,
+            Some(LoopRunMode::Scheduled),
+            LoopRunResult::CheckSkipped,
+        ),
+        (
+            210,
+            Some(LoopRunMode::Scheduled),
+            LoopRunResult::BudgetSkipped,
+        ),
+        (
+            220,
+            Some(LoopRunMode::Scheduled),
+            LoopRunResult::ThrottleSkipped,
+        ),
+        (
+            230,
+            Some(LoopRunMode::Scheduled),
+            LoopRunResult::LaunchRefused,
+        ),
+        (240, None, LoopRunResult::Canceled),
+        (250, None, LoopRunResult::StartFailed),
+        (260, None, LoopRunResult::Failed),
+    ] {
+        let mut row = record("cron", sec, result);
+        row.mode = mode;
+        append_to(dir.path(), &row);
+        let got = room_stats(dir.path(), &now, None);
+        assert_eq!(
+            got.tasks["cron"].last_floor,
+            Some(ts(sec)),
+            "{result:?} must raise last_floor"
+        );
+    }
+
+    super::super::task_record_store::mutate(|records| {
+        let mut quiet = record("cron", 300, LoopRunResult::Completed);
+        quiet.root = None;
+        records.get_mut(&id("cron")).unwrap().quiet = Some(QuietFires {
+            count: 1,
+            streak: 1,
+            last: quiet,
+        });
+    })
+    .unwrap();
+    let with_quiet = room_stats(dir.path(), &now, None);
+    assert_eq!(with_quiet.tasks["cron"].last_floor, Some(ts(300)));
+}
+
+#[test]
+fn room_stats_reports_rotated_floor_from_oldest_retained_record_across_rooms() {
+    if reexec_with_tasks(
+        "harness::schedule::run_log::tests::room_stats_reports_rotated_floor_from_oldest_retained_record_across_rooms",
+        &["alpha", "beta"],
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ts = |sec| Timestamp::from_second(sec).unwrap();
+    let now = ts(1000).to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let root_a = Path::new("/room-a");
+    let root_b = Path::new("/room-b");
+    let root_empty = Path::new("/room-empty");
+    let active = log_path(dir.path());
+    let rotated = crate::disk::rotating::rotated_path(&active);
+    let mut row_old = record("beta", 400, LoopRunResult::Completed);
+    row_old.root = Some(root_b.to_path_buf());
+    let mut row_mid = record("beta", 350, LoopRunResult::Deferred);
+    row_mid.root = Some(root_b.to_path_buf());
+    let mut row_new = record("alpha", 500, LoopRunResult::Completed);
+    row_new.root = Some(root_a.to_path_buf());
+    std::fs::create_dir_all(active.parent().unwrap()).unwrap();
+    {
+        let mut file = std::fs::File::create(&rotated).unwrap();
+        writeln!(file, "{}", serde_json::to_string(&row_old).unwrap()).unwrap();
+        writeln!(file, "{}", serde_json::to_string(&row_mid).unwrap()).unwrap();
+    }
+    {
+        let mut file = std::fs::File::create(&active).unwrap();
+        writeln!(file, "{}", serde_json::to_string(&row_new).unwrap()).unwrap();
+    }
+
+    let mut held = HeldStats::new(dir.path());
+    let for_a = held.room_stats(root_a, &now);
+    assert_eq!(for_a.rotated_floor, Some(ts(350)));
+    assert_eq!(for_a.tasks["alpha"].last_floor, Some(ts(500)));
+
+    let for_empty = room_stats(dir.path(), &now, Some(root_empty));
+    assert!(for_empty.tasks.is_empty());
+    assert_eq!(for_empty.rotated_floor, Some(ts(350)));
+
+    std::fs::remove_file(&rotated).unwrap();
+    let unrotated = held.room_stats(root_a, &now);
+    assert_eq!(unrotated.rotated_floor, None);
+}

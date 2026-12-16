@@ -1613,6 +1613,13 @@ pub struct LoopRunStats {
     pub heard: Option<HeardSignal>,
     /// The task's quiet fires, which `runs`, `last` and `acting` already count.
     pub quiet: Option<QuietFires>,
+    pub last_floor: Option<Timestamp>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RoomStats {
+    pub tasks: BTreeMap<String, LoopRunStats>,
+    pub rotated_floor: Option<Timestamp>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1636,6 +1643,10 @@ pub fn stats(
     now: &ZonedDateTime,
     root: Option<&Path>,
 ) -> BTreeMap<String, LoopRunStats> {
+    room_stats(state_root, now, root).tasks
+}
+
+pub fn room_stats(state_root: &Path, now: &ZonedDateTime, root: Option<&Path>) -> RoomStats {
     StatsFold::new(state_root, now).refresh(root, now).clone()
 }
 
@@ -1654,6 +1665,10 @@ impl HeldStats {
     }
 
     pub fn stats(&mut self, root: &Path, now: &ZonedDateTime) -> &BTreeMap<String, LoopRunStats> {
+        &self.room_stats(root, now).tasks
+    }
+
+    pub fn room_stats(&mut self, root: &Path, now: &ZonedDateTime) -> &RoomStats {
         let fold = self
             .roots
             .entry(root.into())
@@ -1670,6 +1685,7 @@ impl HeldStats {
 struct FoldState {
     stats: BTreeMap<TaskId, LoopRunStats>,
     reported: Reported,
+    oldest_at: Option<Timestamp>,
 }
 
 /// The runs a report row named, by root and run id.
@@ -1691,7 +1707,7 @@ fn is_history(record: &LoopRunRecord, reported: &mut Reported) -> bool {
 /// since a quiet fire or a run in flight appends nothing to the log.
 struct StatsFold {
     reader: crate::disk::rotating::IncrementalFold<FoldState>,
-    merged: BTreeMap<String, LoopRunStats>,
+    merged: RoomStats,
     date: jiff::civil::Date,
     zone: jiff::tz::TimeZone,
 }
@@ -1700,23 +1716,29 @@ impl StatsFold {
     fn new(state_root: &Path, now: &ZonedDateTime) -> Self {
         Self {
             reader: crate::disk::rotating::IncrementalFold::new(log_path(state_root)),
-            merged: BTreeMap::new(),
+            merged: RoomStats::default(),
             date: now.date(),
             zone: now.time_zone().clone(),
         }
     }
 
-    fn refresh(
-        &mut self,
-        root: Option<&Path>,
-        now: &ZonedDateTime,
-    ) -> &BTreeMap<String, LoopRunStats> {
+    fn refresh(&mut self, root: Option<&Path>, now: &ZonedDateTime) -> &RoomStats {
         let folded = self.reader.refresh(|state, record: LoopRunRecord| {
+            state.oldest_at = Some(
+                state
+                    .oldest_at
+                    .map_or(record.at, |oldest| oldest.min(record.at)),
+            );
             if matches_root(&record, root) && is_history(&record, &mut state.reported) {
                 fold_record(record, now, state);
             }
         });
         let mut merged = folded.clone();
+        let rotated_floor = self
+            .reader
+            .has_rotated()
+            .then_some(merged.oldest_at)
+            .flatten();
         // The record names each task's rows; an unreadable one shows none.
         let records = super::task_record::load().unwrap_or_default();
         let shown = shown_tasks(&records, root);
@@ -1741,6 +1763,11 @@ impl StatsFold {
                 {
                     entry.last = Some(quiet.last.clone());
                 }
+                entry.last_floor = Some(
+                    entry
+                        .last_floor
+                        .map_or(quiet.last.at, |floor| floor.max(quiet.last.at)),
+                );
                 entry.acting = with_quiet(entry.acting.take(), Some(&quiet));
                 entry.quiet = Some(quiet);
             }
@@ -1748,7 +1775,10 @@ impl StatsFold {
                 stats.insert(name.clone(), entry);
             }
         }
-        self.merged = stats;
+        self.merged = RoomStats {
+            tasks: stats,
+            rotated_floor,
+        };
         &self.merged
     }
 }
@@ -1763,6 +1793,7 @@ impl LoopRunStats {
             acting: None,
             heard: None,
             quiet: None,
+            last_floor: None,
         }
     }
 }
@@ -2155,6 +2186,37 @@ fn last_kind_after(
     }
 }
 
+fn raises_late_floor(record: &LoopRunRecord) -> bool {
+    match record.result {
+        LoopRunResult::Launched
+        | LoopRunResult::Completed
+        | LoopRunResult::Failed
+        | LoopRunResult::VerifyFailed
+        | LoopRunResult::TimedOut
+        | LoopRunResult::BudgetExceeded
+        | LoopRunResult::Canceled
+        | LoopRunResult::Delivered
+        | LoopRunResult::Joined
+        | LoopRunResult::TargetGone
+        | LoopRunResult::Expired
+        | LoopRunResult::Replaced
+        | LoopRunResult::Errored
+        | LoopRunResult::StartFailed => true,
+        LoopRunResult::CheckSkipped
+        | LoopRunResult::BudgetSkipped
+        | LoopRunResult::ThrottleSkipped
+        | LoopRunResult::LaunchRefused => record.mode == Some(LoopRunMode::Scheduled),
+        LoopRunResult::Deferred
+        | LoopRunResult::Overlapped
+        | LoopRunResult::SignalSkipped
+        | LoopRunResult::WorkflowSkipped
+        | LoopRunResult::CapacityHeld
+        | LoopRunResult::TakeoverBlocked
+        | LoopRunResult::SurplusSkipped
+        | LoopRunResult::AccountSkipped => false,
+    }
+}
+
 fn fold_record(record: LoopRunRecord, now: &ZonedDateTime, state: &mut FoldState) {
     let Some(task) = record.task_id.clone() else {
         return;
@@ -2170,6 +2232,13 @@ fn fold_record(record: LoopRunRecord, now: &ZonedDateTime, state: &mut FoldState
     entry.runs += 1;
     entry.spend_today_usd += cost_on_local_day(&record, now).unwrap_or(0.0);
     entry.acting = ActingRun::after(entry.acting.take(), &record);
+    if raises_late_floor(&record) {
+        entry.last_floor = Some(
+            entry
+                .last_floor
+                .map_or(record.at, |floor| floor.max(record.at)),
+        );
+    }
     if entry.last.as_ref().is_none_or(|last| record.at >= last.at) {
         entry.last = Some(record);
     }

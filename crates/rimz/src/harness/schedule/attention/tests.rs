@@ -203,20 +203,57 @@ fn seeded_room(
         serde_json::to_vec(&serde_json::json!({name: Timestamp::UNIX_EPOCH})).unwrap(),
     )
     .unwrap();
-    let cache = runtime.pr_state_path();
+    let room = (root, state, runtime);
+    write_pr_state(&room, "repo", branches, false);
+    room
+}
+
+fn write_pr_state(room: &Room, repo: &str, branches: serde_json::Value, detached: bool) {
+    let root = room.0.to_string_lossy().into_owned();
+    let cache = room.2.pr_state_path();
     std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
     std::fs::write(
-        &cache,
+        cache,
         serde_json::to_vec(&serde_json::json!({
             "branch_ci": {},
-            "path_repos": {root.to_string_lossy().as_ref(): "repo"},
+            "path_repos": {&root: repo},
             "repos": {"repo": {"ok": true, "refreshed_at_ms": 1_000}},
             "branches": {"repo": branches},
+            "detached": if detached { vec![root] } else { Vec::new() },
         }))
         .unwrap(),
     )
     .unwrap();
-    (root, state, runtime)
+}
+
+fn seeded_forge_room(
+    dir: &Path,
+    name: &str,
+    when: &str,
+    repo: &str,
+    branches: serde_json::Value,
+) -> (Room, LoadedTask) {
+    let room = seeded_room(dir, name, booking(when), serde_json::json!({}));
+    write_pr_state(&room, repo, branches, false);
+    let task = LoadedTask::new(
+        name,
+        booking(when)(&room.0),
+        super::super::catalog::TaskSource::Instance,
+    );
+    (room, task)
+}
+
+fn native_ask_signal() -> crate::agents::LifecycleSignal {
+    crate::agents::LifecycleSignal::AwaitingInput {
+        extra_questions: 0,
+        kind: crate::agents::AskKind::Permission,
+        ask_id: None,
+        detail: None,
+        native_key: None,
+        granted_mode: None,
+        permission_tool: None,
+        plan_excerpt: None,
+    }
 }
 
 fn read_seeded(room: &(PathBuf, StatePaths, RuntimePaths), name: &str, open: bool) -> TaskReading {
@@ -350,19 +387,7 @@ fn a_live_condition_with_no_supported_forge_needs_you_until_its_reading_returns(
     let cause = |entry: Box<dyn FnOnce(&Path) -> TaskEntry>, repo: &str, detached, open| {
         let dir = tempfile::tempdir().unwrap();
         let room = seeded_room(dir.path(), name, entry, serde_json::json!({}));
-        let root = room.0.to_string_lossy().into_owned();
-        std::fs::write(
-            room.2.pr_state_path(),
-            serde_json::to_vec(&serde_json::json!({
-                "branch_ci": {},
-                "path_repos": {&root: repo},
-                "repos": {"repo": {"ok": true, "refreshed_at_ms": 1_000}},
-                "branches": {"repo": {"x": pr("open")}},
-                "detached": if detached { vec![root.clone()] } else { Vec::new() },
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+        write_pr_state(&room, repo, serde_json::json!({"x": pr("open")}), detached);
         read_seeded(&room, name, open).attention
     };
     let expected = |key: &str| {
@@ -492,25 +517,7 @@ fn seed_run(room: &Room, run: Record) {
 fn a_run_in_progress_holds_back_only_the_failure_it_follows() {
     let name = "retried-check";
     let failed_at = Timestamp::now() - jiff::SignedDuration::from_mins(5);
-    let mut failed = super::super::run_log::LoopRunRecord::new(
-        name,
-        super::super::run_log::LoopRunResult::Failed,
-        super::super::run_log::LoopRunMode::Manual,
-        0,
-    );
-    failed.at = failed_at;
-    let stats = BTreeMap::from([(
-        name.to_owned(),
-        LoopRunStats {
-            runs: 1,
-            last: Some(failed.clone()),
-            last_kind: None,
-            spend_today_usd: 0.0,
-            acting: super::super::run_log::acting_run(&[failed]),
-            heard: None,
-            quiet: None,
-        },
-    )]);
+    let stats = BTreeMap::from([(name.to_owned(), failed_stats(name, failed_at, None))]);
     let cause = |seed: &dyn Fn(&Room)| {
         let dir = tempfile::tempdir().unwrap();
         let room = seeded_room(
@@ -648,22 +655,7 @@ fn read_room_suppresses_lost_attention_when_shell_verdict_is_recorded() {
     let dir = tempfile::tempdir().unwrap();
     let name = "shell-recorded-verdict";
     let armed_at = Timestamp::now() - jiff::SignedDuration::from_mins(2);
-    let entry = |root: &Path| TaskEntry {
-        root: root.to_path_buf(),
-        watch: Some(crate::config::WatchSpec::Command("exit 3".to_owned())),
-        wait: Some(crate::config::TaskTarget {
-            kind: crate::ids::AgentKind::new_unchecked("claude"),
-            session: "session".into(),
-            handle: "@coder".to_owned(),
-        }),
-        wait_meta: Some(crate::config::WaitMeta {
-            armed_at,
-            delay: None,
-            reader: Some("coder".to_owned()),
-            joined_until: None,
-        }),
-        ..TaskEntry::default()
-    };
+    let entry = |root: &Path| watch_entry(root, None, "exit 3", "@coder", armed_at);
     let room = seeded_room(dir.path(), name, entry, serde_json::json!({}));
     assert_eq!(
         read_seeded(&room, name, true).attention,
@@ -792,22 +784,7 @@ fn room_reader_evaluate_yields_timing_resets_lock_holder_and_watcher_fields() {
     let task = &catalog.visible()[name];
     let now = Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::UTC);
     let failed_at = now.timestamp() - jiff::SignedDuration::from_mins(2);
-    let mut failed = super::super::run_log::LoopRunRecord::new(
-        name,
-        super::super::run_log::LoopRunResult::Failed,
-        super::super::run_log::LoopRunMode::Manual,
-        0,
-    );
-    failed.at = failed_at;
-    let stats = LoopRunStats {
-        runs: 1,
-        last: Some(failed.clone()),
-        last_kind: None,
-        spend_today_usd: 0.0,
-        acting: super::super::run_log::acting_run(&[failed]),
-        heard: None,
-        quiet: None,
-    };
+    let stats = failed_stats(name, failed_at, None);
 
     let reader = RoomReader::new(&room.0, Some(&room.1), Some(&room.2), &records, true, &now);
     let held = reader.evaluate(
@@ -857,48 +834,25 @@ fn room_reader_evaluate_yields_timing_resets_lock_holder_and_watcher_fields() {
     let watch_name = "watched-shell";
     let watch_task = LoadedTask::new(
         watch_name,
-        TaskEntry {
-            root: room.0.clone(),
-            watch: Some(crate::config::WatchSpec::Command("true".to_owned())),
-            wait: Some(crate::config::TaskTarget {
-                kind: crate::ids::AgentKind::new_unchecked("claude"),
-                session: "session".into(),
-                handle: "@coder".to_owned(),
-            }),
-            wait_meta: Some(crate::config::WaitMeta {
-                armed_at: now.timestamp() - jiff::SignedDuration::from_mins(2),
-                delay: None,
-                reader: Some("coder".to_owned()),
-                joined_until: None,
-            }),
-            ..TaskEntry::default()
-        },
+        watch_entry(
+            &room.0,
+            None,
+            "true",
+            "@coder",
+            now.timestamp() - jiff::SignedDuration::from_mins(2),
+        ),
         super::super::catalog::TaskSource::Instance,
     );
     let lease = signal::acquire_watch_lock(&room.2, watch_name)
         .unwrap()
         .expect("claim watch lease");
-    let live_watch = reader.evaluate::<()>(
-        watch_name,
-        &watch_task,
-        TaskInput {
-            stats: None,
-            lock: None,
-        },
-    );
+    let live_watch = reader.evaluate::<()>(watch_name, &watch_task, TaskInput::default_empty());
     assert_eq!(live_watch.watcher_pid, Some(std::process::id()));
     assert!(!live_watch.watcher_lost);
     assert_eq!(live_watch.attention, None);
     drop(lease);
 
-    let lost_watch = reader.evaluate::<()>(
-        watch_name,
-        &watch_task,
-        TaskInput {
-            stats: None,
-            lock: None,
-        },
-    );
+    let lost_watch = reader.evaluate::<()>(watch_name, &watch_task, TaskInput::default_empty());
     assert_eq!(lost_watch.watcher_pid, None);
     assert!(lost_watch.watcher_lost);
     assert_eq!(
@@ -930,14 +884,7 @@ fn room_reader_handles_absent_state_and_runtime_without_listing_workflows() {
         .to_zoned_datetime(jiff::tz::TimeZone::UTC);
     let before = RUN_LISTINGS.get();
     let reader = RoomReader::new(&root, None, None, &records, false, &now);
-    let reading = reader.evaluate::<()>(
-        "hourly",
-        &task,
-        TaskInput {
-            stats: None,
-            lock: None,
-        },
-    );
+    let reading = reader.evaluate::<()>("hourly", &task, TaskInput::default_empty());
     assert_eq!(reading.run_dir, root);
     assert_eq!(reading.id, None);
     assert!(reading.resets.is_empty());
@@ -1047,14 +994,7 @@ fn room_reader_shows_durably_latched_true_condition_as_fired_with_empty_cache() 
     let reader = RoomReader::new(&root, Some(&state), Some(&runtime), &records, false, &now);
     let eval = |name, task| {
         reader
-            .evaluate::<()>(
-                name,
-                task,
-                TaskInput {
-                    stats: None,
-                    lock: None,
-                },
-            )
+            .evaluate::<()>(name, task, TaskInput::default_empty())
             .timing
             .state()
     };
@@ -1078,14 +1018,7 @@ fn room_reader_shows_durably_latched_true_condition_as_fired_with_empty_cache() 
     std::fs::write(root.join(".rimz/team/blackboard.md"), "Stage: Review\n").unwrap();
     let reader = RoomReader::new(&root, Some(&state), Some(&runtime), &records, false, &now);
     let waiting = reader
-        .evaluate::<()>(
-            "no-hold",
-            &no_hold,
-            TaskInput {
-                stats: None,
-                lock: None,
-            },
-        )
+        .evaluate::<()>("no-hold", &no_hold, TaskInput::default_empty())
         .timing
         .state();
     assert!(
@@ -1310,14 +1243,7 @@ fn room_reader_reads_fanout_fired_when_every_owned_checkout_is_latched() {
     let reader = RoomReader::new(&root, Some(&state), Some(&runtime), &records, false, &now);
     let eval = |name, task| {
         reader
-            .evaluate::<()>(
-                name,
-                task,
-                TaskInput {
-                    stats: None,
-                    lock: None,
-                },
-            )
+            .evaluate::<()>(name, task, TaskInput::default_empty())
             .timing
             .state()
     };
@@ -1366,10 +1292,7 @@ fn room_reader_reads_fanout_fired_when_every_owned_checkout_is_latched() {
             .evaluate::<()>(
                 "fanout-all-durable",
                 &all_durable,
-                TaskInput {
-                    stats: None,
-                    lock: None,
-                },
+                TaskInput::default_empty()
             )
             .timing
             .state(),
@@ -1420,10 +1343,7 @@ fn room_reader_reads_fanout_fired_when_every_owned_checkout_is_latched() {
                 .evaluate::<()>(
                     "fanout-no-worktrees",
                     &no_wt_task,
-                    TaskInput {
-                        stats: None,
-                        lock: None,
-                    },
+                    TaskInput::default_empty()
                 )
                 .timing
                 .state(),
@@ -1476,14 +1396,7 @@ fn room_reader_reads_fanout_fired_when_every_owned_checkout_is_latched() {
     assert!(
         matches!(
             non_git_reader
-                .evaluate::<()>(
-                    "fanout-non-git",
-                    &non_git_task,
-                    TaskInput {
-                        stats: None,
-                        lock: None,
-                    },
-                )
+                .evaluate::<()>("fanout-non-git", &non_git_task, TaskInput::default_empty())
                 .timing
                 .state(),
             TaskTimingState::Due(_)
@@ -1496,6 +1409,7 @@ fn room_reader_reads_fanout_fired_when_every_owned_checkout_is_latched() {
 fn seed_trailing_checkpoint_room(
     dir: &Path,
     name: &str,
+    created_at: Timestamp,
     trailing: &[(&str, crate::agents::LifecycleSignal)],
 ) -> (Room, crate::store::Store) {
     use crate::agents::{AgentLifecycleObservation, PermissionMode};
@@ -1585,7 +1499,7 @@ fn seed_trailing_checkpoint_room(
     run.agent_id = Some(session);
     crate::harness::run::create(store.paths(), &run).unwrap();
 
-    let workflow = run_record(name, &room.0, "live", Timestamp::now()).with_step(
+    let workflow = run_record(name, &room.0, "live", created_at).with_step(
         1,
         "needs a look",
         Work::Launch {
@@ -1599,8 +1513,8 @@ fn seed_trailing_checkpoint_room(
 
 #[test]
 fn read_room_folds_asking_agent_when_checkpoint_trails_log() {
+    use crate::agents::LifecycleSignal;
     use crate::agents::state::{RaisedAsk, RaisedAskState};
-    use crate::agents::{AskKind, LifecycleSignal};
     use crate::ids::{AgentKind, AgentSessionId, AskId};
     use crate::store::raised;
 
@@ -1609,21 +1523,10 @@ fn read_room_folds_asking_agent_when_checkpoint_trails_log() {
     let (native_room, _) = seed_trailing_checkpoint_room(
         native_dir.path(),
         native_name,
+        Timestamp::now(),
         &[
             ("SessionStart", LifecycleSignal::Registered),
-            (
-                "PermissionRequest",
-                LifecycleSignal::AwaitingInput {
-                    extra_questions: 0,
-                    kind: AskKind::Permission,
-                    ask_id: None,
-                    detail: None,
-                    native_key: None,
-                    granted_mode: None,
-                    permission_tool: None,
-                    plan_excerpt: None,
-                },
-            ),
+            ("PermissionRequest", native_ask_signal()),
         ],
     );
     let before_native = tree(native_dir.path());
@@ -1647,6 +1550,7 @@ fn read_room_folds_asking_agent_when_checkpoint_trails_log() {
     let (raised_room, raised_store) = seed_trailing_checkpoint_room(
         raised_dir.path(),
         raised_name,
+        Timestamp::now(),
         &[("SessionStart", LifecycleSignal::Registered)],
     );
     let now = Timestamp::now();
@@ -1683,4 +1587,708 @@ fn read_room_folds_asking_agent_when_checkpoint_trails_log() {
         reason.contains("step 1 asking: needs a look"),
         "raised reason: {reason}"
     );
+}
+
+fn empty_stats() -> LoopRunStats {
+    LoopRunStats {
+        runs: 0,
+        last: None,
+        last_kind: None,
+        spend_today_usd: 0.0,
+        acting: None,
+        heard: None,
+        quiet: None,
+        last_floor: None,
+    }
+}
+
+fn watch_entry(
+    root: &Path,
+    dir: Option<PathBuf>,
+    command: &str,
+    handle: &str,
+    armed_at: Timestamp,
+) -> TaskEntry {
+    TaskEntry {
+        root: root.to_path_buf(),
+        dir,
+        watch: Some(crate::config::WatchSpec::Command(command.to_owned())),
+        wait: Some(crate::config::TaskTarget {
+            kind: crate::ids::AgentKind::new_unchecked("claude"),
+            session: "session".into(),
+            handle: handle.to_owned(),
+        }),
+        wait_meta: Some(crate::config::WaitMeta {
+            armed_at,
+            delay: None,
+            reader: Some("coder".to_owned()),
+            joined_until: None,
+        }),
+        ..TaskEntry::default()
+    }
+}
+
+fn trust_refusal(name: &str, state: crate::trust::ItemState) -> crate::trust::HeldItemRefusal {
+    crate::trust::HeldItemRefusal::direct(
+        crate::trust::ItemId {
+            kind: crate::trust::ItemKind::Task,
+            name: name.to_owned(),
+        },
+        state,
+        (state == crate::trust::ItemState::Unreadable).then(|| "unreadable config".to_owned()),
+        None,
+    )
+}
+
+fn records_for(
+    name: &str,
+    source: super::super::catalog::TaskSource,
+    root: &Path,
+    mutate: impl FnOnce(&mut task_record::TaskRecord),
+) -> TaskRecords {
+    let mut records = TaskRecords::default();
+    let mut record =
+        task_record::TaskRecord::new(task_record::Binding::for_task(name, source, root));
+    mutate(&mut record);
+    records.tasks.insert(id_of(name), record);
+    records
+}
+
+fn failed_stats(name: &str, at: Timestamp, exit_code: Option<i32>) -> LoopRunStats {
+    use super::super::run_log::{CheckRecord, LoopRunMode, LoopRunRecord, LoopRunResult};
+    let mut row = LoopRunRecord::new(name, LoopRunResult::Failed, LoopRunMode::Scheduled, 0);
+    row.at = at;
+    if let Some(code) = exit_code {
+        row.check = Some(CheckRecord {
+            duration_ms: None,
+            agent: None,
+            output_path: None,
+            code: Some(code),
+            timed_out: false,
+            output: String::new(),
+        });
+    }
+    LoopRunStats {
+        runs: 1,
+        last: Some(row.clone()),
+        acting: super::super::run_log::acting_run(&[row]),
+        last_floor: Some(at),
+        ..empty_stats()
+    }
+}
+
+fn utc_ts(year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8) -> Timestamp {
+    jiff::civil::date(year, month, day)
+        .at(hour, minute, second, 0)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .unwrap()
+        .timestamp()
+}
+
+fn arming(
+    enabled: bool,
+    at: Option<Timestamp>,
+    pause_until: Option<Timestamp>,
+    strikes: Option<u32>,
+) -> super::super::arming::Arming {
+    super::super::arming::Arming {
+        enabled,
+        at,
+        pause_until,
+        strikes,
+    }
+}
+
+fn shell_task(
+    name: &str,
+    root: &Path,
+    source: super::super::catalog::TaskSource,
+    configure: impl FnOnce(&mut TaskEntry),
+) -> LoadedTask {
+    let mut entry = TaskEntry {
+        root: root.to_path_buf(),
+        args: vec!["true".to_owned()],
+        timeout: Some("1m".to_owned()),
+        ..TaskEntry::default()
+    };
+    configure(&mut entry);
+    LoadedTask::new(name, entry, source)
+}
+
+fn eval_room(
+    room: &Room,
+    recs: &TaskRecords,
+    open: bool,
+    now: &ZonedDateTime,
+    target: (&str, &LoadedTask),
+    input: TaskInput<'_, ()>,
+) -> TaskReading<()> {
+    RoomReader::new(&room.0, Some(&room.1), Some(&room.2), recs, open, now)
+        .evaluate(target.0, target.1, input)
+}
+
+#[test]
+fn status_precedence_table_picks_the_higher_for_every_adjacent_pair() {
+    use super::super::catalog::TaskSource::{self, Config, Instance, Project};
+    use crate::agents::LifecycleSignal;
+    use crate::trust::ItemState;
+
+    let now = utc_ts(2026, 6, 24, 12, 5, 0).to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let now_ts = now.timestamp();
+    let pause_until = now_ts + jiff::SignedDuration::from_hours(1);
+    let old = now_ts - jiff::SignedDuration::from_hours(3);
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let gone = dir.path().join("missing-dir");
+    let empty = TaskRecords::default();
+    let hourly = |n, d: &Path, s| shell_task(n, d, s, |e| e.cron = Some("0 * * * *".into()));
+    let bare = |n, d: &Path, s, f: fn(&mut TaskEntry)| {
+        shell_task(n, d, s, |e| {
+            e.args.clear();
+            e.timeout = None;
+            f(e);
+        })
+    };
+
+    let ask_dir = tempfile::tempdir().unwrap();
+    let (ask_room, _) = seed_trailing_checkpoint_room(
+        ask_dir.path(),
+        "ask-invalid",
+        old,
+        &[
+            ("SessionStart", LifecycleSignal::Registered),
+            ("PermissionRequest", native_ask_signal()),
+        ],
+    );
+    let ask_recs = records_for("ask-invalid", Config, &ask_room.0, |r| {
+        r.arming = Some(arming(true, None, None, None));
+    });
+    let proj_recs = records_for("ask-invalid", Project, &ask_room.0, |_| {});
+    let refused_held = bare("ask-invalid", &ask_room.0, Project, |e| {
+        e.refused = Some(crate::config::RefusedRow {
+            raw: serde_json::Value::Null,
+            detail: "bad key".into(),
+        });
+    })
+    .with_held(Some(trust_refusal("ask-invalid", ItemState::New)));
+    let bad_machine = bare("ask-invalid", &ask_room.0, Config, |e| {
+        e.cron = Some("0 * * * *".into());
+    });
+    for task in [&refused_held, &bad_machine] {
+        let r = eval_room(
+            &ask_room,
+            &ask_recs,
+            true,
+            &now,
+            ("ask-invalid", task),
+            TaskInput::default_empty(),
+        );
+        assert!(matches!(r.status, Status::Invalid(_)));
+    }
+    let held_valid = hourly("ask-invalid", &ask_room.0, Project)
+        .with_held(Some(trust_refusal("ask-invalid", ItemState::New)));
+    let r = eval_room(
+        &ask_room,
+        &proj_recs,
+        true,
+        &now,
+        ("ask-invalid", &held_valid),
+        TaskInput::default_empty(),
+    );
+    assert!(matches!(r.status, Status::Asking(_)));
+    let recent_fail = failed_stats(
+        "ask-invalid",
+        now_ts - jiff::SignedDuration::from_mins(1),
+        None,
+    );
+    let ask_fail_task = hourly("ask-invalid", &ask_room.0, Config);
+    let fail_in = TaskInput {
+        stats: Some(&recent_fail),
+        lock: None,
+    };
+    let parked_failing = eval_room(
+        &ask_room,
+        &ask_recs,
+        true,
+        &now,
+        ("ask-invalid", &ask_fail_task),
+        fail_in,
+    );
+    assert!(matches!(parked_failing.status, Status::Asking(_)));
+    assert_eq!(
+        parked_failing.attention,
+        Some((Attention::Failing, "✗ failing · 0/3 strikes".into()))
+    );
+
+    let fix_dir = tempfile::tempdir().unwrap();
+    let fix_room = seeded_room(
+        fix_dir.path(),
+        "fix",
+        |r| hourly("fix", r, Config).entry().clone(),
+        serde_json::json!({}),
+    );
+    for (label, offset, kind, reason) in [
+        ("queued", 1, HoldKind::Queue, "queued: 1 start ahead"),
+        ("later-disk", 3, HoldKind::Disk, "later disk"),
+        (
+            "older-store",
+            2,
+            HoldKind::Store,
+            "cannot count open agents: broken",
+        ),
+    ] {
+        let hold = crate::store::workflow_run::Hold::Room {
+            reason: reason.into(),
+            kind: Some(kind),
+            key: None,
+        };
+        let work = Work::Held {
+            since: Timestamp::from_millisecond(offset).unwrap(),
+            hold,
+        };
+        seed_run(
+            &fix_room,
+            run_record("fix", &fix_room.0, label, now_ts).with_step(1, label, work),
+        );
+    }
+    let fix_recs = records_for("fix", Project, &fix_room.0, |_| {});
+    let fix_unheld = hourly("fix", &fix_room.0, Project);
+    let fix_held = fix_unheld
+        .clone()
+        .with_held(Some(trust_refusal("fix", ItemState::New)));
+    let held_r = eval_room(
+        &fix_room,
+        &fix_recs,
+        false,
+        &now,
+        ("fix", &fix_held),
+        TaskInput::default_empty(),
+    );
+    assert_eq!(held_r.status, Status::NeedsTrust("task:fix new".into()));
+    let needs_fix = eval_room(
+        &fix_room,
+        &fix_recs,
+        false,
+        &now,
+        ("fix", &fix_unheld),
+        TaskInput::default_empty(),
+    );
+    assert_eq!(
+        needs_fix.status,
+        Status::NeedsFix("cannot count open agents: broken".into())
+    );
+    assert_eq!(
+        needs_fix.attention,
+        Some((Attention::Held, "cannot count open agents: broken".into()))
+    );
+
+    for (name, when, repo, branches, expected) in [
+        (
+            "pr-closed",
+            "pr[x]=merged",
+            "repo",
+            serde_json::json!({"x": pr("closed")}),
+            Status::PrClosed("pr[x] closed without merging".into()),
+        ),
+        (
+            "no-forge",
+            "pr=merged",
+            "<unsupported>",
+            serde_json::json!({}),
+            Status::NoForge("pr: no supported forge for this checkout".into()),
+        ),
+    ] {
+        let forge_dir = tempfile::tempdir().unwrap();
+        let (room, task) = seeded_forge_room(forge_dir.path(), name, when, repo, branches);
+        let lock_in = TaskInput {
+            stats: None,
+            lock: Some(()),
+        };
+        assert_eq!(
+            eval_room(&room, &empty, true, &now, (name, &task), lock_in).status,
+            expected,
+            "{name}"
+        );
+    }
+
+    let arm_recs = |n, a| Some(records_for(n, Config, &root, |r| r.arming = Some(a)));
+    let bad = bare("t", &root, Config, |e| e.cron = Some("not a cron".into()));
+    let unreadable = bare("unreadable", &root, Project, |_| {})
+        .with_held(Some(trust_refusal("unreadable", ItemState::Unreadable)));
+    let gone_task = |n, src: TaskSource| {
+        shell_task(n, &root, src, |e| {
+            e.cron = Some("0 * * * *".into());
+            e.dir = Some(gone.clone());
+        })
+    };
+    let watch =
+        |n, d| LoadedTask::new(n, watch_entry(&root, d, "sleep 10", "coder", old), Instance);
+    let cron = hourly("hourly", &root, Config);
+    let old_fail = failed_stats("hourly", old, None);
+    let pause_recs = arm_recs("t", arming(true, None, Some(pause_until), None));
+    let off_recs = arm_recs("t", arming(false, Some(old), None, None));
+    let strike_recs = arm_recs("struck", arming(false, Some(old), None, Some(3)));
+    let unread_st = Status::NeedsTrust("task:unreadable unreadable: unreadable config".into());
+    let blocked_att = Some((
+        Attention::Blocked,
+        "blocked · task:unreadable unreadable: unreadable config",
+    ));
+    let no_room = Status::NoRoom(NoRoomKind::Clock);
+    let disabled = Status::Disabled {
+        strikes: 3,
+        reason: "disabled after 3 strikes".into(),
+    };
+    let gone_st = Status::CheckoutGone("checkout missing-dir is gone".into());
+    let lost_st = Status::Lost("watcher gone · will not wake coder".into());
+    let late_3 = Status::Late {
+        missed: 3,
+        capped: false,
+        floor: old,
+    };
+    let fail_att = Some((Attention::Failing, "✗ failing · 0/3 strikes"));
+    let open_o = || (None, true, None, false, None);
+    let recs_o = |r| (r, true, None, false, None);
+    let paused = Status::Paused { until: pause_until };
+    let unread_o = (None, false, None, false, blocked_att);
+    let closed_o = (None, false, None, false, None);
+    let locked_o = (None, true, None, true, None);
+    let run_o = (None, true, Some(&old_fail), true, None);
+    let late_o = (None, true, Some(&old_fail), false, fail_att);
+    let repo_cron = hourly("repo", &root, Project);
+    let gone_repo = gone_task("repo", Project);
+    let gone_struck = gone_task("struck", Config);
+    let w_gone = watch("watch-gone", Some(gone));
+    let w_lost = watch("watch-lost", None);
+
+    for (name, task, status, (recs, open, stats, locked, att)) in [
+        ("t", bad.clone(), paused, recs_o(pause_recs)),
+        ("t", bad, Status::Off, recs_o(off_recs)),
+        ("unreadable", unreadable, unread_st, unread_o),
+        ("repo", repo_cron, no_room, closed_o),
+        ("repo", gone_repo, Status::NotEnabled, open_o()),
+        ("struck", gone_struck, disabled, recs_o(strike_recs)),
+        ("watch-gone", w_gone, gone_st, open_o()),
+        ("watch-lost", w_lost, lost_st, locked_o),
+        ("hourly", cron.clone(), Status::Running, run_o),
+        ("hourly", cron.clone(), late_3, late_o),
+    ] {
+        let recs = recs.as_ref().unwrap_or(&empty);
+        let input = TaskInput {
+            stats,
+            lock: locked.then_some(()),
+        };
+        let reading =
+            RoomReader::new(&root, None, None, recs, open, &now).evaluate(name, &task, input);
+        assert_eq!(reading.status, status, "{name}");
+        if let Some((cause, reason)) = att {
+            assert_eq!(
+                reading.attention,
+                Some((cause, reason.to_owned())),
+                "{name}"
+            );
+        }
+    }
+
+    let no_strikes = shell_task("hourly", &root, Config, |e| {
+        e.cron = Some("0 * * * *".into());
+        e.max_strikes = Some(0);
+    });
+    let open = RoomReader::new(&root, None, None, &empty, true, &now);
+    let recent_at = now_ts - jiff::SignedDuration::from_mins(2);
+    for (task, exit, expected_status, expected_attention) in [
+        (&no_strikes, None, "last run failed", "✗ failing"),
+        (&no_strikes, Some(2), "exit 2", "✗ failing · exit 2"),
+        (&cron, None, "0/3 strikes", "✗ failing · 0/3 strikes"),
+        (
+            &cron,
+            Some(2),
+            "0/3 strikes · exit 2",
+            "✗ failing · 0/3 strikes · exit 2",
+        ),
+    ] {
+        let stats = failed_stats("hourly", recent_at, exit);
+        let reading = open.evaluate(
+            "hourly",
+            task,
+            TaskInput {
+                stats: Some(&stats),
+                lock: None::<()>,
+            },
+        );
+        assert_eq!(reading.status, Status::Failing(expected_status.into()));
+        assert_eq!(
+            reading.attention,
+            Some((Attention::Failing, expected_attention.into()))
+        );
+    }
+}
+
+#[test]
+fn status_no_room_and_waiting_versus_ok_follow_design_rules() {
+    use super::super::catalog::TaskSource::{Config, Instance};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let now_ts = utc_ts(2026, 6, 24, 12, 5, 0);
+    let now = now_ts.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let empty_records = TaskRecords::default();
+    let fired_records = records_for("fired-one", Instance, &root, |r| {
+        let mark = FireMark::open(&id_of("fired-one"), task_record::ScopeKind::Worktree);
+        r.marks.insert(root.clone(), mark);
+    });
+    let mk = |n, s, f: &dyn Fn(&mut TaskEntry)| (n, shell_task(n, &root, s, f));
+    let mut nudge = watch_entry(&root, None, "", "coder", now_ts);
+    nudge.watch = None;
+    nudge.wait_meta = None;
+    nudge.cron = Some("0 * * * *".into());
+    let tasks = BTreeMap::from([
+        mk("cron", Config, &|e| e.cron = Some("0 * * * *".into())),
+        mk("once", Instance, &|e| {
+            e.fire_at = Some(now_ts + jiff::SignedDuration::from_hours(1));
+        }),
+        mk("forge", Config, &|e| {
+            e.when = Some(vec!["ci=passed".into()]);
+            e.repeat = true;
+        }),
+        mk("stage", Config, &|e| {
+            e.when = Some(vec!["team.stage=Done".into()]);
+            e.repeat = true;
+        }),
+        mk("fanout", Config, &|e| {
+            e.when = Some(vec!["team.stage=Done".into()]);
+            e.repeat = true;
+            e.each_worktree = true;
+        }),
+        mk("sig", Config, &|e| {
+            e.signal = Some("ci.passed".into());
+            e.repeat = true;
+        }),
+        ("nudge", LoadedTask::new("nudge", nudge, Instance)),
+        (
+            "fired-one",
+            LoadedTask::new("fired-one", booking("pr=merged")(&root), Instance),
+        ),
+    ]);
+
+    for (open, timer, name, expected) in [
+        (false, false, "cron", Status::NoRoom(NoRoomKind::Clock)),
+        (false, false, "once", Status::NoRoom(NoRoomKind::Clock)),
+        (false, false, "forge", Status::NoRoom(NoRoomKind::Forge)),
+        (false, false, "stage", Status::NoRoom(NoRoomKind::Clock)),
+        (false, false, "sig", Status::Waiting),
+        (false, true, "cron", Status::Ok),
+        (false, true, "once", Status::Waiting),
+        (false, true, "forge", Status::NoRoom(NoRoomKind::Forge)),
+        (false, true, "stage", Status::Waiting),
+        (true, false, "cron", Status::Ok),
+        (true, false, "fanout", Status::Ok),
+        (true, false, "forge", Status::Waiting),
+        (true, false, "sig", Status::Waiting),
+        (true, false, "once", Status::Waiting),
+        (true, false, "nudge", Status::Waiting),
+        (false, false, "fired-one", Status::Ok),
+    ] {
+        let recs = if name == "fired-one" {
+            &fired_records
+        } else {
+            &empty_records
+        };
+        let status = RoomReader::new(&root, None, None, recs, open, &now)
+            .with_timer_active(timer)
+            .evaluate(name, &tasks[name], TaskInput::<()>::default_empty())
+            .status;
+        assert_eq!(status, expected, "open={open} timer={timer} task={name}");
+    }
+}
+
+#[test]
+fn status_late_covers_deferrals_skips_arming_stamps_held_once_rotation_cap_and_fanout() {
+    use super::super::catalog::TaskSource::Config;
+    use super::super::run_log::{LoopRunMode, LoopRunRecord, LoopRunResult};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let state = StatePaths::for_project_root_under(&root, &dir.path().join("home")).unwrap();
+    let runtime = RuntimePaths::for_state_under(&state, &dir.path().join("run"));
+    runtime.ensure_dirs().unwrap();
+    let now_ts = utc_ts(2026, 6, 24, 12, 5, 0);
+    let now = now_ts.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let floor_3h = utc_ts(2026, 6, 24, 9, 0, 10);
+    let recent_12_01 = utc_ts(2026, 6, 24, 12, 1, 0);
+    let rotated_2h = utc_ts(2026, 6, 24, 10, 1, 0);
+    let ten_days_ago = now_ts - jiff::SignedDuration::from_hours(24 * 10);
+
+    let hourly = shell_task("hourly", &root, Config, |e| {
+        e.cron = Some("0 * * * *".into())
+    });
+    let once_cron = shell_task("hourly", &root, Config, |e| {
+        e.cron = Some("0 * * * *".into());
+        e.once_per_checkout = Some(true);
+    });
+    let cond = shell_task("cond", &root, Config, |e| {
+        e.when = Some(vec!["team.stage=Done".into()]);
+        e.repeat = true;
+    });
+    let every_minute = shell_task("min", &root, Config, |e| e.cron = Some("* * * * *".into()));
+    let fanout_cron = shell_task("fan", &root, Config, |e| {
+        e.cron = Some("0 * * * *".into());
+        e.each_worktree = true;
+    });
+
+    let mut deferred_row =
+        LoopRunRecord::new("hourly", LoopRunResult::Deferred, LoopRunMode::Scheduled, 0);
+    deferred_row.at = now_ts - jiff::SignedDuration::from_mins(1);
+    deferred_row.blocking_run = Some(crate::ids::WorkflowRunId::new());
+    let deferred_stats = LoopRunStats {
+        runs: 5,
+        last: Some(deferred_row),
+        last_floor: Some(floor_3h),
+        ..empty_stats()
+    };
+    let floor_stats = |runs, floor| LoopRunStats {
+        runs,
+        last_floor: Some(floor),
+        ..empty_stats()
+    };
+    let skip_stats = floor_stats(2, utc_ts(2026, 6, 24, 12, 0, 1));
+    let cap_stats = floor_stats(1, ten_days_ago);
+
+    let empty = TaskRecords::default();
+    let pause_recs = records_for("hourly", Config, &root, |r| {
+        r.arming = Some(arming(true, None, Some(recent_12_01), None));
+    });
+    let enable_recs = records_for("hourly", Config, &root, |r| {
+        r.arming = Some(arming(true, Some(recent_12_01), None, None));
+    });
+    let held_once = records_for("hourly", Config, &root, |r| {
+        let mark = FireMark::open(&id_of("hourly"), task_record::ScopeKind::Worktree);
+        r.marks.insert(root.clone(), mark);
+    });
+    let evicted = records_for("hourly", Config, &root, |r| {
+        r.scheduled
+            .insert(task_record::checkout_key(None), floor_3h);
+    });
+    let fanout_recs = records_for("fan", Config, &root, |r| {
+        r.scheduled.insert(
+            task_record::checkout_key(Some(Path::new("/wt/a"))),
+            floor_3h,
+        );
+        r.scheduled.insert(
+            task_record::checkout_key(Some(Path::new("/wt/b"))),
+            recent_12_01,
+        );
+    });
+
+    let late = |missed, floor| Status::Late {
+        missed,
+        capped: false,
+        floor,
+    };
+    let capped = Status::Late {
+        missed: LATE_SLOT_CAP,
+        capped: true,
+        floor: ten_days_ago,
+    };
+    let def_stamp = serde_json::json!({"hourly": now_ts - jiff::SignedDuration::from_mins(1)});
+    let old_stamps = serde_json::json!({"hourly": floor_3h, "[\"fan\",\"/wt/a\"]": floor_3h});
+    let df = Some(&deferred_stats);
+
+    struct Late<'a> {
+        name: &'a str,
+        task: &'a LoadedTask,
+        recs: &'a TaskRecords,
+        stats: Option<&'a LoopRunStats>,
+        rot: Option<Timestamp>,
+        stamps: Option<serde_json::Value>,
+        with_state: bool,
+    }
+    let hr = |recs, stats, rot, stamps| Late {
+        name: "hourly",
+        task: &hourly,
+        recs,
+        stats,
+        rot,
+        stamps,
+        with_state: false,
+    };
+    let cu = |(name, task), recs, stats| Late {
+        name,
+        task,
+        recs,
+        stats,
+        rot: None,
+        stamps: None,
+        with_state: false,
+    };
+    let mut deferred = hr(&empty, df, None, Some(def_stamp));
+    deferred.with_state = true;
+    let mut fan_stamped = cu(("fan", &fanout_cron), &empty, None);
+    fan_stamped.stamps = Some(old_stamps.clone());
+    let (sk, cp) = (Some(&skip_stats), Some(&cap_stats));
+    let (r12, r2, os) = (Some(recent_12_01), Some(rotated_2h), Some(old_stamps));
+
+    for (label, expected, c) in [
+        ("deferred", late(3, floor_3h), deferred),
+        ("skip", Status::Ok, hr(&empty, sk, None, None)),
+        ("pause", Status::Ok, hr(&pause_recs, df, None, None)),
+        ("enable", Status::Ok, hr(&enable_recs, df, None, None)),
+        ("unstamped", Status::Ok, hr(&empty, None, None, None)),
+        (
+            "once",
+            Status::Ok,
+            cu(("hourly", &once_cron), &held_once, df),
+        ),
+        ("cond", Status::Waiting, cu(("cond", &cond), &empty, df)),
+        ("rot-new", Status::Ok, hr(&empty, df, r12, None)),
+        ("rot-2h", late(2, rotated_2h), hr(&empty, df, r2, None)),
+        ("evicted", Status::Ok, hr(&evicted, None, r12, None)),
+        ("cap", capped, cu(("min", &every_minute), &empty, cp)),
+        (
+            "fanout",
+            Status::Ok,
+            cu(("fan", &fanout_cron), &fanout_recs, None),
+        ),
+        ("stamped", late(3, floor_3h), hr(&empty, None, None, os)),
+        ("fan-stamp", Status::Ok, fan_stamped),
+    ] {
+        let rt = c.stamps.map(|entries| {
+            let path = runtime.lane_path("loop-fire.json");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, serde_json::to_vec(&entries).unwrap()).unwrap();
+            &runtime
+        });
+        let read = RoomReader::new(
+            &root,
+            c.with_state.then_some(&state),
+            rt,
+            c.recs,
+            true,
+            &now,
+        )
+        .with_rotated_floor(c.rot)
+        .evaluate(
+            c.name,
+            c.task,
+            TaskInput {
+                stats: c.stats,
+                lock: None::<()>,
+            },
+        );
+        assert_eq!(read.status, expected, "{label}");
+        assert_eq!(read.attention, None, "{label}");
+        assert!(read.in_progress.is_none(), "{label}");
+    }
+}
+
+impl<'a, H> TaskInput<'a, H> {
+    fn default_empty() -> Self {
+        Self {
+            stats: None,
+            lock: None,
+        }
+    }
 }

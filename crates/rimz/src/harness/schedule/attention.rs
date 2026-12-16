@@ -26,12 +26,112 @@ use super::catalog::{LoadedTask, TaskCatalog};
 use super::run_log::{LoopRunStats, RunPolarity};
 use super::task_record::{self, FireMark, TaskRecords};
 use super::{
-    ParsedTrigger, ScheduleErr, TaskActionKind, TaskKind, TaskTiming, TaskTimingState, Trigger,
-    fire, run_lock, signal, strikes,
+    ParsedSchedule, ParsedTrigger, Schedule, ScheduleErr, TaskActionKind, TaskKind, TaskTiming,
+    TaskTimingState, Trigger, arming, fire, run_lock, signal, strikes,
 };
 
 #[cfg(test)]
 mod tests;
+
+pub const LATE_GRACE: jiff::SignedDuration = jiff::SignedDuration::from_mins(2);
+
+pub const LATE_SLOT_CAP: usize = 10_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoRoomKind {
+    Clock,
+    Forge,
+}
+
+impl NoRoomKind {
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Clock => "no room open and no loop timer active",
+            Self::Forge => {
+                "ci and pr readings come from the room's sidebar; the loop timer alone never sees them"
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Paused {
+        until: Timestamp,
+    },
+    Off,
+    Invalid(String),
+    Asking(String),
+    NeedsTrust(String),
+    NeedsFix(String),
+    NoRoom(NoRoomKind),
+    NotEnabled,
+    Disabled {
+        strikes: u32,
+        reason: String,
+    },
+    CheckoutGone(String),
+    Lost(String),
+    PrClosed(String),
+    NoForge(String),
+    Running,
+    Late {
+        missed: usize,
+        capped: bool,
+        floor: Timestamp,
+    },
+    Failing(String),
+    Waiting,
+    Ok,
+}
+
+impl Status {
+    pub const fn rank(&self) -> u8 {
+        match self {
+            Self::Paused { .. } => 0,
+            Self::Off => 1,
+            Self::Invalid(_) => 2,
+            Self::Asking(_) => 3,
+            Self::NeedsTrust(_) => 4,
+            Self::NeedsFix(_) => 5,
+            Self::NoRoom(_) => 6,
+            Self::NotEnabled => 7,
+            Self::Disabled { .. } => 8,
+            Self::CheckoutGone(_) => 9,
+            Self::Lost(_) => 10,
+            Self::PrClosed(_) => 11,
+            Self::NoForge(_) => 12,
+            Self::Running => 13,
+            Self::Late { .. } => 14,
+            Self::Failing(_) => 15,
+            Self::Waiting => 16,
+            Self::Ok => 17,
+        }
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Invalid(reason)
+            | Self::Asking(reason)
+            | Self::NeedsTrust(reason)
+            | Self::NeedsFix(reason)
+            | Self::Disabled { reason, .. }
+            | Self::CheckoutGone(reason)
+            | Self::Lost(reason)
+            | Self::PrClosed(reason)
+            | Self::NoForge(reason)
+            | Self::Failing(reason) => Some(reason.as_str()),
+            Self::NoRoom(kind) => Some(kind.reason()),
+            Self::Paused { .. }
+            | Self::Off
+            | Self::NotEnabled
+            | Self::Running
+            | Self::Late { .. }
+            | Self::Waiting
+            | Self::Ok => None,
+        }
+    }
+}
 
 /// Why a task needs you. The order is the order `loop list` prints its hints in; the
 /// serde names are the `--json` `attention` values.
@@ -108,85 +208,253 @@ pub struct TaskFacts<'a> {
     pub you: bool,
 }
 
+struct Causes {
+    arm_state: Option<ArmState>,
+    needs_fix: Option<String>,
+    checkout_gone: Option<String>,
+    refused: Option<String>,
+    needs_trust: Option<String>,
+    other_invalid: Option<String>,
+    strikes: Option<(u32, String)>,
+    failing: Option<String>,
+    pr_closed: Option<String>,
+    no_forge: Option<String>,
+    lost: Option<String>,
+    in_progress: bool,
+    fired: bool,
+    ok_when_idle: bool,
+}
+
+impl Causes {
+    fn from_facts(facts: &Facts<'_>) -> Self {
+        let needs_fix = facts
+            .holds
+            .iter()
+            .filter(|hold| hold.kind.is_some_and(|kind| kind.needs_fix()))
+            .min_by_key(|hold| hold.since)
+            .map(|hold| hold.reason.to_owned());
+        let Some(row) = facts.task.as_ref() else {
+            return Self {
+                arm_state: None,
+                needs_fix,
+                checkout_gone: None,
+                refused: None,
+                needs_trust: None,
+                other_invalid: None,
+                strikes: None,
+                failing: None,
+                pr_closed: None,
+                no_forge: None,
+                lost: None,
+                in_progress: false,
+                fired: false,
+                ok_when_idle: false,
+            };
+        };
+        let task = row.task;
+        let arm_state = row.timing.map(TaskTiming::arm_state);
+        let checkout_gone = (!row.fired)
+            .then_some(row.checkout)
+            .flatten()
+            .filter(|dir| !dir.is_dir())
+            .map(|dir| format!("checkout {} is gone", checkout_name(dir)));
+        let refused = match task.trigger() {
+            Err(error @ ScheduleErr::Refused(_)) => Some(format!("invalid: {error}")),
+            _ => None,
+        };
+        let needs_trust = task.held().map(held_attention_label);
+        let other_invalid = match task.trigger() {
+            Err(ScheduleErr::Refused(_)) => None,
+            Err(error) => Some(format!("invalid: {error}")),
+            Ok(_) => task.action().err().map(|error| format!("invalid: {error}")),
+        };
+        let strikes = match arm_state {
+            Some(ArmState::Disabled(DisabledReason::Strikes(count))) => {
+                Some((count, format!("disabled after {count} strikes")))
+            }
+            _ => None,
+        };
+        let failing = (!row.in_progress && !row.disabled && row.last_failed).then(|| {
+            let mut parts = Vec::new();
+            if let Some(max) = strikes::threshold(task.entry()) {
+                parts.push(format!("{}/{max} strikes", row.strikes));
+            }
+            if let Some(exit) = row.exit {
+                parts.push(format!("exit {exit}"));
+            }
+            parts.join(" · ")
+        });
+        let pr_closed = closed_pr(row).map(|key| format!("{key} closed without merging"));
+        let no_forge = no_forge(row).map(|key| {
+            let reason = when::condition::unread_reason(Some(when::UnreadReason::NoForge), None);
+            format!("{key}: {reason}")
+        });
+        let lost = row.watcher_lost.then(|| {
+            let wake = task
+                .entry()
+                .wait
+                .as_ref()
+                .map(|target| {
+                    format!(
+                        " · will not wake {}",
+                        TaskActionKind::Deliver.text(&target.handle, Some(task.entry()), row.you)
+                    )
+                })
+                .unwrap_or_default();
+            format!("watcher gone{wake}")
+        });
+        let is_cron = task.trigger().as_ref().is_ok_and(|parsed| {
+            matches!(
+                parsed.trigger,
+                Trigger::Schedule(ParsedSchedule {
+                    schedule: Schedule::Cron(_),
+                    ..
+                })
+            )
+        });
+        let ok_when_idle = task.entry().wait.is_none() && (task.entry().each_worktree || is_cron);
+        Self {
+            arm_state,
+            needs_fix,
+            checkout_gone,
+            refused,
+            needs_trust,
+            other_invalid,
+            strikes,
+            failing,
+            pr_closed,
+            no_forge,
+            lost,
+            in_progress: row.in_progress,
+            fired: row.fired,
+            ok_when_idle,
+        }
+    }
+
+    fn attention(&self, parked: Option<&str>) -> Option<(Attention, String)> {
+        let base = if let Some(reason) = &self.needs_fix {
+            Some((Attention::Held, reason.clone()))
+        } else if let Some(reason) = &self.checkout_gone {
+            Some((Attention::CheckoutGone, reason.clone()))
+        } else if let Some(reason) = &self.refused {
+            Some((Attention::Invalid, reason.clone()))
+        } else if let Some(reason) = &self.needs_trust {
+            Some((Attention::Blocked, format!("blocked · {reason}")))
+        } else if let Some(reason) = &self.other_invalid {
+            Some((Attention::Invalid, reason.clone()))
+        } else if let Some((_, reason)) = &self.strikes {
+            Some((Attention::Strikes, reason.clone()))
+        } else if let Some(detail) = &self.failing {
+            let reason = if detail.is_empty() {
+                "✗ failing".to_owned()
+            } else {
+                format!("✗ failing · {detail}")
+            };
+            Some((Attention::Failing, reason))
+        } else if let Some(reason) = &self.pr_closed {
+            Some((Attention::PrClosed, reason.clone()))
+        } else if let Some(reason) = &self.no_forge {
+            Some((Attention::NoForge, reason.clone()))
+        } else {
+            self.lost
+                .as_ref()
+                .map(|reason| (Attention::Lost, reason.clone()))
+        };
+        if parked_overrides(base.as_ref().map(|(cause, _)| *cause))
+            && let Some(reason) = parked
+        {
+            return Some((Attention::Parked, reason.to_owned()));
+        }
+        base
+    }
+
+    fn status(
+        &self,
+        parked: Option<&str>,
+        no_room: Option<NoRoomKind>,
+        late: Option<(usize, bool, Timestamp)>,
+    ) -> Status {
+        if let Some(arm_state) = self.arm_state {
+            match arm_state {
+                ArmState::Paused(until) => return Status::Paused { until },
+                ArmState::Disabled(DisabledReason::NotEnabledHere | DisabledReason::Strikes(_)) => {
+                }
+                ArmState::Disabled(_) => return Status::Off,
+                ArmState::Live => {}
+            }
+        }
+        if let Some(reason) = &self.refused {
+            return Status::Invalid(reason.clone());
+        }
+        if self.needs_trust.is_none()
+            && let Some(reason) = &self.other_invalid
+        {
+            return Status::Invalid(reason.clone());
+        }
+        if let Some(reason) = parked {
+            return Status::Asking(reason.to_owned());
+        }
+        if let Some(reason) = &self.needs_trust {
+            return Status::NeedsTrust(reason.clone());
+        }
+        if let Some(reason) = &self.needs_fix {
+            return Status::NeedsFix(reason.clone());
+        }
+        if let Some(kind) = no_room {
+            return Status::NoRoom(kind);
+        }
+        if self.arm_state == Some(ArmState::Disabled(DisabledReason::NotEnabledHere)) {
+            return Status::NotEnabled;
+        }
+        if let Some((strikes, reason)) = &self.strikes {
+            return Status::Disabled {
+                strikes: *strikes,
+                reason: reason.clone(),
+            };
+        }
+        if let Some(reason) = &self.checkout_gone {
+            return Status::CheckoutGone(reason.clone());
+        }
+        if let Some(reason) = &self.lost {
+            return Status::Lost(reason.clone());
+        }
+        if let Some(reason) = &self.pr_closed {
+            return Status::PrClosed(reason.clone());
+        }
+        if let Some(reason) = &self.no_forge {
+            return Status::NoForge(reason.clone());
+        }
+        if self.in_progress {
+            return Status::Running;
+        }
+        if let Some((missed, capped, floor)) = late {
+            return Status::Late {
+                missed,
+                capped,
+                floor,
+            };
+        }
+        if let Some(detail) = &self.failing {
+            let reason = if detail.is_empty() {
+                "last run failed".to_owned()
+            } else {
+                detail.clone()
+            };
+            return Status::Failing(reason);
+        }
+        if self.fired || self.ok_when_idle {
+            return Status::Ok;
+        }
+        Status::Waiting
+    }
+}
+
 /// The cause that needs you and its reason, by priority: a hold that needs a fix, an
 /// unfired task's gone checkout, a refused row, a blocked project, an invalid trigger
 /// or action, strikes, failing, a waiting one-off's pull request closed without merging,
 /// a live condition key whose checkout has no supported forge, a lost watcher.
 pub fn decide(facts: &Facts<'_>) -> Option<(Attention, String)> {
-    if let Some(hold) = facts
-        .holds
-        .iter()
-        .filter(|hold| hold.kind.is_some_and(|kind| kind.needs_fix()))
-        .min_by_key(|hold| hold.since)
-    {
-        return Some((Attention::Held, hold.reason.to_owned()));
-    }
-    let row = facts.task.as_ref()?;
-    let task = row.task;
-    if !row.fired
-        && let Some(dir) = row.checkout
-        && !dir.is_dir()
-    {
-        return Some((
-            Attention::CheckoutGone,
-            format!("checkout {} is gone", checkout_name(dir)),
-        ));
-    }
-    if let Err(error @ ScheduleErr::Refused(_)) = task.trigger() {
-        return Some((Attention::Invalid, format!("invalid: {error}")));
-    }
-    if let Some(refusal) = task.held() {
-        return Some((
-            Attention::Blocked,
-            format!("blocked · {}", held_attention_label(refusal)),
-        ));
-    }
-    if let Err(error) = task.trigger() {
-        return Some((Attention::Invalid, format!("invalid: {error}")));
-    }
-    if let Err(error) = task.action() {
-        return Some((Attention::Invalid, format!("invalid: {error}")));
-    }
-    if let Some(timing) = row.timing
-        && let ArmState::Disabled(DisabledReason::Strikes(strikes)) = timing.arm_state()
-    {
-        return Some((
-            Attention::Strikes,
-            format!("disabled after {strikes} strikes"),
-        ));
-    }
-    if !row.in_progress && !row.disabled && row.last_failed {
-        let strikes = strikes::threshold(task.entry())
-            .map(|max| format!(" · {}/{max} strikes", row.strikes))
-            .unwrap_or_default();
-        let exit = row
-            .exit
-            .map(|exit| format!(" · exit {exit}"))
-            .unwrap_or_default();
-        return Some((Attention::Failing, format!("✗ failing{strikes}{exit}")));
-    }
-    if let Some(key) = closed_pr(row) {
-        return Some((Attention::PrClosed, format!("{key} closed without merging")));
-    }
-    if let Some(key) = no_forge(row) {
-        let reason = when::condition::unread_reason(Some(when::UnreadReason::NoForge), None);
-        return Some((Attention::NoForge, format!("{key}: {reason}")));
-    }
-    if row.watcher_lost {
-        let wake = task
-            .entry()
-            .wait
-            .as_ref()
-            .map(|target| {
-                format!(
-                    " · will not wake {}",
-                    TaskActionKind::Deliver.text(&target.handle, Some(task.entry()), row.you)
-                )
-            })
-            .unwrap_or_default();
-        return Some((Attention::Lost, format!("watcher gone{wake}")));
-    }
-    None
+    Causes::from_facts(facts).attention(None)
 }
 
 fn held_attention_label(refusal: &crate::trust::HeldItemRefusal) -> String {
@@ -682,6 +950,7 @@ pub struct TaskReading<H = ()> {
     pub resets: BTreeMap<String, Timestamp>,
     /// The cause that puts the task under NEEDS YOU, with its reason.
     pub attention: Option<(Attention, String)>,
+    pub status: Status,
     /// Whether the task has fired, by the rule DONE uses.
     pub fired: bool,
     /// What blocks a waiting condition trigger.
@@ -742,6 +1011,8 @@ pub struct RoomReader<'a> {
     runtime: Option<&'a RuntimePaths>,
     records: &'a TaskRecords,
     open: bool,
+    timer_active: bool,
+    rotated_floor: Option<Timestamp>,
     now: &'a ZonedDateTime,
     stamps: OnceCell<BTreeMap<String, Timestamp>>,
     conditions: OnceCell<ConditionReadings<'a>>,
@@ -764,12 +1035,24 @@ impl<'a> RoomReader<'a> {
             runtime,
             records,
             open,
+            timer_active: false,
+            rotated_floor: None,
             now,
             stamps: OnceCell::new(),
             conditions: OnceCell::new(),
             workflows: OnceCell::new(),
             agents: OnceCell::new(),
         }
+    }
+
+    pub fn with_timer_active(mut self, timer_active: bool) -> Self {
+        self.timer_active = timer_active;
+        self
+    }
+
+    pub fn with_rotated_floor(mut self, rotated_floor: Option<Timestamp>) -> Self {
+        self.rotated_floor = rotated_floor;
+        self
     }
 
     /// The room's workflow runs, listed at most once per reader.
@@ -906,9 +1189,8 @@ impl<'a> RoomReader<'a> {
                 you: false,
             }),
         };
-        let mut attention = decide(&facts);
-        if parked_overrides(attention.as_ref().map(|(cause, _)| *cause))
-            && let Some(id) = id
+        let causes = Causes::from_facts(&facts);
+        let parked = if let Some(id) = id
             && workflows
                 .iter()
                 .any(|run| run.ended.is_none() && started_by(run, id))
@@ -918,20 +1200,77 @@ impl<'a> RoomReader<'a> {
                 .iter()
                 .filter(|run| started_by(run, id))
                 .filter_map(|run| Some((run, run.open.get(&waits_on_user(run, &step_agents)?)?)));
-            if let Some((run, step)) = waiting.next() {
+            waiting.next().map(|(run, step)| {
                 let (text, tail) = parked_words(
                     waiting_summary(run, step, self.now.timestamp()),
                     waiting.count(),
                 );
-                attention = Some((Attention::Parked, format!("{text} {tail}")));
-            }
-        }
+                format!("{text} {tail}")
+            })
+        } else {
+            None
+        };
+        let attention = causes.attention(parked.as_deref());
+        let no_room = no_room_kind(task, fired, self.open, self.timer_active);
+        let late = (timing.arm_state() == ArmState::Live && in_progress.is_none())
+            .then(|| {
+                let Ok(ParsedTrigger {
+                    trigger:
+                        Trigger::Schedule(ParsedSchedule {
+                            schedule: Schedule::Cron(spec),
+                            ..
+                        }),
+                    ..
+                }) = task.trigger()
+                else {
+                    return None;
+                };
+                let held_once = launch.is_some()
+                    || (entry.each_worktree
+                        && entry.dedupes_checkout()
+                        && record.is_some_and(|(_, rec)| {
+                            rec.marks.values().any(FireMark::holds_checkout)
+                        }));
+                if held_once {
+                    return None;
+                }
+                let quiet_at = record
+                    .and_then(|(_, rec)| rec.quiet.as_ref())
+                    .filter(|quiet| {
+                        quiet
+                            .last
+                            .root
+                            .as_deref()
+                            .is_none_or(|root| root == self.root)
+                    })
+                    .map(|quiet| quiet.last.at);
+                let scheduled_at =
+                    record.and_then(|(_, rec)| rec.scheduled.values().copied().max());
+                let stats_floor = input.stats.and_then(|stats| stats.last_floor);
+                let arming_at = arming::arming_edge(
+                    record.and_then(|(_, rec)| rec.arming.as_ref()),
+                    self.now.timestamp(),
+                );
+                let floor = [quiet_at, scheduled_at, stats_floor, arming_at]
+                    .into_iter()
+                    .flatten()
+                    .max()
+                    .or_else(|| stamp(stamps, self.records, &key, name).copied())?;
+                let floor = self
+                    .rotated_floor
+                    .map_or(floor, |rotated| floor.max(rotated));
+                let missed = spec.missed_slots(floor, self.now, LATE_GRACE, LATE_SLOT_CAP);
+                (missed.count > 0).then_some((missed.count, missed.capped, floor))
+            })
+            .flatten();
+        let status = causes.status(parked.as_deref(), no_room, late);
         TaskReading {
             id: id.cloned(),
             run_dir,
             timing,
             resets,
             attention,
+            status,
             fired,
             blocking,
             unmet,
@@ -1007,6 +1346,27 @@ pub fn read_catalog(
             (name.clone(), reading)
         })
         .collect()
+}
+
+fn no_room_kind(
+    task: &LoadedTask,
+    fired: bool,
+    open: bool,
+    timer_active: bool,
+) -> Option<NoRoomKind> {
+    if fired || open {
+        return None;
+    }
+    let Ok(parsed) = task.trigger() else {
+        return None;
+    };
+    match &parsed.trigger {
+        Trigger::Condition { expr, .. } if expr.reads_forge() => Some(NoRoomKind::Forge),
+        Trigger::Schedule(_) | Trigger::Condition { .. } if !timer_active => {
+            Some(NoRoomKind::Clock)
+        }
+        _ => None,
+    }
 }
 
 /// The room's workflow runs, listed once per [`RoomReader`].

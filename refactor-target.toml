@@ -245,7 +245,7 @@ allowed-dependencies = [
     "sock",
     "utils",
 ]
-surface-budget = 368
+surface-budget = 369
 
 [[module]]
 path = "crates/rimz/src/packs"
