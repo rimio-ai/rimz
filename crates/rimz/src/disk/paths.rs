@@ -1718,6 +1718,10 @@ pub fn middleware_dir() -> PathBuf {
     rimz_home().join("middleware")
 }
 
+pub fn launch_reservations_dir() -> PathBuf {
+    rimz_home().join("launch-reservations")
+}
+
 fn launch_history_dir_under(home: &Path) -> PathBuf {
     home.join("launch-history")
 }

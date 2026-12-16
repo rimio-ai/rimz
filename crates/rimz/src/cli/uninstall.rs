@@ -571,6 +571,7 @@ fn home_kept_children(remove_state: bool, remove_config: bool) -> Vec<&'static s
             "web",
             "builds",
             "launch-history",
+            "launch-reservations",
             "command-history",
         ]);
     }
@@ -669,6 +670,7 @@ mod tests {
             for child in [
                 "ws",
                 "launch-history",
+                "launch-reservations",
                 "command-history",
                 "profiles",
                 "accounts",
@@ -691,6 +693,10 @@ mod tests {
             assert_eq!(home.join("ws/user-file").exists(), !remove_state);
             assert_eq!(
                 home.join("launch-history/user-file").exists(),
+                !remove_state
+            );
+            assert_eq!(
+                home.join("launch-reservations/user-file").exists(),
                 !remove_state
             );
             assert_eq!(

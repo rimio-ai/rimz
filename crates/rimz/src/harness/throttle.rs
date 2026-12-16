@@ -7,6 +7,7 @@
 //! Admission samples limits under the queue lock.
 //! Inspection reads the same limits without taking a turn.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -26,7 +27,13 @@ use crate::proc::pressure::{Pressure, Resource};
 use crate::utils::size::decimal_bytes;
 use crate::utils::time::format_duration_compact;
 
+mod launch_reservations;
 mod stamps;
+
+pub use launch_reservations::{
+    LabelCensus, LaunchReservationErr, LaunchReservationGuard, LaunchReservationSeat, label_census,
+    write_launch_reservations,
+};
 
 /// Opens the home-wide queue lock for write without taking it, so a command can refuse
 /// before it starts a detached launch that would fail on the same open.
@@ -129,6 +136,7 @@ trait Host: Send + Sync {
     fn queue_dir(&self) -> PathBuf;
     fn queue_lock(&self) -> PathBuf;
     fn start_stamps(&self) -> PathBuf;
+    fn launch_reservations_dir(&self) -> PathBuf;
     fn owner(&self) -> Owner;
     fn owner_liveness(&self, owner: &Owner) -> crate::proc::ProcessLiveness;
     fn is_foreign_pid_ns(&self, workspace: &WorkspaceId) -> bool;
@@ -139,6 +147,11 @@ trait Host: Send + Sync {
     fn workspaces(&self) -> Result<Vec<WorkspaceId>, String>;
     /// Every agent row of one workspace; `Err` names why it cannot be read.
     fn agents(&self, workspace: &WorkspaceId) -> Result<Vec<AgentState>, String>;
+    fn audit_agents(
+        &self,
+        workspace: &WorkspaceId,
+        seat_ids: &HashSet<AgentSessionId>,
+    ) -> Result<Vec<AgentState>, String>;
 }
 
 /// The real machine: the home's queue, `/proc`, and the known workspaces.
@@ -159,6 +172,10 @@ impl Host for SystemHost {
 
     fn queue_lock(&self) -> PathBuf {
         paths::loop_throttle_queue_lock()
+    }
+
+    fn launch_reservations_dir(&self) -> PathBuf {
+        paths::launch_reservations_dir()
     }
 
     fn owner(&self) -> Owner {
@@ -207,10 +224,28 @@ impl Host for SystemHost {
         };
         Ok(std::sync::Arc::unwrap_or_clone(
             store
-                .snapshot_cached()
+                .snapshot_with_context(|_, _| false)
                 .map_err(|err| format!("workspace {workspace} unreadable: {err:#}"))?
                 .agents,
         ))
+    }
+
+    fn audit_agents(
+        &self,
+        workspace: &WorkspaceId,
+        seat_ids: &HashSet<AgentSessionId>,
+    ) -> Result<Vec<AgentState>, String> {
+        let Some(store) = open_room(workspace)? else {
+            return Ok(Vec::new());
+        };
+        let rows = store
+            .audit_rows()
+            .map_err(|err| format!("workspace {workspace} unreadable: {err:#}"))?;
+        Ok(rows
+            .iter()
+            .filter(|agent| agent.identity_ids().any(|id| seat_ids.contains(id)))
+            .cloned()
+            .collect())
     }
 }
 
