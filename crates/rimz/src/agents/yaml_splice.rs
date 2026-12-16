@@ -17,11 +17,11 @@ pub(super) fn marker_byte_offset(text: &str, marker: Marker) -> usize {
 /// Whether `event` carries YAML anchors, aliases, or tags that a span-splicing
 /// editor refuses to rewrite.
 pub(super) fn event_is_forbidden_yaml(event: &Event<'_>) -> bool {
-    matches!(event, Event::Alias(_))
+    matches!(event, Event::Alias { .. })
         || match event {
-            Event::Scalar(_, _, anchor, tag)
-            | Event::MappingStart(_, anchor, tag)
-            | Event::SequenceStart(_, anchor, tag) => *anchor != 0 || tag.is_some(),
+            Event::Scalar { anchor_id, tag, .. }
+            | Event::MappingStart { anchor_id, tag, .. }
+            | Event::SequenceStart { anchor_id, tag, .. } => *anchor_id != 0 || tag.is_some(),
             _ => false,
         }
 }

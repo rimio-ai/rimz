@@ -328,17 +328,27 @@ impl Config {
                 return Err(refusal());
             }
             match event {
-                Event::DocumentStart(..) => {
+                Event::DocumentStart { .. } => {
                     documents += 1;
                     if documents > 1 {
                         return Err(refusal());
                     }
                 }
-                Event::MappingStart(style, anchor, tag)
-                | Event::SequenceStart(style, anchor, tag) => {
+                Event::MappingStart {
+                    style,
+                    anchor_id,
+                    tag,
+                    ..
+                }
+                | Event::SequenceStart {
+                    style,
+                    anchor_id,
+                    tag,
+                    ..
+                } => {
                     if depth == 0 {
                         if style != StructureStyle::Block
-                            || anchor != 0
+                            || anchor_id != 0
                             || tag.is_some()
                             || !root.is_object()
                         {
@@ -352,7 +362,7 @@ impl Config {
                     styles.push(style);
                     depth += 1;
                 }
-                Event::MappingEnd | Event::SequenceEnd => {
+                Event::MappingEnd { .. } | Event::SequenceEnd { .. } => {
                     if inside && styles.last() == Some(&StructureStyle::Flow) {
                         end = offset(span.end);
                     }
@@ -363,11 +373,16 @@ impl Config {
                         inside = false;
                     }
                 }
-                Event::Scalar(value, _, anchor, tag) if depth == 1 && key => {
+                Event::Scalar {
+                    value,
+                    anchor_id,
+                    tag,
+                    ..
+                } if depth == 1 && key => {
                     inside = value == "hooks";
                     if inside {
                         if start.is_some()
-                            || anchor != 0
+                            || anchor_id != 0
                             || tag.is_some()
                             || span.start.line() != span.end.line()
                         {
@@ -379,7 +394,7 @@ impl Config {
                     }
                     key = false;
                 }
-                Event::Scalar(..) | Event::Alias(_) => {
+                Event::Scalar { .. } | Event::Alias { .. } => {
                     if inside {
                         end = offset(span.end);
                     }

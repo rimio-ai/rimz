@@ -211,14 +211,16 @@ fn a_mark_whose_drawing_panics_fails_and_the_block_takes_its_next_tier() {
     let dir = tempfile::tempdir().expect("tempdir");
     let source = file_logo(
         &dir,
-        "turbulence.svg",
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2">
-            <filter id="noise"><feTurbulence baseFrequency="0.1" numOctaves="1" seed="-2147483648"/></filter>
-            <rect width="2" height="2" filter="url(#noise)"/>
-        </svg>"#,
+        "panics.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><rect width="2" height="2"/></svg>"#,
     );
     let logo_box = LogoBox::centred_on(4);
     let mut logos = ready(&[], logo_box);
+    let panicking = MarkKey::sized(source.clone(), RGB, logos.cell_h, 9);
+    assert!(matches!(
+        request_mark_with(&panicking, |_| panic!("synthetic logo raster panic")),
+        MarkState::Loading
+    ));
     let tiers = [source, shipped("claude")];
     let draw = |logos: &mut LogoPixels| {
         tiers

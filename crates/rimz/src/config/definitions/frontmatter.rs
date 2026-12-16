@@ -651,6 +651,7 @@ fn ignore_env<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error
 fn parse_options() -> serde_saphyr::Options {
     serde_saphyr::options! {
         non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::PassThrough,
+        lowercase_radix_prefixes_only: true,
     }
 }
 
@@ -722,6 +723,14 @@ impl<'de> Deserialize<'de> for EnvScalar {
             }
 
             fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E> {
+                Ok(EnvScalar::Int)
+            }
+
+            fn visit_i128<E>(self, _value: i128) -> Result<Self::Value, E> {
+                Ok(EnvScalar::Int)
+            }
+
+            fn visit_u128<E>(self, _value: u128) -> Result<Self::Value, E> {
                 Ok(EnvScalar::Int)
             }
 
@@ -801,6 +810,14 @@ impl<'de> Deserialize<'de> for RawEnv {
             }
 
             fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E> {
+                Ok(RawEnv::Other)
+            }
+
+            fn visit_i128<E>(self, _value: i128) -> Result<Self::Value, E> {
+                Ok(RawEnv::Other)
+            }
+
+            fn visit_u128<E>(self, _value: u128) -> Result<Self::Value, E> {
                 Ok(RawEnv::Other)
             }
 
@@ -916,8 +933,8 @@ fn validate_raw_env(
             EnvScalar::Float => match span_slice(yaml, spanned.defined) {
                 Some(raw)
                     if is_plain_decimal_int(raw)
-                        && raw.parse::<i64>().is_err()
-                        && raw.parse::<u64>().is_err() =>
+                        && raw.parse::<i128>().is_err()
+                        && raw.parse::<u128>().is_err() =>
                 {
                     raw.to_owned()
                 }

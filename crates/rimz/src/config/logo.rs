@@ -33,14 +33,16 @@ pub(crate) fn parse_logo_svg(bytes: &[u8], color: [u8; 3]) -> Result<resvg::usvg
     let [red, green, blue] = color;
     let options = resvg::usvg::Options {
         resources_dir: None,
-        image_href_resolver: resvg::usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
         style_sheet: Some(format!("svg {{ color: #{red:02x}{green:02x}{blue:02x} }}")),
         ..resvg::usvg::Options::default()
     };
-    resvg::usvg::Tree::from_data(bytes, &options).map_err(|err| err.to_string())
+    let resolvers = resvg::usvg::Resolvers {
+        image_href: resvg::usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+    };
+    resvg::usvg::Tree::from_data(bytes, &options, &resolvers).map_err(|err| err.to_string())
 }
 
 pub(super) fn validate_logos(theme: &ThemeConfig) -> Vec<String> {

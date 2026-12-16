@@ -33,7 +33,7 @@ fn idle_compact_frontmatter_reads_integer_false_and_refuses_null() {
 }
 
 #[test]
-fn serde_saphyr_2_2_0_reads_plain_scalars_as_text_into_string_and_yaml_1_1_booleans_into_untagged_and_any()
+fn serde_saphyr_3_1_0_reads_plain_scalars_as_text_into_string_and_yaml_1_1_booleans_into_untagged_and_any()
  {
     #[derive(Deserialize)]
     struct TextDoc {
@@ -86,7 +86,7 @@ fn serde_saphyr_2_2_0_reads_plain_scalars_as_text_into_string_and_yaml_1_1_boole
 }
 
 #[test]
-fn serde_saphyr_2_2_0_refuses_null_for_vec_unless_wrapped_by_blank_as_empty() {
+fn serde_saphyr_3_1_0_refuses_null_for_vec_unless_wrapped_by_blank_as_empty() {
     #[derive(Deserialize)]
     struct PlainVec {
         #[expect(dead_code)]
@@ -112,7 +112,7 @@ fn serde_saphyr_2_2_0_refuses_null_for_vec_unless_wrapped_by_blank_as_empty() {
 }
 
 #[test]
-fn serde_saphyr_2_2_0_routes_leading_zero_over_range_and_tagged_floats_through_float_visitor() {
+fn serde_saphyr_3_1_0_routes_leading_zero_over_range_and_tagged_floats_through_float_visitor() {
     let parse_scalar = |raw: &str| {
         let yaml = format!("k: {raw}\n");
         let mut map: BTreeMap<String, serde_saphyr::Spanned<EnvScalar>> =
@@ -122,7 +122,13 @@ fn serde_saphyr_2_2_0_routes_leading_zero_over_range_and_tagged_floats_through_f
         (spanned.value, slice)
     };
 
-    for raw in ["0", "-9223372036854775808", "18446744073709551615"] {
+    for raw in [
+        "0",
+        "-9223372036854775808",
+        "18446744073709551615",
+        "18446744073709551616",
+        "-9223372036854775809",
+    ] {
         let (scalar, slice) = parse_scalar(raw);
         assert!(matches!(scalar, EnvScalar::Int), "{raw:?}");
         assert_eq!(slice.as_deref(), Some(raw), "{raw:?}");
@@ -134,7 +140,10 @@ fn serde_saphyr_2_2_0_routes_leading_zero_over_range_and_tagged_floats_through_f
         assert_eq!(slice.as_deref(), Some(raw), "{raw:?}");
     }
 
-    for raw in ["18446744073709551616", "-9223372036854775809"] {
+    for raw in [
+        "340282366920938463463374607431768211456",
+        "-170141183460469231731687303715884105729",
+    ] {
         let (scalar, slice) = parse_scalar(raw);
         assert!(matches!(scalar, EnvScalar::Float), "{raw:?}");
         assert_eq!(slice.as_deref(), Some(raw), "{raw:?}");
@@ -146,7 +155,7 @@ fn serde_saphyr_2_2_0_routes_leading_zero_over_range_and_tagged_floats_through_f
 }
 
 #[test]
-fn serde_saphyr_2_2_0_non_finite_and_overflow_floats_require_passthrough_for_ignored_any() {
+fn serde_saphyr_3_1_0_non_finite_and_overflow_floats_require_passthrough_for_ignored_any() {
     for yaml in [
         "env:\n  BAD: .inf\n",
         "env:\n  BAD: .nan\n",
@@ -172,7 +181,7 @@ fn serde_saphyr_2_2_0_non_finite_and_overflow_floats_require_passthrough_for_ign
 }
 
 #[test]
-fn serde_saphyr_2_2_0_bare_message_escapes_control_chars_without_trailing_location() {
+fn serde_saphyr_3_1_0_bare_message_escapes_control_chars_without_trailing_location() {
     let err = parse::<AgentFrontmatter>(Path::new("probe.md"), "mode: \"bad\\x1bval\"\n")
         .expect_err("unknown mode with control char must refuse");
     assert!(
@@ -182,12 +191,12 @@ fn serde_saphyr_2_2_0_bare_message_escapes_control_chars_without_trailing_locati
     );
     assert_eq!(
         err.message,
-        "malformed frontmatter at line 2, column 7: unknown variant `bad\\u{1b}val`, expected one of auto, auto-approve, ask, yolo, plan"
+        "malformed frontmatter at line 2, column 7: unknown variant `bad\\u{1b}val`, expected one of `auto`, `auto-approve`, `ask`, `yolo`, `plan`"
     );
 }
 
 #[test]
-fn serde_saphyr_2_2_0_retired_key_mapping_coerces_non_null_scalar_keys_and_refuses_null_or_complex_keys()
+fn serde_saphyr_3_1_0_retired_key_mapping_coerces_non_null_scalar_keys_and_refuses_null_or_complex_keys()
  {
     let path = Path::new("probe.md");
     let generic =
@@ -214,14 +223,14 @@ fn serde_saphyr_2_2_0_retired_key_mapping_coerces_non_null_scalar_keys_and_refus
 }
 
 #[test]
-fn serde_saphyr_2_2_0_has_key_sees_declared_null_key() {
+fn serde_saphyr_3_1_0_has_key_sees_declared_null_key() {
     assert!(has_key("env:\n", "env"));
     assert!(has_key("env: null\n", "env"));
     assert!(!has_key("harness: pi\n", "env"));
 }
 
 #[test]
-fn serde_saphyr_2_2_0_strip_hidden_expected_fields_only_filters_unknown_field_errors() {
+fn serde_saphyr_3_1_0_strip_hidden_expected_fields_only_filters_unknown_field_errors() {
     let path = Path::new("probe.md");
 
     for (yaml, advice) in [
@@ -267,8 +276,8 @@ fn serde_saphyr_2_2_0_strip_hidden_expected_fields_only_filters_unknown_field_er
             )
         });
     let agent_fields: Vec<&str> = agent_list.split(", ").collect();
-    assert!(agent_fields.contains(&"harness") && agent_fields.contains(&"extends"));
-    assert!(!agent_fields.contains(&"agent") && !agent_fields.contains(&"meka"));
+    assert!(agent_fields.contains(&"`harness`") && agent_fields.contains(&"`extends`"));
+    assert!(!agent_fields.contains(&"`agent`") && !agent_fields.contains(&"`meka`"));
 
     let unknown_aliased_role = parse::<TeamFrontmatter>(
         path,
@@ -287,8 +296,8 @@ fn serde_saphyr_2_2_0_strip_hidden_expected_fields_only_filters_unknown_field_er
             )
         });
     let role_fields: Vec<&str> = role_list.split(", ").collect();
-    assert!(role_fields.contains(&"profile"));
-    assert!(!role_fields.contains(&"agent") && !role_fields.contains(&"meka"));
+    assert!(role_fields.contains(&"`profile`"));
+    assert!(!role_fields.contains(&"`agent`") && !role_fields.contains(&"`meka`"));
 }
 
 #[test]
