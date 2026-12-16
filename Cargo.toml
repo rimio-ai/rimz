@@ -29,7 +29,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(rimz_system_malloc)"] }
 # Linux x86-64/aarch64 global allocator (glibc and musl); override C malloc so bundled
 # SQLite uses the same allocator. The binary's malloc_conf export selects immediate
 # decay and keeps extents off transparent huge pages.
-tikv-jemallocator = { version = "0.7", features = ["override_allocator_on_supported_platforms"] }
+tikv-jemallocator = { version = "0.8", features = ["override_allocator_on_supported_platforms"] }
 # Core runtime
 tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
 tracing = "0.1"
@@ -44,7 +44,7 @@ log = "0.4"
 
 # Serialization
 serde = { version = "1", features = ["derive", "rc"] }
-serde-saphyr = { version = "2.0", default-features = false, features = ["deserialize"] }
+serde-saphyr = { version = "3.0", default-features = false, features = ["deserialize"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # Workflow schemas are derived from the same types as the TOML loader.
 schemars = "1"
@@ -91,7 +91,7 @@ tar = { version = "0.4", default-features = false }
 # OpenCode stores usage in a WAL SQLite database; its adapter opens it
 # read-only. `bundled` keeps RimZ independent of a system libsqlite3 at
 # install time.
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 # Format-preserving TOML edits for `rimz config set`; keeps the generated
 # config template's comments intact while changing one key.
 toml_edit = { version = "0.25", features = ["serde"] }
@@ -242,7 +242,7 @@ image-webp = "0.2"
 png = "0.18"
 # Provider logos are SVG, drawn in process. No default features: no text, fonts,
 # raster images, or svgz, so an untrusted user logo loads nothing beyond itself.
-resvg = { version = "0.50", default-features = false }
+resvg = { version = "0.51", default-features = false }
 # Event-log frame checksum: hardware CRC32 for the per-frame validate and the
 # repair scan. Already in the tree through flate2 and already carries a
 # supply-chain exemption, so the direct dep adds zero footprint.

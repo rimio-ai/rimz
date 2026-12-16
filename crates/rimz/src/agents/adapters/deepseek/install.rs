@@ -828,29 +828,36 @@ impl PatchFile {
             let offset = |marker| marker_byte_offset(text, marker);
             let depth = usize::from(root_style.is_some()) + styles.len();
             match event {
-                Event::DocumentStart(..) => {
+                Event::DocumentStart { .. } => {
                     documents += 1;
                     if documents > 1 {
                         return Err(patch_refusal(path));
                     }
                 }
-                Event::SequenceStart(style, anchor, tag) if depth == 0 => {
+                Event::SequenceStart {
+                    style,
+                    anchor_id,
+                    tag,
+                    ..
+                } if depth == 0 => {
                     root_style = Some(style);
-                    root_forbidden = anchor != 0 || tag.is_some();
+                    root_forbidden = anchor_id != 0 || tag.is_some();
                     seq_indent = span.start.col();
                     if style == StructureStyle::Flow {
                         flow_open_start = offset(span.start);
                     }
                 }
-                Event::MappingStart(..) | Event::Scalar(..) | Event::Alias(_) if depth == 0 => {
+                Event::MappingStart { .. } | Event::Scalar { .. } | Event::Alias { .. }
+                    if depth == 0 =>
+                {
                     return Err(patch_refusal(path));
                 }
-                Event::SequenceEnd if depth == 1 => {
+                Event::SequenceEnd { .. } if depth == 1 => {
                     if root_style == Some(StructureStyle::Flow) {
                         flow_close_end = offset(span.end);
                     }
                 }
-                Event::MappingStart(style, ..) | Event::SequenceStart(style, ..) => {
+                Event::MappingStart { style, .. } | Event::SequenceStart { style, .. } => {
                     if depth == 1 {
                         current_forbidden = forbidden;
                         if root_style == Some(StructureStyle::Block) {
@@ -867,7 +874,7 @@ impl PatchFile {
                     }
                     styles.push(style);
                 }
-                Event::MappingEnd | Event::SequenceEnd => {
+                Event::MappingEnd { .. } | Event::SequenceEnd { .. } => {
                     let style = styles.pop().ok_or_else(|| patch_refusal(path))?;
                     if style == StructureStyle::Flow
                         && let Some((_, end)) = &mut current_span
@@ -888,7 +895,7 @@ impl PatchFile {
                         current_forbidden = false;
                     }
                 }
-                Event::Scalar(..) | Event::Alias(_) => {
+                Event::Scalar { .. } | Event::Alias { .. } => {
                     if !styles.is_empty() {
                         current_forbidden |= forbidden;
                         if let Some((_, end)) = &mut current_span {
@@ -926,7 +933,6 @@ impl PatchFile {
                     inner_lines,
                 }
             }
-            StructureStyle::Flow => return Err(patch_refusal(path)),
             StructureStyle::Block => {
                 let items = semantic_items
                     .iter()
@@ -941,6 +947,7 @@ impl PatchFile {
                     items,
                 }
             }
+            _ => return Err(patch_refusal(path)),
         };
         Ok(Self { shape })
     }

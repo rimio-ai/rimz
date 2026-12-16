@@ -156,6 +156,13 @@ fn landed_mark(key: &MarkKey) -> Option<Option<Arc<RgbaImage>>> {
 
 /// The mark's state, starting its rasterization on a worker when absent.
 fn request_mark(key: &MarkKey) -> MarkState {
+    request_mark_with(key, rasterize_mark)
+}
+
+fn request_mark_with(
+    key: &MarkKey,
+    rasterize: fn(&MarkKey) -> Result<RgbaImage, String>,
+) -> MarkState {
     let mut shared = shared_marks();
     if let Some(state) = shared.marks.get(key) {
         return state.clone();
@@ -171,7 +178,7 @@ fn request_mark(key: &MarkKey) -> MarkState {
     let spawned = std::thread::Builder::new()
         .name("rimz-logo-raster".to_owned())
         .spawn(move || {
-            let state = match rasterize_mark(&job.key) {
+            let state = match rasterize(&job.key) {
                 Ok(image) => MarkState::Ready(Arc::new(image)),
                 Err(err) => {
                     tracing::debug!(error = %err, "provider logo unavailable");

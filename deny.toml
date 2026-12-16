@@ -21,9 +21,9 @@ allow = [
     "Unicode-3.0",
     "Zlib",
     # The rustls TLS stack reached via `ureq` (pricing refresh): permissive,
-    # OSI-approved licenses on `ring`, `rustls-webpki`, `untrusted` (ISC),
-    # `subtle` (BSD-3-Clause), and the Mozilla CA root bundle `webpki-roots`
-    # (CDLA-Permissive-2.0, a permissive data license).
+    # OSI-approved licenses on `aws-lc-rs`, `aws-lc-sys`, `rustls-webpki`,
+    # `untrusted` (ISC), `subtle` (BSD-3-Clause), and the Mozilla CA root bundle
+    # `webpki-roots` (CDLA-Permissive-2.0, a permissive data license).
     "ISC",
     "BSD-3-Clause",
     "CDLA-Permissive-2.0",
@@ -49,11 +49,10 @@ deny = [
     { name = "fs2", reason = "unmaintained; use std `File` locking instead" },
 ]
 skip = [
-    # The `ring` crypto backend reached via `ureq`/`rustls` pins older support
-    # crates than the rest of the tree; isolated to the TLS stack, drop when ring
-    # catches up. (The former wit-bindgen and windows-sys skips left with the
-    # graph's target scoping — wasm and windows triples are no longer audited.)
-    { crate = "getrandom@0.2.17", reason = "ring pins getrandom 0.2; the audited graph otherwise carries 0.4" },
+    # `tempfile` 3.27 (xtask and dev-deps) and `headless_chrome`'s `rand` 0.9
+    # still pin getrandom 0.3 while the workspace otherwise carries 0.4; drop
+    # when those catch up.
+    { crate = "getrandom@0.3.4", reason = "tempfile 3.27 and headless_chrome pin getrandom 0.3; the workspace otherwise carries 0.4" },
     # `flate2` has moved to miniz_oxide 0.9 while `png` still uses 0.8.
     # Drop this skip when png follows.
     { crate = "miniz_oxide@0.9.1", reason = "flate2 pins miniz_oxide 0.9; png still carries 0.8" },
