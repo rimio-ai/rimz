@@ -119,6 +119,7 @@ claude 2.1.345 element asks.permission_tool
 claude 2.1.345 element asks.permission_waiting
 claude 2.1.345 element asks.plain_reply_not_ask
 claude 2.1.345 element asks.plan_approval_waiting
+claude 2.1.345 element asks.plan_body
 claude 2.1.345 element asks.question_options_shown
 claude 2.1.345 element asks.question_waiting
 claude 2.1.345 element asks.resume_clears_stale_ask

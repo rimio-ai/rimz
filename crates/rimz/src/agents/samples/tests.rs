@@ -3507,22 +3507,40 @@ fn rejects_blank_checkpoint_tool_and_plan_fields() {
         (
             "current_tool",
             json!({ "state": "present", "name": "  " }),
-            "invalid sample: step 1: checkpoint `current_tool.name` must not be empty",
+            "invalid sample: step 1: checkpoint `current_tool.name` must not be empty".to_owned(),
         ),
         (
             "current_tool",
             json!({ "state": "present", "name": "Bash", "target": "  " }),
-            "invalid sample: step 1: checkpoint `current_tool.target` must not be empty",
+            "invalid sample: step 1: checkpoint `current_tool.target` must not be empty".to_owned(),
         ),
         (
             "permission_tool",
             json!({ "state": "present", "name": "  " }),
-            "invalid sample: step 1: checkpoint `permission_tool.name` must not be empty",
+            "invalid sample: step 1: checkpoint `permission_tool.name` must not be empty"
+                .to_owned(),
         ),
         (
             "permission_tool",
             json!({ "state": "present", "name": "Bash", "target": "  " }),
-            "invalid sample: step 1: checkpoint `permission_tool.target` must not be empty",
+            "invalid sample: step 1: checkpoint `permission_tool.target` must not be empty"
+                .to_owned(),
+        ),
+        (
+            "plan_body",
+            json!({ "state": "present", "excerpt": "  " }),
+            "invalid sample: step 1: checkpoint `plan_body.excerpt` must not be empty".to_owned(),
+        ),
+        (
+            "plan_body",
+            json!({
+                "state": "present",
+                "excerpt": "x".repeat(crate::agents::question::PLAN_EXCERPT_CHARS + 1),
+            }),
+            format!(
+                "invalid sample: step 1: checkpoint `plan_body.excerpt` exceeds {} chars",
+                crate::agents::question::PLAN_EXCERPT_CHARS
+            ),
         ),
     ] {
         let mut doc = valid_sample_json();

@@ -1091,6 +1091,7 @@ Mapping from each catalog observation element applicable to Antigravity to the u
 | `asks.untrusted_folder_guidance` | [Workspace trust](#workspace-trust), [Other files](#other-files) | `untrusted_folder` |
 | `asks.detail_free_question_waits` | no upstream surface ([Human waits](#human-waits), [Events](#events), [Tool vocabulary](#tool-vocabulary)) | |
 | `asks.permission_tool` | no upstream surface (statusline `tool_confirmation_pending` is a keyless boolean with no tool name or target: [Human waits](#human-waits), [Payload](#payload)) | |
+| `asks.plan_body` | no upstream surface (`--mode plan` writes `implementation_plan.md` and transitions statusline `agent_state` to `reviewing` without a plan-body payload: [Human waits](#human-waits), [Payload](#payload)) | |
 | `subagents.child_appears_at_start` | [Subagents and background tasks](#subagents-and-background-tasks), [Events](#events), [Payload](#payload), [Transcripts](#transcripts) | `native_subagent` |
 | `subagents.child_settles_on_stop` | [Subagents and background tasks](#subagents-and-background-tasks), [Events](#events), [Payload](#payload) | `native_subagent` |
 | `subagents.interrupted_child_stops` | [Subagents and background tasks](#subagents-and-background-tasks), [Interrupt and queued messages](#interrupt-and-queued-messages), [Payload](#payload), [Transcripts](#transcripts) | untested: not captured |
