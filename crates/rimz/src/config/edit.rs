@@ -791,7 +791,7 @@ fn apply_logical_key(
             if let Some(message) = matching_hibernate_error(&parsed.agents.hibernate, logical) {
                 return Err(ConfigEditErr::InvalidValue(message));
             }
-            if let Some(message) = matching_auto_approve_delay_error(&parsed.agents, logical) {
+            if let Some(message) = matching_agents_duration_error(&parsed.agents, logical) {
                 return Err(ConfigEditErr::InvalidValue(message));
             }
             Ok(())
@@ -850,14 +850,24 @@ fn matching_hibernate_error(
     }
 }
 
-fn matching_auto_approve_delay_error(
+fn matching_agents_duration_error(
     agents: &super::AgentsConfig,
     logical: &[String],
 ) -> Option<String> {
+    let startup_relaunch_wait = || {
+        super::AgentsConfig::parse_startup_relaunch_wait(&agents.startup_relaunch_wait)
+            .err()
+            .map(|err| err.to_string())
+    };
+    let auto_approve_delay = || agents.auto_approve_delay().err().map(|err| err.to_string());
+    let linger = || agents.subagents.linger().err().map(|err| err.to_string());
     match path_segments(logical).as_slice() {
-        ["agents"] | ["agents", "auto-approve-delay"] => {
-            agents.auto_approve_delay().err().map(|err| err.to_string())
-        }
+        ["agents"] => startup_relaunch_wait()
+            .or_else(auto_approve_delay)
+            .or_else(linger),
+        ["agents", "startup-relaunch-wait"] => startup_relaunch_wait(),
+        ["agents", "auto-approve-delay"] => auto_approve_delay(),
+        ["agents", "subagents"] | ["agents", "subagents", "linger"] => linger(),
         _ => None,
     }
 }
