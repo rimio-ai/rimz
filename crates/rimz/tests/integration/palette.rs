@@ -1657,10 +1657,12 @@ fn palette_suspends_and_resumes_mouse_capture_around_terminal_and_editor_handoff
     });
     std::thread::sleep(Duration::from_millis(50));
     terminal.write(b"\r");
+    const HANDOFF_HEADER_AFTER_LEAVING_ALTERNATE_SCREEN: &str =
+        "\x1b[?1049l$ rimz notes add handoff capture-check";
     wait_raw(
         &terminal,
         "handoff header",
-        "$ rimz notes add handoff capture-check",
+        HANDOFF_HEADER_AFTER_LEAVING_ALTERNATE_SCREEN,
     );
     std::thread::sleep(Duration::from_millis(50));
     terminal.write(b"handoff body\n\x04");
@@ -1678,7 +1680,7 @@ fn palette_suspends_and_resumes_mouse_capture_around_terminal_and_editor_handoff
     let term_raw = String::from_utf8_lossy(&terminal.finish()).into_owned();
     assert_mouse_capture_suspended_around_handoff(
         &term_raw,
-        "$ rimz notes add handoff capture-check",
+        HANDOFF_HEADER_AFTER_LEAVING_ALTERNATE_SCREEN,
         "any key returns to the palette",
         "terminal handoff",
     );
