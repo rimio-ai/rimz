@@ -1988,3 +1988,179 @@ fn override_molt_ctx_count_excludes_source_row_while_counting_peers_and_fork_cou
     );
     drop(forked);
 }
+
+#[test]
+fn override_molt_limit_excludes_source_row_while_counting_peers() {
+    let env_key = "RIMZ_TEST_MOLT_LIMIT";
+    if std::env::var_os(env_key).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let rimz_dir = home.path().join(".rimz");
+        std::fs::create_dir_all(&rimz_dir).unwrap();
+        let test_name = concat!(
+            module_path!(),
+            "::override_molt_limit_excludes_source_row_while_counting_peers"
+        );
+        let test_name = test_name.strip_prefix("rimz::").unwrap_or(test_name);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env("HOME", home.path())
+            .env("XDG_STATE_HOME", home.path().join("xdg-state"))
+            .env("XDG_CACHE_HOME", home.path().join("xdg-cache"))
+            .env("RIMZ_HOME", &rimz_dir)
+            .env("RIMZ_AGENTS_HOME", &rimz_dir)
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", &rimz_dir)
+            .env(env_key, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "isolated molt limit test failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let rimz_home = crate::disk::paths::rimz_home();
+    std::fs::create_dir_all(rimz_home.join("middleware")).unwrap();
+    std::fs::write(
+        rimz_home.join("middleware/limit-two.js"),
+        "export default (req, _ctx, next) => limit(next(req), 'heavy', 2);\n",
+    )
+    .unwrap();
+    std::fs::write(
+        rimz_home.join("middleware/limit-one.js"),
+        r#"
+        export default function (req, _ctx, next) {
+            const res = attempt(() => limit(next(req), "heavy", 1));
+            if (res.hold) {
+                return note(next(req), `${res.hold.key}|${res.hold.reason}`);
+            }
+            return res.plan;
+        }
+        "#,
+    )
+    .unwrap();
+
+    let workspace = crate::WorkspaceResolver::resolve(&project, None).unwrap();
+    let state = crate::StatePaths::for_project_root(&project).unwrap();
+    std::fs::create_dir_all(&state.root).unwrap();
+    crate::workspace::record::write(
+        &state,
+        &crate::workspace::record::WorkspaceRecord::from_resolved(&workspace),
+    )
+    .unwrap();
+    let runtime = crate::RuntimePaths::for_state(&state).unwrap();
+    let store = crate::Store::open(state, runtime).unwrap();
+
+    let heavy_labels: std::collections::BTreeSet<String> =
+        ["heavy"].into_iter().map(str::to_owned).collect();
+    let _batch = store
+        .begin_agent_launch_batch(
+            &[
+                AgentLaunchRequest {
+                    kind: AgentKind::new_unchecked("claude"),
+                    login: crate::store::writer::LaunchLogin::RoomDefault,
+                    agent_id: crate::ids::AgentSessionId::from("molt-limit-src"),
+                    name: AgentLaunchName::Explicit("source".to_owned()),
+                    launch: crate::agents::LaunchParams {
+                        labels: heavy_labels.clone(),
+                        ..Default::default()
+                    },
+                    run_id: None,
+                    prompt: None,
+                },
+                AgentLaunchRequest {
+                    kind: AgentKind::new_unchecked("claude"),
+                    login: crate::store::writer::LaunchLogin::RoomDefault,
+                    agent_id: crate::ids::AgentSessionId::from("molt-limit-peer"),
+                    name: AgentLaunchName::Explicit("peer".to_owned()),
+                    launch: crate::agents::LaunchParams {
+                        labels: heavy_labels.clone(),
+                        ..Default::default()
+                    },
+                    run_id: None,
+                    prompt: None,
+                },
+            ],
+            AgentLaunchScope {
+                session_name: workspace.session_name.clone(),
+                cwd: project.clone(),
+                branch: None,
+                description: None,
+            },
+        )
+        .unwrap();
+    let agents = store
+        .runtime_projection(crate::RuntimeScope::Audit)
+        .unwrap()
+        .agents;
+    let source = agents
+        .iter()
+        .find(|row| row.agent_id.as_str() == "molt-limit-src")
+        .unwrap()
+        .clone();
+    let caller = MoltSource {
+        store: &store,
+        agents,
+        source,
+    };
+    let overrides = MoltOverrides {
+        model: Some("sonnet".to_owned()),
+        ..Default::default()
+    };
+
+    std::fs::write(
+        rimz_home.join("config.toml"),
+        "[middleware]\nlaunch = [\"limit-two\"]\n",
+    )
+    .unwrap();
+    let machine_two = MachineConfig::load().unwrap();
+    let effective_two = crate::config::effective::load(&machine_two, &project).unwrap();
+    let molted_two = evaluate_override_molt(
+        &workspace,
+        &caller,
+        "handover",
+        &machine_two,
+        &effective_two,
+        &overrides,
+        &mut |_| Ok(()),
+    )
+    .expect("override molt under max=2 with source+peer must succeed when source is excluded");
+    assert_eq!(molted_two.posture.launch.labels, heavy_labels);
+    drop(molted_two);
+
+    std::fs::write(
+        rimz_home.join("config.toml"),
+        "[middleware]\nlaunch = [\"limit-one\"]\n",
+    )
+    .unwrap();
+    let machine_one = MachineConfig::load().unwrap();
+    let effective_one = crate::config::effective::load(&machine_one, &project).unwrap();
+    let molted_one = evaluate_override_molt(
+        &workspace,
+        &caller,
+        "handover",
+        &machine_one,
+        &effective_one,
+        &overrides,
+        &mut |_| Ok(()),
+    )
+    .expect("attempt catches limit-one hold");
+    let hold_notes = &molted_one
+        .posture
+        .launch
+        .middleware
+        .as_ref()
+        .expect("hold note")
+        .notes;
+    assert_eq!(
+        hold_notes,
+        &vec!["limit:heavy|limit `heavy` reached (1/1 running)".to_owned()],
+        "override molt limit must exclude source so peer alone reports 1/1 running"
+    );
+    drop(molted_one);
+}

@@ -2661,6 +2661,7 @@ fn machine_log_records_every_trigger_outcome_skips_quiet_accept_and_unchanged_re
             fields: plan_fields_with_posture(Some("ask"), "host"),
             notes: vec!["rerouted".to_owned()],
             labels: Default::default(),
+            limits: Vec::new(),
         })
     };
 
@@ -2953,6 +2954,7 @@ fn machine_log_records_every_trigger_outcome_skips_quiet_accept_and_unchanged_re
                             fields: plan_fields_with_posture(Some("ask"), "host"),
                             notes: (0..64).map(|n| format!("note-{n}-{wide}")).collect(),
                             labels: Default::default(),
+                            limits: Vec::new(),
                         }),
                     },
                     returned: id == 100,
@@ -3082,6 +3084,7 @@ fn machine_log_records_every_trigger_outcome_skips_quiet_accept_and_unchanged_re
                     fields: huge_plan_fields,
                     notes: Vec::new(),
                     labels: Default::default(),
+                    limits: Vec::new(),
                 }),
             },
             logs: Vec::new(),
@@ -4548,6 +4551,7 @@ fn machine_log_caps_trace_plan_labels_at_32_and_skips_quiet_label_only_accept() 
                     .into_iter()
                     .map(str::to_owned)
                     .collect(),
+                limits: Vec::new(),
             }),
         },
         logs: Vec::new(),
@@ -4574,6 +4578,7 @@ fn machine_log_caps_trace_plan_labels_at_32_and_skips_quiet_label_only_accept() 
                 fields: plan_fields_with_posture(Some("ask"), "host"),
                 notes: Vec::new(),
                 labels: many_labels,
+                limits: Vec::new(),
             }),
         },
         logs: vec![LogEntry {
@@ -4626,6 +4631,7 @@ fn machine_log_caps_trace_plan_labels_at_32_and_skips_quiet_label_only_accept() 
                     labels: (0..32)
                         .map(|idx| format!("shed-{idx:02}-{}", "x".repeat(110)))
                         .collect(),
+                    limits: Vec::new(),
                 }),
             },
             logs: Vec::new(),
@@ -4645,4 +4651,208 @@ fn machine_log_caps_trace_plan_labels_at_32_and_skips_quiet_label_only_accept() 
         shed_plan.labels.is_empty(),
         "64 KiB shedding pass must clear plan.labels"
     );
+}
+
+#[test]
+fn machine_log_caps_trace_limits_at_32_and_sheds_them_over_64kib() {
+    use crate::harness::middleware::{
+        LogEntry, TraceLimit, TraceMiddleware, TraceOutcome, TracePlan,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let log_file = dir.path().join("middleware.log.jsonl");
+    let project_root = dir.path().join("repo");
+    let workspace_id = crate::ids::WorkspaceId::from_project_root(&project_root);
+    let at = jiff::Timestamp::from_millisecond(1_760_000_000_000).unwrap();
+    let mw_file = dir.path().join("limit.js");
+
+    let mut logger =
+        AttemptMiddlewareLogger::new(workspace_id.clone(), project_root.clone(), "typed", None)
+            .with_path(log_file.clone());
+
+    let many_limits: Vec<TraceLimit> = (0..40)
+        .map(|idx| TraceLimit {
+            key: format!("lim-{idx:02}"),
+            max: idx + 1,
+        })
+        .collect();
+    let logged_many = EvalTrace {
+        chain: vec![TraceMiddleware {
+            stem: "limit".to_owned(),
+            file: mw_file.clone(),
+        }],
+        next_calls: Vec::new(),
+        result: TraceOutcome::Plan {
+            plan: Box::new(TracePlan {
+                request: SeatRequest::for_profile("claude"),
+                fields: plan_fields_with_posture(Some("ask"), "host"),
+                notes: Vec::new(),
+                labels: BTreeSet::new(),
+                limits: many_limits,
+            }),
+        },
+        logs: vec![LogEntry {
+            stem: "limit".to_owned(),
+            file: mw_file,
+            message: "attached 40 limits".to_owned(),
+            next_call: None,
+            returned: true,
+        }],
+        facts: Vec::new(),
+    };
+    logger.record_accepted(
+        &[SeatTraceEntry {
+            seat: "claude".to_owned(),
+            trace: logged_many,
+        }],
+        at,
+    );
+    let raw = std::fs::read_to_string(&log_file).unwrap();
+    let rec: MiddlewareLogRecord = serde_json::from_str(raw.trim()).unwrap();
+    assert!(rec.truncated, "more than 32 limits must set truncated");
+    let TraceOutcome::Plan { plan } = &rec.trace.as_ref().unwrap().result else {
+        panic!("expected plan outcome");
+    };
+    assert_eq!(plan.limits.len(), 32);
+    assert_eq!(plan.limits[0].key, "lim-00");
+    assert_eq!(plan.limits[31].key, "lim-31");
+
+    let long_chain: Vec<TraceMiddleware> = (0..180)
+        .map(|idx| TraceMiddleware {
+            stem: format!("policy-{idx:03}"),
+            file: PathBuf::from(format!("/mw/{}/policy-{idx:03}.js", "p".repeat(300))),
+        })
+        .collect();
+    let oversized = MiddlewareLogRecord {
+        at,
+        workspace_id,
+        project_root,
+        origin: "typed".to_owned(),
+        seat: Some("claude".to_owned()),
+        trace: Some(EvalTrace {
+            chain: long_chain,
+            next_calls: Vec::new(),
+            result: TraceOutcome::Plan {
+                plan: Box::new(TracePlan {
+                    request: SeatRequest::for_profile("claude"),
+                    fields: plan_fields_with_posture(Some("ask"), "host"),
+                    notes: Vec::new(),
+                    labels: BTreeSet::new(),
+                    limits: (0..32)
+                        .map(|idx| TraceLimit {
+                            key: format!("shed-{idx:02}-{}", "x".repeat(110)),
+                            max: 2,
+                        })
+                        .collect(),
+                }),
+            },
+            logs: Vec::new(),
+            facts: Vec::new(),
+        }),
+        load_error: None,
+        truncated: false,
+    };
+    assert!(serde_json::to_string(&oversized).unwrap().len() > 64 * 1024);
+    let capped = capped_record(&oversized);
+    assert!(capped.truncated);
+    assert!(serde_json::to_string(&capped).unwrap().len() <= 64 * 1024);
+    let TraceOutcome::Plan { plan: shed_plan } = &capped.trace.as_ref().unwrap().result else {
+        panic!("expected shed plan outcome");
+    };
+    assert!(
+        shed_plan.limits.is_empty(),
+        "64 KiB shedding pass must clear plan.limits"
+    );
+}
+
+#[test]
+fn launch_fact_reader_splits_external_and_earlier_seats_for_limit_and_overrides() {
+    struct FixedHost {
+        counts: BTreeMap<String, usize>,
+    }
+
+    impl MachineHost for FixedHost {
+        fn pressure(
+            &self,
+            _resource: crate::proc::pressure::Resource,
+        ) -> Option<crate::proc::pressure::Pressure> {
+            None
+        }
+
+        fn memory_available_bytes(&self) -> Option<u64> {
+            None
+        }
+
+        fn disk_free_bytes(&self, _checkout: &Path) -> Option<u64> {
+            None
+        }
+
+        fn label_census(
+            &self,
+            _exclude_launch: Option<&crate::ids::AgentSessionId>,
+        ) -> crate::harness::throttle::LabelCensus {
+            crate::harness::throttle::LabelCensus::from_counts(self.counts.clone())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("repo");
+    let mw_dir = dir.path().join("mw");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    let workspace = dir_workspace(&project_root);
+    let state = crate::StatePaths::for_project_root_under(&project_root, dir.path()).unwrap();
+    let runtime = crate::RuntimePaths::for_state_under(&state, dir.path());
+    let machine = MachineConfig::default();
+    let now = jiff::Timestamp::from_second(2_000_000_000).unwrap();
+    let scope = LaunchFactScope {
+        runtime: &runtime,
+        state: &state,
+        workspace: &workspace,
+        machine: &machine,
+    };
+
+    let memo = Rc::new(RefCell::new(AttemptFactMemo::default()));
+    memo.borrow_mut()
+        .record_accepted_labels(&["heavy".to_owned()].into_iter().collect());
+
+    let mut reader = LaunchFactReader::new(scope, project_root.clone(), now, Rc::clone(&memo))
+        .with_machine_host(FixedHost {
+            counts: BTreeMap::from([("heavy".to_owned(), 2usize)]),
+        });
+    assert_eq!(
+        reader.read_count("heavy").unwrap(),
+        LabelCount {
+            external: 2,
+            earlier_seats: 1,
+        }
+    );
+    let (_, sum) = reader
+        .read(&FactKey::Count {
+            key: "heavy".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(sum, json!(3));
+
+    let override_map: serde_json::Map<String, Value> =
+        serde_json::from_str(r#"{"counts":{"heavy":0}}"#).unwrap();
+    let overrides = ContextOverride::parse(&override_map).unwrap();
+    let mut overridden_reader = LaunchFactReader::new(scope, project_root, now, Rc::clone(&memo))
+        .with_machine_host(FixedHost {
+            counts: BTreeMap::from([("heavy".to_owned(), 9usize)]),
+        })
+        .with_overrides(Some(&overrides));
+    assert_eq!(
+        overridden_reader.read_count("heavy").unwrap(),
+        LabelCount {
+            external: 0,
+            earlier_seats: 1,
+        }
+    );
+    let (_, overridden_sum) = overridden_reader
+        .read(&FactKey::Count {
+            key: "heavy".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(overridden_sum, json!(1));
 }

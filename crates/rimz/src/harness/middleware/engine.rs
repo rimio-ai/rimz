@@ -23,9 +23,10 @@ use super::loader::{
 };
 use super::{
     AcceptedPlan, Chain, ChainError, EntrySpec, EvalOutcome, EvalTrace, Evaluation, FactKey,
-    FactReader, HoldOutcome, Limits, LogEntry, MiddlewareChange, NextCallTrace, PlanFields,
-    PlanPassReason, RefusalOutcome, RejectOutcome, RequestField, ResolvedPlan, TraceOutcome,
-    TracePlan, build_plan_json, changed_fields, validate_label_key,
+    FactReader, HoldOutcome, LabelCount, Limits, LogEntry, MiddlewareChange, NextCallTrace,
+    PlanFields, PlanLimit, PlanPassReason, RefusalOutcome, RejectOutcome, RequestField,
+    ResolvedPlan, TraceLimit, TraceOutcome, TracePlan, build_plan_json, changed_fields,
+    trace_limits, validate_label_key,
 };
 use crate::harness::seat::{SeatRequest, normalized_preset_value};
 use crate::harness::workflow_script::heap::Heap;
@@ -39,6 +40,7 @@ struct WorkerResult {
 enum WorkerMsg {
     Resolve(Box<SeatRequest>),
     Fact(Box<FactKey>),
+    Count(String),
     Done(Box<WorkerResult>),
 }
 
@@ -52,6 +54,7 @@ enum HostReply {
         message: String,
     },
     Fact(Result<(FactKey, Value), String>),
+    Count(Result<LabelCount, String>),
 }
 
 enum JsRunOutcome {
@@ -61,6 +64,7 @@ enum JsRunOutcome {
         fields: Box<PlanFields>,
         notes: Vec<String>,
         labels: BTreeSet<String>,
+        limits: Vec<PlanLimit>,
     },
     Reject(RejectOutcome),
     Hold(HoldOutcome),
@@ -99,13 +103,35 @@ struct StoredPlan {
     fields: Box<PlanFields>,
     notes: Vec<String>,
     labels: BTreeSet<String>,
+    limits: Vec<PlanLimit>,
 }
 
 impl StoredPlan {
     fn heap_bytes(&self) -> usize {
         let notes_bytes: usize = self.notes.iter().map(String::len).sum();
         let labels_bytes: usize = self.labels.iter().map(String::len).sum();
-        std::mem::size_of::<Self>() + notes_bytes + labels_bytes
+        let limits_bytes: usize = self
+            .limits
+            .iter()
+            .map(|limit| {
+                std::mem::size_of::<PlanLimit>()
+                    + limit.key.len()
+                    + limit.file.as_os_str().len()
+                    + limit.reason.as_ref().map_or(0, String::len)
+            })
+            .sum();
+        std::mem::size_of::<Self>() + notes_bytes + labels_bytes + limits_bytes
+    }
+}
+
+fn insert_plan_limit(limits: &mut Vec<PlanLimit>, limit: PlanLimit) {
+    match limits.binary_search_by(|entry| entry.key.as_str().cmp(limit.key.as_str())) {
+        Ok(idx) => {
+            if limit.max < limits[idx].max {
+                limits[idx] = limit;
+            }
+        }
+        Err(idx) => limits.insert(idx, limit),
     }
 }
 
@@ -137,6 +163,7 @@ struct EvalState {
     display: BTreeMap<String, String>,
     base: SeatRequest,
     limits: Limits,
+    enforce_limits: bool,
     deadline: Instant,
     declaring: bool,
     loading_entry: Option<(String, PathBuf)>,
@@ -149,6 +176,7 @@ struct EvalState {
     plans: BTreeMap<u64, StoredPlan>,
     logs: Vec<LogEntry>,
     facts: Vec<FactKey>,
+    counts: BTreeMap<String, LabelCount>,
     latched: Option<LatchedOutcome>,
     fault: Option<ChainError>,
 }
@@ -339,6 +367,7 @@ where
                             fields: fields.clone(),
                             notes: Vec::new(),
                             labels: BTreeSet::new(),
+                            limits: Vec::new(),
                         }),
                     },
                     logs: Vec::new(),
@@ -351,6 +380,7 @@ where
                         fields,
                         notes: Vec::new(),
                         labels: BTreeSet::new(),
+                        limits: Vec::new(),
                     }))),
                     trace,
                 }
@@ -380,7 +410,11 @@ where
         };
     }
 
-    let lazy_props = facts.properties();
+    let eval_config = WorkerEvalConfig {
+        lazy_props: facts.properties(),
+        limits,
+        enforce_limits: facts.enforce_limits(),
+    };
     let (to_host_tx, to_host_rx) = mpsc::sync_channel::<WorkerMsg>(0);
     let (to_worker_tx, to_worker_rx) = mpsc::sync_channel::<HostReply>(0);
     let mut handles: Vec<Option<H>> = Vec::new();
@@ -392,8 +426,7 @@ where
                 chain,
                 base,
                 ctx_value,
-                lazy_props,
-                limits,
+                eval_config,
                 to_host_tx.clone(),
                 to_worker_rx,
             );
@@ -432,6 +465,19 @@ where
                 }
                 Ok(WorkerMsg::Fact(fact)) => {
                     let reply = HostReply::Fact(facts.read(&fact));
+                    if to_worker_tx.send(reply).is_err() {
+                        let err = fallback_chain_error(
+                            chain,
+                            "middleware evaluator stopped unexpectedly".to_owned(),
+                        );
+                        break WorkerResult {
+                            trace: fallback_fault_trace(chain, &err),
+                            outcome: Err(err),
+                        };
+                    }
+                }
+                Ok(WorkerMsg::Count(key)) => {
+                    let reply = HostReply::Count(facts.read_count(&key));
                     if to_worker_tx.send(reply).is_err() {
                         let err = fallback_chain_error(
                             chain,
@@ -487,6 +533,7 @@ where
             fields,
             notes,
             labels,
+            limits,
         } => {
             let Some(handle) = handles.get_mut(handle_id).and_then(Option::take) else {
                 let err = fallback_chain_error(
@@ -506,6 +553,7 @@ where
                     fields: *fields,
                     notes,
                     labels,
+                    limits,
                 }))),
                 trace,
             }
@@ -745,6 +793,11 @@ fn trace_outcome_heap_bytes(outcome: &TraceOutcome) -> usize {
                     + plan_fields_heap_bytes(&plan.fields)
                     + plan.notes.iter().map(String::len).sum::<usize>()
                     + plan.labels.iter().map(String::len).sum::<usize>()
+                    + plan
+                        .limits
+                        .iter()
+                        .map(|limit| std::mem::size_of::<TraceLimit>() + limit.key.len())
+                        .sum::<usize>()
             }
             TraceOutcome::Reject {
                 stem,
@@ -1074,6 +1127,107 @@ fn read_fact_js<'js>(
     Ok(obj)
 }
 
+enum CountRead {
+    Ok(LabelCount),
+    Fault(bool),
+    Latched,
+}
+
+fn read_count_worker(
+    state: &Rc<RefCell<EvalState>>,
+    heap: &Rc<Heap>,
+    interrupted: &Rc<Cell<bool>>,
+    to_host: &Rc<SyncSender<WorkerMsg>>,
+    to_worker: &Rc<Receiver<HostReply>>,
+    inv_id: Option<u64>,
+    key: &str,
+) -> CountRead {
+    {
+        let mut held = state.borrow_mut();
+        if held.fault.is_some() || record_cap_if_hit(&mut held, heap, interrupted, inv_id) {
+            return CountRead::Fault(false);
+        }
+        if held.latched.is_some() {
+            return CountRead::Latched;
+        }
+        if let Some(&cached) = held.counts.get(key) {
+            return CountRead::Ok(cached);
+        }
+    }
+
+    if to_host.send(WorkerMsg::Count(key.to_owned())).is_err() {
+        let mut held = state.borrow_mut();
+        let (stem, file) = match inv_id {
+            Some(id) => held.target_for_invocation(id),
+            None => held.current_target(),
+        };
+        held.fault.get_or_insert(ChainError {
+            stem,
+            file,
+            location: None,
+            message: "fact channel closed".to_owned(),
+        });
+        return CountRead::Fault(false);
+    }
+
+    let reply = match to_worker.recv() {
+        Ok(HostReply::Count(result)) => result,
+        Ok(_) | Err(_) => {
+            let mut held = state.borrow_mut();
+            let (stem, file) = match inv_id {
+                Some(id) => held.target_for_invocation(id),
+                None => held.current_target(),
+            };
+            held.fault.get_or_insert(ChainError {
+                stem,
+                file,
+                location: None,
+                message: "fact channel closed".to_owned(),
+            });
+            return CountRead::Fault(false);
+        }
+    };
+
+    let mut held = state.borrow_mut();
+    if held.fault.is_some() || record_cap_if_hit(&mut held, heap, interrupted, inv_id) {
+        return CountRead::Fault(false);
+    }
+
+    let count = match reply {
+        Ok(count) => count,
+        Err(message) => {
+            let (stem, file) = match inv_id {
+                Some(id) => held.target_for_invocation(id),
+                None => held.current_target(),
+            };
+            held.fault.get_or_insert(ChainError {
+                stem,
+                file,
+                location: None,
+                message,
+            });
+            return CountRead::Fault(true);
+        }
+    };
+
+    let canonical_fact = FactKey::Count {
+        key: key.to_owned(),
+    };
+    if !held.facts.contains(&canonical_fact) {
+        if !heap.hold(canonical_fact.heap_bytes()) {
+            record_cap_if_hit(&mut held, heap, interrupted, inv_id);
+            return CountRead::Fault(false);
+        }
+        held.facts.push(canonical_fact);
+    }
+    if !heap.hold(std::mem::size_of::<LabelCount>() + key.len()) {
+        record_cap_if_hit(&mut held, heap, interrupted, inv_id);
+        return CountRead::Fault(false);
+    }
+    held.counts.insert(key.to_owned(), count);
+    CountRead::Ok(count)
+}
+
 struct PlanDeriveCall {
     inv_id: u64,
     plan_id: u64,
@@ -1133,11 +1287,13 @@ where
             record_cap_if_hit(&mut held, heap, interrupted, Some(call.inv_id));
             return status_simple(ctx, "fault");
         }
+        let limits_view = trace_limits(&updated.limits);
         let plan_json = match build_plan_json(
             &updated.request,
             &updated.fields,
             &updated.notes,
             &updated.labels,
+            &limits_view,
         ) {
             Ok(val) => val,
             Err(err) => {
@@ -1586,12 +1742,14 @@ fn install_eval_prelude<'js>(
                         });
                         return status_simple(&ctx, "fault");
                     };
+                    let limits_view = trace_limits(&inner.limits);
                     let trace_outcome = TraceOutcome::Plan {
                         plan: Box::new(TracePlan {
                             request: inner.request.clone(),
                             fields: (*inner.fields).clone(),
                             notes: inner.notes.clone(),
                             labels: inner.labels.clone(),
+                            limits: limits_view.clone(),
                         }),
                     };
                     if !heap.hold(inner.heap_bytes() + trace_outcome_heap_bytes(&trace_outcome)) {
@@ -1603,6 +1761,7 @@ fn install_eval_prelude<'js>(
                         &inner.fields,
                         &inner.notes,
                         &inner.labels,
+                        &limits_view,
                     ) {
                         Ok(val) => val,
                         Err(err) => {
@@ -1626,6 +1785,7 @@ fn install_eval_prelude<'js>(
                             fields: inner.fields.clone(),
                             notes: inner.notes.clone(),
                             labels: inner.labels.clone(),
+                            limits: inner.limits.clone(),
                         },
                         trace_outcome,
                     )
@@ -1780,7 +1940,7 @@ fn install_eval_prelude<'js>(
                 }
                 HostReply::Plan { handle_id, fields } => {
                     let empty_labels = BTreeSet::new();
-                    let plan_json = match build_plan_json(&req, &fields, &[], &empty_labels) {
+                    let plan_json = match build_plan_json(&req, &fields, &[], &empty_labels, &[]) {
                         Ok(val) => val,
                         Err(err) => {
                             let mut held = state.borrow_mut();
@@ -1800,6 +1960,7 @@ fn install_eval_prelude<'js>(
                             fields: (*fields).clone(),
                             notes: Vec::new(),
                             labels: BTreeSet::new(),
+                            limits: Vec::new(),
                         }),
                     };
                     if !heap.hold(
@@ -1857,6 +2018,7 @@ fn install_eval_prelude<'js>(
                                 fields,
                                 notes: Vec::new(),
                                 labels: BTreeSet::new(),
+                                limits: Vec::new(),
                             },
                         );
                         id
@@ -1867,7 +2029,7 @@ fn install_eval_prelude<'js>(
                     obj.set("plan", plan_js)?;
                     Ok(obj)
                 }
-                HostReply::Fact(_) => {
+                HostReply::Fact(_) | HostReply::Count(_) => {
                     let mut held = state.borrow_mut();
                     let (stem, file) = held.target_for_invocation(inv_id);
                     held.fault.get_or_insert(ChainError {
@@ -1949,15 +2111,44 @@ fn install_eval_prelude<'js>(
                 obj.set("message", message)?;
                 return Ok(obj);
             }
-            read_fact_js(
-                &ctx,
+            let count = match read_count_worker(
                 &state,
                 &heap,
                 &interrupted,
                 &to_host,
                 &to_worker,
-                FactKey::Count { key },
-            )
+                None,
+                &key,
+            ) {
+                CountRead::Ok(count) => count,
+                CountRead::Fault(needs_stack) => return status_fault(&ctx, needs_stack),
+                CountRead::Latched => return status_simple(&ctx, "latched"),
+            };
+            let total = Value::from(count.total());
+            let js_val = match json_value(&ctx, Some(&total)).catch(&ctx) {
+                Ok(js) => js,
+                Err(caught) => {
+                    let mut held = state.borrow_mut();
+                    if record_cap_if_hit(&mut held, &heap, &interrupted, None) {
+                        return status_fault(&ctx, false);
+                    }
+                    let display = held.display.clone();
+                    let (stem, file) = held.current_target();
+                    drop(held);
+                    let (message, location) = extract_caught(&ctx, caught, &display, &heap);
+                    state.borrow_mut().fault.get_or_insert(ChainError {
+                        stem,
+                        file,
+                        location,
+                        message,
+                    });
+                    return status_fault(&ctx, false);
+                }
+            };
+            let obj = Object::new(ctx)?;
+            obj.set("status", "ok")?;
+            obj.set("value", js_val)?;
+            Ok(obj)
         })?
     })?;
 
@@ -2009,6 +2200,145 @@ fn install_eval_prelude<'js>(
                     |plan| {
                         validate_label_key(&key)?;
                         plan.labels.insert(key);
+                        Ok(())
+                    },
+                )
+            },
+        )?
+    })?;
+
+    host.set("addLimit", {
+        let state = Rc::clone(state);
+        let heap = Rc::clone(heap);
+        let interrupted = Rc::clone(interrupted);
+        let to_host = Rc::clone(to_host);
+        let to_worker = Rc::clone(to_worker);
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>,
+                  inv_id: u64,
+                  plan_id: u64,
+                  key: String,
+                  max: u32,
+                  reason: Option<String>| {
+                let (stem, file) = {
+                    let mut held = state.borrow_mut();
+                    if held.fault.is_some()
+                        || record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id))
+                    {
+                        return status_fault(&ctx, false);
+                    }
+                    if held.latched.is_some() {
+                        return status_simple(&ctx, "latched");
+                    }
+                    let Some(existing) = held.plans.get(&plan_id) else {
+                        let (stem, file) = held.target_for_invocation(inv_id);
+                        held.fault.get_or_insert(ChainError {
+                            stem,
+                            file,
+                            location: None,
+                            message: "`limit` expects a plan returned by `next`".to_owned(),
+                        });
+                        return status_fault(&ctx, false);
+                    };
+                    if existing.owner_inv_id != inv_id {
+                        let (stem, file) = held.target_for_invocation(inv_id);
+                        held.fault.get_or_insert(ChainError {
+                            stem,
+                            file,
+                            location: None,
+                            message: "`limit` cannot limit a plan from another invocation"
+                                .to_owned(),
+                        });
+                        return status_fault(&ctx, false);
+                    }
+                    held.target_for_invocation(inv_id)
+                };
+                if let Err(message) = validate_label_key(&key) {
+                    let obj = Object::new(ctx)?;
+                    obj.set("status", "type_error")?;
+                    obj.set("message", message)?;
+                    return Ok(obj);
+                }
+                let count = match read_count_worker(
+                    &state,
+                    &heap,
+                    &interrupted,
+                    &to_host,
+                    &to_worker,
+                    Some(inv_id),
+                    &key,
+                ) {
+                    CountRead::Ok(count) => count,
+                    CountRead::Fault(needs_stack) => return status_fault(&ctx, needs_stack),
+                    CountRead::Latched => return status_simple(&ctx, "latched"),
+                };
+                if state.borrow().enforce_limits {
+                    let intra = u64::try_from(count.earlier_seats).unwrap_or(u64::MAX);
+                    let external = u64::try_from(count.external).unwrap_or(u64::MAX);
+                    let needed = intra.saturating_add(1);
+                    let max_u64 = u64::from(max);
+                    if needed > max_u64 {
+                        let seat_word = if needed == 1 { "seat" } else { "seats" };
+                        let reject_reason = reason.unwrap_or_else(|| {
+                            format!(
+                                "limit `{key}` allows at most {max}, but this launch needs at least {needed} {seat_word}"
+                            )
+                        });
+                        let fixes = vec![format!(
+                            "raise the `{key}` limit in {} to at least {needed}, or launch fewer seats under `{key}`",
+                            file.display()
+                        )];
+                        let mut held = state.borrow_mut();
+                        if held.latched.is_none() {
+                            held.latched = Some(LatchedOutcome::Reject {
+                                stem: stem.unwrap_or_default(),
+                                file,
+                                reason: reject_reason,
+                                fixes,
+                            });
+                        }
+                        return status_simple(&ctx, "latched");
+                    }
+                    let running = external.saturating_add(intra);
+                    if running.saturating_add(1) > max_u64 {
+                        let hold_reason = reason.unwrap_or_else(|| {
+                            format!("limit `{key}` reached ({running}/{max} running)")
+                        });
+                        let mut held = state.borrow_mut();
+                        if held.latched.is_none() {
+                            held.latched = Some(LatchedOutcome::Hold {
+                                stem: stem.unwrap_or_default(),
+                                file,
+                                reason: hold_reason,
+                                key: format!("limit:{key}"),
+                            });
+                        }
+                        return status_simple(&ctx, "latched");
+                    }
+                }
+                derive_plan_js(
+                    &ctx,
+                    &state,
+                    &heap,
+                    &interrupted,
+                    PlanDeriveCall {
+                        inv_id,
+                        plan_id,
+                        helper: "limit",
+                        foreign_action: "limit",
+                    },
+                    |plan| {
+                        plan.labels.insert(key.clone());
+                        insert_plan_limit(
+                            &mut plan.limits,
+                            PlanLimit {
+                                key,
+                                max,
+                                file,
+                                reason,
+                            },
+                        );
                         Ok(())
                     },
                 )
@@ -2274,15 +2604,25 @@ fn install_eval_prelude<'js>(
     exports.get::<_, Function>("runChain")
 }
 
+struct WorkerEvalConfig {
+    lazy_props: &'static [&'static str],
+    limits: Limits,
+    enforce_limits: bool,
+}
+
 fn run_worker(
     chain: &Chain,
     base: &SeatRequest,
     ctx_value: &Value,
-    lazy_props: &'static [&'static str],
-    limits: Limits,
+    eval_config: WorkerEvalConfig,
     to_host_tx: SyncSender<WorkerMsg>,
     to_worker_rx: Receiver<HostReply>,
 ) -> WorkerResult {
+    let WorkerEvalConfig {
+        lazy_props,
+        limits,
+        enforce_limits,
+    } = eval_config;
     let deadline = Instant::now() + limits.wall_time;
     let env = match build_runtime(limits, deadline) {
         Ok(env) => env,
@@ -2305,6 +2645,7 @@ fn run_worker(
         display: chain.display.clone(),
         base: normalized_base.clone(),
         limits,
+        enforce_limits,
         deadline,
         declaring: false,
         loading_entry: None,
@@ -2317,6 +2658,7 @@ fn run_worker(
         plans: BTreeMap::new(),
         logs: Vec::new(),
         facts: Vec::new(),
+        counts: BTreeMap::new(),
         latched: None,
         fault: None,
     }));
@@ -2757,6 +3099,7 @@ fn run_worker(
                     fields: (*plan.fields).clone(),
                     notes: plan.notes.clone(),
                     labels: plan.labels.clone(),
+                    limits: trace_limits(&plan.limits),
                 }),
             };
             let trace = build_eval_trace(
@@ -2774,6 +3117,7 @@ fn run_worker(
                     fields: plan.fields,
                     notes: plan.notes,
                     labels: plan.labels,
+                    limits: plan.limits,
                 }),
                 trace,
             }

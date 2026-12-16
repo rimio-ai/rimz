@@ -3322,6 +3322,7 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
                         },
                         notes: Vec::new(),
                         labels: Default::default(),
+                        limits: Vec::new(),
                     }),
                 },
                 logs: vec![LogEntry {
