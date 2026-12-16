@@ -113,6 +113,7 @@ A test in a module you never edited can pin the old behaviour, and only the full
 - A changed argv: grep its tokens with any separator between them (`rg -n 'attach.{1,4}--create' crates/rimz/src crates/rimz/tests`), since tests join arguments with tabs or list them as array elements.
 - A new message on the launch answer channel (a `ChildMessage` variant in `crates/rimz/src/launcher/answer_channel.rs`) or a new send of one: run `cargo xtask test -E 'binary(integration) & test(/^launch_answers::/)'`, since those tests read the channel until it closes and pin every message the spawned `rimz` sends before it exits.
 - A hidden agent helper invoked through `crates/rimz/src/child_process.rs::agent_helper_argv`: tests often put the verb on its own line so a grep for `"agents", "<verb>"` misses them; find callers with `rg -l -U 'agent_helper_argv\(\s*"<verb>"' crates/rimz/tests`.
+- A change to palette startup, non-New mode loading, or `CLOSED` loading: run `crates/rimz/tests/integration/palette.rs::non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes`.
 
 ## The surface ratchet
 
