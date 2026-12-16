@@ -779,7 +779,7 @@
     },
     {
       "id": "state.live_permission_mode",
-      "row": "S71",
+      "row": "S74",
       "area": "state",
       "applicability": "always",
       "kind": "observation",
@@ -2672,8 +2672,8 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 30,
-          "applicable": 42
+          "supplied": 31,
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 13,
@@ -3727,7 +3727,7 @@
       "progress": {
         "state": {
           "supplied": 3,
-          "applicable": 42
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 8,
@@ -4454,7 +4454,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 42
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 0,
@@ -4716,7 +4716,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 42
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 0,
@@ -4973,7 +4973,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 42
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 0,
@@ -5217,7 +5217,7 @@
       "progress": {
         "state": {
           "supplied": 9,
-          "applicable": 42
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 0,
@@ -5936,7 +5936,7 @@
       "progress": {
         "state": {
           "supplied": 19,
-          "applicable": 42
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 5,
@@ -6895,7 +6895,7 @@
       "progress": {
         "state": {
           "supplied": 18,
-          "applicable": 41
+          "applicable": 42
         },
         "live_figures": {
           "supplied": 5,
@@ -8322,7 +8322,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 42
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 0,
@@ -8578,7 +8578,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 42
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 0,
@@ -8837,7 +8837,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 42
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 0,
@@ -9058,7 +9058,7 @@
       "progress": {
         "state": {
           "supplied": 22,
-          "applicable": 42
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 5,
@@ -10020,7 +10020,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 42
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 0,
@@ -10279,7 +10279,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 42
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 0,
@@ -10535,7 +10535,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 42
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 0,
@@ -10790,7 +10790,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 42
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 0,
@@ -11049,7 +11049,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 42
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 0,
@@ -11274,8 +11274,8 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 22,
-          "applicable": 42
+          "supplied": 21,
+          "applicable": 43
         },
         "live_figures": {
           "supplied": 8,

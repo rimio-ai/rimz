@@ -2202,8 +2202,15 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         );
     }
 
-    for (kind, expected) in [("pi", ValueState::Unsupported), ("opencode", ValueState::Pending)] {
-        assert_eq!(bare_row(kind).value_state(CardValue::RequestRetry, now), expected, "absent {kind}");
+    for (kind, expected) in [
+        ("pi", ValueState::Unsupported),
+        ("opencode", ValueState::Pending),
+    ] {
+        assert_eq!(
+            bare_row(kind).value_state(CardValue::RequestRetry, now),
+            expected,
+            "absent {kind}"
+        );
     }
 
     let _plugins = crate::agents::registry::overlay_standard_test_plugins();
@@ -2212,7 +2219,12 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         assert_eq!(
             all_classes.map(|class| row.value_state(class, now)),
             std::array::from_fn(|idx| {
-                if matches!(all_classes[idx], CardValue::LivePermissionMode | CardValue::SessionEndReason | CardValue::RequestRetry) {
+                if matches!(
+                    all_classes[idx],
+                    CardValue::LivePermissionMode
+                        | CardValue::SessionEndReason
+                        | CardValue::RequestRetry
+                ) {
                     ValueState::Unsupported
                 } else {
                     ValueState::Pending
@@ -3038,7 +3050,6 @@ fn card_plan_excerpt_projects_three_states_and_round_trips() {
         AgentCard::from_agent(&question, now).plan_excerpt,
         None,
         "non-plan ask must not surface plan_excerpt"
-        [ValueState::Unsupported; 10]
     );
 }
 
