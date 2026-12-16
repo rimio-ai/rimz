@@ -24,3 +24,4 @@ Read the linked doc before:
 - Writing to stdout or stderr, using color, or rendering agent prose: [Stdout and tracing](../../../../docs/contributing/rust-conventions.md#stdout-and-tracing).
 - Changing clap definitions, help, prompts, or refusals: [CLI shape](../../../../docs/contributing/rust-conventions.md#cli-shape) and [Snapshot tests](../../../../docs/contributing/rust-conventions.md#snapshot-tests).
 - Changing human rendering, a history or record listing, or `agents`, `teams`, or `subagents` commands: [cli-scenes.md](../../../../docs/contributing/cli-scenes.md).
+- Changing palette startup, non-New mode loading, or `CLOSED` loading: run `crates/rimz/tests/integration/palette.rs::non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes`.
