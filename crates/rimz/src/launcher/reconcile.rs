@@ -1,4 +1,4 @@
-use super::worktree_entry::{self, RefusalCommands, cohort_subject};
+use super::worktree_entry::cohort_subject;
 use super::*;
 use super::{Interaction, Notice, context};
 use crate::harness::ancestry::LaunchFocus;
@@ -7,8 +7,13 @@ use crate::store::message::DeliveryGate;
 
 pub(super) enum Reconciled {
     Absent,
-    Continue,
-    ReaddSeat { lane: Option<crate::ids::Lane> },
+    Closed {
+        channel: Option<crate::ids::LaneName>,
+    },
+    ReaddSeat {
+        lane: Option<crate::ids::Lane>,
+        notice: String,
+    },
     Done,
     PromptDispatched,
 }
@@ -79,6 +84,41 @@ pub(super) fn reconcile_inputs<'a>(
     })
 }
 
+pub(super) struct CohortPresenceProbe<'a> {
+    pub(super) workspace: &'a crate::ResolvedWorkspace,
+    pub(super) worktree_config: &'a crate::config::WorktreeConfig,
+    pub(super) explicit_worktree_name: Option<&'a str>,
+    pub(super) agents: &'a [crate::agents::AgentState],
+    pub(super) launch: &'a LayoutLaunch,
+    pub(super) leader_run: Option<&'a LeaderRun>,
+}
+
+impl CohortPresenceProbe<'_> {
+    pub(super) fn is_present(
+        &self,
+        layout: &LayoutSpec,
+        team_name: Option<&str>,
+        qualified_spec: Option<&str>,
+    ) -> Result<bool> {
+        let cells = cohort_cells(layout);
+        let Some((_, path)) = cohort_target(
+            self.workspace,
+            self.worktree_config,
+            self.explicit_worktree_name,
+            team_name,
+            cells.len(),
+        )?
+        else {
+            return Ok(false);
+        };
+        let inputs = reconcile_inputs(self.launch, self.leader_run, layout, qualified_spec)?;
+        Ok(matches!(
+            inspect_cohort_launch(self.agents, &path, team_name, &cells, &inputs),
+            CohortCheck::Present { .. }
+        ))
+    }
+}
+
 pub(super) fn inspect_cohort_launch<'a>(
     agents: &[crate::agents::AgentState],
     path: &Path,
@@ -147,11 +187,8 @@ pub(super) fn reconcile_cohort_launch(
     cells: &[crate::harness::plan::CohortCell],
     leader_index: Option<usize>,
     prompt: Option<&str>,
-    existing: bool,
     focus: LaunchFocus,
     task_step: bool,
-    subagent_profile: bool,
-    report: Option<bool>,
     call_asks: bool,
     interaction: &mut dyn Interaction,
 ) -> Result<Reconciled> {
@@ -164,10 +201,10 @@ pub(super) fn reconcile_cohort_launch(
         CohortCheck::Absent => Ok(Reconciled::Absent),
         CohortCheck::ReaddSeat { lane, role } => {
             let running = already_running(name, &subject, team);
-            interaction.notice(Notice::Reconcile(&format!(
-                "{running} without its {role} seat; starting a fresh one"
-            )))?;
-            Ok(Reconciled::ReaddSeat { lane })
+            Ok(Reconciled::ReaddSeat {
+                lane,
+                notice: format!("{running} without its {role} seat; starting a fresh one"),
+            })
         }
         CohortCheck::Present {
             focus: mut member,
@@ -286,28 +323,7 @@ pub(super) fn reconcile_cohort_launch(
             interaction.notice(Notice::Reconcile(&running))?;
             Ok(Reconciled::Done)
         }
-        CohortCheck::Closed { channel } => {
-            let Some(marker) = crate::worktree::read_marker_for_worktree(path)? else {
-                return Ok(Reconciled::Continue);
-            };
-            worktree_entry::enter_marked(
-                store,
-                path,
-                &marker,
-                name,
-                inputs.spec_display,
-                team,
-                prompt,
-                existing,
-                subagent_profile,
-                report,
-                RefusalCommands::Cohort {
-                    channel: channel.as_ref().map(crate::ids::LaneName::as_str),
-                },
-                interaction,
-            )?;
-            Ok(Reconciled::Continue)
-        }
+        CohortCheck::Closed { channel } => Ok(Reconciled::Closed { channel }),
     }
 }
 

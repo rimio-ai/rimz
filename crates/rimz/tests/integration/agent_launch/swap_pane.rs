@@ -867,3 +867,155 @@ fn restart_fresh_fallback_does_not_run_middleware() {
     );
     assert!(replacement_recorded(&env));
 }
+
+#[cfg(unix)]
+#[test]
+fn override_molt_keeps_launch_reservation_until_swap_replace_returns() {
+    let env = Env::new();
+    env.install_agent_hooks("claude");
+    env.record(&env.project_root);
+    let mw_dir = env.rimz_home().join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    std::fs::write(
+        mw_dir.join("cap-gpu.js"),
+        "export default (req, _ctx, next) => limit(next(req), 'gpu', 1);\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['cap-gpu']\n",
+    )
+    .unwrap();
+    crate::common::trust_claude_project(&env, &env.project_root);
+    register_paned_planner(&env, LaunchParams::default(), None);
+
+    let workspace = env.resolve_workspace(&env.project_root);
+    let shim = write_env_dump_shim(&env, "claude");
+    let shell = write_fake_login_shell(&env, "molt-shell", &[]);
+    let panes = listing(&[1, 9999]);
+    crate::common::room::seed_live_zellij_room(
+        &env.runtime_paths(),
+        &workspace.session_name,
+        serde_json::from_str(&panes).unwrap(),
+    );
+
+    let mut molt = crate::common::wait::agent_wait(&env);
+    molt.args([
+        "--mux",
+        "zellij",
+        "agents",
+        "molt",
+        "continue the work",
+        "--model",
+        "sonnet",
+    ])
+    .env("RIMZ_TEST_SWAP_BIND_WAIT_MS", "20000")
+    .env("PATH", path_with_front(&shim))
+    .env("SHELL", &shell)
+    .env("ZELLIJ_PANE_ID", "1")
+    .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+    .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+    .env("RIMZ_TEST_ZELLIJ_LOG", env.home_root.join("mux.log"))
+    .env("RIMZ_TEST_ZELLIJ_LIST_PANES", &panes)
+    .env(
+        "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+        format!("{} [Created 1s ago]\n", workspace.session_name),
+    );
+    let handle = std::thread::spawn(move || molt.bounded_output().unwrap());
+
+    let deadline = std::time::Instant::now() + crate::common::COMMAND_TIMEOUT;
+    let replacement = loop {
+        let rows = env.store().audit_rows().unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.launch_id.as_deref() == Some("launch-session") && row.epoch == 1)
+            .cloned();
+        if let Some(row) = row
+            && mux_log(&env).contains("new-pane")
+        {
+            break row;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "molt never entered swap::replace wait: log={} rows={rows:#?}",
+            mux_log(&env)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    let reservations_dir = env.rimz_home().join("launch-reservations");
+    let files: Vec<std::path::PathBuf> = std::fs::read_dir(&reservations_dir)
+        .map(|entries| entries.filter_map(Result::ok).map(|e| e.path()).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        files.len(),
+        1,
+        "launch reservation must stay live while swap::replace is waiting to bind: {files:?}"
+    );
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&files[0]).unwrap()).unwrap();
+    assert_eq!(record["seat_id"], replacement.agent_id.as_str());
+    assert_eq!(record["labels"], serde_json::json!(["gpu"]));
+
+    let explain = env
+        .rimz()
+        .args(["agents", "explain", "claude", "--json"])
+        .env("PATH", path_with_front(&shim))
+        .bounded_output()
+        .unwrap();
+    assert_eq!(
+        explain.status.code(),
+        Some(122),
+        "concurrent explain during swap::replace must observe limit:gpu hold:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&explain.stdout),
+        String::from_utf8_lossy(&explain.stderr),
+    );
+    let explain_json: serde_json::Value = serde_json::from_slice(&explain.stdout).unwrap();
+    assert_eq!(explain_json["middleware"]["result"]["kind"], "hold");
+    assert_eq!(explain_json["middleware"]["result"]["key"], "limit:gpu");
+
+    let mut params = LaunchParams {
+        epoch: Some(replacement.epoch),
+        labels: replacement.labels.clone(),
+        ..LaunchParams::default()
+    };
+    params.model.clone_from(&replacement.model);
+    let identity = rimz::store::writer::AgentLaunchIdentity {
+        kind: replacement.kind.clone(),
+        agent_id: replacement.agent_id.clone(),
+        launch_id: replacement.launch_id.clone(),
+        name: replacement
+            .name
+            .clone()
+            .unwrap_or_else(|| "planner".to_owned()),
+        name_explicit: replacement.name_explicit,
+        launch: params,
+        run_id: None,
+        prompt: None,
+    };
+    env.store()
+        .bind_agent_launch(
+            &identity,
+            &workspace.session_name,
+            &env.project_root,
+            &rimz::ids::PaneId::parse("zellij:terminal_9999").unwrap(),
+            None,
+        )
+        .unwrap();
+
+    let output = handle.join().unwrap();
+    assert!(
+        output.status.success(),
+        "override molt must finish cleanly after bind:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    let remaining: Vec<std::path::PathBuf> = std::fs::read_dir(&reservations_dir)
+        .map(|entries| entries.filter_map(Result::ok).map(|e| e.path()).collect())
+        .unwrap_or_default();
+    assert!(
+        remaining.is_empty(),
+        "launch reservation must be released after swap::replace returns: {remaining:?}"
+    );
+}

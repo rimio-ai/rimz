@@ -375,6 +375,10 @@ impl AttemptFactMemo {
     fn accepted_label_count(&self, key: &str) -> usize {
         self.accepted_labels.get(key).copied().unwrap_or(0)
     }
+
+    pub(super) fn take_label_census(&mut self) -> Option<crate::harness::throttle::LabelCensus> {
+        self.label_census.take()
+    }
 }
 
 trait MachineHost {
@@ -454,6 +458,7 @@ pub(super) struct LaunchFactReader<'a> {
     machine_host: Box<dyn MachineHost + 'a>,
     overrides: Option<&'a ContextOverride>,
     exclude_launch: Option<&'a crate::ids::AgentSessionId>,
+    enforce_limits: bool,
 }
 
 struct CanonicalReading {
@@ -529,6 +534,7 @@ impl<'a> LaunchFactReader<'a> {
             machine_host: Box::new(SystemMachineHost),
             overrides: None,
             exclude_launch: None,
+            enforce_limits: true,
         }
     }
 
@@ -542,6 +548,11 @@ impl<'a> LaunchFactReader<'a> {
         exclude_launch: Option<&'a crate::ids::AgentSessionId>,
     ) -> Self {
         self.exclude_launch = exclude_launch;
+        self
+    }
+
+    pub(super) fn with_enforce_limits(mut self, enforce_limits: bool) -> Self {
+        self.enforce_limits = enforce_limits;
         self
     }
 
@@ -806,6 +817,10 @@ impl FactReader for LaunchFactReader<'_> {
             earlier_seats,
         })
     }
+
+    fn enforce_limits(&self) -> bool {
+        self.enforce_limits
+    }
 }
 
 const VALID_CONTEXT_KEYS: &[&str] = &[
@@ -1043,6 +1058,34 @@ pub(super) struct LaunchCtxInput<'f> {
     fact_memo: Rc<RefCell<AttemptFactMemo>>,
     context_override: Option<&'f ContextOverride>,
     exclude_launch: Option<&'f crate::ids::AgentSessionId>,
+    cohort_probe: Option<&'f super::reconcile::CohortPresenceProbe<'f>>,
+}
+
+impl<'f> LaunchCtxInput<'f> {
+    pub(super) fn with_cohort_probe(
+        mut self,
+        probe: &'f super::reconcile::CohortPresenceProbe<'f>,
+    ) -> Self {
+        self.cohort_probe = Some(probe);
+        self
+    }
+
+    pub(super) fn cohort_present(
+        &self,
+        layout: &crate::harness::spec::LayoutSpec,
+        team_name: Option<&str>,
+        qualified_spec: Option<&str>,
+    ) -> bool {
+        self.cohort_probe.is_some_and(|probe| {
+            probe
+                .is_present(layout, team_name, qualified_spec)
+                .unwrap_or(false)
+        })
+    }
+
+    pub(super) fn take_label_census(&self) -> Option<crate::harness::throttle::LabelCensus> {
+        self.fact_memo.borrow_mut().take_label_census()
+    }
 }
 
 pub(super) fn build_launch_ctx_input<'f>(
@@ -1089,6 +1132,7 @@ pub(super) fn build_launch_ctx_input<'f>(
         fact_memo,
         context_override: params.context_override,
         exclude_launch: params.exclude_launch,
+        cohort_probe: None,
     }))
 }
 
@@ -1123,6 +1167,11 @@ impl<'a> SeatCtxBuilder<'a> {
             seats,
             facts,
         })
+    }
+
+    pub(super) fn with_enforce_limits(mut self, enforce_limits: bool) -> Self {
+        self.facts = self.facts.with_enforce_limits(enforce_limits);
+        self
     }
 
     #[cfg(test)]
@@ -1446,12 +1495,12 @@ pub(super) fn reject_error(seat: &str, reject: &RejectOutcome) -> anyhow::Error 
     })
 }
 
+pub(super) fn format_hold_reason(file: &Path, seat: &str, reason: &str) -> String {
+    format!("middleware {} held {seat}: {reason}", file.display())
+}
+
 pub(super) fn hold_reason(seat: &str, hold: &HoldOutcome) -> String {
-    format!(
-        "middleware {} held {seat}: {}",
-        hold.file.display(),
-        hold.reason
-    )
+    format_hold_reason(&hold.file, seat, &hold.reason)
 }
 
 pub(super) fn refusal_error(
@@ -1468,11 +1517,12 @@ pub(super) fn refusal_error(
 pub(super) enum SeatEvalOutcome<H> {
     Accepted {
         handle: H,
-        request: SeatRequest,
+        request: Box<SeatRequest>,
         plan_json: Value,
         change_notice: Option<String>,
         stamp: Option<Box<MiddlewareStamp>>,
         labels: BTreeSet<String>,
+        limits: Vec<crate::harness::middleware::PlanLimit>,
     },
     Hold {
         reason: String,
@@ -1499,11 +1549,12 @@ where
     if chain.is_empty() {
         let result = resolve(base).map(|(handle, _)| SeatEvalOutcome::Accepted {
             handle,
-            request: base.clone(),
+            request: Box::new(base.clone()),
             plan_json: Value::Null,
             change_notice: None,
             stamp: None,
             labels: BTreeSet::new(),
+            limits: Vec::new(),
         });
         return SeatEvalReport {
             result,
@@ -1549,11 +1600,12 @@ where
                     build_middleware_stamp(base, &accepted.request, &accepted.notes).map(Box::new);
                 Ok(SeatEvalOutcome::Accepted {
                     handle: accepted.handle,
-                    request: accepted.request,
+                    request: Box::new(accepted.request),
                     plan_json,
                     change_notice,
                     stamp,
                     labels: accepted.labels,
+                    limits: accepted.limits,
                 })
             }
             Err(err) => Err(ResolveSeatError::plain(anyhow::anyhow!("{err}"))),

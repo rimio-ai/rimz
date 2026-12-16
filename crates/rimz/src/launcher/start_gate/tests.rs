@@ -2816,6 +2816,10 @@ fn attempt_loop_retries_until_holds_clear_and_reports_hold_changes() {
                     groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                 }),
                 reservations: Vec::new(),
+                limits: Vec::new(),
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
                 traces: Vec::new(),
             })
         },
@@ -2878,6 +2882,10 @@ fn attempt_loop_fails_at_wait_timeout_naming_the_last_hold() {
                     groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                 }),
                 reservations: Vec::new(),
+                limits: Vec::new(),
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
                 traces: Vec::new(),
             })
         },
@@ -2944,6 +2952,10 @@ fn attempt_loop_refuses_hard_throttle_errors_at_once() {
                     groups: vec![(AgentKind::new_unchecked("claude"), 3)],
                 }),
                 reservations: Vec::new(),
+                limits: Vec::new(),
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
                 traces: Vec::new(),
             })
         },
@@ -3001,6 +3013,10 @@ fn attempt_loop_handles_non_machine_holds_by_start_class() {
                         groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                     }),
                     reservations: Vec::new(),
+                    limits: Vec::new(),
+                    exclude_launch: None,
+                    census: None,
+                    headroom_hold: None,
                     traces: Vec::new(),
                 })
             }
@@ -3123,6 +3139,10 @@ fn attempt_loop_workflow_step_machine_hold_and_bypass_follow_single_shot_rules()
                     groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                 }),
                 reservations: Vec::new(),
+                limits: Vec::new(),
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
                 traces: Vec::new(),
             })
         },
@@ -3151,6 +3171,10 @@ fn attempt_loop_workflow_step_machine_hold_and_bypass_follow_single_shot_rules()
                 value: "reconcile-only",
                 admission: None,
                 reservations: Vec::new(),
+                limits: Vec::new(),
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
                 traces: Vec::new(),
             })
         },
@@ -3199,6 +3223,10 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
                         groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                     }),
                     reservations: Vec::new(),
+                    limits: Vec::new(),
+                    exclude_launch: None,
+                    census: None,
+                    headroom_hold: None,
                     traces: Vec::new(),
                 })
             }
@@ -3252,6 +3280,10 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
                         groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                     }),
                     reservations: Vec::new(),
+                    limits: Vec::new(),
+                    exclude_launch: None,
+                    census: None,
+                    headroom_hold: None,
                     traces: Vec::new(),
                 })
             }
@@ -3401,6 +3433,10 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
                 value: (),
                 admission: admission(),
                 reservations: Vec::new(),
+                limits: Vec::new(),
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
                 traces: logged_ready("before admit error"),
             })
         },
@@ -3448,6 +3484,10 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
                     value: (),
                     admission: admission(),
                     reservations: Vec::new(),
+                    limits: Vec::new(),
+                    exclude_launch: None,
+                    census: None,
+                    headroom_hold: None,
                     traces: logged_ready("late ready"),
                 })
             }
@@ -3496,6 +3536,10 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
                 value: (),
                 admission: admission(),
                 reservations: Vec::new(),
+                limits: Vec::new(),
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
                 traces: logged_ready("held on capacity"),
             })
         },
@@ -3544,6 +3588,10 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
                 value: (),
                 admission: admission(),
                 reservations: Vec::new(),
+                limits: Vec::new(),
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
                 traces: logged_ready("retry ok"),
             })
         },
@@ -3587,6 +3635,10 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
                     value: (),
                     admission: admission(),
                     reservations: Vec::new(),
+                    limits: Vec::new(),
+                    exclude_launch: None,
+                    census: None,
+                    headroom_hold: None,
                     traces: logged_ready("first accept"),
                 }),
                 2 => Ok(AttemptStep::Hold {
@@ -3598,6 +3650,10 @@ fn attempt_loop_machine_log_records_ready_on_admit_error_deadline_and_machine_ho
                     value: (),
                     admission: admission(),
                     reservations: Vec::new(),
+                    limits: Vec::new(),
+                    exclude_launch: None,
+                    census: None,
+                    headroom_hold: None,
                     traces: logged_ready("second accept"),
                 }),
             }
@@ -6222,6 +6278,180 @@ fn workflow_team_headroom_runs_on_middleware_accepted_seats() {
             .unwrap();
     assert!(!wt_path.exists());
     assert!(room.store.snapshot_cached().unwrap().agents.is_empty());
+
+    room.write_middleware(
+        "worker-tight-oversized",
+        r#"
+        export default function (req, ctx, next) {
+            if (ctx.seat && ctx.seat.role === "lead") {
+                return limit(next({ ...req, account: "spare" }), "x", 1);
+            }
+            if (ctx.seat && ctx.seat.role === "worker") {
+                return label(next({ ...req, account: "tight" }), "x");
+            }
+            return next(req);
+        }
+        "#,
+    );
+    let oversized_machine = write_mw_config("worker-tight-oversized");
+    let _ = std::fs::remove_file(super::super::middleware::log_path());
+    let oversized_pin = crate::harness::workflow_run::Pin {
+        run: wf_run.clone(),
+        step: 3,
+        attempt: 1,
+    };
+    let oversized_outcome = wf_room.launch(
+        crate::harness::block::BlockName::Team,
+        &team_obj,
+        &room.repo,
+        &oversized_pin,
+        false,
+        &crate::harness::workflow_run::StepScope::Doorway,
+        None,
+    );
+    assert!(
+        matches!(
+            oversized_outcome,
+            Launched::PolicyRefused(ref reason)
+                if reason.contains("limit `x` allows at most 1") && reason.contains("2 seats")
+        ),
+        "oversized team step short on headroom must return PolicyRefused, got {oversized_outcome:?}"
+    );
+    let log_records = read_middleware_log_records();
+    assert_eq!(log_records.len(), 1, "{log_records:#?}");
+    assert_eq!(
+        log_records[0].seat.as_deref(),
+        Some("seat 0 (duo_gated.lead)")
+    );
+    assert!(matches!(
+        log_records[0].trace.as_ref().unwrap().result,
+        crate::harness::middleware::TraceOutcome::Reject { ref reason, .. }
+            if reason.contains("limit `x` allows at most 1") && reason.contains("2 seats")
+    ));
+
+    let refused_run = WorkflowRunId::new();
+    let refused_room: std::rc::Rc<dyn Room> =
+        std::rc::Rc::new(WorkflowRoom::new(room.store.paths(), &refused_run));
+    let refused_start = crate::harness::workflow_run::Start {
+        id: refused_run.clone(),
+        origin: crate::store::workflow_run::Origin::Script(
+            "export const meta = { name: 'mw-headroom-oversized', description: 'test' }\n\
+             export default async function () { return await team({ team: 'duo_gated', worktree: 'wt-duo-headroom', prompt: 'ship it' }); }"
+                .to_owned(),
+        ),
+        args: None,
+        checkout: room.repo.clone(),
+        max_launches: None,
+        timeout: None,
+        give_up: Some("1h".to_owned()),
+        skip_capacity: false,
+        starter: crate::store::workflow_run::Starter::Hand,
+        parent_run: None,
+        depth: 0,
+        check_loads: true,
+    };
+    crate::harness::workflow_run::create(room.store.paths(), &refused_room, refused_start).unwrap();
+    let refused_status =
+        crate::harness::workflow_run::advance(room.store.paths(), &refused_room, &refused_run)
+            .unwrap();
+    assert!(
+        matches!(
+            refused_status.ended,
+            Some(crate::store::workflow_run::Ending::Failed {
+                launch_refused: true,
+                ..
+            })
+        ),
+        "expected launch_refused ending, got {refused_status:?}"
+    );
+    let refused_record =
+        crate::store::workflow_run::load(&room.store.paths().workflow_run(&refused_run))
+            .unwrap()
+            .unwrap();
+    assert!(
+        matches!(
+            refused_record.ended.as_ref().map(|ended| &ended.ending),
+            Some(crate::store::workflow_run::Ending::Failed {
+                launch_refused: true,
+                ..
+            })
+        ),
+        "expected launch_refused persisted on run record, got {refused_record:?}"
+    );
+
+    let mut plain_wf_req = room.layout_request(
+        oversized_machine,
+        LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("duo_gated"),
+                LaunchKnobs::default(),
+            ),
+            cohort: CohortRequest {
+                worktree: Some("wt-duo-headroom".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    plain_wf_req.starter = Starter::Workflow;
+    plain_wf_req.skip_capacity = false;
+    let plain_err = match prepare_layout(plain_wf_req, &mut RecordingInteraction::default()) {
+        Ok(_) => {
+            panic!("non-run workflow prepare_layout oversized team short on headroom must reject")
+        }
+        Err(err) => err,
+    };
+    assert!(
+        matches!(
+            plain_err.downcast_ref::<super::super::MiddlewareError>(),
+            Some(super::super::MiddlewareError::Reject { reason, .. })
+                if reason.contains("limit `x` allows at most 1") && reason.contains("2 seats")
+        ),
+        "expected MiddlewareError::Reject before HeadroomHold in prepare_layout, got {plain_err:#}"
+    );
+
+    room.write_middleware(
+        "worker-tight-within-limit",
+        r#"
+        export default function (req, ctx, next) {
+            if (ctx.seat && ctx.seat.role === "lead") {
+                return limit(next({ ...req, account: "spare" }), "x", 2);
+            }
+            if (ctx.seat && ctx.seat.role === "worker") {
+                return label(next({ ...req, account: "tight" }), "x");
+            }
+            return next(req);
+        }
+        "#,
+    );
+    let _machine = write_mw_config("worker-tight-within-limit");
+    let within_pin = crate::harness::workflow_run::Pin {
+        run: wf_run.clone(),
+        step: 4,
+        attempt: 1,
+    };
+    let within_outcome = wf_room.launch(
+        crate::harness::block::BlockName::Team,
+        &team_obj,
+        &room.repo,
+        &within_pin,
+        false,
+        &crate::harness::workflow_run::StepScope::Doorway,
+        None,
+    );
+    assert!(
+        matches!(
+            within_outcome,
+            Launched::Held {
+                ref reason,
+                kind: None,
+                key: None,
+            } if reason.contains("duo_gated.worker") && reason.contains("waits for headroom")
+        ),
+        "short-headroom step within limits must still be held, got {within_outcome:?}"
+    );
+    assert!(queue_tickets().is_empty());
+    assert!(!wt_path.exists());
 }
 
 fn read_middleware_log_records() -> Vec<super::super::middleware::MiddlewareLogRecord> {
@@ -6848,6 +7078,16 @@ fn attempt_loop_routes_labeled_typed_off_kernel_and_gated_reservations() {
         labels: vec!["heavy".to_owned()],
     };
 
+    let seat_limit = SeatLimit {
+        seat: "claude".to_owned(),
+        trace_index: None,
+        key: "heavy".to_owned(),
+        max: 2,
+        file: PathBuf::from("/mw/lim.js"),
+        reason: None,
+    };
+    let excluded_src = AgentSessionId::from("molt-src-1");
+
     let mut unlabeled_calls = 0usize;
     let _ = run_attempts_with(
         StartClass::Typed,
@@ -6864,6 +7104,10 @@ fn attempt_loop_routes_labeled_typed_off_kernel_and_gated_reservations() {
                 value: (),
                 admission: None,
                 reservations: Vec::new(),
+                limits: Vec::new(),
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
                 traces: Vec::new(),
             })
         },
@@ -6872,6 +7116,8 @@ fn attempt_loop_routes_labeled_typed_off_kernel_and_gated_reservations() {
     assert_eq!(unlabeled_calls, 0);
 
     let mut typed_reserved = Vec::new();
+    let mut typed_limits = Vec::new();
+    let mut typed_exclude = None;
     let _ = run_attempts_with(
         StartClass::Typed,
         &ctx,
@@ -6879,10 +7125,17 @@ fn attempt_loop_routes_labeled_typed_off_kernel_and_gated_reservations() {
         &FakeGateClock::now(),
         None,
         |_cfg, call| {
-            let AdmissionCall::ReserveOnly { reservations } = call else {
+            let AdmissionCall::ReserveOnly {
+                reservations,
+                limits,
+                exclude_launch,
+            } = call
+            else {
                 panic!("labeled typed must use ReserveOnly");
             };
             typed_reserved = reservations.to_vec();
+            typed_limits = limits.to_vec();
+            typed_exclude = exclude_launch.cloned();
             Ok(AdmissionResult::Admitted(AdmittedStart::default()))
         },
         |_now, _| {
@@ -6890,14 +7143,21 @@ fn attempt_loop_routes_labeled_typed_off_kernel_and_gated_reservations() {
                 value: (),
                 admission: None,
                 reservations: vec![seat.clone()],
+                limits: vec![seat_limit.clone()],
+                exclude_launch: Some(excluded_src.clone()),
+                census: None,
+                headroom_hold: None,
                 traces: Vec::new(),
             })
         },
     )
     .expect("labeled typed");
     assert_eq!(typed_reserved, vec![seat.clone()]);
+    assert_eq!(typed_limits, vec![("heavy".to_owned(), 2)]);
+    assert_eq!(typed_exclude, Some(excluded_src.clone()));
 
     let mut off_kernel_reserved = Vec::new();
+    let mut off_kernel_limits = Vec::new();
     let _ = run_attempts_with(
         StartClass::Automated,
         &ctx,
@@ -6905,10 +7165,16 @@ fn attempt_loop_routes_labeled_typed_off_kernel_and_gated_reservations() {
         &FakeGateClock::now(),
         None,
         |_cfg, call| {
-            let AdmissionCall::ReserveOnly { reservations } = call else {
+            let AdmissionCall::ReserveOnly {
+                reservations,
+                limits,
+                ..
+            } = call
+            else {
                 panic!("labeled off-kernel automated must use ReserveOnly");
             };
             off_kernel_reserved = reservations.to_vec();
+            off_kernel_limits = limits.to_vec();
             Ok(AdmissionResult::Admitted(AdmittedStart::default()))
         },
         |_now, _| {
@@ -6916,14 +7182,20 @@ fn attempt_loop_routes_labeled_typed_off_kernel_and_gated_reservations() {
                 value: (),
                 admission: None,
                 reservations: vec![seat.clone()],
+                limits: vec![seat_limit.clone()],
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
                 traces: Vec::new(),
             })
         },
     )
     .expect("labeled off-kernel");
     assert_eq!(off_kernel_reserved, vec![seat.clone()]);
+    assert_eq!(off_kernel_limits, vec![("heavy".to_owned(), 2)]);
 
     let mut auto_reserved = Vec::new();
+    let mut auto_limits = Vec::new();
     let _ = run_attempts_with(
         StartClass::Automated,
         &ctx,
@@ -6935,6 +7207,7 @@ fn attempt_loop_routes_labeled_typed_off_kernel_and_gated_reservations() {
                 panic!("labeled gated automated must use AutomatedShot");
             };
             auto_reserved = request.reservations.to_vec();
+            auto_limits = request.limits.to_vec();
             Ok(AdmissionResult::Admitted(AdmittedStart::default()))
         },
         |_now, _| {
@@ -6945,14 +7218,20 @@ fn attempt_loop_routes_labeled_typed_off_kernel_and_gated_reservations() {
                     groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                 }),
                 reservations: vec![seat.clone()],
+                limits: vec![seat_limit.clone()],
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
                 traces: Vec::new(),
             })
         },
     )
     .expect("labeled gated automated");
     assert_eq!(auto_reserved, vec![seat.clone()]);
+    assert_eq!(auto_limits, vec![("heavy".to_owned(), 2)]);
 
     let mut wf_reserved = Vec::new();
+    let mut wf_limits = Vec::new();
     let _ = run_attempts_with(
         StartClass::WorkflowStep,
         &ctx,
@@ -6965,6 +7244,7 @@ fn attempt_loop_routes_labeled_typed_off_kernel_and_gated_reservations() {
             };
             assert!(!skip);
             wf_reserved = request.reservations.to_vec();
+            wf_limits = request.limits.to_vec();
             Ok(AdmissionResult::Admitted(AdmittedStart::default()))
         },
         |_now, _| {
@@ -6975,12 +7255,17 @@ fn attempt_loop_routes_labeled_typed_off_kernel_and_gated_reservations() {
                     groups: vec![(AgentKind::new_unchecked("claude"), 1)],
                 }),
                 reservations: vec![seat.clone()],
+                limits: vec![seat_limit.clone()],
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
                 traces: Vec::new(),
             })
         },
     )
     .expect("labeled workflow step");
     assert_eq!(wf_reserved, vec![seat]);
+    assert_eq!(wf_limits, vec![("heavy".to_owned(), 2)]);
 }
 
 #[test]
@@ -8247,4 +8532,2491 @@ fn ctx_count_sees_live_rows_and_another_launch_uncommitted_reservation() {
         "dropped uncommitted reservation must disappear from ctx.count"
     );
     drop(launch_f);
+}
+
+#[test]
+fn attempt_loop_rejects_whole_launch_oversized_limits_before_deadline_and_admission_and_logs_reject()
+ {
+    use crate::harness::middleware::{
+        EvalTrace, LogEntry, NextCallTrace, PlanFields, PlanReadiness, TraceLimit, TraceMiddleware,
+        TraceOutcome, TracePlan,
+    };
+    use crate::launcher::middleware::{
+        AttemptMiddlewareLogger, MiddlewareLogRecord, SeatTraceEntry,
+    };
+
+    let throttle = throttle_config_from_toml("wait-timeout = '2s'\n");
+    let ws = crate::ids::WorkspaceId::from_project_root(Path::new("/repo"));
+    let mw_file = PathBuf::from("/mw/lim.js");
+    let seats = || {
+        vec![
+            crate::harness::throttle::LaunchReservationSeat {
+                seat_id: AgentSessionId::from("s0"),
+                workspace_id: ws.clone(),
+                labels: vec!["x".to_owned()],
+            },
+            crate::harness::throttle::LaunchReservationSeat {
+                seat_id: AgentSessionId::from("s1"),
+                workspace_id: ws.clone(),
+                labels: vec!["x".to_owned()],
+            },
+            crate::harness::throttle::LaunchReservationSeat {
+                seat_id: AgentSessionId::from("s2"),
+                workspace_id: ws.clone(),
+                labels: vec!["x".to_owned()],
+            },
+        ]
+    };
+    let limits = || {
+        vec![SeatLimit {
+            seat: "seat 0 (lead)".to_owned(),
+            trace_index: Some(0),
+            key: "x".to_owned(),
+            max: 2,
+            file: mw_file.clone(),
+            reason: None,
+        }]
+    };
+    let plan_trace = |seat: &str, lims: Vec<TraceLimit>, with_marks: bool| {
+        let plan = TracePlan {
+            request: crate::harness::seat::SeatRequest::for_profile("claude"),
+            fields: PlanFields {
+                kind: "claude".to_owned(),
+                harness: "claude".to_owned(),
+                model: Some("sonnet".to_owned()),
+                tier: None,
+                account: "claude@default".to_owned(),
+                mode: Some("ask".to_owned()),
+                isolation: "host".to_owned(),
+                budget: None,
+                readiness: PlanReadiness::Yes,
+                passes: Vec::new(),
+                read_at: None,
+            },
+            notes: Vec::new(),
+            labels: ["x"].into_iter().map(str::to_owned).collect(),
+            limits: lims,
+        };
+        SeatTraceEntry {
+            seat: seat.to_owned(),
+            trace: EvalTrace {
+                chain: vec![TraceMiddleware {
+                    stem: "lim".to_owned(),
+                    file: mw_file.clone(),
+                }],
+                next_calls: if with_marks {
+                    vec![NextCallTrace {
+                        id: 1,
+                        parent: None,
+                        stem: "lim".to_owned(),
+                        file: mw_file.clone(),
+                        request: crate::harness::seat::SeatRequest::for_profile("claude"),
+                        outcome: TraceOutcome::Plan {
+                            plan: Box::new(plan.clone()),
+                        },
+                        returned: true,
+                    }]
+                } else {
+                    Vec::new()
+                },
+                result: TraceOutcome::Plan {
+                    plan: Box::new(plan),
+                },
+                logs: if with_marks {
+                    vec![LogEntry {
+                        stem: "lim".to_owned(),
+                        file: mw_file.clone(),
+                        message: "limiting x".to_owned(),
+                        next_call: Some(1),
+                        returned: true,
+                    }]
+                } else {
+                    Vec::new()
+                },
+                facts: Vec::new(),
+            },
+        }
+    };
+
+    for (class, skip_capacity) in [
+        (StartClass::Typed, false),
+        (StartClass::Automated, false),
+        (StartClass::WorkflowStep, false),
+        (StartClass::WorkflowStep, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let log_file = dir.path().join("reject.jsonl");
+        let mut logger =
+            AttemptMiddlewareLogger::new(ws.clone(), PathBuf::from("/repo"), "typed", None)
+                .with_path(log_file.clone());
+        let ctx = GateContext {
+            throttle: &throttle,
+            root: Path::new("/repo"),
+            task: "wf",
+            automation_stamped: true,
+            skip_capacity,
+        };
+        let clock = FakeGateClock::now();
+        let mut admit_calls = 0usize;
+        let err = run_attempts_with(
+            class,
+            &ctx,
+            &mut RecordingInteraction::default(),
+            &clock,
+            Some(&mut logger),
+            |_cfg, _call| {
+                admit_calls += 1;
+                Ok(AdmissionResult::Held {
+                    kind: HoldKind::MachineCap,
+                    text: "full".to_owned(),
+                })
+            },
+            |_now, _| {
+                Ok(AttemptStep::Ready {
+                    value: (),
+                    admission: Some(MachineAdmission {
+                        checkout: PathBuf::from("/repo"),
+                        groups: vec![(AgentKind::new_unchecked("claude"), 3)],
+                    }),
+                    reservations: seats(),
+                    limits: limits(),
+                    exclude_launch: None,
+                    census: None,
+                    headroom_hold: None,
+                    traces: vec![
+                        plan_trace(
+                            "seat 0 (lead)",
+                            vec![TraceLimit {
+                                key: "x".to_owned(),
+                                max: 2,
+                            }],
+                            true,
+                        ),
+                        plan_trace("seat 1 (worker)", Vec::new(), false),
+                        plan_trace("seat 2 (review)", Vec::new(), false),
+                    ],
+                })
+            },
+        )
+        .expect_err("oversized whole launch must reject");
+
+        assert_eq!(admit_calls, 0, "oversized reject must run before admission");
+        assert_eq!(clock.sleep_count(), 0);
+        assert!(super::super::middleware::is_launch_refusal_error(&err));
+        assert!(
+            matches!(
+                err.downcast_ref::<super::super::MiddlewareError>(),
+                Some(super::super::MiddlewareError::Reject {
+                    file,
+                    seat,
+                    reason,
+                    fixes,
+                }) if file == &mw_file
+                    && seat == "seat 0 (lead)"
+                    && reason.contains("limit `x` allows at most 2")
+                    && reason.contains("3 seats")
+                    && fixes.iter().any(|fix| fix.contains("/mw/lim.js") && fix.contains("`x`"))
+            ),
+            "unexpected reject for {class:?}/{skip_capacity}: {err:#}"
+        );
+
+        let records: Vec<MiddlewareLogRecord> = std::fs::read_to_string(&log_file)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            records.len(),
+            1,
+            "whole-launch reject must be logged once: {records:#?}"
+        );
+        assert_eq!(records[0].seat.as_deref(), Some("seat 0 (lead)"));
+        let reject_trace = records[0].trace.as_ref().unwrap();
+        assert!(matches!(
+            reject_trace.result,
+            TraceOutcome::Reject { ref reason, .. } if reason.contains("limit `x` allows at most 2")
+        ));
+        assert!(
+            reject_trace.next_calls.iter().all(|call| !call.returned),
+            "rewritten reject trace must clear next_calls returned marks: {reject_trace:#?}"
+        );
+        assert!(
+            reject_trace.logs.iter().all(|log| !log.returned),
+            "rewritten reject trace must clear log returned marks: {reject_trace:#?}"
+        );
+    }
+
+    let clock_late = FakeGateClock::now();
+    let ctx = GateContext {
+        throttle: &throttle,
+        root: Path::new("/repo"),
+        task: "",
+        automation_stamped: false,
+        skip_capacity: false,
+    };
+    let mut late_attempts = 0usize;
+    let err = run_attempts_with(
+        StartClass::Typed,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &clock_late,
+        None,
+        |_cfg, _call| panic!("oversized reject must not call admit"),
+        |_now, _| {
+            late_attempts += 1;
+            if late_attempts == 1 {
+                Ok(AttemptStep::Hold {
+                    reason: "policy.js: busy".to_owned(),
+                    key: "busy".to_owned(),
+                    traces: Vec::new(),
+                })
+            } else {
+                clock_late.advance_ms(3_000);
+                Ok(AttemptStep::Ready {
+                    value: (),
+                    admission: None,
+                    reservations: seats(),
+                    limits: limits(),
+                    exclude_launch: None,
+                    census: None,
+                    headroom_hold: None,
+                    traces: Vec::new(),
+                })
+            }
+        },
+    )
+    .expect_err("whole-launch oversized reject must beat deadline check");
+    assert!(matches!(
+        err.downcast_ref::<super::super::MiddlewareError>(),
+        Some(super::super::MiddlewareError::Reject { .. })
+    ));
+}
+
+#[test]
+fn attempt_loop_stale_over_limit_retries_three_times_then_holds_by_class_and_honours_deadline() {
+    let throttle = throttle_config_from_toml("wait-timeout = '1s'\n");
+    let ctx = GateContext {
+        throttle: &throttle,
+        root: Path::new("/repo"),
+        task: "wf",
+        automation_stamped: true,
+        skip_capacity: false,
+    };
+    let ws = crate::ids::WorkspaceId::from_project_root(Path::new("/repo"));
+    let mw_file = PathBuf::from("/mw/lim.js");
+    let make_seat = || crate::harness::throttle::LaunchReservationSeat {
+        seat_id: AgentSessionId::from("s0"),
+        workspace_id: ws.clone(),
+        labels: vec!["heavy".to_owned()],
+    };
+    let make_limit = |reason: Option<&str>| SeatLimit {
+        seat: "claude".to_owned(),
+        trace_index: None,
+        key: "heavy".to_owned(),
+        max: 1,
+        file: mw_file.clone(),
+        reason: reason.map(str::to_owned),
+    };
+
+    let wf_clock = FakeGateClock::now();
+    let mut wf_attempts = 0usize;
+    let wf_err = run_attempts_with(
+        StartClass::WorkflowStep,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &wf_clock,
+        None,
+        |_cfg, _call| {
+            Ok(AdmissionResult::OverLimit {
+                key: "heavy".to_owned(),
+                max: 1,
+                count: 1,
+            })
+        },
+        |_now, _| {
+            wf_attempts += 1;
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: Some(MachineAdmission {
+                    checkout: PathBuf::from("/repo"),
+                    groups: vec![(AgentKind::new_unchecked("claude"), 1)],
+                }),
+                reservations: vec![make_seat()],
+                limits: vec![make_limit(None)],
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
+                traces: Vec::new(),
+            })
+        },
+    )
+    .expect_err("exhausted workflow stale retries must return MiddlewareError::Hold");
+    assert_eq!(
+        wf_attempts, 4,
+        "1 initial + 3 immediate retries before fallback hold"
+    );
+    assert_eq!(wf_clock.sleep_count(), 0);
+    assert!(matches!(
+        wf_err.downcast_ref::<super::super::MiddlewareError>(),
+        Some(super::super::MiddlewareError::Hold { reason, key })
+            if key == "limit:heavy"
+                && reason == "middleware /mw/lim.js held claude: limit `heavy` reached (1/1 running)"
+    ));
+
+    let typed_clock = FakeGateClock::now();
+    let mut typed_interaction = RecordingInteraction::default();
+    let mut typed_attempts = 0usize;
+    let typed_err = run_attempts_with(
+        StartClass::Typed,
+        &ctx,
+        &mut typed_interaction,
+        &typed_clock,
+        None,
+        |_cfg, _call| {
+            Ok(AdmissionResult::OverLimit {
+                key: "heavy".to_owned(),
+                max: 1,
+                count: 1,
+            })
+        },
+        |_now, _| {
+            typed_attempts += 1;
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: None,
+                reservations: vec![make_seat()],
+                limits: vec![make_limit(Some("custom slot cap"))],
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
+                traces: Vec::new(),
+            })
+        },
+    )
+    .expect_err("persistent typed over-limit must time out as HoldTimeout");
+    assert_eq!(typed_clock.elapsed_ms(), 1_000);
+    assert_eq!(typed_clock.sleep_count(), 2);
+    assert_eq!(
+        typed_attempts, 8,
+        "4 attempts before first sleep + counter reset + 4 attempts before second sleep"
+    );
+    assert!(matches!(
+        typed_err.downcast_ref::<super::super::MiddlewareError>(),
+        Some(super::super::MiddlewareError::HoldTimeout { hold, key, .. })
+            if key == "limit:heavy"
+                && hold == "middleware /mw/lim.js held claude: custom slot cap"
+    ));
+
+    let deadline_clock = FakeGateClock::now();
+    let mut deadline_attempts = 0usize;
+    let deadline_err = run_attempts_with(
+        StartClass::Automated,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &deadline_clock,
+        None,
+        |_cfg, _call| {
+            deadline_clock.advance_ms(600);
+            Ok(AdmissionResult::OverLimit {
+                key: "heavy".to_owned(),
+                max: 1,
+                count: 1,
+            })
+        },
+        |_now, _| {
+            deadline_attempts += 1;
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: Some(MachineAdmission {
+                    checkout: PathBuf::from("/repo"),
+                    groups: vec![(AgentKind::new_unchecked("claude"), 1)],
+                }),
+                reservations: vec![make_seat()],
+                limits: vec![make_limit(None)],
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
+                traces: Vec::new(),
+            })
+        },
+    )
+    .expect_err("stale retry must honour wait deadline");
+    assert_eq!(
+        deadline_attempts, 2,
+        "attempt 1 at 600ms retries once, attempt 2 at 1200ms stops at 1000ms deadline"
+    );
+    assert_eq!(deadline_clock.sleep_count(), 0);
+    assert!(matches!(
+        deadline_err.downcast_ref::<super::super::MiddlewareError>(),
+        Some(super::super::MiddlewareError::HoldTimeout { key, .. }) if key == "limit:heavy"
+    ));
+
+    let manual_clock = FakeGateClock::now();
+    let mut manual_attempts = 0usize;
+    let manual_err = run_attempts_with(
+        StartClass::WorkflowStep,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &manual_clock,
+        None,
+        |_cfg, _call| panic!("manual hold must not call admit"),
+        |_now, _| {
+            manual_attempts += 1;
+            Ok::<AttemptStep<()>, AttemptError>(AttemptStep::Hold {
+                reason: "middleware /mw/lim.js held claude: manual pause".to_owned(),
+                key: "limit:heavy".to_owned(),
+                traces: Vec::new(),
+            })
+        },
+    )
+    .expect_err("manual hold with limit: key must not trigger stale retries");
+    assert_eq!(
+        manual_attempts, 1,
+        "limit: key prefix alone must never trigger immediate retries"
+    );
+    assert!(matches!(
+        manual_err.downcast_ref::<super::super::MiddlewareError>(),
+        Some(super::super::MiddlewareError::Hold { key, .. }) if key == "limit:heavy"
+    ));
+
+    let gpu_seats = || {
+        vec![
+            crate::harness::throttle::LaunchReservationSeat {
+                seat_id: AgentSessionId::from("g0"),
+                workspace_id: ws.clone(),
+                labels: vec!["gpu".to_owned()],
+            },
+            crate::harness::throttle::LaunchReservationSeat {
+                seat_id: AgentSessionId::from("g1"),
+                workspace_id: ws.clone(),
+                labels: vec!["gpu".to_owned()],
+            },
+        ]
+    };
+    let make_gpu_limit = |reason: Option<&str>| SeatLimit {
+        seat: "seat 0 (lead)".to_owned(),
+        trace_index: None,
+        key: "gpu".to_owned(),
+        max: 3,
+        file: mw_file.clone(),
+        reason: reason.map(str::to_owned),
+    };
+    let multi_err = run_attempts_with(
+        StartClass::WorkflowStep,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &FakeGateClock::now(),
+        None,
+        |_cfg, _call| {
+            Ok(AdmissionResult::OverLimit {
+                key: "gpu".to_owned(),
+                max: 3,
+                count: 2,
+            })
+        },
+        |_now, _| {
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: None,
+                reservations: gpu_seats(),
+                limits: vec![make_gpu_limit(None)],
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
+                traces: Vec::new(),
+            })
+        },
+    )
+    .expect_err("multi-seat stale fallback must return MiddlewareError::Hold");
+    assert!(
+        matches!(
+            multi_err.downcast_ref::<super::super::MiddlewareError>(),
+            Some(super::super::MiddlewareError::Hold { reason, key })
+                if key == "limit:gpu"
+                    && reason
+                        == "middleware /mw/lim.js held seat 0 (lead): limit `gpu` reached (2/3 running, this launch needs 2)"
+        ),
+        "multi-seat stale fallback must name launch demand: {multi_err:#}"
+    );
+
+    let custom_multi_err = run_attempts_with(
+        StartClass::WorkflowStep,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &FakeGateClock::now(),
+        None,
+        |_cfg, _call| {
+            Ok(AdmissionResult::OverLimit {
+                key: "gpu".to_owned(),
+                max: 3,
+                count: 2,
+            })
+        },
+        |_now, _| {
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: None,
+                reservations: gpu_seats(),
+                limits: vec![make_gpu_limit(Some("gpu pool busy"))],
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
+                traces: Vec::new(),
+            })
+        },
+    )
+    .expect_err("custom multi-seat stale fallback must return MiddlewareError::Hold");
+    assert!(
+        matches!(
+            custom_multi_err.downcast_ref::<super::super::MiddlewareError>(),
+            Some(super::super::MiddlewareError::Hold { reason, key })
+                if key == "limit:gpu"
+                    && reason == "middleware /mw/lim.js held seat 0 (lead): gpu pool busy"
+        ),
+        "custom options.reason must replace default multi-seat demand reason: {custom_multi_err:#}"
+    );
+}
+
+#[test]
+fn attempt_loop_machine_log_skips_stale_over_limit_and_logs_post_retry_hold() {
+    use crate::harness::middleware::{
+        EvalTrace, LogEntry, NextCallTrace, PlanFields, PlanReadiness, TraceLimit, TraceMiddleware,
+        TraceOutcome, TracePlan,
+    };
+    use crate::launcher::middleware::{
+        AttemptMiddlewareLogger, MiddlewareLogRecord, SeatTraceEntry,
+    };
+
+    let throttle = throttle_config_from_toml("wait-timeout = '1s'\n");
+    let ctx = GateContext {
+        throttle: &throttle,
+        root: Path::new("/repo"),
+        task: "wf",
+        automation_stamped: false,
+        skip_capacity: false,
+    };
+    let ws = crate::ids::WorkspaceId::from_project_root(Path::new("/repo"));
+    let mw_file = PathBuf::from("/mw/lim.js");
+    let seat = crate::harness::throttle::LaunchReservationSeat {
+        seat_id: AgentSessionId::from("s0"),
+        workspace_id: ws.clone(),
+        labels: vec!["heavy".to_owned()],
+    };
+    let seat_limit = SeatLimit {
+        seat: "claude".to_owned(),
+        trace_index: Some(0),
+        key: "heavy".to_owned(),
+        max: 1,
+        file: mw_file.clone(),
+        reason: None,
+    };
+    let logged_plan = |msg: Option<&str>| {
+        let plan = TracePlan {
+            request: crate::harness::seat::SeatRequest::for_profile("claude"),
+            fields: PlanFields {
+                kind: "claude".to_owned(),
+                harness: "claude".to_owned(),
+                model: Some("sonnet".to_owned()),
+                tier: None,
+                account: "claude@default".to_owned(),
+                mode: Some("ask".to_owned()),
+                isolation: "host".to_owned(),
+                budget: None,
+                readiness: PlanReadiness::Yes,
+                passes: Vec::new(),
+                read_at: None,
+            },
+            notes: Vec::new(),
+            labels: ["heavy"].into_iter().map(str::to_owned).collect(),
+            limits: vec![TraceLimit {
+                key: "heavy".to_owned(),
+                max: 1,
+            }],
+        };
+        vec![SeatTraceEntry {
+            seat: "claude".to_owned(),
+            trace: EvalTrace {
+                chain: vec![TraceMiddleware {
+                    stem: "lim".to_owned(),
+                    file: mw_file.clone(),
+                }],
+                next_calls: vec![NextCallTrace {
+                    id: 1,
+                    parent: None,
+                    stem: "lim".to_owned(),
+                    file: mw_file.clone(),
+                    request: crate::harness::seat::SeatRequest::for_profile("claude"),
+                    outcome: TraceOutcome::Plan {
+                        plan: Box::new(plan.clone()),
+                    },
+                    returned: true,
+                }],
+                result: TraceOutcome::Plan {
+                    plan: Box::new(plan),
+                },
+                logs: msg
+                    .map(|text| {
+                        vec![LogEntry {
+                            stem: "lim".to_owned(),
+                            file: mw_file.clone(),
+                            message: text.to_owned(),
+                            next_call: Some(1),
+                            returned: true,
+                        }]
+                    })
+                    .unwrap_or_default(),
+                facts: Vec::new(),
+            },
+        }]
+    };
+    let read_log = |path: &Path| -> Vec<MiddlewareLogRecord> {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let retry_win_log = dir.path().join("retry-win.jsonl");
+    let mut logger =
+        AttemptMiddlewareLogger::new(ws.clone(), PathBuf::from("/repo"), "typed", None)
+            .with_path(retry_win_log.clone());
+    let attempt_no = std::cell::Cell::new(0usize);
+    let _ = run_attempts_with(
+        StartClass::Typed,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &FakeGateClock::now(),
+        Some(&mut logger),
+        |_cfg, _call| {
+            if attempt_no.get() == 1 {
+                Ok(AdmissionResult::OverLimit {
+                    key: "heavy".to_owned(),
+                    max: 1,
+                    count: 1,
+                })
+            } else {
+                Ok(AdmissionResult::Admitted(AdmittedStart::default()))
+            }
+        },
+        |_now, _| {
+            let n = attempt_no.get() + 1;
+            attempt_no.set(n);
+            Ok(AttemptStep::Ready {
+                value: n,
+                admission: None,
+                reservations: vec![seat.clone()],
+                limits: vec![seat_limit.clone()],
+                exclude_launch: None,
+                census: None,
+                headroom_hold: None,
+                traces: logged_plan(Some(if n == 1 { "stale try" } else { "winning try" })),
+            })
+        },
+    )
+    .expect("second attempt must win");
+    let records = read_log(&retry_win_log);
+    assert_eq!(
+        records.len(),
+        1,
+        "stale over-limit must not log or set accepted dedup state: {records:#?}"
+    );
+    assert_eq!(
+        records[0].trace.as_ref().unwrap().logs[0].message,
+        "winning try"
+    );
+
+    let fallback_log = dir.path().join("fallback-hold.jsonl");
+    let mut logger = AttemptMiddlewareLogger::new(ws, PathBuf::from("/repo"), "typed", None)
+        .with_path(fallback_log.clone());
+    let fallback_attempts = std::cell::Cell::new(0usize);
+    let _ = run_attempts_with(
+        StartClass::Typed,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &FakeGateClock::now(),
+        Some(&mut logger),
+        |_cfg, _call| {
+            Ok(AdmissionResult::OverLimit {
+                key: "heavy".to_owned(),
+                max: 1,
+                count: 1,
+            })
+        },
+        |_now, _| {
+            let n = fallback_attempts.get() + 1;
+            fallback_attempts.set(n);
+            if n <= 4 {
+                Ok(AttemptStep::Ready {
+                    value: (),
+                    admission: None,
+                    reservations: vec![seat.clone()],
+                    limits: vec![seat_limit.clone()],
+                    exclude_launch: None,
+                    census: None,
+                    headroom_hold: None,
+                    traces: logged_plan(Some("fallback try")),
+                })
+            } else {
+                Ok(AttemptStep::Hold {
+                    reason:
+                        "middleware /mw/lim.js held claude: limit `heavy` reached (1/1 running)"
+                            .to_owned(),
+                    key: "limit:heavy".to_owned(),
+                    traces: vec![SeatTraceEntry {
+                        seat: "claude".to_owned(),
+                        trace: EvalTrace {
+                            chain: vec![TraceMiddleware {
+                                stem: "lim".to_owned(),
+                                file: mw_file.clone(),
+                            }],
+                            next_calls: Vec::new(),
+                            result: TraceOutcome::Hold {
+                                stem: "lim".to_owned(),
+                                file: mw_file.clone(),
+                                reason: "limit `heavy` reached (1/1 running)".to_owned(),
+                                key: "limit:heavy".to_owned(),
+                            },
+                            logs: Vec::new(),
+                            facts: Vec::new(),
+                        },
+                    }],
+                })
+            }
+        },
+    )
+    .expect_err("must time out on hold");
+    let records = read_log(&fallback_log);
+    assert_eq!(
+        records.len(),
+        1,
+        "post-retry fallback hold must log once and dedupe against identical JS hold: {records:#?}"
+    );
+    let hold_trace = records[0].trace.as_ref().unwrap();
+    assert!(matches!(
+        hold_trace.result,
+        TraceOutcome::Hold { ref key, ref reason, .. }
+            if key == "limit:heavy" && reason == "limit `heavy` reached (1/1 running)"
+    ));
+    assert!(
+        hold_trace.next_calls.iter().all(|call| !call.returned),
+        "rewritten hold trace must clear next_calls returned marks: {hold_trace:#?}"
+    );
+    assert!(
+        hold_trace.logs.iter().all(|log| !log.returned),
+        "rewritten hold trace must clear log returned marks: {hold_trace:#?}"
+    );
+}
+
+#[test]
+fn limit_end_to_end_oversized_asymmetric_skip_capacity_dead_vs_live_reservation_and_stale_balancer()
+{
+    let name = concat!(
+        module_path!(),
+        "::limit_end_to_end_oversized_asymmetric_skip_capacity_dead_vs_live_reservation_and_stale_balancer"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_LIMIT_E2E", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    room.write_duo_team();
+    std::fs::write(
+        room.rimz_home.join("teams/trio.md"),
+        "---\ndescription: Trio\nstages: [Plan, Build, Review]\nroles:\n  - role: lead\n    profile: lead_prof\n    owns: [Plan]\n  - role: worker\n    profile: worker_prof\n    owns: [Build]\n  - role: review\n    profile: lead_prof\n    owns: [Review]\nleader: lead\nlayout: lead,worker,review\n---\nTrio.\n",
+    )
+    .unwrap();
+    room.write_middleware(
+        "asym-limit",
+        r#"
+        export default function (req, ctx, next) {
+            const p = next(req);
+            if (ctx.seat.index === 0) {
+                return limit(p, "x", 2);
+            }
+            return label(p, "x");
+        }
+        "#,
+    );
+    let asym_machine = room.write_config(
+        "[throttle]\nmax-parallel-agents = 1\nwait-timeout = \"2s\"\n\
+         [middleware]\nlaunch = [\"asym-limit\"]\n",
+    );
+    room.setup_provider("claude", "default", &asym_machine);
+    room.setup_provider("codex", "default", &asym_machine);
+
+    room.seed_agent(
+        "claude",
+        "occupy-machine-cap",
+        "occupier",
+        LaunchLogin::RoomDefault,
+        LaunchParams::default(),
+    );
+
+    let mut wf_asym = room.layout_request(
+        asym_machine.clone(),
+        LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("trio"),
+                LaunchKnobs::default(),
+            ),
+            ..Default::default()
+        },
+    );
+    wf_asym.starter = super::super::Starter::Workflow;
+    wf_asym.skip_capacity = true;
+    let asym_err = match prepare_layout(wf_asym, &mut RecordingInteraction::default()) {
+        Ok(_) => {
+            panic!("asymmetric 3-seat launch against max=2 must reject even under skip-capacity")
+        }
+        Err(err) => err,
+    };
+    assert!(super::super::middleware::is_launch_refusal_error(&asym_err));
+    assert!(
+        matches!(
+            asym_err.downcast_ref::<super::super::MiddlewareError>(),
+            Some(super::super::MiddlewareError::Reject { seat, reason, .. })
+                if seat.contains("seat 0") && reason.contains("limit `x` allows at most 2")
+        ),
+        "unexpected asymmetric reject: {asym_err:#}"
+    );
+    assert!(launch_reservation_files().is_empty());
+
+    let mut run_layout_asym = room.layout_request(
+        asym_machine,
+        LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("claude:lead,claude,claude"),
+                LaunchKnobs::default(),
+            ),
+            prompt: Some("go".into()),
+            ..Default::default()
+        },
+    );
+    run_layout_asym.starter = super::super::Starter::Workflow;
+    run_layout_asym.skip_capacity = true;
+    run_layout_asym.leader_run = Some(super::super::execute::LeaderRun {
+        resume: None,
+        lifecycle: crate::store::run::RunLifecycle::Turn,
+        keep: false,
+        report_to: crate::agents::ReportTo::Launcher,
+        timeout: None,
+        retry_of: None,
+        cleanup: false,
+        subagent: false,
+        warn: Vec::new(),
+        grace: None,
+        loop_task: None,
+        loop_fire: None,
+        loop_booked_by: Vec::new(),
+        loop_on: None,
+        workflow_step: None,
+        reminder_section: None,
+        reader: None,
+        response_receipt: false,
+        launched_at: None,
+        completion: RunCompletion::Detached,
+    });
+    let run_asym_err = match prepare_layout(run_layout_asym, &mut RecordingInteraction::default()) {
+        Ok(_) => panic!("run-bearing layout asymmetric 3-seat launch against max=2 must reject"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(
+            run_asym_err.downcast_ref::<super::super::MiddlewareError>(),
+            Some(super::super::MiddlewareError::Reject { seat, reason, .. })
+                if seat.contains("seat 0") && reason.contains("limit `x` allows at most 2")
+        ),
+        "unexpected run-bearing layout asymmetric reject: {run_asym_err:#}"
+    );
+    assert!(launch_reservation_files().is_empty());
+
+    room.write_middleware(
+        "cap-one",
+        "export default (req, _ctx, next) => limit(next(req), 'gpu', 1);\n",
+    );
+    let skip_machine = room.write_config(
+        "[throttle]\nmax-parallel-agents = 1\nwait-timeout = \"2s\"\n\
+         [middleware]\nlaunch = [\"cap-one\"]\n",
+    );
+
+    let dead_file = crate::disk::paths::launch_reservations_dir().join("dead-gpu-owner.json");
+    std::fs::create_dir_all(dead_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &dead_file,
+        serde_json::to_string(&serde_json::json!({
+            "version": 1,
+            "seat_id": "dead-gpu-owner",
+            "workspace_id": room.workspace.workspace_id.as_str(),
+            "owner": { "pid": 999_999_999u32, "start": null },
+            "labels": ["gpu"],
+            "created_ms": 1_700_000_000_000u64,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut wf_skip_first = room.layout_request(
+        skip_machine.clone(),
+        LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("claude"),
+                LaunchKnobs::default(),
+            ),
+            ..Default::default()
+        },
+    );
+    wf_skip_first.starter = super::super::Starter::Workflow;
+    wf_skip_first.skip_capacity = true;
+    let first_live = prepare_layout(wf_skip_first, &mut RecordingInteraction::default()).expect(
+        "dead owner reservation must not hold limit and skip-capacity bypasses machine cap",
+    );
+    assert!(!dead_file.exists(), "dead reservation must be swept");
+    assert_eq!(launch_reservation_files().len(), 1);
+
+    let mut wf_skip_second = room.layout_request(
+        skip_machine.clone(),
+        LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("claude"),
+                LaunchKnobs::default(),
+            ),
+            ..Default::default()
+        },
+    );
+    wf_skip_second.starter = super::super::Starter::Workflow;
+    wf_skip_second.skip_capacity = true;
+    let held_err = match prepare_layout(wf_skip_second, &mut RecordingInteraction::default()) {
+        Ok(_) => panic!("live owner reservation must hold limit even under skip-capacity"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(
+            held_err.downcast_ref::<super::super::MiddlewareError>(),
+            Some(super::super::MiddlewareError::Hold { key, .. }) if key == "limit:gpu"
+        ),
+        "expected limit:gpu hold under skip-capacity, got: {held_err:#}"
+    );
+
+    let mut sup_req = SupervisedRunRequest::new(
+        crate::harness::seat::SeatRequest::for_profile("claude"),
+        "do work".into(),
+        crate::agents::ManagedLaunchState::PendingResolution,
+    );
+    sup_req.workflow_step = Some(crate::store::workflow_run::Pin {
+        run: WorkflowRunId::new(),
+        step: 1,
+        attempt: 1,
+    });
+    let sup_held = match prepare_supervised(
+        &sup_req,
+        room.supervised_context(skip_machine),
+        None,
+        &mut RecordingInteraction::default(),
+    ) {
+        Ok(_) => panic!("standalone supervised run must honour live gpu reservation limit"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(
+            sup_held.downcast_ref::<super::super::MiddlewareError>(),
+            Some(super::super::MiddlewareError::Hold { key, .. }) if key == "limit:gpu"
+        ),
+        "expected supervised limit:gpu hold, got: {sup_held:#}"
+    );
+    drop(first_live);
+    assert!(launch_reservation_files().is_empty());
+
+    room.write_middleware(
+        "balancer",
+        r#"
+        export default function (req, _ctx, next) {
+            const first = attempt(() => limit(next({ ...req, model: "sonnet" }), "slot:a", 1));
+            if (first.plan) return note(first.plan, "picked=a");
+            if (first.hold) {
+                return note(limit(next({ ...req, model: "haiku" }), "slot:b", 1), "picked=b");
+            }
+            return reject("unexpected");
+        }
+        "#,
+    );
+    let bal_machine = room
+        .write_config("[throttle]\nwait-timeout = \"2s\"\n[middleware]\nlaunch = [\"balancer\"]\n");
+    let winner = prepare_layout(
+        room.layout_request(
+            bal_machine.clone(),
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .expect("first balancer launch takes slot:a");
+    let Preparation::Prepared(winner_prep) = winner else {
+        panic!("expected prepared");
+    };
+    let PreparedState::Layout(winner_layout) = winner_prep.state else {
+        panic!("expected layout");
+    };
+    assert_eq!(
+        winner_layout
+            .layout
+            .agent_cells()
+            .next()
+            .unwrap()
+            .launch
+            .middleware
+            .as_ref()
+            .unwrap()
+            .notes,
+        vec!["picked=a".to_owned()]
+    );
+
+    let second = prepare_layout(
+        room.layout_request(
+            bal_machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .expect("second balancer launch falls back to slot:b");
+    let Preparation::Prepared(second_prep) = second else {
+        panic!("expected prepared");
+    };
+    let PreparedState::Layout(second_layout) = second_prep.state else {
+        panic!("expected layout");
+    };
+    assert_eq!(
+        second_layout
+            .layout
+            .agent_cells()
+            .next()
+            .unwrap()
+            .launch
+            .middleware
+            .as_ref()
+            .unwrap()
+            .notes,
+        vec!["picked=b".to_owned()]
+    );
+    drop(second_layout);
+    drop(winner_layout);
+}
+
+#[test]
+fn limit_spans_earlier_tabs_in_multi_tab_lane_fresh_whole_launch_reject() {
+    let name = concat!(
+        module_path!(),
+        "::limit_spans_earlier_tabs_in_multi_tab_lane_fresh_whole_launch_reject"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_LIMIT_MULTI_TAB", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.write_duo_team();
+    std::fs::write(
+        room.rimz_home.join("teams/duo_b.md"),
+        "---\ndescription: Duo B\nstages: [Plan, Build]\nroles:\n  - role: lead\n    profile: lead_prof\n    owns: [Plan]\n  - role: worker\n    profile: worker_prof\n    owns: [Build]\nleader: lead\nlayout: lead,worker\n---\nDuo B.\n",
+    )
+    .unwrap();
+    room.write_middleware(
+        "tab-asym-limit",
+        r#"
+        export default function (req, ctx, next) {
+            const p = next(req);
+            if (ctx.launch.team === "duo" && ctx.seat.index === 0) {
+                return limit(p, "heavy", 2);
+            }
+            return label(p, "heavy");
+        }
+        "#,
+    );
+    let machine = room.write_config("[middleware]\nlaunch = [\"tab-asym-limit\"]\n");
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("codex", "default", &machine);
+
+    let now = jiff::Timestamp::now();
+    let lane = crate::worktree::own_lane(&room.repo, &room.repo).adopt(Some("feat"));
+    let mut lead_a = crate::testkit::agent_state("claude", "lead-a-closed", now);
+    lead_a.worktree_path = Some(room.repo.display().to_string());
+    lead_a.team = Some("duo".to_owned());
+    lead_a.role = Some("lead".to_owned());
+    lead_a.launch_group = Some("grp-a".to_owned());
+    lead_a.lane = Some(lane.clone());
+    lead_a.ended_at = Some(now);
+
+    let mut lead_b = crate::testkit::agent_state(
+        "claude",
+        "lead-b-closed",
+        now - jiff::SignedDuration::from_secs(10),
+    );
+    lead_b.worktree_path = Some(room.repo.display().to_string());
+    lead_b.team = Some("duo_b".to_owned());
+    lead_b.role = Some("lead".to_owned());
+    lead_b.launch_group = Some("grp-b".to_owned());
+    lead_b.lane = Some(lane);
+    lead_b.ended_at = Some(now - jiff::SignedDuration::from_secs(10));
+
+    let closed_agents = [lead_a, lead_b];
+    let mut action = crate::harness::resume::plan_lane_resume(
+        crate::harness::resume::LaneResumeRequest {
+            selector: crate::harness::resume::LaneResumeSelector::Scope("feat".to_owned()),
+            fresh: true,
+            agents: &closed_agents,
+            worktrees: &[],
+            current_root: &room.repo,
+            project_root: &room.repo,
+            workspace_id: &room.workspace.workspace_id,
+            max: 8,
+            rimz_bin: Path::new("/usr/bin/rimz"),
+            runtime: room.store.runtime_paths(),
+            accounts: &machine.accounts,
+        },
+        |_| true,
+        |_| true,
+        |_| crate::store::runtime::AgentLiveness::Dead,
+        |_| Vec::new(),
+        || {
+            crate::harness::resume::LaneRestoreConfig::load(&machine, &room.repo, |_, _, _| None)
+                .map_err(
+                    |err| crate::harness::resume::LaneResumeError::RestoreConfig {
+                        message: err.to_string(),
+                    },
+                )
+        },
+    )
+    .expect("plan two-tab lane resume fresh");
+
+    let err = super::super::refill::resolve_lane_fresh_seats(
+        &room.workspace,
+        &room.store,
+        &machine,
+        None,
+        &mut action,
+        &mut RecordingInteraction::default(),
+        || panic!("oversized multi-tab reject must not replan"),
+    )
+    .err()
+    .expect("4 labeled seats across 2 tabs against max=2 must reject");
+    assert!(super::super::middleware::is_launch_refusal_error(&err));
+    assert!(
+        matches!(
+            err.downcast_ref::<super::super::MiddlewareError>(),
+            Some(super::super::MiddlewareError::Reject { reason, .. })
+                if reason.contains("limit `heavy` allows at most 2") && reason.contains("4 seats")
+        ),
+        "unexpected multi-tab oversized error: {err:#}"
+    );
+    assert!(launch_reservation_files().is_empty());
+}
+
+#[test]
+fn multi_tab_same_layout_rewrites_declaring_tabs_trace_by_position() {
+    let name = concat!(
+        module_path!(),
+        "::multi_tab_same_layout_rewrites_declaring_tabs_trace_by_position"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_LIMIT_MULTI_TAB_DUP_LABEL", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.write_duo_team();
+    std::fs::write(
+        room.rimz_home.join("teams/duo.md"),
+        "---\ndescription: Duo\nstages: [Plan]\nroles:\n  - role: lead\n    profile: lead_prof\n    owns: [Plan]\nleader: lead\nlayout: claude,lead\n---\nDuo.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("teams/duo_b.md"),
+        "---\ndescription: Duo B\nstages: [Plan]\nroles:\n  - role: lead\n    profile: lead_prof\n    owns: [Plan]\nleader: lead\nlayout: claude,lead\n---\nDuo B.\n",
+    )
+    .unwrap();
+    room.write_middleware(
+        "second-tab-limit",
+        r#"
+        export default function (req, ctx, next) {
+            const seen = ctx.count("heavy");
+            const p = next(req);
+            if (seen === 0) {
+                log("tab0-seat0");
+                return label(p, "heavy");
+            }
+            if (seen === 2) {
+                log("tab1-seat0");
+                return limit(p, "heavy", 3);
+            }
+            return label(p, "heavy");
+        }
+        "#,
+    );
+    let machine = room.write_config("[middleware]\nlaunch = [\"second-tab-limit\"]\n");
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("codex", "default", &machine);
+
+    let now = jiff::Timestamp::now();
+    let lane = crate::worktree::own_lane(&room.repo, &room.repo).adopt(Some("feat"));
+    let mut lead_a = crate::testkit::agent_state("claude", "lead-a-closed", now);
+    lead_a.worktree_path = Some(room.repo.display().to_string());
+    lead_a.team = Some("duo".to_owned());
+    lead_a.role = Some("lead".to_owned());
+    lead_a.launch_group = Some("grp-a".to_owned());
+    lead_a.lane = Some(lane.clone());
+    lead_a.ended_at = Some(now);
+
+    let mut lead_b = crate::testkit::agent_state(
+        "claude",
+        "lead-b-closed",
+        now - jiff::SignedDuration::from_secs(10),
+    );
+    lead_b.worktree_path = Some(room.repo.display().to_string());
+    lead_b.team = Some("duo_b".to_owned());
+    lead_b.role = Some("lead".to_owned());
+    lead_b.launch_group = Some("grp-b".to_owned());
+    lead_b.lane = Some(lane);
+    lead_b.ended_at = Some(now - jiff::SignedDuration::from_secs(10));
+
+    let closed_agents = [lead_a, lead_b];
+    let mut action = crate::harness::resume::plan_lane_resume(
+        crate::harness::resume::LaneResumeRequest {
+            selector: crate::harness::resume::LaneResumeSelector::Scope("feat".to_owned()),
+            fresh: true,
+            agents: &closed_agents,
+            worktrees: &[],
+            current_root: &room.repo,
+            project_root: &room.repo,
+            workspace_id: &room.workspace.workspace_id,
+            max: 8,
+            rimz_bin: Path::new("/usr/bin/rimz"),
+            runtime: room.store.runtime_paths(),
+            accounts: &machine.accounts,
+        },
+        |_| true,
+        |_| true,
+        |_| crate::store::runtime::AgentLiveness::Dead,
+        |_| Vec::new(),
+        || {
+            crate::harness::resume::LaneRestoreConfig::load(&machine, &room.repo, |_, _, _| None)
+                .map_err(
+                    |err| crate::harness::resume::LaneResumeError::RestoreConfig {
+                        message: err.to_string(),
+                    },
+                )
+        },
+    )
+    .expect("plan two-tab same-layout lane resume fresh");
+
+    let _ = std::fs::remove_file(super::super::middleware::log_path());
+    let err = super::super::refill::resolve_lane_fresh_seats(
+        &room.workspace,
+        &room.store,
+        &machine,
+        None,
+        &mut action,
+        &mut RecordingInteraction::default(),
+        || panic!("oversized multi-tab reject must not replan"),
+    )
+    .err()
+    .expect("4 labeled seats across 2 same-layout tabs against max=3 must reject");
+    assert!(matches!(
+        err.downcast_ref::<super::super::MiddlewareError>(),
+        Some(super::super::MiddlewareError::Reject { reason, .. })
+            if reason.contains("limit `heavy` allows at most 3") && reason.contains("4 seats")
+    ));
+
+    let records = read_middleware_log_records();
+    let tab0 = records
+        .iter()
+        .find(|record| {
+            record
+                .trace
+                .as_ref()
+                .is_some_and(|trace| trace.logs.iter().any(|entry| entry.message == "tab0-seat0"))
+        })
+        .expect("tab 0 seat 0 trace must be logged");
+    let tab1 = records
+        .iter()
+        .find(|record| {
+            record
+                .trace
+                .as_ref()
+                .is_some_and(|trace| trace.logs.iter().any(|entry| entry.message == "tab1-seat0"))
+        })
+        .expect("tab 1 seat 0 trace must be logged");
+    assert_eq!(tab0.seat.as_deref(), Some("seat 0 (claude)"));
+    assert_eq!(tab1.seat.as_deref(), Some("seat 0 (claude)"));
+    assert!(
+        matches!(
+            tab0.trace.as_ref().unwrap().result,
+            crate::harness::middleware::TraceOutcome::Plan { .. }
+        ),
+        "first tab's trace must stay a Plan when second tab declared the limit: {tab0:#?}"
+    );
+    let tab1_trace = tab1.trace.as_ref().unwrap();
+    assert!(
+        matches!(
+            tab1_trace.result,
+            crate::harness::middleware::TraceOutcome::Reject { ref reason, .. }
+                if reason.contains("limit `heavy` allows at most 3") && reason.contains("4 seats")
+        ),
+        "second tab's trace must be rewritten to Reject: {tab1_trace:#?}"
+    );
+    assert!(
+        tab1_trace.next_calls.iter().all(|call| !call.returned)
+            && tab1_trace.logs.iter().all(|entry| !entry.returned),
+        "rewritten second-tab trace must clear returned marks: {tab1_trace:#?}"
+    );
+}
+
+#[test]
+fn cohort_readd_after_reconcile_only_fails_closed_for_labeled_and_allows_unlabeled_and_direct_readd()
+ {
+    let name = concat!(
+        module_path!(),
+        "::cohort_readd_after_reconcile_only_fails_closed_for_labeled_and_allows_unlabeled_and_direct_readd"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_A2_READD", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    room.write_duo_team();
+    room.write_middleware(
+        "limit-worker",
+        "export default (req, _ctx, next) => limit(next(req), 'heavy', 1);\n",
+    );
+    let labeled_machine = room.write_config(
+        "[throttle]\nwait-timeout = \"2s\"\n[middleware]\nlaunch = [\"limit-worker\"]\n",
+    );
+    let plain_machine = room.write_config("");
+    let wt = crate::worktree::resolve_launch_checkout(
+        &room.workspace,
+        &labeled_machine.agents.worktree,
+        Some("feat"),
+        None,
+        crate::worktree::LaunchBase::Team,
+    )
+    .unwrap();
+    room.setup_provider("claude", "default", &labeled_machine);
+    room.setup_provider("codex", "default", &labeled_machine);
+    room.trust_dir("claude", "default", &labeled_machine, &wt.cwd);
+    room.trust_dir("codex", "default", &labeled_machine, &wt.cwd);
+
+    let lane = crate::ids::Lane::own(
+        crate::ids::LaneHome::Worktree,
+        wt.cwd.to_string_lossy().into_owned(),
+    );
+    room.seed_agent_at(
+        "claude",
+        "launch_feat-lead",
+        "lead",
+        LaunchLogin::RoomDefault,
+        LaunchParams {
+            team: Some("duo".to_owned()),
+            role: Some("lead".to_owned()),
+            profile: Some("lead_prof".to_owned()),
+            lane: Some(lane.clone()),
+            ..Default::default()
+        },
+        &wt.cwd,
+    );
+    room.adopt_launch(
+        "claude",
+        &AgentSessionId::from("launch_feat-lead"),
+        "live-feat-lead",
+        &wt.cwd,
+    );
+    room.seed_agent_at(
+        "codex",
+        "launch_feat-worker",
+        "worker",
+        LaunchLogin::RoomDefault,
+        LaunchParams {
+            team: Some("duo".to_owned()),
+            role: Some("worker".to_owned()),
+            profile: Some("worker_prof".to_owned()),
+            lane: Some(lane),
+            labels: ["heavy".to_owned()].into_iter().collect(),
+            ..Default::default()
+        },
+        &wt.cwd,
+    );
+    room.adopt_launch(
+        "codex",
+        &AgentSessionId::from("launch_feat-worker"),
+        "live-feat-worker",
+        &wt.cwd,
+    );
+
+    let Preparation::Prepared(prepared_labeled) = super::super::prepare_layout_with_clock(
+        room.layout_request(
+            labeled_machine.clone(),
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("duo.worker"),
+                    LaunchKnobs::default(),
+                ),
+                cohort: CohortRequest {
+                    worktree: Some("feat".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+        &FakeGateClock::now(),
+    )
+    .expect("reconcile-only labeled prepares") else {
+        panic!("expected prepared");
+    };
+    assert!(launch_reservation_files().is_empty());
+
+    let Preparation::Prepared(prepared_unlabeled) = prepare_layout(
+        room.layout_request(
+            plain_machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("duo.worker"),
+                    LaunchKnobs::default(),
+                ),
+                cohort: CohortRequest {
+                    worktree: Some("feat".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .expect("reconcile-only unlabeled prepares") else {
+        panic!("expected prepared");
+    };
+
+    let mut end_worker = crate::agents::AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("live-feat-worker")),
+        crate::agents::LifecycleSignal::Ended,
+    );
+    end_worker.launch_id = Some(AgentSessionId::from("launch_feat-worker"));
+    end_worker.worktree_path = Some(wt.cwd.display().to_string());
+    room.store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: &room.workspace.session_name,
+            agent_kind: AgentKind::new_unchecked("codex"),
+            event_name: "SessionEnd",
+            observation: &end_worker,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let PreparedState::Layout(labeled_layout) = prepared_labeled.state else {
+        panic!("expected layout");
+    };
+    let mut labeled_interaction = RecordingInteraction::default();
+    let err = match super::super::settle_layout(*labeled_layout, &mut labeled_interaction) {
+        Ok(_) => panic!("labeled re-add after reconcile-only must fail closed"),
+        Err(err) => err,
+    };
+    assert!(
+        err.to_string().contains("ended while") && err.to_string().contains("again"),
+        "expected fail-closed member-ended error telling user to run again, got: {err:#}"
+    );
+    assert!(
+        !labeled_interaction
+            .notices
+            .iter()
+            .any(|notice| notice.contains("starting a fresh one")),
+        "fail-closed re-add must not announce starting a fresh one: {:?}",
+        labeled_interaction.notices
+    );
+
+    let PreparedState::Layout(unlabeled_layout) = prepared_unlabeled.state else {
+        panic!("expected layout");
+    };
+    assert!(
+        matches!(
+            super::super::settle_layout(*unlabeled_layout, &mut RecordingInteraction::default())
+                .expect("unlabeled re-add must still launch"),
+            super::super::execute::SettledLayout::Fresh(_)
+        ),
+        "unlabeled re-add must still settle as Fresh"
+    );
+
+    let Preparation::Prepared(direct_readd) = prepare_layout(
+        room.layout_request(
+            labeled_machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("duo.worker"),
+                    LaunchKnobs::default(),
+                ),
+                cohort: CohortRequest {
+                    worktree: Some("feat".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .expect("direct re-add with live peer must reserve only the 1 re-added seat and pass max=1") else {
+        panic!("expected prepared");
+    };
+    assert_eq!(
+        launch_reservation_files().len(),
+        1,
+        "direct re-add must reserve only the re-added seat"
+    );
+    let PreparedState::Layout(direct_layout) = direct_readd.state else {
+        panic!("expected layout");
+    };
+    assert!(
+        matches!(
+            super::super::settle_layout(*direct_layout, &mut RecordingInteraction::default())
+                .expect("direct reserved re-add must settle as Fresh"),
+            super::super::execute::SettledLayout::Fresh(_)
+        ),
+        "direct reserved re-add must launch cleanly"
+    );
+}
+
+#[test]
+fn cohort_closed_after_reconcile_only_fails_closed_before_entry_notice_or_refusal() {
+    let name = concat!(
+        module_path!(),
+        "::cohort_closed_after_reconcile_only_fails_closed_before_entry_notice_or_refusal"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_A9_CLOSED", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    room.write_duo_team();
+    room.write_middleware(
+        "limit-duo",
+        "export default (req, _ctx, next) => limit(next(req), 'heavy', 2);\n",
+    );
+    let machine = room.write_config(
+        "[throttle]\nwait-timeout = \"2s\"\n[middleware]\nlaunch = [\"limit-duo\"]\n",
+    );
+    let wt = crate::worktree::resolve_launch_checkout(
+        &room.workspace,
+        &machine.agents.worktree,
+        Some("feat"),
+        None,
+        crate::worktree::LaunchBase::Team,
+    )
+    .unwrap();
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("codex", "default", &machine);
+    room.trust_dir("claude", "default", &machine, &wt.cwd);
+    room.trust_dir("codex", "default", &machine, &wt.cwd);
+
+    let lane = crate::ids::Lane::own(
+        crate::ids::LaneHome::Worktree,
+        wt.cwd.to_string_lossy().into_owned(),
+    );
+    let heavy: BTreeSet<String> = ["heavy".to_owned()].into_iter().collect();
+    room.seed_agent_at(
+        "claude",
+        "launch_feat-lead",
+        "lead",
+        LaunchLogin::RoomDefault,
+        LaunchParams {
+            team: Some("duo".to_owned()),
+            role: Some("lead".to_owned()),
+            profile: Some("lead_prof".to_owned()),
+            lane: Some(lane.clone()),
+            labels: heavy.clone(),
+            ..Default::default()
+        },
+        &wt.cwd,
+    );
+    room.adopt_launch(
+        "claude",
+        &AgentSessionId::from("launch_feat-lead"),
+        "live-feat-lead",
+        &wt.cwd,
+    );
+    room.seed_agent_at(
+        "codex",
+        "launch_feat-worker",
+        "worker",
+        LaunchLogin::RoomDefault,
+        LaunchParams {
+            team: Some("duo".to_owned()),
+            role: Some("worker".to_owned()),
+            profile: Some("worker_prof".to_owned()),
+            lane: Some(lane),
+            labels: heavy,
+            ..Default::default()
+        },
+        &wt.cwd,
+    );
+    room.adopt_launch(
+        "codex",
+        &AgentSessionId::from("launch_feat-worker"),
+        "live-feat-worker",
+        &wt.cwd,
+    );
+
+    let prepare_reconcile = |existing: bool| {
+        let Preparation::Prepared(prepared) = super::super::prepare_layout_with_clock(
+            room.layout_request(
+                machine.clone(),
+                LayoutLaunch {
+                    ask: LayoutAsk::fresh(
+                        crate::harness::seat::SeatRequest::for_profile("duo"),
+                        LaunchKnobs::default(),
+                    ),
+                    cohort: CohortRequest {
+                        worktree: Some("feat".into()),
+                        existing,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ),
+            &mut RecordingInteraction::default(),
+            &FakeGateClock::now(),
+        )
+        .expect("reconcile-only prepare must succeed while cohort is live") else {
+            panic!("expected prepared");
+        };
+        let PreparedState::Layout(layout) = prepared.state else {
+            panic!("expected layout");
+        };
+        layout
+    };
+
+    let prepared_existing = prepare_reconcile(true);
+    let prepared_clean = prepare_reconcile(false);
+    let prepared_dirty = prepare_reconcile(false);
+    assert!(launch_reservation_files().is_empty());
+
+    for (kind, session, launch_id) in [
+        ("claude", "live-feat-lead", "launch_feat-lead"),
+        ("codex", "live-feat-worker", "launch_feat-worker"),
+    ] {
+        let mut end = crate::agents::AgentLifecycleObservation::new(
+            Some(AgentSessionId::from(session)),
+            crate::agents::LifecycleSignal::Ended,
+        );
+        end.launch_id = Some(AgentSessionId::from(launch_id));
+        end.worktree_path = Some(wt.cwd.display().to_string());
+        room.store
+            .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+                session_name: &room.workspace.session_name,
+                agent_kind: AgentKind::new_unchecked(kind),
+                event_name: "SessionEnd",
+                observation: &end,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+    }
+
+    for (label, prepared) in [
+        ("closed with --existing", prepared_existing),
+        ("closed clean worktree", prepared_clean),
+    ] {
+        let mut interaction = RecordingInteraction::default();
+        let err = match super::super::settle_layout(*prepared, &mut interaction) {
+            Ok(_) => panic!("{label}: closed cohort after reconcile-only must fail closed"),
+            Err(err) => err,
+        };
+        assert!(
+            err.to_string().contains("ended while") && err.to_string().contains("again"),
+            "{label}: expected member-ended bail, got: {err:#}"
+        );
+        assert!(
+            interaction.notices.is_empty(),
+            "{label}: fail-closed bail must precede every notice: {:?}",
+            interaction.notices
+        );
+    }
+
+    std::fs::write(wt.cwd.join("wip.txt"), "uncommitted\n").unwrap();
+    let mut dirty_interaction = RecordingInteraction::default();
+    let dirty_err = match super::super::settle_layout(*prepared_dirty, &mut dirty_interaction) {
+        Ok(_) => panic!("closed dirty cohort after reconcile-only must fail closed"),
+        Err(err) => err,
+    };
+    assert!(
+        dirty_err.to_string().contains("ended while") && dirty_err.to_string().contains("again"),
+        "closed dirty cohort must fail with member-ended bail before EntryRefusal, got: {dirty_err:#}"
+    );
+    assert!(
+        dirty_err
+            .downcast_ref::<super::super::worktree_entry::EntryRefusal>()
+            .is_none(),
+        "must not run worktree entry refusal ahead of fail-closed bail"
+    );
+    assert!(
+        dirty_interaction.notices.is_empty(),
+        "dirty closed cohort must emit no notice before bail: {:?}",
+        dirty_interaction.notices
+    );
+}
+
+#[test]
+fn cohort_reissue_at_or_below_limit_reconciles_while_readd_still_holds_and_ctx_count_stays_true() {
+    let name = concat!(
+        module_path!(),
+        "::cohort_reissue_at_or_below_limit_reconciles_while_readd_still_holds_and_ctx_count_stays_true"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_R1_REISSUE", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    room.write_duo_team();
+    room.write_middleware(
+        "limit-at-team",
+        r#"
+        export default (req, ctx, next) => {
+            const seen = ctx.count("heavy");
+            return note(limit(next(req), "heavy", 2), `count=${seen}`);
+        };
+        "#,
+    );
+    room.write_middleware(
+        "limit-below-team",
+        "export default (req, _ctx, next) => limit(next(req), 'heavy', 1);\n",
+    );
+    let at_limit_machine = room.write_config(
+        "[throttle]\nwait-timeout = \"2s\"\n[middleware]\nlaunch = [\"limit-at-team\"]\n",
+    );
+    let below_limit_machine = room.write_config(
+        "[throttle]\nwait-timeout = \"2s\"\n[middleware]\nlaunch = [\"limit-below-team\"]\n",
+    );
+    let wt = crate::worktree::resolve_launch_checkout(
+        &room.workspace,
+        &at_limit_machine.agents.worktree,
+        Some("feat"),
+        None,
+        crate::worktree::LaunchBase::Team,
+    )
+    .unwrap();
+    room.setup_provider("claude", "default", &at_limit_machine);
+    room.setup_provider("codex", "default", &at_limit_machine);
+    room.trust_dir("claude", "default", &at_limit_machine, &wt.cwd);
+    room.trust_dir("codex", "default", &at_limit_machine, &wt.cwd);
+
+    let lane = crate::ids::Lane::own(
+        crate::ids::LaneHome::Worktree,
+        wt.cwd.to_string_lossy().into_owned(),
+    );
+    let heavy_labels: BTreeSet<String> = ["heavy".to_owned()].into_iter().collect();
+    room.seed_agent_at(
+        "claude",
+        "launch_feat-lead",
+        "lead",
+        LaunchLogin::RoomDefault,
+        LaunchParams {
+            team: Some("duo".to_owned()),
+            role: Some("lead".to_owned()),
+            profile: Some("lead_prof".to_owned()),
+            lane: Some(lane.clone()),
+            labels: heavy_labels.clone(),
+            ..Default::default()
+        },
+        &wt.cwd,
+    );
+    room.adopt_launch(
+        "claude",
+        &AgentSessionId::from("launch_feat-lead"),
+        "live-feat-lead",
+        &wt.cwd,
+    );
+    room.seed_agent_at(
+        "codex",
+        "launch_feat-worker",
+        "worker",
+        LaunchLogin::RoomDefault,
+        LaunchParams {
+            team: Some("duo".to_owned()),
+            role: Some("worker".to_owned()),
+            profile: Some("worker_prof".to_owned()),
+            lane: Some(lane),
+            labels: heavy_labels,
+            ..Default::default()
+        },
+        &wt.cwd,
+    );
+    room.adopt_launch(
+        "codex",
+        &AgentSessionId::from("launch_feat-worker"),
+        "live-feat-worker",
+        &wt.cwd,
+    );
+
+    let at_limit_clock = FakeGateClock::now();
+    let Preparation::Prepared(at_limit) = super::super::prepare_layout_with_clock(
+        room.layout_request(
+            at_limit_machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("duo"),
+                    LaunchKnobs::default(),
+                ),
+                cohort: CohortRequest {
+                    worktree: Some("feat".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+        &at_limit_clock,
+    )
+    .expect("re-issue onto live cohort at its limit must not hold or reject") else {
+        panic!("expected prepared");
+    };
+    assert_eq!(at_limit_clock.sleep_count(), 0);
+    assert!(launch_reservation_files().is_empty());
+    let PreparedState::Layout(at_limit_layout) = at_limit.state else {
+        panic!("expected layout");
+    };
+    let notes: Vec<Vec<String>> = at_limit_layout
+        .layout
+        .agent_cells()
+        .map(|cell| {
+            cell.launch
+                .middleware
+                .as_ref()
+                .map(|stamp| stamp.notes.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+    assert_eq!(
+        notes,
+        vec![vec!["count=2".to_owned()], vec!["count=3".to_owned()]],
+        "ctx.count on re-issue must still count the live cohort members"
+    );
+    assert!(
+        matches!(
+            super::super::settle_layout(*at_limit_layout, &mut RecordingInteraction::default())
+                .expect("at-limit re-issue must reconcile"),
+            super::super::execute::SettledLayout::Handled(
+                super::super::LaunchOutcome::Existing { .. }
+            )
+        ),
+        "at-limit re-issue must settle as Existing"
+    );
+
+    let below_clock = FakeGateClock::now();
+    let Preparation::Prepared(below_limit) = super::super::prepare_layout_with_clock(
+        room.layout_request(
+            below_limit_machine.clone(),
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("duo"),
+                    LaunchKnobs::default(),
+                ),
+                cohort: CohortRequest {
+                    worktree: Some("feat".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+        &below_clock,
+    )
+    .expect("re-issue onto live cohort below team-size limit must not hold or reject") else {
+        panic!("expected prepared");
+    };
+    assert_eq!(below_clock.sleep_count(), 0);
+    assert!(launch_reservation_files().is_empty());
+    let PreparedState::Layout(below_layout) = below_limit.state else {
+        panic!("expected layout");
+    };
+    assert!(
+        matches!(
+            super::super::settle_layout(*below_layout, &mut RecordingInteraction::default())
+                .expect("below-limit re-issue must reconcile"),
+            super::super::execute::SettledLayout::Handled(
+                super::super::LaunchOutcome::Existing { .. }
+            )
+        ),
+        "below-limit re-issue must settle as Existing"
+    );
+
+    let mut end_worker = crate::agents::AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("live-feat-worker")),
+        crate::agents::LifecycleSignal::Ended,
+    );
+    end_worker.launch_id = Some(AgentSessionId::from("launch_feat-worker"));
+    end_worker.worktree_path = Some(wt.cwd.display().to_string());
+    room.store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: &room.workspace.session_name,
+            agent_kind: AgentKind::new_unchecked("codex"),
+            event_name: "SessionEnd",
+            observation: &end_worker,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let readd_clock = FakeGateClock::now();
+    let readd_err = super::super::prepare_layout_with_clock(
+        room.layout_request(
+            below_limit_machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("duo.worker"),
+                    LaunchKnobs::default(),
+                ),
+                cohort: CohortRequest {
+                    worktree: Some("feat".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+        &readd_clock,
+    )
+    .err()
+    .expect("re-add under max=1 with live labeled peer must still hold");
+    assert_eq!(readd_clock.elapsed_ms(), 2_000);
+    assert!(
+        matches!(
+            readd_err.downcast_ref::<super::super::MiddlewareError>(),
+            Some(super::super::MiddlewareError::HoldTimeout { key, hold, .. })
+                if key == "limit:heavy" && hold.contains("limit `heavy` reached (1/1 running)")
+        ),
+        "expected limit:heavy HoldTimeout on re-add, got: {readd_err:#}"
+    );
+}
+
+#[test]
+fn stale_lock_race_re_evaluates_with_fresh_census_into_balancer_fallback() {
+    let name = concat!(
+        module_path!(),
+        "::stale_lock_race_re_evaluates_with_fresh_census_into_balancer_fallback"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_STALE_BALANCER", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.write_middleware(
+        "balancer",
+        r#"
+        export default function (req, _ctx, next) {
+            const first = attempt(() => limit(next({ ...req, model: "sonnet" }), "slot:a", 1));
+            if (first.plan) return note(first.plan, "picked=a");
+            if (first.hold) {
+                return note(limit(next({ ...req, model: "haiku" }), "slot:b", 1), "picked=b");
+            }
+            return reject("unexpected");
+        }
+        "#,
+    );
+    let machine = room
+        .write_config("[throttle]\nwait-timeout = \"2s\"\n[middleware]\nlaunch = [\"balancer\"]\n");
+    room.setup_provider("claude", "default", &machine);
+    let effective = crate::config::effective::load(&machine, &room.repo).unwrap();
+    let seat_req = crate::harness::seat::SeatRequest::for_profile("claude");
+    let knobs = LaunchKnobs::default();
+    let pass_req = super::super::seat_resolver::LayoutPassRequest {
+        seat: &seat_req,
+        knobs: &knobs,
+        scope: crate::config::effective::ProfileScope::Agents,
+        prompt: None,
+        budget: None,
+        lane: None,
+        enforce_name_cardinality: false,
+        embedded: crate::harness::plan::EmbeddedAdmission::None,
+        teams_scene: false,
+        one_seat: false,
+        single_agent_only: false,
+        call: None,
+        leader_default_mode: None,
+        disallow_team: false,
+    };
+    let origin = super::super::middleware::LaunchOriginContext::resolve(
+        super::super::Starter::Human,
+        None,
+        None,
+        None,
+        false,
+        false,
+    );
+    let ctx = GateContext {
+        throttle: &machine.throttle,
+        root: &room.repo,
+        task: "",
+        automation_stamped: false,
+        skip_capacity: false,
+    };
+    let clock = FakeGateClock::now();
+    let mut competitor_guard: Option<crate::harness::throttle::LaunchReservationGuard> = None;
+    let mut admit_calls = 0usize;
+    let mut attempts = 0usize;
+    let (picked_note, admitted) = run_attempts_with(
+        StartClass::Typed,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &clock,
+        None,
+        |_cfg, call| {
+            admit_calls += 1;
+            let AdmissionCall::ReserveOnly {
+                reservations,
+                limits,
+                exclude_launch,
+            } = call
+            else {
+                panic!("expected ReserveOnly for typed limited launch");
+            };
+            if admit_calls == 1 {
+                let crate::harness::throttle::AdmitOutcome::Admitted(comp) =
+                    crate::harness::throttle::admit_reservations(
+                        &[crate::harness::throttle::LaunchReservationSeat {
+                            seat_id: AgentSessionId::from("competitor-slot-a"),
+                            workspace_id: room.workspace.workspace_id.clone(),
+                            labels: vec!["slot:a".to_owned()],
+                        }],
+                        &[("slot:a".to_owned(), 1)],
+                        None,
+                    )
+                    .expect("competitor reserves slot:a before victim reaches lock")
+                else {
+                    panic!("expected competitor admitted");
+                };
+                competitor_guard = comp.reservations;
+            }
+            crate::harness::throttle::admit_reservations(reservations, limits, exclude_launch)
+                .map(AdmissionResult::from)
+        },
+        |attempt_now, _| {
+            attempts += 1;
+            let chain = super::super::middleware::load_launch_chain(&machine.middleware)
+                .map_err(AttemptError::load)?;
+            let facts = super::super::seat_resolver::ResolveFacts::read(
+                room.store.runtime_paths(),
+                room.store.paths(),
+                &room.repo,
+                &machine,
+                attempt_now,
+            );
+            let ctx_input = super::super::middleware::build_launch_ctx_input(
+                &chain,
+                super::super::middleware::LaunchCtxParams {
+                    origin: &origin,
+                    caller: None,
+                    paths: super::super::middleware::LaunchCtxPaths::Settled {
+                        checkout: &room.repo,
+                        worktree_name: None,
+                    },
+                    facts: super::super::middleware::LaunchFactScope {
+                        runtime: room.store.runtime_paths(),
+                        state: room.store.paths(),
+                        workspace: &room.workspace,
+                        machine: &machine,
+                    },
+                    fact_memo: None,
+                    now: attempt_now,
+                    context_override: None,
+                    exclude_launch: None,
+                },
+            )?;
+            let super::super::seat_resolver::LayoutPassOutcome::Ready(mut pass) =
+                super::super::seat_resolver::resolve_layout_pass_with_chain(
+                    &pass_req,
+                    None,
+                    &machine,
+                    &effective,
+                    &facts,
+                    &chain,
+                    ctx_input.as_ref(),
+                )
+                .map_err(|err| AttemptError::with_traces(err.error.source, err.traces))?
+            else {
+                panic!("balancer must not surface hold while slot:b is free");
+            };
+            let reservations = prepare_cell_reservations(
+                &room.workspace.workspace_id,
+                pass.layout.agent_cells_mut(),
+            );
+            let note = pass
+                .layout
+                .agent_cells()
+                .next()
+                .unwrap()
+                .launch
+                .middleware
+                .as_ref()
+                .unwrap()
+                .notes[0]
+                .clone();
+            Ok(AttemptStep::Ready {
+                value: note,
+                admission: None,
+                reservations,
+                limits: std::mem::take(&mut pass.limits),
+                exclude_launch: None,
+                census: ctx_input
+                    .as_ref()
+                    .and_then(|input| input.take_label_census()),
+                headroom_hold: None,
+                traces: std::mem::take(&mut pass.traces),
+            })
+        },
+    )
+    .expect("stale victim must re-evaluate immediately into slot:b");
+
+    assert_eq!(picked_note, "picked=b");
+    assert_eq!(
+        attempts, 2,
+        "attempt 1 lost race on slot:a, attempt 2 picked slot:b"
+    );
+    assert_eq!(admit_calls, 2);
+    assert_eq!(clock.sleep_count(), 0, "stale retry must not sleep");
+    assert_eq!(
+        launch_reservation_files().len(),
+        2,
+        "competitor slot:a + victim slot:b reservations both live"
+    );
+    drop(admitted);
+    drop(competitor_guard);
+    assert!(launch_reservation_files().is_empty());
+}
+
+#[test]
+fn asymmetric_launch_at_capacity_holds_off_lock_once_per_tick_with_demand_reason() {
+    let name = concat!(
+        module_path!(),
+        "::asymmetric_launch_at_capacity_holds_off_lock_once_per_tick_with_demand_reason"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_A1_ASYM_HOLD", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.write_duo_team();
+    room.write_middleware(
+        "asym-gpu",
+        r#"
+        export default function (req, ctx, next) {
+            const p = next(req);
+            if (ctx.seat.index === 0) {
+                log("asym-seat0");
+                return limit(p, "gpu", 3);
+            }
+            return label(p, "gpu");
+        }
+        "#,
+    );
+    room.write_middleware(
+        "asym-gpu-custom",
+        r#"
+        export default function (req, ctx, next) {
+            const p = next(req);
+            if (ctx.seat.index === 0) {
+                return limit(p, "gpu", 3, { reason: "gpu cluster busy" });
+            }
+            return label(p, "gpu");
+        }
+        "#,
+    );
+    let machine = room
+        .write_config("[throttle]\nwait-timeout = \"1s\"\n[middleware]\nlaunch = [\"asym-gpu\"]\n");
+    let custom_machine = room.write_config(
+        "[throttle]\nwait-timeout = \"1s\"\n[middleware]\nlaunch = [\"asym-gpu-custom\"]\n",
+    );
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("codex", "default", &machine);
+
+    let gpu_labels: BTreeSet<String> = ["gpu".to_owned()].into_iter().collect();
+    for (kind, id, session_id, name, pane) in [
+        (
+            "claude",
+            "launch_gpu-live-1",
+            "sess-gpu-1",
+            "gpu-one",
+            "%11",
+        ),
+        ("codex", "launch_gpu-live-2", "sess-gpu-2", "gpu-two", "%12"),
+    ] {
+        room.seed_agent(
+            kind,
+            id,
+            name,
+            LaunchLogin::RoomDefault,
+            LaunchParams {
+                labels: gpu_labels.clone(),
+                ..Default::default()
+            },
+        );
+        let mut obs = crate::agents::AgentLifecycleObservation::new(
+            Some(AgentSessionId::from(session_id)),
+            crate::agents::LifecycleSignal::Registered,
+        );
+        let pid = std::process::id();
+        obs.launch_id = Some(AgentSessionId::from(id));
+        obs.agent_pid = Some(pid);
+        obs.agent_process_start = crate::proc::process_start_token(pid);
+        obs.pane_id = Some(crate::PaneId::from_parts(crate::ids::MuxName::Tmux, pane));
+        obs.worktree_path = Some(room.repo.to_string_lossy().into_owned());
+        room.store
+            .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+                session_name: &room.workspace.session_name,
+                agent_kind: AgentKind::new_unchecked(kind),
+                event_name: "SessionStart",
+                observation: &obs,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+    }
+    assert_eq!(
+        crate::harness::throttle::label_census(None).count("gpu"),
+        2,
+        "test fixture must have 2 live gpu agents"
+    );
+
+    let mut wf_req = room.layout_request(
+        machine.clone(),
+        LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("duo"),
+                LaunchKnobs::default(),
+            ),
+            ..Default::default()
+        },
+    );
+    let _ = std::fs::remove_file(super::super::middleware::log_path());
+    wf_req.starter = Starter::Workflow;
+    let wf_err = match super::super::prepare_layout_with_clock(
+        wf_req,
+        &mut RecordingInteraction::default(),
+        &FakeGateClock::now(),
+    ) {
+        Ok(prep) => {
+            let census = crate::harness::throttle::label_census(None);
+            panic!(
+                "asymmetric launch 2 live + 2 needed vs max 3 must hold (census gpu={}, handled={})",
+                census.count("gpu"),
+                matches!(prep, Preparation::Handled(_)),
+            );
+        }
+        Err(err) => err,
+    };
+    assert!(
+        matches!(
+            wf_err.downcast_ref::<super::super::MiddlewareError>(),
+            Some(super::super::MiddlewareError::Hold { key, reason })
+                if key == "limit:gpu"
+                    && reason.contains("limit `gpu` reached (2/3 running, this launch needs 2)")
+        ),
+        "expected limit:gpu hold naming launch demand, got: {wf_err:#}"
+    );
+    let hold_records = read_middleware_log_records();
+    let hold_trace = hold_records
+        .iter()
+        .find_map(|record| record.trace.as_ref())
+        .expect("off-lock whole-launch hold must log its rewritten trace");
+    assert!(
+        matches!(
+            hold_trace.result,
+            crate::harness::middleware::TraceOutcome::Hold { ref key, ref reason, .. }
+                if key == "limit:gpu"
+                    && reason == "limit `gpu` reached (2/3 running, this launch needs 2)"
+        ),
+        "expected rewritten Hold trace, got: {hold_trace:#?}"
+    );
+    assert!(
+        hold_trace.next_calls.iter().all(|call| !call.returned)
+            && hold_trace.logs.iter().all(|entry| !entry.returned),
+        "rewritten off-lock hold trace must clear returned marks: {hold_trace:#?}"
+    );
+
+    let mut custom_wf_req = room.layout_request(
+        custom_machine,
+        LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("duo"),
+                LaunchKnobs::default(),
+            ),
+            ..Default::default()
+        },
+    );
+    custom_wf_req.starter = Starter::Workflow;
+    let custom_err = match super::super::prepare_layout_with_clock(
+        custom_wf_req,
+        &mut RecordingInteraction::default(),
+        &FakeGateClock::now(),
+    ) {
+        Ok(_) => panic!("custom asymmetric hold must hold"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(
+            custom_err.downcast_ref::<super::super::MiddlewareError>(),
+            Some(super::super::MiddlewareError::Hold { key, reason })
+                if key == "limit:gpu" && reason.ends_with(": gpu cluster busy")
+        ),
+        "custom options.reason must replace default reason: {custom_err:#}"
+    );
+
+    let effective = crate::config::effective::load(&machine, &room.repo).unwrap();
+    let seat_req = crate::harness::seat::SeatRequest::for_profile("duo");
+    let knobs = LaunchKnobs::default();
+    let pass_req = super::super::seat_resolver::LayoutPassRequest {
+        seat: &seat_req,
+        knobs: &knobs,
+        scope: crate::config::effective::ProfileScope::Agents,
+        prompt: None,
+        budget: None,
+        lane: None,
+        enforce_name_cardinality: false,
+        embedded: crate::harness::plan::EmbeddedAdmission::None,
+        teams_scene: false,
+        one_seat: false,
+        single_agent_only: false,
+        call: None,
+        leader_default_mode: None,
+        disallow_team: false,
+    };
+    let origin = super::super::middleware::LaunchOriginContext::resolve(
+        Starter::Human,
+        None,
+        None,
+        None,
+        false,
+        false,
+    );
+    let ctx = GateContext {
+        throttle: &machine.throttle,
+        root: &room.repo,
+        task: "",
+        automation_stamped: false,
+        skip_capacity: false,
+    };
+    let clock = FakeGateClock::now();
+    let mut attempts = 0usize;
+    let mut admit_calls = 0usize;
+    let typed_err = run_attempts_with(
+        StartClass::Typed,
+        &ctx,
+        &mut RecordingInteraction::default(),
+        &clock,
+        None,
+        |_cfg, call| {
+            admit_calls += 1;
+            let AdmissionCall::ReserveOnly {
+                reservations,
+                limits,
+                exclude_launch,
+            } = call
+            else {
+                panic!("expected ReserveOnly");
+            };
+            crate::harness::throttle::admit_reservations(reservations, limits, exclude_launch)
+                .map(AdmissionResult::from)
+        },
+        |attempt_now, _| {
+            attempts += 1;
+            let chain = super::super::middleware::load_launch_chain(&machine.middleware)
+                .map_err(AttemptError::load)?;
+            let facts = super::super::seat_resolver::ResolveFacts::read(
+                room.store.runtime_paths(),
+                room.store.paths(),
+                &room.repo,
+                &machine,
+                attempt_now,
+            );
+            let ctx_input = super::super::middleware::build_launch_ctx_input(
+                &chain,
+                super::super::middleware::LaunchCtxParams {
+                    origin: &origin,
+                    caller: None,
+                    paths: super::super::middleware::LaunchCtxPaths::Settled {
+                        checkout: &room.repo,
+                        worktree_name: None,
+                    },
+                    facts: super::super::middleware::LaunchFactScope {
+                        runtime: room.store.runtime_paths(),
+                        state: room.store.paths(),
+                        workspace: &room.workspace,
+                        machine: &machine,
+                    },
+                    fact_memo: None,
+                    now: attempt_now,
+                    context_override: None,
+                    exclude_launch: None,
+                },
+            )?;
+            let super::super::seat_resolver::LayoutPassOutcome::Ready(mut pass) =
+                super::super::seat_resolver::resolve_layout_pass_with_chain(
+                    &pass_req,
+                    None,
+                    &machine,
+                    &effective,
+                    &facts,
+                    &chain,
+                    ctx_input.as_ref(),
+                )
+                .map_err(|err| AttemptError::with_traces(err.error.source, err.traces))?
+            else {
+                panic!("seat 0 passes off-lock (2+0+1 <= 3) and seat 1 only labels");
+            };
+            let reservations = prepare_cell_reservations(
+                &room.workspace.workspace_id,
+                pass.layout.agent_cells_mut(),
+            );
+            let census = ctx_input
+                .as_ref()
+                .and_then(|input| input.take_label_census());
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: None,
+                reservations,
+                limits: std::mem::take(&mut pass.limits),
+                exclude_launch: None,
+                census,
+                headroom_hold: None,
+                traces: std::mem::take(&mut pass.traces),
+            })
+        },
+    )
+    .expect_err("typed asymmetric launch at capacity must time out as HoldTimeout");
+
+    assert_eq!(
+        admit_calls, 0,
+        "off-lock whole-launch capacity check must hold without acquiring the lock"
+    );
+    assert_eq!(clock.sleep_count(), 2);
+    assert_eq!(
+        attempts, 2,
+        "must evaluate once per 500ms tick, not 4 stale retries per tick"
+    );
+    assert!(
+        matches!(
+            typed_err.downcast_ref::<super::super::MiddlewareError>(),
+            Some(super::super::MiddlewareError::HoldTimeout { key, hold, .. })
+                if key == "limit:gpu"
+                    && hold.contains("limit `gpu` reached (2/3 running, this launch needs 2)")
+        ),
+        "expected limit:gpu HoldTimeout naming launch demand, got: {typed_err:#}"
+    );
 }

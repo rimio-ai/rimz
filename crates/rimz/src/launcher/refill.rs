@@ -78,6 +78,7 @@ pub(super) enum OffKernelOutcome<T> {
     Ready {
         value: T,
         reservations: Vec<LaunchReservationSeat>,
+        limits: Vec<start_gate::SeatLimit>,
     },
     Hold {
         reason: String,
@@ -114,12 +115,16 @@ pub(super) struct SingleSeatAccepted<H> {
 }
 
 impl OffKernelAttempt<'_> {
-    fn record_trace(&self, seat: String, trace: Option<crate::harness::middleware::EvalTrace>) {
-        if let Some(trace) = trace {
-            self.traces
-                .borrow_mut()
-                .push(SeatTraceEntry { seat, trace });
-        }
+    fn record_trace(
+        &self,
+        seat: String,
+        trace: Option<crate::harness::middleware::EvalTrace>,
+    ) -> Option<usize> {
+        let trace = trace?;
+        let mut traces = self.traces.borrow_mut();
+        let index = traces.len();
+        traces.push(SeatTraceEntry { seat, trace });
+        Some(index)
     }
 
     fn take_traces(&self) -> Vec<SeatTraceEntry> {
@@ -181,7 +186,7 @@ impl OffKernelAttempt<'_> {
             builder.as_mut().map(SeatCtxBuilder::facts_mut),
             |request| resolve(request, &self.facts),
         );
-        self.record_trace(label, report.trace);
+        let trace_index = self.record_trace(label.clone(), report.trace);
         match report.result? {
             SeatEvalOutcome::Hold { reason, key } => Ok(OffKernelOutcome::Hold { reason, key }),
             SeatEvalOutcome::Accepted {
@@ -189,6 +194,7 @@ impl OffKernelAttempt<'_> {
                 change_notice,
                 stamp,
                 labels,
+                limits,
                 ..
             } => {
                 let (seat_id, reservation) = start_gate::prepare_seat_reservation(
@@ -204,6 +210,7 @@ impl OffKernelAttempt<'_> {
                         seat_id,
                     },
                     reservations: reservation.into_iter().collect(),
+                    limits: start_gate::seat_limits_from_plan(&label, trace_index, limits),
                 })
             }
         }
@@ -290,10 +297,15 @@ pub(super) fn run_off_kernel_chain<T>(
                 OffKernelOutcome::Ready {
                     value,
                     reservations,
+                    limits,
                 } => Ok(AttemptStep::Ready {
                     value,
                     admission: None,
                     reservations,
+                    limits,
+                    exclude_launch: start.exclude_launch.cloned(),
+                    census: attempt.fact_memo.borrow_mut().take_label_census(),
+                    headroom_hold: None,
                     traces: attempt.take_traces(),
                 }),
                 OffKernelOutcome::Hold { reason, key } => Ok(AttemptStep::Hold {
@@ -369,6 +381,7 @@ pub fn resolve_lane_fresh_seats(
             run_off_kernel_chain(&start, interaction, |attempt| {
                 let mut tab_passes = Vec::with_capacity(tabs.len());
                 let mut tab_reservations = Vec::new();
+                let mut tab_limits = Vec::new();
                 for tab in &tabs {
                     let (teams, embedded) = if tab.is_machine_tier {
                         (&effective.machine_teams, EmbeddedAdmission::Machine)
@@ -405,9 +418,11 @@ pub fn resolve_lane_fresh_seats(
                         OffKernelOutcome::Ready {
                             value: pass,
                             reservations,
+                            limits,
                         } => {
                             tab_passes.push(pass);
                             tab_reservations.extend(reservations);
+                            tab_limits.extend(limits);
                         }
                         OffKernelOutcome::Hold { reason, key } => {
                             return Ok(OffKernelOutcome::Hold { reason, key });
@@ -417,6 +432,7 @@ pub fn resolve_lane_fresh_seats(
                 Ok(OffKernelOutcome::Ready {
                     value: tab_passes,
                     reservations: tab_reservations,
+                    limits: tab_limits,
                 })
             })?;
         let cwds: Vec<PathBuf> = tabs.iter().map(|tab| tab.cwd.to_path_buf()).collect();
@@ -522,6 +538,7 @@ fn evaluate_refill_tab(
     let mut seats = Vec::with_capacity(fresh_entries.len());
     let mut change_notices = Vec::new();
     let mut warnings = Vec::new();
+    let mut limits = Vec::new();
     let total_fresh = fresh_entries.len();
     for (fresh_index, (slot_index, slot, base_cell, base_request)) in
         fresh_entries.iter().enumerate()
@@ -579,7 +596,7 @@ fn evaluate_refill_tab(
                 Ok((seat, fields))
             },
         );
-        attempt.record_trace(label, report.trace);
+        let trace_index = attempt.record_trace(label.clone(), report.trace);
         let outcome = report.result.map_err(|err| {
             warnings.extend(err.warnings);
             ResolveSeatError {
@@ -597,10 +614,16 @@ fn evaluate_refill_tab(
                 change_notice,
                 stamp,
                 labels,
+                limits: seat_limits,
                 ..
             } => {
                 seat.cell.launch.middleware = stamp;
                 seat.cell.launch.labels = labels;
+                limits.extend(start_gate::seat_limits_from_plan(
+                    &label,
+                    trace_index,
+                    seat_limits,
+                ));
                 if let Some(builder) = &mut ctx_builder {
                     builder.record_plan(fresh_index, plan_json, &seat.cell.launch.labels);
                 }
@@ -623,6 +646,7 @@ fn evaluate_refill_tab(
             warnings,
         },
         reservations,
+        limits,
     })
 }
 

@@ -523,6 +523,7 @@ struct PreparedLayout {
     history: Option<history::HistoryCandidate>,
     throttle_turn: Option<crate::harness::throttle::Turn>,
     launch_reservations: Option<crate::harness::throttle::LaunchReservationGuard>,
+    reconciled_only: bool,
 }
 
 /// A call that needs one agent seat launches what the command resolves to one, a `team.role` and a
@@ -771,6 +772,7 @@ fn prepare_layout_with_clock(
         projection,
         throttle_turn,
         launch_reservations,
+        reconciled_only,
     ) = match resolution_ask {
         ResolutionAsk::Fresh { seat, knobs } => {
             let pass_request = seat_resolver::LayoutPassRequest {
@@ -819,7 +821,7 @@ fn prepare_layout_with_clock(
                 args.prior_middleware_hold.clone(),
             );
             let mut initial_projection = Some(projection);
-            let ((pass, projection), admitted) = start_gate::run_attempts(
+            let ((pass, projection, reconciled_only), admitted) = start_gate::run_attempts(
                 start_class,
                 &gate_ctx,
                 interaction,
@@ -844,6 +846,14 @@ fn prepare_layout_with_clock(
                         &machine_config,
                         attempt_now,
                     );
+                    let cohort_probe = reconcile::CohortPresenceProbe {
+                        workspace,
+                        worktree_config: &machine_config.agents.worktree,
+                        explicit_worktree_name: explicit_worktree_name.as_deref(),
+                        agents: &projection.agents,
+                        launch: &args.launch,
+                        leader_run: args.leader_run.as_ref(),
+                    };
                     let ctx_input = middleware::build_launch_ctx_input(
                         &chain,
                         middleware::LaunchCtxParams {
@@ -866,8 +876,9 @@ fn prepare_layout_with_clock(
                             context_override: None,
                             exclude_launch: None,
                         },
-                    )?;
-                    let mut pass = match seat_resolver::resolve_layout_pass_with_chain(
+                    )?
+                    .map(|input| input.with_cohort_probe(&cohort_probe));
+                    let pass_outcome = seat_resolver::resolve_layout_pass_with_chain(
                         &pass_request,
                         snapshot.as_ref(),
                         &machine_config,
@@ -875,8 +886,12 @@ fn prepare_layout_with_clock(
                         &facts,
                         &chain,
                         ctx_input.as_ref(),
-                    )
-                    .map_err(|err| {
+                    );
+                    let census = ctx_input
+                        .as_ref()
+                        .and_then(|input| input.take_label_census());
+                    drop(ctx_input);
+                    let mut pass = match pass_outcome.map_err(|err| {
                         for warning in &err.error.warnings {
                             let _ = emit_launch_warning(
                                 fresh_launch,
@@ -902,57 +917,47 @@ fn prepare_layout_with_clock(
                     };
                     let traces = std::mem::take(&mut pass.traces);
                     let post_pass = (|| -> anyhow::Result<_> {
-                        if matches!(args.starter, Starter::Workflow) && !args.skip_capacity {
-                            let headroom_checkout = args
-                                .workflow_base
-                                .as_deref()
-                                .or(cwd.as_deref())
-                                .unwrap_or(&workspace.project_root);
-                            workflow_host::check_accepted_headroom(
-                                &pass.seats,
-                                &effective,
-                                args.launch.profile_scope(),
-                                headroom_checkout,
-                                store.runtime_paths(),
-                                attempt_now,
-                            )?;
-                        }
+                        let headroom_hold =
+                            if matches!(args.starter, Starter::Workflow) && !args.skip_capacity {
+                                let headroom_checkout = args
+                                    .workflow_base
+                                    .as_deref()
+                                    .or(cwd.as_deref())
+                                    .unwrap_or(&workspace.project_root);
+                                workflow_host::check_accepted_headroom(
+                                    &pass.seats,
+                                    &effective,
+                                    args.launch.profile_scope(),
+                                    headroom_checkout,
+                                    store.runtime_paths(),
+                                    attempt_now,
+                                )?
+                            } else {
+                                None
+                            };
                         let gated = start_gate::should_gate(start_class);
                         let has_labels = pass
                             .layout
                             .agent_cells()
                             .any(|cell| !cell.launch.labels.is_empty());
                         if !gated && !has_labels {
-                            return Ok((None, Vec::new()));
+                            return Ok((None, Vec::new(), Vec::new(), false, headroom_hold));
                         }
-                        let pass_cells = cohort_cells(&pass.layout);
-                        let pass_inputs = reconcile::reconcile_inputs(
-                            &args.launch,
-                            args.leader_run.as_ref(),
+                        let reconciles_only = cohort_probe.is_present(
                             &pass.layout,
+                            pass.team_name.as_deref(),
                             pass.qualified_spec.as_deref(),
                         )?;
-                        let reconciles_only = reconcile::cohort_target(
-                            workspace,
-                            &machine_config.agents.worktree,
-                            explicit_worktree_name.as_deref(),
-                            pass.team_name.as_deref(),
-                            pass_cells.len(),
-                        )?
-                        .is_some_and(|(_, path)| {
-                            matches!(
-                                reconcile::inspect_cohort_launch(
-                                    &projection.agents,
-                                    &path,
-                                    pass.team_name.as_deref(),
-                                    &pass_cells,
-                                    &pass_inputs,
-                                ),
-                                reconcile::CohortCheck::Present { .. }
-                            )
-                        });
                         if reconciles_only {
-                            return Ok((None, Vec::new()));
+                            return Ok((None, Vec::new(), Vec::new(), true, headroom_hold));
+                        }
+                        let reservations = start_gate::prepare_cell_reservations(
+                            &workspace.workspace_id,
+                            pass.layout.agent_cells_mut(),
+                        );
+                        let limits = std::mem::take(&mut pass.limits);
+                        if headroom_hold.is_some() {
+                            return Ok((None, reservations, limits, false, headroom_hold));
                         }
                         crate::harness::lanes::admit_launch_worktree_name(
                             workspace,
@@ -960,10 +965,6 @@ fn prepare_layout_with_clock(
                             &projection.agents,
                             explicit_worktree_name.as_deref(),
                         )?;
-                        let reservations = start_gate::prepare_cell_reservations(
-                            &workspace.workspace_id,
-                            pass.layout.agent_cells_mut(),
-                        );
                         let admission = if gated {
                             let groups = start_gate::group_seat_kinds(
                                 pass.seats.iter().map(|seat| &seat.cell.kind),
@@ -982,15 +983,21 @@ fn prepare_layout_with_clock(
                         } else {
                             None
                         };
-                        Ok((admission, reservations))
+                        Ok((admission, reservations, limits, false, None))
                     })();
                     match post_pass {
-                        Ok((admission, reservations)) => Ok(start_gate::AttemptStep::Ready {
-                            value: (pass, projection),
-                            admission,
-                            reservations,
-                            traces,
-                        }),
+                        Ok((admission, reservations, limits, reconciled_only, headroom_hold)) => {
+                            Ok(start_gate::AttemptStep::Ready {
+                                value: (pass, projection, reconciled_only),
+                                admission,
+                                reservations,
+                                limits,
+                                exclude_launch: None,
+                                census,
+                                headroom_hold,
+                                traces,
+                            })
+                        }
                         Err(err) => Err(start_gate::AttemptError::with_traces(err, traces)),
                     }
                 },
@@ -1008,6 +1015,7 @@ fn prepare_layout_with_clock(
                 projection,
                 admitted.turn,
                 admitted.reservations,
+                reconciled_only,
             )
         }
         ResolutionAsk::Replay(resolve_overrides) => {
@@ -1088,6 +1096,7 @@ fn prepare_layout_with_clock(
                 projection,
                 None,
                 None,
+                false,
             )
         }
     };
@@ -1336,6 +1345,7 @@ fn prepare_layout_with_clock(
             history,
             throttle_turn,
             launch_reservations,
+            reconciled_only,
         })),
         leader_run,
     })))
@@ -1426,6 +1436,7 @@ fn settle_layout(
         history,
         throttle_turn,
         launch_reservations,
+        reconciled_only,
     } = prepared;
     let ctx = &args.context;
     let workspace = &ctx.workspace;
@@ -1588,6 +1599,10 @@ fn settle_layout(
     let mut joining_live_cohort = false;
     let mut readd_cohort_lane: Option<crate::ids::Lane> = None;
     if let Some((name, path)) = cohort_target {
+        let missing_reconciled_reservation = reconciled_only
+            && layout
+                .agent_cells()
+                .any(|cell| !cell.launch.labels.is_empty());
         let inputs =
             reconcile::reconcile_inputs(&args.launch, args.leader_run.as_ref(), &layout, None)?;
         match reconcile::reconcile_cohort_launch(
@@ -1601,11 +1616,8 @@ fn settle_layout(
             &cells,
             receipt_leader_index,
             prompt,
-            args.launch.cohort.existing,
             focus,
             loop_task.is_some(),
-            args.launch.subagent_profile,
-            args.launch.report,
             args.launch.call.as_ref().is_some_and(CallSpec::asks),
             interaction,
         )? {
@@ -1619,9 +1631,36 @@ fn settle_layout(
                     prompt_delivered: true,
                 }));
             }
+            reconcile::Reconciled::Absent
+            | reconcile::Reconciled::Closed { .. }
+            | reconcile::Reconciled::ReaddSeat { .. }
+                if missing_reconciled_reservation =>
+            {
+                bail!("a cohort member ended while this launch was starting; run the launch again");
+            }
             reconcile::Reconciled::Absent => check_entry = true,
-            reconcile::Reconciled::Continue => {}
-            reconcile::Reconciled::ReaddSeat { lane } => {
+            reconcile::Reconciled::Closed { channel } => {
+                if let Some(marker) = crate::worktree::read_marker_for_worktree(&path)? {
+                    worktree_entry::enter_marked(
+                        store,
+                        &path,
+                        &marker,
+                        &name,
+                        inputs.spec_display,
+                        team_name.as_deref(),
+                        prompt,
+                        args.launch.cohort.existing,
+                        args.launch.subagent_profile,
+                        args.launch.report,
+                        worktree_entry::RefusalCommands::Cohort {
+                            channel: channel.as_ref().map(crate::ids::LaneName::as_str),
+                        },
+                        interaction,
+                    )?;
+                }
+            }
+            reconcile::Reconciled::ReaddSeat { lane, notice } => {
+                interaction.notice(Notice::Reconcile(&notice))?;
                 joining_live_cohort = true;
                 readd_cohort_lane = lane;
             }

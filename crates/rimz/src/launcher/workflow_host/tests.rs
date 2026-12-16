@@ -3642,7 +3642,7 @@ fn machine_workflow_step_reads_home_headroom_and_ignores_repo_headroom() {
             (BlockName::Team, &team_call),
         ] {
             let accepted = resolve_resolved_seats(block, call, scope);
-            check_accepted_headroom(
+            let hold = check_accepted_headroom(
                 &accepted,
                 &effective,
                 crate::config::effective::ProfileScope::Agents,
@@ -3651,8 +3651,12 @@ fn machine_workflow_step_reads_home_headroom_and_ignores_repo_headroom() {
                 now,
             )
             .unwrap_or_else(|err| {
-                panic!("machine scope {scope:?} {block:?} must not hold: {err:#}")
+                panic!("machine scope {scope:?} {block:?} must not fail: {err:#}")
             });
+            assert!(
+                hold.is_none(),
+                "machine scope {scope:?} {block:?} must not hold: {hold:?}"
+            );
         }
     }
 
@@ -3684,7 +3688,7 @@ fn machine_workflow_step_reads_home_headroom_and_ignores_repo_headroom() {
             (BlockName::Team, &team_call),
         ] {
             let accepted = resolve_resolved_seats(block, call, scope);
-            let err = check_accepted_headroom(
+            let hold = check_accepted_headroom(
                 &accepted,
                 &effective,
                 crate::config::effective::ProfileScope::Agents,
@@ -3692,11 +3696,10 @@ fn machine_workflow_step_reads_home_headroom_and_ignores_repo_headroom() {
                 &runtime,
                 now,
             )
-            .expect_err("repo/doorway scope must hold on repo 5h.left>=90");
+            .expect("repo/doorway scope headroom check must succeed");
             assert!(
-                err.chain()
-                    .any(|cause| cause.downcast_ref::<HeadroomHold>().is_some()),
-                "expected HeadroomHold for {scope:?} {block:?}, got {err:#}"
+                hold.is_some(),
+                "expected HeadroomHold for {scope:?} {block:?}, got None"
             );
         }
     }
