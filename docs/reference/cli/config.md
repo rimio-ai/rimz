@@ -142,6 +142,7 @@ These keys always take a string: a value that parses as another TOML type is wri
 | `agents.hibernate.after`, `agents.hibernate.deep_after` | a duration from `0s` through `24h` (`s`, `m`, `h`, `d`) with `deep_after >= after`; defaults `30m` and `120m`; see [agent hibernation](../../guide/configuration.md#agent-hibernation) |
 | `agents.hibernate.unload_after` | `off` or a duration from `0s` through `30d` (`s`, `m`, `h`, `d`); default `6h`; see [agent hibernation](../../guide/configuration.md#agent-hibernation) |
 | `agents.startup-relaunch-wait` | a duration from `0s` through `24h` (`s`, `m`, `h`, `d`); default `3s`; see [startup relaunches](../../guide/configuration.md#startup-relaunches) |
+| `agents.auto-approve-delay` | a duration of at least `3m` (`s`, `m`, `h`, `d`); default `5m`; see [delayed auto-approve](../../guide/configuration.md#delayed-auto-approve) |
 
 The two shorthands write the full key: `rimz config set theme <name>` sets `theme.scheme`, and `rimz config set theme.glyphs <set>` sets `theme.glyphs.set`. Each refuses a value that is not a string.
 
