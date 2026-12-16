@@ -11,7 +11,6 @@ fn row(name: &str) -> TaskRow {
     row.section = Section::Routine;
     row.kind = TaskKind::Routine;
     row.state = TaskState::Live;
-    row.in_progress = None;
     row
 }
 
@@ -86,7 +85,6 @@ fn retired(name: &str, hours: i64) -> Retired {
         at: now() - SignedDuration::from_hours(hours),
         result: LoopRunResult::Completed,
         checkout: None,
-        worktree_here: false,
     }
 }
 
@@ -273,14 +271,11 @@ fn band_priority() {
 
 #[test]
 fn capacity_holds_count_as_held_until_a_fix_is_needed() {
-    let start = |hold, reason: &str| CapacityStart {
-        checkout: "/repo".into(),
-        wait: CapacityWaitView {
-            since: Timestamp::from_millisecond(99_000_000).unwrap(),
-            gives_up_at: None,
-            reason: reason.into(),
-            hold: Some(hold),
-        },
+    let start = |hold, reason: &str| CapacityWaitView {
+        since: Timestamp::from_millisecond(99_000_000).unwrap(),
+        gives_up_at: None,
+        reason: reason.into(),
+        hold: Some(hold),
     };
     let mut held = row("held");
     held.capacity
@@ -302,7 +297,8 @@ fn capacity_holds_count_as_held_until_a_fix_is_needed() {
         start(rimz::ids::HoldKind::Disk, "free disk 1 GB < 20 GB at /repo"),
         start(rimz::ids::HoldKind::Queue, "queued: 1 start ahead"),
     ];
-    (mixed.attention, mixed.reason) = attention(&mixed, 0);
+    mixed.attention = Some(Attention::Held);
+    mixed.reason = "free disk 1 GB < 20 GB at /repo".into();
     mixed.section = Section::NeedsYou;
     let output = frame(&room(vec![mixed]), 100, 24);
     assert!(
@@ -316,7 +312,8 @@ fn capacity_holds_count_as_held_until_a_fix_is_needed() {
         rimz::ids::HoldKind::Disk,
         "free disk 1 GB < 20 GB at /repo",
     )];
-    (lone.attention, lone.reason) = attention(&lone, 0);
+    lone.attention = Some(Attention::Held);
+    lone.reason = "free disk 1 GB < 20 GB at /repo".into();
     lone.section = Section::NeedsYou;
     let output = frame(&room(vec![lone]), 100, 24);
     assert_eq!(
@@ -625,7 +622,6 @@ fn running_clock_retains_scheduled_next_through_pause() {
         Some(now() - SignedDuration::from_mins(55)),
     );
     row.state = TaskState::Running;
-    row.in_progress = Some(InProgress::Locked(None));
     let output = frame(&room(vec![row]), 100, 24);
     assert_eq!(
         output.lines().next(),

@@ -1,194 +1,1250 @@
 use super::*;
+use rimz::harness::schedule::attention::{NoRoomKind, Status};
 use unicode_width::UnicodeWidthStr;
 
-fn start(hold: rimz::ids::HoldKind, since_ms: i64, reason: &str) -> CapacityStart {
-    CapacityStart {
-        checkout: "/repo".into(),
-        wait: CapacityWaitView {
-            since: Timestamp::from_millisecond(since_ms).unwrap(),
-            gives_up_at: None,
-            reason: reason.into(),
-            hold: Some(hold),
-        },
+fn start(hold: rimz::ids::HoldKind, since_ms: i64, reason: &str) -> CapacityWaitView {
+    CapacityWaitView {
+        since: Timestamp::from_millisecond(since_ms).unwrap(),
+        gives_up_at: None,
+        reason: reason.into(),
+        hold: Some(hold),
     }
 }
 
-#[test]
-fn held_starts_have_their_own_table_without_moving_the_task() {
-    let now = Timestamp::from_second(100_000).unwrap();
-    let mut task = TaskRow::rowless("triage".into(), InProgress::Locked(None), None);
-    task.section = Section::Routine;
-    task.in_progress = None;
-    task.state = TaskState::Live;
-    task.worktree = Some("fold-rule".into());
-    task.worktree_here = true;
-    task.capacity = vec![start(
-        rimz::ids::HoldKind::Queue,
-        99_760_000,
-        "queued: 1 start ahead",
-    )];
-    let room = Room {
-        root: "/repo".into(),
-        open: true,
-        here: true,
-        spend_today_usd: 0.0,
-        tasks: vec![task],
-        retired: Vec::new(),
+fn task_row(name: &str, kind: TaskKind, status: Status) -> TaskRow {
+    let mut row = TaskRow::rowless(name.into(), InProgress::Locked(None), None);
+    row.kind = kind;
+    row.section = match kind {
+        TaskKind::Routine => Section::Routine,
+        TaskKind::OneOff => Section::Waiting,
+        TaskKind::WakeUp => Section::WakeUps,
     };
-    let mut model = ListModel {
-        rooms: vec![room],
-        caller_root: None,
+    row.state = TaskState::Live;
+    row.running_since = None;
+    row.fired = false;
+    row.status = status;
+    row.head = "cron `0 * * * *`".into();
+    row.trigger = row.head.clone();
+    row
+}
+
+fn load_entries(
+    repo: &Path,
+    entries: impl IntoIterator<Item = (&'static str, TaskEntry)>,
+) -> TaskCatalog {
+    let dir = tempfile::tempdir().unwrap();
+    let state = StatePaths::for_project_root_under(repo, &dir.path().join("home")).unwrap();
+    let seeded = rimz::config::Tasks(
+        entries
+            .into_iter()
+            .map(|(name, entry)| (name.to_owned(), entry))
+            .collect(),
+    );
+    let instances_path = state.root.join("records/loop-instances.json");
+    std::fs::create_dir_all(instances_path.parent().unwrap()).unwrap();
+    std::fs::write(&instances_path, serde_json::to_vec(&seeded).unwrap()).unwrap();
+    TaskCatalog::load_room_lenient(repo, &state)
+}
+
+fn task_row_from_catalog(
+    catalog: &TaskCatalog,
+    name: &str,
+    status: Status,
+    now: Timestamp,
+) -> TaskRow {
+    let task = catalog.visible().get(name).expect("seeded task").clone();
+    let zoned = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let timing = schedule::TaskTiming::evaluate(
+        task.trigger(),
+        task.source(),
+        task.held(),
+        None,
+        None,
+        &zoned,
+    );
+    let mut row = task_row(name, task.kind(), status);
+    let run_dir = task.entry().run_dir();
+    row.worktree = worktree_name(task.entry(), &run_dir);
+    row.next_at = timing.next_timestamp();
+    row.timing = Some(timing);
+    row.task = Some(task);
+    row
+}
+
+fn run_record(task: &str, result: LoopRunResult, at: Timestamp) -> LoopRunRecord {
+    let mut record = LoopRunRecord::new(task, result, run_log::LoopRunMode::Scheduled, 0);
+    record.at = at;
+    record
+}
+
+fn render_room(model: &ListModel, all: bool, width: Option<usize>) -> (String, String) {
+    let rooms = model
+        .rooms
+        .iter()
+        .filter(|room| all || room.here)
+        .collect::<Vec<_>>();
+    let mut out = Vec::new();
+    text::write(&mut out, model, &rooms, all, width, None, None).unwrap();
+    let raw = String::from_utf8(out).unwrap();
+    let plain = anstream::adapter::strip_str(&raw).to_string();
+    (raw, plain)
+}
+
+#[test]
+fn every_status_renders_its_class_glyph_word_and_sorts_by_precedence() {
+    use ui::status::{StateRole, role};
+
+    let now = Timestamp::from_second(1_700_000_000).unwrap();
+    let theme = rimz::config::ThemeConfig::default();
+    let cases = [
+        (
+            "s-paused",
+            Status::Paused { until: now },
+            "○",
+            "paused",
+            StateRole::Neutral,
+        ),
+        ("s-off", Status::Off, "○", "off", StateRole::Neutral),
+        (
+            "s-invalid",
+            Status::Invalid("bad cron".into()),
+            "✗",
+            "invalid",
+            StateRole::Failed,
+        ),
+        (
+            "s-asking",
+            Status::Asking("step 1 asking".into()),
+            "!",
+            "asking",
+            StateRole::Waiting,
+        ),
+        (
+            "s-trust",
+            Status::NeedsTrust("task:s-trust new".into()),
+            "⊘",
+            "needs trust",
+            StateRole::Waiting,
+        ),
+        (
+            "s-fix",
+            Status::NeedsFix("free disk low".into()),
+            "⊘",
+            "needs fix",
+            StateRole::Waiting,
+        ),
+        (
+            "s-noroom",
+            Status::NoRoom(NoRoomKind::Clock),
+            "⊘",
+            "no room",
+            StateRole::Waiting,
+        ),
+        (
+            "s-not-enabled",
+            Status::NotEnabled,
+            "○",
+            "off",
+            StateRole::Neutral,
+        ),
+        (
+            "s-disabled",
+            Status::Disabled {
+                strikes: 3,
+                reason: "disabled after 3 strikes".into(),
+            },
+            "✗",
+            "disabled",
+            StateRole::Failed,
+        ),
+        (
+            "s-gone",
+            Status::CheckoutGone("checkout gone".into()),
+            "✗",
+            "checkout gone",
+            StateRole::Failed,
+        ),
+        (
+            "s-lost",
+            Status::Lost("watcher gone".into()),
+            "✗",
+            "lost",
+            StateRole::Failed,
+        ),
+        (
+            "s-pr",
+            Status::PrClosed("pr closed".into()),
+            "✗",
+            "PR closed",
+            StateRole::Failed,
+        ),
+        (
+            "s-forge",
+            Status::NoForge("no forge".into()),
+            "✗",
+            "no forge",
+            StateRole::Failed,
+        ),
+        (
+            "s-running",
+            Status::Running,
+            "▸",
+            "running",
+            StateRole::Working,
+        ),
+        (
+            "s-late",
+            Status::Late {
+                missed: 4,
+                capped: false,
+                floor: now,
+            },
+            "!",
+            "late",
+            StateRole::Waiting,
+        ),
+        (
+            "s-failing-a",
+            Status::Failing("exit 2".into()),
+            "✗",
+            "failing",
+            StateRole::Failed,
+        ),
+        (
+            "s-failing-b",
+            Status::Failing("exit 1".into()),
+            "✗",
+            "failing",
+            StateRole::Failed,
+        ),
+        (
+            "s-waiting",
+            Status::Waiting,
+            "○",
+            "waiting",
+            StateRole::Neutral,
+        ),
+        ("s-ok", Status::Ok, "✓", "ok", StateRole::Success),
+    ];
+
+    let actual_cells: Vec<_> = cases
+        .iter()
+        .map(|(name, status, _, _, _)| {
+            let cell = status_cell(status, &theme);
+            (*name, cell.glyph, cell.word, cell.style)
+        })
+        .collect();
+    let expected_cells: Vec<_> = cases
+        .iter()
+        .map(|(name, _, glyph, word, state_role)| {
+            (*name, (*glyph).to_owned(), *word, role(*state_role))
+        })
+        .collect();
+    assert_eq!(actual_cells, expected_cells);
+
+    let mut custom_theme = rimz::config::ThemeConfig::default();
+    custom_theme.glyphs.unicode =
+        serde_json::from_value(serde_json::json!({ "workflow": { "held": "H" } })).unwrap();
+    for held in [
+        Status::NeedsTrust("new".into()),
+        Status::NeedsFix("disk".into()),
+        Status::NoRoom(NoRoomKind::Forge),
+    ] {
+        assert_eq!(status_cell(&held, &custom_theme).glyph, "H");
+    }
+
+    let tasks = cases
+        .iter()
+        .rev()
+        .map(|(name, status, _, _, _)| task_row(name, TaskKind::Routine, status.clone()))
+        .collect();
+    let model = ListModel {
+        rooms: vec![Room {
+            root: "/repo".into(),
+            open: true,
+            here: true,
+            spend_today_usd: 0.0,
+            tasks,
+            retired: Vec::new(),
+        }],
+        caller_root: Some("/repo".into()),
         now,
         warnings: Vec::new(),
         timer_active: false,
+        theme,
     };
-    for (bounded, running) in [(false, false), (true, false), (false, true)] {
-        let task = &mut model.rooms[0].tasks[0];
-        task.capacity[0].wait.gives_up_at =
-            bounded.then(|| Timestamp::from_millisecond(101_000_000).unwrap());
-        if running {
-            task.in_progress = Some(InProgress::Locked(None));
-            task.state = TaskState::Running;
-        }
-        let mut output = Vec::new();
-        text::write(
-            &mut output,
-            &model,
-            &[&model.rooms[0]],
-            false,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        let output =
-            anstream::adapter::strip_str(std::str::from_utf8(&output).unwrap()).to_string();
+    let (raw, plain) = render_room(&model, false, None);
+    let header = plain
+        .lines()
+        .find(|line| line.starts_with("STATUS"))
+        .unwrap_or_else(|| panic!("missing STATUS header:\n{plain}"));
+    assert_eq!(
+        header.split_whitespace().collect::<Vec<_>>(),
+        ["STATUS", "NAME", "LAST", "NEXT", "TRIGGER"],
+        "{plain}"
+    );
+    for forbidden in [
+        "ACTION",
+        "WORKTREE",
+        "RUNS",
+        "NEEDS YOU",
+        "→ ",
+        "bad cron",
+        "free disk low",
+    ] {
         assert!(
-            output.contains("HELD  starts waiting for capacity, retrying on their own"),
-            "{output}"
+            !plain.contains(forbidden),
+            "unexpected {forbidden:?}:\n{plain}"
         );
+    }
+    let body_lines: Vec<_> = plain
+        .lines()
+        .skip_while(|line| !line.starts_with("STATUS"))
+        .skip(1)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let actual_rows: Vec<_> = body_lines
+        .iter()
+        .map(|line| {
+            let name = ui::cell_under(&plain, "NAME", line.trim());
+            let prefix = line.split(&name).next().unwrap().trim().to_owned();
+            (name, prefix)
+        })
+        .collect();
+    let expected_rows: Vec<_> = cases
+        .iter()
+        .map(|(name, _, glyph, word, _)| ((*name).to_owned(), format!("{glyph} {word}")))
+        .collect();
+    assert_eq!(actual_rows, expected_rows, "{plain}");
+    for (_, _, glyph, word, state_role) in &cases {
+        let styled = ui::paint(role(*state_role), &format!("{glyph} {word}"));
         assert!(
-            output.contains("queued: 1 start ahead") && output.contains("4m"),
-            "{output}"
-        );
-        assert_eq!(
-            output.matches("fold-rule (here)").count(),
-            2,
-            "HELD names the task's worktree as ROUTINE does: {output}"
-        );
-        assert!(
-            output.matches("○ 1 held").count() == 1 && output.contains("ROUTINE"),
-            "the count shows once, in NEXT or beside a running state: {output}"
-        );
-        assert!(!output.contains("NEEDS YOU"), "{output}");
-        assert_eq!(output.contains("GIVES UP"), bounded, "{output}");
-        assert_eq!(
-            serde_json::to_value(&model.rooms[0].tasks[0]).unwrap()["section"],
-            "routine"
+            raw.contains(&styled),
+            "missing styled {glyph} {word}:\n{raw:?}"
         );
     }
 }
 
 #[test]
-fn needs_a_fix_starts_use_the_oldest_reason_for_attention() {
-    let mut row = TaskRow::rowless("triage".into(), InProgress::Locked(None), None);
-    row.capacity = vec![
-        start(rimz::ids::HoldKind::Queue, 1, "queued: 1 start ahead"),
-        start(rimz::ids::HoldKind::Disk, 3, "later disk"),
-        start(
-            rimz::ids::HoldKind::Store,
-            2,
-            "cannot count open agents: broken",
-        ),
-    ];
-    let (kind, reason) = attention(&row, 0);
-    assert!(
-        kind == Some(Attention::Held),
-        "a needs-a-fix start must raise attention"
+fn last_next_and_trigger_fold_started_runs_clocks_and_worktree_scope() {
+    let now = Timestamp::from_second(1_700_000_000).unwrap();
+    let ago = |secs: i64| Timestamp::from_second(now.as_second() - secs).unwrap();
+    let in_secs = |secs: i64| Timestamp::from_second(now.as_second() + secs).unwrap();
+    let repo = PathBuf::from("/repo");
+
+    let catalog = load_entries(
+        &repo,
+        [
+            (
+                "quiet-wins",
+                TaskEntry {
+                    root: repo.clone(),
+                    cron: Some("* * * * *".into()),
+                    args: vec!["true".into()],
+                    timeout: Some("1m".into()),
+                    ..TaskEntry::default()
+                },
+            ),
+            (
+                "wt-hourly",
+                TaskEntry {
+                    root: repo.clone(),
+                    cron: Some("17 * * * *".into()),
+                    worktree: Some("rimz".into()),
+                    args: vec!["true".into()],
+                    timeout: Some("1m".into()),
+                    ..TaskEntry::default()
+                },
+            ),
+            (
+                "wf-only",
+                TaskEntry {
+                    root: repo.clone(),
+                    when: Some(vec!["ci[main]=failed".into()]),
+                    repeat: true,
+                    args: vec!["true".into()],
+                    timeout: Some("1m".into()),
+                    ..TaskEntry::default()
+                },
+            ),
+            (
+                "fanout",
+                TaskEntry {
+                    root: repo.clone(),
+                    when: Some(vec!["pr=open && team.stage=Done".into()]),
+                    repeat: true,
+                    each_worktree: true,
+                    args: vec!["true".into()],
+                    timeout: Some("1m".into()),
+                    ..TaskEntry::default()
+                },
+            ),
+            (
+                "late-hourly",
+                TaskEntry {
+                    root: repo.clone(),
+                    cron: Some("0 * * * *".into()),
+                    args: vec!["true".into()],
+                    timeout: Some("1m".into()),
+                    ..TaskEntry::default()
+                },
+            ),
+            (
+                "paused-cron",
+                TaskEntry {
+                    root: repo.clone(),
+                    cron: Some("*/5 * * * *".into()),
+                    args: vec!["true".into()],
+                    timeout: Some("1m".into()),
+                    ..TaskEntry::default()
+                },
+            ),
+            (
+                "noroom-cron",
+                TaskEntry {
+                    root: repo.clone(),
+                    cron: Some("0 7 * * 1-5".into()),
+                    args: vec!["true".into()],
+                    timeout: Some("1m".into()),
+                    ..TaskEntry::default()
+                },
+            ),
+            (
+                "running-now",
+                TaskEntry {
+                    root: repo.clone(),
+                    cron: Some("0 * * * *".into()),
+                    args: vec!["true".into()],
+                    timeout: Some("1m".into()),
+                    ..TaskEntry::default()
+                },
+            ),
+        ],
     );
-    assert_eq!(reason, "cannot count open agents: broken");
-    row.capacity.truncate(1);
-    let (kind, reason) = attention(&row, 0);
-    assert!(kind.is_none() && reason.is_empty());
+
+    let mut quiet_wins = task_row_from_catalog(&catalog, "quiet-wins", Status::Ok, now);
+    quiet_wins.next_at = Some(in_secs(31));
+    quiet_wins.last = Some(LastRun {
+        at: ago(2 * 86_400),
+        result: LoopRunResult::Failed,
+        ok: false,
+        streak: 1,
+        record: run_record("quiet-wins", LoopRunResult::Failed, ago(2 * 86_400)),
+    });
+    quiet_wins.quiet = Some(run_log::QuietFires {
+        count: 100,
+        streak: 100,
+        last: run_record("quiet-wins", LoopRunResult::Completed, ago(26)),
+    });
+
+    let mut worktree_cron = task_row_from_catalog(&catalog, "wt-hourly", Status::Ok, now);
+    worktree_cron.next_at = Some(in_secs(45 * 60));
+    worktree_cron.last = Some(LastRun {
+        at: ago(14 * 60),
+        result: LoopRunResult::Completed,
+        ok: true,
+        streak: 12,
+        record: run_record("wt-hourly", LoopRunResult::Completed, ago(14 * 60)),
+    });
+
+    let mut wf_only = task_row_from_catalog(&catalog, "wf-only", Status::Waiting, now);
+    wf_only.workflow_started_at = Some(ago(4 * 86_400));
+
+    let mut fanout = task_row_from_catalog(&catalog, "fanout", Status::Ok, now);
+    fanout.last = Some(LastRun {
+        at: ago(6 * 3_600),
+        result: LoopRunResult::Completed,
+        ok: true,
+        streak: 1,
+        record: run_record("fanout", LoopRunResult::Completed, ago(6 * 3_600)),
+    });
+
+    let mut late_cron = task_row_from_catalog(
+        &catalog,
+        "late-hourly",
+        Status::Late {
+            missed: 4,
+            capped: false,
+            floor: ago(5 * 3_600),
+        },
+        now,
+    );
+    late_cron.next_at = Some(in_secs(36 * 60));
+
+    let mut paused_cron = task_row_from_catalog(
+        &catalog,
+        "paused-cron",
+        Status::Paused {
+            until: in_secs(3_600),
+        },
+        now,
+    );
+    paused_cron.next_at = Some(in_secs(120));
+
+    let mut noroom_cron = task_row_from_catalog(
+        &catalog,
+        "noroom-cron",
+        Status::NoRoom(NoRoomKind::Clock),
+        now,
+    );
+    noroom_cron.next_at = Some(in_secs(300));
+
+    let mut running_row = task_row_from_catalog(&catalog, "running-now", Status::Running, now);
+    running_row.running_since = Some(ago(180));
+    running_row.next_at = Some(now);
+
+    let model = ListModel {
+        rooms: vec![Room {
+            root: repo,
+            open: true,
+            here: true,
+            spend_today_usd: 0.0,
+            tasks: vec![
+                quiet_wins,
+                worktree_cron,
+                wf_only,
+                fanout,
+                late_cron,
+                paused_cron,
+                noroom_cron,
+                running_row,
+            ],
+            retired: Vec::new(),
+        }],
+        caller_root: Some("/repo".into()),
+        now,
+        warnings: Vec::new(),
+        timer_active: false,
+        theme: rimz::config::ThemeConfig::default(),
+    };
+    let (_, plain) = render_room(&model, false, None);
+    let row_by_name = |name: &str| {
+        plain
+            .lines()
+            .find(|line| line.contains(name))
+            .unwrap_or_else(|| panic!("missing row {name}:\n{plain}"))
+            .to_owned()
+    };
+    let expected = [
+        ("paused-cron", "—", "—", "every 5m"),
+        ("noroom-cron", "—", "—", "cron `0 7 * * 1-5`"),
+        ("running-now", "3m ago", "due", "hourly"),
+        ("late-hourly", "—", "in 36m", "hourly"),
+        ("wf-only", "4d ago", "—", "when ci[main]=failed"),
+        (
+            "fanout",
+            "6h ago",
+            "—",
+            "each worktree: pr=open && team.stage=Done",
+        ),
+        ("quiet-wins", "26s ago", "in 31s", "every minute"),
+        ("wt-hourly", "14m ago", "in 45m", "hourly at :17 · in rimz"),
+    ];
+    let actual: Vec<_> = expected
+        .iter()
+        .map(|(name, _, _, _)| {
+            let line = row_by_name(name);
+            let cols: Vec<_> = line
+                .split("  ")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            (
+                *name,
+                cols.get(2).copied().unwrap_or("").to_owned(),
+                cols.get(3).copied().unwrap_or("").to_owned(),
+                cols.get(4).copied().unwrap_or("").to_owned(),
+            )
+        })
+        .collect();
+    let expected_owned: Vec<_> = expected
+        .iter()
+        .map(|(n, l, nx, t)| (*n, (*l).to_owned(), (*nx).to_owned(), (*t).to_owned()))
+        .collect();
+    assert_eq!(actual, expected_owned, "{plain}");
+    assert!(
+        !plain.contains("12 in a row"),
+        "streak counts must not appear:\n{plain}"
+    );
+    assert!(!plain.contains("waits for room"), "{plain}");
+}
+
+#[test]
+fn width_clips_trigger_at_80_and_100_drops_it_at_60_and_leaves_piped_unclipped() {
+    let now = Timestamp::from_second(1_700_000_000).unwrap();
+    let ago = |secs: i64| Timestamp::from_second(now.as_second() - secs).unwrap();
+    let in_secs = |secs: i64| Timestamp::from_second(now.as_second() + secs).unwrap();
+    let repo = PathBuf::from("/home/user/workspace/organization/very-long-repository-name-rimz");
+    let long_expr =
+        "pr=open && team.stage=Done && ci=passed && pr.mergeable=mergeable && pr.review=approved";
+
+    let catalog = load_entries(
+        &repo,
+        [
+            (
+                "dependabot-repair",
+                TaskEntry {
+                    root: repo.clone(),
+                    cron: Some("0 * * * *".into()),
+                    args: vec!["true".into()],
+                    timeout: Some("1m".into()),
+                    ..TaskEntry::default()
+                },
+            ),
+            (
+                "trunk-install",
+                TaskEntry {
+                    root: repo.clone(),
+                    cron: Some("* * * * *".into()),
+                    args: vec!["true".into()],
+                    timeout: Some("1m".into()),
+                    ..TaskEntry::default()
+                },
+            ),
+            (
+                "land",
+                TaskEntry {
+                    root: repo.clone(),
+                    when: Some(vec![long_expr.into()]),
+                    repeat: true,
+                    each_worktree: true,
+                    args: vec!["true".into()],
+                    timeout: Some("1m".into()),
+                    ..TaskEntry::default()
+                },
+            ),
+        ],
+    );
+
+    let mut late = task_row_from_catalog(
+        &catalog,
+        "dependabot-repair",
+        Status::Late {
+            missed: 47,
+            capped: false,
+            floor: ago(2 * 86_400),
+        },
+        now,
+    );
+    late.last = Some(LastRun {
+        at: ago(2 * 86_400),
+        result: LoopRunResult::Completed,
+        ok: true,
+        streak: 1,
+        record: run_record(
+            "dependabot-repair",
+            LoopRunResult::Completed,
+            ago(2 * 86_400),
+        ),
+    });
+    late.next_at = Some(in_secs(36 * 60));
+
+    let mut trunk = task_row_from_catalog(&catalog, "trunk-install", Status::Ok, now);
+    trunk.quiet = Some(run_log::QuietFires {
+        count: 10,
+        streak: 10,
+        last: run_record("trunk-install", LoopRunResult::Completed, ago(26)),
+    });
+    trunk.next_at = Some(in_secs(31));
+
+    let mut land = task_row_from_catalog(&catalog, "land", Status::Ok, now);
+    land.last = Some(LastRun {
+        at: ago(6 * 3_600),
+        result: LoopRunResult::Completed,
+        ok: true,
+        streak: 1,
+        record: run_record("land", LoopRunResult::Completed, ago(6 * 3_600)),
+    });
+
+    let wake = task_row("sub-a", TaskKind::WakeUp, Status::Waiting);
+    let retired = (0..9)
+        .map(|i| Retired {
+            name: format!("once-{i}"),
+            at: ago((i + 1) * 12 * 3_600),
+            result: LoopRunResult::Completed,
+            checkout: None,
+        })
+        .collect();
+
+    let remote_tasks = ["codex-ping", "sonnet-ping"]
+        .into_iter()
+        .map(|name| {
+            task_row(
+                name,
+                TaskKind::Routine,
+                Status::Disabled {
+                    strikes: 3,
+                    reason: "disabled after 3 strikes".into(),
+                },
+            )
+        })
+        .collect();
+
+    let mut model = ListModel {
+        rooms: vec![
+            Room {
+                root: repo.clone(),
+                open: true,
+                here: true,
+                spend_today_usd: 1.50,
+                tasks: vec![late, trunk, land, wake],
+                retired,
+            },
+            Room {
+                root: "/home/user".into(),
+                open: true,
+                here: false,
+                spend_today_usd: 0.0,
+                tasks: remote_tasks,
+                retired: Vec::new(),
+            },
+        ],
+        caller_root: Some(repo),
+        now,
+        warnings: Vec::new(),
+        timer_active: false,
+        theme: rimz::config::ThemeConfig::default(),
+    };
+    let original_json = serde_json::to_value(&model.rooms).unwrap();
+
+    for width in [60usize, 80, 100] {
+        let (_, plain) = render_room(&model, false, Some(width));
+        assert!(
+            plain.lines().all(|line| line.width() <= width),
+            "line exceeded {width} cols:\n{plain}"
+        );
+        assert!(
+            !plain.lines().next().unwrap().contains("next:"),
+            "heading must not repeat next:\n{plain}"
+        );
+        assert_eq!(
+            plain.contains("TRIGGER"),
+            width >= 80,
+            "width={width}:\n{plain}"
+        );
+        let trunk_line = plain
+            .lines()
+            .find(|line| line.contains("trunk-install"))
+            .unwrap_or_else(|| panic!("missing trunk-install at {width}:\n{plain}"));
+        let cols: Vec<_> = trunk_line
+            .split("  ")
+            .map(str::trim)
+            .filter(|col| !col.is_empty())
+            .collect();
+        assert_eq!(cols.get(1).copied(), Some("trunk-install"), "{trunk_line}");
+        assert_eq!(cols.get(2).copied(), Some("26s ago"), "{trunk_line}");
+        assert_eq!(cols.get(3).copied(), Some("in 31s"), "{trunk_line}");
+        if width >= 80 {
+            let land_line = plain.lines().find(|line| line.contains("land")).unwrap();
+            assert!(
+                land_line.contains('…'),
+                "expected clipped trigger at {width}:\n{plain}"
+            );
+        }
+    }
+
+    let (_, piped) = render_room(&model, false, None);
+    let full_trigger = format!("each worktree: {long_expr}");
+    assert!(
+        piped.contains(&full_trigger),
+        "piped must stay unclipped:\n{piped}"
+    );
+    assert!(!piped.contains('…'), "piped must not clip:\n{piped}");
+    assert_eq!(serde_json::to_value(&model.rooms).unwrap(), original_json);
+
+    model.rooms[0].open = false;
+    for (timer_active, expected_state) in [(false, "loop timer off"), (true, "loop timer on")] {
+        model.timer_active = timer_active;
+        for width in [60usize, 80, 100] {
+            let (_, plain) = render_room(&model, false, Some(width));
+            assert!(
+                plain.lines().all(|line| line.width() <= width),
+                "closed room (timer={timer_active}) exceeded {width}:\n{plain}"
+            );
+            assert!(plain.contains("room closed"), "{plain}");
+            assert!(plain.contains(expected_state), "{plain}");
+            assert_eq!(
+                plain.contains("rimz loop timer install"),
+                !timer_active,
+                "{plain}"
+            );
+        }
+    }
+}
+
+#[test]
+fn one_offs_wake_ups_and_elsewhere_follow_collapse_and_expand_rules() {
+    let now = Timestamp::from_second(1_700_000_000).unwrap();
+    let ago = |secs: i64| Timestamp::from_second(now.as_second() - secs).unwrap();
+    let in_secs = |secs: i64| Timestamp::from_second(now.as_second() + secs).unwrap();
+    let repo = PathBuf::from("/repo");
+
+    let mut unfired_once = task_row("deploy-later", TaskKind::OneOff, Status::Waiting);
+    unfired_once.next_at = Some(in_secs(600));
+    unfired_once.head = "once at 2026-12-16 12:00".into();
+
+    let mut fired_once = task_row("fired-running", TaskKind::OneOff, Status::Running);
+    fired_once.fired = true;
+    fired_once.running_since = Some(ago(120));
+
+    let healthy_wake = task_row("sub-ok", TaskKind::WakeUp, Status::Waiting);
+    let noroom_wake = task_row(
+        "sub-noroom",
+        TaskKind::WakeUp,
+        Status::NoRoom(NoRoomKind::Forge),
+    );
+    let unhealthy_wake = task_row(
+        "watch-lost",
+        TaskKind::WakeUp,
+        Status::Lost("watcher gone".into()),
+    );
+
+    let retired = vec![
+        Retired {
+            name: "old-a".into(),
+            at: ago(5 * 86_400),
+            result: LoopRunResult::Completed,
+            checkout: None,
+        },
+        Retired {
+            name: "old-b".into(),
+            at: ago(3_600),
+            result: LoopRunResult::Failed,
+            checkout: None,
+        },
+    ];
+
+    let remote = Room {
+        root: "/other".into(),
+        open: false,
+        here: false,
+        spend_today_usd: 0.0,
+        tasks: vec![
+            task_row("remote-ok", TaskKind::Routine, Status::Ok),
+            task_row(
+                "remote-closed",
+                TaskKind::Routine,
+                Status::NoRoom(NoRoomKind::Clock),
+            ),
+            task_row(
+                "codex-ping",
+                TaskKind::Routine,
+                Status::Disabled {
+                    strikes: 3,
+                    reason: "disabled after 3 strikes".into(),
+                },
+            ),
+            task_row(
+                "sonnet-ping",
+                TaskKind::Routine,
+                Status::Disabled {
+                    strikes: 3,
+                    reason: "disabled after 3 strikes".into(),
+                },
+            ),
+        ],
+        retired: Vec::new(),
+    };
+
+    let model = ListModel {
+        rooms: vec![
+            Room {
+                root: repo.clone(),
+                open: true,
+                here: true,
+                spend_today_usd: 0.0,
+                tasks: vec![
+                    unfired_once,
+                    fired_once,
+                    healthy_wake,
+                    noroom_wake,
+                    unhealthy_wake,
+                ],
+                retired,
+            },
+            remote,
+        ],
+        caller_root: Some(repo),
+        now,
+        warnings: Vec::new(),
+        timer_active: false,
+        theme: rimz::config::ThemeConfig::default(),
+    };
+
+    let (_, folded) = render_room(&model, false, Some(80));
+    let watch_pos = folded
+        .find("watch-lost")
+        .unwrap_or_else(|| panic!("{folded}"));
+    let wake_pos = folded
+        .find("WAKE-UPS")
+        .unwrap_or_else(|| panic!("{folded}"));
+    assert!(
+        watch_pos < wake_pos,
+        "unhealthy wake-up must sit above WAKE-UPS:\n{folded}"
+    );
+    assert!(
+        folded.contains("deploy-later"),
+        "unfired one-off must be a row:\n{folded}"
+    );
+    assert!(
+        !folded.contains("fired-running") && !folded.contains("old-a") && !folded.contains("old-b"),
+        "fired one-offs must collapse:\n{folded}"
+    );
+    assert!(
+        folded.contains("ONE-OFFS  3 fired in the last 5d · rimz loop list --all"),
+        "{folded}"
+    );
+    assert!(
+        !folded.contains("sub-ok") && !folded.contains("sub-noroom"),
+        "healthy and NoRoom wake-ups must stay folded:\n{folded}"
+    );
+    assert!(
+        folded.contains("WAKE-UPS  3 subscriptions · 1 need you"),
+        "{folded}"
+    );
+    assert!(
+        folded.contains("✗ elsewhere: codex-ping, sonnet-ping disabled · rimz loop list --all"),
+        "{folded}"
+    );
+    assert!(
+        !folded.contains("remote-ok") && !folded.contains("remote-closed"),
+        "healthy and NoRoom remote tasks must not appear in elsewhere:\n{folded}"
+    );
+
+    let (_, narrow) = render_room(&model, false, Some(60));
+    assert!(
+        narrow.lines().all(|line| line.width() <= 60),
+        "narrow exceeded 60:\n{narrow}"
+    );
+    assert!(
+        narrow.contains("✗ elsewhere: codex-ping, sonnet-ping disabled\n  → rimz loop list --all"),
+        "{narrow}"
+    );
+
+    let (_, expanded) = render_room(&model, true, Some(100));
+    assert!(
+        expanded.contains("fired-running")
+            && expanded.contains("old-a")
+            && expanded.contains("old-b"),
+        "all must expand fired one-offs:\n{expanded}"
+    );
+    assert!(!expanded.contains("elsewhere:"), "{expanded}");
+    assert!(!expanded.contains("rimz loop list --all"), "{expanded}");
+}
+
+#[test]
+fn capacity_wait_and_closed_room_fanout_keep_json_section_and_trigger() {
+    use rimz::harness::schedule::task_record::TaskRecords;
+    use rimz::ids::{FireId, HoldKind, TaskId, WorkflowRunId, WorkspaceId};
+    use rimz::store::workflow_run::{
+        Bounds, Hold, LogCursor, OpenStep, Origin, Record, Starter, Work,
+    };
+
+    let now = Timestamp::from_second(100_000).unwrap();
+    let zoned = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let state = StatePaths::for_project_root_under(&repo, &dir.path().join("home")).unwrap();
+    let seeded = rimz::config::Tasks(BTreeMap::from([
+        (
+            "triage".into(),
+            TaskEntry {
+                root: repo.clone(),
+                cron: Some("0 * * * *".into()),
+                args: vec!["true".into()],
+                timeout: Some("1m".into()),
+                ..TaskEntry::default()
+            },
+        ),
+        (
+            "sweep".into(),
+            TaskEntry {
+                root: repo.clone(),
+                when: Some(vec!["pr=merged".into()]),
+                hold: Some("3m".into()),
+                repeat: true,
+                each_worktree: true,
+                args: vec!["true".into()],
+                timeout: Some("1m".into()),
+                ..TaskEntry::default()
+            },
+        ),
+    ]));
+    let instances_path = state.root.join("records/loop-instances.json");
+    std::fs::create_dir_all(instances_path.parent().unwrap()).unwrap();
+    std::fs::write(&instances_path, serde_json::to_vec(&seeded).unwrap()).unwrap();
+    let catalog = TaskCatalog::load_room_lenient(&repo, &state);
+
+    let triage_task = catalog.visible().get("triage").expect("triage task");
+    let triage_id = TaskId::new();
+    let workspace_id = WorkspaceId::from_project_root(&repo);
+    let records: TaskRecords = serde_json::from_value(serde_json::json!({
+        "version": 1,
+        "tasks": {
+            triage_id.as_str(): {
+                "binding": {
+                    "scope": { "workspace": workspace_id },
+                    "name": "triage"
+                }
+            }
+        }
+    }))
+    .unwrap();
+
+    let run_id = WorkflowRunId::new();
+    let since = Timestamp::from_millisecond(99_760_000).unwrap();
+    let run = Record {
+        version: rimz::store::workflow_run::VERSION,
+        id: run_id.clone(),
+        origin: Origin::Name("sample".into()),
+        checkout: repo.clone(),
+        args: None,
+        engine: 1,
+        bounds: Bounds {
+            launches: 50,
+            steps: 10_000,
+            parallel: 8,
+            timeout: None,
+            expires: None,
+            paused: None,
+        },
+        give_up: None,
+        skip_capacity: false,
+        launches: 0,
+        files: 1,
+        log: LogCursor {
+            generation: 1,
+            length: 0,
+            lines: 0,
+        },
+        display_log: 0,
+        journal: 0,
+        covered: None,
+        open: BTreeMap::from([(
+            1,
+            OpenStep {
+                number: 1,
+                parent: None,
+                block: "agent".into(),
+                object: serde_json::Value::Null,
+                digest: String::new(),
+                phase: None,
+                summary: "wait".into(),
+                opened: since,
+                attempt: 1,
+                expires: None,
+                paused: None,
+                work: Work::Held {
+                    since,
+                    hold: Hold::Room {
+                        reason: "queued: 1 start ahead".into(),
+                        kind: Some(HoldKind::Queue),
+                        key: None,
+                    },
+                },
+                last_look: None,
+            },
+        )]),
+        owed: Vec::new(),
+        ended: None,
+        created_at: since,
+        starter: Starter::Task {
+            task: "triage".into(),
+            fire: FireId::new(&triage_id),
+            evidence: None,
+            facts: serde_json::Value::Null,
+            manual: false,
+            booked_by: Vec::new(),
+            on: None,
+            booked_tier: None,
+        },
+        booked_tier: None,
+        parent_run: None,
+        depth: 0,
+        report: false,
+    };
+    let run_paths = state.workflow_run(&run_id);
+    std::fs::create_dir_all(&run_paths.home).unwrap();
+    std::fs::write(&run_paths.record, serde_json::to_vec(&run).unwrap()).unwrap();
+
+    let open_reader = attention::RoomReader::new(&repo, Some(&state), None, &records, true, &zoned);
+    let triage_reading = open_reader.evaluate(
+        "triage",
+        triage_task,
+        attention::TaskInput {
+            stats: None,
+            lock: None,
+        },
+    );
+    let triage_row = TaskRow::from_reading(
+        "triage",
+        triage_task,
+        triage_reading,
+        RowContext {
+            reader: &open_reader,
+            clocks_kept: true,
+            stats: None,
+            zone: zoned.time_zone(),
+            now,
+        },
+    );
+    let triage_json = serde_json::to_value(&triage_row).unwrap();
+    assert_eq!(triage_json["section"], "routine", "{triage_json}");
+    assert_eq!(
+        triage_json["capacity_wait"]["hold"], "queue",
+        "{triage_json}"
+    );
+    assert!(triage_json.get("attention").is_none(), "{triage_json}");
+
+    let sweep_task = catalog.visible().get("sweep").expect("sweep task");
+    let closed_reader =
+        attention::RoomReader::new(&repo, Some(&state), None, &records, false, &zoned);
+    let sweep_reading = closed_reader.evaluate(
+        "sweep",
+        sweep_task,
+        attention::TaskInput {
+            stats: None,
+            lock: None,
+        },
+    );
+    let sweep_row = TaskRow::from_reading(
+        "sweep",
+        sweep_task,
+        sweep_reading,
+        RowContext {
+            reader: &closed_reader,
+            clocks_kept: false,
+            stats: None,
+            zone: zoned.time_zone(),
+            now,
+        },
+    );
+    let sweep_json = serde_json::to_value(&sweep_row).unwrap();
+    assert_eq!(
+        sweep_json["trigger"], "when pr=merged · for 3m · each worktree",
+        "{sweep_json}"
+    );
+    assert!(
+        !sweep_json.to_string().contains("room's sidebar"),
+        "{sweep_json}"
+    );
+}
+
+#[test]
+fn row_colors_follow_state_not_name_or_trigger_prefixes() {
+    use ui::status::{StateRole, role};
+
+    let now = Timestamp::from_second(1_700_000_000).unwrap();
+    let mut office = task_row("office-sync", TaskKind::Routine, Status::Ok);
+    office.head = "off branch=main".into();
+    office.trigger = office.head.clone();
+    let mut check_name = task_row("✓sync", TaskKind::Routine, Status::Failing("boom".into()));
+    check_name.head = "off branch=main".into();
+    check_name.trigger = check_name.head.clone();
+    let model = ListModel {
+        rooms: vec![Room {
+            root: "/repo".into(),
+            open: true,
+            here: true,
+            spend_today_usd: 0.0,
+            tasks: vec![office, check_name],
+            retired: Vec::new(),
+        }],
+        caller_root: Some("/repo".into()),
+        now,
+        warnings: Vec::new(),
+        timer_active: false,
+        theme: rimz::config::ThemeConfig::default(),
+    };
+
+    let (raw, _) = render_room(&model, false, None);
+    let ok_line = raw
+        .lines()
+        .find(|line| line.contains("office-sync"))
+        .expect(&raw);
+    assert!(
+        ok_line.contains(&ui::paint(role(StateRole::Success), "✓ ok"))
+            && ok_line.contains("  office-sync  ")
+            && ok_line.ends_with("  off branch=main"),
+        "name and trigger must not inherit status color:\n{ok_line:?}"
+    );
+    let fail_line = raw.lines().find(|line| line.contains("✓sync")).expect(&raw);
+    assert!(
+        fail_line.contains(&ui::paint(role(StateRole::Failed), "✗ failing"))
+            && fail_line.contains("  ✓sync  ")
+            && fail_line.ends_with("  off branch=main"),
+        "leading glyph in name must not repaint name or trigger:\n{fail_line:?}"
+    );
+}
+
+#[test]
+fn rowless_held_lock_renders_in_main_table_while_consumed_one_off_folds() {
+    let now = Timestamp::from_second(1_700_000_000).unwrap();
+    let lock_row = TaskRow::rowless(
+        "orphan".into(),
+        InProgress::Locked(Some(RunLockInfo {
+            pid: 42,
+            started_at: Timestamp::from_second(now.as_second() - 180).unwrap(),
+        })),
+        None,
+    );
+    let consumed_row = TaskRow::rowless(
+        "consumed".into(),
+        InProgress::Run {
+            since: Timestamp::from_second(now.as_second() - 240).unwrap(),
+            executing: true,
+        },
+        None,
+    );
+    let model = ListModel {
+        rooms: vec![Room {
+            root: "/repo".into(),
+            open: true,
+            here: true,
+            spend_today_usd: 0.0,
+            tasks: vec![lock_row, consumed_row],
+            retired: Vec::new(),
+        }],
+        caller_root: Some("/repo".into()),
+        now,
+        warnings: Vec::new(),
+        timer_active: false,
+        theme: rimz::config::ThemeConfig::default(),
+    };
+
+    let (_, default_out) = render_room(&model, false, None);
+    assert!(
+        default_out.lines().any(|line| {
+            line.starts_with("▸ running")
+                && line.contains("orphan")
+                && line.contains("3m ago")
+                && line.contains("one-shot fired")
+        }),
+        "rowless held lock must stay in main table:\n{default_out}"
+    );
+    assert!(
+        !default_out.contains("consumed")
+            && default_out.contains("ONE-OFFS  1 fired 4m ago · rimz loop list --all"),
+        "consumed one-off still folds into ONE-OFFS:\n{default_out}"
+    );
+
+    let (_, all_out) = render_room(&model, true, None);
+    assert!(
+        all_out.lines().any(|line| {
+            line.trim_start().starts_with("▸ running")
+                && line.contains("consumed")
+                && line.contains("4m ago")
+        }),
+        "{all_out}"
+    );
 }
 
 #[test]
 fn capacity_json_retains_the_typed_hold_and_omits_unknown() {
-    let mut view = start(rimz::ids::HoldKind::Disk, 0, "free disk low").wait;
+    let mut view = start(rimz::ids::HoldKind::Disk, 0, "free disk low");
     assert_eq!(serde_json::to_value(&view).unwrap()["hold"], "disk");
     view.hold = None;
     assert!(serde_json::to_value(&view).unwrap().get("hold").is_none());
-}
-
-/// Every mark that holds its checkout counts, an open fire with no run yet included; a fire
-/// that failed releases its checkout and is not counted.
-#[test]
-fn launched_counts_cover_the_marks_holding_a_checkout() {
-    use rimz::harness::schedule::task_record::{Binding, FireMark, Scope, TaskRecord};
-    use rimz::ids::{FireId, TaskId};
-    let at = Timestamp::from_second(100).unwrap();
-    let mark = |run: Option<rimz::ids::WorkflowRunId>, result: Option<LoopRunResult>| FireMark {
-        fire: FireId::new(&TaskId::new()),
-        at,
-        booked_by: Vec::new(),
-        on: None,
-        report: None,
-        once: true,
-        run,
-        scope: rimz::harness::schedule::task_record::ScopeKind::Worktree,
-        result,
-        kind: None,
-        target: None,
-        manual: false,
-        opener: None,
-        child: None,
-    };
-    let record = TaskRecord {
-        binding: Binding {
-            scope: Scope::Machine,
-            name: "review".into(),
-        },
-        retired_at: None,
-        arming: None,
-        strikes: 0,
-        counted: Vec::new(),
-        scheduled: BTreeMap::new(),
-        quiet: None,
-        marks: BTreeMap::from([
-            (PathBuf::from("/repo/open"), mark(None, None)),
-            (
-                PathBuf::from("/repo/one"),
-                mark(
-                    Some(rimz::ids::WorkflowRunId::new()),
-                    Some(LoopRunResult::Completed),
-                ),
-            ),
-            (
-                PathBuf::from("/repo/two"),
-                mark(Some(rimz::ids::WorkflowRunId::new()), None),
-            ),
-            (
-                PathBuf::from("/repo/failed"),
-                mark(
-                    Some(rimz::ids::WorkflowRunId::new()),
-                    Some(LoopRunResult::Failed),
-                ),
-            ),
-        ]),
-        condition_latches: BTreeMap::new(),
-    };
-    let mut entry = TaskEntry {
-        args: vec!["true".to_owned()],
-        timeout: Some("1m".to_owned()),
-        once_per_checkout: Some(true),
-        when: Some(vec!["pr=open".into()]),
-        each_worktree: true,
-        ..TaskEntry::default()
-    };
-    assert_eq!(launched_count(&entry, Some(&record)), 3);
-    assert_eq!(launched_count(&entry, None), 0);
-    entry.once_per_checkout = None;
-    assert_eq!(launched_count(&entry, Some(&record)), 0);
 }
 
 #[test]
@@ -213,130 +1269,6 @@ fn workflow_run_json_includes_only_nonempty_detail() {
     );
     row.detail.clear();
     assert!(serde_json::to_value(&row).unwrap().get("detail").is_none());
-}
-
-#[test]
-fn done_keeps_running_rows_above_the_finished_cut() {
-    let now = Timestamp::from_second(1_000).unwrap();
-    let mut tasks = Vec::new();
-    for i in 0..7 {
-        let mut row = TaskRow::rowless(format!("running-{i}"), InProgress::Locked(None), None);
-        row.section = Section::Done;
-        tasks.push(row);
-    }
-    let room = Room {
-        root: "/repo".into(),
-        open: true,
-        here: true,
-        spend_today_usd: 0.0,
-        tasks,
-        retired: (0..6)
-            .map(|i| Retired {
-                name: format!("finished-{i}"),
-                at: now,
-                result: LoopRunResult::Completed,
-                checkout: None,
-                worktree_here: false,
-            })
-            .collect(),
-    };
-    let model = ListModel {
-        rooms: vec![room],
-        caller_root: Some("/repo".into()),
-        now,
-        warnings: Vec::new(),
-        timer_active: false,
-    };
-    let mut out = Vec::new();
-    text::write(
-        &mut out,
-        &model,
-        &[&model.rooms[0]],
-        false,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
-    let rendered = String::from_utf8(out).unwrap();
-    for i in 0..7 {
-        assert!(rendered.contains(&format!("running-{i}")), "{rendered}");
-    }
-    assert_eq!(rendered.matches("finished-").count(), 5, "{rendered}");
-    assert!(rendered.contains("(and 1 older · --all)"), "{rendered}");
-}
-
-#[test]
-fn expanded_wake_ups_drop_the_unfold_hint() {
-    let now = Timestamp::from_second(1_000).unwrap();
-    let mut row = TaskRow::rowless("wake".into(), InProgress::Locked(None), None);
-    row.kind = TaskKind::WakeUp;
-    row.section = Section::WakeUps;
-    let model = ListModel {
-        rooms: vec![Room {
-            root: "/repo".into(),
-            open: true,
-            here: true,
-            spend_today_usd: 0.0,
-            tasks: vec![row],
-            retired: Vec::new(),
-        }],
-        caller_root: Some("/repo".into()),
-        now,
-        warnings: Vec::new(),
-        timer_active: false,
-    };
-    for all in [false, true] {
-        let mut out = Vec::new();
-        text::write(&mut out, &model, &[&model.rooms[0]], all, None, None, None).unwrap();
-        let rendered = String::from_utf8(out).unwrap();
-        assert_eq!(
-            rendered.contains("rimz loop list --all"),
-            !all,
-            "{rendered}"
-        );
-    }
-}
-
-#[test]
-fn here_marks_only_rows_that_name_a_worktree() {
-    let mut bound = TaskRow::rowless("bound".into(), InProgress::Locked(None), None);
-    bound.worktree = Some("card-ux".into());
-    let mut unbound = TaskRow::rowless("unbound".into(), InProgress::Locked(None), None);
-    unbound.worktree_here = true;
-    let mut tasks = vec![bound, unbound];
-    for row in &mut tasks {
-        row.kind = TaskKind::Routine;
-        row.section = Section::Routine;
-    }
-    let model = ListModel {
-        rooms: vec![Room {
-            root: "/repo".into(),
-            open: true,
-            here: true,
-            spend_today_usd: 0.0,
-            tasks,
-            retired: Vec::new(),
-        }],
-        caller_root: Some("/repo".into()),
-        now: Timestamp::from_second(1_000).unwrap(),
-        warnings: Vec::new(),
-        timer_active: false,
-    };
-    let mut out = Vec::new();
-    text::write(
-        &mut out,
-        &model,
-        &[&model.rooms[0]],
-        false,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
-    let rendered = String::from_utf8(out).unwrap();
-    assert!(rendered.contains("card-ux"), "{rendered}");
-    assert!(!rendered.contains("(here)"), "{rendered}");
 }
 
 #[test]
@@ -369,224 +1301,6 @@ fn shared_watch_state_keeps_strike_disabled_reason_out_of_next() {
 }
 
 #[test]
-fn needs_you_lists_asking_runs_under_a_stronger_attention() {
-    let now = Timestamp::from_second(1_000).unwrap();
-    let mut row = TaskRow::rowless("babysit".into(), InProgress::Locked(None), None);
-    row.section = Section::NeedsYou;
-    row.attention = Some(Attention::Strikes);
-    row.reason = "disabled after 3 strikes".into();
-    let run = || WorkflowRunRow {
-        id: rimz::ids::WorkflowRunId::new(),
-        checkout: "/repo-worktrees/probe".into(),
-        state: "running",
-        step: "step 2".into(),
-        since: now,
-        reason: Some("asking"),
-        text: Some("review the probe 界 ".repeat(8)),
-        detail: String::new(),
-        terminal_at: None,
-        live: true,
-        target: None,
-        command: None,
-    };
-    row.workflow_runs = vec![run()];
-    let struck = row.workflow_runs[0].id.to_string();
-    row.head = "every 5m".into();
-    row.continuation = "each worktree".into();
-    let mut parked = TaskRow::rowless("parked".into(), InProgress::Locked(None), None);
-    parked.head = "every 5m".into();
-    parked.attach_workflow_runs(vec![run()], now);
-    let model = ListModel {
-        rooms: vec![Room {
-            root: "/repo".into(),
-            open: true,
-            here: true,
-            spend_today_usd: 0.0,
-            tasks: vec![row, parked],
-            retired: Vec::new(),
-        }],
-        caller_root: Some("/repo".into()),
-        now,
-        warnings: Vec::new(),
-        timer_active: false,
-    };
-    let mut out = Vec::new();
-    text::write(
-        &mut out,
-        &model,
-        &[&model.rooms[0]],
-        false,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
-    let rendered = String::from_utf8(out).unwrap();
-    assert!(
-        rendered.contains(&format!("  {struck} step 2 asking: review the probe")),
-        "{rendered}"
-    );
-    let mut out = Vec::new();
-    text::write(
-        &mut out,
-        &model,
-        &[&model.rooms[0]],
-        false,
-        Some(60),
-        None,
-        None,
-    )
-    .unwrap();
-    let rendered = String::from_utf8(out).unwrap();
-    let rendered = anstream::adapter::strip_str(&rendered).to_string();
-    assert!(
-        rendered.lines().all(|line| line.width() <= 60),
-        "{rendered}"
-    );
-    let summary = rendered
-        .lines()
-        .find(|line| line.contains("1 run(s) waiting on you:"))
-        .unwrap();
-    assert!(summary.ends_with("… 0s"), "{rendered}");
-}
-
-#[test]
-fn needs_you_prints_each_of_two_asking_summaries_once_with_their_age() {
-    let now = Timestamp::from_second(1_000).unwrap();
-    let rows = ["first", "second"].map(|lane| WorkflowRunRow {
-        id: rimz::ids::WorkflowRunId::new(),
-        checkout: format!("/repo/{lane}").into(),
-        state: "running",
-        step: "step 2".into(),
-        since: Timestamp::from_second(880).unwrap(),
-        reason: Some("asking"),
-        text: Some("review this 界 ".repeat(8)),
-        detail: String::new(),
-        terminal_at: None,
-        live: true,
-        target: None,
-        command: None,
-    });
-    let ids = rows.each_ref().map(|row| row.id.to_string());
-    let mut row = TaskRow::rowless("babysit".into(), InProgress::Locked(None), None);
-    row.attach_workflow_runs(rows.into(), now);
-    let room = Room {
-        root: "/repo".into(),
-        open: true,
-        here: true,
-        spend_today_usd: 0.0,
-        tasks: vec![row],
-        retired: Vec::new(),
-    };
-    let model = ListModel {
-        rooms: vec![room],
-        caller_root: Some("/repo".into()),
-        now,
-        warnings: Vec::new(),
-        timer_active: false,
-    };
-    let mut out = Vec::new();
-    text::write(
-        &mut out,
-        &model,
-        &[&model.rooms[0]],
-        false,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
-    let text = String::from_utf8(out).unwrap();
-    for id in &ids {
-        let summary = format!(
-            "{id} step 2 asking: {} 2m",
-            "review this 界 ".repeat(8).trim_end()
-        );
-        assert_eq!(text.matches(&summary).count(), 1, "{text}");
-    }
-    let original = serde_json::to_value(&model.rooms).unwrap();
-    let mut out = Vec::new();
-    text::write(
-        &mut out,
-        &model,
-        &[&model.rooms[0]],
-        false,
-        Some(60),
-        None,
-        None,
-    )
-    .unwrap();
-    let text = String::from_utf8(out).unwrap();
-    let text = anstream::adapter::strip_str(&text).to_string();
-    assert!(text.lines().all(|line| line.width() <= 60), "{text}");
-    let summaries = text
-        .lines()
-        .filter(|line| line.contains("2m"))
-        .collect::<Vec<_>>();
-    assert_eq!(summaries.len(), 2, "{text}");
-    assert!(summaries.iter().all(|line| line.contains("… 2m")), "{text}");
-    assert_eq!(serde_json::to_value(&model.rooms).unwrap(), original);
-}
-
-#[test]
-fn row_colors_follow_state_not_name_or_trigger_prefixes() {
-    let now = Timestamp::from_second(1_000).unwrap();
-    let tasks = [
-        ("office-sync", LoopRunResult::Completed),
-        ("✓sync", LoopRunResult::Failed),
-    ]
-    .map(|(name, result)| {
-        let record = LoopRunRecord::new(name, result, run_log::LoopRunMode::Manual, 0);
-        let mut row = TaskRow::rowless(name.into(), InProgress::Locked(None), None);
-        row.state = TaskState::Live;
-        row.kind = TaskKind::Routine;
-        row.section = Section::Routine;
-        row.in_progress = None;
-        row.head = "off branch=main".into();
-        row.last = Some(LastRun {
-            at: now,
-            result,
-            ok: result == LoopRunResult::Completed,
-            streak: 1,
-            record,
-        });
-        row
-    });
-    let model = ListModel {
-        rooms: vec![Room {
-            root: "/repo".into(),
-            open: true,
-            here: true,
-            spend_today_usd: 0.0,
-            tasks: tasks.into(),
-            retired: Vec::new(),
-        }],
-        caller_root: Some("/repo".into()),
-        now,
-        warnings: Vec::new(),
-        timer_active: false,
-    };
-    let mut out = Vec::new();
-    text::write(&mut out, &model, &[&model.rooms[0]], true, None, None, None).unwrap();
-    let rendered = String::from_utf8(out).unwrap();
-    for name in ["office-sync", "✓sync", "off branch=main"] {
-        assert!(
-            rendered.contains(&ui::paint(ui::palette::body(), name)),
-            "{rendered:?}"
-        );
-    }
-    for (last, role) in [
-        ("✓ 0s ago", ui::status::StateRole::Success),
-        ("✗ failed 0s ago", ui::status::StateRole::Failed),
-    ] {
-        assert!(
-            rendered.contains(&ui::paint(ui::status::role(role), last)),
-            "{rendered:?}"
-        );
-    }
-}
-
-#[test]
 fn trigger_wrap_preserves_modifiers_and_prioritizes_boundaries() {
     let text = "on ci.failed · branch=main · gate docs";
     let lines = wrap_trigger(text, 24);
@@ -601,304 +1315,6 @@ fn trigger_wrap_preserves_modifiers_and_prioritizes_boundaries() {
     let lines = wrap_trigger(unicode, 24);
     assert!(lines.iter().all(|line| line.width() <= 24));
     assert_eq!(lines.join(" "), unicode);
-
-    let rows = [
-        (
-            vec![
-                "dependabot-repair".into(),
-                "every 1h · next in 5m".into(),
-                "run check".into(),
-                "✓ 53m ago · 143 in a row".into(),
-            ],
-            String::new(),
-            ui::status::role(ui::status::StateRole::Success),
-        ),
-        (
-            vec![
-                "triage".into(),
-                condition.into(),
-                "start yagni,reflect-notes".into(),
-                "✓ 30m ago · 15 worktrees".into(),
-            ],
-            "for 3m · each worktree".into(),
-            ui::status::role(ui::status::StateRole::Success),
-        ),
-    ];
-    let mut terminal = Vec::new();
-    text::write_table(
-        &mut terminal,
-        &["NAME", "TRIGGER", "ACTION", "LAST"],
-        &rows,
-        1,
-        3,
-        Some(100),
-    )
-    .unwrap();
-    let terminal = String::from_utf8(terminal).unwrap();
-    let terminal = anstream::adapter::strip_str(&terminal).to_string();
-    assert!(
-        terminal.lines().all(|line| line.width() <= 100),
-        "{terminal}"
-    );
-    let mut piped = Vec::new();
-    text::write_table(
-        &mut piped,
-        &["NAME", "TRIGGER", "ACTION", "LAST"],
-        &rows,
-        1,
-        3,
-        None,
-    )
-    .unwrap();
-    let piped = String::from_utf8(piped).unwrap();
-    assert_eq!(piped.lines().count(), 4, "{piped}");
-    assert!(piped.contains(condition));
-
-    let worktrees = [
-        (
-            vec![
-                "hermetic-fixtures".into(),
-                "on ci.failed".into(),
-                "@coder".into(),
-                "never fired".into(),
-                "↳ team recon".into(),
-            ],
-            String::new(),
-            ui::palette::body(),
-        ),
-        (
-            vec![
-                "codex-spend".into(),
-                "on ci.failed pr.{conflicted,dequeued,merged}".into(),
-                "@sweeper".into(),
-                "heard ci.passed 49m ago".into(),
-                "↳ sweep".into(),
-            ],
-            String::new(),
-            ui::palette::body(),
-        ),
-        (
-            vec![
-                "observe-flaps".into(),
-                "on command exit".into(),
-                "@simple-keystone".into(),
-                "watching 12m".into(),
-                "wait-trusty-store".into(),
-            ],
-            String::new(),
-            ui::palette::body(),
-        ),
-    ];
-    for width in [100, 107, 120] {
-        let mut terminal = Vec::new();
-        text::write_table(
-            &mut terminal,
-            &["WORKTREE", "TRIGGER", "WAKES", "LAST", "NAME"],
-            &worktrees,
-            1,
-            3,
-            Some(width),
-        )
-        .unwrap();
-        let terminal = String::from_utf8(terminal).unwrap();
-        let terminal = anstream::adapter::strip_str(&terminal).to_string();
-        assert!(
-            terminal.lines().all(|line| line.width() <= width.max(107)),
-            "{terminal}"
-        );
-    }
-}
-
-#[test]
-fn closed_room_forge_notice_renders_per_task_without_changing_json_or_heading() {
-    let now = Timestamp::from_second(1_000).unwrap();
-    let zoned = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
-    let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path().join("repo");
-    let state = StatePaths::for_project_root_under(&repo, &dir.path().join("home")).unwrap();
-    let entry_with = |mut entry: TaskEntry| {
-        entry.root = repo.clone();
-        entry.args = vec!["true".into()];
-        entry.timeout = Some("1m".into());
-        entry
-    };
-    let seeded = rimz::config::Tasks(BTreeMap::from([
-        (
-            "blocked-pr".into(),
-            entry_with(TaskEntry {
-                when: Some(vec!["pr=open".into()]),
-                repeat: true,
-                ..TaskEntry::default()
-            }),
-        ),
-        (
-            "sweep".into(),
-            entry_with(TaskEntry {
-                when: Some(vec!["pr=merged".into()]),
-                hold: Some("3m".into()),
-                repeat: true,
-                each_worktree: true,
-                ..TaskEntry::default()
-            }),
-        ),
-        (
-            "stage".into(),
-            entry_with(TaskEntry {
-                when: Some(vec!["team.stage=Done".into()]),
-                repeat: true,
-                ..TaskEntry::default()
-            }),
-        ),
-        (
-            "clock".into(),
-            entry_with(TaskEntry {
-                cron: Some("0 * * * *".into()),
-                ..TaskEntry::default()
-            }),
-        ),
-        (
-            "ci-once".into(),
-            entry_with(TaskEntry {
-                when: Some(vec!["ci=passed".into()]),
-                ..TaskEntry::default()
-            }),
-        ),
-    ]));
-    let instances_path = state.root.join("records/loop-instances.json");
-    std::fs::create_dir_all(instances_path.parent().unwrap()).unwrap();
-    std::fs::write(&instances_path, serde_json::to_vec(&seeded).unwrap()).unwrap();
-    let catalog = TaskCatalog::load_room_lenient(&repo, &state);
-    let make_row = |name: &str, section: Section, head: &str, continuation: &str| {
-        let task = catalog.visible().get(name).expect("seeded task").clone();
-        let mut row = TaskRow::rowless(name.into(), InProgress::Locked(None), None);
-        row.section = section;
-        row.state = TaskState::Live;
-        row.in_progress = None;
-        row.head = head.into();
-        row.continuation = continuation.into();
-        row.trigger = if continuation.is_empty() {
-            head.into()
-        } else {
-            format!("{head} · {continuation}")
-        };
-        row.timing = Some(schedule::TaskTiming::evaluate(
-            task.trigger(),
-            task.source(),
-            task.held(),
-            None,
-            None,
-            &zoned,
-        ));
-        row.task = Some(task);
-        row
-    };
-
-    let mut blocked = make_row("blocked-pr", Section::NeedsYou, "when pr=open", "");
-    blocked.attention = Some(Attention::Blocked);
-    blocked.reason = "repo config not trusted".into();
-
-    let fanout_pr = make_row(
-        "sweep",
-        Section::Routine,
-        "when pr=merged",
-        "for 3m · each worktree",
-    );
-    let stage = make_row("stage", Section::Routine, "when team.stage=Done", "");
-    let clock = make_row("clock", Section::Routine, "every hour", "");
-    let waiting_ci = make_row("ci-once", Section::Waiting, "when ci=passed", "");
-
-    let mut model = ListModel {
-        rooms: vec![Room {
-            root: "/repo".into(),
-            open: false,
-            here: true,
-            spend_today_usd: 0.0,
-            tasks: vec![blocked, fanout_pr, stage, clock, waiting_ci],
-            retired: Vec::new(),
-        }],
-        caller_root: Some("/repo".into()),
-        now,
-        warnings: Vec::new(),
-        timer_active: false,
-    };
-
-    let hint =
-        "ci and pr readings come from the room's sidebar; the loop timer alone never sees them";
-    let mut out = Vec::new();
-    text::write(
-        &mut out,
-        &model,
-        &[&model.rooms[0]],
-        false,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
-    let rendered = anstream::adapter::strip_str(std::str::from_utf8(&out).unwrap()).to_string();
-    assert_eq!(
-        rendered.matches(hint).count(),
-        3,
-        "expected one hint per forge task (needs_you, routine fan-out, waiting): {rendered}"
-    );
-    assert!(
-        rendered
-            .lines()
-            .any(|line| line.trim() == "for 3m · each worktree"),
-        "existing continuation line must stay intact: {rendered}"
-    );
-    assert!(
-        rendered.contains(
-            "clocks and CI/PR signals wait until `rimz start` (or `rimz loop timer install` for clocks)"
-        ),
-        "closed-room heading stays untouched: {rendered}"
-    );
-
-    // Narrow width keeps every table line (below the untouched room heading) within bounds.
-    let mut narrow = Vec::new();
-    text::write(
-        &mut narrow,
-        &model,
-        &[&model.rooms[0]],
-        false,
-        Some(72),
-        None,
-        None,
-    )
-    .unwrap();
-    let narrow = anstream::adapter::strip_str(std::str::from_utf8(&narrow).unwrap()).to_string();
-    assert!(
-        narrow.lines().skip(1).all(|line| line.width() <= 72),
-        "{narrow}"
-    );
-
-    // JSON adds no new field and keeps `trigger` untouched.
-    let json = serde_json::to_value(&model.rooms[0]).unwrap();
-    let sweep = json["tasks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["name"] == "sweep")
-        .unwrap();
-    assert_eq!(sweep["trigger"], "when pr=merged · for 3m · each worktree");
-    assert!(!sweep.to_string().contains("room's sidebar"), "{sweep}");
-
-    // Open room prints no closed-room hint.
-    model.rooms[0].open = true;
-    let mut open_out = Vec::new();
-    text::write(
-        &mut open_out,
-        &model,
-        &[&model.rooms[0]],
-        false,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
-    let open_rendered =
-        anstream::adapter::strip_str(std::str::from_utf8(&open_out).unwrap()).to_string();
-    assert!(!open_rendered.contains(hint), "{open_rendered}");
 }
 
 #[test]
@@ -960,13 +1376,9 @@ fn closed_room_forge_notice_renders_for_wake_ups_under_all_only() {
     std::fs::create_dir_all(instances_path.parent().unwrap()).unwrap();
     std::fs::write(&instances_path, serde_json::to_vec(&seeded).unwrap()).unwrap();
     let catalog = TaskCatalog::load_room_lenient(&repo, &state);
-    let make_wake = |name: &str, head: &str| {
+    let make_wake = |name: &str, head: &str, status: Status| {
         let task = catalog.visible().get(name).expect("seeded wake").clone();
-        let mut row = TaskRow::rowless(name.into(), InProgress::Locked(None), None);
-        row.kind = TaskKind::WakeUp;
-        row.section = Section::WakeUps;
-        row.state = TaskState::Live;
-        row.in_progress = None;
+        let mut row = task_row(name, TaskKind::WakeUp, status);
         row.head = head.into();
         row.trigger = head.into();
         row.timing = Some(schedule::TaskTiming::evaluate(
@@ -988,10 +1400,18 @@ fn closed_room_forge_notice_renders_for_wake_ups_under_all_only() {
             here: true,
             spend_today_usd: 0.0,
             tasks: vec![
-                make_wake("ci-wait", "when ci=passed"),
-                make_wake("stage-wait", "when team.stage=Done"),
-                make_wake("pr-sub", "when pr=open"),
-                make_wake("sig-sub", "ci.failed"),
+                make_wake(
+                    "ci-wait",
+                    "when ci=passed",
+                    Status::NoRoom(NoRoomKind::Forge),
+                ),
+                make_wake(
+                    "stage-wait",
+                    "when team.stage=Done",
+                    Status::NoRoom(NoRoomKind::Clock),
+                ),
+                make_wake("pr-sub", "when pr=open", Status::NoRoom(NoRoomKind::Forge)),
+                make_wake("sig-sub", "ci.failed", Status::Waiting),
             ],
             retired: Vec::new(),
         }],
@@ -999,6 +1419,7 @@ fn closed_room_forge_notice_renders_for_wake_ups_under_all_only() {
         now,
         warnings: Vec::new(),
         timer_active: false,
+        theme: rimz::config::ThemeConfig::default(),
     };
 
     let hint =
@@ -1035,58 +1456,33 @@ fn closed_room_forge_notice_renders_for_wake_ups_under_all_only() {
     .unwrap();
     let expanded =
         anstream::adapter::strip_str(std::str::from_utf8(&expanded).unwrap()).to_string();
-    assert_eq!(
-        expanded.matches(hint).count(),
-        2,
-        "expected one hint under forge self-wait and one under forge subscription:\n{expanded}"
-    );
-    let lines = expanded.lines().collect::<Vec<_>>();
-    let ci_index = lines
-        .iter()
-        .position(|line| line.contains("ci-wait"))
-        .expect("ci-wait row");
-    assert_eq!(
-        lines.get(ci_index + 1).map(|line| line.trim()),
-        Some(hint),
-        "hint must sit directly below ci-wait:\n{expanded}"
-    );
-    let stage_index = lines
-        .iter()
-        .position(|line| line.contains("stage-wait"))
-        .expect("stage-wait row");
-    assert_ne!(
-        lines.get(stage_index + 1).map(|line| line.trim()),
-        Some(hint),
-        "non-forge wait must not get hint:\n{expanded}"
-    );
-    let pr_sub_index = lines
-        .iter()
-        .position(|line| line.contains("team recon#lane"))
-        .expect("pr-sub line");
-    assert_eq!(
-        lines.get(pr_sub_index + 1).map(|line| line.trim()),
-        Some(hint),
-        "hint must sit directly below forge subscription:\n{expanded}"
-    );
-    let sig_sub_index = lines
-        .iter()
-        .position(|line| line.contains("team other#lane"))
-        .expect("sig-sub line");
-    assert_ne!(
-        lines.get(sig_sub_index + 1).map(|line| line.trim()),
-        Some(hint),
-        "signal subscription must not get hint:\n{expanded}"
-    );
-
-    let json = serde_json::to_value(&model.rooms[0]).unwrap();
-    assert!(!json.to_string().contains("room's sidebar"), "{json}");
-
-    let no_room = crate::cli::wake_view::RoomSource {
-        runtime: None,
-        room_open: false,
-        source: None,
+    let expanded_lines: Vec<_> = expanded.lines().collect();
+    let line_after = |needle: &str| {
+        let index = expanded_lines
+            .iter()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("missing `{needle}`:\n{expanded}"));
+        expanded_lines.get(index + 1).copied().unwrap_or("")
     };
-    let wakes = model.rooms[0]
+    assert!(
+        line_after("ci-wait").contains(hint),
+        "ci-wait must carry forge notice:\n{expanded}"
+    );
+    assert!(
+        !line_after("stage-wait").contains(hint),
+        "stage-wait must not carry forge notice:\n{expanded}"
+    );
+    assert!(
+        line_after("team recon#lane").contains(hint),
+        "pr-sub under team recon#lane must carry forge notice:\n{expanded}"
+    );
+    assert!(
+        !line_after("team other#lane").contains(hint),
+        "sig-sub under team other#lane must not carry forge notice:\n{expanded}"
+    );
+
+    let source = crate::cli::wake_view::room_source(&repo);
+    let wake_rows: Vec<_> = model.rooms[0]
         .tasks
         .iter()
         .map(|row| {
@@ -1097,16 +1493,22 @@ fn closed_room_forge_notice_renders_for_wake_ups_under_all_only() {
                 None,
                 None,
                 &[],
-                &no_room,
+                &source,
                 now,
             )
         })
-        .collect::<Vec<_>>();
+        .collect();
     let mut direct = Vec::new();
-    crate::cli::wake_view::write_room(&mut direct, &wakes, None, None, &repo, now, |_| None)
+    crate::cli::wake_view::write_room(&mut direct, &wake_rows, None, None, &repo, now, |_| None)
         .unwrap();
     let direct = anstream::adapter::strip_str(std::str::from_utf8(&direct).unwrap()).to_string();
-    assert!(!direct.contains(hint), "{direct}");
+    assert!(
+        !direct.contains(hint),
+        "direct write_room without notice callback must omit forge notice:\n{direct}"
+    );
+
+    let json = serde_json::to_value(&model.rooms[0]).unwrap();
+    assert!(!json.to_string().contains("room's sidebar"), "{json}");
 
     model.rooms[0].open = true;
     let mut open_out = Vec::new();
@@ -1127,7 +1529,7 @@ fn closed_room_forge_notice_renders_for_wake_ups_under_all_only() {
 
 #[cfg(unix)]
 #[test]
-fn needs_you_and_held_view_for_unreadable_item_direct_to_fix_readability() {
+fn held_view_for_unreadable_item_omits_grant_command_and_list_shows_status_word_only() {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(repo.join(".rimz/workflows/ship")).unwrap();
@@ -1159,25 +1561,19 @@ fn needs_you_and_held_view_for_unreadable_item_direct_to_fix_readability() {
 
     let view = HeldTaskView::from(refusal);
     let view_json = serde_json::to_value(&view).unwrap();
-    assert!(
-        view_json.get("grant_command").is_none(),
-        "unreadable held task must omit grant_command: {view_json}"
-    );
+    assert!(view_json.get("grant_command").is_none(), "{view_json}");
     assert_eq!(
         view_json["remedy"],
         "fix readability, then run `rimz trust grant workflow:ship`"
     );
 
     let now = Timestamp::from_second(1_700_000_000).unwrap();
-    let mut row = TaskRow::rowless("audit".into(), InProgress::Locked(None), None);
-    row.section = Section::NeedsYou;
-    row.state = TaskState::Live;
-    row.in_progress = None;
-    row.attention = Some(Attention::Blocked);
-    row.reason = "blocked · reaches workflow:ship unreadable".into();
-    row.head = "every hour".into();
+    let mut row = task_row(
+        "audit",
+        TaskKind::Routine,
+        Status::NeedsTrust("blocked · reaches workflow:ship unreadable".into()),
+    );
     row.task = Some(task);
-
     let model = ListModel {
         rooms: vec![Room {
             root: repo.clone(),
@@ -1191,23 +1587,11 @@ fn needs_you_and_held_view_for_unreadable_item_direct_to_fix_readability() {
         now,
         warnings: Vec::new(),
         timer_active: false,
+        theme: rimz::config::ThemeConfig::default(),
     };
-    let mut out = Vec::new();
-    text::write(
-        &mut out,
-        &model,
-        &[&model.rooms[0]],
-        false,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
-    let rendered = anstream::adapter::strip_str(std::str::from_utf8(&out).unwrap()).to_string();
-    assert!(
-        rendered.contains("→ fix readability, then run `rimz trust grant workflow:ship`"),
-        "unreadable blocked task must not emit a bare grant hint:\n{rendered}"
-    );
+    let (_, plain) = render_room(&model, false, None);
+    assert!(plain.contains("⊘ needs trust"), "{plain}");
+    assert!(!plain.contains("→ "), "{plain}");
 }
 
 #[test]

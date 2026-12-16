@@ -122,7 +122,7 @@ enum LoopSubcmd {
 
 #[derive(Debug, Args)]
 struct ListArgs {
-    /// Show every known room and unfold older one-offs and wake-ups.
+    /// Show every known room and expand fired one-offs and wake-ups.
     #[arg(long)]
     all: bool,
     /// Print structured, uncollapsed task rows.
@@ -728,4 +728,94 @@ fn pause_until_text(until: Timestamp, now: Timestamp) -> String {
         ui::rel_until(until, now),
         local.strftime("%a %H:%M")
     )
+}
+
+pub(super) struct StatusCell {
+    pub(super) glyph: String,
+    pub(super) word: &'static str,
+    pub(super) style: anstyle::Style,
+}
+
+impl StatusCell {
+    pub(super) fn text(&self) -> String {
+        format!("{} {}", self.glyph, self.word)
+    }
+
+    pub(super) fn cell(&self) -> ui::Cell {
+        ui::cell(self.text()).fg(self.style)
+    }
+}
+
+impl std::fmt::Display for StatusCell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}{} {}{}",
+            self.style.render(),
+            self.glyph,
+            self.word,
+            self.style.render_reset()
+        )
+    }
+}
+
+pub(super) fn status_cell(
+    status: &schedule::attention::Status,
+    theme: &rimz::config::ThemeConfig,
+) -> StatusCell {
+    use rimz::config::GlyphRole;
+    use schedule::attention::Status;
+    use ui::status::{StateRole, role};
+
+    let style = role(ui::status::loop_task(status));
+    let (glyph, word) = match status {
+        Status::Ok => (ui::verdict(StateRole::Success).0.to_owned(), "ok"),
+        Status::Running => (ui::verdict(StateRole::Working).0.to_owned(), "running"),
+        Status::Paused { .. } => (ui::run_mark(StateRole::Waiting).0.to_owned(), "paused"),
+        Status::Off | Status::NotEnabled => (ui::run_mark(StateRole::Waiting).0.to_owned(), "off"),
+        Status::Waiting => (ui::run_mark(StateRole::Waiting).0.to_owned(), "waiting"),
+        Status::Late { .. } => (ui::verdict(StateRole::Waiting).0.to_owned(), "late"),
+        Status::Asking(_) => (ui::verdict(StateRole::Waiting).0.to_owned(), "asking"),
+        Status::NeedsTrust(_) => (
+            rimz::theme::theme_glyphs(theme)(GlyphRole::WorkflowHeld),
+            "needs trust",
+        ),
+        Status::NeedsFix(_) => (
+            rimz::theme::theme_glyphs(theme)(GlyphRole::WorkflowHeld),
+            "needs fix",
+        ),
+        Status::NoRoom(_) => (
+            rimz::theme::theme_glyphs(theme)(GlyphRole::WorkflowHeld),
+            "no room",
+        ),
+        Status::Failing(_) => (ui::verdict(StateRole::Failed).0.to_owned(), "failing"),
+        Status::Disabled { .. } => (ui::verdict(StateRole::Failed).0.to_owned(), "disabled"),
+        Status::Invalid(_) => (ui::verdict(StateRole::Failed).0.to_owned(), "invalid"),
+        Status::CheckoutGone(_) => (ui::verdict(StateRole::Failed).0.to_owned(), "checkout gone"),
+        Status::Lost(_) => (ui::verdict(StateRole::Failed).0.to_owned(), "lost"),
+        Status::PrClosed(_) => (ui::verdict(StateRole::Failed).0.to_owned(), "PR closed"),
+        Status::NoForge(_) => (ui::verdict(StateRole::Failed).0.to_owned(), "no forge"),
+    };
+    StatusCell { glyph, word, style }
+}
+
+pub(super) fn list_width_for_stdout() -> Option<usize> {
+    let tty = std::io::stdout().is_terminal();
+    list_width(
+        tty,
+        tty.then(|| ui::terminal_columns(100)),
+        (!tty).then(ui::columns_env).flatten(),
+    )
+}
+
+pub(super) fn list_width(
+    stdout_is_tty: bool,
+    probed: Option<usize>,
+    columns_env: Option<usize>,
+) -> Option<usize> {
+    if stdout_is_tty {
+        Some(probed.unwrap_or(100))
+    } else {
+        columns_env
+    }
 }

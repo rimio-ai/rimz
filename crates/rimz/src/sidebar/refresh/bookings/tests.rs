@@ -72,6 +72,7 @@ fn reading() -> TaskReading {
         resets: BTreeMap::new(),
         attention: None,
         status: attention::Status::Ok,
+        open_status: None,
         fired: false,
         blocking: None,
         unmet: Vec::new(),

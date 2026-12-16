@@ -321,6 +321,27 @@ fn a_strict_row_refusal_stands_alone_in_each_of_the_three_stores() {
         String::from_utf8_lossy(&list.stderr)
     );
     assert!(list.status.success(), "{text}");
+    for name in [
+        "old-machine",
+        "old-project",
+        "old-instance",
+        "every-machine",
+        "every-project",
+        "every-instance",
+        "signal-machine",
+        "signal-project",
+        "signal-instance",
+        "fresh-machine",
+        "fresh-project",
+        "fresh-instance",
+    ] {
+        assert!(
+            text.lines().any(|line| {
+                line.starts_with("✗ invalid") && line.contains(name) && line.contains("refused row")
+            }),
+            "{name}: {text}"
+        );
+    }
     let machine_advice = "delete the task and re-add it with `rimz loop add`";
     let repo_advice =
         "edit the task in `.rimz/config.toml`, or rewrite it with `rimz loop add --project`";
@@ -329,16 +350,15 @@ fn a_strict_row_refusal_stands_alone_in_each_of_the_three_stores() {
         ("old-project", repo_advice),
         ("old-instance", machine_advice),
     ] {
+        let shown = loop_ok(&env, &["loop", "show", name]);
         assert!(
-            text.lines().any(|line| {
+            shown.lines().any(|line| {
                 line.contains(&format!("loop task `{name}` is not a row this RimZ takes"))
                     && line.contains(advice)
             }),
-            "{name}: {text}"
+            "{name}: {shown}"
         );
     }
-    // A row on `every`, or on `signal` outside a team binding, is refused alone, and the
-    // refusal names the trigger that takes its place.
     for (store, advice) in [
         ("machine", machine_advice),
         ("project", repo_advice),
@@ -361,11 +381,12 @@ fn a_strict_row_refusal_stands_alone_in_each_of_the_three_stores() {
             ),
         ] {
             let name = format!("{trigger}-{store}");
+            let shown = loop_ok(&env, &["loop", "show", &name]);
             assert!(
-                text.contains(&format!(
+                shown.contains(&format!(
                     "loop task `{name}` is not a row this RimZ takes ({detail}); {advice}"
                 )),
-                "{name}: {text}"
+                "{name}: {shown}"
             );
         }
     }
@@ -463,7 +484,13 @@ fn a_mistyped_project_row_refuses_alone_beside_trust_and_its_siblings() {
     );
     assert!(list.status.success(), "{text}");
     assert!(text.contains("shared"), "{text}");
-    assert!(text.contains("loop task `typo`"), "{text}");
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("✗ invalid") && line.contains("typo")),
+        "{text}"
+    );
+    let shown = loop_ok(&env, &["loop", "show", "typo"]);
+    assert!(shown.contains("loop task `typo`"), "{shown}");
     loop_ok(&env, &["loop", "enable", "shared"]);
     assert_eq!(
         run_and_report(&env, "shared").result,
@@ -495,10 +522,19 @@ fn a_stored_fresh_worktree_row_refuses_alone_beside_its_neighbour() {
     );
     assert!(list.status.success(), "{text}");
     assert!(
-        text.contains(
-            "loop task `nightly` is not a row this RimZ takes (unknown field `fresh-worktree`"
-        ) && text.contains("delete the task and re-add it with `rimz loop add`"),
+        text.lines().any(|line| {
+            line.starts_with("✗ invalid")
+                && line.contains("nightly")
+                && line.contains("refused row")
+        }),
         "{text}"
+    );
+    let shown = loop_ok(&env, &["loop", "show", "nightly"]);
+    assert!(
+        shown.contains(
+            "loop task `nightly` is not a row this RimZ takes (unknown field `fresh-worktree`"
+        ) && shown.contains("delete the task and re-add it with `rimz loop add`"),
+        "{shown}"
     );
     assert!(text.contains("good"), "{text}");
     assert_eq!(
@@ -531,22 +567,31 @@ fn clock_rows_outside_fire_at_every_and_cron_list_as_invalid_beside_a_valid_row(
         String::from_utf8_lossy(&list.stderr)
     );
     assert!(list.status.success(), "{text}");
+    for name in ["morning", "weekdays"] {
+        assert!(
+            text.lines().any(|line| {
+                line.starts_with("✗ invalid") && line.contains(name) && line.contains("refused row")
+            }),
+            "{name}: {text}"
+        );
+    }
+    let shown_morning = loop_ok(&env, &["loop", "show", "morning"]);
     assert!(
-        text.contains("loop task `morning` is not a row this RimZ takes (unknown field `at`"),
-        "{text}"
+        shown_morning
+            .contains("loop task `morning` is not a row this RimZ takes (unknown field `at`"),
+        "{shown_morning}"
+    );
+    let shown_weekdays = loop_ok(&env, &["loop", "show", "weekdays"]);
+    assert!(
+        shown_weekdays.contains(
+            "invalid: loop task `weekdays` is not a row this RimZ takes (a task no longer \
+             fires on `every`"
+        ),
+        "{shown_weekdays}"
     );
     assert!(
         text.lines()
-            .any(|line| line.trim_start().starts_with("weekdays")
-                && line.contains(
-                    "invalid: loop task `weekdays` is not a row this RimZ takes (a task no longer \
-                     fires on `every`"
-                )),
-        "{text}"
-    );
-    assert!(
-        text.lines()
-            .any(|line| line.trim_start().starts_with("good") && !line.contains("invalid")),
+            .any(|line| line.starts_with("✓ ok") && line.contains("good")),
         "{text}"
     );
     assert_eq!(

@@ -228,6 +228,29 @@ pub(crate) fn provider(status: ProviderStatus) -> anstyle::Style {
     }
 }
 
+pub(crate) fn loop_task(status: &rimz::harness::schedule::attention::Status) -> StateRole {
+    use rimz::harness::schedule::attention::Status;
+    match status {
+        Status::Ok => StateRole::Success,
+        Status::Running => StateRole::Working,
+        Status::Paused { .. } | Status::Off | Status::NotEnabled | Status::Waiting => {
+            StateRole::Neutral
+        }
+        Status::Late { .. }
+        | Status::Asking(_)
+        | Status::NeedsTrust(_)
+        | Status::NeedsFix(_)
+        | Status::NoRoom(_) => StateRole::Waiting,
+        Status::Failing(_)
+        | Status::Disabled { .. }
+        | Status::Invalid(_)
+        | Status::CheckoutGone(_)
+        | Status::Lost(_)
+        | Status::PrClosed(_)
+        | Status::NoForge(_) => StateRole::Failed,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
