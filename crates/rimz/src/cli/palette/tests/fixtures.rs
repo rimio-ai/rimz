@@ -2109,6 +2109,7 @@ fn agent_card(
         registered_at: None,
         context_percent: None,
         resumable: true,
+        plan_ask_id: None,
     }
 }
 
@@ -2305,6 +2306,7 @@ fn room16() -> Vec<Candidate> {
             registered_at: None,
             context_percent: None,
             resumable: false,
+            plan_ask_id: None,
         },
     ]
 }

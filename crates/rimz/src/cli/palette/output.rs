@@ -71,6 +71,7 @@ pub(super) enum OutputStatus {
     CouldNotStart {
         error: String,
     },
+    Static,
 }
 
 impl OutputStatus {
@@ -78,8 +79,12 @@ impl OutputStatus {
         matches!(self, Self::Running { .. })
     }
 
+    pub(super) const fn is_static(&self) -> bool {
+        matches!(self, Self::Static)
+    }
+
     pub(super) const fn is_exited(&self) -> bool {
-        !self.is_running()
+        !self.is_running() && !self.is_static()
     }
 
     pub(super) const fn is_failed(&self) -> bool {
@@ -168,6 +173,20 @@ impl OutputViewState {
             last_viewport_width: 98,
             last_viewport_height: 20,
         }
+    }
+
+    pub(super) fn static_text(
+        origin: OutputOrigin,
+        command_path: String,
+        lines: Vec<String>,
+    ) -> Self {
+        let mut view = Self::starting(origin, command_path, Vec::new(), false, false);
+        view.lines = lines
+            .iter()
+            .map(|line| sanitize_output_line(line))
+            .collect();
+        view.status = OutputStatus::Static;
+        view
     }
 
     pub(super) fn can_open_form(&self) -> bool {
@@ -1299,6 +1318,9 @@ fn build_input_status_spans(
         OutputStatus::CouldNotStart { .. } => {
             vec![("✗ could not start".to_owned(), theme.alarm())]
         }
+        OutputStatus::Static => count_prefix
+            .map(|prefix| vec![(prefix.trim_end().to_owned(), theme.muted())])
+            .unwrap_or_default(),
     }
 }
 

@@ -892,7 +892,9 @@ pub(super) fn for_fit_order(
                 && item.for_label.is_some()
                 && !matches!(
                     item.invoke,
-                    CardActionInvoke::SeedNew(_) | CardActionInvoke::Muted(_)
+                    CardActionInvoke::SeedNew(_)
+                        | CardActionInvoke::ShowAskPlan { .. }
+                        | CardActionInvoke::Muted(_)
                 )
         })
         .collect();
@@ -1045,7 +1047,9 @@ fn target_action_catalog_path(kind: TargetActionKind) -> Option<&'static [&'stat
         TargetActionKind::Stop => Some(&["agents", "stop"]),
         TargetActionKind::PaneCapture => Some(&["pane", "capture"]),
         TargetActionKind::Reopen => Some(&["agents", "resume"]),
-        TargetActionKind::Continue | TargetActionKind::NewAgentHere => None,
+        TargetActionKind::Continue | TargetActionKind::NewAgentHere | TargetActionKind::AskPlan => {
+            None
+        }
     }
 }
 
@@ -1281,7 +1285,9 @@ pub(super) fn build_command_entries(
                         ),
                     ));
                 }
-                CardActionInvoke::SeedNew(_) | CardActionInvoke::Muted(_) => {}
+                CardActionInvoke::SeedNew(_)
+                | CardActionInvoke::ShowAskPlan { .. }
+                | CardActionInvoke::Muted(_) => {}
             }
         }
     }

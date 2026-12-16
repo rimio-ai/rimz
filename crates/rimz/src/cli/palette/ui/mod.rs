@@ -1660,6 +1660,21 @@ fn footer_hints(
                 hint("w", "wrap"),
             ]);
         }
+        if output.status.is_static() {
+            if output.wrap {
+                return one(vec![
+                    hint("esc", "back"),
+                    hint("/", "find"),
+                    hint("w", "no wrap"),
+                ]);
+            }
+            return one(vec![
+                hint("esc", "back"),
+                hint("/", "find"),
+                hint("w", "wrap"),
+                hint("← →", "scroll"),
+            ]);
+        }
         if output.status.is_failed() && output.can_open_form() {
             if output.wrap {
                 return (

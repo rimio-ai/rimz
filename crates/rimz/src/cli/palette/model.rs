@@ -15,14 +15,14 @@ use rimz::address::{
     AddressContext, ChannelOrigin, addressable_agents, agent_handle, resolve_many,
 };
 use rimz::agents::{
-    AgentState, AgentStatus, CompactRequest, ModelCatalog, ParkDemotion, find_definition,
+    AgentState, AgentStatus, AskKind, CompactRequest, ModelCatalog, ParkDemotion, find_definition,
     single_line_description,
 };
 use rimz::config::keys::RoomKeymap;
 use rimz::config::quick::{CurrentValue, QuickSetting};
 use rimz::config::tiers::ModelTier;
 use rimz::config::{AnimationRole, CombinationKey, MachineConfig};
-use rimz::ids::{MuxName, PaneId};
+use rimz::ids::{AskId, MuxName, PaneId};
 use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
 use rimz::store::snapshot::{
     AgentCard, CardDescription, InboxKey, InboxTier, NeedsYou, NeedsYouAsk, PrStack, ProcessCard,
@@ -505,6 +505,7 @@ pub(super) struct Candidate {
     pub(super) inbox_key: InboxKey,
     pub(super) ask_kind: Option<NeedsYouAsk>,
     pub(super) ask_detail: Option<String>,
+    pub(super) plan_ask_id: Option<AskId>,
     pub(super) extra_asks: usize,
     pub(super) error_or_pause_reason: Option<String>,
     pub(super) unloaded: bool,
@@ -1583,6 +1584,7 @@ fn row_card(
         row_description,
         ask_kind,
         ask_detail,
+        plan_ask_id,
         extra_asks,
         error_or_pause_reason,
         unloaded,
@@ -1621,9 +1623,18 @@ fn row_card(
                     | AgentStatus::Sleeping => RowAgeClock::Activity(row.last_activity),
                 }
             };
-            let row_desc = card
-                .open_ask()
-                .and_then(single_line_description)
+            let plan_excerpt = (eff == AgentStatus::Waiting)
+                .then(|| card.plan_excerpt())
+                .flatten();
+            let plan_ask_id = plan_excerpt.and_then(|_| {
+                agent_state
+                    .and_then(|state| state.open_ask.as_ref())
+                    .filter(|ask| ask.kind == AskKind::PlanApproval)
+                    .map(|ask| ask.id.clone())
+            });
+            let row_desc = plan_excerpt
+                .map(str::to_owned)
+                .or_else(|| card.open_ask().and_then(single_line_description))
                 .or_else(|| {
                     needs
                         .as_ref()
@@ -1640,7 +1651,9 @@ fn row_card(
                 .unwrap_or_else(|| description_text.clone());
             let ask_kind = needs.as_ref().and_then(|n| n.ask.clone());
             let ask_detail = if eff == AgentStatus::Waiting {
-                non_empty_trimmed(card.open_ask())
+                plan_excerpt
+                    .map(str::to_owned)
+                    .or_else(|| non_empty_trimmed(card.open_ask()))
                     .or_else(|| non_empty_trimmed(needs.as_ref().and_then(|n| n.reason.as_deref())))
                     .or_else(|| card.delegated_wait.as_ref().map(|wait| wait.label()))
             } else {
@@ -1727,6 +1740,7 @@ fn row_card(
                 row_desc,
                 ask_kind,
                 ask_detail,
+                plan_ask_id,
                 extra_asks,
                 error_or_pause_reason,
                 card.unloaded,
@@ -1743,6 +1757,7 @@ fn row_card(
             },
             RowAgeClock::None,
             description_text.clone(),
+            None,
             None,
             None,
             0,
@@ -1808,6 +1823,7 @@ fn row_card(
         inbox_key: key,
         ask_kind,
         ask_detail,
+        plan_ask_id,
         extra_asks,
         error_or_pause_reason,
         unloaded,
@@ -1932,11 +1948,25 @@ fn child_card(
         .or(child.first_prompt.as_deref())
         .and_then(single_line_description)
         .unwrap_or_default();
-    let row_description = needs
-        .as_ref()
-        .filter(|n| n.status.is_actionable())
-        .and_then(|n| n.reason.as_deref())
-        .and_then(single_line_description)
+    let plan_ask = (eff == AgentStatus::Waiting)
+        .then(|| {
+            state
+                .filter(|a| a.is_awaiting_input() && a.raised_ask.is_none())
+                .and_then(|a| a.open_ask.as_ref())
+                .filter(|ask| ask.kind == AskKind::PlanApproval && ask.plan_excerpt.is_some())
+        })
+        .flatten();
+    let plan_excerpt = plan_ask.and_then(|ask| ask.plan_excerpt.as_deref());
+    let plan_ask_id = plan_ask.map(|ask| ask.id.clone());
+    let row_description = plan_excerpt
+        .map(str::to_owned)
+        .or_else(|| {
+            needs
+                .as_ref()
+                .filter(|n| n.status.is_actionable())
+                .and_then(|n| n.reason.as_deref())
+                .and_then(single_line_description)
+        })
         .or_else(|| {
             child
                 .turn_error_label
@@ -1945,9 +1975,13 @@ fn child_card(
         })
         .unwrap_or_else(|| description_text.clone());
     let ask_kind = needs.as_ref().and_then(|n| n.ask.clone());
-    let ask_detail = (eff == AgentStatus::Waiting)
-        .then(|| non_empty_trimmed(needs.as_ref().and_then(|n| n.reason.as_deref())))
-        .flatten();
+    let ask_detail = if eff == AgentStatus::Waiting {
+        plan_excerpt
+            .map(str::to_owned)
+            .or_else(|| non_empty_trimmed(needs.as_ref().and_then(|n| n.reason.as_deref())))
+    } else {
+        None
+    };
     let extra_asks = if eff == AgentStatus::Waiting {
         state.map_or(0, |a| {
             a.open_ask.as_ref().map_or(0, |ask| ask.extra_questions) + a.queued_asks.len()
@@ -2014,6 +2048,7 @@ fn child_card(
         inbox_key: key,
         ask_kind,
         ask_detail,
+        plan_ask_id,
         extra_asks,
         error_or_pause_reason,
         unloaded: false,
@@ -2202,6 +2237,10 @@ pub(super) enum KeyOutcome {
     Close,
     Activate,
     OpenPlan,
+    ShowAskPlan {
+        agent_id: String,
+        ask_id: AskId,
+    },
     OpenExternalEditor,
     AnswerLaunch(bool),
     ResumeLaunch(Box<PendingLaunch>),
@@ -4323,9 +4362,8 @@ impl PaletteState {
         self.takeover = Some(BodyTakeover::Output(Box::new(view)));
     }
 
-    pub(super) fn open_output_view_from_actions(&mut self, args: Vec<String>) {
-        let command_path = command_path_for_args(&args);
-        let origin = match self.takeover.take() {
+    fn take_card_actions_origin(&mut self) -> OutputOrigin {
+        match self.takeover.take() {
             Some(BodyTakeover::CardActions(actions)) => OutputOrigin::CardActions(actions),
             other => {
                 self.takeover = other;
@@ -4334,14 +4372,33 @@ impl PaletteState {
                     form_args: Vec::new(),
                 }
             }
-        };
+        }
+    }
+
+    pub(super) fn open_output_view_from_actions(&mut self, args: Vec<String>) {
+        let command_path = command_path_for_args(&args);
+        let origin = self.take_card_actions_origin();
         let view = OutputViewState::starting(origin, command_path, args, false, false);
+        self.clear_notice();
+        self.takeover = Some(BodyTakeover::Output(Box::new(view)));
+    }
+
+    pub(super) fn open_static_output_from_actions(
+        &mut self,
+        command_path: String,
+        lines: Vec<String>,
+    ) {
+        let origin = self.take_card_actions_origin();
+        let view = OutputViewState::static_text(origin, command_path, lines);
         self.clear_notice();
         self.takeover = Some(BodyTakeover::Output(Box::new(view)));
     }
 
     pub(super) fn restart_output_view(&mut self) -> Option<(Vec<String>, bool)> {
         let view = self.output_view_mut()?;
+        if view.status.is_static() {
+            return None;
+        }
         view.restart();
         Some((view.args.clone(), view.records_history))
     }
@@ -8553,6 +8610,9 @@ impl PaletteState {
                 Some(KeyOutcome::ResumeLaunch(Box::new(pending)))
             }
             CardActionInvoke::RunAction(_) => Some(KeyOutcome::Activate),
+            CardActionInvoke::ShowAskPlan { agent_id, ask_id } => {
+                Some(KeyOutcome::ShowAskPlan { agent_id, ask_id })
+            }
             CardActionInvoke::Muted(text) => {
                 self.set_row_notice(Notice {
                     tone: NoticeTone::Alarm,
@@ -11118,6 +11178,14 @@ impl PaletteState {
             };
         }
         if let Some(view) = self.output_view() {
+            if view.status.is_static() {
+                return FooterCommand {
+                    text: "full plan from transcript".to_owned(),
+                    prompt: None,
+                    muted_suffix: None,
+                    enabled: false,
+                };
+            }
             return FooterCommand {
                 text: format!("$ {}", command_line(&view.args)),
                 prompt: None,

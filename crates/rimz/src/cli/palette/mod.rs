@@ -41,7 +41,7 @@ use rimz::StatePaths;
 use rimz::agents::ModelCatalog;
 use rimz::agents::login::RoomLoginSet;
 use rimz::config::{MachineConfig, ThemeConfig, ThemeMode};
-use rimz::ids::{MuxClientId, MuxName, PaneId};
+use rimz::ids::{AskId, MuxClientId, MuxName, PaneId};
 use rimz::launcher::answer_channel::LAUNCH_ANSWERS_ENV;
 use rimz::mux::{ClientFocusOptions, ClientView, PopupOutcome, PopupRequest};
 use rimz::sidebar::consumer::{PublishedSnapshotReader, published_frame_exists};
@@ -1760,6 +1760,19 @@ fn run_terminal(
                     driver.mark_dirty(true);
                 }
             }
+            KeyOutcome::ShowAskPlan { agent_id, ask_id } => {
+                if let Some(running) = running_output.take() {
+                    running.cancel_and_drain();
+                }
+                let lines = load_ask_plan_lines(
+                    ctx.store.paths(),
+                    last_snapshot.as_deref(),
+                    &agent_id,
+                    &ask_id,
+                );
+                state.open_static_output_from_actions("plan".to_owned(), lines);
+                driver.mark_dirty(true);
+            }
             KeyOutcome::Activate => {
                 let command_exec = if state.mode() == Mode::Commands && state.takeover().is_none() {
                     state.selected_command_exec().map(|exec| {
@@ -2499,6 +2512,30 @@ fn run_terminal_handoff(
     )?;
     *terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     Ok(false)
+}
+
+fn load_ask_plan_lines(
+    paths: &StatePaths,
+    snapshot: Option<&SidebarSnapshot>,
+    agent_id: &str,
+    ask_id: &AskId,
+) -> Vec<String> {
+    let lines = snapshot
+        .and_then(|snap| {
+            snap.agents.iter().find(|agent| {
+                agent.agent_id == agent_id
+                    && agent.open_ask.as_ref().is_some_and(|ask| &ask.id == ask_id)
+            })
+        })
+        .and_then(|agent| {
+            rimz::agents::read_open_ask(paths, agent, Some(ask_id))
+                .ok()
+                .flatten()
+        })
+        .and_then(|detail| detail.plan_body().map(str::to_owned))
+        .map(|body| body.lines().map(str::to_owned).collect::<Vec<_>>())
+        .filter(|lines| !lines.is_empty());
+    lines.unwrap_or_else(|| vec!["plan text not available".to_owned()])
 }
 
 fn run_focus_child(ctx: &Ctx, mux: MuxName, action: &Action) -> ChildOutcome {
