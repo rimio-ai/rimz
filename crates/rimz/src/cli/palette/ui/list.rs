@@ -1238,7 +1238,11 @@ fn render_command_picker_list(
                 } else {
                     let col_w = label_col_w.max(UnicodeWidthStr::width(opt.label.as_str()).min(18));
                     let show_help = !opt.right.is_empty() && col_w + 4 < row_w;
-                    let left_w = if show_help { col_w } else { row_w };
+                    let left_w = if show_help || (opt.reserve_right_slot && col_w + 4 < row_w) {
+                        col_w
+                    } else {
+                        row_w
+                    };
                     put_truncated(buf, content_x, y, left_w, &opt.label, primary_style);
                     if show_help {
                         let hx = content_x + (col_w + 2) as u16;

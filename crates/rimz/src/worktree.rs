@@ -459,6 +459,53 @@ pub enum LandedVerdict {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorktreeStateWord {
+    pub landed: LandedVerdict,
+    pub dirty: bool,
+    pub external: bool,
+}
+
+impl WorktreeStateWord {
+    pub fn from_inspected(entry: &InspectedWorktree) -> Self {
+        Self {
+            landed: entry.state.status.landed,
+            dirty: entry.state.status.dirty(),
+            external: entry.managed.marker.external.is_some(),
+        }
+    }
+
+    pub const fn base_word(self) -> &'static str {
+        match self.landed {
+            LandedVerdict::Landed => "landed",
+            LandedVerdict::Unlanded => "unlanded",
+            LandedVerdict::Unknown => "unknown",
+        }
+    }
+
+    pub fn suffixes(self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.dirty {
+            out.push("· dirty");
+        }
+        if self.external {
+            out.push("· external");
+        }
+        out
+    }
+}
+
+impl std::fmt::Display for WorktreeStateWord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.base_word())?;
+        for suffix in self.suffixes() {
+            f.write_str(" ")?;
+            f.write_str(suffix)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Holders {
     pub agents: Vec<String>,

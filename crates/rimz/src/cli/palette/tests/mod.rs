@@ -36247,17 +36247,94 @@ fn commands_worktree_picker_computes_room_meta_filters_worktree_backed_and_shows
             help: Some("feat/landed".to_owned()),
             hidden: false,
         },
+        crate::cli::complete::Candidate {
+            value: "idle-tree".to_owned(),
+            help: Some("feat/idle".to_owned()),
+            hidden: false,
+        },
     ]));
+    let (_, _, picker_pending) = state.resolve_command_view(&state.entries());
+    let pending_rows = picker_pending
+        .expect("worktree picker pending verdicts")
+        .rows;
+    assert_eq!(
+        pending_rows
+            .iter()
+            .find(|r| r.value == "feat-landed")
+            .expect("feat-landed row")
+            .right,
+        "@coder",
+        "worktree slot must show room holders immediately while omitting the state word before verdicts arrive"
+    );
+    assert_eq!(
+        pending_rows
+            .iter()
+            .find(|r| r.value == "idle-tree")
+            .expect("idle-tree row")
+            .right,
+        "",
+        "idle worktree with no room group must stay blank before verdicts arrive"
+    );
+
+    let mut verdicts = std::collections::BTreeMap::new();
+    verdicts.insert(
+        "feat-landed".to_owned(),
+        rimz::worktree::WorktreeStateWord {
+            landed: rimz::worktree::LandedVerdict::Landed,
+            dirty: false,
+            external: false,
+        },
+    );
+    verdicts.insert(
+        "idle-tree".to_owned(),
+        rimz::worktree::WorktreeStateWord {
+            landed: rimz::worktree::LandedVerdict::Landed,
+            dirty: true,
+            external: false,
+        },
+    );
+    state.set_worktree_verdicts(verdicts);
     let (_, _, picker_ready) = state.resolve_command_view(&state.entries());
-    let row = picker_ready
-        .expect("worktree picker ready")
+    let ready_rows = picker_ready.expect("worktree picker ready").rows;
+    assert_eq!(
+        ready_rows
+            .iter()
+            .find(|r| r.value == "feat-landed")
+            .expect("feat-landed row")
+            .right,
+        "landed · @coder",
+        "worktree right metadata must combine verdict state word with room holders"
+    );
+    assert_eq!(
+        ready_rows
+            .iter()
+            .find(|r| r.value == "idle-tree")
+            .expect("idle-tree row")
+            .right,
+        "landed · dirty",
+        "idle worktree with no room group must show its verdict state word"
+    );
+
+    let mut override_verdicts = std::collections::BTreeMap::new();
+    override_verdicts.insert(
+        "feat-landed".to_owned(),
+        rimz::worktree::WorktreeStateWord {
+            landed: rimz::worktree::LandedVerdict::Unlanded,
+            dirty: true,
+            external: false,
+        },
+    );
+    state.set_worktree_verdicts(override_verdicts);
+    let (_, _, picker_override) = state.resolve_command_view(&state.entries());
+    let override_row = picker_override
+        .expect("worktree picker override")
         .rows
         .into_iter()
         .find(|r| r.value == "feat-landed")
         .expect("feat-landed row");
     assert_eq!(
-        row.right, "landed · @coder",
-        "worktree right metadata must come from room groups/cards, not raw branch help"
+        override_row.right, "unlanded · dirty · @coder",
+        "verdict must override room group landed_glyph"
     );
 
     state.set_query(">worktree new".to_owned());
@@ -36282,6 +36359,429 @@ fn commands_worktree_picker_computes_room_meta_filters_worktree_backed_and_shows
     assert_eq!(
         picker_new_empty.heading_right.as_deref(),
         Some("no worktrees")
+    );
+}
+
+#[test]
+fn worktree_picker_verdicts_match_list_words_and_preserve_layout_selection_and_scroll() {
+    use rimz::worktree::{
+        ConfirmedBy, ExternalCheckout, Holders, InspectedWorktree, LandedVerdict, ManagedWorktree,
+        WorktreeMarker, WorktreeState, WorktreeStateWord, WorktreeStatus,
+    };
+
+    let make_inspected =
+        |name: &str, landed: LandedVerdict, changed_files: u32, external: bool| InspectedWorktree {
+            managed: ManagedWorktree {
+                marker: WorktreeMarker {
+                    version: 4,
+                    name: name.to_owned(),
+                    branch: format!("feat/{name}"),
+                    base_branch: Some("main".to_owned()),
+                    from_pr: None,
+                    base_ref: "abc123".to_owned(),
+                    repo_root: std::path::PathBuf::from("/repo"),
+                    worktree_path: std::path::PathBuf::from(format!("/repo-worktrees/{name}")),
+                    created_at: jiff::Timestamp::now(),
+                    loop_fire: None,
+                    external: external.then_some(ExternalCheckout {
+                        confirmed_by: ConfirmedBy::Prompt,
+                        agent: None,
+                    }),
+                    pr_head: None,
+                },
+                path: std::path::PathBuf::from(format!("/repo-worktrees/{name}")),
+                branch: Some(format!("feat/{name}")),
+            },
+            state: WorktreeState {
+                status: WorktreeStatus {
+                    changed_files,
+                    ahead: None,
+                    landed,
+                    target: None,
+                },
+                holders: Holders::default(),
+            },
+        };
+
+    let mut trees = vec![
+        make_inspected("wt-landed", LandedVerdict::Landed, 0, false),
+        make_inspected("wt-unlanded", LandedVerdict::Unlanded, 0, false),
+        make_inspected("wt-unknown", LandedVerdict::Unknown, 0, false),
+        make_inspected("wt-dirty", LandedVerdict::Landed, 2, false),
+        make_inspected("wt-external", LandedVerdict::Unlanded, 0, true),
+        make_inspected(
+            "very-long-worktree-name-exceeding-18",
+            LandedVerdict::Unknown,
+            1,
+            true,
+        ),
+    ];
+    for idx in 1..=26 {
+        trees.push(make_inspected(
+            &format!("scroll-{idx:02}"),
+            LandedVerdict::Landed,
+            1,
+            false,
+        ));
+    }
+
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    assert_eq!(state.take_pending_worktree_verdicts(), None);
+
+    state.set_query(">worktree merge".to_owned());
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let (req_id, _) = state
+        .take_pending_command_completer()
+        .expect("pending worktree completer");
+    assert_eq!(
+        state.take_pending_worktree_verdicts(),
+        Some(req_id),
+        "opening worktree picker must enqueue background verdicts with matching request id"
+    );
+
+    let candidates: Vec<crate::cli::complete::Candidate> = trees
+        .iter()
+        .map(|entry| crate::cli::complete::Candidate {
+            value: entry.managed.marker.name.clone(),
+            help: entry.managed.branch.clone(),
+            hidden: false,
+        })
+        .collect();
+    assert!(
+        state.apply_command_completer_result(super::command_form::CommandCompleterResult {
+            request_id: req_id,
+            outcome: Ok(candidates),
+        })
+    );
+
+    let before_top_s = fixtures::render_state_buffer(&mut state, 60, 16, true);
+    let before_top_l = fixtures::render_state_buffer(&mut state, 100, 30, true);
+
+    for _ in 0..27 {
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    }
+    let mut state_s = state.clone();
+    let before_scroll_s_buf = fixtures::render_state_buffer(&mut state_s, 60, 16, true);
+    let before_scroll_s = state_s.command_field().map(|f| f.scroll);
+    assert!(
+        before_scroll_s.unwrap_or(0) > 0,
+        "moving to row 27 at 60x16 must scroll the picker before verdicts land"
+    );
+    let before_scroll_l_buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let before_selected = state.command_field().and_then(|f| f.selected.clone());
+    let before_scroll_l = state.command_field().map(|f| f.scroll);
+    assert!(
+        before_scroll_l.unwrap_or(0) > 0,
+        "moving to row 27 at 100x30 must scroll the picker before verdicts land"
+    );
+
+    let verdicts: std::collections::BTreeMap<String, WorktreeStateWord> = trees
+        .iter()
+        .map(|entry| {
+            (
+                entry.managed.marker.name.clone(),
+                WorktreeStateWord::from_inspected(entry),
+            )
+        })
+        .collect();
+    assert!(
+        !state.apply_worktree_verdicts(super::command_form::WorktreeVerdictResult {
+            request_id: req_id + 99,
+            outcome: Ok(verdicts.clone()),
+        }),
+        "stale verdict request id must be ignored"
+    );
+    assert!(
+        state.apply_worktree_verdicts(super::command_form::WorktreeVerdictResult {
+            request_id: req_id,
+            outcome: Ok(verdicts.clone()),
+        })
+    );
+    assert!(
+        state_s.apply_worktree_verdicts(super::command_form::WorktreeVerdictResult {
+            request_id: req_id,
+            outcome: Ok(verdicts.clone()),
+        })
+    );
+    assert_eq!(
+        state.command_field().and_then(|f| f.selected.clone()),
+        before_selected,
+        "verdict arrival must preserve selection"
+    );
+    assert_eq!(
+        state.command_field().map(|f| f.scroll),
+        before_scroll_l,
+        "verdict arrival must preserve 100x30 scroll"
+    );
+    assert_eq!(
+        state_s.command_field().map(|f| f.scroll),
+        before_scroll_s,
+        "verdict arrival must preserve 60x16 scroll"
+    );
+
+    let (_, _, picker_view) = state.resolve_command_view(&state.entries());
+    let picker_rows = picker_view.expect("picker view").rows;
+    for entry in &trees {
+        let row = picker_rows
+            .iter()
+            .find(|r| r.value == entry.managed.marker.name)
+            .expect("tree row");
+        assert_eq!(
+            row.right,
+            WorktreeStateWord::from_inspected(entry).to_string(),
+            "picker state word must equal worktree list state word for {}",
+            entry.managed.marker.name
+        );
+    }
+
+    let after_scroll_s_buf = fixtures::render_state_buffer(&mut state_s, 60, 16, true);
+    let after_scroll_l_buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    for (label, before, after, list_rows) in [
+        (
+            "60x16 scrolled",
+            &before_scroll_s_buf,
+            &after_scroll_s_buf,
+            3..14u16,
+        ),
+        (
+            "100x30 scrolled",
+            &before_scroll_l_buf,
+            &after_scroll_l_buf,
+            4..26u16,
+        ),
+    ] {
+        for y in list_rows {
+            let left_before: String = (0..22u16).map(|x| before[(x, y)].symbol()).collect();
+            let left_after: String = (0..22u16).map(|x| after[(x, y)].symbol()).collect();
+            assert_eq!(
+                left_before, left_after,
+                "verdict arrival must not shift or re-truncate row {y} name column at {label}"
+            );
+        }
+    }
+    if let Some(field) = state.command_field_mut() {
+        field.selected = None;
+        field.scroll = 0;
+    }
+    let after_top_s = fixtures::render_state_buffer(&mut state, 60, 16, true);
+    let after_top_l = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    for (label, before, after, list_rows) in [
+        (
+            "60x16 top (long name)",
+            &before_top_s,
+            &after_top_s,
+            3..14u16,
+        ),
+        (
+            "100x30 top (long name)",
+            &before_top_l,
+            &after_top_l,
+            4..26u16,
+        ),
+    ] {
+        for y in list_rows {
+            let left_before: String = (0..22u16).map(|x| before[(x, y)].symbol()).collect();
+            let left_after: String = (0..22u16).map(|x| after[(x, y)].symbol()).collect();
+            assert_eq!(
+                left_before, left_after,
+                "verdict arrival must not shift or re-truncate row {y} name column at {label}"
+            );
+        }
+    }
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.take_pending_worktree_verdicts(),
+        None,
+        "switching to flags field must not enqueue worktree verdicts"
+    );
+    assert!(
+        !state.apply_worktree_verdicts(super::command_form::WorktreeVerdictResult {
+            request_id: req_id,
+            outcome: Ok(std::collections::BTreeMap::new()),
+        }),
+        "verdicts arriving after leaving worktree picker must be ignored"
+    );
+}
+
+#[test]
+fn worktree_verdict_loader_runs_only_for_worktree_picker_and_matches_inspect_owned() {
+    use std::process::Command;
+
+    use rimz::config::WorktreeConfig;
+    use rimz::worktree::{LaunchBase, ProtectionSet, WorktreeStateWord, create, inspect_owned};
+
+    for mode in [Mode::Cards, Mode::Commands, Mode::New, Mode::Keys] {
+        let mut initial = PaletteState::new(mode, None, "rimz-7552");
+        assert_eq!(
+            initial.take_pending_worktree_verdicts(),
+            None,
+            "initial {mode:?} frame must not schedule worktree verdicts"
+        );
+    }
+
+    let mut non_wt = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    non_wt.with_command_keymap(fixture_rimz_keymap(""));
+    non_wt.with_command_history(Vec::new());
+    non_wt.set_query(">loop logs".to_owned());
+    non_wt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(non_wt.take_pending_command_completer().is_some());
+    assert_eq!(
+        non_wt.take_pending_worktree_verdicts(),
+        None,
+        "non-worktree completer picker must not schedule worktree verdicts"
+    );
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).expect("repo dir");
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&repo, &["init", "-b", "main"]);
+    std::fs::write(repo.join("README.md"), "hello\n").expect("write readme");
+    git(&repo, &["add", "README.md"]);
+    git(&repo, &["commit", "-m", "init"]);
+
+    let cfg = WorktreeConfig::default();
+    let _landed = create(
+        &repo,
+        &cfg,
+        Some("clean-landed"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create clean-landed");
+    let dirty = create(
+        &repo,
+        &cfg,
+        Some("dirty-landed"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create dirty-landed");
+    std::fs::write(dirty.marker.worktree_path.join("scratch.txt"), "wip\n").expect("write wip");
+    let unlanded = create(
+        &repo,
+        &cfg,
+        Some("ahead-unlanded"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect("create ahead-unlanded");
+    std::fs::write(unlanded.marker.worktree_path.join("feature.txt"), "new\n")
+        .expect("write feature");
+    git(&unlanded.marker.worktree_path, &["add", "feature.txt"]);
+    git(
+        &unlanded.marker.worktree_path,
+        &["commit", "-m", "unlanded work"],
+    );
+
+    let expected: std::collections::BTreeMap<String, WorktreeStateWord> =
+        inspect_owned(&repo, &ProtectionSet::default())
+            .expect("inspect_owned")
+            .iter()
+            .map(|entry| {
+                (
+                    entry.managed.marker.name.clone(),
+                    WorktreeStateWord::from_inspected(entry),
+                )
+            })
+            .collect();
+
+    let mut loader = super::command_form::WorktreeVerdictLoader::new(repo);
+    assert!(!loader.is_busy());
+    loader.request(7);
+    assert!(loader.is_busy());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let result = loop {
+        if let Some(res) = loader.poll() {
+            break res;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "worktree verdict loader timed out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert!(!loader.is_busy());
+    assert_eq!(result.request_id, 7);
+    let loaded_verdicts = result.outcome.expect("worktree verdict loader ok");
+    assert_eq!(loaded_verdicts, expected);
+    assert_eq!(
+        loaded_verdicts
+            .get("clean-landed")
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("landed")
+    );
+    assert_eq!(
+        loaded_verdicts
+            .get("dirty-landed")
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("landed · dirty")
+    );
+    assert_eq!(
+        loaded_verdicts
+            .get("ahead-unlanded")
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("unlanded")
+    );
+
+    let mut early = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    early.with_command_keymap(fixture_rimz_keymap(""));
+    early.with_command_history(Vec::new());
+    early.set_query(">worktree remove".to_owned());
+    early.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let (req_id, _) = early
+        .take_pending_command_completer()
+        .expect("pending completer");
+    assert_eq!(early.take_pending_worktree_verdicts(), Some(req_id));
+    assert!(
+        early.apply_worktree_verdicts(super::command_form::WorktreeVerdictResult {
+            request_id: req_id,
+            outcome: Ok(loaded_verdicts),
+        })
+    );
+    assert!(
+        early.apply_command_completer_result(super::command_form::CommandCompleterResult {
+            request_id: req_id,
+            outcome: Ok(vec![crate::cli::complete::Candidate {
+                value: "dirty-landed".to_owned(),
+                help: None,
+                hidden: false,
+            }]),
+        })
+    );
+    let (_, _, early_view) = early.resolve_command_view(&early.entries());
+    assert_eq!(
+        early_view.expect("early view").rows[0].right,
+        "landed · dirty",
+        "verdicts arriving before candidates must still populate rows when candidates land"
     );
 }
 
@@ -41856,5 +42356,361 @@ fn token_only_rank_uses_single_worst_token_class_and_priority() {
     assert!(
         rank_a > rank_b,
         "card A's single worst token (Contiguous in Label) must outrank card B's (Contiguous in Worktree): A={rank_a:?}, B={rank_b:?}"
+    );
+}
+
+#[test]
+fn worktree_picker_keeps_highlighted_tree_and_shows_holders_and_unknown_across_verdict_arrival() {
+    use rimz::worktree::{LandedVerdict, WorktreeStateWord};
+
+    let now = closed_test_now();
+    let mut coder_beta = closed_test_live_card(
+        "coder-beta",
+        1,
+        "@coder",
+        "claude",
+        "idle",
+        "working on beta",
+    );
+    coder_beta.worktree = "beta".to_owned();
+    coder_beta.lane = Some("beta".to_owned());
+    let mut scout_team =
+        closed_test_live_card("scout-team", 2, "@scout", "claude", "idle", "team tree");
+    scout_team.worktree = "alpha".to_owned();
+    scout_team.lane = Some("alpha".to_owned());
+    scout_team.team = Some("forge".to_owned());
+    let alpha_group = super::model::RoomGroup {
+        key: "wt:alpha".to_owned(),
+        label: "alpha".to_owned(),
+        label_qualifier: None,
+        branch: "alpha".to_owned(),
+        kind: rimz::store::snapshot::SidebarWorktreeKind::Worktree,
+        root_lane: false,
+        worktree_backed: true,
+        inactive: false,
+        team: Some("forge".to_owned()),
+        ci: None,
+        pr_number: None,
+        pr_state: None,
+        pr_queue: None,
+        pr_conflicting: false,
+        pr_stack: rimz::store::snapshot::PrStack::default(),
+        pr_marker: None,
+        landed_glyph: false,
+        stands_without_rows: false,
+        place: super::actions::CardPlace::Worktree {
+            name: "alpha".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/alpha"),
+        },
+    };
+
+    let open_remove_picker = |candidates: Vec<&str>| -> (PaletteState, u64) {
+        let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+        state.refresh_room_at(
+            RoomRoster {
+                cards: vec![coder_beta.clone(), scout_team.clone()],
+                groups: vec![alpha_group.clone()],
+            },
+            true,
+            now,
+        );
+        state.with_command_keymap(fixture_rimz_keymap(""));
+        state.with_command_history(Vec::new());
+        state.set_query(">worktree remove".to_owned());
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+        let (req_id, _) = state
+            .take_pending_command_completer()
+            .expect("pending completer");
+        assert_eq!(state.take_pending_worktree_verdicts(), Some(req_id));
+        assert!(
+            state.apply_command_completer_result(super::command_form::CommandCompleterResult {
+                request_id: req_id,
+                outcome: Ok(candidates
+                    .into_iter()
+                    .map(|name| crate::cli::complete::Candidate {
+                        value: name.to_owned(),
+                        help: None,
+                        hidden: false,
+                    })
+                    .collect()),
+            })
+        );
+        (state, req_id)
+    };
+
+    let (mut state, req_id) = open_remove_picker(vec!["api", "docs"]);
+    let (_, _, initial_view) = state.resolve_command_view(&state.entries());
+    let initial_rows = initial_view.expect("initial worktree picker").rows;
+    assert_eq!(
+        initial_rows
+            .iter()
+            .find(|r| r.value == "api")
+            .expect("api row")
+            .right,
+        "",
+        "unheld tree must omit state word while verdicts are still loading"
+    );
+    assert_eq!(
+        initial_rows
+            .iter()
+            .find(|r| r.value == "docs")
+            .expect("docs row")
+            .right,
+        "",
+        "unheld tree must omit state word while verdicts are still loading"
+    );
+
+    state.handle_key(KeyCode::Char('d'), KeyModifiers::NONE, 10);
+    let (_, _, filtered_before) = state.resolve_command_view(&state.entries());
+    let filtered_before = filtered_before.expect("filtered before verdicts");
+    assert_eq!(
+        filtered_before.selected_row().map(|r| r.value.as_str()),
+        Some("docs"),
+        "typing 'd' before verdicts land highlights 'docs'"
+    );
+
+    let mut verdicts = std::collections::BTreeMap::new();
+    verdicts.insert(
+        "api".to_owned(),
+        WorktreeStateWord {
+            landed: LandedVerdict::Landed,
+            dirty: false,
+            external: false,
+        },
+    );
+    verdicts.insert(
+        "docs".to_owned(),
+        WorktreeStateWord {
+            landed: LandedVerdict::Unlanded,
+            dirty: false,
+            external: false,
+        },
+    );
+    assert!(
+        state.apply_worktree_verdicts(super::command_form::WorktreeVerdictResult {
+            request_id: req_id,
+            outcome: Ok(verdicts),
+        })
+    );
+    let (_, _, filtered_after) = state.resolve_command_view(&state.entries());
+    let filtered_after = filtered_after.expect("filtered after verdicts");
+    let row_values: Vec<&str> = filtered_after
+        .rows
+        .iter()
+        .map(|r| r.value.as_str())
+        .collect();
+    assert_eq!(
+        row_values,
+        vec!["api", "docs"],
+        "api matching 'd' via 'landed' may join above docs"
+    );
+    assert_eq!(
+        filtered_after.selected_row().map(|r| r.value.as_str()),
+        Some("docs"),
+        "verdict arrival making 'api' match 'd' must keep 'docs' highlighted"
+    );
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.query, ">worktree remove docs",
+        "Enter after verdict arrival must fill the tree that stayed highlighted ('docs')"
+    );
+
+    let mut many_names: Vec<String> = (1..=20).map(|i| format!("a{i:02}")).collect();
+    many_names.push("docs".to_owned());
+    let many_refs: Vec<&str> = many_names.iter().map(String::as_str).collect();
+    let (mut scrolled, scrolled_req) = open_remove_picker(many_refs);
+    scrolled.handle_key(KeyCode::Char('d'), KeyModifiers::NONE, 10);
+    let _ = fixtures::render_state_buffer(&mut scrolled, 60, 16, true);
+    let mut many_verdicts = std::collections::BTreeMap::new();
+    for i in 1..=20 {
+        many_verdicts.insert(
+            format!("a{i:02}"),
+            WorktreeStateWord {
+                landed: LandedVerdict::Landed,
+                dirty: false,
+                external: false,
+            },
+        );
+    }
+    many_verdicts.insert(
+        "docs".to_owned(),
+        WorktreeStateWord {
+            landed: LandedVerdict::Unlanded,
+            dirty: false,
+            external: false,
+        },
+    );
+    assert!(
+        scrolled.apply_worktree_verdicts(super::command_form::WorktreeVerdictResult {
+            request_id: scrolled_req,
+            outcome: Ok(many_verdicts),
+        })
+    );
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut scrolled, 60, 16, true));
+    assert!(
+        frame.contains("▶  docs"),
+        "highlighted 'docs' must remain on screen after 20 landed rows join above it:\n{frame}"
+    );
+
+    let (mut coder_state, coder_req) = open_remove_picker(vec!["alpha", "beta", "docs"]);
+    for ch in "@coder".chars() {
+        coder_state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    let (_, _, coder_before) = coder_state.resolve_command_view(&coder_state.entries());
+    let coder_before = coder_before.expect("holder filter before verdicts");
+    assert_eq!(
+        coder_before.selected_row().map(|r| r.value.as_str()),
+        Some("beta"),
+        "holder handle must be filterable before verdicts arrive"
+    );
+    assert_eq!(
+        coder_before.selected_row().map(|r| r.right.as_str()),
+        Some("@coder")
+    );
+    let mut coder_verdicts = std::collections::BTreeMap::new();
+    coder_verdicts.insert(
+        "beta".to_owned(),
+        WorktreeStateWord {
+            landed: LandedVerdict::Landed,
+            dirty: false,
+            external: false,
+        },
+    );
+    assert!(
+        coder_state.apply_worktree_verdicts(super::command_form::WorktreeVerdictResult {
+            request_id: coder_req,
+            outcome: Ok(coder_verdicts),
+        })
+    );
+    let (_, _, coder_after) = coder_state.resolve_command_view(&coder_state.entries());
+    let coder_after = coder_after.expect("holder filter after verdicts");
+    assert_eq!(
+        coder_after.selected_row().map(|r| r.value.as_str()),
+        Some("beta")
+    );
+    assert_eq!(
+        coder_after.selected_row().map(|r| r.right.as_str()),
+        Some("landed · @coder")
+    );
+    coder_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(coder_state.query, ">worktree remove beta");
+
+    let (mut holder_state, holder_req) = open_remove_picker(vec!["alpha", "beta", "docs"]);
+    for ch in "forge".chars() {
+        holder_state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    let (_, _, team_before) = holder_state.resolve_command_view(&holder_state.entries());
+    let team_before = team_before.expect("team filter before verdicts");
+    assert_eq!(
+        team_before.selected_row().map(|r| r.value.as_str()),
+        Some("alpha"),
+        "team holder text must be filterable before verdicts arrive"
+    );
+    assert_eq!(
+        team_before.selected_row().map(|r| r.right.as_str()),
+        Some("team forge")
+    );
+    let mut holder_verdicts = std::collections::BTreeMap::new();
+    holder_verdicts.insert(
+        "alpha".to_owned(),
+        WorktreeStateWord {
+            landed: LandedVerdict::Landed,
+            dirty: false,
+            external: false,
+        },
+    );
+    assert!(
+        holder_state.apply_worktree_verdicts(super::command_form::WorktreeVerdictResult {
+            request_id: holder_req,
+            outcome: Ok(holder_verdicts),
+        })
+    );
+    let (_, _, team_after) = holder_state.resolve_command_view(&holder_state.entries());
+    let team_after = team_after.expect("team filter after verdicts");
+    assert_eq!(
+        team_after.selected_row().map(|r| r.value.as_str()),
+        Some("alpha")
+    );
+    assert_eq!(
+        team_after.selected_row().map(|r| r.right.as_str()),
+        Some("landed · team forge")
+    );
+    holder_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(holder_state.query, ">worktree remove alpha");
+
+    let (mut missing_state, missing_req) = open_remove_picker(vec!["beta", "orphan"]);
+    let mut partial = std::collections::BTreeMap::new();
+    partial.insert(
+        "beta".to_owned(),
+        WorktreeStateWord {
+            landed: LandedVerdict::Landed,
+            dirty: false,
+            external: false,
+        },
+    );
+    assert!(
+        missing_state.apply_worktree_verdicts(super::command_form::WorktreeVerdictResult {
+            request_id: missing_req,
+            outcome: Ok(partial),
+        })
+    );
+    let (_, _, missing_view) = missing_state.resolve_command_view(&missing_state.entries());
+    let missing_rows = missing_view.expect("missing verdict view").rows;
+    assert_eq!(
+        missing_rows
+            .iter()
+            .find(|r| r.value == "orphan")
+            .expect("orphan row")
+            .right,
+        "unknown",
+        "tree omitted from a finished verdict pass must show unknown instead of staying blank"
+    );
+
+    let (mut failed_state, failed_req) = open_remove_picker(vec!["beta", "docs"]);
+    assert!(
+        failed_state.apply_worktree_verdicts(super::command_form::WorktreeVerdictResult {
+            request_id: failed_req,
+            outcome: Err("git unavailable".to_owned()),
+        })
+    );
+    let (_, _, failed_view) = failed_state.resolve_command_view(&failed_state.entries());
+    let failed_rows = failed_view.expect("failed verdict view").rows;
+    assert_eq!(
+        failed_rows
+            .iter()
+            .find(|r| r.value == "beta")
+            .expect("beta row")
+            .right,
+        "unknown · @coder",
+        "failed verdict pass must show unknown alongside holders"
+    );
+    assert_eq!(
+        failed_rows
+            .iter()
+            .find(|r| r.value == "docs")
+            .expect("docs row")
+            .right,
+        "unknown",
+        "failed verdict pass must show unknown for unheld tree"
+    );
+
+    let non_git = tempfile::tempdir().expect("non-git tempdir");
+    let mut err_loader = super::command_form::WorktreeVerdictLoader::new(non_git.path().to_owned());
+    err_loader.request(11);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let err_result = loop {
+        if let Some(res) = err_loader.poll() {
+            break res;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "worktree verdict loader error test timed out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert_eq!(err_result.request_id, 11);
+    assert!(
+        err_result.outcome.is_err(),
+        "inspect_owned failure must propagate as Err instead of an empty Ok map"
     );
 }

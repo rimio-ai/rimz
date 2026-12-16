@@ -455,7 +455,7 @@ surface-budget = 28
 
 [[module]]
 path = "crates/rimz/src/worktree"
-surface-budget = 110
+surface-budget = 114
 
 # Ratchet CLI-to-CLI surfaces for future workflow rehomes out of the CLI.
 [[module]]

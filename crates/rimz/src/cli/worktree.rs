@@ -692,17 +692,10 @@ fn render_worktree_table(dir: &Path, entries: &[InspectedWorktree]) -> Result<()
 }
 
 fn append_worktree_row(table: &mut render::Table, entry: &InspectedWorktree) {
-    let state = match entry.state.status.landed {
-        rimz::worktree::LandedVerdict::Landed => "landed",
-        rimz::worktree::LandedVerdict::Unlanded => "unlanded",
-        rimz::worktree::LandedVerdict::Unknown => "unknown",
-    };
-    let mut state = render::cell(state).fg(render::status::worktree(entry.state.status.landed));
-    if entry.state.status.dirty() {
-        state = state.suffix("· dirty", render::palette::warn());
-    }
-    if entry.managed.marker.external.is_some() {
-        state = state.suffix("· external", render::palette::warn());
+    let word = rimz::worktree::WorktreeStateWord::from_inspected(entry);
+    let mut state = render::cell(word.base_word()).fg(render::status::worktree(word.landed));
+    for suffix in word.suffixes() {
+        state = state.suffix(suffix, render::palette::warn());
     }
     table.row([
         render::cell(&entry.managed.marker.name).fg(render::palette::accent()),
@@ -1654,6 +1647,85 @@ mod tests {
             "{help}"
         );
         assert!(!help.contains("origin/HEAD as last fetched"), "{help}");
+    }
+
+    #[test]
+    fn worktree_list_row_state_column_matches_shared_state_word() {
+        let mut cases = vec![
+            (
+                "wt-landed",
+                rimz::worktree::LandedVerdict::Landed,
+                0u32,
+                false,
+                "landed",
+            ),
+            (
+                "wt-unlanded",
+                rimz::worktree::LandedVerdict::Unlanded,
+                0u32,
+                false,
+                "unlanded",
+            ),
+            (
+                "wt-unknown",
+                rimz::worktree::LandedVerdict::Unknown,
+                0u32,
+                false,
+                "unknown",
+            ),
+            (
+                "wt-dirty",
+                rimz::worktree::LandedVerdict::Landed,
+                2u32,
+                false,
+                "landed · dirty",
+            ),
+            (
+                "wt-external",
+                rimz::worktree::LandedVerdict::Unlanded,
+                0u32,
+                true,
+                "unlanded · external",
+            ),
+            (
+                "wt-both",
+                rimz::worktree::LandedVerdict::Unknown,
+                1u32,
+                true,
+                "unknown · dirty · external",
+            ),
+        ];
+        let mut table = render::Table::new(["WORKTREE", "BRANCH", "PR", "STATE", "HOLDERS"]);
+        let mut expected_words = Vec::new();
+        for (name, landed, changed_files, external, expected_state) in cases.drain(..) {
+            let mut entry = inspected_worktree(landed);
+            entry.managed.marker.name = name.to_owned();
+            entry.state.status.changed_files = changed_files;
+            if external {
+                entry.managed.marker.external = Some(ExternalCheckout {
+                    confirmed_by: ConfirmedBy::Prompt,
+                    agent: None,
+                });
+            }
+            let shared = rimz::worktree::WorktreeStateWord::from_inspected(&entry).to_string();
+            assert_eq!(shared, expected_state, "{name}");
+            expected_words.push((name.to_owned(), shared));
+            append_worktree_row(&mut table, &entry);
+        }
+        let mut buf = Vec::new();
+        table.render(&mut buf).expect("render table");
+        let rendered =
+            anstream::adapter::strip_str(&String::from_utf8(buf).expect("utf8")).to_string();
+        for (name, word) in expected_words {
+            let line = rendered
+                .lines()
+                .find(|line| line.starts_with(&name))
+                .unwrap_or_else(|| panic!("row for {name} missing:\n{rendered}"));
+            assert!(
+                line.contains(&word),
+                "row for {name} must render shared state word `{word}`:\n{line}"
+            );
+        }
     }
 
     fn inspected_worktree(landed: rimz::worktree::LandedVerdict) -> InspectedWorktree {

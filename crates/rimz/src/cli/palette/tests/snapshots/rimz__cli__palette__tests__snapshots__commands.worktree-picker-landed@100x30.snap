@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
+ > worktree merge › name: █                                                                      29
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ NAME for worktree merge                                  │ worktree merge
+▶  lane-closed  unlanded · @closed-solo                   │ Rebase a clean worktree onto its base
+   lane-cont    landed · team forge                       │ branch and fast-forward that branch to
+   lane-done    landed · @done-agent                      │ it; the tree stays
+   lane-fail    landed · @fail-agent                      │ ───────────────────────────────────────
+   probe        landed · @reviewer +2                     │ › name    lane-closed
+   rec-lane     landed · dirty · @scout +2                │   flags   none of 1 set
+   scroll-01    landed · dirty                            │ ───────────────────────────────────────
+   scroll-02    landed · dirty                            │   then    runs in this terminal; a key
+   scroll-03    landed · dirty                            │           brings you back
+   scroll-04    landed · dirty                            │   key     none bound
+   scroll-05    landed · dirty                            │
+   scroll-06    landed · dirty                            │
+   scroll-07    landed · dirty                            │
+   scroll-08    landed · dirty                            │
+   scroll-09    landed · dirty                            │
+   scroll-10    landed · dirty                            │
+   scroll-11    landed · dirty                            │
+   scroll-12    landed · dirty                            │
+   scroll-13    landed · dirty                            │
+   scroll-14    landed · dirty                            │
+   scroll-15    landed · dirty                            │
+   scroll-16    landed · dirty                            │
+   scroll-17    landed · dirty                            │
+   scroll-18    landed · dirty                           ↓│
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz worktree merge lane-closed                             ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k
