@@ -333,7 +333,7 @@ Every event carries `assist`, its type, and `at`, its time in UTC. A field marke
 
 `Tier fallback: N` counts one per fresh tier move, whether it passed an unbuildable family, a spent account, or both. Replayed stamps, including a molt without `--harness`, `--model`, or `--effort`, are not counted again. The line names the first pass (`not buildable` or the usage reason); the event retains all usage `skipped` entries and optional `unbuildable` entries with their full build errors.
 
-`Middleware change: N` counts one per seat whose request fields launch middleware changed and that reached placement. Seats with only a `note(...)` or `label(...)`, replayed stamps, supervised retries, and failed placements are not counted (a same-pane exec writes the assist just before the exec, so a failed exec still counts). The line names the profile and each changed request field (`field before → after`, using `unset` when absent); the agent handle, id, and any notes appear on the `--log` forensic line.
+`Middleware change: N` counts one per seat whose request fields launch middleware changed and that reached placement. Seats with only a `note(...)`, `label(...)`, or `limit(...)`, replayed stamps, supervised retries, and failed placements are not counted (a same-pane exec writes the assist just before the exec, so a failed exec still counts). The line names the profile and each changed request field (`field before → after`, using `unset` when absent); the agent handle, id, and any notes appear on the `--log` forensic line.
 
 `Model aliases: N` counts catalog-derived model moves; each event carries the account `login`, the `alias`, and the models it moved `from` and `to`.
 

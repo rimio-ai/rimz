@@ -780,7 +780,7 @@ Set or clear the list with `rimz config set middleware.launch '["prefer-work"]'`
 
 A non-list value, a non-string, empty, separator- or NUL-containing, or `.`/`..` entry, or any unknown key under `[middleware]` makes `config.toml` unreadable and refuses launches and strict config reads with the key and file. A project `[middleware]` table in `.rimz/config.toml` warns as a machine-only key and is ignored.
 
-The [launch middleware reference](../reference/middleware.md) specifies the full contract: module imports, globals (`attempt`, `reject`, `hold`, `note`, `label`, `log`), request, plan, and context fields, composition, purity, limits, and output formats.
+The [launch middleware reference](../reference/middleware.md) specifies the full contract: module imports, globals (`attempt`, `reject`, `hold`, `note`, `label`, `limit`, `log`), request, plan, and context fields, composition, purity, engine and label limits, and output formats.
 
 ### Off-box error reporting
 

@@ -42,7 +42,7 @@ A run is `running` until it ends `done` (the script returned), `failed` (the scr
 | `--timeout <DURATION>` | Fail the run after this much active time (`90m`, `2d`). Pauses while any open `agent` or `team` step waits on the user (so a run with an unanswered question lives until answered or canceled). Without it the run has no timeout. |
 | `--max-launches <N>` | The most agent and team launches the run may make, restarts included. The default is 50. A call that would launch past the cap ends the run failed, with `call <n> would launch past the run's launch cap of <cap>`. |
 | `--give-up <WHEN>` | When a capacity or [launch middleware](../middleware.md#results) hold gives up, at a step whose `workflow` call sets no `give_up` of its own: a [workflow time](#workflow-times), resolved when the run is created. |
-| `--skip-capacity` | Launch past every capacity hold instead of waiting (does not bypass [launch middleware](../middleware.md#results) holds). `resume` keeps the run's choice. |
+| `--skip-capacity` | Launch past every capacity hold instead of waiting (does not bypass [launch middleware](../middleware.md#results) holds or [label limits](../middleware.md#label-limits)). `resume` keeps the run's choice. |
 | `--detach` | From an agent: the run owes the agent no [report](#the-report) when it ends; join it with [`workflow wait`](#workflow-wait) instead. From a shell it changes nothing. |
 
 A start needs an existing room (`rimz start` creates one). Before it writes anything, it refuses:
