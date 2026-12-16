@@ -181,13 +181,13 @@ Three commands answer, from the room's summary down to one run's output:
 
 ```sh
 rimz loop list            # every task in this room, status first
-rimz loop show ci-fix     # one task: is it healthy, when does it fire next, its recent runs
+rimz loop show ci-fix     # one task: status, schedule, cause and fix, and recent history
 rimz loop logs ci-fix     # the full record of recent runs, with each command's output
 ```
 
 `rimz loop list` prints one table (`STATUS`, `NAME`, `LAST`, `NEXT`, `TRIGGER`) sorted by status precedence, holding every routine task, unfired one-shot, and unhealthy wake-up. Each `STATUS` cell carries a glyph class and status word (`! late`, `✗ failing`, `⊘ needs trust`, `✓ ok`); inspect a task's cause and fix with `rimz loop show <name>`. Fired one-shots collapse to a single `ONE-OFFS` count line and wake-ups fold to `WAKE-UPS`, both expanded with `--all`.
 
-`rimz loop show <name>` opens with a verdict on the latest finished run, then that run's evidence, then the recent runs, LAUNCHES (what the task's fires launched that is still alive: each agent, `-p` run and workflow run, where it works, and its state) and the task's settings. `rimz loop logs <name>` prints one block per run, oldest first, with the trigger, the exit code, and the command's output. A signal fire's block includes the signal's payload.
+`rimz loop show <name>` opens with `<name> · <status>` using the same status glyph and word as `rimz loop list`, followed by what the task runs and when, the cause and fix lines that apply to its status, condition readings or `WORKTREES` for a fan-out task, one `HISTORY` table joining fire records and top-level workflow runs (with quiet successes as a count line), `LAUNCHES` (what the task's fires launched that is still alive: each agent, `-p` run and workflow run, where it works, and its state), and a short footer. `rimz loop logs <name>` prints one block per run, oldest first, with the trigger, the exit code, and the command's output. A signal fire's block includes the signal's payload.
 
 A fired one-shot needs no teardown: it has removed itself, and `ONE-OFFS` in `rimz loop list --all` keeps its result. A repeating task whose command exits `0` is a quiet fire. It keeps no history entry of its own, so a check that passes every five minutes does not bury the fires that failed. The task counts its quiet fires and keeps the last one's output. A fire that fails keeps its full record.
 
@@ -203,7 +203,7 @@ rimz loop fire ci-fix
 rimz loop fire ci-fix --signal ci.failed --json '{"branch":"feature"}'
 ```
 
-If the task's own trigger would not take that signal, the fire says why and runs anyway. For a condition that is not true yet, it says so and runs anyway. An agent, team, or workflow task prints its launch's [outcome](../reference/cli/loop.md#what-a-task-launches) once the launch has placed its agents or published its run. A shell task prints `launched` and the `rimz workflow show` command that follows the run, since a shell fire runs its command as a one-step workflow run. `launched` means the run started, and a run that then fails still prints it: `rimz loop show` prints the failed step's error inline.
+If the task's own trigger would not take that signal, the fire says why and runs anyway. For a condition that is not true yet, it says so and runs anyway. An agent, team, or workflow task prints its launch's [outcome](../reference/cli/loop.md#what-a-task-launches) once the launch has placed its agents or published its run. A shell task prints `launched` and the `rimz workflow show` command that follows the run, since a shell fire runs its command as a one-step workflow run. `launched` means the run started, and a run that then fails still prints it: `rimz loop show` names the exit code and last line of output in its cause line and `HISTORY`.
 
 Exact screen layouts, sections, and JSON fields are in the reference for [`loop list`](../reference/cli/loop.md#loop-list), [`loop show`](../reference/cli/loop.md#loop-show), and [`loop logs`](../reference/cli/loop.md#loop-logs).
 

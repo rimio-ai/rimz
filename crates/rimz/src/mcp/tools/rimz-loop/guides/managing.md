@@ -4,7 +4,7 @@
 
 ```bash
 rimz loop list                 # this room's tasks; --all for every room
-rimz loop show <name>          # health, next fire, recent runs, what is still alive
+rimz loop show <name>          # status, schedule, cause and fix, recent history
 rimz loop logs <name>          # each run's output and trigger payload
 rimz loop explain '<expr>'     # a condition's current reading, without adding a task
 rimz loop enable <name>        # arm, clearing a disable, pause, or strikes; --all
