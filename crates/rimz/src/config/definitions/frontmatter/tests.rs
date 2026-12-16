@@ -112,6 +112,36 @@ fn serde_saphyr_3_1_0_refuses_null_for_vec_unless_wrapped_by_blank_as_empty() {
 }
 
 #[test]
+fn serde_saphyr_3_1_0_refuses_quoted_booleans_for_bool_fields() {
+    let path = Path::new("probe.md");
+
+    for yaml in ["empty-dir: \"true\"\n", "model-reminder: 'false'\n"] {
+        let err = parse::<AgentFrontmatter>(path, yaml).expect_err("quoted boolean must refuse");
+        assert!(
+            err.message.starts_with("malformed frontmatter")
+                && err.message.contains("invalid boolean"),
+            "{yaml:?}: {}",
+            err.message
+        );
+    }
+
+    for (word, expected) in [
+        ("true", true),
+        ("false", false),
+        ("yes", true),
+        ("no", false),
+    ] {
+        let fm: AgentFrontmatter = parse(
+            path,
+            &format!("empty-dir: {word}\nmodel-reminder: {word}\n"),
+        )
+        .unwrap_or_else(|err| panic!("unquoted {word:?} failed: {}", err.message));
+        assert_eq!(fm.empty_dir, Some(expected), "{word:?}");
+        assert_eq!(fm.model_reminder, Some(expected), "{word:?}");
+    }
+}
+
+#[test]
 fn serde_saphyr_3_1_0_routes_leading_zero_over_range_and_tagged_floats_through_float_visitor() {
     let parse_scalar = |raw: &str| {
         let yaml = format!("k: {raw}\n");
