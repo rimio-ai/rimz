@@ -217,10 +217,14 @@ pub(super) enum ContinueStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ActionTarget {
-    LiveCard(Box<Candidate>),
+    LiveCard {
+        card: Box<Candidate>,
+        label: String,
+    },
     RowlessGroup(Box<RoomGroup>),
     Closed {
         row: Box<ClosedRow>,
+        label: String,
         place: CardPlace,
         cohort: Option<CardCohort>,
     },
@@ -229,24 +233,28 @@ pub(super) enum ActionTarget {
 impl ActionTarget {
     pub(super) fn input_label(&self) -> String {
         match self {
-            Self::LiveCard(card) => card.label.clone(),
+            Self::LiveCard { label, .. } => label.clone(),
             Self::RowlessGroup(group) => format!("#{}", group.label),
-            Self::Closed { row, .. } => row.display_handle(),
+            Self::Closed { row, label, .. } => row.display_with_label(label),
         }
     }
 
     pub(super) fn header_label(&self) -> String {
         match self {
-            Self::LiveCard(card) if !card.agent => format!("ACTIONS for {} · process", card.label),
-            Self::LiveCard(card) => format!("ACTIONS for {}", card.label),
+            Self::LiveCard { card, label } if !card.agent => {
+                format!("ACTIONS for {label} · process")
+            }
+            Self::LiveCard { label, .. } => format!("ACTIONS for {label}"),
             Self::RowlessGroup(group) => format!("ACTIONS for #{}", group.label),
-            Self::Closed { row, .. } => format!("ACTIONS for {} · closed", row.display_handle()),
+            Self::Closed { row, label, .. } => {
+                format!("ACTIONS for {} · closed", row.display_with_label(label))
+            }
         }
     }
 
     pub(super) fn place(&self) -> &CardPlace {
         match self {
-            Self::LiveCard(card) => &card.place,
+            Self::LiveCard { card, .. } => &card.place,
             Self::RowlessGroup(group) => &group.place,
             Self::Closed { place, .. } => place,
         }
@@ -254,7 +262,7 @@ impl ActionTarget {
 
     pub(super) fn cohort(&self) -> Option<CardCohort> {
         match self {
-            Self::LiveCard(card) => card.cohort.clone(),
+            Self::LiveCard { card, .. } => card.cohort.clone(),
             Self::RowlessGroup(group) => {
                 group
                     .team
@@ -280,7 +288,7 @@ impl ActionTarget {
 
     pub(super) fn card(&self) -> Option<&Candidate> {
         match self {
-            Self::LiveCard(card) => Some(card),
+            Self::LiveCard { card, .. } => Some(card),
             Self::RowlessGroup(_) | Self::Closed { .. } => None,
         }
     }
@@ -288,14 +296,14 @@ impl ActionTarget {
     pub(super) fn rowless_group(&self) -> Option<&RoomGroup> {
         match self {
             Self::RowlessGroup(group) => Some(group),
-            Self::LiveCard(_) | Self::Closed { .. } => None,
+            Self::LiveCard { .. } | Self::Closed { .. } => None,
         }
     }
 
     pub(super) fn closed_row(&self) -> Option<&ClosedRow> {
         match self {
             Self::Closed { row, .. } => Some(row),
-            Self::LiveCard(_) | Self::RowlessGroup(_) => None,
+            Self::LiveCard { .. } | Self::RowlessGroup(_) => None,
         }
     }
 }
@@ -703,7 +711,7 @@ fn command_target_action(
     }
 }
 
-fn build_reopen_action(row: &ClosedRow) -> TargetAction {
+fn build_reopen_action(row: &ClosedRow, label: &str) -> TargetAction {
     let mute = row.mute();
     let action = row.reopen_action();
     let right = if let Some(mute) = mute {
@@ -740,10 +748,10 @@ fn build_reopen_action(row: &ClosedRow) -> TargetAction {
     let footer_command = FooterCommand::from_action(&action, mute.is_none());
     let footer_hint = mute.is_none().then_some("reopen");
     let invoke = match mute {
-        Some(mute) => CardActionInvoke::Muted(mute.notice(&row.agent.handle)),
-        None => CardActionInvoke::ContinueTeam(reopen_pending_launch(row)),
+        Some(mute) => CardActionInvoke::Muted(mute.notice(label)),
+        None => CardActionInvoke::ContinueTeam(reopen_pending_launch(row, label.to_owned())),
     };
-    let display = row.display_handle();
+    let display = row.display_with_label(label);
     let details_body = match mute {
         Some(mute) => mute.details_body(row),
         None if row.is_child() => match row.agent.parent.as_deref().filter(|s| !s.is_empty()) {
@@ -780,21 +788,21 @@ pub(super) fn target_actions(
 ) -> Vec<TargetAction> {
     let mut actions = Vec::new();
     match target {
-        ActionTarget::Closed { row, place, cohort } => {
-            actions.push(build_reopen_action(row));
+        ActionTarget::Closed {
+            row,
+            label,
+            place,
+            cohort,
+        } => {
+            let display = row.display_with_label(label);
+            actions.push(build_reopen_action(row, label));
             if let Some(cohort) = cohort {
-                actions.push(build_continue_action(
-                    &row.display_handle(),
-                    cohort,
-                    place,
-                    team_load,
-                ));
+                actions.push(build_continue_action(&display, cohort, place, team_load));
             }
             if !row.is_child() && !matches!(row.agent.blocked, Some(ClosedBlock::WorktreeGone)) {
                 actions.push(build_new_here_action(target));
             }
             let session_ref = format!("@{}", row.agent.session);
-            let display = row.display_handle();
             actions.push(command_target_action(
                 TargetActionKind::Show,
                 true,
@@ -845,7 +853,7 @@ pub(super) fn target_actions(
                 ));
             }
         }
-        ActionTarget::LiveCard(card) => {
+        ActionTarget::LiveCard { card, label } => {
             let focus_right = if card.agent && !card.worktree.is_empty() {
                 format!("#{}", card.worktree)
             } else {
@@ -868,18 +876,13 @@ pub(super) fn target_actions(
                     ],
                     effect: Effect::Act,
                 },
-                format!("Focuses {}'s pane and closes the palette.", card.label),
+                format!("Focuses {label}'s pane and closes the palette."),
                 None,
             ));
             actions.push(build_new_here_action(target));
             if card.agent {
                 if let Some(cohort) = card.cohort.as_ref() {
-                    actions.push(build_continue_action(
-                        &card.label,
-                        cohort,
-                        &card.place,
-                        team_load,
-                    ));
+                    actions.push(build_continue_action(label, cohort, &card.place, team_load));
                 }
                 if let Some(ask_id) = card.plan_ask_id.clone() {
                     actions.push(TargetAction {
@@ -896,15 +899,14 @@ pub(super) fn target_actions(
                             ask_id,
                         },
                         footer_command: FooterCommand {
-                            text: format!("shows {}'s full plan here", card.label),
+                            text: format!("shows {label}'s full plan here"),
                             prompt: None,
                             muted_suffix: None,
                             enabled: false,
                         },
                         details_title: "Plan".to_owned(),
                         details_body: format!(
-                            "Shows {}'s full plan from the transcript here; esc returns to the actions.",
-                            card.label
+                            "Shows {label}'s full plan from the transcript here; esc returns to the actions."
                         ),
                         details_warn: None,
                     });
@@ -921,8 +923,7 @@ pub(super) fn target_actions(
                         effect: Effect::Show,
                     },
                     format!(
-                        "Shows {}'s status, asks and its last six turns here; esc returns to the actions.",
-                        card.label
+                        "Shows {label}'s status, asks and its last six turns here; esc returns to the actions."
                     ),
                     None,
                 ));
@@ -944,8 +945,7 @@ pub(super) fn target_actions(
                         effect: Effect::Show,
                     },
                     format!(
-                        "Shows {}'s last 40 transcript entries here; esc returns to the actions.",
-                        card.label
+                        "Shows {label}'s last 40 transcript entries here; esc returns to the actions."
                     ),
                     None,
                 ));
@@ -965,8 +965,7 @@ pub(super) fn target_actions(
                             effect: Effect::Act,
                         },
                         format!(
-                            "Compacts {}'s context at its next turn boundary, or now if it is idle.",
-                            card.label
+                            "Compacts {label}'s context at its next turn boundary, or now if it is idle."
                         ),
                         None,
                     ));
@@ -983,18 +982,16 @@ pub(super) fn target_actions(
                         effect: Effect::Act,
                     },
                     format!(
-                        "Replaces {}'s process in its pane and resumes the same provider session when it can, else starts fresh.",
-                        card.label
+                        "Replaces {label}'s process in its pane and resumes the same provider session when it can, else starts fresh."
                     ),
                     None,
                 ));
                 let stop_body = if card.resumable {
                     format!(
-                        "Stops {} and its children and closes its pane. Its session stays resumable: it moves to CLOSED, where ⏎ reopens it.",
-                        card.label
+                        "Stops {label} and its children and closes its pane. Its session stays resumable: it moves to CLOSED, where ⏎ reopens it."
                     )
                 } else {
-                    format!("Stops {} and its children and closes its pane.", card.label)
+                    format!("Stops {label} and its children and closes its pane.")
                 };
                 let stop_warn =
                     (!card.resumable).then_some("no saved conversation: it cannot be reopened");
@@ -1024,10 +1021,7 @@ pub(super) fn target_actions(
                     args: vec!["pane".into(), "capture".into(), card.target.clone()],
                     effect: Effect::Show,
                 },
-                format!(
-                    "Shows {}'s pane contents here; esc returns to the actions.",
-                    card.label
-                ),
+                format!("Shows {label}'s pane contents here; esc returns to the actions."),
                 None,
             ));
         }

@@ -46,9 +46,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 230);
+    assert_eq!(FIXTURES.len(), 235);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 230);
+    assert_eq!(unique.len(), 235);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -67,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 303);
+    assert_eq!(expected_pairs.len(), 309);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -1494,6 +1494,115 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
                 .find(|&y| row_text(&wheel_preview, y).contains("3024 Day"))
                 .expect("mouse.settings-wheel-preview must render 3024 Day row");
             assert_eq!(wheel_preview[(0, day_y)].bg, day_selection_bg);
+        }
+    }
+
+    for no_color in [false, true] {
+        let shared = render_fixture_buffer(
+            fixture("agents.inbox-shared-role"),
+            FixtureSize::L,
+            no_color,
+        );
+        let addr =
+            render_fixture_buffer(fixture("agents.search-address"), FixtureSize::L, no_color);
+        let tokens =
+            render_fixture_buffer(fixture("agents.search-tokens"), FixtureSize::L, no_color);
+        if no_color {
+            assert_all_reset(&shared);
+            assert_all_reset(&addr);
+            assert_all_reset(&tokens);
+        }
+
+        let sel_y = (3..shared.area.height)
+            .find(|&y| row_text(&shared, y).contains("#probe · Bash:"))
+            .expect("agents.inbox-shared-role must show selected #probe · Bash:");
+        let probe_x = find_substring_x(&shared, sel_y, "#probe");
+        let sep_x = find_substring_x(&shared, sel_y, " · Bash:") + 1;
+        let cont_y = (3..shared.area.height)
+            .find(|&y| row_text(&shared, y).contains("#lane-cont · coder"))
+            .expect("agents.inbox-shared-role must show unselected #lane-cont · coder");
+        let cont_x = find_substring_x(&shared, cont_y, "#lane-cont");
+        let cont_sep_x = find_substring_x(&shared, cont_y, " · coder") + 1;
+        let closed_y = (3..shared.area.height)
+            .find(|&y| row_text(&shared, y).contains("#old-spike · "))
+            .expect("agents.inbox-shared-role must show closed #old-spike · ");
+        let closed_slot_x = find_substring_x(&shared, closed_y, "#old-spike");
+        let closed_sep_x = find_substring_x(&shared, closed_y, " · review") + 1;
+        if !no_color {
+            assert_eq!(shared[(probe_x, sel_y)].fg, muted);
+            assert_eq!(shared[(probe_x, sel_y)].bg, selection_bg);
+            assert_eq!(shared[(sep_x, sel_y)].fg, faint);
+            assert_eq!(shared[(sep_x, sel_y)].bg, selection_bg);
+            assert_eq!(shared[(cont_x, cont_y)].fg, muted);
+            assert_eq!(shared[(cont_x, cont_y)].bg, Color::Reset);
+            assert_eq!(shared[(cont_sep_x, cont_y)].fg, faint);
+            assert_eq!(shared[(cont_sep_x, cont_y)].bg, Color::Reset);
+            assert_eq!(shared[(closed_slot_x, closed_y)].fg, muted);
+            assert_eq!(shared[(closed_sep_x, closed_y)].fg, faint);
+        }
+
+        let addr_y = (3..addr.area.height)
+            .find(|&y| {
+                row_text(&addr, y).contains("@coder") && row_text(&addr, y).contains("#lane-cont")
+            })
+            .expect("agents.search-address must show @coder #lane-cont");
+        let addr_handle_x = find_substring_x(&addr, addr_y, "@coder");
+        let addr_lane_x = find_substring_x(&addr, addr_y, "#lane-cont");
+        assert!(
+            !addr[(addr_handle_x, addr_y)]
+                .modifier
+                .contains(Modifier::UNDERLINED)
+        );
+        for x in (addr_handle_x + 1..addr_handle_x + 6).chain(addr_lane_x..addr_lane_x + 5) {
+            assert!(
+                addr[(x, addr_y)].modifier.contains(Modifier::BOLD),
+                "addr x={x}"
+            );
+            if no_color {
+                assert!(
+                    addr[(x, addr_y)].modifier.contains(Modifier::UNDERLINED),
+                    "addr x={x}"
+                );
+            } else {
+                assert_eq!(addr[(x, addr_y)].fg, accent, "addr x={x}");
+                assert_eq!(addr[(x, addr_y)].bg, selection_bg, "addr x={x}");
+            }
+        }
+        assert!(
+            !addr[(addr_lane_x + 5, addr_y)]
+                .modifier
+                .contains(Modifier::BOLD),
+            "-cont suffix must stay unlit"
+        );
+
+        let tok_y = (3..tokens.area.height)
+            .find(|&y| row_text(&tokens, y).contains("#lane-cont"))
+            .expect("agents.search-tokens must show #lane-cont");
+        let tok_lane_x = find_substring_x(&tokens, tok_y, "#lane-cont");
+        assert!(
+            !tokens[(tok_lane_x, tok_y)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        assert!(
+            !tokens[(tok_lane_x + 5, tok_y)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        for x in (tok_lane_x + 1..tok_lane_x + 5).chain(tok_lane_x + 6..tok_lane_x + 10) {
+            assert!(
+                tokens[(x, tok_y)].modifier.contains(Modifier::BOLD),
+                "tok x={x}"
+            );
+            if no_color {
+                assert!(
+                    tokens[(x, tok_y)].modifier.contains(Modifier::UNDERLINED),
+                    "tok x={x}"
+                );
+            } else {
+                assert_eq!(tokens[(x, tok_y)].fg, accent, "tok x={x}");
+                assert_eq!(tokens[(x, tok_y)].bg, selection_bg, "tok x={x}");
+            }
         }
     }
 }

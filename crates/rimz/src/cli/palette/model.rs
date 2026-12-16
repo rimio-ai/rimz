@@ -1,5 +1,6 @@
 //! Published candidates, fuzzy ranking, and the palette's selection state.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -101,8 +102,8 @@ use super::prompt_editor::{
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
 use super::score::{
-    CardField, ClosedField, ProfileField, RecentField, TeamField, score_card, score_closed,
-    score_profile, score_recent, score_team, score_worktree_scope,
+    CardField, ClosedField, FieldHit, ProfileField, RecentField, TeamField, score_card,
+    score_closed, score_profile, score_recent, score_team, score_worktree_scope,
 };
 use super::settings::{
     PendingSettingWrite, SettingPickerState, SettingPickerView, SettingsState,
@@ -161,6 +162,245 @@ impl ClosedMute {
             Self::ProfileUnresolved => {
                 "Its profile no longer resolves; reopen is disabled.".to_owned()
             }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum AgentQualifier {
+    None,
+    Lane(String),
+    PetName(String),
+}
+
+impl AgentQualifier {
+    pub(super) fn slot_text(&self) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::Lane(lane) => Some(format!("#{lane}")),
+            Self::PetName(name) => Some(format!("@{name}")),
+        }
+    }
+
+    pub(super) fn format_label(&self, handle: &str) -> String {
+        match self {
+            Self::None => handle.to_owned(),
+            Self::Lane(lane) => format!("{handle}#{lane}"),
+            Self::PetName(name) => rimz::address::handle_with_name(handle, Some(name)),
+        }
+    }
+}
+
+enum LiveLaneOccupancy<'a> {
+    One(&'a str),
+    Many,
+}
+
+impl<'a> LiveLaneOccupancy<'a> {
+    fn record(
+        map: &mut HashMap<(&'a str, Option<&'a str>), Self>,
+        label: &'a str,
+        lane: Option<&'a str>,
+        id: &'a str,
+    ) {
+        use std::collections::hash_map::Entry;
+        match map.entry((label, lane)) {
+            Entry::Vacant(slot) => {
+                slot.insert(Self::One(id));
+            }
+            Entry::Occupied(mut slot) => {
+                if matches!(slot.get(), Self::One(existing) if *existing != id) {
+                    slot.insert(Self::Many);
+                }
+            }
+        }
+    }
+
+    fn has_other(&self, id: &str) -> bool {
+        match self {
+            Self::One(existing) => *existing != id,
+            Self::Many => true,
+        }
+    }
+}
+
+enum HandleLanes {
+    One(Option<String>),
+    Multiple,
+}
+
+impl HandleLanes {
+    fn record(map: &mut HashMap<String, Self>, handle: String, lane: Option<String>) {
+        use std::collections::hash_map::Entry;
+        match map.entry(handle) {
+            Entry::Vacant(slot) => {
+                slot.insert(Self::One(lane));
+            }
+            Entry::Occupied(mut slot) => {
+                if let Self::One(existing) = slot.get()
+                    && *existing != lane
+                {
+                    slot.insert(Self::Multiple);
+                }
+            }
+        }
+    }
+
+    fn has_other_lane(&self, lane: &str) -> bool {
+        match self {
+            Self::One(existing) => existing.as_deref() != Some(lane),
+            Self::Multiple => true,
+        }
+    }
+}
+
+pub(super) struct QualifierIndex<'a> {
+    state: &'a PaletteState,
+    live_same_lane: HashMap<(&'a str, Option<&'a str>), LiveLaneOccupancy<'a>>,
+    lanes_by_handle: HashMap<String, HandleLanes>,
+    closed_parsed: HashMap<&'a str, (String, Option<String>)>,
+}
+
+impl<'a> QualifierIndex<'a> {
+    fn build(state: &'a PaletteState, visible_closed: &[&'a ClosedRow]) -> Self {
+        let cards = &state.cards;
+        let mut live_same_lane = HashMap::with_capacity(cards.len());
+        let mut lanes_by_handle = HashMap::with_capacity(cards.len() + visible_closed.len());
+        for card in cards {
+            if !card.agent {
+                continue;
+            }
+            LiveLaneOccupancy::record(
+                &mut live_same_lane,
+                card.label.as_str(),
+                card.lane.as_deref(),
+                card.id.as_str(),
+            );
+            let lane = card
+                .lane
+                .as_deref()
+                .filter(|lane| !lane.is_empty())
+                .map(str::to_owned);
+            HandleLanes::record(&mut lanes_by_handle, card.label.clone(), lane);
+        }
+        let mut closed_parsed = HashMap::with_capacity(visible_closed.len());
+        for row in visible_closed {
+            let (base, parsed_lane) = row.parsed_address();
+            let lane = state.resolve_closed_lane(row, parsed_lane);
+            if let Some(ref known_lane) = lane {
+                HandleLanes::record(&mut lanes_by_handle, base.clone(), Some(known_lane.clone()));
+            }
+            closed_parsed
+                .entry(row.agent.session.as_str())
+                .or_insert((base, lane));
+        }
+        Self {
+            state,
+            live_same_lane,
+            lanes_by_handle,
+            closed_parsed,
+        }
+    }
+
+    pub(super) fn card_qualifier(&self, card: &Candidate) -> AgentQualifier {
+        if !card.agent {
+            return AgentQualifier::None;
+        }
+        let same_lane_twin = self
+            .live_same_lane
+            .get(&(card.label.as_str(), card.lane.as_deref()))
+            .is_some_and(|occ| occ.has_other(card.id.as_str()));
+        if same_lane_twin {
+            return if !card.name.is_empty() && rimz::address::name_differs(&card.label, &card.name)
+            {
+                AgentQualifier::PetName(card.name.clone())
+            } else {
+                AgentQualifier::None
+            };
+        }
+        let Some(lane) = card.lane.as_deref().filter(|lane| !lane.is_empty()) else {
+            return AgentQualifier::None;
+        };
+        if self
+            .lanes_by_handle
+            .get(card.label.as_str())
+            .is_some_and(|lanes| lanes.has_other_lane(lane))
+        {
+            AgentQualifier::Lane(lane.to_owned())
+        } else {
+            AgentQualifier::None
+        }
+    }
+
+    fn closed_identity(&self, row: &ClosedRow) -> (Cow<'_, str>, Option<Cow<'_, str>>) {
+        if let Some((base, lane)) = self.closed_parsed.get(row.agent.session.as_str()) {
+            return (
+                Cow::Borrowed(base.as_str()),
+                lane.as_deref().map(Cow::Borrowed),
+            );
+        }
+        let (base, parsed_lane) = row.parsed_address();
+        let lane = self.state.resolve_closed_lane(row, parsed_lane);
+        (Cow::Owned(base), lane.map(Cow::Owned))
+    }
+
+    pub(super) fn closed_qualifier(&self, row: &ClosedRow) -> AgentQualifier {
+        let (base, lane) = self.closed_identity(row);
+        self.closed_qualifier_for(&base, lane.as_deref())
+    }
+
+    fn closed_qualifier_for(&self, base: &str, lane: Option<&str>) -> AgentQualifier {
+        let Some(lane) = lane.filter(|lane| !lane.is_empty()) else {
+            return AgentQualifier::None;
+        };
+        if self
+            .lanes_by_handle
+            .get(base)
+            .is_some_and(|lanes| lanes.has_other_lane(lane))
+        {
+            AgentQualifier::Lane(lane.to_owned())
+        } else {
+            AgentQualifier::None
+        }
+    }
+
+    pub(super) fn card_display_label(&self, card: &Candidate) -> String {
+        self.card_qualifier(card).format_label(&card.label)
+    }
+
+    pub(super) fn closed_display_label(&self, row: &ClosedRow) -> String {
+        let (base, lane) = self.closed_identity(row);
+        self.closed_qualifier_for(&base, lane.as_deref())
+            .format_label(&base)
+    }
+
+    pub(super) fn closed_search_target<'b>(
+        &'b self,
+        row: &'a ClosedRow,
+    ) -> (Cow<'b, str>, Cow<'a, str>) {
+        let (base, lane) = self.closed_identity(row);
+        let qualifier = self.closed_qualifier_for(&base, lane.as_deref());
+        let address = closed_search_address(row, &base, &qualifier);
+        (base, address)
+    }
+}
+
+pub(super) fn closed_search_address<'a>(
+    row: &'a ClosedRow,
+    base_handle: &str,
+    qualifier: &AgentQualifier,
+) -> Cow<'a, str> {
+    match qualifier {
+        AgentQualifier::Lane(_) => {
+            let displayed = qualifier.format_label(base_handle);
+            if displayed != row.agent.handle {
+                Cow::Owned(displayed)
+            } else {
+                Cow::Borrowed(row.agent.handle.as_str())
+            }
+        }
+        AgentQualifier::PetName(_) | AgentQualifier::None => {
+            Cow::Borrowed(row.agent.handle.as_str())
         }
     }
 }
@@ -254,6 +494,44 @@ impl ClosedRow {
 
     pub(super) fn is_child(&self) -> bool {
         self.agent.parent.is_some()
+    }
+
+    pub(super) fn parsed_address(&self) -> (String, Option<String>) {
+        let (base, channel) = match rimz::address::parse_selector(&self.agent.handle) {
+            Ok((selector, channel)) => {
+                let base = if self.agent.handle.starts_with('@') && !selector.starts_with('@') {
+                    format!("@{selector}")
+                } else {
+                    selector
+                };
+                (base, channel)
+            }
+            Err(_) => (self.agent.handle.clone(), None),
+        };
+        let lane = channel.filter(|s| !s.is_empty()).or_else(|| {
+            self.agent
+                .worktree
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        });
+        (base, lane)
+    }
+
+    pub(super) fn base_handle(&self) -> String {
+        self.parsed_address().0
+    }
+
+    pub(super) fn display_with_label(&self, label: &str) -> String {
+        if self.is_child() {
+            format!("↳ {}", label.trim_start_matches('@'))
+        } else {
+            label.to_owned()
+        }
+    }
+
+    pub(super) fn row_handle(&self) -> String {
+        self.display_with_label(&self.base_handle())
     }
 
     pub(super) fn display_handle(&self) -> String {
@@ -490,6 +768,7 @@ pub(super) struct Candidate {
     pub(super) status: String,
     pub(super) description: String,
     pub(super) row_description: String,
+    pub(super) lane: Option<String>,
     pub(super) worktree: String,
     pub(super) branch: String,
     pub(super) pr: Option<u64>,
@@ -777,11 +1056,44 @@ impl<'a> SelectedNewRow<'a> {
 pub(super) struct MatchHighlight {
     pub(super) field: MatchField,
     pub(super) indices: Vec<usize>,
+    pub(super) extra: Vec<(MatchField, Vec<usize>)>,
 }
 
 impl MatchHighlight {
     pub(super) fn from_indices(field: MatchField, indices: Vec<usize>) -> Option<Self> {
-        (!indices.is_empty()).then_some(Self { field, indices })
+        (!indices.is_empty()).then_some(Self {
+            field,
+            indices,
+            extra: Vec::new(),
+        })
+    }
+
+    pub(super) fn from_hits<F>(
+        hits: Vec<FieldHit<F>>,
+        mut wrap: impl FnMut(F) -> MatchField,
+    ) -> Option<Self> {
+        let mut iter = hits.into_iter().filter(|hit| !hit.indices.is_empty());
+        let first = iter.next()?;
+        let extra = iter.map(|hit| (wrap(hit.field), hit.indices)).collect();
+        Some(Self {
+            field: wrap(first.field),
+            indices: first.indices,
+            extra,
+        })
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (MatchField, &[usize])> {
+        std::iter::once((self.field, self.indices.as_slice())).chain(
+            self.extra
+                .iter()
+                .map(|(field, indices)| (*field, indices.as_slice())),
+        )
+    }
+
+    pub(super) fn indices_for(&self, field: MatchField) -> &[usize] {
+        self.iter()
+            .find_map(|(hit_field, indices)| (hit_field == field).then_some(indices))
+            .unwrap_or(&[])
     }
 }
 
@@ -1002,10 +1314,10 @@ impl ContinueOutcomeState {
     }
 }
 
-pub(super) fn reopen_pending_launch(row: &ClosedRow) -> PendingLaunch {
+pub(super) fn reopen_pending_launch(row: &ClosedRow, label: String) -> PendingLaunch {
     PendingLaunch::continue_seats(
-        ContinuePlan::for_reopen(row),
-        LaunchingSummary::for_reopen(row.agent.handle.clone()),
+        ContinuePlan::for_reopen(row, label.clone()),
+        LaunchingSummary::for_reopen(label),
     )
 }
 
@@ -1810,6 +2122,7 @@ fn row_card(
         status: status.to_owned(),
         description: description_text,
         row_description,
+        lane: agent_state.and_then(rimz::address::lane_label),
         worktree: group.label.clone(),
         branch: row.worktree_branch.clone().unwrap_or_default(),
         pr: group.pr_number,
@@ -2035,6 +2348,7 @@ fn child_card(
         status: eff.as_str().to_owned(),
         description: description_text,
         row_description,
+        lane: state.and_then(rimz::address::lane_label),
         branch: branch.clone().unwrap_or_default(),
         pr: home.and_then(|home| home.pr_number),
         group_key: home.map_or_else(|| format!("lane:{worktree}"), |home| home.key.clone()),
@@ -2076,7 +2390,10 @@ fn default_keys_data() -> &'static Arc<KeysData> {
 
 #[cfg(test)]
 pub(super) fn command_entries(target: Option<&Candidate>, session: &str) -> Vec<Entry> {
-    let wrapped = target.map(|card| ActionTarget::LiveCard(Box::new(card.clone())));
+    let wrapped = target.map(|card| ActionTarget::LiveCard {
+        label: card.label.clone(),
+        card: Box::new(card.clone()),
+    });
     let settings = SettingsState::default();
     build_command_entries(
         "",
@@ -2179,7 +2496,7 @@ fn closed_entry(row: &ClosedRow, highlight: Option<MatchHighlight>) -> Entry {
     };
     Entry {
         id: format!("closed:{}", row.agent.session),
-        label: row.display_handle(),
+        label: row.row_handle(),
         #[cfg(test)]
         meta: format!("{}  closed", row.agent.kind),
         #[cfg(test)]
@@ -6338,14 +6655,7 @@ impl PaletteState {
         }
         if let Some(raw_path) = row.agent.worktree_path.as_deref().filter(|s| !s.is_empty()) {
             let path = Path::new(raw_path);
-            let is_room_checkout = self
-                .launch
-                .ready()
-                .is_some_and(|setup| same_path(path, &setup.root))
-                || self.groups.iter().any(|group| {
-                    group.root_lane && group.place.path().is_some_and(|p| same_path(path, p))
-                });
-            if is_room_checkout {
+            if self.is_room_checkout_path(path) {
                 return CardPlace::RoomCheckout {
                     name: root_checkout_name(path),
                     path: path.to_path_buf(),
@@ -6418,11 +6728,66 @@ impl PaletteState {
         })
     }
 
+    fn is_room_checkout_path(&self, path: &Path) -> bool {
+        self.launch
+            .ready()
+            .is_some_and(|setup| same_path(path, &setup.root))
+            || self.groups.iter().any(|group| {
+                group.root_lane && group.place.path().is_some_and(|p| same_path(path, p))
+            })
+            || self.cards.iter().any(|card| {
+                matches!(&card.place, CardPlace::RoomCheckout { path: p, .. } if same_path(path, p))
+            })
+    }
+
+    fn resolve_closed_lane(&self, row: &ClosedRow, parsed_lane: Option<String>) -> Option<String> {
+        if let Some(lane) = parsed_lane.filter(|lane| !lane.is_empty()) {
+            return Some(lane);
+        }
+        let raw_path = row
+            .agent
+            .worktree_path
+            .as_deref()
+            .filter(|s| !s.is_empty())?;
+        self.is_room_checkout_path(Path::new(raw_path))
+            .then(|| rimz::ids::LaneName::trunk().as_str().to_owned())
+    }
+
+    pub(super) fn qualifier_index_with_closed<'a>(
+        &'a self,
+        visible_closed: &[&'a ClosedRow],
+    ) -> QualifierIndex<'a> {
+        QualifierIndex::build(self, visible_closed)
+    }
+
+    pub(super) fn qualifier_index(&self) -> QualifierIndex<'_> {
+        let visible_closed = self.visible_closed_rows();
+        self.qualifier_index_with_closed(&visible_closed)
+    }
+
+    pub(super) fn card_display_label(&self, card: &Candidate) -> String {
+        self.qualifier_index().card_display_label(card)
+    }
+
+    pub(super) fn closed_display_label(&self, row: &ClosedRow) -> String {
+        self.qualifier_index().closed_display_label(row)
+    }
+
+    fn live_action_target(&self, card: Candidate) -> ActionTarget {
+        let label = self.card_display_label(&card);
+        ActionTarget::LiveCard {
+            card: Box::new(card),
+            label,
+        }
+    }
+
     fn closed_action_target(&self, row: ClosedRow) -> ActionTarget {
+        let label = self.closed_display_label(&row);
         let place = self.closed_place(&row);
         let cohort = self.closed_cohort(&row, &place);
         ActionTarget::Closed {
             row: Box::new(row),
+            label,
             place,
             cohort,
         }
@@ -6489,14 +6854,27 @@ impl PaletteState {
                     } else if let Some(live) =
                         self.cards.iter().find(|card| card.id == session).cloned()
                     {
-                        Some(Ok(ActionTarget::LiveCard(Box::new(live))))
+                        Some(Ok(self.live_action_target(live)))
                     } else if matches!(self.closed_state, ClosedState::Ready(_)) {
                         Some(Err((row.display_handle(), actions.return_input_mode)))
                     } else {
                         None
                     }
                 }
-                _ => None,
+                ActionTarget::LiveCard { card, label } => {
+                    let live = self
+                        .cards
+                        .iter()
+                        .find(|candidate| candidate.id == card.id)
+                        .cloned()
+                        .unwrap_or_else(|| (**card).clone());
+                    let updated_label = self.card_display_label(&live);
+                    (updated_label != *label).then_some(Ok(ActionTarget::LiveCard {
+                        card: Box::new(live),
+                        label: updated_label,
+                    }))
+                }
+                ActionTarget::RowlessGroup(_) => None,
             },
             None => None,
         };
@@ -7333,16 +7711,17 @@ impl PaletteState {
             let entries = self.entries();
             if let Some(entry) = entries.get(self.selected) {
                 if let Some(row) = self.closed_entry_row(entry).cloned() {
+                    let label = self.closed_display_label(&row);
                     if let Some(mute) = row.mute() {
                         self.set_row_notice(Notice {
                             tone: NoticeTone::Alarm,
-                            text: mute.notice(&row.agent.handle),
+                            text: mute.notice(&label),
                         });
                         return Some(KeyOutcome::Continue);
                     }
                     self.clear_notice();
                     return Some(KeyOutcome::ResumeLaunch(Box::new(reopen_pending_launch(
-                        &row,
+                        &row, label,
                     ))));
                 }
                 if let Some(group_key) = entry.rowless_group.as_deref()
@@ -8585,7 +8964,7 @@ impl PaletteState {
             let Some(card) = self.card_by_id(&entry.id).cloned() else {
                 return;
             };
-            ActionTarget::LiveCard(Box::new(card))
+            self.live_action_target(card)
         };
         self.clear_notice();
         if self.has_launch_result() {
@@ -8745,9 +9124,10 @@ impl PaletteState {
             let mut disappeared: Option<(String, InputMode)> = None;
             let read_error = matches!(self.room_state, RoomState::ReadError(_));
             match &actions.target {
-                ActionTarget::LiveCard(card) => {
-                    if let Some(updated) = self.cards.iter().find(|c| c.id == card.id) {
-                        actions.update_target(ActionTarget::LiveCard(Box::new(updated.clone())));
+                ActionTarget::LiveCard { card, .. } => {
+                    if let Some(updated) = self.cards.iter().find(|c| c.id == card.id).cloned() {
+                        let target = self.live_action_target(updated);
+                        actions.update_target(target);
                     } else if !read_error {
                         disappeared = Some((card.label.clone(), actions.return_input_mode));
                     }
@@ -11988,12 +12368,12 @@ impl PaletteState {
                     }
                 });
         }
-        let closed_refresh = match self.card_actions() {
+        let target_refresh = match self.card_actions() {
             Some(actions) => match &actions.target {
                 ActionTarget::Closed { row, .. } => {
                     let session = row.agent.session.as_str();
                     if let Some(live) = self.live_card_for_closed_row(row).cloned() {
-                        Some(Ok(ActionTarget::LiveCard(Box::new(live))))
+                        Some(Ok(self.live_action_target(live)))
                     } else if let Some(updated) = self.closed_by_session(session).cloned() {
                         Some(Ok(self.closed_action_target(updated)))
                     } else if !read_error {
@@ -12002,20 +12382,16 @@ impl PaletteState {
                         None
                     }
                 }
-                _ => None,
-            },
-            None => None,
-        };
-        let mut disappeared = None;
-        if let Some(BodyTakeover::CardActions(actions)) = self.takeover.as_mut() {
-            match &actions.target {
-                ActionTarget::LiveCard(card) => {
+                ActionTarget::LiveCard { card, .. } => {
                     let refreshed_id = same_card(&previous, &self.cards, &card.id)
                         .unwrap_or_else(|| card.id.clone());
-                    if let Some(updated) = self.cards.iter().find(|c| c.id == refreshed_id) {
-                        actions.update_target(ActionTarget::LiveCard(Box::new(updated.clone())));
+                    if let Some(updated) = self.cards.iter().find(|c| c.id == refreshed_id).cloned()
+                    {
+                        Some(Ok(self.live_action_target(updated)))
                     } else if !read_error {
-                        disappeared = Some((card.label.clone(), actions.return_input_mode));
+                        Some(Err((card.label.clone(), actions.return_input_mode)))
+                    } else {
+                        None
                     }
                 }
                 ActionTarget::RowlessGroup(group) => {
@@ -12023,19 +12399,27 @@ impl PaletteState {
                         .groups
                         .iter()
                         .find(|g| g.key == group.key && g.stands_without_rows)
+                        .cloned()
                     {
-                        actions
-                            .update_target(ActionTarget::RowlessGroup(Box::new(updated.clone())));
+                        Some(Ok(ActionTarget::RowlessGroup(Box::new(updated))))
                     } else if !read_error {
-                        disappeared =
-                            Some((format!("#{}", group.label), actions.return_input_mode));
+                        Some(Err((
+                            format!("#{}", group.label),
+                            actions.return_input_mode,
+                        )))
+                    } else {
+                        None
                     }
                 }
-                ActionTarget::Closed { .. } => match closed_refresh {
-                    Some(Ok(updated)) => actions.update_target(updated),
-                    Some(Err(gone)) => disappeared = Some(gone),
-                    None => {}
-                },
+            },
+            None => None,
+        };
+        let mut disappeared = None;
+        if let Some(BodyTakeover::CardActions(actions)) = self.takeover.as_mut() {
+            match target_refresh {
+                Some(Ok(updated)) => actions.update_target(updated),
+                Some(Err(gone)) => disappeared = Some(gone),
+                None => {}
             }
         }
         if let Some((label, return_input_mode)) = disappeared {
@@ -12226,28 +12610,26 @@ impl PaletteState {
             .into_iter()
             .filter_map(|card| score_card(query, card).map(|matched| (matched, card)))
             .collect::<Vec<_>>();
-        cards.sort_by_key(|(matched, _)| Reverse(matched.rank()));
+        cards.sort_by_key(|(matched, _)| Reverse(matched.rank));
         let mut entries: Vec<Entry> = cards
             .into_iter()
             .map(|(matched, card)| {
-                let highlight = MatchHighlight::from_indices(
-                    MatchField::Card(matched.field),
-                    matched.matched.indices,
-                );
+                let highlight = MatchHighlight::from_hits(matched.hits, MatchField::Card);
                 card_entry(card, highlight)
             })
             .collect();
-        let mut closed = self
-            .visible_closed_rows()
+        let visible_closed = self.visible_closed_rows();
+        let qualifiers = self.qualifier_index_with_closed(&visible_closed);
+        let mut closed = visible_closed
             .into_iter()
-            .filter_map(|row| score_closed(query, row).map(|matched| (matched, row)))
+            .filter_map(|row| {
+                let (base_handle, address) = qualifiers.closed_search_target(row);
+                score_closed(query, row, &base_handle, &address).map(|matched| (matched, row))
+            })
             .collect::<Vec<_>>();
-        closed.sort_by_key(|(matched, _)| Reverse(matched.rank()));
+        closed.sort_by_key(|(matched, _)| Reverse(matched.rank));
         entries.extend(closed.into_iter().map(|(matched, row)| {
-            let highlight = MatchHighlight::from_indices(
-                MatchField::Closed(matched.field),
-                matched.matched.indices,
-            );
+            let highlight = MatchHighlight::from_hits(matched.hits, MatchField::Closed);
             closed_entry(row, highlight)
         }));
         entries
@@ -12273,11 +12655,11 @@ impl PaletteState {
                 if let Some(row) = self.closed_by_session(session).cloned() {
                     return Some(self.closed_action_target(row));
                 }
-                if let Some(card) = self.cards.iter().find(|card| card.id == session) {
-                    return Some(ActionTarget::LiveCard(Box::new(card.clone())));
+                if let Some(card) = self.cards.iter().find(|card| card.id == session).cloned() {
+                    return Some(self.live_action_target(card));
                 }
-            } else if let Some(card) = self.cards.iter().find(|card| card.id == id) {
-                return Some(ActionTarget::LiveCard(Box::new(card.clone())));
+            } else if let Some(card) = self.cards.iter().find(|card| card.id == id).cloned() {
+                return Some(self.live_action_target(card));
             }
         }
         self.opener
@@ -12286,8 +12668,9 @@ impl PaletteState {
                 self.cards
                     .iter()
                     .find(|card| card.pane.as_ref() == Some(pane))
+                    .cloned()
             })
-            .map(|card| ActionTarget::LiveCard(Box::new(card.clone())))
+            .map(|card| self.live_action_target(card))
     }
 
     fn command_target_team(&self) -> Option<&str> {

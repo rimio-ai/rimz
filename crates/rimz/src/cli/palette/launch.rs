@@ -1212,7 +1212,8 @@ pub(super) enum ContinueFocusTarget {
     Session {
         id: String,
         handle: String,
-        seat: Option<TeamSeatKey>,
+        label: String,
+        seat: Option<Box<TeamSeatKey>>,
         receipt_id: Option<String>,
     },
 }
@@ -1232,7 +1233,7 @@ impl ContinueFocusTarget {
     pub(super) fn seat(&self) -> Option<&TeamSeatKey> {
         match self {
             Self::TeamSeat { seat, .. } => Some(seat),
-            Self::Session { seat, .. } => seat.as_ref(),
+            Self::Session { seat, .. } => seat.as_deref(),
         }
     }
 
@@ -1257,11 +1258,11 @@ impl ContinueFocusTarget {
     pub(super) fn display_handle(&self) -> String {
         match self {
             Self::TeamSeat { seat, .. } => format!("@{}", seat.role),
-            Self::Session { handle, .. } => {
-                if handle.starts_with('@') {
-                    handle.clone()
+            Self::Session { label, .. } => {
+                if label.starts_with('@') {
+                    label.clone()
                 } else {
-                    format!("@{handle}")
+                    format!("@{label}")
                 }
             }
         }
@@ -1311,7 +1312,7 @@ impl ContinueSeatStep {
         }
     }
 
-    pub(super) fn for_reopen(row: &ClosedRow) -> Self {
+    pub(super) fn for_reopen(row: &ClosedRow, label: &str) -> Self {
         let seat_info = match &row.agent.reopen {
             rimz::address::closed::Reopen::TeamSeat {
                 team,
@@ -1336,11 +1337,12 @@ impl ContinueSeatStep {
                 }),
         };
         Self {
-            seat: row.agent.handle.clone(),
+            seat: label.to_owned(),
             focus_target: ContinueFocusTarget::Session {
                 id: row.agent.session.as_str().to_owned(),
                 handle: row.agent.handle.clone(),
-                seat: seat_info,
+                label: label.to_owned(),
+                seat: seat_info.map(Box::new),
                 receipt_id: None,
             },
             resume_args: row.reopen_args(),
@@ -1387,8 +1389,8 @@ impl ContinuePlan {
         }
     }
 
-    pub(super) fn for_reopen(row: &ClosedRow) -> Self {
-        let step = ContinueSeatStep::for_reopen(row);
+    pub(super) fn for_reopen(row: &ClosedRow, label: String) -> Self {
+        let step = ContinueSeatStep::for_reopen(row, &label);
         let (team, lane) = match step.focus_target.seat() {
             Some(seat) => (seat.team.clone(), seat.lane.clone()),
             None => (
@@ -1398,13 +1400,13 @@ impl ContinuePlan {
         };
         Self {
             kind: ContinueRunKind::Reopen {
-                handle: row.agent.handle.clone(),
+                handle: label.clone(),
                 kind: row.agent.kind.to_string(),
                 is_child: row.is_child(),
             },
             team,
             lane,
-            opener_label: row.agent.handle.clone(),
+            opener_label: label,
             steps: vec![step],
             live_roles: Vec::new(),
             prior_outcomes: Vec::new(),

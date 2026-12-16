@@ -23,9 +23,10 @@ use crate::cli::palette::launch::{
     ContinueHeadingTone, Profile, RecentDisplay, RecentRow, SeatOutcomeKind, Team, split_new_query,
 };
 use crate::cli::palette::model::{
-    AskChoice, Candidate, ClosedRow, ClosedState, CommandGroup, ContinueOutcomeState, Entry,
-    LaunchAskState, LaunchRefusedState, ListMessageTone, MatchField, MatchHighlight, NewRowRef,
-    NewSection, PaletteState, RoomGroup, format_closed_age, format_row_age,
+    AgentQualifier, AskChoice, Candidate, ClosedRow, ClosedState, CommandGroup,
+    ContinueOutcomeState, Entry, LaunchAskState, LaunchRefusedState, ListMessageTone, MatchField,
+    MatchHighlight, NewRowRef, NewSection, PaletteState, RoomGroup, closed_search_address,
+    format_closed_age, format_row_age,
 };
 use crate::cli::palette::mouse::{FrameHits, ListRowHit, RowHitId};
 use crate::cli::palette::picker::{ModelTag, PickerDisplayRow, PickerView};
@@ -48,11 +49,13 @@ enum ListRow<'a> {
         entry_idx: usize,
         card: &'a Candidate,
         highlight: Option<&'a MatchHighlight>,
+        qualifier: AgentQualifier,
     },
     Closed {
         entry_idx: usize,
         row: &'a ClosedRow,
         highlight: Option<&'a MatchHighlight>,
+        qualifier: AgentQualifier,
     },
     ClosedNote {
         text: String,
@@ -435,14 +438,12 @@ fn build_keys_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<Lis
     rows
 }
 
-fn visible_closed_index(state: &PaletteState) -> (usize, HashMap<&str, &ClosedRow>) {
-    let visible = state.visible_closed_rows();
-    let total = visible.len();
-    let mut by_session = HashMap::with_capacity(total);
-    for row in visible {
+fn closed_by_session<'a>(visible: &[&'a ClosedRow]) -> HashMap<&'a str, &'a ClosedRow> {
+    let mut by_session = HashMap::with_capacity(visible.len());
+    for &row in visible {
         by_session.entry(row.agent.session.as_str()).or_insert(row);
     }
-    (total, by_session)
+    by_session
 }
 
 fn build_cards_rows<'a>(
@@ -452,11 +453,9 @@ fn build_cards_rows<'a>(
 ) -> Vec<ListRow<'a>> {
     let show_headers = viewport_h >= 6;
     if !show_headers {
-        let closed_by_session = if entries.iter().any(|entry| entry.closed_session.is_some()) {
-            visible_closed_index(state).1
-        } else {
-            HashMap::new()
-        };
+        let visible = state.visible_closed_rows();
+        let closed_map = closed_by_session(&visible);
+        let qualifiers = state.qualifier_index_with_closed(&visible);
         return entries
             .iter()
             .enumerate()
@@ -466,18 +465,20 @@ fn build_cards_rows<'a>(
                 } else if let Some(row) = entry
                     .closed_session
                     .as_deref()
-                    .and_then(|session| closed_by_session.get(session).copied())
+                    .and_then(|session| closed_map.get(session).copied())
                 {
                     Some(ListRow::Closed {
                         entry_idx,
                         row,
                         highlight: entry.highlight.as_ref(),
+                        qualifier: qualifiers.closed_qualifier(row),
                     })
                 } else {
                     state.card_by_id(&entry.id).map(|card| ListRow::Agent {
                         entry_idx,
                         card,
                         highlight: entry.highlight.as_ref(),
+                        qualifier: qualifiers.card_qualifier(card),
                     })
                 }
             })
@@ -519,6 +520,7 @@ fn build_cards_rows<'a>(
                     entry_idx,
                     card,
                     highlight: entry.highlight.as_ref(),
+                    qualifier: AgentQualifier::None,
                 });
             }
         }
@@ -526,29 +528,29 @@ fn build_cards_rows<'a>(
     }
 
     if !state.query.trim().is_empty() {
-        let closed_by_session = if entries.iter().any(|entry| entry.closed_session.is_some()) {
-            visible_closed_index(state).1
-        } else {
-            HashMap::new()
-        };
+        let visible = state.visible_closed_rows();
+        let closed_map = closed_by_session(&visible);
+        let qualifiers = state.qualifier_index_with_closed(&visible);
         let mut rows = Vec::with_capacity(entries.len() + 1);
         let mut closed_rows = Vec::new();
         for (entry_idx, entry) in entries.iter().enumerate() {
             if let Some(row) = entry
                 .closed_session
                 .as_deref()
-                .and_then(|session| closed_by_session.get(session).copied())
+                .and_then(|session| closed_map.get(session).copied())
             {
                 closed_rows.push(ListRow::Closed {
                     entry_idx,
                     row,
                     highlight: entry.highlight.as_ref(),
+                    qualifier: qualifiers.closed_qualifier(row),
                 });
             } else if let Some(card) = state.card_by_id(&entry.id) {
                 rows.push(ListRow::Agent {
                     entry_idx,
                     card,
                     highlight: entry.highlight.as_ref(),
+                    qualifier: qualifiers.card_qualifier(card),
                 });
             }
         }
@@ -562,6 +564,8 @@ fn build_cards_rows<'a>(
         return rows;
     }
 
+    let visible = state.visible_closed_rows();
+    let qualifiers = state.qualifier_index_with_closed(&visible);
     let mut rows = Vec::with_capacity(entries.len() + state.groups().len() + 5);
     if state.has_live_agents_rows() {
         let mut idx = 0usize;
@@ -577,6 +581,7 @@ fn build_cards_rows<'a>(
                 entry_idx: idx,
                 card,
                 highlight: entries[idx].highlight.as_ref(),
+                qualifier: qualifiers.card_qualifier(card),
             });
             idx += 1;
         }
@@ -598,6 +603,7 @@ fn build_cards_rows<'a>(
                 entry_idx: idx,
                 card,
                 highlight: entries[idx].highlight.as_ref(),
+                qualifier: qualifiers.card_qualifier(card),
             });
             idx += 1;
         }
@@ -629,6 +635,7 @@ fn build_cards_rows<'a>(
                             entry_idx,
                             card,
                             highlight: entry.highlight.as_ref(),
+                            qualifier: AgentQualifier::None,
                         });
                     }
                 }
@@ -679,7 +686,8 @@ fn build_cards_rows<'a>(
             });
         }
         ClosedState::Ready(_) => {
-            let (total, closed_by_session) = visible_closed_index(state);
+            let total = visible.len();
+            let closed_map = closed_by_session(&visible);
             let closed_rows: Vec<ListRow<'a>> = entries
                 .iter()
                 .enumerate()
@@ -687,11 +695,12 @@ fn build_cards_rows<'a>(
                     entry
                         .closed_session
                         .as_deref()
-                        .and_then(|session| closed_by_session.get(session).copied())
+                        .and_then(|session| closed_map.get(session).copied())
                         .map(|row| ListRow::Closed {
                             entry_idx,
                             row,
                             highlight: entry.highlight.as_ref(),
+                            qualifier: qualifiers.closed_qualifier(row),
                         })
                 })
                 .collect();
@@ -851,8 +860,8 @@ fn render_command_target_header(
 ) {
     let max_w = usize::from(area.width).saturating_sub(2);
     match target {
-        ActionTarget::LiveCard(card) => {
-            let head = format!("FOR {}", card.label);
+        ActionTarget::LiveCard { card, label } => {
+            let head = format!("FOR {label}");
             let (glyph, glyph_style) = theme.row_status_glyph_and_style(card.status_head, false);
             let word = super::details::status_word(card.status_head);
             let age_suffix = matches!(
@@ -877,9 +886,8 @@ fn render_command_target_header(
             segs.push(StyledSeg::plain(&status_text, theme.muted()));
             put_styled_segments(buf, area.x + 1, y, max_w, &segs, theme.muted());
         }
-        ActionTarget::Closed { row, .. } => {
-            let label = row.display_handle();
-            let head = format!("FOR {label}");
+        ActionTarget::Closed { row, label, .. } => {
+            let head = format!("FOR {}", row.display_with_label(label));
             let kind = row.agent.kind.as_str();
             let mut segs = vec![StyledSeg::plain(&head, theme.header())];
             if !kind.is_empty() {
@@ -1592,9 +1600,127 @@ fn render_key_row(
 }
 
 fn indices_for(highlight: Option<&MatchHighlight>, field: MatchField) -> &[usize] {
-    match highlight {
-        Some(hl) if hl.field == field => hl.indices.as_slice(),
-        _ => &[],
+    highlight.map_or(&[], |hl| hl.indices_for(field))
+}
+
+fn split_address_handle<'a>(address: &'a str, base_handle: &str) -> Option<(usize, &'a str)> {
+    let rest = address.strip_prefix(base_handle)?;
+    rest.starts_with('#')
+        .then(|| (base_handle.chars().count(), rest))
+}
+
+fn push_hidden_team_role(
+    parts: &mut Vec<(String, Vec<usize>)>,
+    team: Option<&str>,
+    role: Option<&str>,
+    team_indices: &[usize],
+    role_indices: &[usize],
+) {
+    let has_team = !team_indices.is_empty();
+    let has_role = !role_indices.is_empty();
+    if !has_team && !has_role {
+        return;
+    }
+    let team_text = team.filter(|s| !s.is_empty());
+    let role_text = role.filter(|s| !s.is_empty());
+    match (team_text, role_text) {
+        (Some(team), Some(role)) => {
+            let shift = team.chars().count() + 3;
+            let mut indices = Vec::with_capacity(team_indices.len() + role_indices.len());
+            if has_team {
+                indices.extend_from_slice(team_indices);
+            }
+            if has_role {
+                indices.extend(role_indices.iter().map(|&idx| idx + shift));
+            }
+            indices.sort_unstable();
+            indices.dedup();
+            parts.push((format!("{team} · {role}"), indices));
+        }
+        (Some(team), None) if has_team => {
+            parts.push((team.to_owned(), team_indices.to_vec()));
+        }
+        (None, Some(role)) if has_role => {
+            parts.push((role.to_owned(), role_indices.to_vec()));
+        }
+        _ => {}
+    }
+}
+
+fn hidden_prefix_width(parts: &[(String, Vec<usize>)]) -> usize {
+    if parts.is_empty() {
+        return 0;
+    }
+    parts
+        .iter()
+        .map(|(text, _)| UnicodeWidthStr::width(text.as_str()))
+        .sum::<usize>()
+        + parts.len() * 3
+}
+
+#[derive(Clone, Copy)]
+struct SlotStyle {
+    muted: Style,
+    sep: Style,
+    matched: Style,
+}
+
+fn render_hidden_parts(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    width: usize,
+    parts: &[(String, Vec<usize>)],
+    style: SlotStyle,
+) {
+    if parts.is_empty() {
+        return;
+    }
+    if parts.len() == 1 {
+        let (text, indices) = &parts[0];
+        if !text.is_empty() {
+            put_highlighted(buf, x, y, width, text, style.muted, style.matched, indices);
+        }
+        return;
+    }
+    let mut segs = Vec::with_capacity(parts.len() * 2);
+    for (text, indices) in parts {
+        if text.is_empty() {
+            continue;
+        }
+        if !segs.is_empty() {
+            segs.push(StyledSeg::plain(" · ", style.sep));
+        }
+        segs.push(StyledSeg::highlighted(
+            text,
+            style.muted,
+            style.matched,
+            indices,
+        ));
+    }
+    if !segs.is_empty() {
+        put_styled_segments(buf, x, y, width, &segs, style.muted);
+    }
+}
+
+fn render_slot_with_qualifier(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    width: usize,
+    qualifier: &AgentQualifier,
+    fallback_desc: &str,
+    style: SlotStyle,
+) {
+    if let Some(qual_text) = qualifier.slot_text() {
+        let mut segs = vec![StyledSeg::plain(&qual_text, style.muted)];
+        if !fallback_desc.is_empty() {
+            segs.push(StyledSeg::plain(" · ", style.sep));
+            segs.push(StyledSeg::plain(fallback_desc, style.muted));
+        }
+        put_styled_segments(buf, x, y, width, &segs, style.muted);
+    } else if !fallback_desc.is_empty() {
+        put_truncated(buf, x, y, width, fallback_desc, style.muted);
     }
 }
 
@@ -1653,13 +1779,19 @@ fn render_row(
             put_truncated(buf, content_x, y, content_w, text, style);
         }
         ListRow::Blank => {}
-        ListRow::Closed { row, highlight, .. } => {
+        ListRow::Closed {
+            row,
+            highlight,
+            qualifier,
+            ..
+        } => {
             render_closed_row(
                 buf,
                 area,
                 y,
                 row,
                 *highlight,
+                qualifier,
                 selected,
                 now,
                 primary_style,
@@ -1708,7 +1840,10 @@ fn render_row(
             }
         }
         ListRow::Agent {
-            card, highlight, ..
+            card,
+            highlight,
+            qualifier,
+            ..
         } => {
             render_agent_row(
                 buf,
@@ -1716,6 +1851,7 @@ fn render_row(
                 y,
                 card,
                 *highlight,
+                qualifier,
                 selected,
                 now,
                 primary_style,
@@ -1842,6 +1978,7 @@ fn render_agent_row(
     y: u16,
     card: &Candidate,
     highlight: Option<&MatchHighlight>,
+    qualifier: &AgentQualifier,
     selected: bool,
     now: Timestamp,
     primary_style: Style,
@@ -1866,7 +2003,28 @@ fn render_agent_row(
         (rem, 0, 0)
     };
 
-    let label_indices = indices_for(highlight, MatchField::Card(CardField::Label));
+    let mut handle_indices = indices_for(highlight, MatchField::Card(CardField::Label)).to_vec();
+    let addr_indices = indices_for(highlight, MatchField::Card(CardField::Address));
+    let mut addr_slot: Option<(String, Vec<usize>)> = None;
+    if !addr_indices.is_empty() {
+        if let Some((base_len, lane_suffix)) = split_address_handle(&card.target, &card.label) {
+            let mut lane_indices = Vec::new();
+            for &idx in addr_indices {
+                if idx < base_len {
+                    handle_indices.push(idx);
+                } else {
+                    lane_indices.push(idx - base_len);
+                }
+            }
+            if !lane_indices.is_empty() {
+                addr_slot = Some((lane_suffix.to_owned(), lane_indices));
+            }
+        } else {
+            addr_slot = Some((card.target.clone(), addr_indices.to_vec()));
+        }
+    }
+    handle_indices.sort_unstable();
+    handle_indices.dedup();
     let handle_style = if card.unread {
         primary_style.add_modifier(Modifier::BOLD)
     } else {
@@ -1880,7 +2038,7 @@ fn render_agent_row(
         &card.label,
         handle_style,
         match_style,
-        label_indices,
+        &handle_indices,
     );
 
     if kind_w > 0 && !card.kind.is_empty() {
@@ -1901,62 +2059,104 @@ fn render_agent_row(
 
     if desc_w > 0 {
         let desc_x = content_x + (handle_w + 1 + kind_w + 1) as u16;
-        let (desc_text, desc_indices): (String, Vec<usize>) = match highlight {
-            Some(hl) if hl.field == MatchField::Card(CardField::Worktree) => (
-                format!("#{}", card.worktree),
-                hl.indices.iter().map(|&idx| idx + 1).collect(),
-            ),
-            Some(hl) if hl.field == MatchField::Card(CardField::Team) => {
-                match (card.team.as_deref(), card.role.as_deref()) {
-                    (Some(team), Some(role)) if !role.is_empty() => {
-                        (format!("{team} · {role}"), hl.indices.clone())
-                    }
-                    (Some(team), _) => (team.to_owned(), hl.indices.clone()),
-                    _ => (card.row_description.clone(), Vec::new()),
-                }
+        let mut hidden_parts: Vec<(String, Vec<usize>)> = Vec::new();
+        let addr_lane_text = addr_slot.as_ref().map(|(text, _)| text.clone());
+        if let Some(part) = addr_slot {
+            hidden_parts.push(part);
+        }
+        let name_indices = indices_for(highlight, MatchField::Card(CardField::Name));
+        if !name_indices.is_empty() && !card.name.is_empty() {
+            hidden_parts.push((card.name.clone(), name_indices.to_vec()));
+        }
+        let wt_indices = indices_for(highlight, MatchField::Card(CardField::Worktree));
+        let mut wt_slot_text: Option<String> = None;
+        if !wt_indices.is_empty() && !card.worktree.is_empty() {
+            let wt_text = format!("#{}", card.worktree);
+            wt_slot_text = Some(wt_text.clone());
+            let shifted: Vec<usize> = wt_indices.iter().map(|&idx| idx + 1).collect();
+            if let Some((_, existing)) = hidden_parts.iter_mut().find(|(text, _)| text == &wt_text)
+            {
+                existing.extend(shifted);
+                existing.sort_unstable();
+                existing.dedup();
+            } else {
+                hidden_parts.push((wt_text, shifted));
             }
-            Some(hl) if hl.field == MatchField::Card(CardField::Role) => {
-                match (card.team.as_deref(), card.role.as_deref()) {
-                    (Some(team), Some(role)) if !team.is_empty() => {
-                        let shift = team.chars().count() + 3;
-                        (
-                            format!("{team} · {role}"),
-                            hl.indices.iter().map(|&idx| idx + shift).collect(),
-                        )
-                    }
-                    (_, Some(role)) => (role.to_owned(), hl.indices.clone()),
-                    _ => (card.row_description.clone(), Vec::new()),
-                }
-            }
-            Some(hl) if hl.field == MatchField::Card(CardField::Branch) => (
+        }
+        push_hidden_team_role(
+            &mut hidden_parts,
+            card.team.as_deref(),
+            card.role.as_deref(),
+            indices_for(highlight, MatchField::Card(CardField::Team)),
+            indices_for(highlight, MatchField::Card(CardField::Role)),
+        );
+        let branch_indices = indices_for(highlight, MatchField::Card(CardField::Branch));
+        if !branch_indices.is_empty() && !card.branch.is_empty() {
+            hidden_parts.push((
                 format!("branch {}", card.branch),
-                hl.indices.iter().map(|&idx| idx + 7).collect(),
-            ),
-            Some(hl) if hl.field == MatchField::Card(CardField::Pr) => (
-                card.pr.map(|n| format!("#{n}")).unwrap_or_default(),
-                hl.indices.clone(),
-            ),
-            Some(hl) if hl.field == MatchField::Card(CardField::Name) => {
-                (card.name.clone(), hl.indices.clone())
-            }
-            Some(hl) if hl.field == MatchField::Card(CardField::RowDescription) => {
-                description_excerpt(&card.row_description, &hl.indices, desc_w)
-            }
-            Some(hl) if hl.field == MatchField::Card(CardField::Description) => {
-                description_excerpt(&card.description, &hl.indices, desc_w)
-            }
-            _ => (card.row_description.clone(), Vec::new()),
+                branch_indices.iter().map(|&idx| idx + 7).collect(),
+            ));
+        }
+        let pr_indices = indices_for(highlight, MatchField::Card(CardField::Pr));
+        if !pr_indices.is_empty()
+            && let Some(number) = card.pr
+        {
+            hidden_parts.push((format!("#{number}"), pr_indices.to_vec()));
+        }
+        let row_desc_indices = indices_for(highlight, MatchField::Card(CardField::RowDescription));
+        let desc_indices = indices_for(highlight, MatchField::Card(CardField::Description));
+        if !hidden_parts.is_empty() || !row_desc_indices.is_empty() || !desc_indices.is_empty() {
+            prepend_hidden_qualifier(
+                &mut hidden_parts,
+                qualifier,
+                addr_lane_text.as_deref(),
+                wt_slot_text.as_deref(),
+                (!name_indices.is_empty()).then_some(card.name.as_str()),
+            );
+        }
+        if !row_desc_indices.is_empty() {
+            let excerpt_w = desc_w
+                .saturating_sub(hidden_prefix_width(&hidden_parts))
+                .max(12)
+                .min(desc_w);
+            hidden_parts.push(description_excerpt(
+                &card.row_description,
+                row_desc_indices,
+                excerpt_w,
+            ));
+        }
+        if !desc_indices.is_empty() {
+            let excerpt_w = desc_w
+                .saturating_sub(hidden_prefix_width(&hidden_parts))
+                .max(12)
+                .min(desc_w);
+            hidden_parts.push(description_excerpt(
+                &card.description,
+                desc_indices,
+                excerpt_w,
+            ));
+        }
+
+        let slot_style = SlotStyle {
+            muted: muted_style,
+            sep: if selected {
+                theme.on_selection(theme.faint())
+            } else {
+                theme.faint()
+            },
+            matched: match_style,
         };
-        if !desc_text.is_empty() {
-            put_highlighted(
+        if !hidden_parts.is_empty() {
+            render_hidden_parts(buf, desc_x, y, desc_w, &hidden_parts, slot_style);
+        } else {
+            render_slot_with_qualifier(
                 buf,
                 desc_x,
                 y,
                 desc_w,
-                &desc_text,
-                muted_style,
-                match_style,
-                &desc_indices,
+                qualifier,
+                &card.row_description,
+                slot_style,
             );
         }
     }
@@ -1985,6 +2185,7 @@ fn render_closed_row(
     y: u16,
     row: &ClosedRow,
     highlight: Option<&MatchHighlight>,
+    qualifier: &AgentQualifier,
     selected: bool,
     now: Timestamp,
     primary_style: Style,
@@ -2016,22 +2217,48 @@ fn render_closed_row(
         (rem, 0, 0)
     };
 
-    let primary_text = row.display_handle();
-    let handle_indices: Vec<usize> =
+    let (base_handle, _) = row.parsed_address();
+    let primary_text = row.row_handle();
+    let map_handle_idx = |idx: usize| -> Option<usize> {
+        if row.is_child() {
+            if base_handle.starts_with('@') {
+                (idx > 0).then_some(idx + 1)
+            } else {
+                Some(idx + 2)
+            }
+        } else {
+            Some(idx)
+        }
+    };
+    let mut handle_indices: Vec<usize> =
         indices_for(highlight, MatchField::Closed(ClosedField::Handle))
             .iter()
-            .filter_map(|&idx| {
-                if row.is_child() {
-                    if row.agent.handle.starts_with('@') {
-                        (idx > 0).then_some(idx + 1)
-                    } else {
-                        Some(idx + 2)
+            .filter_map(|&idx| map_handle_idx(idx))
+            .collect();
+    let addr_indices = indices_for(highlight, MatchField::Closed(ClosedField::Address));
+    let mut addr_slot: Option<(String, Vec<usize>)> = None;
+    if !addr_indices.is_empty() {
+        let address = closed_search_address(row, &base_handle, qualifier);
+        if let Some((base_len, lane_suffix)) = split_address_handle(&address, &base_handle) {
+            let mut lane_indices = Vec::new();
+            for &idx in addr_indices {
+                if idx < base_len {
+                    if let Some(mapped) = map_handle_idx(idx) {
+                        handle_indices.push(mapped);
                     }
                 } else {
-                    Some(idx)
+                    lane_indices.push(idx - base_len);
                 }
-            })
-            .collect();
+            }
+            if !lane_indices.is_empty() {
+                addr_slot = Some((lane_suffix.to_owned(), lane_indices));
+            }
+        } else {
+            addr_slot = Some((address.into_owned(), addr_indices.to_vec()));
+        }
+    }
+    handle_indices.sort_unstable();
+    handle_indices.dedup();
     let handle_style = if muted_row {
         muted_style
     } else if selected {
@@ -2083,62 +2310,84 @@ fn render_closed_row(
             .or_else(|| (!raw_desc.is_empty()).then_some(raw_desc))
             .or(reason_desc)
             .unwrap_or("");
-        let (desc_text, desc_indices): (String, Vec<usize>) = match highlight {
-            Some(hl) if hl.field == MatchField::Closed(ClosedField::Worktree) => {
-                match row.agent.worktree.as_deref() {
-                    Some(wt) => (
-                        format!("#{wt}"),
-                        hl.indices.iter().map(|&idx| idx + 1).collect(),
-                    ),
-                    None => (fallback_desc.to_owned(), Vec::new()),
-                }
+        let mut hidden_parts: Vec<(String, Vec<usize>)> = Vec::new();
+        let addr_lane_text = addr_slot.as_ref().map(|(text, _)| text.clone());
+        if let Some(part) = addr_slot {
+            hidden_parts.push(part);
+        }
+        let wt_indices = indices_for(highlight, MatchField::Closed(ClosedField::Worktree));
+        let mut wt_slot_text: Option<String> = None;
+        if !wt_indices.is_empty()
+            && let Some(wt) = row.agent.worktree.as_deref().filter(|s| !s.is_empty())
+        {
+            let wt_text = format!("#{wt}");
+            wt_slot_text = Some(wt_text.clone());
+            let shifted: Vec<usize> = wt_indices.iter().map(|&idx| idx + 1).collect();
+            if let Some((_, existing)) = hidden_parts.iter_mut().find(|(text, _)| text == &wt_text)
+            {
+                existing.extend(shifted);
+                existing.sort_unstable();
+                existing.dedup();
+            } else {
+                hidden_parts.push((wt_text, shifted));
             }
-            Some(hl) if hl.field == MatchField::Closed(ClosedField::Team) => {
-                match (row.agent.team.as_deref(), row.agent.role.as_deref()) {
-                    (Some(team), Some(role)) if !role.is_empty() => {
-                        (format!("{team} · {role}"), hl.indices.clone())
-                    }
-                    (Some(team), _) => (team.to_owned(), hl.indices.clone()),
-                    _ => (fallback_desc.to_owned(), Vec::new()),
-                }
-            }
-            Some(hl) if hl.field == MatchField::Closed(ClosedField::Role) => {
-                match (row.agent.team.as_deref(), row.agent.role.as_deref()) {
-                    (Some(team), Some(role)) if !team.is_empty() => {
-                        let shift = team.chars().count() + 3;
-                        (
-                            format!("{team} · {role}"),
-                            hl.indices.iter().map(|&idx| idx + shift).collect(),
-                        )
-                    }
-                    (_, Some(role)) => (role.to_owned(), hl.indices.clone()),
-                    _ => (fallback_desc.to_owned(), Vec::new()),
-                }
-            }
-            Some(hl) if hl.field == MatchField::Closed(ClosedField::Branch) => {
-                match row.agent.branch.as_deref() {
-                    Some(branch) => (
-                        format!("branch {branch}"),
-                        hl.indices.iter().map(|&idx| idx + 7).collect(),
-                    ),
-                    None => (fallback_desc.to_owned(), Vec::new()),
-                }
-            }
-            Some(hl) if hl.field == MatchField::Closed(ClosedField::Description) => {
-                description_excerpt(raw_desc, &hl.indices, desc_w)
-            }
-            _ => (fallback_desc.to_owned(), Vec::new()),
+        }
+        push_hidden_team_role(
+            &mut hidden_parts,
+            row.agent.team.as_deref(),
+            row.agent.role.as_deref(),
+            indices_for(highlight, MatchField::Closed(ClosedField::Team)),
+            indices_for(highlight, MatchField::Closed(ClosedField::Role)),
+        );
+        let branch_indices = indices_for(highlight, MatchField::Closed(ClosedField::Branch));
+        if !branch_indices.is_empty()
+            && let Some(branch) = row.agent.branch.as_deref().filter(|s| !s.is_empty())
+        {
+            hidden_parts.push((
+                format!("branch {branch}"),
+                branch_indices.iter().map(|&idx| idx + 7).collect(),
+            ));
+        }
+        let desc_indices = indices_for(highlight, MatchField::Closed(ClosedField::Description));
+        if !hidden_parts.is_empty() || !desc_indices.is_empty() {
+            prepend_hidden_qualifier(
+                &mut hidden_parts,
+                qualifier,
+                addr_lane_text.as_deref(),
+                wt_slot_text.as_deref(),
+                None,
+            );
+        }
+        if !desc_indices.is_empty() {
+            let excerpt_w = desc_w
+                .saturating_sub(hidden_prefix_width(&hidden_parts))
+                .max(12)
+                .min(desc_w);
+            hidden_parts.push(description_excerpt(raw_desc, desc_indices, excerpt_w));
+        }
+
+        let slot_style = SlotStyle {
+            muted: muted_style,
+            sep: if muted_row {
+                muted_style
+            } else if selected {
+                theme.on_selection(theme.faint())
+            } else {
+                theme.faint()
+            },
+            matched: match_style,
         };
-        if !desc_text.is_empty() {
-            put_highlighted(
+        if !hidden_parts.is_empty() {
+            render_hidden_parts(buf, desc_x, y, desc_w, &hidden_parts, slot_style);
+        } else {
+            render_slot_with_qualifier(
                 buf,
                 desc_x,
                 y,
                 desc_w,
-                &desc_text,
-                muted_style,
-                match_style,
-                &desc_indices,
+                qualifier,
+                fallback_desc,
+                slot_style,
             );
         }
     }
@@ -2148,6 +2397,29 @@ fn render_closed_row(
         let aw = UnicodeWidthStr::width(age_text.as_str()).min(age_w);
         let ax = right_x.saturating_sub(aw as u16);
         put_truncated(buf, ax, y, age_w, &age_text, muted_style);
+    }
+}
+
+fn prepend_hidden_qualifier(
+    hidden_parts: &mut Vec<(String, Vec<usize>)>,
+    qualifier: &AgentQualifier,
+    addr_slot_text: Option<&str>,
+    wt_slot_text: Option<&str>,
+    matched_name: Option<&str>,
+) {
+    let Some(qual_text) = qualifier.slot_text() else {
+        return;
+    };
+    let already_shown = match qualifier {
+        AgentQualifier::Lane(_) => {
+            addr_slot_text.is_some_and(|text| text == qual_text || text.ends_with(&qual_text))
+                || wt_slot_text.is_some_and(|text| text == qual_text)
+        }
+        AgentQualifier::PetName(name) => matched_name == Some(name.as_str()),
+        AgentQualifier::None => true,
+    };
+    if !already_shown {
+        hidden_parts.insert(0, (qual_text, Vec::new()));
     }
 }
 

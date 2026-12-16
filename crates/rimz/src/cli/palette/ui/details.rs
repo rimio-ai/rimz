@@ -1226,7 +1226,8 @@ fn render_closed_details(
 ) {
     let kind_text = row.agent.kind.as_str();
     let kind_sec = (!kind_text.is_empty()).then(|| (kind_text, theme.brand(kind_text, false)));
-    cur.title(buf, &row.agent.handle, kind_sec, theme);
+    let title = state.closed_display_label(row);
+    cur.title(buf, &title, kind_sec, theme);
 
     let closed_ago = format_closed_details_ago(row.agent.closed, state.now());
     let reason_suffix = row
@@ -1440,7 +1441,8 @@ fn render_agent_details(
     };
     let kind_sec =
         (!card.kind.is_empty()).then(|| (card.kind.as_str(), theme.brand(&card.kind, false)));
-    cur.title(buf, &card.label, kind_sec, theme);
+    let title = state.card_display_label(card);
+    cur.title(buf, &title, kind_sec, theme);
     let status_owned = card_status_segments(card, state.now(), theme);
     let status_segs: Vec<StyledSeg<'_>> = status_owned
         .iter()
@@ -1624,11 +1626,14 @@ fn form_row_holds_target(
     }
     let val = form_row.segments[0].text.as_str();
     match target {
-        ActionTarget::LiveCard(card) => {
-            val == card.target || val == card.focus_target() || val == card.label
+        ActionTarget::LiveCard { card, label } => {
+            val == card.target || val == card.focus_target() || val == card.label || val == label
         }
-        ActionTarget::Closed { row, .. } => {
-            val == format!("@{}", row.agent.session) || val == row.display_handle()
+        ActionTarget::Closed { row, label, .. } => {
+            val == format!("@{}", row.agent.session)
+                || val == label
+                || val == row.agent.handle
+                || val == row.display_handle()
         }
         ActionTarget::RowlessGroup(_) => false,
     }
@@ -1646,7 +1651,7 @@ fn render_merged_target_form_row(
     let arg_val = form_row.segments[0].text.as_str();
     let val_w = cur.val_width();
     match target {
-        ActionTarget::LiveCard(card) => {
+        ActionTarget::LiveCard { card, .. } => {
             let kind = card.kind.as_str();
             let fits_inline = !kind.is_empty()
                 && UnicodeWidthStr::width(arg_val) + 3 + UnicodeWidthStr::width(kind) <= val_w;
@@ -1821,8 +1826,8 @@ fn render_command_details(
 
     if !merged_target && let Some(target) = command_target.as_ref() {
         match target {
-            ActionTarget::LiveCard(card) => {
-                let mut segments = vec![StyledSeg::plain(&card.label, theme.body())];
+            ActionTarget::LiveCard { card, label } => {
+                let mut segments = vec![StyledSeg::plain(label, theme.body())];
                 if !card.kind.is_empty() {
                     segments.push(StyledSeg::plain(" · ", theme.muted()));
                     segments.push(StyledSeg::plain(&card.kind, theme.brand(&card.kind, false)));
@@ -1848,10 +1853,12 @@ fn render_command_details(
                     _ => {}
                 }
             }
-            ActionTarget::Closed { row: closed, .. } => {
-                let label = closed.display_handle();
+            ActionTarget::Closed {
+                row: closed, label, ..
+            } => {
+                let display = closed.display_with_label(label);
                 let kind_text = closed.agent.kind.as_str();
-                let mut segments = vec![StyledSeg::plain(&label, theme.body())];
+                let mut segments = vec![StyledSeg::plain(&display, theme.body())];
                 if !kind_text.is_empty() {
                     segments.push(StyledSeg::plain(" · ", theme.muted()));
                     segments.push(StyledSeg::plain(kind_text, theme.brand(kind_text, false)));

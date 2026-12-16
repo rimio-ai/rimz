@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands   ? Keys            rimz-7552
+ █                                                       11
+ NEEDS YOU                                               2
+▶? @coder          claude  #probe · Bash: cargo xtas…  54m
+ ! @fail-agent     claude  run failing build           54m
+ UNREAD                                                  3
+ ✓ @reviewer       claude  #probe · review PR #91      19m
+ ✓ @coder          claude  #lane-cont · coder on lan…  54m
+ ✓ @done-agent     claude  summarize finished work     54m
+ ⑂ probe ✓ #91                                     2 above
+ ⑂ lane-fail                                       1 above
+ ⑂ root ✓
+ ○ bash
+ ⑂ lane-cont                                               ↓
+ ? 54m permission · Bash: cargo xtask check
+ $ rimz pane focus @coder#probe     ⏎ go to pane  ⇥ actions
