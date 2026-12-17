@@ -5151,3 +5151,40 @@ fn idle_compact_typos_fail_parsing_while_legacy_values_return_removed_key() {
         }
     }
 }
+
+#[test]
+fn reload_settings_lenient_sees_write_within_stamp_ttl_and_clears_core_memo() {
+    let dir = tempdir().expect("tempdir");
+    let core_path = dir.path().join("config.toml");
+    let theme_path = dir.path().join("theme.toml");
+
+    std::fs::write(
+        &core_path,
+        "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n",
+    )
+    .expect("write initial config");
+    forget_core_memos();
+
+    let initial = MachineConfig::load_settings_lenient_from(&core_path, &theme_path);
+    assert_eq!(initial.room_keymap().keymap_name(), Some("rimz"));
+
+    std::fs::write(
+        &core_path,
+        "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"tmux\"\n",
+    )
+    .expect("overwrite config within stamp ttl");
+
+    let reloaded = MachineConfig::reload_settings_lenient_from(&core_path, &theme_path);
+    assert_eq!(
+        reloaded.room_keymap().keymap_name(),
+        Some("tmux"),
+        "reload_settings_lenient_from must observe an out-of-process write immediately within CONFIG_STAMP_TTL"
+    );
+
+    let after = MachineConfig::load_settings_lenient_from(&core_path, &theme_path);
+    assert_eq!(
+        after.room_keymap().keymap_name(),
+        Some("tmux"),
+        "reload_settings_lenient_from must invalidate CORE_MEMO so subsequent loads see the write too"
+    );
+}

@@ -820,6 +820,25 @@ impl MachineConfig {
         )
     }
 
+    pub fn reload_settings_lenient() -> Arc<Self> {
+        let files = MachineConfigFiles::machine();
+        Self::reload_settings_lenient_from(
+            files.core_path(),
+            &files.path(MachineConfigFileKind::Theme),
+        )
+    }
+
+    fn reload_settings_lenient_from(core_path: &Path, theme_path: &Path) -> Arc<Self> {
+        forget_core_memos();
+        let core = recover_parsed(
+            core_path,
+            parse_core_text_collecting,
+            &mut ConfigNotices::default(),
+        )
+        .value;
+        Self::assemble_settings_lenient(core, core_path, theme_path)
+    }
+
     fn sanitize_notifications_lenient(&mut self, core_path: &Path) {
         if let Err(err) = validate_notifications_config(&self.notifications, core_path) {
             tracing::warn!(
@@ -836,6 +855,14 @@ impl MachineConfig {
 
     fn load_settings_lenient_from(core_path: &Path, theme_path: &Path) -> Arc<Self> {
         let core = (*read_core_lenient(core_path)).clone();
+        Self::assemble_settings_lenient(core, core_path, theme_path)
+    }
+
+    fn assemble_settings_lenient(
+        core: CoreConfig,
+        core_path: &Path,
+        theme_path: &Path,
+    ) -> Arc<Self> {
         let theme = ThemeConfig::load_lenient_from(theme_path);
         let mut config = Self::assemble(core, theme, LoopConfig::default());
         config.sanitize_notifications_lenient(core_path);
