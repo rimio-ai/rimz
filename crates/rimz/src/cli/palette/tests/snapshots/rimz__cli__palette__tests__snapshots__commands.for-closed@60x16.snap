@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys            rimz-7552
+ > █                                                    205
+ FOR @reviewer · claude – closed 2h
+▶ agents resume
+  agents forge.reviewer --continue -w palette-seams --bg
+  agents show          Show one agent card
+  agents logs -n 40    Show the messages to and from one …
+ RECENT
+  worktree list        List RimZ-owned worktrees
+  stats --window week  Spend, token activity, and agent a…
+  doctor               Environment and backend report
+ SETTINGS
+  Theme                TokyoNight Night · default
+  Theme style          default                             ↓
+ @reviewer · reopens and takes you there
+ $ rimz agents resume @rev-019a --bg  ⏎ reopen  esc for j/k

@@ -1156,7 +1156,7 @@ impl LoopDriver {
         start: impl FnOnce(&mut ClosedLoader, &T, &mut PaletteState) -> bool,
     ) {
         if self.first_frame_drawn
-            && state.mode() == Mode::Cards
+            && matches!(state.mode(), Mode::Cards | Mode::Commands)
             && state.worktree_scope_query().is_none()
             && let Some(snapshot) = snapshot
         {

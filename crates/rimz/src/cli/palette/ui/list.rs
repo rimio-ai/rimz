@@ -905,7 +905,8 @@ fn render_command_target_header(
                 segs.push(StyledSeg::plain(" · ", theme.header()));
                 segs.push(StyledSeg::plain(kind, theme.brand(kind, false)));
             }
-            segs.push(StyledSeg::plain(" · closed", theme.header()));
+            let closed = format!(" – closed {}", format_closed_age(row.agent.closed, now));
+            segs.push(StyledSeg::plain(&closed, theme.header()));
             put_styled_segments(buf, area.x + 1, y, max_w, &segs, theme.header());
         }
         ActionTarget::RowlessGroup(group) => {

@@ -585,7 +585,13 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
     let loads = env.home_root.join("machine-config-loads");
     let path_with_shim = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
 
-    let cases: [(&str, &std::path::Path, Vec<&str>, &str, bool); 5] = [
+    #[derive(Clone, Copy, PartialEq)]
+    enum ClosedLoad {
+        Listed,
+        Unlisted,
+        Skipped,
+    }
+    let cases: [(&str, &std::path::Path, Vec<&str>, &str, ClosedLoad); 5] = [
         (
             "cards-pinned",
             &env.home_root,
@@ -599,7 +605,7 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
                 "tmux",
             ],
             "esc close",
-            true,
+            ClosedLoad::Listed,
         ),
         (
             "commands-pinned",
@@ -614,7 +620,7 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
                 "tmux",
             ],
             "$ rimz config set theme.scheme ‹scheme›",
-            false,
+            ClosedLoad::Unlisted,
         ),
         (
             "keys-pinned",
@@ -629,7 +635,7 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
                 "tmux",
             ],
             "$ rimz sidebar focus --toggle",
-            false,
+            ClosedLoad::Skipped,
         ),
         (
             "worktrees-pinned",
@@ -644,18 +650,18 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
                 "tmux",
             ],
             "esc close",
-            false,
+            ClosedLoad::Skipped,
         ),
         (
             "cards-autodetect-mux",
             &env.project_root,
             vec!["palette", "--mode", "cards"],
             "esc close",
-            true,
+            ClosedLoad::Listed,
         ),
     ];
 
-    for (label, cwd, args, expected_footer, expect_closed_after_first_frame) in cases {
+    for (label, cwd, args, expected_footer, closed_load) in cases {
         std::fs::write(&loads, "").unwrap();
         std::fs::write(&tput_trace, "").unwrap();
         let mut command = CommandBuilder::new(env.rimz_bin());
@@ -676,12 +682,18 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
                     .lines()
                     .next_back()
                     .is_some_and(|line| line.contains(expected_footer));
-                if expect_closed_after_first_frame {
-                    screen.contains("CLOSED")
-                        && screen.contains("@sample")
-                        && screen.contains("⏎ reopen")
-                } else {
-                    footer_ready
+                match closed_load {
+                    ClosedLoad::Listed => {
+                        screen.contains("CLOSED")
+                            && screen.contains("@sample")
+                            && screen.contains("⏎ reopen")
+                    }
+                    ClosedLoad::Unlisted => {
+                        footer_ready
+                            && std::fs::read_to_string(&loads)
+                                .is_ok_and(|log| log.lines().any(|line| line == "strict"))
+                    }
+                    ClosedLoad::Skipped => footer_ready,
                 }
             },
             |_| {},
@@ -689,7 +701,7 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
 
         let load_log = std::fs::read_to_string(&loads).unwrap();
         let entries: Vec<&str> = load_log.lines().collect();
-        if expect_closed_after_first_frame {
+        if closed_load != ClosedLoad::Skipped {
             assert_eq!(
                 entries.first().copied(),
                 Some("first-frame"),

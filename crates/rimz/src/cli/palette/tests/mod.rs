@@ -29077,6 +29077,55 @@ fn closed_loader_starts_immediately_after_first_frame_and_shortens_poll_timeout(
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(*state.closed_state(), ClosedState::Ready(Vec::new()));
+
+    let mut commands = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    commands.refresh_room_at(RoomRoster::default(), true, now);
+    let mut commands_driver = LoopDriver::new(false, std::time::Instant::now());
+    let mut commands_loader = ClosedLoader::new();
+    commands_driver.start_closed_if_ready(
+        &mut commands,
+        &mut commands_loader,
+        snapshot.as_ref(),
+        |l, (), s| l.start_with(s, || Ok(Vec::new())),
+    );
+    assert!(
+        !commands_loader.is_pending(),
+        "Commands must keep the closed loader off its first-frame path"
+    );
+    let (drew, _) = commands_driver
+        .draw_if_dirty(&mut terminal, &mut commands, &theme)
+        .unwrap();
+    assert!(drew);
+    let closed_row = ClosedRowBuilder::new(
+        "sess-closed",
+        "@reviewer",
+        "claude",
+        rimz::address::closed::ClosedClock::Ended(now - Duration::from_secs(12 * 60)),
+    )
+    .build();
+    commands_driver.start_closed_if_ready(
+        &mut commands,
+        &mut commands_loader,
+        snapshot.as_ref(),
+        |l, (), s| l.start_with(s, move || Ok(vec![closed_row])),
+    );
+    assert!(
+        commands_loader.is_pending(),
+        "Commands must start the closed loader right after its first draw"
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !commands_loader.poll(&mut commands) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        matches!(commands.closed_state(), ClosedState::Ready(rows) if rows.len() == 1),
+        "closed rows must load while Commands is open: {:?}",
+        commands.closed_state()
+    );
+    assert!(
+        commands.command_target().is_none(),
+        "loading CLOSED on Commands must not make a closed row the target"
+    );
 }
 
 #[test]
@@ -30758,8 +30807,21 @@ fn closed_commands_for_rows_share_target_actions_builder() {
     );
     let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
     assert!(
-        rendered.contains("FOR @reviewer · claude · closed") && rendered.contains("⏎ reopen"),
-        "Commands FOR view for closed target must render header and reopen hint:\n{rendered}"
+        rendered.contains("FOR @reviewer · claude – closed 2h") && rendered.contains("⏎ reopen"),
+        "Commands FOR view for closed target must render header with its age and reopen hint:\n{rendered}"
+    );
+    assert!(
+        !state.tick_ages(now + jiff::SignedDuration::from_secs(30)),
+        "an unchanged closed age must not redraw the Commands FOR header"
+    );
+    assert!(
+        state.tick_ages(now + jiff::SignedDuration::from_hours(1)),
+        "a closed age that changes bucket must redraw the Commands FOR header"
+    );
+    let ticked = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        ticked.contains("FOR @reviewer · claude – closed 3h"),
+        "the narrow Commands FOR header must show the ticked closed age:\n{ticked}"
     );
     let outcome = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     match outcome {

@@ -713,6 +713,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_commands_for_shared_role,
     },
     PaletteFixture {
+        name: "commands.for-closed",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_commands_for_closed,
+    },
+    PaletteFixture {
         name: "output.done",
         sizes: &[FixtureSize::L],
         isolated_home: false,
@@ -9307,6 +9313,19 @@ fn build_agents_search_tokens() -> PaletteState {
 fn build_agents_closed_shared_role() -> PaletteState {
     let mut state = shared_role_fixture_state(Mode::Cards, None);
     select_closed_session(&mut state, "rev-old-spike");
+    state
+}
+
+fn build_commands_for_closed() -> PaletteState {
+    write_fixture_forge_team();
+    let now = inbox_fixture_now();
+    let mut state = build_agents_closed_seat();
+    press_key(&mut state, KeyCode::Up, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    type_chars(&mut state, ">");
+    state.with_command_keymap(fixture_commands_keymap());
+    state.with_command_history(fixture_command_history(now));
+    load_actions_seats(&mut state);
     state
 }
 
