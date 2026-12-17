@@ -436,8 +436,11 @@ fn open_fresh(
             description: fresh.description.clone(),
         },
     )?;
-    if let Some(reservations) = fresh.launch_reservations.take() {
-        reservations.release();
+    if let Some(reservations) = fresh.launch_reservations.take()
+        && let Err(error) = reservations.commit()
+    {
+        let _ = store.fail_agent_launch_batch(&batch);
+        return Err(anyhow::Error::from(error));
     }
     for cell in fresh.layout.agent_cells_mut() {
         cell.seat_id = None;

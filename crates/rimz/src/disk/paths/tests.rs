@@ -1889,3 +1889,20 @@ fn launch_reservations_dir_lives_at_home_root() {
         rimz_home().join("launch-reservations")
     );
 }
+
+#[test]
+fn launch_starts_paths_live_at_home_root() {
+    let dir = rimz_home().join("launch-starts");
+    assert_eq!(
+        (
+            launch_starts_dir(),
+            launch_starts_path(),
+            launch_starts_lock()
+        ),
+        (
+            dir.clone(),
+            dir.join("starts.jsonl"),
+            dir.join("starts.lock")
+        )
+    );
+}

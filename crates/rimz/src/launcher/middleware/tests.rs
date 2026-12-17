@@ -3848,6 +3848,22 @@ fn explain_layout_launch_runs_chain_with_context_overrides_and_writes_nothing() 
             )
             .unwrap();
 
+            let explain_starts = env.rimz_home.join("launch-starts");
+            std::fs::create_dir_all(&explain_starts).unwrap();
+            std::fs::write(
+                explain_starts.join("starts.jsonl"),
+                format!(
+                    "{}\n",
+                    json!({
+                        "version": 1,
+                        "seat_id": "prior-start-seat",
+                        "started_ms": now_ms,
+                        "labels": ["heavy"],
+                    })
+                ),
+            )
+            .unwrap();
+
             let load_machine = |launch_entries: &[&str]| {
                 let list = launch_entries
                     .iter()

@@ -581,13 +581,17 @@ fn launch_replacement(
         handover,
         "molt",
     );
-    if let Some(reservations) = launch_reservations.take() {
-        reservations.release();
-    }
     if let Some(warning) = replaced? {
         let _ = report(warning);
     }
     withdrawal.confirm();
+    if let Some(reservations) = launch_reservations.take()
+        && let Err(err) = reservations.commit()
+    {
+        let _ = report(format!(
+            "warning: the replacement's start may be missing from the start record, so windowed limits may undercount it: {err}"
+        ));
+    }
     if fresh_overrides {
         crate::harness::assist_log::record_tier_fallbacks(batch.identities());
         crate::harness::assist_log::record_middleware_changes(batch.identities());

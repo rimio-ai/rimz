@@ -28,11 +28,13 @@ use crate::utils::size::decimal_bytes;
 use crate::utils::time::format_duration_compact;
 
 mod launch_reservations;
+mod launch_starts;
 mod stamps;
 
 pub use launch_reservations::{
     LabelCensus, LaunchReservationErr, LaunchReservationGuard, LaunchReservationSeat, label_census,
 };
+pub use launch_starts::{LAUNCH_START_RETENTION, LaunchStarts, launch_starts};
 
 /// Opens the home-wide queue lock for write without taking it, so a command can refuse
 /// before it starts a detached launch that would fail on the same open.
@@ -138,6 +140,8 @@ trait Host: Send + Sync {
     fn queue_lock(&self) -> PathBuf;
     fn start_stamps(&self) -> PathBuf;
     fn launch_reservations_dir(&self) -> PathBuf;
+    fn launch_starts_path(&self) -> PathBuf;
+    fn launch_starts_lock(&self) -> PathBuf;
     fn owner(&self) -> Owner;
     fn owner_liveness(&self, owner: &Owner) -> crate::proc::ProcessLiveness;
     fn is_foreign_pid_ns(&self, workspace: &WorkspaceId) -> bool;
@@ -177,6 +181,14 @@ impl Host for SystemHost {
 
     fn launch_reservations_dir(&self) -> PathBuf {
         paths::launch_reservations_dir()
+    }
+
+    fn launch_starts_path(&self) -> PathBuf {
+        paths::launch_starts_path()
+    }
+
+    fn launch_starts_lock(&self) -> PathBuf {
+        paths::launch_starts_lock()
     }
 
     fn owner(&self) -> Owner {
@@ -340,8 +352,8 @@ pub(crate) fn admit_reservations(
     limits: &[(String, u32)],
     exclude_launch: Option<&AgentSessionId>,
 ) -> Result<AdmitOutcome> {
-    match launch_reservations::reserve_launch_seats_in(&SystemHost, seats, limits, exclude_launch)?
-    {
+    let host: Arc<dyn Host> = Arc::new(SystemHost);
+    match launch_reservations::reserve_launch_seats_in(&host, seats, limits, exclude_launch)? {
         launch_reservations::ReserveOutcome::Reserved(guard) => {
             Ok(AdmitOutcome::Admitted(AdmittedStart {
                 turn: None,
@@ -481,7 +493,7 @@ fn try_admit_in(host: &Arc<dyn Host>, config: &ThrottleConfig, run: &Run) -> Res
         }
         let reservations = if has_reservations {
             match launch_reservations::reserve_launch_seats_locked_in(
-                host.as_ref(),
+                host,
                 &_lock,
                 &run.reservations,
                 &run.limits,

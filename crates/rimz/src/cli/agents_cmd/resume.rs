@@ -1195,8 +1195,13 @@ pub(super) fn resume_lane(
                 resume: plan,
                 tab_agents,
             } = plan.materialize(&store, &workspace.session_name)?;
-            if let Some(reservations) = launch_reservations.take() {
-                reservations.release();
+            if let Some(reservations) = launch_reservations.take()
+                && let Err(error) = reservations.commit()
+            {
+                for launch in &plan.team_launches {
+                    let _ = store.fail_agent_launch_batch(&launch.batch);
+                }
+                return Err(anyhow::Error::from(error));
             }
             let count = plan.tabs.iter().map(ResumeTab::pane_count).sum::<usize>();
             writeln!(
