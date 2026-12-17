@@ -2,7 +2,9 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use rimz::config::quick::{CurrentValue, QUICK_SETTINGS, QuickSetting, QuickValue, current};
+use rimz::config::quick::{
+    CurrentValue, IgnoredFile, QUICK_SETTINGS, QuickSetting, QuickValue, current,
+};
 use rimz::config::{ConfigEditor, RoomStyle, SchemeSwatch, scheme_swatches};
 
 use super::Mode;
@@ -206,6 +208,7 @@ pub(super) fn row_value_display(
                 val.clone()
             }
         }
+        CurrentValue::NotInEffect { value, .. } => format!("{value} · not in effect"),
         CurrentValue::Invalid { raw, .. } => format!("{raw} · invalid"),
         CurrentValue::Unreadable { .. } => "config unreadable".to_owned(),
     }
@@ -221,6 +224,7 @@ pub(super) fn details_now_display(setting: &QuickSetting, value: &CurrentValue) 
             }
         }
         CurrentValue::Set(val) => val.clone(),
+        CurrentValue::NotInEffect { value, .. } => format!("{value} · not in effect"),
         CurrentValue::Invalid { raw, reason } => format!("{raw} · invalid ({reason})"),
         CurrentValue::Unreadable { reason, .. } => format!("config unreadable ({reason})"),
     }
@@ -230,15 +234,37 @@ pub(super) fn strip_now_display(setting: &QuickSetting, value: &CurrentValue) ->
     match value {
         CurrentValue::Unset => setting.default_display.to_owned(),
         CurrentValue::Set(val) => val.clone(),
+        CurrentValue::NotInEffect { value, .. } => format!("{value} · not in effect"),
         CurrentValue::Invalid { raw, .. } => format!("{raw} · invalid"),
         CurrentValue::Unreadable { .. } => "config unreadable".to_owned(),
     }
 }
 
+pub(super) fn details_in_use_display(setting: &QuickSetting, ignored: &IgnoredFile) -> String {
+    let problem = ignored
+        .invalid_key
+        .map_or_else(|| "an error".to_owned(), |key| format!("an invalid {key}"));
+    format!(
+        "{}: {} has {problem}, so {} ignores the whole file",
+        setting.default_display, ignored.file_name, ignored.reader
+    )
+}
+
+pub(super) fn strip_in_use_display(setting: &QuickSetting, ignored: &IgnoredFile) -> String {
+    format!(
+        "in use: {} · {} is ignored until {} is fixed",
+        setting.default_display,
+        ignored.file_name,
+        ignored.invalid_key.unwrap_or("it")
+    )
+}
+
 pub(super) fn is_current_value(current: &CurrentValue, value: &QuickValue) -> bool {
     match current {
         CurrentValue::Unset => value.is_default,
-        CurrentValue::Set(cur) => value.display == *cur,
+        CurrentValue::Set(cur) | CurrentValue::NotInEffect { value: cur, .. } => {
+            value.display == *cur
+        }
         CurrentValue::Invalid { .. } | CurrentValue::Unreadable { .. } => false,
     }
 }

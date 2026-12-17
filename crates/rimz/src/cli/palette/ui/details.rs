@@ -3,7 +3,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use rimz::address::closed::{ClosedBlock, ClosedClock};
-use rimz::config::quick::QuickSetting;
+use rimz::config::quick::{CurrentValue, QuickSetting};
 use rimz::config::{AnimationRole, GlyphRole};
 use rimz::store::snapshot::{
     NeedsYouAsk, ProcessState, SidebarWorktreeKind, WorktreeCi, WorktreeMarker, WorktreePrQueue,
@@ -39,8 +39,8 @@ use crate::cli::palette::new_draft::{
 };
 use crate::cli::palette::picker::PickerView;
 use crate::cli::palette::settings::{
-    SettingPickerView, SettingsState, details_now_display, setting_by_key, setting_undo_text,
-    strip_now_display,
+    SettingPickerView, SettingsState, details_in_use_display, details_now_display, setting_by_key,
+    setting_undo_text, strip_in_use_display, strip_now_display,
 };
 
 struct PaneCursor {
@@ -1516,6 +1516,10 @@ fn render_setting_details(
     let current = settings.value_of(setting.key);
     let now_text = details_now_display(setting, current);
     cur.kv_wrapped(buf, false, "now", &now_text, theme.body(), theme);
+    if let CurrentValue::NotInEffect { ignored, .. } = current {
+        let in_use = details_in_use_display(setting, ignored);
+        cur.kv_wrapped(buf, false, "in use", &in_use, theme.body(), theme);
+    }
     if setting.key == "theme.scheme"
         && let Some(sp) = picker
         && let Some(selected) = sp.selected_row()
@@ -2763,6 +2767,11 @@ fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) 
             let entry = entries.get(state.selected)?;
             let row = entry.command_row.as_deref()?;
             if let CommandRowKind::Setting(setting) = row.kind {
+                if let CurrentValue::NotInEffect { ignored, .. } =
+                    state.settings().value_of(setting.key)
+                {
+                    return Some(strip_in_use_display(setting, ignored));
+                }
                 return Some(format!(
                     "{} · {}",
                     setting.key,

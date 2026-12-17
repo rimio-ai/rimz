@@ -1,5 +1,5 @@
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::color::ThemeMode;
 use super::display::CardDensityMode;
@@ -35,6 +35,20 @@ enum QuickSettingKind {
     Keymap,
 }
 
+impl QuickSettingKind {
+    fn file(self) -> MachineConfigFileKind {
+        match self {
+            Self::ThemeScheme
+            | Self::ThemeStyle
+            | Self::ThemeMode
+            | Self::SidebarWidth
+            | Self::CardDensity
+            | Self::PetsEnabled => MachineConfigFileKind::Theme,
+            Self::RoomStyle | Self::Keymap => MachineConfigFileKind::Core,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QuickSetting {
     kind: QuickSettingKind,
@@ -52,10 +66,18 @@ pub struct AfterWrite {
     pub offers_reload: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IgnoredFile {
+    pub file_name: &'static str,
+    pub reader: &'static str,
+    pub invalid_key: Option<&'static str>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CurrentValue {
     Unset,
     Set(String),
+    NotInEffect { value: String, ignored: IgnoredFile },
     Invalid { raw: String, reason: String },
     Unreadable { path: PathBuf, reason: String },
 }
@@ -270,11 +292,17 @@ impl QuickSetting {
 
 enum LoadedFile {
     Missing,
-    Parsed(toml::Table),
-    Unreadable { path: PathBuf, reason: String },
+    Parsed {
+        table: toml::Table,
+        ignored: Option<IgnoredFile>,
+    },
+    Unreadable {
+        path: PathBuf,
+        reason: String,
+    },
 }
 
-fn load_file(path: PathBuf) -> LoadedFile {
+fn load_file(kind: MachineConfigFileKind, path: PathBuf) -> LoadedFile {
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err)
@@ -290,13 +318,56 @@ fn load_file(path: PathBuf) -> LoadedFile {
             };
         }
     };
-    match toml::from_str::<toml::Table>(&text) {
-        Ok(table) => LoadedFile::Parsed(table),
-        Err(err) => LoadedFile::Unreadable {
-            path,
-            reason: err.message().to_owned(),
+    let table = match toml::from_str::<toml::Table>(&text) {
+        Ok(table) => table,
+        Err(err) => {
+            return LoadedFile::Unreadable {
+                path,
+                reason: err.message().to_owned(),
+            };
+        }
+    };
+    let ignored = rejects(kind, &path, &text).then(|| IgnoredFile {
+        file_name: kind.file_name(),
+        reader: if kind == MachineConfigFileKind::Theme {
+            "the sidebar"
+        } else {
+            "RimZ"
         },
+        invalid_key: invalid_key(kind, &path, &table),
+    });
+    LoadedFile::Parsed { table, ignored }
+}
+
+fn rejects(kind: MachineConfigFileKind, path: &Path, text: &str) -> bool {
+    if kind == MachineConfigFileKind::Theme {
+        super::parse_theme_text_collecting(path, text).is_err()
+    } else {
+        super::parse_core_text_collecting(path, text).is_err()
     }
+}
+
+fn invalid_key(
+    kind: MachineConfigFileKind,
+    path: &Path,
+    table: &toml::Table,
+) -> Option<&'static str> {
+    QUICK_SETTINGS
+        .iter()
+        .filter(|setting| setting.kind.file() == kind)
+        .find(|setting| {
+            let LeafLookup::Present(value) = lookup_leaf(table, setting.key) else {
+                return false;
+            };
+            let alone = setting
+                .key
+                .rsplit('.')
+                .fold(value.clone(), |inner, segment| {
+                    toml::Value::Table(toml::Table::from_iter([(segment.to_owned(), inner)]))
+                });
+            toml::to_string(&alone).is_ok_and(|text| rejects(kind, path, &text))
+        })
+        .map(|setting| setting.key.strip_prefix("theme.").unwrap_or(setting.key))
 }
 
 enum LeafLookup<'a> {
@@ -407,9 +478,15 @@ fn read_setting(file: &LoadedFile, setting: &QuickSetting) -> CurrentValue {
             path: path.clone(),
             reason: reason.clone(),
         },
-        LoadedFile::Parsed(table) => match lookup_leaf(table, setting.key) {
+        LoadedFile::Parsed { table, ignored } => match lookup_leaf(table, setting.key) {
             LeafLookup::Absent => CurrentValue::Unset,
-            LeafLookup::Present(value) => decode_leaf(setting.kind, value),
+            LeafLookup::Present(value) => match (decode_leaf(setting.kind, value), ignored) {
+                (CurrentValue::Set(value), Some(ignored)) => CurrentValue::NotInEffect {
+                    value,
+                    ignored: *ignored,
+                },
+                (decoded, _) => decoded,
+            },
             LeafLookup::BadParent { raw, reason } => CurrentValue::Invalid { raw, reason },
         },
     }
@@ -417,19 +494,15 @@ fn read_setting(file: &LoadedFile, setting: &QuickSetting) -> CurrentValue {
 
 pub fn current(editor: &ConfigEditor) -> Vec<(&'static QuickSetting, CurrentValue)> {
     let files = editor.files();
-    let core = load_file(files.path(MachineConfigFileKind::Core));
-    let theme = load_file(files.path(MachineConfigFileKind::Theme));
+    let [core, theme] = [MachineConfigFileKind::Core, MachineConfigFileKind::Theme]
+        .map(|kind| load_file(kind, files.path(kind)));
     QUICK_SETTINGS
         .iter()
         .map(|setting| {
-            let file = match setting.kind {
-                QuickSettingKind::ThemeScheme
-                | QuickSettingKind::ThemeStyle
-                | QuickSettingKind::ThemeMode
-                | QuickSettingKind::SidebarWidth
-                | QuickSettingKind::CardDensity
-                | QuickSettingKind::PetsEnabled => &theme,
-                QuickSettingKind::RoomStyle | QuickSettingKind::Keymap => &core,
+            let file = if setting.kind.file() == MachineConfigFileKind::Theme {
+                &theme
+            } else {
+                &core
             };
             (setting, read_setting(file, setting))
         })

@@ -316,7 +316,18 @@ fn current_isolates_invalid_leaves_without_affecting_other_rows() {
         "{:?}",
         rows["theme.style"]
     );
-    assert_eq!(rows["theme.mode"], CurrentValue::Set("truecolor".into()));
+    let theme_ignored = IgnoredFile {
+        file_name: "theme.toml",
+        reader: "the sidebar",
+        invalid_key: Some("style"),
+    };
+    assert_eq!(
+        rows["theme.mode"],
+        CurrentValue::NotInEffect {
+            value: "truecolor".into(),
+            ignored: theme_ignored,
+        }
+    );
     assert!(
         matches!(
             &rows["theme.display.width_percent"],
@@ -327,7 +338,10 @@ fn current_isolates_invalid_leaves_without_affecting_other_rows() {
     );
     assert_eq!(
         rows["theme.display.card_density"],
-        CurrentValue::Set("expanded".into())
+        CurrentValue::NotInEffect {
+            value: "expanded".into(),
+            ignored: theme_ignored,
+        }
     );
     assert!(
         matches!(
@@ -353,7 +367,16 @@ fn current_isolates_invalid_leaves_without_affecting_other_rows() {
     )
     .unwrap();
     let rows = current_map(&editor);
-    assert_eq!(rows["theme.style"], CurrentValue::Set("modern".into()));
+    assert_eq!(
+        rows["theme.style"],
+        CurrentValue::NotInEffect {
+            value: "modern".into(),
+            ignored: IgnoredFile {
+                invalid_key: None,
+                ..theme_ignored
+            },
+        }
+    );
     assert!(matches!(
         &rows["theme.display.width_percent"],
         CurrentValue::Invalid { raw, .. } if raw == "\"not-a-table\""
@@ -362,6 +385,28 @@ fn current_isolates_invalid_leaves_without_affecting_other_rows() {
         &rows["theme.display.card_density"],
         CurrentValue::Invalid { raw, .. } if raw == "\"not-a-table\""
     ));
+
+    std::fs::write(
+        editor.files().core_path(),
+        "[room]\nstyle = \"fancy\"\n[keys]\nkeymap = \"vim\"\n",
+    )
+    .unwrap();
+    let rows = current_map(&editor);
+    assert!(matches!(
+        &rows["room.style"],
+        CurrentValue::Invalid { raw, .. } if raw == "\"fancy\""
+    ));
+    assert_eq!(
+        rows["keys.keymap"],
+        CurrentValue::NotInEffect {
+            value: "vim".into(),
+            ignored: IgnoredFile {
+                file_name: "config.toml",
+                reader: "RimZ",
+                invalid_key: Some("room.style"),
+            },
+        }
+    );
 }
 
 #[test]
@@ -430,7 +475,7 @@ fn current_isolates_toml_syntax_errors_and_io_errors_to_the_broken_file() {
 }
 
 #[test]
-fn current_ignores_unrelated_invalid_keys_in_both_files() {
+fn current_marks_rows_not_in_effect_when_another_key_breaks_their_file() {
     let dir = tempfile::tempdir().unwrap();
     let editor = editor_in(&dir);
     std::fs::write(
@@ -448,12 +493,32 @@ fn current_ignores_unrelated_invalid_keys_in_both_files() {
 
     let rows = current_map(&editor);
     assert_eq!(rows["theme.scheme"], CurrentValue::Unset);
-    assert_eq!(rows["theme.style"], CurrentValue::Set("modern".into()));
+    assert_eq!(
+        rows["theme.style"],
+        CurrentValue::NotInEffect {
+            value: "modern".into(),
+            ignored: IgnoredFile {
+                file_name: "theme.toml",
+                reader: "the sidebar",
+                invalid_key: None,
+            },
+        }
+    );
     assert_eq!(rows["theme.mode"], CurrentValue::Unset);
     assert_eq!(rows["theme.display.width_percent"], CurrentValue::Unset);
     assert_eq!(rows["theme.display.card_density"], CurrentValue::Unset);
     assert_eq!(rows["theme.pets.enabled"], CurrentValue::Unset);
-    assert_eq!(rows["room.style"], CurrentValue::Set("rimz".into()));
+    assert_eq!(
+        rows["room.style"],
+        CurrentValue::NotInEffect {
+            value: "rimz".into(),
+            ignored: IgnoredFile {
+                file_name: "config.toml",
+                reader: "RimZ",
+                invalid_key: None,
+            },
+        }
+    );
     assert_eq!(rows["keys.keymap"], CurrentValue::Unset);
 }
 

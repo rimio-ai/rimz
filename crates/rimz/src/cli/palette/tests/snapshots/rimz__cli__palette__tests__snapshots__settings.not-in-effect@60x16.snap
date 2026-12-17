@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys            rimz-7552
+ > colour█                                                3
+▶ Colour depth         truecolor · not in effect
+  Theme                TokyoNight Night · default
+  Theme style          "fancy" · invalid
+
+
+
+
+
+
+
+
+
+ in use: auto · theme.toml is ignored until style is fixed
+ $ rimz config set theme.mode ‹mode›  ⏎ choose  esc for j/k
