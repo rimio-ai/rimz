@@ -452,6 +452,7 @@ These files are the multiplexer's side of the channel, written outside the sideb
 | --- | --- | --- |
 | `lanes/pane-topology.json` | Zellij presence plugin, through `rimz sidebar wake` | Cached pane topology, writer identity, and client views ([multiplexers.md → What it publishes](../multiplexers.md#what-it-publishes)). |
 | `lanes/presence-desired.json` | Zellij room-owner flows | Requested plugin build and configuration identity ([multiplexers.md → Writer fencing](../multiplexers.md#writer-fencing)). |
+| `lanes/applied-keys.json` | Zellij room-owner flows (`sent`), `ingest_zellij_wake` via `mux/room_settings.rs` (`applied`) | Per-room Zellij applied and sent room-keymap record ([multiplexers.md → Room keys](../multiplexers.md#room-keys)). |
 | `live/presence.stamp` | Zellij plugin, tmux control-mode watch | A liveness mark carrying its own `written_at_ms`, so `rimz doctor` reads the same age the producer does. While it is fresh, the pane lane relaxes to the longer event-mode TTL. |
 
 ### Enrichment lanes
