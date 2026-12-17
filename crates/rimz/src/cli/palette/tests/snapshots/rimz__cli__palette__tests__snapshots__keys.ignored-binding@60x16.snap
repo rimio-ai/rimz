@@ -3,18 +3,18 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents   + New   > Commands  [? Keys]           rimz-7552
- ? █                                                    114
+ ? █                                                    122
  NORMAL                               anywhere in the room
-▶ Alt+/    Agents palette                          palette
-  Alt+P    Commands palette                        palette
-  Alt+n    New agent                               palette
+▶ Alt+n    New agent                               palette
   Alt+j    Next card                     sidebar walk next
   Alt+k    Previous card                 sidebar walk prev
   Alt+;    Last card                          sidebar last
   Alt+J    Next worktree      sidebar walk next --worktree
   Alt+K    Previous worktree  sidebar walk prev --worktree
   Alt+?    Needs-you filter         sidebar filter needs-…
-  Alt+x    Close card                        sidebar close
-  Alt+T    Reopen closed card               sidebar reopen ↓
- ⚠ Alt+ü (normal): not a chord · +1 more: rimz doctor
- opens the Agents tab                   ⏎ open  esc for j/k
+  Alt+0    Dashboard tab                     tab dashboard
+  Alt+1…9  Terminal tab 1 to 9              tab terminal N
+  Ctrl+b   Prefix mode                                mode
+  Alt+u    rimz pane send @coder#probe hi           custom ↓
+ ⚠ Alt+ü (normal): not a chord · +1 more: rimz keys
+ opens the New tab                      ⏎ open  esc for j/k

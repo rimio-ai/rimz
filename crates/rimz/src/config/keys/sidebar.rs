@@ -1,11 +1,13 @@
-use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Modifier, TERMINAL_CONTROL_REFUSAL, graphic, is_terminal_control};
+use super::{
+    BindingTable, IgnoredBinding, IgnoredReason, KeyNotice, KeyNotices, Modifier,
+    TERMINAL_CONTROL_REFUSAL, graphic, ignore_binding, is_terminal_control,
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum SidebarKey {
@@ -59,10 +61,13 @@ pub struct SidebarChord {
 }
 
 impl SidebarChord {
-    fn parse(raw: &str) -> Result<Self, String> {
+    fn parse(raw: &str) -> Result<Self, (IgnoredReason, String)> {
         let invalid = || {
-            format!(
-                "`{raw}` is not a key; use a character or Up, Down, Left, Right, Home, End, PageUp, PageDown, Enter, Esc, Tab, Space, or Backspace, after optional Ctrl+ and Alt+"
+            (
+                IgnoredReason::NotAChord,
+                format!(
+                    "`{raw}` is not a key; use a character or Up, Down, Left, Right, Home, End, PageUp, PageDown, Enter, Esc, Tab, Space, or Backspace, after optional Ctrl+ and Alt+"
+                ),
             )
         };
         let mut chord = Self {
@@ -85,7 +90,10 @@ impl SidebarChord {
             rest = tail.trim();
         }
         if chord.ctrl && matches!(chord.key, SidebarKey::Char(key) if is_terminal_control(key)) {
-            return Err(TERMINAL_CONTROL_REFUSAL.to_owned());
+            return Err((
+                IgnoredReason::TerminalKey,
+                TERMINAL_CONTROL_REFUSAL.to_owned(),
+            ));
         }
         if let (true, SidebarKey::Char(key)) = (chord.ctrl, chord.key) {
             chord.key = SidebarKey::Char(key.to_ascii_lowercase());
@@ -373,40 +381,46 @@ impl Default for SidebarKeymap {
 }
 
 impl SidebarKeymap {
-    pub(in crate::config) fn resolve(user: &Value, notices: &mut BTreeMap<String, String>) -> Self {
+    pub(in crate::config) fn resolve(user: &Value, notices: &mut KeyNotices) -> Self {
         let mut map = Self::default();
         let Some(entries) = user.as_object() else {
             notices.insert(
                 "keys.sidebar".into(),
-                "keys.sidebar: expected a table of key sequences; in-pane bindings ignored".into(),
+                KeyNotice::setting(
+                    "keys.sidebar: expected a table of key sequences; in-pane bindings ignored"
+                        .into(),
+                ),
             );
             return map;
         };
+        let ignored = |raw: &str, reason| IgnoredBinding {
+            table: BindingTable::Sidebar,
+            key: raw.to_owned(),
+            reason,
+        };
         let mut parsed = Vec::new();
         for (raw, value) in entries {
-            let path = format!("keys.sidebar.{raw:?}");
             match entry(raw, value) {
-                Ok((sequence, action)) => parsed.push((raw, path, sequence, action)),
-                Err(reason) => {
-                    notices.insert(path.clone(), format!("{path}: {reason}; binding ignored"));
-                }
+                Ok((sequence, action)) => parsed.push((raw, sequence, action)),
+                Err((reason, why)) => ignore_binding(notices, ignored(raw, reason), &why),
             }
         }
         let mut bindings = Vec::new();
-        for (index, (_, path, sequence, action)) in parsed.iter().enumerate() {
+        for (index, (raw, sequence, action)) in parsed.iter().enumerate() {
             let others: Vec<_> = parsed
                 .iter()
                 .enumerate()
-                .filter(|(other_index, (_, _, other_seq, _))| {
+                .filter(|(other_index, (_, other_seq, _))| {
                     *other_index != index && other_seq == sequence
                 })
-                .map(|(_, (other_raw, _, _, _))| format!("{other_raw:?}"))
+                .map(|(_, (other_raw, _, _))| format!("{other_raw:?}"))
                 .collect();
             if !others.is_empty() {
-                notices.insert(
-                    path.clone(),
-                    format!(
-                        "{path}: \"{}\" duplicates {}; keep one spelling; binding ignored",
+                ignore_binding(
+                    notices,
+                    ignored(raw, IgnoredReason::Duplicate),
+                    &format!(
+                        "\"{}\" duplicates {}; keep one spelling",
                         Sequence(sequence),
                         others.join(", "),
                     ),
@@ -415,10 +429,10 @@ impl SidebarKeymap {
             }
             match *action {
                 None => map.bindings.retain(|(bound, _)| *bound != *sequence),
-                Some(action) => bindings.push((path.clone(), sequence.clone(), action)),
+                Some(action) => bindings.push((*raw, sequence.clone(), action)),
             }
         }
-        for (path, sequence, action) in bindings {
+        for (raw, sequence, action) in bindings {
             if let Some((other, _)) = map.bindings.iter().find(|(bound, _)| {
                 bound.len() != sequence.len()
                     && bound[..bound.len().min(sequence.len())]
@@ -429,10 +443,11 @@ impl SidebarKeymap {
                 } else {
                     "extends"
                 };
-                notices.insert(
-                    path.clone(),
-                    format!(
-                        "{path}: \"{}\" {relation} the bound sequence \"{}\"; unbind one with \"none\"; binding ignored",
+                ignore_binding(
+                    notices,
+                    ignored(raw, IgnoredReason::Overlap),
+                    &format!(
+                        "\"{}\" {relation} the bound sequence \"{}\"; unbind one with \"none\"",
                         Sequence(&sequence),
                         Sequence(other),
                     ),
@@ -454,7 +469,7 @@ impl SidebarKeymap {
             .iter()
             .map(|&(key, action)| (key.to_owned(), Value::String(action.to_owned())))
             .collect();
-        let mut notices = BTreeMap::new();
+        let mut notices = KeyNotices::new();
         let map = Self::resolve(&Value::Object(table), &mut notices);
         assert!(notices.is_empty(), "{notices:?}");
         map
@@ -517,27 +532,36 @@ impl fmt::Display for Sequence<'_> {
     }
 }
 
-fn parse_sequence(raw: &str) -> Result<Vec<SidebarChord>, String> {
+fn parse_sequence(raw: &str) -> Result<Vec<SidebarChord>, (IgnoredReason, String)> {
     let sequence = raw
         .split_whitespace()
         .map(SidebarChord::parse)
         .collect::<Result<Vec<_>, _>>()?;
     if sequence.is_empty() {
-        return Err("expected a key sequence such as g g or Ctrl+d".into());
+        return Err((
+            IgnoredReason::NotAChord,
+            "expected a key sequence such as g g or Ctrl+d".into(),
+        ));
     }
     Ok(sequence)
 }
 
-fn entry(raw: &str, value: &Value) -> Result<(Vec<SidebarChord>, Option<SidebarAction>), String> {
+fn entry(
+    raw: &str,
+    value: &Value,
+) -> Result<(Vec<SidebarChord>, Option<SidebarAction>), (IgnoredReason, String)> {
     let sequence = parse_sequence(raw)?;
-    let name = value
-        .as_str()
-        .ok_or("expected an in-pane action name or \"none\"")?;
+    let name = value.as_str().ok_or((
+        IgnoredReason::NotAnAction,
+        "expected an in-pane action name or \"none\"".to_owned(),
+    ))?;
     if name == "none" {
         return Ok((sequence, None));
     }
-    let action = SidebarAction::parse(name)
-        .ok_or("unknown action; use an in-pane action such as move.top, or \"none\"")?;
+    let action = SidebarAction::parse(name).ok_or((
+        IgnoredReason::UnknownAction,
+        "unknown action; use an in-pane action such as move.top, or \"none\"".to_owned(),
+    ))?;
     Ok((sequence, Some(action)))
 }
 

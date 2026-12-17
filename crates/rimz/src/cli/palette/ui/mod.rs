@@ -24,7 +24,7 @@ use super::command_form::{
     ParsedCommandLine,
 };
 use super::commands::{CommandRowKind, destructive_verb};
-use super::keys::{FAILED_RELOAD_TAIL, KeyRowKind, PrefixHint};
+use super::keys::{FAILED_RELOAD_TAIL, KeyRowKind, PrefixHint, RESOLVER_MORE_TAIL};
 use super::launch::ContinueSeatOutcome;
 use super::model::{
     Entry, InputMode, LaunchAskState, ListMessage, NewRowRef, NoticeTone, PaletteState,
@@ -594,7 +594,7 @@ pub(super) fn render(
                 .text
                 .rfind(" · +")
                 .or_else(|| notice.text.rfind(" +"))
-            && notice.text[pos..].ends_with(" more: rimz doctor")
+            && notice.text[pos..].ends_with(RESOLVER_MORE_TAIL)
         {
             NoticeFit::KeepTail(&notice.text[pos..])
         } else {

@@ -7,7 +7,8 @@ use rimz::config::keys::registry::{
 };
 use rimz::config::keys::sidebar::{SidebarChord, SidebarKey, SidebarKeymap};
 use rimz::config::keys::{
-    KeyAction, KeyActionName, KeyChord, KeyDirection, KeyMode, KeyPaletteMode, RoomKeymap,
+    BindingTable, IgnoredBinding, IgnoredReason, KeyAction, KeyActionName, KeyChord, KeyDirection,
+    KeyMode, KeyNotice, KeyPaletteMode, RoomKeymap,
 };
 use rimz::ids::{MuxName, PaneId};
 
@@ -26,6 +27,7 @@ pub(super) const PENDING_RELOAD_NOTICE: &str =
 pub(super) const FAILED_RELOAD_TAIL: &str = " · rimz doctor";
 pub(super) const FAILED_RELOAD_NOTICE: &str =
     "reload ran, but this room still has the old keys · rimz doctor";
+pub(super) const RESOLVER_MORE_TAIL: &str = " more: rimz keys";
 
 const TMUX_PREFIX_REPLACES: &[(&str, &str)] =
     &[("f", "tmux find-window"), ("w", "tmux choose-tree")];
@@ -73,7 +75,7 @@ pub(super) const SESSION_NAME_PATHS: &[&[&str]] = &[
 pub(super) struct KeysData {
     pub(super) room_keymap: RoomKeymap,
     pub(super) sidebar_keymap: SidebarKeymap,
-    pub(super) resolver_notices: Vec<String>,
+    pub(super) resolver_notices: Vec<KeyNotice>,
     custom_exclusions: BTreeMap<Vec<String>, Option<ExclusionClass>>,
 }
 
@@ -81,7 +83,7 @@ impl KeysData {
     pub(super) fn new(
         room_keymap: RoomKeymap,
         sidebar_keymap: SidebarKeymap,
-        resolver_notices: Vec<String>,
+        resolver_notices: Vec<KeyNotice>,
     ) -> Self {
         let mut custom_exclusions = BTreeMap::new();
         for bindings in room_keymap.modes.values() {
@@ -102,11 +104,8 @@ impl KeysData {
     }
 
     pub(super) fn from_machine(machine: &MachineConfig) -> Self {
-        Self::new(
-            machine.room_keymap(),
-            machine.sidebar_keymap(),
-            machine.notices.key_bindings.values().cloned().collect(),
-        )
+        let (room_keymap, sidebar_keymap, notices) = machine.keymaps_with_notices();
+        Self::new(room_keymap, sidebar_keymap, notices.into_values().collect())
     }
 
     pub(super) fn is_native(&self) -> bool {
@@ -446,32 +445,33 @@ pub(super) fn classify_key_argv(argv: &[String], load_catalog: bool) -> Option<K
     classify_stripped_key_argv(&stripped, load_catalog)
 }
 
-fn compact_resolver_notice(raw: &str) -> String {
-    let trimmed = raw
-        .strip_suffix("; binding ignored")
-        .or_else(|| raw.strip_suffix("; bindings ignored"))
-        .or_else(|| raw.strip_suffix("; ignored"))
-        .unwrap_or(raw);
-    if let Some(rest) = trimmed.strip_prefix("keys.bind.")
-        && let Some((mode, after_dot)) = rest.split_once('.')
-        && let Some((chord_part, reason)) = after_dot.split_once(": ")
-    {
-        let chord = chord_part
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .unwrap_or(chord_part);
-        return format!("{chord} ({mode}): {reason}");
-    }
-    trimmed.to_owned()
+fn ignored_binding_text(binding: &IgnoredBinding) -> String {
+    let table = match binding.table {
+        BindingTable::Room(mode) => mode.to_string(),
+        BindingTable::Sidebar => "sidebar".to_owned(),
+    };
+    let reason = match binding.reason {
+        IgnoredReason::NotAChord => "not a chord",
+        IgnoredReason::NeedsModifier => "needs Alt or Ctrl",
+        IgnoredReason::TerminalKey => "a terminal key alias",
+        IgnoredReason::UnknownAction => "unknown action",
+        IgnoredReason::NotAnAction => "not an action",
+        IgnoredReason::BadRun => "bad run command",
+        IgnoredReason::Duplicate => "duplicate spelling",
+        IgnoredReason::Overlap => "overlaps a bound sequence",
+    };
+    format!("{} ({table}): {reason}", binding.key)
 }
 
-pub(super) fn format_resolver_notice(notices: &[String]) -> Option<String> {
-    let first = compact_resolver_notice(notices.first()?);
-    let extra = notices.len().saturating_sub(1);
-    if extra == 0 {
-        Some(first)
-    } else {
-        Some(format!("{first} · +{extra} more: rimz doctor"))
+pub(super) fn format_resolver_notice(notices: &[KeyNotice]) -> Option<String> {
+    let first = notices.first()?;
+    let first = first
+        .ignored
+        .as_ref()
+        .map_or_else(|| first.message.clone(), ignored_binding_text);
+    match notices.len() - 1 {
+        0 => Some(first),
+        extra => Some(format!("{first} · +{extra}{RESOLVER_MORE_TAIL}")),
     }
 }
 

@@ -839,10 +839,10 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_keys_native_style,
     },
     PaletteFixture {
-        name: "keys.notices",
-        sizes: &[FixtureSize::S],
+        name: "keys.ignored-binding",
+        sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: false,
-        build: build_keys_notices,
+        build: build_keys_ignored_binding,
     },
     PaletteFixture {
         name: "keys.pending-reload",
@@ -5842,20 +5842,16 @@ fn build_settings_refused() -> PaletteState {
     state
 }
 
-fn keys_state_m5(keymap: RoomKeymap, resolver_notices: Vec<String>) -> PaletteState {
+fn keys_state_m5(keymap: RoomKeymap) -> PaletteState {
     let rimz_style = keymap.style.is_some();
     let mut state = PaletteState::new(Mode::Keys, Some(pane(1)), SESSION);
     state.with_settings(fixture_settings_values(rimz_style));
-    state.with_keys_data(KeysData::new(
-        keymap,
-        SidebarKeymap::default(),
-        resolver_notices,
-    ));
+    state.with_keys_data(KeysData::new(keymap, SidebarKeymap::default(), Vec::new()));
     state
 }
 
 fn build_keys_list() -> PaletteState {
-    keys_state_m5(fixture_commands_keymap(), Vec::new())
+    keys_state_m5(fixture_commands_keymap())
 }
 
 fn build_keys_search() -> PaletteState {
@@ -5871,17 +5867,27 @@ fn build_keys_no_match() -> PaletteState {
 }
 
 fn build_keys_native_style() -> PaletteState {
-    keys_state_m5(fixture_native_keymap(), Vec::new())
+    keys_state_m5(fixture_native_keymap())
 }
 
-fn build_keys_notices() -> PaletteState {
-    keys_state_m5(
-        fixture_commands_keymap(),
-        vec![
-            "keys.bind.normal.\"Alt+ü\": not a chord; ignored".to_owned(),
-            "keys.bind.prefix.\"q\": unknown action \"bogus\"; ignored".to_owned(),
-        ],
-    )
+fn build_keys_ignored_binding() -> PaletteState {
+    const TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"tmux\"
+[keys.bind.normal]
+\"Alt+u\" = { run = \"rimz pane send @coder#probe hi\" }
+\"Alt+y\" = { run = \"rimz worktree list\" }
+\"Alt+ü\" = \"palette.cards\"
+[keys.bind.prefix]
+\"q\" = \"bogus\"
+";
+    let machine = toml::from_str::<MachineConfig>(TOML).expect("static fixture ignored binding");
+    let mut state = PaletteState::new(Mode::Keys, Some(pane(1)), SESSION);
+    state.with_settings(fixture_settings_values_with_keymap(true, Some("tmux")));
+    state.with_keys_data(KeysData::from_machine(&machine));
+    state
 }
 
 fn build_keys_pending_reload() -> PaletteState {
@@ -5893,7 +5899,7 @@ fn build_keys_pending_reload() -> PaletteState {
 fn build_keys_pending_reopened() -> PaletteState {
     let applied = fixture_clean_rimz_keymap();
     let saved = fixture_tmux_keymap();
-    let mut state = keys_state_m5(saved, Vec::new());
+    let mut state = keys_state_m5(saved);
     state.with_settings(fixture_settings_values_with_keymap(true, Some("tmux")));
     state.with_room_keys_record(Some(fixture_room_keys_record(&applied)));
     state
@@ -5917,14 +5923,14 @@ fn build_commands_keys_row_pending() -> PaletteState {
 
 fn build_keys_pending_reverted() -> PaletteState {
     let applied = fixture_clean_rimz_keymap();
-    let mut state = keys_state_m5(applied.clone(), Vec::new());
+    let mut state = keys_state_m5(applied.clone());
     state.with_room_keys_record(Some(fixture_room_keys_record(&applied)));
     state
 }
 
 fn build_keys_no_record() -> PaletteState {
     let saved = fixture_tmux_keymap();
-    let mut state = keys_state_m5(saved, Vec::new());
+    let mut state = keys_state_m5(saved);
     state.with_settings(fixture_settings_values_with_keymap(true, Some("tmux")));
     state.with_room_keys_record(None);
     state
@@ -5944,7 +5950,7 @@ keymap = \"rimz\"
     let keymap = toml::from_str::<MachineConfig>(TOML)
         .expect("static fixture custom keymap")
         .room_keymap();
-    let mut state = keys_state_m5(keymap, Vec::new());
+    let mut state = keys_state_m5(keymap);
     type_chars(&mut state, "worktree list");
     state
 }
@@ -5963,7 +5969,7 @@ keymap = \"rimz\"
     let keymap = toml::from_str::<MachineConfig>(TOML)
         .expect("static fixture custom keymap")
         .room_keymap();
-    let mut state = keys_state_m5(keymap, Vec::new());
+    let mut state = keys_state_m5(keymap);
     type_chars(&mut state, "message");
     state
 }
