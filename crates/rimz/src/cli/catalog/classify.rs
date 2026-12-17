@@ -324,6 +324,7 @@ const ADMITTED: &[AdmittedEntry] = &[
     admitted(&["message", "clear"], RunKind::Act, &[], true),
     admitted(&["message", "list"], RunKind::Output, &[], false),
     admitted(&["message", "show"], RunKind::Output, &[], false),
+    admitted(&["middleware", "refresh"], RunKind::Output, &[], false),
     admitted(&["notes", "add"], TERM_RETURN, OVERRIDE_NOTES_ADD, false),
     admitted(&["notes", "list"], RunKind::Output, &[], false),
     admitted(

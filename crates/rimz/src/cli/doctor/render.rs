@@ -17,12 +17,13 @@ use rimz::agents::AgentStatus;
 use rimz::trust::ItemState;
 
 use super::model::{
-    Accounts, AgentCounts, AgentRollup, Capabilities, Diagnostics, DoctorImpact, DoctorReport,
-    DoctorState, DuplicateSessions, FolderTrust, Home, HookStatus, Host, LogScope, LoopTasks,
-    MachineConfigHealth, MachineConfigProblemKind, MessageProblemRow, Messages, Mux, MuxBinaryRow,
-    MuxLog, PluginRow, Presence, PresencePluginRow, PresencePluginStatus, PresencePluginTelemetry,
-    PresencePlugins, Probe, Protocols, RemoteAgent, RemoteControl, Room, RoomState, SessionHealth,
-    Storage, Terminal, TopologyWriterHealth, Trust, Version, Workspace, ZellijKittyGraphics,
+    Accounts, AgentCounts, AgentRollup, Capabilities, DataSourceVerdict, Diagnostics, DoctorImpact,
+    DoctorReport, DoctorState, DuplicateSessions, FolderTrust, Home, HookStatus, Host, LogScope,
+    LoopTasks, MachineConfigHealth, MachineConfigProblemKind, MessageProblemRow, Messages, Mux,
+    MuxBinaryRow, MuxLog, PluginRow, Presence, PresencePluginRow, PresencePluginStatus,
+    PresencePluginTelemetry, PresencePlugins, Probe, Protocols, RemoteAgent, RemoteControl, Room,
+    RoomState, SessionHealth, Storage, Terminal, TopologyWriterHealth, Trust, Version, Workspace,
+    ZellijKittyGraphics,
 };
 
 /// A section verdict: the glyph and palette tone it renders with.
@@ -811,6 +812,15 @@ fn render_machine_config(
             .join(", ");
         kv.push("launch middleware", cell(joined));
     }
+    if !config.data_sources.is_empty() {
+        let joined = config
+            .data_sources
+            .iter()
+            .map(|source| rimz::packs::one_line(&source.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        kv.push("middleware data", cell(joined));
+    }
     kv.render(w)?;
     for check in &config.launch_middleware_checks {
         let stem = rimz::packs::one_line(&check.stem);
@@ -829,6 +839,55 @@ fn render_machine_config(
             let (glyph, style) = Severity::Warning.parts();
             writeln!(w, "    {}", paint(style, &format!("{glyph} {detail}")))?;
         }
+    }
+    for source in &config.data_sources {
+        let name = rimz::packs::one_line(&source.name);
+        let head = format!(
+            "{name} (`{}`, every {})",
+            rimz::packs::one_line(
+                &shlex::try_join(source.command.iter().map(String::as_str))
+                    .unwrap_or_else(|_| source.command.join(" "))
+            ),
+            source.every
+        );
+        let error = rimz::packs::one_line(source.error.as_deref().unwrap_or_default());
+        let last_read = source
+            .age_ms
+            .map(|age_ms| format!("last read {} ago", age_label(age_ms / 1000)));
+        let (detail, fix) = match source.verdict {
+            DataSourceVerdict::Ok => {
+                note(
+                    w,
+                    Health::Ok,
+                    &format!("{head}: {}", last_read.unwrap_or_default()),
+                )?;
+                continue;
+            }
+            DataSourceVerdict::NeverRun => (
+                format!("{head}: {error}"),
+                format!("run `rimz middleware refresh {name}`"),
+            ),
+            DataSourceVerdict::Failed => (
+                match last_read {
+                    Some(last_read) => format!("{head}: refresh failed: {error}; {last_read}"),
+                    None => format!("{head}: refresh failed: {error}"),
+                },
+                format!("run `rimz middleware refresh --force {name}`"),
+            ),
+        };
+        tally.record_subject(Severity::Warning, detail.clone(), fix, name);
+        let (glyph, style) = Severity::Warning.parts();
+        writeln!(w, "    {}", paint(style, &format!("{glyph} {detail}")))?;
+    }
+    if config.data_sources_unscheduled {
+        let detail = "middleware data refreshes only while a room is open or the loop timer is active, and neither is";
+        tally.record(
+            Severity::Warning,
+            detail,
+            "open a room, or run `rimz loop timer install`",
+        );
+        let (glyph, style) = Severity::Warning.parts();
+        writeln!(w, "    {}", paint(style, &format!("{glyph} {detail}")))?;
     }
     for problem in &config.broken_files {
         let summary = problem

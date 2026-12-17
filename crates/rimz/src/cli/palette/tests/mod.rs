@@ -35273,7 +35273,7 @@ fn commands_exec_seam_and_isolated_history_record_forget_and_unreadable_safety()
     );
     let k1_line = std::fs::read_to_string(&k1_file).expect("read K1 measurement");
     assert!(
-        k1_line.starts_with("K1_MEASURE entries=184 rows=189 "),
+        k1_line.starts_with("K1_MEASURE entries=185 rows=190 "),
         "unexpected K1 measurement output: {k1_line}"
     );
 }

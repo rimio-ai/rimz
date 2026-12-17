@@ -554,7 +554,8 @@ where
     }
     #[cfg(test)]
     {
-        let _ = (runtime, args, label);
+        let _ = (runtime, args);
+        DETACHED_RIMZ_LABELS.with_borrow_mut(|labels| labels.push(label));
         if FAIL_DETACHED_RIMZ.get() {
             return Err(io::Error::other("a test failed this spawn"));
         }
@@ -565,6 +566,7 @@ where
 #[cfg(test)]
 thread_local! {
     pub(crate) static FAIL_DETACHED_RIMZ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static DETACHED_RIMZ_LABELS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn spawn_detached_program(

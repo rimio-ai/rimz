@@ -33,6 +33,7 @@ mod loop_timer;
 mod lsp;
 mod mcp;
 mod message;
+mod middleware;
 mod notes;
 mod packs;
 mod palette;
@@ -476,6 +477,7 @@ pub(super) fn dispatch(preparsed: Option<Cli>) -> Result<()> {
         Some(Subcmd::Codex(args)) => codex::run(args, &globals),
         Some(Subcmd::Daemon(args)) => daemon::run(args, &globals),
         Some(Subcmd::Config(args)) => config::run(args, &globals),
+        Some(Subcmd::Middleware(args)) => middleware::run(args),
         Some(Subcmd::Coverage(args)) => coverage::run(args, &globals),
         Some(Subcmd::Trust(args)) => trust::run(args, &globals),
         Some(Subcmd::Transcript(args)) => transcript::run(args, &globals),
@@ -1241,6 +1243,8 @@ enum Subcmd {
     Daemon(daemon::DaemonArgs),
     /// Inspect and edit the per-machine config.
     Config(config::ConfigArgs),
+    /// Refresh the data sources launch middleware reads.
+    Middleware(middleware::MiddlewareArgs),
     /// Adapter support levels, area progress, and coverage grids.
     Coverage(coverage::CoverageArgs),
     /// Manage per-item project trust grants.

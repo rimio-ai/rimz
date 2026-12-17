@@ -725,6 +725,8 @@ fn machine_config_section_keeps_the_classified_problem_compact() {
         definition_warnings: Vec::new(),
         launch_middleware: None,
         launch_middleware_checks: Vec::new(),
+        data_sources: Vec::new(),
+        data_sources_unscheduled: false,
     };
     let out = strip(|w| {
         let mut tally = Tally::default();
@@ -774,6 +776,8 @@ fn machine_config_section_keeps_the_classified_problem_compact() {
         definition_warnings: Vec::new(),
         launch_middleware: None,
         launch_middleware_checks: Vec::new(),
+        data_sources: Vec::new(),
+        data_sources_unscheduled: false,
     };
     let siblings_out = strip(|w| render_machine_config(w, &siblings, &mut Tally::default()));
     assert!(
@@ -808,6 +812,8 @@ fn machine_config_definition_problem_names_launch_precondition() {
         definition_warnings: Vec::new(),
         launch_middleware: None,
         launch_middleware_checks: Vec::new(),
+        data_sources: Vec::new(),
+        data_sources_unscheduled: false,
     };
     let out = strip(|w| {
         let mut tally = Tally::default();
@@ -845,6 +851,8 @@ fn machine_config_definition_path_stays_on_one_line() {
         definition_warnings: Vec::new(),
         launch_middleware: None,
         launch_middleware_checks: Vec::new(),
+        data_sources: Vec::new(),
+        data_sources_unscheduled: false,
     };
     let mut raw = Vec::new();
     let mut tally = Tally::default();
@@ -1049,6 +1057,8 @@ fn report_fixture() -> DoctorReport {
             definition_warnings: Vec::new(),
             launch_middleware: Some(Vec::new()),
             launch_middleware_checks: Vec::new(),
+            data_sources: Vec::new(),
+            data_sources_unscheduled: false,
         },
         packs: Probe::Ready(rimz::packs::CheckoutReport::default()),
         sandbox: super::super::model::Sandbox {
@@ -1550,6 +1560,8 @@ fn packs_section_counts_modified_and_unreadable_checkouts_but_not_clean_ones() {
                 definition_warnings: Vec::new(),
                 launch_middleware: Some(Vec::new()),
                 launch_middleware_checks: Vec::new(),
+                data_sources: Vec::new(),
+                data_sources_unscheduled: false,
             };
             let packs = if matches!(*case, "record" | "duplicate-record") {
                 if *case == "duplicate-record" {
@@ -4859,6 +4871,8 @@ fn machine_config_names_a_definition_whose_native_tool_wins() {
         ],
         launch_middleware: Some(Vec::new()),
         launch_middleware_checks: Vec::new(),
+        data_sources: Vec::new(),
+        data_sources_unscheduled: false,
     };
     let out = strip(|w| {
         let mut tally = Tally::default();
@@ -4976,6 +4990,81 @@ fn collect_trust_and_render_count_unreadable_item_plus_separate_unreadable_confi
 }
 
 #[test]
+fn machine_config_renders_middleware_data_verdicts_and_the_unscheduled_warning() {
+    use crate::cli::doctor::model::DataSourceHealth;
+    let source = |name: &str, verdict, age_ms, error: Option<&str>| DataSourceHealth {
+        name: name.to_owned(),
+        command: vec!["probe".to_owned(), "--json".to_owned()],
+        every: "5m".to_owned(),
+        verdict,
+        age_ms,
+        error: error.map(str::to_owned),
+    };
+    let config = MachineConfigHealth {
+        broken_files: Vec::new(),
+        definition_warnings: Vec::new(),
+        launch_middleware: Some(Vec::new()),
+        launch_middleware_checks: Vec::new(),
+        data_sources: vec![
+            source("billing", DataSourceVerdict::Ok, Some(120_000), None),
+            source(
+                "ci",
+                DataSourceVerdict::NeverRun,
+                None,
+                Some("not refreshed yet"),
+            ),
+            source(
+                "deploys",
+                DataSourceVerdict::Failed,
+                Some(7_200_000),
+                Some("exited with status 3; stderr: boom"),
+            ),
+        ],
+        data_sources_unscheduled: true,
+    };
+    let out = strip(|w| {
+        let mut tally = Tally::default();
+        render_machine_config(w, &config, &mut tally)?;
+        render_tally(w, &tally)
+    });
+
+    assert_eq!(
+        out,
+        "
+MACHINE CONFIG
+  config files:    ✓ all present files parse
+  middleware data: billing, ci, deploys
+    ✓ billing (`probe --json`, every 5m): last read 2m ago
+    ! ci (`probe --json`, every 5m): not refreshed yet
+    ! deploys (`probe --json`, every 5m): refresh failed: exited with status 3; stderr: boom; last read 2h ago
+    ! middleware data refreshes only while a room is open or the loop timer is active, and neither is
+
+! 3 warnings in MACHINE CONFIG
+  ! MACHINE CONFIG: ci (`probe --json`, every 5m): not refreshed yet
+      fix: run `rimz middleware refresh ci`
+  ! MACHINE CONFIG: deploys (`probe --json`, every 5m): refresh failed: exited with status 3; stderr: boom; last read 2h ago
+      fix: run `rimz middleware refresh --force deploys`
+  ! MACHINE CONFIG: middleware data refreshes only while a room is open or the loop timer is active, and neither is
+      fix: open a room, or run `rimz loop timer install`
+"
+    );
+    assert_eq!(
+        serde_json::to_value(&config).unwrap(),
+        serde_json::json!({
+            "broken_files": [],
+            "definition_warnings": [],
+            "launch_middleware": [],
+            "data_sources": [
+                {"name": "billing", "command": ["probe", "--json"], "every": "5m", "verdict": "ok", "age_ms": 120_000},
+                {"name": "ci", "command": ["probe", "--json"], "every": "5m", "verdict": "never_run", "error": "not refreshed yet"},
+                {"name": "deploys", "command": ["probe", "--json"], "every": "5m", "verdict": "failed", "age_ms": 7_200_000, "error": "exited with status 3; stderr: boom"},
+            ],
+            "data_sources_unscheduled": true,
+        })
+    );
+}
+
+#[test]
 fn machine_config_renders_launch_middleware_load_checks() {
     let config = MachineConfigHealth {
         broken_files: Vec::new(),
@@ -4995,6 +5084,8 @@ fn machine_config_renders_launch_middleware_load_checks() {
                 error: Some("line 3: unexpected token".to_owned()),
             },
         ],
+        data_sources: Vec::new(),
+        data_sources_unscheduled: false,
     };
     let out = strip(|w| {
         let mut tally = Tally::default();

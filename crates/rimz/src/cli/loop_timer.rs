@@ -106,7 +106,10 @@ struct ProjectTaskFailureMarker {
     reported_at: Timestamp,
 }
 
-pub(super) fn tick(now: &ZonedDateTime) -> Result<()> {
+pub(super) fn tick(
+    now: &ZonedDateTime,
+    data_sources: &BTreeMap<String, rimz::config::MiddlewareDataSource>,
+) -> Result<()> {
     let host = detect_host(
         std::env::var_os("INVOCATION_ID").is_some(),
         which::which("systemd-run").is_ok(),
@@ -165,6 +168,11 @@ pub(super) fn tick(now: &ZonedDateTime) -> Result<()> {
             continue;
         }
         rimz::harness::schedule::fire::fire_due_tasks(&runtime, Some(root), now, host, None);
+    }
+    if let Err(error) =
+        rimz::harness::middleware_data::refresh::start_due(data_sources, now.timestamp(), host)
+    {
+        tracing::warn!(%error, "loop tick could not start the middleware data refresh");
     }
     Ok(())
 }

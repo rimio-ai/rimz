@@ -72,6 +72,7 @@ const GROUP_COMMANDS: [(Heading, &[&str]); 4] = [
         Heading::ConfigureAndMaintain,
         &[
             "config",
+            "middleware",
             "keys",
             "packs",
             "coverage",

@@ -30,6 +30,20 @@ pub(crate) struct BoundedOutput {
     pub(crate) stderr: Vec<u8>,
     pub(crate) stdin: Option<io::Result<()>>,
     pub(crate) timed_out: bool,
+    pub(crate) stdout_over_limit: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct OutputLimits {
+    pub(crate) stdout: usize,
+    pub(crate) stderr_tail: usize,
+}
+
+impl OutputLimits {
+    const NONE: Self = Self {
+        stdout: usize::MAX,
+        stderr_tail: usize::MAX,
+    };
 }
 
 pub(crate) fn pump_child(
@@ -38,7 +52,14 @@ pub(crate) fn pump_child(
     deadline: Instant,
     kill_scope: KillScope,
 ) -> io::Result<BoundedOutput> {
-    pump_child_with(child, input, deadline, kill_scope, set_nonblocking)
+    pump_child_with(
+        child,
+        input,
+        deadline,
+        kill_scope,
+        OutputLimits::NONE,
+        set_nonblocking,
+    )
 }
 
 fn pump_child_with(
@@ -46,6 +67,7 @@ fn pump_child_with(
     input: Option<&[u8]>,
     deadline: Instant,
     kill_scope: KillScope,
+    limits: OutputLimits,
     mut set_nonblocking_fd: impl FnMut(std::os::fd::BorrowedFd<'_>) -> io::Result<()>,
 ) -> io::Result<BoundedOutput> {
     let mut stdout = match nonblocking(child.stdout.take(), &mut set_nonblocking_fd) {
@@ -88,22 +110,22 @@ fn pump_child_with(
     let mut stdout_bytes = Vec::new();
     let mut stderr_bytes = Vec::new();
     let mut reap_step = REAP_STEP_MIN;
-    let (status, timed_out) = loop {
+    let (status, timed_out, stdout_over_limit) = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             let status = kill_and_reap(&mut child, &kill_scope)?;
-            for _ in 0..MAX_TIMEOUT_DRAIN_READS {
-                let more_stdout = read_pipe(&mut stdout, &mut stdout_bytes);
-                let more_stderr = read_pipe(&mut stderr, &mut stderr_bytes);
-                if !more_stdout && !more_stderr {
-                    break;
-                }
-            }
-            break (status, true);
+            drain_after_kill(
+                &mut stdout,
+                &mut stdout_bytes,
+                &mut stderr,
+                &mut stderr_bytes,
+                limits.stderr_tail,
+            );
+            break (status, true, false);
         }
         if stdout.is_none() && stderr.is_none() && input_pipe.is_none() {
             if let Some(status) = child.try_wait()? {
-                break (status, false);
+                break (status, false, false);
             }
             std::thread::sleep(remaining.min(reap_step));
             reap_step = (reap_step * 2).min(REAP_STEP_MAX);
@@ -139,9 +161,22 @@ fn pump_child_with(
         };
         if ready[0] {
             read_pipe(&mut stdout, &mut stdout_bytes);
+            if stdout_bytes.len() > limits.stdout {
+                let status = kill_and_reap(&mut child, &kill_scope)?;
+                stdout.take();
+                drain_after_kill(
+                    &mut stdout,
+                    &mut stdout_bytes,
+                    &mut stderr,
+                    &mut stderr_bytes,
+                    limits.stderr_tail,
+                );
+                break (status, false, true);
+            }
         }
         if ready[1] {
             read_pipe(&mut stderr, &mut stderr_bytes);
+            keep_tail(&mut stderr_bytes, limits.stderr_tail);
         }
         if ready[2]
             && let Some(pipe) = input_pipe.as_mut()
@@ -176,7 +211,31 @@ fn pump_child_with(
         stderr: stderr_bytes,
         stdin,
         timed_out,
+        stdout_over_limit,
     })
+}
+
+fn drain_after_kill(
+    stdout: &mut Option<impl Read>,
+    stdout_bytes: &mut Vec<u8>,
+    stderr: &mut Option<impl Read>,
+    stderr_bytes: &mut Vec<u8>,
+    stderr_tail: usize,
+) {
+    for _ in 0..MAX_TIMEOUT_DRAIN_READS {
+        let more_stdout = read_pipe(stdout, stdout_bytes);
+        let more_stderr = read_pipe(stderr, stderr_bytes);
+        keep_tail(stderr_bytes, stderr_tail);
+        if !more_stdout && !more_stderr {
+            break;
+        }
+    }
+}
+
+fn keep_tail(bytes: &mut Vec<u8>, limit: usize) {
+    if let Some(excess) = bytes.len().checked_sub(limit) {
+        bytes.drain(..excess);
+    }
 }
 
 pub(super) fn signal_group(pid: u32, signal: Signal) {
@@ -253,6 +312,14 @@ pub(crate) fn run_bounded_output(
     command: &mut Command,
     timeout: Duration,
 ) -> io::Result<BoundedOutput> {
+    run_limited_output(command, timeout, OutputLimits::NONE)
+}
+
+pub(crate) fn run_limited_output(
+    command: &mut Command,
+    timeout: Duration,
+    limits: OutputLimits,
+) -> io::Result<BoundedOutput> {
     #[cfg(test)]
     if let Some(captured) = super::replay::try_capture(command) {
         return captured;
@@ -268,7 +335,14 @@ pub(crate) fn run_bounded_output(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let output = pump_child(child, None, Instant::now() + timeout, KillScope::Group)?;
+    let output = pump_child_with(
+        child,
+        None,
+        Instant::now() + timeout,
+        KillScope::Group,
+        limits,
+        set_nonblocking,
+    )?;
     if output.timed_out {
         tracing::debug!(
             program = %command.get_program().to_string_lossy(),
@@ -281,11 +355,12 @@ pub(crate) fn run_bounded_output(
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
+    use std::os::unix::process::CommandExt as _;
+    use std::process::{Command, Stdio};
     use std::thread::{self, spawn};
     use std::time::{Duration, Instant};
 
-    use super::run_bounded_output;
+    use super::{OutputLimits, run_bounded_output, run_limited_output};
 
     fn probe_thread_id() -> u64 {
         let id = spawn(|| thread::current().id())
@@ -358,6 +433,97 @@ mod tests {
         assert!(!output.timed_out);
         assert_eq!(output.stdout, vec![0; 300000]);
         assert_eq!(output.stderr, vec![0; 300000]);
+    }
+
+    #[test]
+    fn limited_output_kills_the_group_once_stdout_passes_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("survivor");
+        let started = Instant::now();
+        let output = run_limited_output(
+            Command::new("sh")
+                .args(["-c", "(sleep 1; touch \"$1\") & yes", "sh"])
+                .arg(&mark),
+            Duration::from_secs(10),
+            OutputLimits {
+                stdout: 4096,
+                stderr_tail: 4096,
+            },
+        )
+        .expect("limited output");
+        let elapsed = started.elapsed();
+        thread::sleep(Duration::from_millis(1500));
+        assert_eq!(
+            (output.stdout_over_limit, output.timed_out, mark.exists()),
+            (true, false, false),
+            "status {:?} after {elapsed:?}",
+            output.status
+        );
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+
+        let ready = dir.path().join("ready");
+        let child = Command::new("sh")
+            .args([
+                "-c",
+                "printf late >&2; head -c 10000 /dev/zero; touch \"$1\"; exec sleep 30",
+                "sh",
+            ])
+            .arg(&ready)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn writer");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let unread = super::pump_child_with(
+            child,
+            None,
+            deadline,
+            super::KillScope::Group,
+            OutputLimits {
+                stdout: 4096,
+                stderr_tail: 4096,
+            },
+            super::set_nonblocking,
+        )
+        .expect("limited output");
+        assert_eq!(
+            (
+                unread.stdout_over_limit,
+                String::from_utf8_lossy(&unread.stderr)
+            ),
+            (true, "late".into()),
+            "the stderr written before the cap stays in the tail"
+        );
+    }
+
+    #[test]
+    fn limited_output_keeps_the_stderr_tail() {
+        let output = run_limited_output(
+            Command::new("sh").args([
+                "-c",
+                "head -c 100000 /dev/zero | tr '\\0' a >&2; printf END >&2; printf ok",
+            ]),
+            Duration::from_secs(5),
+            OutputLimits {
+                stdout: 4096,
+                stderr_tail: 8,
+            },
+        )
+        .expect("limited output");
+        assert_eq!(
+            (
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+                output.stdout_over_limit,
+                output.status.success()
+            ),
+            ("ok".into(), "aaaaaEND".into(), false, true)
+        );
     }
 
     #[test]
@@ -498,6 +664,7 @@ mod tests {
             None,
             Instant::now() + Duration::from_millis(100),
             super::KillScope::Process,
+            super::OutputLimits::NONE,
             |_| Err(std::io::Error::other("fcntl failed")),
         );
         assert!(

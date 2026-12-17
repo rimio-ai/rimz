@@ -778,9 +778,28 @@ launch = ["prefer-work"]
 
 Set or clear the list with `rimz config set middleware.launch '["prefer-work"]'` and `rimz config set middleware.launch '[]'`, and inspect it with `rimz config get middleware.launch`. Room entry and `rimz doctor` run the same loader on every listed stem and warn on any missing or broken file before a launch hits it (`rimz doctor` reports each check under `MACHINE CONFIG`, and room entry still opens while listing the enabled chain in each warning). To disable middleware again, clear `middleware.launch` to `[]` (or remove the stem from the list); leaving the `.js` file on disk does nothing once unlisted.
 
-A non-list value, a non-string, empty, separator- or NUL-containing, or `.`/`..` entry, or any unknown key under `[middleware]` makes `config.toml` unreadable and refuses launches and strict config reads with the key and file. A project `[middleware]` table in `.rimz/config.toml` warns as a machine-only key and is ignored.
+A non-list value, a non-string, empty, separator- or NUL-containing, or `.`/`..` entry, or any key under `[middleware]` other than `launch` and `data` makes `config.toml` unreadable and refuses launches and strict config reads with the key and file. A project `[middleware]` table in `.rimz/config.toml` warns as a machine-only key and is ignored.
 
-The [launch middleware reference](../reference/middleware.md) specifies the full contract: module imports, globals (`attempt`, `reject`, `hold`, `note`, `label`, `limit`, `log`), request, plan, and context fields, composition, purity, engine and label limits, and output formats.
+Middleware runs synchronously inside each launch, so it cannot wait on a billing API or a slow CLI. A cron line could write that answer to a file ahead of time, but nothing would tell you when the file went stale or the command started failing. A data source is that cron line with RimZ keeping the time: declare a command, and RimZ runs it on its own schedule and caches its JSON output for middleware to read, recording when it last succeeded and why it last failed.
+
+```toml
+[middleware.data.billing]
+command = ["my-billing-probe", "--json"]   # argv, no shell; a pipeline is ["sh", "-c", "..."]
+every = "5m"                               # how often it runs, 10s to 24h
+timeout = "10s"                            # longest run before RimZ kills it, 1s to 1m
+```
+
+Each refresh runs the argv directly from your home directory with stdin from `/dev/null`, kills the command's process group when it outlives `timeout` or prints more than 256 KiB, and stores stdout, parsed as one JSON value, in `~/.rimz/cache/middleware-data/<name>.json`. A failed run (a non-zero exit, a timeout, or output that is not JSON) keeps the last good value and records the error beside it, so middleware can judge the data's age instead of losing it. Open rooms check for due sources at most every 10 seconds and start a background `rimz middleware refresh`, and the loop timer's tick refreshes them with no room open. Run `rimz middleware refresh` to refresh due sources at once, or add `--force` to run them whether due or not. `rimz doctor` lists each source with its last read under `MACHINE CONFIG` and warns when one has never run, when its last refresh failed, or when no room is open and the loop timer is not active.
+
+`rimz config set` refuses `middleware.data` keys and names the file, so edit the `[middleware.data.<name>]` tables in `~/.rimz/config.toml` directly; a malformed row makes `config.toml` unreadable, as a malformed `launch` list does. To remove a source, delete its table: RimZ stops refreshing it and leaves `~/.rimz/cache/middleware-data/<name>.json` for you to delete.
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `data.<name>.command` | required | Argv array whose first entry names a program, run without a shell. `<name>` starts with a lowercase letter and uses lowercase letters, digits, `_`, and `-`, at most 64 bytes. |
+| `data.<name>.every` | `5m` | How often the source runs, from `10s` to `24h`. |
+| `data.<name>.timeout` | `10s` | Longest run before RimZ kills the command's process group, from `1s` to `1m`. |
+
+The [launch middleware reference](../reference/middleware.md) specifies the full contract: module imports, globals (`attempt`, `reject`, `hold`, `note`, `label`, `limit`, `log`), request, plan, and context fields, composition, purity, engine and label limits, output formats, and data source refresh and cache records.
 
 ### Off-box error reporting
 

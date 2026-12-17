@@ -16,6 +16,13 @@
 # [middleware]
 # launch = []                          # ordered list of launch middleware file stems
 
+# Data sources: RimZ runs each command on its schedule from open rooms and the
+# loop timer, and caches its JSON stdout for launch middleware to read.
+## [middleware.data.billing]
+## command = ["my-billing-probe", "--json"] # argv array; run a pipeline as ["sh", "-c", "..."]
+## every = "5m"                        # refresh interval, 10s to 24h
+## timeout = "10s"                     # longest run before RimZ kills it, 1s to 1m
+
 [remote_control]
 # claude = false                       # auto-launch `claude remote-control` in the managed daemon tab
 # codex = false                        # ensure the per-user Codex remote-control daemon when installed

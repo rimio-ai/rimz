@@ -1814,6 +1814,10 @@ pub fn cache_dir() -> PathBuf {
     rimz_home().join("cache")
 }
 
+pub(crate) fn middleware_data_dir() -> PathBuf {
+    cache_dir().join("middleware-data")
+}
+
 pub(crate) fn machine_auto_gc_stamp() -> PathBuf {
     cache_dir().join("auto-gc.json")
 }

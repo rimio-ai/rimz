@@ -241,6 +241,37 @@ fn refresh_state_reuses_pass_steps_buffer() {
     );
 }
 
+#[test]
+fn only_a_host_pass_starts_the_middleware_data_refresher() {
+    with_isolated_rimz_home(
+        "only_a_host_pass_starts_the_middleware_data_refresher",
+        "RIMZ_TEST_MIDDLEWARE_DATA_PASS_CHILD",
+        |home| {
+            let config = Arc::new(
+                MachineConfig::parse_text(
+                    &home.join("config.toml"),
+                    "[middleware.data.probe]\ncommand = [\"probe\"]\n",
+                    home,
+                )
+                .unwrap(),
+            );
+            let started = |pass| {
+                crate::child_process::DETACHED_RIMZ_LABELS.take();
+                SeatPolicyRoom::new(None, Vec::new()).pass_as(&config, pass);
+                crate::child_process::DETACHED_RIMZ_LABELS
+                    .take()
+                    .into_iter()
+                    .filter(|label| *label == "middleware-data")
+                    .count()
+            };
+            assert_eq!(
+                (started(RefreshPass::OneShot), started(RefreshPass::Host)),
+                (0, 1)
+            );
+        },
+    );
+}
+
 fn with_isolated_rimz_home(test_name: &str, env_guard: &str, body: impl FnOnce(&Path)) {
     if std::env::var_os(env_guard).is_none() {
         let home = tempfile::tempdir().unwrap();
@@ -326,6 +357,10 @@ impl SeatPolicyRoom {
     }
 
     fn pass(&mut self, config: &Arc<MachineConfig>) -> u64 {
+        self.pass_as(config, RefreshPass::OneShot)
+    }
+
+    fn pass_as(&mut self, config: &Arc<MachineConfig>, pass: RefreshPass) -> u64 {
         let counters = crate::testkit::host_pass::thread_counters();
         let before = counters.get(crate::testkit::host_pass::Counter::SeatPolicyLoad);
         refresh_heavy_lanes(
@@ -335,7 +370,7 @@ impl SeatPolicyRoom {
             &self.runtime,
             config,
             crate::agents::spending::service::SpendingServiceStartup::OneShot,
-            RefreshPass::OneShot,
+            pass,
             &crate::diag::DiagSink::disabled(),
             &mut self.state,
         );

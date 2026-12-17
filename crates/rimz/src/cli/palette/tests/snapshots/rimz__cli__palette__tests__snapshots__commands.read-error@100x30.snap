@@ -3,7 +3,7 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
- > █                                                                                            197
+ > █                                                                                            198
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
   teams focus …        Focus the member of a team cohor… ↑│ sidebar walk
   teams restart …      Restart every live member of a t…  │ Next card
