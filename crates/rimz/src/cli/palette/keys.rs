@@ -76,6 +76,7 @@ pub(super) struct KeysData {
     pub(super) room_keymap: RoomKeymap,
     pub(super) sidebar_keymap: SidebarKeymap,
     pub(super) resolver_notices: Vec<KeyNotice>,
+    room_fingerprint: String,
     custom_exclusions: BTreeMap<Vec<String>, Option<ExclusionClass>>,
 }
 
@@ -96,6 +97,7 @@ impl KeysData {
             }
         }
         Self {
+            room_fingerprint: room_keymap.fingerprint(),
             room_keymap,
             sidebar_keymap,
             resolver_notices,
@@ -106,6 +108,10 @@ impl KeysData {
     pub(super) fn from_machine(machine: &MachineConfig) -> Self {
         let (room_keymap, sidebar_keymap, notices) = machine.keymaps_with_notices();
         Self::new(room_keymap, sidebar_keymap, notices.into_values().collect())
+    }
+
+    pub(super) fn room_fingerprint(&self) -> &str {
+        &self.room_fingerprint
     }
 
     pub(super) fn is_native(&self) -> bool {

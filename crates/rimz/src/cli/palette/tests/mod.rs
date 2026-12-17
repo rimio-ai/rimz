@@ -43351,101 +43351,118 @@ fn setting_write_and_revert_on_disk_recompares_against_record_despite_core_memo(
 }
 
 #[test]
-fn applied_keys_loader_stays_off_first_frame_and_updates_selection_on_arrival() {
+fn keys_first_frame_shows_applied_keys_record_while_other_tabs_read_it_in_background() {
     use ratatui::backend::TestBackend;
+    use rimz::mux::room_settings::RoomKeysRecord;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let applied_rimz = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n");
     let saved_tmux = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n");
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counting = |record: Option<RoomKeysRecord>| {
+        let reads = Arc::clone(&reads);
+        move || {
+            reads.fetch_add(1, Ordering::SeqCst);
+            record
+        }
+    };
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), false, false);
 
-    let mut state = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
-    state.with_keys_data(super::keys::KeysData::new(
-        saved_tmux.clone(),
-        rimz::config::keys::sidebar::SidebarKeymap::default(),
-        Vec::new(),
-    ));
+    let (mut state, record) = fixtures::keys_pending_reopened_before_record();
     let mut driver = LoopDriver::new(true, Instant::now());
     let mut loader = AppliedKeysLoader::new();
-    let launch_loader = LaunchLoader::new();
-    let reads = Arc::new(AtomicUsize::new(0));
-
-    let reads_before = Arc::clone(&reads);
-    driver.start_applied_keys_if_ready(&mut loader, move |l| {
-        l.start_with(move || {
-            reads_before.fetch_add(1, Ordering::SeqCst);
-            None
-        });
-    });
+    driver.load_applied_keys(&mut state, &mut loader, counting(Some(record.clone())));
     assert_eq!(
         reads.load(Ordering::SeqCst),
-        0,
-        "applied-keys record must never be read before first frame draws"
+        1,
+        "Keys must read the applied-keys record before its first frame"
     );
     assert!(!loader.is_pending());
-
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-    let theme = PaletteTheme::resolve(&ThemeConfig::default(), false, false);
     let (drew, _) = driver
         .draw_if_dirty(&mut terminal, &mut state, &theme)
         .unwrap();
     assert!(drew);
-    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    let mut expected = fixtures::keys_pending_reopened_before_record().0;
+    expected.with_room_keys_record(Some(record.clone()));
+    assert_eq!(
+        fixtures::buffer_text(terminal.backend().buffer()),
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut expected, 100, 30, true)),
+        "the first Keys frame must be keys.pending-reopened itself"
+    );
+    assert_eq!(
+        state.entries().get(state.selected).map(|e| e.id.as_str()),
+        Some("key:reload")
+    );
+    driver.load_applied_keys(&mut state, &mut loader, counting(None));
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert!(!loader.is_pending());
+
+    loader = AppliedKeysLoader::new();
+    driver.load_applied_keys(
+        &mut state,
+        &mut loader,
+        counting(Some(make_test_room_keys_record(
+            &saved_tmux,
+            Some(&saved_tmux),
+        ))),
+    );
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        2,
+        "a reset loader re-reads at once on Keys"
+    );
+    assert!(!state.is_pending_reload());
+
+    let mut commands = PaletteState::new(Mode::Commands, Some(pane(2)), "rimz-7552");
+    commands.with_keys_data(super::keys::KeysData::new(
+        saved_tmux.clone(),
+        rimz::config::keys::sidebar::SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    let mut driver = LoopDriver::new(false, Instant::now());
+    let mut loader = AppliedKeysLoader::new();
+    let launch_loader = LaunchLoader::new();
+    driver.load_applied_keys(&mut commands, &mut loader, counting(None));
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        2,
+        "other tabs must not read the applied-keys record before their first frame"
+    );
+    assert!(!loader.is_pending());
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let (drew, _) = driver
+        .draw_if_dirty(&mut terminal, &mut commands, &theme)
+        .unwrap();
+    assert!(drew);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
 
     let (gate_tx, gate_rx) = mpsc::sync_channel::<()>(0);
-    let reads_after = Arc::clone(&reads);
-    let record = make_test_room_keys_record(&applied_rimz, None);
-    let record_for_thread = record.clone();
-    driver.start_applied_keys_if_ready(&mut loader, move |l| {
-        l.start_with(move || {
-            reads_after.fetch_add(1, Ordering::SeqCst);
-            let _ = gate_rx.recv();
-            Some(record_for_thread)
-        });
+    let gated_reads = Arc::clone(&reads);
+    let gated_record = record.clone();
+    driver.load_applied_keys(&mut commands, &mut loader, move || {
+        gated_reads.fetch_add(1, Ordering::SeqCst);
+        let _ = gate_rx.recv();
+        Some(gated_record)
     });
     assert!(
         loader.is_pending(),
-        "applied-keys loader must start immediately after first frame draws"
+        "other tabs start the applied-keys read in the background after the first frame"
     );
     assert_eq!(
         loop_poll_timeout(&launch_loader, false, loader.is_pending()),
         LAUNCH_POLL_INTERVAL
     );
-
     gate_tx.send(()).expect("release applied-keys worker");
-    let wait_dirty = |loader: &mut AppliedKeysLoader, state: &mut PaletteState| {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if loader.poll(state) {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "applied-keys loader did not finish in time"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    };
-    wait_dirty(&mut loader, &mut state);
-    assert_eq!(reads.load(Ordering::SeqCst), 1);
-    assert_eq!(state.selected, 0);
-    assert_eq!(
-        state.entries().get(state.selected).map(|e| e.id.as_str()),
-        Some("key:reload"),
-        "Keys selection at top must land on key:reload when mismatch arrives"
-    );
-
-    loader = AppliedKeysLoader::new();
-    let reads_reload = Arc::clone(&reads);
-    let matched = make_test_room_keys_record(&saved_tmux, Some(&saved_tmux));
-    driver.start_applied_keys_if_ready(&mut loader, move |l| {
-        l.start_with(move || {
-            reads_reload.fetch_add(1, Ordering::SeqCst);
-            Some(matched)
-        });
-    });
-    wait_dirty(&mut loader, &mut state);
-    assert_eq!(reads.load(Ordering::SeqCst), 2);
-    assert!(!state.is_pending_reload());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !loader.poll(&mut commands) {
+        assert!(
+            Instant::now() < deadline,
+            "applied-keys loader did not finish in time"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    assert!(commands.is_pending_reload());
 
     let mut before_keys = PaletteState::new(Mode::Commands, None, "rimz-7552");
     assert!(!before_keys.apply_room_keys_record(Some(record.clone())));

@@ -4715,23 +4715,21 @@ impl PaletteState {
                         self.theme_reload_needed = true;
                     }
                     if !self.settings.is_in_memory() {
-                        let prev_fp = self
-                            .keys_data
-                            .as_deref()
-                            .map(|data| data.room_keymap.fingerprint());
-                        let machine = MachineConfig::reload_settings_lenient();
-                        let next_keymap = machine.room_keymap();
-                        let next_fp = next_keymap.fingerprint();
-                        let keymap_changed = prev_fp.as_deref() != Some(next_fp.as_str());
-                        self.keys_data = Some(Arc::new(KeysData::from_machine(&machine)));
+                        let next =
+                            KeysData::from_machine(&MachineConfig::reload_settings_lenient());
+                        let keymap_changed =
+                            self.keys_data.as_deref().map(KeysData::room_fingerprint)
+                                != Some(next.room_fingerprint());
                         if keymap_changed {
                             if self.commands_cache.is_some() {
-                                self.commands_cache =
-                                    Some(Arc::new(CommandCatalogCache::build(next_keymap)));
+                                self.commands_cache = Some(Arc::new(CommandCatalogCache::build(
+                                    next.room_keymap.clone(),
+                                )));
                                 self.catalog_load = CatalogLoadState::Ready;
                             }
                             self.keys_generation = self.keys_generation.wrapping_add(1);
                         }
+                        self.keys_data = Some(Arc::new(next));
                     }
                     let after = pending
                         .setting
@@ -10433,9 +10431,10 @@ impl PaletteState {
 
     pub(super) fn pending_keys_state(&self) -> PendingKeysState {
         if let Some(record) = self.room_keys_record.as_ref()
-            && let Some(saved) = self.keys_data.as_deref().map(|data| &data.room_keymap)
+            && let Some(data) = self.keys_data.as_deref()
         {
-            let saved_fp = saved.fingerprint();
+            let saved = &data.room_keymap;
+            let saved_fp = data.room_fingerprint();
             if record.applied.fingerprint == saved_fp {
                 return PendingKeysState::Clean;
             }
@@ -10450,7 +10449,7 @@ impl PaletteState {
                 room_label: record.applied.label(),
                 saved_label: saved.label(),
                 after_setting,
-                reload_attempted: record.sent_fingerprint.as_deref() == Some(saved_fp.as_str()),
+                reload_attempted: record.sent_fingerprint.as_deref() == Some(saved_fp),
             };
         }
         if self.in_session_pending_reload {

@@ -5896,12 +5896,18 @@ fn build_keys_pending_reload() -> PaletteState {
     state
 }
 
-fn build_keys_pending_reopened() -> PaletteState {
-    let applied = fixture_clean_rimz_keymap();
-    let saved = fixture_tmux_keymap();
-    let mut state = keys_state_m5(saved);
+pub(super) fn keys_pending_reopened_before_record() -> (PaletteState, RoomKeysRecord) {
+    let mut state = keys_state_m5(fixture_tmux_keymap());
     state.with_settings(fixture_settings_values_with_keymap(true, Some("tmux")));
-    state.with_room_keys_record(Some(fixture_room_keys_record(&applied)));
+    (
+        state,
+        fixture_room_keys_record(&fixture_clean_rimz_keymap()),
+    )
+}
+
+fn build_keys_pending_reopened() -> PaletteState {
+    let (mut state, record) = keys_pending_reopened_before_record();
+    state.with_room_keys_record(Some(record));
     state
 }
 
