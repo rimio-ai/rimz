@@ -3017,6 +3017,106 @@ fn launch_takeover_backtick_spans_render_bold_wrap_by_visible_width_and_keep_unm
         vec![no_y, yes_y],
         "option hit rows must align with painted rows after visible-width wrapping"
     );
+
+    let spike = "/home/tester/odd`dir`/old-spike";
+    let tight = "/home/tester/odd`dir`/old-spike-tight-wrap-abc";
+    for (name, raw, width, height, list_w, expected) in [
+        (
+            "old-spike",
+            spike,
+            100u16,
+            30u16,
+            58u16,
+            [
+                "Worktree old-spike at ~/odd`dir`/old-spike is not",
+                "RimZ-managed. Enter it without adopting it or enabling",
+                "automatic cleanup?",
+            ],
+        ),
+        (
+            "old-spike",
+            spike,
+            60,
+            16,
+            60,
+            [
+                "Worktree old-spike at ~/odd`dir`/old-spike is not",
+                "RimZ-managed. Enter it without adopting it or enabling",
+                "automatic cleanup?",
+            ],
+        ),
+        (
+            "tight",
+            tight,
+            100,
+            30,
+            58,
+            [
+                "Worktree tight at ~/odd`dir`/old-spike-tight-wrap-abc",
+                "is not RimZ-managed. Enter it without adopting it or",
+                "enabling automatic cleanup?",
+            ],
+        ),
+        (
+            "tight",
+            tight,
+            60,
+            16,
+            60,
+            [
+                "Worktree tight at ~/odd`dir`/old-spike-tight-wrap-abc is",
+                "not RimZ-managed. Enter it without adopting it or",
+                "enabling automatic cleanup?",
+            ],
+        ),
+    ] {
+        let mut state = picker_test_state(None, FoldedHistory::default());
+        type_text(&mut state, "brain -w old-spike");
+        let args = state.selected_action().expect("launch action").args;
+        let summary = state.current_launch_summary().expect("summary");
+        state.begin_launch(summary);
+        let env =
+            std::collections::BTreeMap::from([("HOME".to_owned(), "/home/tester".to_owned())]);
+        rimz::utils::env::with_frame(env, PathBuf::from("/home/tester"), || {
+            let path = std::path::Path::new(raw);
+            let ask = LaunchAsk::UnmanagedCheckout {
+                text: rimz::launcher::checkout::unmanaged_checkout_prompt(name, path),
+                name: name.to_owned(),
+                path: raw.to_owned(),
+            };
+            state.open_launch_ask(ask, &args);
+            let buf = fixtures::render_state_buffer(&mut state, width, height, true);
+            let rendered = fixtures::buffer_text(&buf);
+            let row = |y: u16| -> String { (0..list_w).map(|x| buf[(x, y)].symbol()).collect() };
+            let (_, header_y) =
+                fixtures::find_text_cell(&buf, "THE LAUNCH ASKS").expect("ask header");
+            let prose: Vec<String> = (header_y + 1..header_y + 4)
+                .map(|y| row(y).trim().to_owned())
+                .collect();
+            assert_eq!(
+                prose, expected,
+                "{width}x{height} path values must keep their backticks and wrap by visible width:\n{rendered}"
+            );
+
+            let display = rimz::theme::fmt::home_relative_path(path);
+            let (path_x, path_y) = fixtures::find_text_cell(&buf, &display).expect("literal path");
+            let path_end = path_x + u16::try_from(display.len()).unwrap();
+            assert!(
+                (path_x..path_end).all(|x| !buf[(x, path_y)].modifier.contains(Modifier::BOLD)),
+                "{width}x{height} path cells must not be bold:\n{rendered}"
+            );
+            let name_x = row(header_y + 1)
+                .find(&format!("Worktree {name} "))
+                .expect("name row")
+                + "Worktree ".len();
+            assert!(
+                buf[(u16::try_from(name_x).unwrap(), header_y + 1)]
+                    .modifier
+                    .contains(Modifier::BOLD),
+                "{width}x{height} launcher name emphasis stays bold:\n{rendered}"
+            );
+        });
+    }
 }
 
 #[test]

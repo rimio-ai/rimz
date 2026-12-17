@@ -2548,16 +2548,56 @@ pub(super) fn wrap_lines(text: &str, max_width: usize) -> Vec<String> {
         return Vec::new();
     }
     text.split('\n')
-        .flat_map(|paragraph| wrap_styled_paragraph(paragraph, max_width, |t| vec![(t, false)]))
+        .flat_map(|paragraph| {
+            wrap_styled_paragraph(paragraph, &[], max_width, |t, _| vec![(t, false)])
+        })
         .map(|line| line.into_iter().map(|(text, _)| text).collect())
         .collect()
 }
 
-pub(super) fn wrap_backtick_lines(paragraph: &str, max_width: usize) -> Vec<Vec<(String, bool)>> {
-    wrap_styled_paragraph(paragraph, max_width, backtick_segments)
+pub(super) fn wrap_backtick_lines(
+    paragraph: &str,
+    literals: &[String],
+    max_width: usize,
+) -> Vec<Vec<(String, bool)>> {
+    let literals = literal_ranges(paragraph, literals);
+    wrap_styled_paragraph(paragraph, &literals, max_width, backtick_segments)
 }
 
-fn backtick_segments(token: &str) -> Vec<(&str, bool)> {
+fn literal_ranges(paragraph: &str, literals: &[String]) -> Vec<Range<usize>> {
+    let mut ranges: Vec<Range<usize>> = literals
+        .iter()
+        .filter(|literal| !literal.is_empty())
+        .flat_map(|literal| {
+            paragraph
+                .match_indices(literal.as_str())
+                .map(|(at, found)| at..at + found.len())
+        })
+        .collect();
+    ranges.sort_by_key(|range| range.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    merged
+}
+
+fn backtick_segments<'a>(token: &'a str, literals: &[Range<usize>]) -> Vec<(&'a str, bool)> {
+    let mut out = Vec::new();
+    let mut idx = 0;
+    for literal in literals {
+        out.extend(markup_segments(&token[idx..literal.start]));
+        out.push((&token[literal.clone()], false));
+        idx = literal.end;
+    }
+    out.extend(markup_segments(&token[idx..]));
+    out
+}
+
+fn markup_segments(token: &str) -> Vec<(&str, bool)> {
     let mut out = Vec::new();
     let mut idx = 0;
     while idx < token.len() {
@@ -2585,11 +2625,12 @@ fn backtick_segments(token: &str) -> Vec<(&str, bool)> {
 
 fn wrap_styled_paragraph<'a, F>(
     paragraph: &'a str,
+    literals: &[Range<usize>],
     max_width: usize,
     mut token_segments: F,
 ) -> Vec<Vec<(String, bool)>>
 where
-    F: FnMut(&'a str) -> Vec<(&'a str, bool)>,
+    F: FnMut(&'a str, &[Range<usize>]) -> Vec<(&'a str, bool)>,
 {
     if max_width == 0 {
         return Vec::new();
@@ -2597,8 +2638,15 @@ where
     let mut lines = Vec::new();
     let mut current = Vec::new();
     let mut current_w = 0usize;
-    for raw in split_wrap_tokens(paragraph) {
-        let token = token_segments(raw);
+    for span in wrap_token_spans(paragraph, literals) {
+        let local: Vec<Range<usize>> = literals
+            .iter()
+            .filter(|literal| literal.start < span.end && span.start < literal.end)
+            .map(|literal| {
+                literal.start.max(span.start) - span.start..literal.end.min(span.end) - span.start
+            })
+            .collect();
+        let token = token_segments(&paragraph[span], &local);
         let token_w: usize = token
             .iter()
             .map(|(text, _)| UnicodeWidthStr::width(*text))
@@ -2643,6 +2691,14 @@ where
 }
 
 pub(super) fn split_wrap_tokens(paragraph: &str) -> Vec<&str> {
+    wrap_token_spans(paragraph, &[])
+        .into_iter()
+        .map(|span| &paragraph[span])
+        .collect()
+}
+
+fn wrap_token_spans(paragraph: &str, literals: &[Range<usize>]) -> Vec<Range<usize>> {
+    let markup_tick = |at: usize| !literals.iter().any(|literal| literal.contains(&at));
     let mut tokens = Vec::new();
     let mut idx = 0;
     while idx < paragraph.len() {
@@ -2657,11 +2713,14 @@ pub(super) fn split_wrap_tokens(paragraph: &str) -> Vec<&str> {
         let start = idx;
         let mut in_backticks = false;
         while let Some(ch) = paragraph[idx..].chars().next() {
-            if ch == '`' {
+            if ch == '`' && markup_tick(idx) {
                 let after = idx + ch.len_utf8();
                 if in_backticks {
                     in_backticks = false;
-                } else if paragraph[after..].contains('`') {
+                } else if paragraph[after..]
+                    .match_indices('`')
+                    .any(|(at, _)| markup_tick(after + at))
+                {
                     in_backticks = true;
                 }
             } else if ch.is_whitespace() && !in_backticks {
@@ -2669,7 +2728,7 @@ pub(super) fn split_wrap_tokens(paragraph: &str) -> Vec<&str> {
             }
             idx += ch.len_utf8();
         }
-        tokens.push(&paragraph[start..idx]);
+        tokens.push(start..idx);
     }
     tokens
 }
