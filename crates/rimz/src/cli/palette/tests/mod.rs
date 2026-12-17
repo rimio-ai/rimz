@@ -209,7 +209,6 @@ fn setup() -> LaunchSetup {
         prompt_history: Vec::new(),
         prompt_history_notice: None,
         editor_name: "nvim".to_owned(),
-        use_zellij_editor_chord: false,
         now: Some(fixtures::fixture_now()),
     }
 }
@@ -1388,7 +1387,6 @@ fn printed_profiles_and_trees_resolve_to_the_entries_shown() {
         &repo,
         &runtime,
         &state,
-        MuxName::Tmux,
         Some(fixtures::fixture_now()),
     );
     assert_eq!(
@@ -5915,7 +5913,6 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
         prompt_history: Vec::new(),
         prompt_history_notice: None,
         editor_name: "nvim".to_owned(),
-        use_zellij_editor_chord: false,
         now: Some(fixtures::fixture_now()),
     };
     setup.profiles.sort_by(|a, b| a.name.cmp(&b.name));
@@ -8249,7 +8246,6 @@ fn exact_profile_filter_ranks_above_fuzzy_recent_and_renders_in_order() {
         prompt_history: Vec::new(),
         prompt_history_notice: None,
         editor_name: "nvim".to_owned(),
-        use_zellij_editor_chord: false,
         now: Some(now),
     };
 
@@ -8942,7 +8938,6 @@ fn foreign_model_on_keeping_runtime_uses_profile_fast_support() {
         prompt_history: Vec::new(),
         prompt_history_notice: None,
         editor_name: "nvim".to_owned(),
-        use_zellij_editor_chord: false,
         now: Some(now),
     };
 
@@ -11037,7 +11032,6 @@ fn recent_display_effort_matches_launcher_for_switched_model() {
         project_root,
         &runtime,
         &state,
-        MuxName::Tmux,
         Some(now),
     );
     let effective = rimz::config::effective::load(&machine, project_root).expect("effective");
@@ -11205,7 +11199,6 @@ fn resolve_recent_efforts_uses_room_availability_for_tier_fallback() {
         project_root,
         &runtime,
         &state,
-        MuxName::Tmux,
         Some(now),
     );
     assert_eq!(
@@ -11322,7 +11315,6 @@ fn resolve_recent_efforts_uses_injected_clock() {
         project_root,
         &runtime,
         &state,
-        MuxName::Tmux,
         Some(before_reset),
     );
     assert_eq!(
@@ -11337,7 +11329,6 @@ fn resolve_recent_efforts_uses_injected_clock() {
         project_root,
         &runtime,
         &state,
-        MuxName::Tmux,
         Some(after_reset),
     );
     assert_eq!(
@@ -12055,7 +12046,6 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
             prompt_history: Vec::new(),
             prompt_history_notice: None,
             editor_name: "nvim".to_owned(),
-            use_zellij_editor_chord: false,
             now: Some(fixtures::fixture_now()),
         };
         let mut st = PaletteState::new(Mode::New, opener, "room").with_launch(setup);
@@ -16885,13 +16875,14 @@ fn prompt_editor_caps_at_120_kib_and_blocks_enter() {
 }
 
 #[test]
-fn prompt_editor_uses_zellij_chord_hint_on_zellij_native_keymap() {
+fn prompt_editor_advertises_ctrl_x_ctrl_e_wherever_the_room_takes_ctrl_g() {
     const CASE_ENV: &str = "RIMZ_PALETTE_ZELLIJ_CHORD_HINT_CASE";
-    let test_name =
-        std::any::type_name_of_val(&prompt_editor_uses_zellij_chord_hint_on_zellij_native_keymap)
-            .split_once("::")
-            .expect("crate prefix")
-            .1;
+    let test_name = std::any::type_name_of_val(
+        &prompt_editor_advertises_ctrl_x_ctrl_e_wherever_the_room_takes_ctrl_g,
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
 
     if std::env::var_os(CASE_ENV).is_none() {
         fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
@@ -16899,62 +16890,56 @@ fn prompt_editor_uses_zellij_chord_hint_on_zellij_native_keymap() {
     }
 
     fixtures::assert_isolated_test_home();
-    let mut zellij_setup = setup();
-    zellij_setup.use_zellij_editor_chord = true;
-    let mut state = launch_state(zellij_setup, None);
+    fn editor_chord(mux: MuxName, config: &str) -> String {
+        let machine: MachineConfig = toml::from_str(config).expect("room keymap config");
+        let mut state = launch_state(setup(), None).with_mux(mux);
+        state.with_keys_data(super::keys::KeysData::from_machine(&machine));
+        state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+        let frame =
+            fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+        let shown: Vec<&str> = ["^x ^e", "^g"]
+            .into_iter()
+            .filter(|chord| {
+                frame.contains(&format!("{chord}: edit in nvim"))
+                    && frame.contains(&format!("{chord} editor"))
+            })
+            .collect();
+        match shown.as_slice() {
+            [chord] => (*chord).to_owned(),
+            _ => format!("{mux:?} {config:?} hint and footer disagree:\n{frame}"),
+        }
+    }
+    const NATIVE: &str = "[room]\nstyle = \"native\"\n";
+    const RIMZ: &str = "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n";
+    const ZELLIJ: &str = "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"zellij\"\n";
+    const TMUX: &str = "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"tmux\"\n";
+    const VIM: &str = "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"vim\"\n";
+    const CTRL_G_PREFIX: &str =
+        "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\nprefix = \"Ctrl+g\"\n";
+    const CTRL_G_BIND: &str = "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n[keys.bind.normal]\n\"Ctrl+g\" = \"pane.zoom\"\n";
+    let cases = [
+        (MuxName::Zellij, NATIVE),
+        (MuxName::Tmux, NATIVE),
+        (MuxName::Zellij, RIMZ),
+        (MuxName::Tmux, RIMZ),
+        (MuxName::Zellij, ZELLIJ),
+        (MuxName::Tmux, ZELLIJ),
+        (MuxName::Tmux, TMUX),
+        (MuxName::Zellij, VIM),
+        (MuxName::Tmux, CTRL_G_PREFIX),
+        (MuxName::Zellij, CTRL_G_BIND),
+        (MuxName::Tmux, CTRL_G_BIND),
+    ];
+    let shown: Vec<String> = cases
+        .iter()
+        .map(|(mux, config)| editor_chord(*mux, config))
+        .collect();
     assert_eq!(
-        state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10),
-        KeyOutcome::Continue
+        shown,
+        [
+            "^x ^e", "^g", "^g", "^g", "^x ^e", "^x ^e", "^g", "^g", "^x ^e", "^x ^e", "^x ^e",
+        ]
     );
-    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
-    assert!(
-        frame.contains("^x ^e: edit in nvim") && frame.contains("^x ^e editor"),
-        "Zellij native-style keymap must advertise ^x ^e in hint and footer:\n{frame}"
-    );
-    assert!(
-        !frame.contains("^g editor") && !frame.contains("^g: edit in"),
-        "Zellij native-style keymap must not advertise ^g:\n{frame}"
-    );
-
-    let mut native_cfg = MachineConfig::default();
-    native_cfg.room.style = rimz::config::RoomStyle::Native;
-    let tmp = tempfile::tempdir().unwrap();
-    let workspace_id = rimz::ids::WorkspaceId::from_project_root(tmp.path());
-    let runtime = rimz::RuntimePaths::under(workspace_id.clone(), tmp.path()).unwrap();
-    let state_paths = rimz::StatePaths::under(workspace_id, tmp.path()).unwrap();
-    let zellij_native = launch_setup(
-        &native_cfg,
-        &rimz::config::AgentSpecSources::default(),
-        tmp.path(),
-        &runtime,
-        &state_paths,
-        MuxName::Zellij,
-        Some(fixtures::fixture_now()),
-    );
-    assert!(zellij_native.use_zellij_editor_chord);
-    let tmux_native = launch_setup(
-        &native_cfg,
-        &rimz::config::AgentSpecSources::default(),
-        tmp.path(),
-        &runtime,
-        &state_paths,
-        MuxName::Tmux,
-        Some(fixtures::fixture_now()),
-    );
-    assert!(!tmux_native.use_zellij_editor_chord);
-
-    let mut rimz_cfg = MachineConfig::default();
-    rimz_cfg.room.style = rimz::config::RoomStyle::Rimz;
-    let zellij_rimz = launch_setup(
-        &rimz_cfg,
-        &rimz::config::AgentSpecSources::default(),
-        tmp.path(),
-        &runtime,
-        &state_paths,
-        MuxName::Zellij,
-        Some(fixtures::fixture_now()),
-    );
-    assert!(!zellij_rimz.use_zellij_editor_chord);
 }
 
 #[test]
@@ -17755,7 +17740,6 @@ fn prompt_history_off_switch_deletes_file_once_and_reads_nothing() {
         tmp.path(),
         &runtime,
         &state_paths,
-        MuxName::Tmux,
         Some(now),
     );
     assert!(loaded.prompt_history_enabled);
@@ -17771,7 +17755,6 @@ fn prompt_history_off_switch_deletes_file_once_and_reads_nothing() {
         tmp.path(),
         &runtime,
         &state_paths,
-        MuxName::Tmux,
         Some(now),
     );
     assert!(!path.exists(), "off switch must delete prompts.jsonl");
@@ -17795,7 +17778,6 @@ fn prompt_history_off_switch_deletes_file_once_and_reads_nothing() {
         tmp.path(),
         &runtime,
         &state_paths,
-        MuxName::Tmux,
         Some(now),
     );
     assert!(second_off.prompt_history_notice.is_none());
@@ -17891,7 +17873,6 @@ fn prompt_history_off_switch_deletes_at_open_in_every_mode_surfaces_errors_and_r
         tmp.path(),
         &runtime,
         &state_paths,
-        MuxName::Tmux,
         Some(now),
     );
     let err_launch_state = launch_state(err_setup, None);
@@ -17916,7 +17897,6 @@ fn prompt_history_off_switch_deletes_at_open_in_every_mode_surfaces_errors_and_r
         tmp.path(),
         &runtime,
         &state_paths,
-        MuxName::Tmux,
         Some(now),
     );
     assert!(cached_enabled.prompt_history_enabled);
@@ -21756,7 +21736,6 @@ fn launch_setup_loads_machine_and_trusted_project_teams_ordered_by_frecency() {
         project.path(),
         &runtime,
         &state_paths,
-        rimz::MuxName::Tmux,
         Some(now),
     );
     let untrusted_names: Vec<&str> = untrusted.teams.iter().map(|t| t.name.as_str()).collect();
@@ -21777,7 +21756,6 @@ fn launch_setup_loads_machine_and_trusted_project_teams_ordered_by_frecency() {
         project.path(),
         &runtime,
         &state_paths,
-        rimz::MuxName::Tmux,
         Some(now),
     );
     let trusted_names: Vec<&str> = trusted.teams.iter().map(|t| t.name.as_str()).collect();
@@ -24204,7 +24182,6 @@ fn preview_env_reads_live_wall_clock_in_production_and_fixed_clock_in_tests() {
         &test_preview_workspace(dir.path()),
         &runtime_paths,
         &state_paths,
-        rimz::MuxName::Tmux,
     );
     let setup_data = match launch_state_data {
         LaunchDataState::Ready(setup) => setup,
@@ -24348,7 +24325,6 @@ fn warning_ages_use_live_clock_in_production_and_override_in_tests() {
         &test_preview_workspace(dir.path()),
         &runtime_paths,
         &state_paths,
-        rimz::MuxName::Tmux,
     );
     let setup_data = match launch_state_data {
         LaunchDataState::Ready(setup) => setup,
@@ -24490,7 +24466,6 @@ fn enter_recheck_reloads_machine_and_effective_definitions_and_recovers_from_loa
         &test_preview_workspace(dir.path()),
         &runtime_paths,
         &state_paths,
-        rimz::MuxName::Tmux,
     );
     let setup_data = match launch_state_data {
         LaunchDataState::Ready(setup) => setup,
@@ -25277,7 +25252,6 @@ fn preview_worker_qualifies_by_channel_not_worktree_flag() {
         &test_preview_workspace(dir.path()),
         &runtime_paths,
         &state_paths,
-        rimz::MuxName::Tmux,
     );
     let setup_data = match launch_state_data {
         LaunchDataState::Ready(setup) => setup,
@@ -31062,7 +31036,6 @@ fn launch_setup_surfaces_teams_error_notice_when_effective_load_failed() {
         project.path(),
         &runtime,
         &state_paths,
-        rimz::MuxName::Tmux,
         Some(fixtures::fixture_now()),
     );
     assert!(setup.teams.is_empty());

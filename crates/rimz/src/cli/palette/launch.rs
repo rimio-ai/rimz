@@ -1003,7 +1003,6 @@ pub(super) struct LaunchSetup {
     pub(super) prompt_history: Vec<PromptEntry>,
     pub(super) prompt_history_notice: Option<super::model::Notice>,
     pub(super) editor_name: String,
-    pub(super) use_zellij_editor_chord: bool,
     pub(super) now: Option<Timestamp>,
 }
 

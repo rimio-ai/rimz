@@ -112,8 +112,8 @@ pub(super) fn char_count_label(chars: usize) -> String {
     }
 }
 
-pub(super) const fn editor_key_label(use_zellij_chord: bool) -> &'static str {
-    if use_zellij_chord { "^x ^e" } else { "^g" }
+pub(super) const fn editor_key_label(room_takes_ctrl_g: bool) -> &'static str {
+    if room_takes_ctrl_g { "^x ^e" } else { "^g" }
 }
 
 pub(super) struct EditorRenderMeta<'a> {
@@ -121,7 +121,7 @@ pub(super) struct EditorRenderMeta<'a> {
     pub(super) history_enabled: bool,
     pub(super) history_count: usize,
     pub(super) editor_name: &'a str,
-    pub(super) use_zellij_chord: bool,
+    pub(super) room_takes_ctrl_g: bool,
     pub(super) show_cursor: bool,
     pub(super) large: bool,
 }
@@ -200,7 +200,7 @@ pub(super) fn render_prompt_editor(
     if editor.area.is_empty() {
         let hint_x = area.x + 3;
         let hint_w = usize::from(area.width).saturating_sub(4);
-        let ed_key = editor_key_label(meta.use_zellij_chord);
+        let ed_key = editor_key_label(meta.room_takes_ctrl_g);
         let third_line = if meta.history_enabled && meta.history_count > 0 {
             let noun = if meta.history_count == 1 {
                 "earlier prompt"

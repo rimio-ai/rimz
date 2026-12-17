@@ -113,6 +113,13 @@ impl KeysData {
         self.room_keymap.style.is_none()
     }
 
+    pub(super) fn takes_ctrl_g(&self, mux: MuxName) -> bool {
+        (self.is_native() && mux == MuxName::Zellij)
+            || self
+                .room_key(KeyMode::Normal, KeyChord::Ctrl('g'))
+                .is_some()
+    }
+
     pub(super) fn room_key(&self, mode: KeyMode, chord: KeyChord) -> Option<RoomKey> {
         let action = self.room_keymap.modes.get(&mode)?.get(&chord)?;
         Some(match action {
