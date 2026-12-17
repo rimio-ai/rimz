@@ -1118,3 +1118,174 @@ fn presence_stamp_freshness_allows_two_missed_keepalives() {
         crate::mux::PRESENCE_STAMP_FRESH
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn zellij_presence_records_sent_keys_across_paths_and_keeps_sent_on_boot_pipe_failure() {
+    use crate::disk::paths::RuntimePaths;
+    use crate::mux::room_settings;
+    use crate::mux::zellij::pane_topology::{
+        PresenceDesired, clear_birth_presence_state, read_presence_desired,
+        write_pane_topology_cache, write_presence_desired,
+    };
+
+    let (temp, shim) = super::super::tests::support::zellij_shim(
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$1" = "--version" ]; then printf 'zellij 0.46.1\n'; exit 0; fi
+case " $* " in
+  *" action list-clients "*)
+    printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n'
+    exit 0
+    ;;
+  *" action list-panes "*)
+    printf '[]\n'
+    exit 0
+    ;;
+  *" --name rimz_presence_boot -- load "*)
+    if [ -f "$dir/fail-boot" ]; then
+      printf 'pipe failed\n' >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+esac
+exit 0
+"#,
+    );
+    let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
+    let rimz_cfg = crate::config::MachineConfig::parse_text(
+        std::path::Path::new("config.toml"),
+        "[room]\nstyle = 'rimz'\n",
+        std::path::Path::new("missing"),
+    )
+    .unwrap();
+    let tmux_cfg = crate::config::MachineConfig::parse_text(
+        std::path::Path::new("config.toml"),
+        "[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n",
+        std::path::Path::new("missing"),
+    )
+    .unwrap();
+    let mut opts = presence_opts("rimz-test", "/home/user/.cargo/bin/rimz");
+    opts.keymap = rimz_cfg.room_keymap();
+    let runtime = RuntimePaths::under(opts.workspace_id.clone(), temp.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    let rimz_identity = presence_plugin_identity(&opts);
+
+    let keys_path = runtime.lane_path("applied-keys.json");
+
+    backend.record_presence_desired(&opts);
+    assert_eq!(
+        room_settings::applied_keys(&runtime, crate::MuxName::Zellij),
+        None
+    );
+    let after_desired = room_settings::read_keys_file(&keys_path)
+        .expect("record_presence_desired records sent keys");
+    let sent = after_desired.sent.as_ref().expect("sent stamp present");
+    assert_eq!(sent.fingerprint, opts.keymap.fingerprint());
+    assert_eq!(sent.keymap_name.as_deref(), Some("rimz"));
+    assert_eq!(sent.room_style, crate::config::RoomStyle::Rimz);
+    assert_eq!(
+        sent.plugin_config.as_deref(),
+        Some(rimz_identity.config_hash.as_str())
+    );
+    assert!(after_desired.applied.is_none());
+
+    room_settings::promote_zellij_keys(&runtime, &rimz_identity.config_hash, 1_000).unwrap();
+    clear_birth_presence_state(&runtime).unwrap();
+    assert!(
+        !keys_path.exists(),
+        "clear_birth_presence_state removes prior incarnation keys file"
+    );
+    assert_eq!(
+        room_settings::applied_keys(&runtime, crate::MuxName::Zellij),
+        None,
+        "clear_birth_presence_state clears prior incarnation keys"
+    );
+
+    let prior = PresenceDesired {
+        build: presence_plugin_build().to_owned(),
+        config: rimz_identity.config_hash.clone(),
+        recorded_at_ms: 1_000,
+    };
+    write_presence_desired(&runtime, &prior).unwrap();
+    backend
+        .ensure_presence_plugin_for(&opts)
+        .expect("0.46 detached already-desired path succeeds");
+    let after_detached =
+        room_settings::read_keys_file(&keys_path).expect("0.46 clientless path records sent keys");
+    assert_eq!(
+        after_detached
+            .sent
+            .as_ref()
+            .and_then(|sent| sent.plugin_config.as_deref()),
+        Some(rimz_identity.config_hash.as_str())
+    );
+    room_settings::promote_zellij_keys(&runtime, &rimz_identity.config_hash, 2_000).unwrap();
+    let before_fail = read_presence_desired(&runtime).expect("desired present before failed pipe");
+
+    std::fs::write(temp.path().join("fail-boot"), b"1").unwrap();
+    let mut new_opts = opts.clone();
+    new_opts.keymap = tmux_cfg.room_keymap();
+    let tmux_identity = presence_plugin_identity(&new_opts);
+    assert!(backend.ensure_presence_plugin_for(&new_opts).is_err());
+    assert_eq!(
+        read_presence_desired(&runtime).as_ref(),
+        Some(&before_fail),
+        "failed boot pipe still restores presence-desired.json"
+    );
+    let after_fail = room_settings::applied_keys(&runtime, crate::MuxName::Zellij)
+        .expect("failed boot pipe preserves prior applied and keeps attempted sent");
+    assert_eq!(after_fail.applied.fingerprint, opts.keymap.fingerprint());
+    assert_eq!(
+        after_fail.sent_fingerprint,
+        Some(new_opts.keymap.fingerprint())
+    );
+    let file_after_fail = room_settings::read_keys_file(&keys_path).unwrap();
+    assert_eq!(
+        file_after_fail
+            .sent
+            .as_ref()
+            .and_then(|sent| sent.plugin_config.as_deref()),
+        Some(tmux_identity.config_hash.as_str())
+    );
+
+    clear_birth_presence_state(&runtime).unwrap();
+    let now = unix_now_ms();
+    write_pane_topology_cache(
+        &runtime,
+        &PaneTopologyCache {
+            session_name: "rimz-test".to_owned(),
+            produced_at_ms: now,
+            writer: Some(TopologyWriter {
+                plugin_id: 7,
+                client_id: None,
+                loaded_at_ms: now.saturating_sub(100),
+                build: Some(presence_plugin_build().to_owned()),
+                config: Some(rimz_identity.config_hash.clone()),
+            }),
+            focused_pane: None,
+            clients: None,
+            clients_withheld: false,
+            panes: Vec::new(),
+        },
+    )
+    .unwrap();
+    let _clock = crate::utils::time::pin_clock(
+        jiff::Timestamp::from_millisecond(i64::try_from(now).unwrap()).unwrap(),
+    );
+    let outcome = backend
+        .upgrade_presence_plugin(&opts)
+        .expect("current writer shortcut succeeds");
+    assert_eq!(outcome, PresenceUpgrade::Current);
+    let current_record = room_settings::applied_keys(&runtime, crate::MuxName::Zellij)
+        .expect("current writer upgrade shortcut records applied keys for older rooms");
+    assert_eq!(
+        current_record.applied.fingerprint,
+        opts.keymap.fingerprint()
+    );
+    assert_eq!(
+        current_record.sent_fingerprint,
+        Some(opts.keymap.fingerprint())
+    );
+}

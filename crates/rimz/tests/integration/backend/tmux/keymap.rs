@@ -694,3 +694,65 @@ fn pty_split_on_the_sidebar_splits_the_remembered_work_pane_in_its_directory() {
     assert_eq!(layout(&server, &lone_window), before);
     assert_eq!(windows(), before_windows);
 }
+
+#[test]
+fn start_and_reload_record_server_scoped_applied_keys() {
+    require_tmux!();
+    let env = Env::new();
+    let _server = TmuxServer::in_runtime_root(&env.runtime_root);
+    let config_path = env.rimz_home().join("config.toml");
+
+    let initial_toml = "[room]\nstyle = 'rimz'\n";
+    std::fs::write(&config_path, initial_toml).unwrap();
+    let initial_cfg: rimz::config::MachineConfig = toml::from_str(initial_toml).unwrap();
+    let initial_fp = initial_cfg.room_keymap().fingerprint();
+
+    env.rimz()
+        .args(["--mux", "tmux", "start", "--no-attach"])
+        .assert_success_within_timeout("start tmux room with rimz keymap");
+
+    let runtime = env.runtime_paths();
+    let initial = rimz::mux::room_settings::applied_keys(&runtime, rimz::MuxName::Tmux)
+        .expect("tmux start records server-scoped applied keys");
+    assert_eq!(initial.applied.fingerprint, initial_fp);
+    assert_eq!(initial.applied.room_style, rimz::config::RoomStyle::Rimz);
+    assert_eq!(initial.applied.keymap_name.as_deref(), Some("rimz"));
+    assert_eq!(
+        initial.sent_fingerprint.as_deref(),
+        Some(initial_fp.as_str())
+    );
+
+    let sibling_dir = tempfile::tempdir().unwrap();
+    let sibling_state =
+        rimz::StatePaths::for_project_root_under(sibling_dir.path(), &env.rimz_home()).unwrap();
+    let sibling_runtime = rimz::RuntimePaths::for_state_under(&sibling_state, &env.runtime_root);
+    assert_eq!(
+        rimz::mux::room_settings::applied_keys(&sibling_runtime, rimz::MuxName::Tmux),
+        Some(initial),
+        "sibling tmux room on the same runtime root reads the same server-scoped record"
+    );
+
+    let reloaded_toml = "[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n";
+    std::fs::write(&config_path, reloaded_toml).unwrap();
+    let reloaded_cfg: rimz::config::MachineConfig = toml::from_str(reloaded_toml).unwrap();
+    let reloaded_fp = reloaded_cfg.room_keymap().fingerprint();
+    assert_ne!(reloaded_fp, initial_fp);
+
+    env.rimz()
+        .args(["reload"])
+        .assert_success_within_timeout("reload tmux room after keymap change");
+
+    let reloaded = rimz::mux::room_settings::applied_keys(&runtime, rimz::MuxName::Tmux)
+        .expect("tmux reload updates applied keys");
+    assert_eq!(reloaded.applied.fingerprint, reloaded_fp);
+    assert_eq!(reloaded.applied.room_style, rimz::config::RoomStyle::Rimz);
+    assert_eq!(reloaded.applied.keymap_name.as_deref(), Some("tmux"));
+    assert_eq!(
+        reloaded.sent_fingerprint.as_deref(),
+        Some(reloaded_fp.as_str())
+    );
+    assert_eq!(
+        rimz::mux::room_settings::applied_keys(&sibling_runtime, rimz::MuxName::Tmux),
+        Some(reloaded),
+    );
+}

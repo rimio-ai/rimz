@@ -735,3 +735,168 @@ fn every_keymap_takes_a_configured_prefix_and_warns_with_its_own_default() {
         );
     }
 }
+
+#[test]
+fn fingerprint_tracks_resolved_bindings_and_ignores_unrelated_or_display_only_fields() {
+    let native = config("");
+    let native_map = native.room_keymap();
+    assert_eq!(native_map.fingerprint().len(), 12);
+    assert!(
+        native_map
+            .fingerprint()
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    assert_eq!(native_map.room_style(), RoomStyle::Native);
+    assert_eq!(native_map.keymap_name(), None);
+    assert_eq!(native_map.label(), "native style");
+
+    let native_with_unused_keys = config(
+        "[theme]\nscheme = 'solarized-light'\n\
+         [keys]\nkeymap = 'tmux'\nprefix = 'Ctrl+a'\n\
+         [keys.bind.normal]\n'Alt+x' = 'card.close'\n\
+         [keys.sidebar]\nj = 'next'\n",
+    );
+    assert_eq!(
+        native_with_unused_keys.room_keymap().fingerprint(),
+        native_map.fingerprint(),
+        "theme, [keys.sidebar], and rimz-only keys under native style do not change resolved bindings"
+    );
+
+    let native_focus_changed = config("[sidebar]\nfocus_key = 'Alt+e'\n");
+    assert_ne!(
+        native_focus_changed.room_keymap().fingerprint(),
+        native_map.fingerprint(),
+    );
+    let native_zoom_changed = config("[sidebar]\nzoom_key = 'Alt+z'\n");
+    assert_ne!(
+        native_zoom_changed.room_keymap().fingerprint(),
+        native_map.fingerprint(),
+    );
+    let native_off = config("[sidebar]\nfocus_key = 'off'\nzoom_key = 'off'\n");
+    assert_eq!(
+        native_off.room_keymap().fingerprint(),
+        RoomKeymap::default().fingerprint(),
+        "empty mode tables hash identically to an empty RoomKeymap"
+    );
+
+    let rimz = config("[room]\nstyle = 'rimz'\n");
+    let rimz_map = rimz.room_keymap();
+    assert_ne!(rimz_map.fingerprint(), native_map.fingerprint());
+    assert_eq!(rimz_map.room_style(), RoomStyle::Rimz);
+    assert_eq!(rimz_map.keymap_name(), Some("rimz"));
+    assert_eq!(rimz_map.label(), "rimz keymap");
+
+    let rimz_unrelated = config(
+        "[room]\nstyle = 'rimz'\n\
+         [theme]\nscheme = 'catppuccin-latte'\n\
+         [sidebar]\nfocus_key = 'Alt+e'\nzoom_key = 'Alt+v'\n\
+         [keys.sidebar]\nj = 'next'\n",
+    );
+    assert_eq!(
+        rimz_unrelated.room_keymap().fingerprint(),
+        rimz_map.fingerprint(),
+        "native sidebar keys, theme, and in-pane sidebar keys do not change rimz-style room bindings"
+    );
+
+    let mut same_table_different_display = rimz_map.clone();
+    same_table_different_display.keymap_name = Some("tmux");
+    same_table_different_display
+        .user_bindings
+        .insert((KeyMode::Normal, KeyChord::Alt('n')));
+    assert_eq!(
+        same_table_different_display.fingerprint(),
+        rimz_map.fingerprint(),
+        "display-only fields (keymap_name, user_bindings) are excluded from the fingerprint"
+    );
+
+    let tmux = config("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n");
+    assert_ne!(tmux.room_keymap().fingerprint(), rimz_map.fingerprint());
+    assert_eq!(tmux.room_keymap().keymap_name(), Some("tmux"));
+    assert_eq!(tmux.room_keymap().label(), "tmux keymap");
+
+    let custom_prefix = config("[room]\nstyle = 'rimz'\n[keys]\nprefix = 'Ctrl+a'\n");
+    assert_ne!(
+        custom_prefix.room_keymap().fingerprint(),
+        rimz_map.fingerprint()
+    );
+
+    let added_bind = config("[room]\nstyle = 'rimz'\n[keys.bind.normal]\n'Alt+u' = 'card.close'\n");
+    assert_ne!(
+        added_bind.room_keymap().fingerprint(),
+        rimz_map.fingerprint()
+    );
+
+    let unbound = config("[room]\nstyle = 'rimz'\n[keys.bind.normal]\n'Alt+n' = 'none'\n");
+    assert_ne!(unbound.room_keymap().fingerprint(), rimz_map.fingerprint());
+
+    let named_command =
+        config("[room]\nstyle = 'rimz'\n[keys.bind.normal]\n'Alt+u' = 'card.reopen'\n");
+    let run_same_args = config(
+        "[room]\nstyle = 'rimz'\n[keys.bind.normal]\n'Alt+u' = { run = 'rimz sidebar reopen' }\n",
+    );
+    assert_ne!(
+        named_command.room_keymap().fingerprint(),
+        run_same_args.room_keymap().fingerprint(),
+        "Named commands and custom Run bindings compile differently on both muxes"
+    );
+
+    let run_other_args = config(
+        "[room]\nstyle = 'rimz'\n[keys.bind.normal]\n'Alt+u' = { run = 'rimz worktree list' }\n",
+    );
+    assert_ne!(
+        run_other_args.room_keymap().fingerprint(),
+        run_same_args.room_keymap().fingerprint(),
+    );
+
+    let mut scrollback_diff = rimz_map.clone();
+    scrollback_diff.style.as_mut().unwrap().scrollback = KeyScrollback::Native;
+    assert_ne!(scrollback_diff.fingerprint(), rimz_map.fingerprint());
+
+    let mut rimz_unnamed = rimz_map;
+    rimz_unnamed.keymap_name = None;
+    assert_eq!(rimz_unnamed.label(), "rimz style");
+}
+
+#[test]
+fn load_lenient_and_load_settings_lenient_produce_identical_fingerprints() {
+    let dir = tempfile::tempdir().unwrap();
+    let theme_path = dir.path().join("theme.toml");
+    let agents_home = dir.path().join("agents");
+    std::fs::create_dir_all(&agents_home).unwrap();
+    std::fs::write(&theme_path, "scheme = 'solarized-dark'\n").unwrap();
+
+    for (label, text) in [
+        ("default-native", ""),
+        (
+            "native-custom",
+            "[sidebar]\nfocus_key = 'Alt+e'\nzoom_key = 'off'\n",
+        ),
+        (
+            "rimz-with-overlays-and-notices",
+            "[room]\nstyle = 'rimz'\n\
+             [keys]\nkeymap = 'tmux'\nprefix = 'Ctrl+a'\n\
+             [keys.bind.normal]\n'Alt+x' = 'none'\n'Alt+u' = { run = 'rimz worktree list' }\n\
+             'bad-chord' = 'card.close'\n",
+        ),
+        (
+            "rimz-invalid-keymap-fallback",
+            "[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'unknown'\n",
+        ),
+    ] {
+        let case_core = dir.path().join(format!("{label}.toml"));
+        std::fs::write(&case_core, text).unwrap();
+        let full = MachineConfig::load_lenient_from(&case_core, &agents_home, &BTreeMap::new());
+        let settings = MachineConfig::load_settings_lenient_from(&case_core, &theme_path);
+        assert_eq!(
+            full.room_keymap().fingerprint(),
+            settings.room_keymap().fingerprint(),
+            "{label}: full lenient and settings lenient loaders must produce the same fingerprint"
+        );
+        assert_eq!(
+            full.room_keymap().label(),
+            settings.room_keymap().label(),
+            "{label}: labels must agree"
+        );
+    }
+}

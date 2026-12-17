@@ -1134,6 +1134,14 @@ impl RuntimePaths {
         self.lock_path("topology-writer.lock")
     }
 
+    pub(crate) fn tmux_keys_path(&self) -> PathBuf {
+        self.rimz_root.join("tmux-keys.json")
+    }
+
+    pub(crate) fn tmux_keys_lock(&self) -> PathBuf {
+        self.shared_root.join("tmux-keys.lock")
+    }
+
     pub(crate) fn zellij_client_input_paths(
         &self,
         session: &str,

@@ -353,3 +353,232 @@ fn releasing_a_false_mouse_override_names_the_configured_true_value() {
         "an unassertable true is not an unset config key"
     );
 }
+
+fn parsed_config(text: &str) -> MachineConfig {
+    MachineConfig::parse_text(
+        std::path::Path::new("config.toml"),
+        text,
+        std::path::Path::new("missing-definitions"),
+    )
+    .unwrap()
+}
+
+fn runtime_for(root: &std::path::Path, project_name: &str) -> RuntimePaths {
+    let project = root.join(project_name);
+    let runtime =
+        RuntimePaths::under(crate::ids::WorkspaceId::from_project_root(&project), root).unwrap();
+    runtime.ensure_dirs().unwrap();
+    runtime
+}
+
+#[test]
+fn apply_tmux_keys_round_trips_and_failed_apply_keeps_prior_applied() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = runtime_for(temp.path(), "room-a");
+    let rimz_map = parsed_config("[room]\nstyle = 'rimz'\n").room_keymap();
+    let tmux_map = parsed_config("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n").room_keymap();
+
+    assert_eq!(applied_keys(&runtime, MuxName::Tmux), None);
+    let mut saw_sent_before_apply = false;
+    let initial_err = apply_tmux_keys(&runtime, &rimz_map, || -> Result<(), &str> {
+        saw_sent_before_apply = read_keys_file(&runtime.tmux_keys_path())
+            .and_then(|file| file.sent)
+            .is_some_and(|sent| sent.fingerprint == rimz_map.fingerprint())
+            && applied_keys(&runtime, MuxName::Tmux).is_none();
+        Err("initial fail")
+    });
+    assert_eq!(initial_err, Err("initial fail"));
+    assert!(saw_sent_before_apply);
+    assert_eq!(applied_keys(&runtime, MuxName::Tmux), None);
+
+    {
+        let _clock =
+            crate::utils::time::pin_clock(jiff::Timestamp::from_millisecond(1_000).unwrap());
+        assert_eq!(
+            apply_tmux_keys(&runtime, &rimz_map, || Ok::<_, &str>("bound")),
+            Ok("bound")
+        );
+    }
+    let recorded = applied_keys(&runtime, MuxName::Tmux).expect("applied record present");
+    assert_eq!(recorded.applied.fingerprint, rimz_map.fingerprint());
+    assert_eq!(recorded.applied.keymap_name.as_deref(), Some("rimz"));
+    assert_eq!(recorded.applied.room_style, RoomStyle::Rimz);
+    assert_eq!(recorded.applied.applied_at_ms, 1_000);
+    assert_eq!(recorded.applied.label(), "rimz keymap");
+    assert_eq!(recorded.sent_fingerprint, Some(rimz_map.fingerprint()));
+
+    assert_eq!(
+        apply_tmux_keys(&runtime, &tmux_map, || Err::<(), _>("bind failed")),
+        Err("bind failed")
+    );
+    let after_failed =
+        applied_keys(&runtime, MuxName::Tmux).expect("prior applied survives failed reload");
+    assert_eq!(after_failed.applied, recorded.applied);
+    assert_eq!(after_failed.sent_fingerprint, Some(tmux_map.fingerprint()));
+
+    {
+        let _clock =
+            crate::utils::time::pin_clock(jiff::Timestamp::from_millisecond(2_000).unwrap());
+        assert_eq!(
+            apply_tmux_keys(&runtime, &tmux_map, || Ok::<_, &str>(())),
+            Ok(())
+        );
+    }
+    let updated = applied_keys(&runtime, MuxName::Tmux).expect("updated applied record");
+    assert_eq!(updated.applied.fingerprint, tmux_map.fingerprint());
+    assert_eq!(updated.applied.keymap_name.as_deref(), Some("tmux"));
+    assert_eq!(updated.applied.applied_at_ms, 2_000);
+    assert_eq!(updated.applied.label(), "tmux keymap");
+    assert_eq!(updated.sent_fingerprint, Some(tmux_map.fingerprint()));
+}
+
+#[test]
+fn concurrent_apply_tmux_keys_leaves_a_valid_record() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_a = runtime_for(temp.path(), "room-a");
+    let runtime_b = runtime_for(temp.path(), "room-b");
+    let map_a = parsed_config("[room]\nstyle = 'rimz'\n").room_keymap();
+    let map_b = parsed_config("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n").room_keymap();
+    let expected = [map_a.fingerprint(), map_b.fingerprint()];
+
+    let barrier = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for (runtime, keymap) in [
+            (&runtime_a, &map_a),
+            (&runtime_b, &map_b),
+            (&runtime_a, &map_a),
+            (&runtime_b, &map_b),
+        ] {
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                for _ in 0..8 {
+                    let _ = apply_tmux_keys(runtime, keymap, || Ok::<(), ()>(()));
+                }
+            });
+        }
+    });
+
+    let record = applied_keys(&runtime_a, MuxName::Tmux)
+        .expect("concurrent tmux binds leave a decodable record");
+    assert!(
+        expected.contains(&record.applied.fingerprint),
+        "unexpected fingerprint: {record:?}"
+    );
+    assert_eq!(applied_keys(&runtime_b, MuxName::Tmux), Some(record));
+}
+
+#[test]
+fn applied_keys_ignores_missing_unreadable_corrupt_and_unknown_version_and_keeps_v1_room_settings()
+{
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = runtime_for(temp.path(), "room-a");
+
+    std::fs::write(
+        runtime.lane_path("room-settings.json"),
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "session": { "mux.status_bar": "on" },
+            "client": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        pending(&runtime, &MachineConfig::default(), MuxName::Zellij),
+        PendingSettings::Tracked(_)
+    ));
+
+    for mux in [MuxName::Tmux, MuxName::Zellij] {
+        let path = match mux {
+            MuxName::Tmux => runtime.tmux_keys_path(),
+            MuxName::Zellij => runtime.lane_path("applied-keys.json"),
+        };
+        assert_eq!(applied_keys(&runtime, mux), None, "{mux}: missing");
+
+        std::fs::write(&path, b"{not json").unwrap();
+        assert_eq!(applied_keys(&runtime, mux), None, "{mux}: corrupt");
+
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "version": 2,
+                "applied": {
+                    "fingerprint": "abcdef012345",
+                    "keymap_name": "rimz",
+                    "room_style": "rimz",
+                    "applied_at_ms": 123
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(applied_keys(&runtime, mux), None, "{mux}: future version");
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(applied_keys(&runtime, mux), None, "{mux}: unreadable dir");
+        std::fs::remove_dir(&path).unwrap();
+    }
+}
+
+#[test]
+fn applied_keys_tmux_is_server_scoped_and_zellij_is_room_scoped() {
+    let root_a = tempfile::tempdir().unwrap();
+    let root_b = tempfile::tempdir().unwrap();
+    let room_a1 = runtime_for(root_a.path(), "alpha");
+    let room_a2 = runtime_for(root_a.path(), "beta");
+    let room_b1 = runtime_for(root_b.path(), "alpha");
+
+    assert_eq!(room_a1.tmux_keys_path(), room_a2.tmux_keys_path());
+    assert_eq!(room_a1.tmux_keys_lock(), room_a2.tmux_keys_lock());
+    assert_ne!(room_a1.tmux_keys_path(), room_b1.tmux_keys_path());
+    assert_eq!(
+        room_a1.tmux_keys_path().parent(),
+        crate::mux::tmux::managed_server_socket_path_under(root_a.path())
+            .parent()
+            .and_then(|dir| dir.parent()),
+    );
+
+    let rimz_map = parsed_config("[room]\nstyle = 'rimz'\n").room_keymap();
+    let native_map = parsed_config("").room_keymap();
+
+    apply_tmux_keys(&room_a1, &rimz_map, || Ok::<(), ()>(())).unwrap();
+    let seen_by_sibling =
+        applied_keys(&room_a2, MuxName::Tmux).expect("sibling workspace shares tmux server record");
+    assert_eq!(seen_by_sibling.applied.fingerprint, rimz_map.fingerprint());
+    assert_eq!(applied_keys(&room_b1, MuxName::Tmux), None);
+    assert_eq!(applied_keys(&room_a1, MuxName::Zellij), None);
+
+    record_zellij_keys_sent(&room_a1, &rimz_map, "cfg-a1").unwrap();
+    assert!(promote_zellij_keys(&room_a1, "cfg-a1", 600).unwrap());
+    assert_eq!(
+        applied_keys(&room_a1, MuxName::Zellij)
+            .expect("room_a1 zellij record")
+            .applied
+            .fingerprint,
+        rimz_map.fingerprint()
+    );
+    assert_eq!(applied_keys(&room_a2, MuxName::Zellij), None);
+
+    record_zellij_keys_sent(&room_a2, &native_map, "cfg-a2").unwrap();
+    assert!(promote_zellij_keys(&room_a2, "cfg-a2", 700).unwrap());
+    assert_eq!(
+        applied_keys(&room_a2, MuxName::Zellij)
+            .expect("room_a2 zellij record")
+            .applied
+            .room_style,
+        RoomStyle::Native
+    );
+    assert_eq!(
+        applied_keys(&room_a1, MuxName::Zellij)
+            .expect("room_a1 unaffected")
+            .applied
+            .fingerprint,
+        rimz_map.fingerprint()
+    );
+
+    clear_zellij_keys(&room_a1).unwrap();
+    assert_eq!(applied_keys(&room_a1, MuxName::Zellij), None);
+    assert!(applied_keys(&room_a2, MuxName::Zellij).is_some());
+}
