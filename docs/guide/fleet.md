@@ -330,7 +330,7 @@ The permission mode is the setting you change per task rather than per profile: 
 | --- | --- | --- |
 | `-ask` | keep native permission prompts where supported | `--permission-mode default` |
 | `-auto` | auto-accept the provider's routine actions | `--permission-mode auto` |
-| `-auto-approve` | run Auto with delayed once-allow on eligible providers (Claude Code and Antigravity: native permission prompts raised in granted Auto mode after the [configured delay](./configuration.md#delayed-auto-approve) from the latest of open, sidebar-host observation, and the last client focus sighting on the agent's pane, when the press-time read shows the pane unfocused; Manual fallback stays manual), run with the kind's Yolo transport while recording `auto-approve` on Yolo-group providers, or remap to Auto elsewhere | `--permission-mode auto` |
+| `-auto-approve` | run Auto with delayed once-allow on eligible providers (Claude Code and Antigravity: native permission prompts raised in granted Auto mode once the [configured delay](./configuration.md#delayed-auto-approve) has elapsed since the latest of open, sidebar-host observation, a client arriving at or leaving the agent's own pane, and the last input from a client viewing that pane; staying on the pane without input does not hold, and Manual fallback stays manual), run with the kind's Yolo transport while recording `auto-approve` on Yolo-group providers, or remap to Auto elsewhere | `--permission-mode auto` |
 | `-plan` | start in plan mode where supported | `--permission-mode plan` |
 | `-yolo` | skip the provider's prompts entirely | `--dangerously-skip-permissions` |
 
