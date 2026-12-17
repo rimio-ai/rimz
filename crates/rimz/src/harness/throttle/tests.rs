@@ -1601,7 +1601,11 @@ fn try_admit_and_admit_once_return_over_limit_without_writing_and_survive_skip()
         labels: vec!["gpu".to_owned()],
     }];
     let groups = [(AgentKind::new_unchecked("claude"), 1)];
-    let limits = [("gpu".to_owned(), 1)];
+    let limits = [LabelLimit {
+        key: "gpu".to_owned(),
+        max: 1,
+        per: None,
+    }];
     let request = StartRequest {
         root: Path::new("/repo"),
         checkout: Path::new("/repo"),
@@ -1626,6 +1630,7 @@ fn try_admit_and_admit_once_return_over_limit_without_writing_and_survive_skip()
             AdmitOutcome::OverLimit {
                 ref key,
                 max: 1,
+                per: None,
                 count: 1,
             } if key == "gpu"
         ),
@@ -1645,6 +1650,7 @@ fn try_admit_and_admit_once_return_over_limit_without_writing_and_survive_skip()
             AdmitOutcome::OverLimit {
                 ref key,
                 max: 1,
+                per: None,
                 count: 1,
             } if key == "gpu"
         ),
@@ -1662,6 +1668,7 @@ fn try_admit_and_admit_once_return_over_limit_without_writing_and_survive_skip()
             AdmitOutcome::OverLimit {
                 ref key,
                 max: 1,
+                per: None,
                 count: 1,
             } if key == "gpu"
         ),
@@ -1687,7 +1694,11 @@ fn concurrent_launches_racing_one_limit_admit_one_and_mark_loser_over_limit() {
         workspace_id: ws,
         labels: vec!["heavy".to_owned()],
     };
-    let limits = vec![("heavy".to_owned(), 1)];
+    let limits = vec![LabelLimit {
+        key: "heavy".to_owned(),
+        max: 1,
+        per: None,
+    }];
 
     let outcomes = std::thread::scope(|scope| {
         let host_a = fake.host();
@@ -1736,5 +1747,151 @@ fn concurrent_launches_racing_one_limit_admit_one_and_mark_loser_over_limit() {
         1,
         "exactly one racing launch must win a max=1 limit"
     );
+    assert!(reservation_files(&fake.launch_reservations_dir()).is_empty());
+}
+
+#[test]
+fn concurrent_launches_racing_windowed_limit_of_one_admit_one_and_mark_loser_over_limit() {
+    let fake = FakeHost::new();
+    let ws = workspace();
+    let hour = Duration::from_secs(3_600);
+    let start_race = std::sync::Barrier::new(2);
+    let done = std::sync::Barrier::new(2);
+    let seat_a = LaunchReservationSeat {
+        seat_id: AgentSessionId::from("win-race-a"),
+        workspace_id: ws.clone(),
+        labels: vec!["heavy".to_owned()],
+    };
+    let seat_b = LaunchReservationSeat {
+        seat_id: AgentSessionId::from("win-race-b"),
+        workspace_id: ws.clone(),
+        labels: vec!["heavy".to_owned()],
+    };
+    let limits = vec![LabelLimit {
+        key: "heavy".to_owned(),
+        max: 1,
+        per: Some(hour),
+    }];
+
+    let outcomes = std::thread::scope(|scope| {
+        let host_a = fake.host();
+        let start_a = &start_race;
+        let done_a = &done;
+        let limits_a = &limits;
+        let first = scope.spawn(move || {
+            start_a.wait();
+            let outcome = launch_reservations::reserve_launch_seats_in(
+                &host_a,
+                std::slice::from_ref(&seat_a),
+                limits_a,
+                None,
+            )
+            .expect("thread a outcome");
+            done_a.wait();
+            match outcome {
+                launch_reservations::ReserveOutcome::Reserved(guard) => {
+                    guard.commit().expect("commit winner");
+                    Ok(())
+                }
+                launch_reservations::ReserveOutcome::OverLimit {
+                    key,
+                    max,
+                    per,
+                    count,
+                } => Err((key, max, per, count)),
+            }
+        });
+
+        let host_b = fake.host();
+        let start_b = &start_race;
+        let done_b = &done;
+        let limits_b = &limits;
+        let second = scope.spawn(move || {
+            start_b.wait();
+            let outcome = launch_reservations::reserve_launch_seats_in(
+                &host_b,
+                std::slice::from_ref(&seat_b),
+                limits_b,
+                None,
+            )
+            .expect("thread b outcome");
+            done_b.wait();
+            match outcome {
+                launch_reservations::ReserveOutcome::Reserved(guard) => {
+                    guard.commit().expect("commit winner");
+                    Ok(())
+                }
+                launch_reservations::ReserveOutcome::OverLimit {
+                    key,
+                    max,
+                    per,
+                    count,
+                } => Err((key, max, per, count)),
+            }
+        });
+
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+
+    let winners = outcomes.iter().filter(|res| res.is_ok()).count();
+    let losers: Vec<_> = outcomes.into_iter().filter_map(Result::err).collect();
+    assert_eq!(
+        winners, 1,
+        "exactly one racing launch must win a windowed max=1 limit"
+    );
+    assert_eq!(losers, vec![("heavy".to_owned(), 1, Some(hour), 1)]);
+    assert!(reservation_files(&fake.launch_reservations_dir()).is_empty());
+
+    let configured = config("max-parallel-agents = 2\n");
+    let groups = [(AgentKind::new_unchecked("claude"), 1)];
+    let third_seat = [LaunchReservationSeat {
+        seat_id: AgentSessionId::from("win-race-c"),
+        workspace_id: ws,
+        labels: vec!["heavy".to_owned()],
+    }];
+    let request = StartRequest {
+        root: Path::new("/repo"),
+        checkout: Path::new("/repo"),
+        groups: &groups,
+        task: "wf",
+        automation_stamped: true,
+        reservations: &third_seat,
+        limits: &limits,
+        exclude_launch: None,
+    };
+    let third_auto = try_admit_request(
+        &fake.host(),
+        &configured,
+        &request,
+        Some(fake.now_ms() + 10_000),
+    )
+    .expect("try_admit windowed over-limit must be Ok(OverLimit)");
+    assert!(
+        matches!(
+            third_auto,
+            AdmitOutcome::OverLimit {
+                ref key,
+                max: 1,
+                per: Some(window),
+                count: 1,
+            } if key == "heavy" && window == hour
+        ),
+        "committed winner start must block subsequent try_admit: {third_auto:?}"
+    );
+    let third_skip = admit_once_in(&fake.host(), &configured, &request, true)
+        .expect("skip-capacity must still enforce windowed limits");
+    assert!(
+        matches!(
+            third_skip,
+            AdmitOutcome::OverLimit {
+                ref key,
+                max: 1,
+                per: Some(window),
+                count: 1,
+            } if key == "heavy" && window == hour
+        ),
+        "skip-capacity must never bypass windowed limits: {third_skip:?}"
+    );
+    assert_eq!(fake.tickets(), 0);
     assert!(reservation_files(&fake.launch_reservations_dir()).is_empty());
 }

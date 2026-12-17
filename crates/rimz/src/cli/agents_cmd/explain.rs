@@ -2083,7 +2083,11 @@ fn format_fact_key(fact: &rimz::harness::middleware::FactKey) -> String {
                 format!("ctx.reading({key:?}, provider={provider:?}, account={account:?})")
             }
         },
-        FactKey::Count { key } => format!("ctx.count({key:?})"),
+        FactKey::Count { key, per: None } => format!("ctx.count({key:?})"),
+        FactKey::Count {
+            key,
+            per: Some(per),
+        } => format!("ctx.count({key:?}, per={per:?})"),
     }
 }
 
@@ -2296,17 +2300,25 @@ mod tests {
                 rimz::harness::middleware::TraceLimit {
                     key: "acct:work".to_owned(),
                     max: 2,
+                    per: None,
                 },
                 rimz::harness::middleware::TraceLimit {
                     key: "heavy".to_owned(),
                     max: 4,
+                    per: None,
+                },
+                rimz::harness::middleware::TraceLimit {
+                    key: "heavy".to_owned(),
+                    max: 10,
+                    per: Some("1h".to_owned()),
                 },
             ],
         };
         let rendered_limited = format_trace_plan(&limited);
         assert!(
-            rendered_limited
-                .contains(r#"limits: [{"key":"acct:work","max":2},{"key":"heavy","max":4}]"#),
+            rendered_limited.contains(
+                r#"limits: [{"key":"acct:work","max":2},{"key":"heavy","max":4},{"key":"heavy","max":10,"per":"1h"}]"#
+            ),
             "expected limits in trace plan: {rendered_limited}"
         );
     }
@@ -2416,8 +2428,16 @@ mod tests {
         assert_eq!(
             format_fact_key(&FactKey::Count {
                 key: "heavy".to_owned(),
+                per: None,
             }),
             r#"ctx.count("heavy")"#
+        );
+        assert_eq!(
+            format_fact_key(&FactKey::Count {
+                key: "heavy".to_owned(),
+                per: Some("1h".to_owned()),
+            }),
+            r#"ctx.count("heavy", per="1h")"#
         );
 
         let trace = EvalTrace {
@@ -2434,6 +2454,11 @@ mod tests {
                 FactKey::Property("machine".to_owned()),
                 FactKey::Count {
                     key: "heavy".to_owned(),
+                    per: None,
+                },
+                FactKey::Count {
+                    key: "heavy".to_owned(),
+                    per: Some("1h".to_owned()),
                 },
             ],
         };
@@ -2441,7 +2466,9 @@ mod tests {
         write_middleware_trace(&trace, false, &mut out).unwrap();
         let rendered = String::from_utf8(out).unwrap();
         assert!(
-            rendered.contains("  facts:\n    ctx.machine\n    ctx.count(\"heavy\")\n"),
+            rendered.contains(
+                "  facts:\n    ctx.machine\n    ctx.count(\"heavy\")\n    ctx.count(\"heavy\", per=\"1h\")\n"
+            ),
             "unexpected middleware trace render:\n{rendered}"
         );
     }

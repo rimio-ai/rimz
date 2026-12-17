@@ -28,7 +28,12 @@ fn reserve(fake: &std::sync::Arc<FakeHost>, seats: &[(&str, &[&str])]) -> Launch
         .collect();
     match reserve_launch_seats_in(&fake.host(), &req, &[], None).expect("reserve seats") {
         ReserveOutcome::Reserved(guard) => guard,
-        ReserveOutcome::OverLimit { key, max, count } => {
+        ReserveOutcome::OverLimit {
+            key,
+            max,
+            per: _,
+            count,
+        } => {
             panic!("unexpected over-limit: {key} ({count}/{max})")
         }
     }

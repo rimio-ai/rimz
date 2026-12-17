@@ -1908,7 +1908,7 @@ fn blank_and_padded_model_or_effort_normalize_on_decode() {
 }
 
 type FactResponder = Box<dyn FnMut(&FactKey) -> Result<(FactKey, Value), String>>;
-type CountPartsResponder = Box<dyn FnMut(&str) -> Result<LabelCount, String>>;
+type CountPartsResponder = Box<dyn FnMut(&str, Option<LimitWindow>) -> Result<LabelCount, String>>;
 
 struct RecordingFacts {
     props: &'static [&'static str],
@@ -1943,7 +1943,14 @@ impl RecordingFacts {
 
     fn with_count_parts(
         props: &'static [&'static str],
-        responder: impl FnMut(&str) -> Result<LabelCount, String> + 'static,
+        mut responder: impl FnMut(&str) -> Result<LabelCount, String> + 'static,
+    ) -> Self {
+        Self::with_windowed_count_parts(props, move |key, _per| responder(key))
+    }
+
+    fn with_windowed_count_parts(
+        props: &'static [&'static str],
+        responder: impl FnMut(&str, Option<LimitWindow>) -> Result<LabelCount, String> + 'static,
     ) -> Self {
         Self {
             props,
@@ -1970,15 +1977,18 @@ impl FactReader for RecordingFacts {
         (self.responder)(fact)
     }
 
-    fn read_count(&mut self, key: &str) -> Result<LabelCount, String> {
+    fn read_count(&mut self, key: &str, per: Option<LimitWindow>) -> Result<LabelCount, String> {
+        let per_canon = per.map(LimitWindow::canonical);
         if let Some(count_parts) = self.count_parts.as_mut() {
             self.calls.push(FactKey::Count {
                 key: key.to_owned(),
+                per: per_canon,
             });
-            return count_parts(key);
+            return count_parts(key, per);
         }
         let (_, value) = self.read(&FactKey::Count {
             key: key.to_owned(),
+            per: per_canon,
         })?;
         let external = value
             .as_u64()
@@ -2265,6 +2275,7 @@ fn fact_trace_records_touch_order_once_across_all_four_outcomes_and_empty_chain(
         FactKey::Property("machine".to_owned()),
         FactKey::Count {
             key: "heavy".to_owned(),
+            per: None,
         },
         FactKey::Reading {
             key: "window.5h.left".to_owned(),
@@ -3326,7 +3337,7 @@ fn count_helper_is_non_enumerable_frozen_caches_per_key_and_validates_keys() {
 
     let counts = Chain::load(tmp.path(), &stems(&["counts"])).unwrap();
     let mut count_facts = RecordingFacts::new(&[], |fact| match fact {
-        FactKey::Count { key } => match key.as_str() {
+        FactKey::Count { key, per: None } => match key.as_str() {
             "heavy" => Ok(json!(2)),
             "acct:work" => Ok(json!(0)),
             " spaced " => Ok(json!(1)),
@@ -3339,12 +3350,15 @@ fn count_helper_is_non_enumerable_frozen_caches_per_key_and_validates_keys() {
     let expected_keys = vec![
         FactKey::Count {
             key: "heavy".to_owned(),
+            per: None,
         },
         FactKey::Count {
             key: "acct:work".to_owned(),
+            per: None,
         },
         FactKey::Count {
             key: " spaced ".to_owned(),
+            per: None,
         },
     ];
     assert_eq!(count_facts.calls, expected_keys);
@@ -3457,20 +3471,44 @@ fn limit_helper_validates_arguments_ownership_and_top_level_calls() {
                     throw new Error(`${labelName}: expected TypeError, got ${caught}`);
                 }
             }
-            let perErr = null;
+            let unknownErr = null;
             try {
-                limit(p, "heavy", 1, { per: "1h" });
+                limit(p, "heavy", 1, { bogus: "1h" });
             } catch (err) {
-                perErr = err;
+                unknownErr = err;
             }
-            if (!(perErr instanceof TypeError) || !perErr.message.includes("per")) {
-                throw new Error(`expected TypeError naming per, got ${perErr}`);
+            if (!(unknownErr instanceof TypeError) || !unknownErr.message.includes("bogus")) {
+                throw new Error(`expected TypeError naming bogus, got ${unknownErr}`);
+            }
+            for (const [perLabel, badPer] of [
+                ["zero", "0s"],
+                ["zero bare", "0"],
+                ["over 30d", "31d"],
+                ["over 30d secs", "2592001s"],
+                ["huge overflow", "9999999999999999999d"],
+                ["sub-second", "500ms"],
+                ["unsupported unit", "1w"],
+                ["empty", ""],
+                ["number", 60],
+                ["null", null],
+                ["object", {}],
+            ]) {
+                let perErr = null;
+                try {
+                    limit(p, "heavy", 1, { per: badPer });
+                } catch (err) {
+                    perErr = err;
+                }
+                if (!(perErr instanceof TypeError) || !perErr.message.includes("1s") || !perErr.message.includes("30d")) {
+                    throw new Error(`${perLabel}: expected TypeError naming 1s and 30d, got ${perErr}`);
+                }
             }
             const emptyOpts = limit(p, "heavy", 4294967295, {});
             const nullProtoOpts = Object.create(null);
             nullProtoOpts.reason = "explicit";
             const withNullProto = limit(emptyOpts, "other", 1, nullProtoOpts);
-            return limit(withNullProto, "undef-reason", 2, { reason: undefined });
+            const withUndefPer = limit(withNullProto, "undef-reason", 2, { reason: undefined, per: undefined });
+            return limit(withUndefPer, "heavy", 3, { per: "60m" });
         }
         "#,
     );
@@ -3487,24 +3525,35 @@ fn limit_helper_validates_arguments_ownership_and_top_level_calls() {
     let EvalOutcome::Plan(plan) = eval.outcome.unwrap() else {
         panic!("expected plan after caught TypeErrors");
     };
+    let one_hour = LimitWindow::parse("1h").unwrap();
     assert_eq!(
         plan.limits,
         vec![
             PlanLimit {
                 key: "heavy".to_owned(),
                 max: u32::MAX,
+                per: None,
+                file: tmp.path().join("inspect_and_catch.js"),
+                reason: None,
+            },
+            PlanLimit {
+                key: "heavy".to_owned(),
+                max: 3,
+                per: Some(one_hour),
                 file: tmp.path().join("inspect_and_catch.js"),
                 reason: None,
             },
             PlanLimit {
                 key: "other".to_owned(),
                 max: 1,
+                per: None,
                 file: tmp.path().join("inspect_and_catch.js"),
                 reason: Some("explicit".to_owned()),
             },
             PlanLimit {
                 key: "undef-reason".to_owned(),
                 max: 2,
+                per: None,
                 file: tmp.path().join("inspect_and_catch.js"),
                 reason: None,
             },
@@ -3514,13 +3563,20 @@ fn limit_helper_validates_arguments_ownership_and_top_level_calls() {
         facts.calls,
         vec![
             FactKey::Count {
-                key: "heavy".to_owned()
+                key: "heavy".to_owned(),
+                per: None,
             },
             FactKey::Count {
-                key: "other".to_owned()
+                key: "other".to_owned(),
+                per: None,
             },
             FactKey::Count {
-                key: "undef-reason".to_owned()
+                key: "undef-reason".to_owned(),
+                per: None,
+            },
+            FactKey::Count {
+                key: "heavy".to_owned(),
+                per: Some("1h".to_owned()),
             },
         ]
     );
@@ -3542,9 +3598,19 @@ fn limit_helper_validates_arguments_ownership_and_top_level_calls() {
             "TypeError",
         ),
         (
-            "bad_opt_per",
-            "export default (req, _ctx, next) => limit(next(req), 'heavy', 2, { per: '1h' });\n",
-            "per",
+            "bad_opt_unknown",
+            "export default (req, _ctx, next) => limit(next(req), 'heavy', 2, { bogus: '1h' });\n",
+            "bogus",
+        ),
+        (
+            "bad_per_zero",
+            "export default (req, _ctx, next) => limit(next(req), 'heavy', 2, { per: '0s' });\n",
+            "1s",
+        ),
+        (
+            "bad_per_over",
+            "export default (req, _ctx, next) => limit(next(req), 'heavy', 2, { per: '31d' });\n",
+            "30d",
         ),
         (
             "bad_empty_key",
@@ -3922,18 +3988,21 @@ fn limit_helper_builds_frozen_sorted_tightest_limits_chains_and_drops_discarded(
             PlanLimit {
                 key: "alpha".to_owned(),
                 max: 2,
+                per: None,
                 file: tmp.path().join("inner.js"),
                 reason: Some("inner alpha".to_owned()),
             },
             PlanLimit {
                 key: "beta".to_owned(),
                 max: 3,
+                per: None,
                 file: tmp.path().join("outer.js"),
                 reason: Some("outer tighter".to_owned()),
             },
             PlanLimit {
                 key: "gamma".to_owned(),
                 max: 4,
+                per: None,
                 file: tmp.path().join("outer.js"),
                 reason: None,
             },
@@ -3952,9 +4021,9 @@ fn limit_helper_builds_frozen_sorted_tightest_limits_chains_and_drops_discarded(
         TraceOutcome::Plan { plan: trace_plan }
             if trace_plan.limits
                 == vec![
-                    TraceLimit { key: "alpha".to_owned(), max: 2 },
-                    TraceLimit { key: "beta".to_owned(), max: 3 },
-                    TraceLimit { key: "gamma".to_owned(), max: 4 },
+                    TraceLimit { key: "alpha".to_owned(), max: 2, per: None },
+                    TraceLimit { key: "beta".to_owned(), max: 3, per: None },
+                    TraceLimit { key: "gamma".to_owned(), max: 4, per: None },
                 ]
     ));
 
@@ -4038,9 +4107,11 @@ fn limit_helper_records_count_fact_once_and_honors_host_latch_and_fault() {
     let expected_facts = vec![
         FactKey::Count {
             key: "first".to_owned(),
+            per: None,
         },
         FactKey::Count {
             key: "second".to_owned(),
+            per: None,
         },
     ];
     assert_eq!(mixed_facts.calls, expected_facts);
@@ -4198,12 +4269,14 @@ fn limit_helper_skips_reject_and_hold_when_not_enforced_and_accepts_negative_zer
             PlanLimit {
                 key: "heavy".to_owned(),
                 max: 1,
+                per: None,
                 file: tmp.path().join("reissue.js"),
                 reason: None,
             },
             PlanLimit {
                 key: "zero".to_owned(),
                 max: 0,
+                per: None,
                 file: tmp.path().join("reissue.js"),
                 reason: None,
             },
@@ -4214,9 +4287,11 @@ fn limit_helper_skips_reject_and_hold_when_not_enforced_and_accepts_negative_zer
         vec![
             FactKey::Count {
                 key: "heavy".to_owned(),
+                per: None,
             },
             FactKey::Count {
                 key: "zero".to_owned(),
+                per: None,
             },
         ]
     );
@@ -4543,10 +4618,10 @@ fn host_replies_ignore_object_prototype_reentrancy_setters() {
         FactKey::Property(name) if name == "flag" => Ok((fact.clone(), json!(true))),
         FactKey::Property(name) if name == "second" => Ok((fact.clone(), json!(2))),
         FactKey::Reading { key, .. } if key == "window.5h" => Ok((fact.clone(), json!(42))),
-        FactKey::Count { key } if key == "capped" => Ok((fact.clone(), json!(1))),
-        FactKey::Count { key } if key == "full" => Ok((fact.clone(), json!(1))),
-        FactKey::Count { key } if key == "zero" => Ok((fact.clone(), json!(0))),
-        FactKey::Count { key } if key == "after-latch" => Ok((fact.clone(), json!(0))),
+        FactKey::Count { key, per: None } if key == "capped" => Ok((fact.clone(), json!(1))),
+        FactKey::Count { key, per: None } if key == "full" => Ok((fact.clone(), json!(1))),
+        FactKey::Count { key, per: None } if key == "zero" => Ok((fact.clone(), json!(0))),
+        FactKey::Count { key, per: None } if key == "after-latch" => Ok((fact.clone(), json!(0))),
         other => Err(format!("unexpected fact {other:?}")),
     });
     let outer_eval = outer_chain.evaluate(&base, &sample_ctx(), &mut ok_facts, |req| {
@@ -4861,5 +4936,395 @@ fn reading_cache_normalization_ignores_object_prototype_accessors() {
                 account: None,
             },
         ]
+    );
+}
+
+#[test]
+fn limit_window_parses_bounds_and_canonicalizes() {
+    for (raw, expected) in [
+        ("1s", "1s"),
+        ("60m", "1h"),
+        ("3600s", "1h"),
+        ("90m", "90m"),
+        ("24h", "1d"),
+        ("86400s", "1d"),
+        ("720h", "30d"),
+        ("30d", "30d"),
+        (" 60m ", "1h"),
+    ] {
+        let parsed = LimitWindow::parse(raw).unwrap_or_else(|err| panic!("{raw}: {err}"));
+        assert_eq!(parsed.canonical(), expected, "raw={raw}");
+    }
+
+    for bad in [
+        "",
+        "   ",
+        "1",
+        "0",
+        "0s",
+        "0m",
+        "500ms",
+        "1000ms",
+        "31d",
+        "2592001s",
+        "9999999999999999999d",
+        "1w",
+        "-1h",
+        "1h30m",
+        "abc",
+    ] {
+        let err = LimitWindow::parse(bad).expect_err(&format!("{bad:?} must fail"));
+        assert!(
+            err.contains("1s") && err.contains("30d"),
+            "error for {bad:?} must name accepted range 1s..30d: {err}"
+        );
+    }
+}
+
+#[test]
+fn count_helper_supports_per_window_canonicalizes_and_caches_separately() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "window_counts.js",
+        r#"
+        export default function (req, ctx, next) {
+            const c1 = ctx.count("heavy");
+            const c2 = ctx.count("heavy", {});
+            const c3 = ctx.count("heavy", { per: undefined });
+            const h1 = ctx.count("heavy", { per: "60m" });
+            const h2 = ctx.count("heavy", { per: "1h" });
+            const d1 = ctx.count("heavy", { per: "24h" });
+            const d2 = ctx.count("heavy", { per: "1d" });
+            if (c1 !== 1 || c2 !== 1 || c3 !== 1) throw new Error(`concurrent mismatch: ${c1},${c2},${c3}`);
+            if (h1 !== 4 || h2 !== 4) throw new Error(`hour mismatch: ${h1},${h2}`);
+            if (d1 !== 9 || d2 !== 9) throw new Error(`day mismatch: ${d1},${d2}`);
+            for (const [name, badCall] of [
+                ["null opts", () => ctx.count("heavy", null)],
+                ["array opts", () => ctx.count("heavy", [])],
+                ["unknown opt", () => ctx.count("heavy", { bogus: 1 })],
+                ["zero per", () => ctx.count("heavy", { per: "0s" })],
+                ["over max per", () => ctx.count("heavy", { per: "31d" })],
+                ["ms per", () => ctx.count("heavy", { per: "500ms" })],
+                ["num per", () => ctx.count("heavy", { per: 60 })],
+                ["null per", () => ctx.count("heavy", { per: null })],
+            ]) {
+                let caught = null;
+                try {
+                    badCall();
+                } catch (err) {
+                    caught = err;
+                }
+                if (!(caught instanceof TypeError)) {
+                    throw new Error(`${name}: expected TypeError, got ${caught}`);
+                }
+                if (name.endsWith("per") && (!caught.message.includes("1s") || !caught.message.includes("30d"))) {
+                    throw new Error(`${name}: expected 1s..30d in ${caught.message}`);
+                }
+            }
+            let p = next(req);
+            p = limit(p, "heavy", 10, { per: "3600s" });
+            return p;
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+    let chain = Chain::load(tmp.path(), &stems(&["window_counts"])).unwrap();
+    let one_hour = LimitWindow::parse("1h").unwrap();
+    let one_day = LimitWindow::parse("1d").unwrap();
+    let mut facts = RecordingFacts::with_windowed_count_parts(&[], move |key, per| {
+        assert_eq!(key, "heavy");
+        let external = match per {
+            None => 1,
+            Some(w) if w == one_hour => 4,
+            Some(w) if w == one_day => 9,
+            other => return Err(format!("unexpected window {other:?}")),
+        };
+        Ok(LabelCount {
+            external,
+            earlier_seats: 0,
+        })
+    });
+    let eval = chain.evaluate(&base, &sample_ctx(), &mut facts, ok_next);
+    assert!(
+        matches!(eval.outcome.unwrap(), EvalOutcome::Plan(_)),
+        "expected accepted plan"
+    );
+    let expected = vec![
+        FactKey::Count {
+            key: "heavy".to_owned(),
+            per: None,
+        },
+        FactKey::Count {
+            key: "heavy".to_owned(),
+            per: Some("1h".to_owned()),
+        },
+        FactKey::Count {
+            key: "heavy".to_owned(),
+            per: Some("1d".to_owned()),
+        },
+    ];
+    assert_eq!(
+        facts.calls, expected,
+        "concurrent, 1h (via 60m/1h/3600s), and 1d (via 24h/1d) must each read FactReader once"
+    );
+    assert_eq!(eval.trace.facts, expected);
+}
+
+#[test]
+fn limit_helper_coexists_across_windows_uses_distinct_hold_keys_and_windowed_messages() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "three_limits.js",
+        r#"
+        export default function (req, _ctx, next) {
+            let p = next(req);
+            p = limit(p, "claude", 10, { per: "24h" });
+            p = limit(p, "claude", 6, { per: "60m" });
+            p = limit(p, "claude", 2);
+            p = limit(p, "claude", 5, { per: "1h", reason: "hourly cap" });
+            return p;
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "window_reject_zero.js",
+        r#"
+        export default (req, _ctx, next) => limit(next(req), "claude", 0, { per: "60m" });
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "window_reject_multi.js",
+        r#"
+        export default (req, _ctx, next) => limit(next(req), "claude", 1, { per: "1h" });
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "window_attempt_fallback.js",
+        r#"
+        export default function (req, _ctx, next) {
+            const first = attempt(() => limit(next(req), "primary", 1, { per: "1h" }));
+            if (first.plan) return first.plan;
+            if (!first.hold || first.hold.key !== "limit:primary/1h") {
+                throw new Error(`unexpected first: ${JSON.stringify(first)}`);
+            }
+            return limit(next({ ...req, model: "haiku" }), "backup", 2, { per: "1h" });
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+    let one_hour = LimitWindow::parse("1h").unwrap();
+    let one_day = LimitWindow::parse("1d").unwrap();
+    let three_chain = Chain::load(tmp.path(), &stems(&["three_limits"])).unwrap();
+
+    let mut pass_facts = RecordingFacts::with_windowed_count_parts(&[], move |_key, per| {
+        let external = match per {
+            None => 1,
+            Some(w) if w == one_hour => 3,
+            Some(w) if w == one_day => 8,
+            _ => 0,
+        };
+        Ok(LabelCount {
+            external,
+            earlier_seats: 0,
+        })
+    });
+    let pass_eval = three_chain.evaluate(&base, &sample_ctx(), &mut pass_facts, ok_next);
+    let EvalOutcome::Plan(plan) = pass_eval.outcome.unwrap() else {
+        panic!("expected three coexisting limits to pass");
+    };
+    assert_eq!(
+        plan.limits,
+        vec![
+            PlanLimit {
+                key: "claude".to_owned(),
+                max: 2,
+                per: None,
+                file: tmp.path().join("three_limits.js"),
+                reason: None,
+            },
+            PlanLimit {
+                key: "claude".to_owned(),
+                max: 5,
+                per: Some(one_hour),
+                file: tmp.path().join("three_limits.js"),
+                reason: Some("hourly cap".to_owned()),
+            },
+            PlanLimit {
+                key: "claude".to_owned(),
+                max: 10,
+                per: Some(one_day),
+                file: tmp.path().join("three_limits.js"),
+                reason: None,
+            },
+        ]
+    );
+    assert_eq!(
+        plan.plan_json().unwrap()["limits"],
+        json!([
+            { "key": "claude", "max": 2 },
+            { "key": "claude", "max": 5, "per": "1h" },
+            { "key": "claude", "max": 10, "per": "1d" },
+        ])
+    );
+
+    for (case, conc, hr, day, expected_key, expected_reason) in [
+        (
+            "concurrent",
+            2usize,
+            0usize,
+            0usize,
+            "limit:claude",
+            "limit `claude` reached (2/2 running)",
+        ),
+        ("hour-custom", 0, 5, 0, "limit:claude/1h", "hourly cap"),
+        (
+            "day-default",
+            0,
+            0,
+            10,
+            "limit:claude/1d",
+            "limit `claude` reached (10/10 started in 1d)",
+        ),
+    ] {
+        let mut hold_facts = RecordingFacts::with_windowed_count_parts(&[], move |_key, per| {
+            let external = match per {
+                None => conc,
+                Some(w) if w == one_hour => hr,
+                Some(w) if w == one_day => day,
+                _ => 0,
+            };
+            Ok(LabelCount {
+                external,
+                earlier_seats: 0,
+            })
+        });
+        let eval = three_chain.evaluate(&base, &sample_ctx(), &mut hold_facts, ok_next);
+        let EvalOutcome::Hold(hold) = eval.outcome.unwrap() else {
+            panic!("{case}: expected Hold");
+        };
+        assert_eq!(hold.key, expected_key, "{case}");
+        assert_eq!(hold.reason, expected_reason, "{case}");
+    }
+
+    let zero_chain = Chain::load(tmp.path(), &stems(&["window_reject_zero"])).unwrap();
+    let mut zero_facts = RecordingFacts::with_windowed_count_parts(&[], |_, _| {
+        Ok(LabelCount {
+            external: 0,
+            earlier_seats: 0,
+        })
+    });
+    let EvalOutcome::Reject(zero_rej) = zero_chain
+        .evaluate(&base, &sample_ctx(), &mut zero_facts, ok_next)
+        .outcome
+        .unwrap()
+    else {
+        panic!("expected Reject for max=0 windowed limit");
+    };
+    assert_eq!(
+        zero_rej.reason,
+        "limit `claude` (per 1h) allows at most 0, but this launch needs at least 1 seat"
+    );
+    assert_eq!(
+        zero_rej.fixes,
+        vec![format!(
+            "raise the `claude` (per 1h) limit in {} to at least 1",
+            tmp.path().join("window_reject_zero.js").display()
+        )]
+    );
+
+    let multi_chain = Chain::load(tmp.path(), &stems(&["window_reject_multi"])).unwrap();
+    let mut multi_facts = RecordingFacts::with_windowed_count_parts(&[], |_, _| {
+        Ok(LabelCount {
+            external: 0,
+            earlier_seats: 1,
+        })
+    });
+    let EvalOutcome::Reject(multi_rej) = multi_chain
+        .evaluate(&base, &sample_ctx(), &mut multi_facts, ok_next)
+        .outcome
+        .unwrap()
+    else {
+        panic!("expected Reject when earlier_seats + 1 exceeds max");
+    };
+    assert_eq!(
+        multi_rej.reason,
+        "limit `claude` (per 1h) allows at most 1, but this launch needs at least 2 seats"
+    );
+    assert_eq!(
+        multi_rej.fixes,
+        vec![format!(
+            "raise the `claude` (per 1h) limit in {} to at least 2, or launch fewer seats under `claude`",
+            tmp.path().join("window_reject_multi.js").display()
+        )]
+    );
+
+    let attempt_chain = Chain::load(tmp.path(), &stems(&["window_attempt_fallback"])).unwrap();
+    let mut attempt_facts = RecordingFacts::with_windowed_count_parts(&[], |key, _per| {
+        let external = usize::from(key == "primary");
+        Ok(LabelCount {
+            external,
+            earlier_seats: 0,
+        })
+    });
+    let EvalOutcome::Plan(fallback_plan) = attempt_chain
+        .evaluate(&base, &sample_ctx(), &mut attempt_facts, ok_next)
+        .outcome
+        .unwrap()
+    else {
+        panic!("expected attempt() to catch windowed hold and fall back");
+    };
+    assert_eq!(fallback_plan.request.model.as_deref(), Some("haiku"));
+    assert_eq!(fallback_plan.limits.len(), 1);
+    assert_eq!(fallback_plan.limits[0].key, "backup");
+    assert_eq!(fallback_plan.limits[0].per, Some(one_hour));
+
+    let conc_limit = TraceLimit {
+        key: "claude".to_owned(),
+        max: 2,
+        per: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&conc_limit).unwrap(),
+        r#"{"key":"claude","max":2}"#
+    );
+    let win_limit = TraceLimit {
+        key: "claude".to_owned(),
+        max: 5,
+        per: Some("1h".to_owned()),
+    };
+    assert_eq!(
+        serde_json::to_string(&win_limit).unwrap(),
+        r#"{"key":"claude","max":5,"per":"1h"}"#
+    );
+    let conc_fact = FactKey::Count {
+        key: "claude".to_owned(),
+        per: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&conc_fact).unwrap(),
+        r#"{"kind":"count","key":"claude"}"#
+    );
+    let win_fact = FactKey::Count {
+        key: "claude".to_owned(),
+        per: Some("1h".to_owned()),
+    };
+    assert_eq!(
+        serde_json::to_string(&win_fact).unwrap(),
+        r#"{"kind":"count","key":"claude","per":"1h"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<FactKey>(r#"{"kind":"count","key":"claude"}"#).unwrap(),
+        conc_fact
+    );
+    assert_eq!(
+        serde_json::from_str::<FactKey>(r#"{"kind":"count","key":"claude","per":"1h"}"#).unwrap(),
+        win_fact
     );
 }

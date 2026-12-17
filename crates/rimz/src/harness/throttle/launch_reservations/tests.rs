@@ -18,7 +18,12 @@ fn write_launch_reservations_in(
 ) -> Result<LaunchReservationGuard, LaunchReservationErr> {
     match reserve_launch_seats_in(host, seats, &[], None)? {
         ReserveOutcome::Reserved(guard) => Ok(guard),
-        ReserveOutcome::OverLimit { key, max, count } => {
+        ReserveOutcome::OverLimit {
+            key,
+            max,
+            per: _,
+            count,
+        } => {
             panic!("unexpected over-limit without limits: {key} ({count}/{max})")
         }
     }
@@ -31,7 +36,12 @@ fn write_launch_reservations_locked_in(
 ) -> Result<LaunchReservationGuard, LaunchReservationErr> {
     match reserve_launch_seats_locked_in(host, lock, seats, &[], None)? {
         ReserveOutcome::Reserved(guard) => Ok(guard),
-        ReserveOutcome::OverLimit { key, max, count } => {
+        ReserveOutcome::OverLimit {
+            key,
+            max,
+            per: _,
+            count,
+        } => {
             panic!("unexpected over-limit without limits: {key} ({count}/{max})")
         }
     }
@@ -777,7 +787,18 @@ fn reserve_under_lock_checks_limits_dead_owners_live_reservations_and_exclusion(
     existing.launch_id = Some(AgentSessionId::from("launch_src"));
     fake.set_agents(&ws, vec![existing]);
 
-    let limits = vec![("heavy".to_owned(), 2), ("heavy".to_owned(), 1)];
+    let limits = vec![
+        LabelLimit {
+            key: "heavy".to_owned(),
+            max: 2,
+            per: None,
+        },
+        LabelLimit {
+            key: "heavy".to_owned(),
+            max: 1,
+            per: None,
+        },
+    ];
     let over = reserve_launch_seats_in(
         &fake.host(),
         &[seat("launch_over", &ws, &["heavy"])],
@@ -791,6 +812,7 @@ fn reserve_under_lock_checks_limits_dead_owners_live_reservations_and_exclusion(
             ReserveOutcome::OverLimit {
                 ref key,
                 max: 1,
+                per: None,
                 count: 1,
             } if key == "heavy"
         ),
@@ -826,7 +848,11 @@ fn reserve_under_lock_checks_limits_dead_owners_live_reservations_and_exclusion(
     let after_dead = reserve_launch_seats_in(
         &fake.host(),
         &[seat("launch_live_winner", &ws, &["heavy"])],
-        &[("heavy".to_owned(), 1)],
+        &[LabelLimit {
+            key: "heavy".to_owned(),
+            max: 1,
+            per: None,
+        }],
         None,
     )
     .expect("dead owner reservation must not hold limit");
@@ -845,7 +871,11 @@ fn reserve_under_lock_checks_limits_dead_owners_live_reservations_and_exclusion(
     let blocked = reserve_launch_seats_in(
         &fake.host(),
         &[seat("launch_challenger", &ws, &["heavy"])],
-        &[("heavy".to_owned(), 1)],
+        &[LabelLimit {
+            key: "heavy".to_owned(),
+            max: 1,
+            per: None,
+        }],
         None,
     )
     .expect("live owner reservation must hold limit");
@@ -855,6 +885,7 @@ fn reserve_under_lock_checks_limits_dead_owners_live_reservations_and_exclusion(
             ReserveOutcome::OverLimit {
                 ref key,
                 max: 1,
+                per: None,
                 count: 1,
             } if key == "heavy"
         ),
@@ -870,4 +901,115 @@ fn reserve_under_lock_checks_limits_dead_owners_live_reservations_and_exclusion(
     );
     winner_guard.commit().expect("commit");
     drop(dead_guard);
+}
+
+#[test]
+fn reserve_under_lock_checks_windowed_starts_coexists_with_concurrent_and_keeps_past_starts_on_exclude()
+ {
+    let fake = FakeHost::new();
+    let ws = workspace();
+    let hour = std::time::Duration::from_secs(3_600);
+    let day = std::time::Duration::from_secs(86_400);
+    fake.set_now_ms(10 * 86_400_000);
+
+    let seed_guard =
+        write_launch_reservations_in(&fake.host(), &[seat("launch_src", &ws, &["heavy"])])
+            .expect("seed start");
+    seed_guard.commit().expect("commit seed start");
+
+    let mut live = labeled_agent("provider-src", AgentStatus::Running, &["heavy"]);
+    live.launch_id = Some(AgentSessionId::from("launch_src"));
+    fake.set_agents(&ws, vec![live]);
+
+    let excluded_window_over = reserve_launch_seats_in(
+        &fake.host(),
+        &[seat("launch_molt_repl", &ws, &["heavy"])],
+        &[
+            LabelLimit {
+                key: "heavy".to_owned(),
+                max: 1,
+                per: None,
+            },
+            LabelLimit {
+                key: "heavy".to_owned(),
+                max: 1,
+                per: Some(hour),
+            },
+        ],
+        Some(&AgentSessionId::from("launch_src")),
+    )
+    .expect("over-limit is an outcome, not an error");
+    assert!(
+        matches!(
+            excluded_window_over,
+            ReserveOutcome::OverLimit {
+                ref key,
+                max: 1,
+                per: Some(window),
+                count: 1,
+            } if key == "heavy" && window == hour
+        ),
+        "exclude_launch must exempt concurrent census only, not past starts in windows: {excluded_window_over:?}"
+    );
+    assert!(
+        reservation_json_paths(&fake.launch_reservations_dir())
+            .expect("list")
+            .is_empty(),
+        "windowed over-limit must write no reservation file"
+    );
+
+    fake.set_now_ms(10 * 86_400_000 + 3_600_000);
+    let day_still_blocked = reserve_launch_seats_in(
+        &fake.host(),
+        &[seat("launch_after_hour", &ws, &["heavy"])],
+        &[
+            LabelLimit {
+                key: "heavy".to_owned(),
+                max: 1,
+                per: Some(hour),
+            },
+            LabelLimit {
+                key: "heavy".to_owned(),
+                max: 1,
+                per: Some(day),
+            },
+        ],
+        None,
+    )
+    .expect("over-limit on day window");
+    assert!(
+        matches!(
+            day_still_blocked,
+            ReserveOutcome::OverLimit {
+                ref key,
+                max: 1,
+                per: Some(window),
+                count: 1,
+            } if key == "heavy" && window == day
+        ),
+        "expired 1h window must pass while 1d window still blocks: {day_still_blocked:?}"
+    );
+
+    let admitted_after_hour = reserve_launch_seats_in(
+        &fake.host(),
+        &[seat("launch_after_hour_ok", &ws, &["heavy"])],
+        &[
+            LabelLimit {
+                key: "heavy".to_owned(),
+                max: 1,
+                per: Some(hour),
+            },
+            LabelLimit {
+                key: "heavy".to_owned(),
+                max: 2,
+                per: Some(day),
+            },
+        ],
+        None,
+    )
+    .expect("must admit once 1h window rolls over and 1d allows 2");
+    let ReserveOutcome::Reserved(guard) = admitted_after_hour else {
+        panic!("expected Reserved, got {admitted_after_hour:?}");
+    };
+    guard.commit().expect("commit");
 }

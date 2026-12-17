@@ -3853,6 +3853,7 @@ fn resolve_layout_pass_with_chain_counts_earlier_accepted_seats_via_ctx_count() 
             pass.traces[0].trace.facts,
             vec![crate::harness::middleware::FactKey::Count {
                 key: "heavy".to_owned(),
+                per: None,
             }]
         );
         assert_eq!(
@@ -3860,9 +3861,11 @@ fn resolve_layout_pass_with_chain_counts_earlier_accepted_seats_via_ctx_count() 
             vec![
                 crate::harness::middleware::FactKey::Count {
                     key: "heavy".to_owned(),
+                    per: None,
                 },
                 crate::harness::middleware::FactKey::Count {
                     key: "dropped".to_owned(),
+                    per: None,
                 },
             ]
         );

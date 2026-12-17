@@ -20774,3 +20774,249 @@ fn explain_limit_renders_plan_limits_and_evaluates_hold_and_reject_with_context_
         "expected U1 fix in rejected explain: {rejected_json}"
     );
 }
+
+#[test]
+fn explain_windowed_limit_and_count_with_starts_and_now() {
+    let env = Env::new();
+    assert!(init_launch_repo(&env.project_root));
+    let rimz_home = env.rimz_home();
+    let mw_dir = rimz_home.join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude\ntools: []",
+        "Work.",
+    );
+    std::fs::write(
+        mw_dir.join("win_gate.js"),
+        r#"
+        export default function (req, ctx, next) {
+            let p = next(req);
+            const seen = ctx.count("heavy", { per: "60m" });
+            p = note(p, `seen=${seen}`);
+            p = limit(p, "heavy", 2);
+            p = limit(p, "heavy", 5, { per: "60m" });
+            p = limit(p, "heavy", 10, { per: "24h" });
+            return p;
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("win_zero.js"),
+        r#"export default (req, _ctx, next) => limit(next(req), "heavy", 0, { per: "1h" });"#,
+    )
+    .unwrap();
+    std::fs::write(
+        rimz_home.join("config.toml"),
+        "[agents]\nisolation = \"host\"\n[middleware]\nlaunch = [\"win_gate\"]\n",
+    )
+    .unwrap();
+
+    let text_out = String::from_utf8(
+        env.rimz()
+            .args([
+                "agents",
+                "explain",
+                "worker",
+                "--context",
+                r#"{"counts":{"heavy":1},"starts":{"heavy":{"60m":3,"24h":8}}}"#,
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        text_out.contains(
+            r#"limits: [{"key":"heavy","max":2},{"key":"heavy","max":5,"per":"1h"},{"key":"heavy","max":10,"per":"1d"}]"#
+        ),
+        "explain text must render canonical windowed limits:\n{text_out}"
+    );
+    assert!(
+        text_out.contains(r#"ctx.count("heavy")"#)
+            && text_out.contains(r#"ctx.count("heavy", per="1h")"#)
+            && text_out.contains(r#"ctx.count("heavy", per="1d")"#),
+        "explain text must render concurrent and windowed count facts:\n{text_out}"
+    );
+
+    let json_out: serde_json::Value = serde_json::from_slice(
+        &env.rimz()
+            .args([
+                "agents",
+                "explain",
+                "worker",
+                "--json",
+                "--context",
+                r#"{"counts":{"heavy":1},"starts":{"heavy":{"60m":3,"24h":8}}}"#,
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(
+        json_out["middleware"]["result"]["plan"]["limits"],
+        serde_json::json!([
+            { "key": "heavy", "max": 2 },
+            { "key": "heavy", "max": 5, "per": "1h" },
+            { "key": "heavy", "max": 10, "per": "1d" },
+        ])
+    );
+    assert_eq!(
+        json_out["middleware"]["facts"],
+        serde_json::json!([
+            { "kind": "count", "key": "heavy", "per": "1h" },
+            { "kind": "count", "key": "heavy" },
+            { "kind": "count", "key": "heavy", "per": "1d" },
+        ])
+    );
+
+    let held = env
+        .rimz()
+        .args([
+            "agents",
+            "explain",
+            "worker",
+            "--json",
+            "--context",
+            r#"{"counts":{"heavy":0},"starts":{"heavy":{"60m":5,"1d":5}}}"#,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        held.status.code(),
+        Some(122),
+        "held windowed explain must exit 122, stderr: {}",
+        String::from_utf8_lossy(&held.stderr)
+    );
+    let held_json: serde_json::Value = serde_json::from_slice(&held.stdout).unwrap();
+    assert_eq!(held_json["middleware"]["result"]["kind"], "hold");
+    assert_eq!(held_json["middleware"]["result"]["key"], "limit:heavy/1h");
+    assert_eq!(
+        held_json["middleware"]["result"]["reason"],
+        "limit `heavy` reached (5/5 started in 1h)"
+    );
+
+    let starts_path = rimz_home.join("launch-starts").join("starts.jsonl");
+    std::fs::create_dir_all(starts_path.parent().unwrap()).unwrap();
+    let base_ms: u64 = 1_770_000_000_000;
+    let mut lines = String::new();
+    for i in 0..5 {
+        lines.push_str(&format!(
+            "{}\n",
+            serde_json::json!({
+                "version": 1,
+                "seat_id": format!("live-start-{i}"),
+                "started_ms": base_ms,
+                "labels": ["heavy"],
+            })
+        ));
+    }
+    std::fs::write(&starts_path, &lines).unwrap();
+    let before_bytes = std::fs::read(&starts_path).unwrap();
+
+    let live_inside = jiff::Timestamp::from_millisecond((base_ms + 1_800_000) as i64)
+        .unwrap()
+        .to_string();
+    let live_held = env
+        .rimz()
+        .args([
+            "agents",
+            "explain",
+            "worker",
+            "--json",
+            "--context",
+            &format!(r#"{{"now":{live_inside:?}}}"#),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        live_held.status.code(),
+        Some(122),
+        "live starts.jsonl inside 1h window must hold: stderr={}",
+        String::from_utf8_lossy(&live_held.stderr)
+    );
+    let live_held_json: serde_json::Value = serde_json::from_slice(&live_held.stdout).unwrap();
+    assert_eq!(
+        live_held_json["middleware"]["result"]["key"],
+        "limit:heavy/1h"
+    );
+    assert_eq!(
+        live_held_json["middleware"]["result"]["reason"],
+        "limit `heavy` reached (5/5 started in 1h)"
+    );
+
+    let live_after = jiff::Timestamp::from_millisecond((base_ms + 3_600_000) as i64)
+        .unwrap()
+        .to_string();
+    let live_pass: serde_json::Value = serde_json::from_slice(
+        &env.rimz()
+            .args([
+                "agents",
+                "explain",
+                "worker",
+                "--json",
+                "--context",
+                &format!(r#"{{"now":{live_after:?}}}"#),
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(
+        live_pass["middleware"]["result"]["plan"]["notes"],
+        serde_json::json!(["seen=0"])
+    );
+    assert_eq!(
+        std::fs::read(&starts_path).unwrap(),
+        before_bytes,
+        "explain must not modify starts.jsonl"
+    );
+
+    for bad in [
+        r#"{"starts":{"heavy":{"60m":1,"1h":2}}}"#,
+        r#"{"starts":{"heavy":{"0s":1}}}"#,
+        r#"{"starts":{"heavy":{"31d":1}}}"#,
+        r#"{"starts":{"heavy":{"1h":-1}}}"#,
+    ] {
+        let out = env
+            .rimz()
+            .args(["agents", "explain", "worker", "--context", bad])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "invalid starts context `{bad}` must exit 2, stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    std::fs::write(
+        rimz_home.join("config.toml"),
+        "[agents]\nisolation = \"host\"\n[middleware]\nlaunch = [\"win_zero\"]\n",
+    )
+    .unwrap();
+    let rejected = env
+        .rimz()
+        .args(["agents", "explain", "worker", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(122));
+    let rejected_json: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    assert_eq!(rejected_json["middleware"]["result"]["kind"], "reject");
+    assert!(
+        rejected_json["middleware"]["result"]["fixes"][0]
+            .as_str()
+            .is_some_and(|fix| fix.contains("win_zero.js") && fix.contains("(per 1h)")),
+        "expected windowed U1 fix in rejected explain: {rejected_json}"
+    );
+}

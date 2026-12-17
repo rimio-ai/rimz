@@ -243,6 +243,7 @@ pub enum FactKey {
     },
     Count {
         key: String,
+        per: Option<String>,
     },
 }
 
@@ -261,6 +262,8 @@ enum FactKeyWire {
     },
     Count {
         key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        per: Option<String>,
     },
 }
 
@@ -277,7 +280,10 @@ impl Serialize for FactKey {
                 provider: provider.clone(),
                 account: account.clone(),
             },
-            Self::Count { key } => FactKeyWire::Count { key: key.clone() },
+            Self::Count { key, per } => FactKeyWire::Count {
+                key: key.clone(),
+                per: per.clone(),
+            },
         };
         wire.serialize(serializer)
     }
@@ -296,7 +302,7 @@ impl<'de> Deserialize<'de> for FactKey {
                 provider,
                 account,
             },
-            FactKeyWire::Count { key } => Self::Count { key },
+            FactKeyWire::Count { key, per } => Self::Count { key, per },
         })
     }
 }
@@ -315,7 +321,7 @@ impl FactKey {
                         + provider.as_ref().map_or(0, String::len)
                         + account.as_ref().map_or(0, String::len)
                 }
-                Self::Count { key } => key.len(),
+                Self::Count { key, per } => key.len() + per.as_ref().map_or(0, String::len),
             }
     }
 }
@@ -337,9 +343,10 @@ pub trait FactReader {
 
     fn read(&mut self, fact: &FactKey) -> Result<(FactKey, Value), String>;
 
-    fn read_count(&mut self, key: &str) -> Result<LabelCount, String> {
+    fn read_count(&mut self, key: &str, per: Option<LimitWindow>) -> Result<LabelCount, String> {
         let (_, value) = self.read(&FactKey::Count {
             key: key.to_owned(),
+            per: per.map(LimitWindow::canonical),
         })?;
         let external = value
             .as_u64()
@@ -403,10 +410,52 @@ pub(crate) fn validate_label_key(key: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LimitWindow(Duration);
+
+impl LimitWindow {
+    const MIN: Duration = Duration::from_secs(1);
+    pub const MAX: Duration = Duration::from_secs(30 * 86_400);
+
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let range = format!(
+            "{} to {}",
+            crate::utils::time::format_duration_compact(Self::MIN),
+            crate::utils::time::format_duration_compact(Self::MAX),
+        );
+        let duration = crate::utils::time::parse_compact_duration(raw).map_err(|err| {
+            format!(
+                "invalid `per` window `{raw}`: {err}; expected a compact duration from {range} (units s, m, h, d)"
+            )
+        })?;
+        if duration < Self::MIN || duration > Self::MAX {
+            return Err(format!(
+                "`per` window `{raw}` is out of range; expected a compact duration from {range}"
+            ));
+        }
+        Ok(Self(duration))
+    }
+
+    pub const fn as_duration(self) -> Duration {
+        self.0
+    }
+
+    pub fn canonical(self) -> String {
+        crate::utils::time::format_duration_compact(self.0)
+    }
+}
+
+impl fmt::Display for LimitWindow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.canonical())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlanLimit {
     pub key: String,
     pub max: u32,
+    pub per: Option<LimitWindow>,
     pub file: PathBuf,
     pub reason: Option<String>,
 }
@@ -415,6 +464,8 @@ pub struct PlanLimit {
 pub struct TraceLimit {
     pub key: String,
     pub max: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per: Option<String>,
 }
 
 fn trace_limits(limits: &[PlanLimit]) -> Vec<TraceLimit> {
@@ -423,6 +474,7 @@ fn trace_limits(limits: &[PlanLimit]) -> Vec<TraceLimit> {
         .map(|limit| TraceLimit {
             key: limit.key.clone(),
             max: limit.max,
+            per: limit.per.map(LimitWindow::canonical),
         })
         .collect()
 }
