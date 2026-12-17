@@ -162,6 +162,7 @@ A rebase runs no hook, and the gate builds only the head. Each case below names 
 - Every rebase: run `cargo xtask atlas conform --ratchet` and `cargo xtask invariants` afterwards.
 - A rebase onto a trunk that moved, on a loaded host: the gate's build alone can use its budget, so run it as `RIMZ_XTASK_TIMEOUT=90m cargo xtask gate`. From an agent session, start it under `rimz shell` (`rimz shell -- 'RIMZ_XTASK_TIMEOUT=90m cargo xtask gate'`), since it can outlast the 10-minute tool cap.
 - The branch removes or renames a text format that tests write as strings (a workflow block field, a record key): grep the rebased tree for each old spelling before any gate run. `git diff --name-only <old merge base> origin/main` lists the files trunk changed. Trunk's new tests carry the old spelling without a conflict or a compile error, and fail only when run.
+- The branch adds or refreshes a palette fixture snapshot that draws the Commands count, and trunk added or removed a command: the count cell is stale without a conflict. Run `cargo xtask test --name cli::palette::tests::snapshots::fixture_buffer_snapshots` at the rebased tip, refresh with `INSTA_UPDATE=always` in front of the same command, and fold each refreshed snapshot into the commit that added it.
 - Trunk adds a flag, state, or refusal to a command the branch changed (`git log --oneline <old merge base>..origin/main -- <the command's files>`): reread each message the branch adds to that command (a receipt line, a note, a refusal) against it, conflicted or not. Trunk's `--once-per-checkout` arrived without a conflict and left a branch's `loop add` note false.
 - The branch adds or edits a measurement in a doc (`git diff origin/main -- docs` shows the trunk commit it names): recapture it on the new merge base, or keep that trunk commit and name the measured paths the later trunk commits leave alone ([Reading a difference](#reading-a-difference)).
 - Trunk added a reader over an item the branch deletes or reshapes: this is a design question for the branch, asked before the rebase. One such rebase stopped on compile errors in a file the branch never touched.
@@ -218,6 +219,8 @@ When `cargo xtask gate` reaches its completion verdict and any changed (added or
 ## Timing comparisons
 
 A single perf run on a shared host is no evidence of a regression or of its absence. Every comparison on a local host runs the merge base and the head back to back, in the order base, head, head, base.
+
+For `cargo xtask palette-latency`, copy every `--bin` into one directory first: binaries in different directories have read 1 to 2 ms apart with no code difference.
 
 ### Which bench a change times
 
