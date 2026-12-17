@@ -757,8 +757,15 @@ fn approver_caches_settled_claims_without_rereading_and_prunes_on_close() {
 
     let restarted_at = due + Duration::from_secs(21);
     assert!(
-        crate::store::auto_approve::release(&state, &target_ask, Some(restarted_at))
-            .expect("release with restart")
+        crate::store::auto_approve::release(
+            &state,
+            &target_ask,
+            Some(crate::store::auto_approve::AutoApproveRestart {
+                at: restarted_at,
+                viewers: None,
+            }),
+        )
+        .expect("release with restart")
     );
     // Past the 5s throttle, the helper-recorded restart floor suppresses respawn for 5m.
     prov_approver.run(
@@ -880,4 +887,75 @@ fn due_check_and_approver_honor_configured_delay_and_extreme_values_never_wrap()
         [ask_id("0000000000000050")],
         "due at configured 10m delay"
     );
+}
+
+#[test]
+fn approver_request_carries_accounted_viewers_for_pane_and_none_before_first_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let since = Timestamp::from_second(1_700_000_000).expect("ts");
+    let before_ms = (since - Duration::from_secs(10)).as_millisecond() as u64;
+    let agent = claude_with_permission_ask(
+        "sess-viewers",
+        "0000000000000060",
+        since,
+        Some(PermissionMode::AutoApprove),
+    );
+    let due = since + DEFAULT_DELAY;
+    let (snapshot, state, runtime) = snapshot_with(dir.path(), vec![agent], &["sess-viewers"], due);
+    let pane = snapshot
+        .live_agent_pane(&AgentKind::new_unchecked("claude"), &"sess-viewers".into())
+        .expect("bound pane");
+    let other_pane = PaneId::from_parts(MuxName::Tmux, "%9");
+    let c1 = MuxClientId::Tmux("c1".to_owned());
+    let c2 = MuxClientId::Tmux("c2".to_owned());
+
+    let (mut no_read, spawned_none) = recording(since);
+    no_read.run(&snapshot, &state, &runtime, due, DEFAULT_DELAY);
+    let reqs = std::mem::take(&mut *spawned_none.lock().expect("spawned"));
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].accounted_viewers, None);
+
+    let (mut with_empty, spawned_empty) = recording(since);
+    with_empty.observe_client_views(
+        &[ClientPaneView {
+            client_id: c1.clone(),
+            pane_id: other_pane.clone(),
+        }],
+        before_ms,
+    );
+    with_empty.run(
+        &snapshot,
+        &state,
+        &runtime,
+        due + Duration::from_secs(10),
+        DEFAULT_DELAY,
+    );
+    let reqs = std::mem::take(&mut *spawned_empty.lock().expect("spawned"));
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].accounted_viewers, Some(BTreeSet::new()));
+
+    let (mut with_viewer, spawned_viewer) = recording(since);
+    with_viewer.observe_client_views(
+        &[
+            ClientPaneView {
+                client_id: c1.clone(),
+                pane_id: pane,
+            },
+            ClientPaneView {
+                client_id: c2,
+                pane_id: other_pane,
+            },
+        ],
+        before_ms,
+    );
+    with_viewer.run(
+        &snapshot,
+        &state,
+        &runtime,
+        due + Duration::from_secs(20),
+        DEFAULT_DELAY,
+    );
+    let reqs = std::mem::take(&mut *spawned_viewer.lock().expect("spawned"));
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].accounted_viewers, Some([c1].into_iter().collect()));
 }

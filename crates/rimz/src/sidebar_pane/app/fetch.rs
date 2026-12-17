@@ -620,6 +620,19 @@ impl IdleCycleFixture {
     pub fn set_clock(&mut self, epoch: jiff::Timestamp) {
         self.worker.clock = super::clock::LoopClock::play(epoch);
         self.worker.auto_approve.set_observed_since(epoch);
+        if let Some(inputs) = self
+            .sink
+            .host_data
+            .lock()
+            .expect("host data")
+            .inputs
+            .as_mut()
+        {
+            let frame = Arc::make_mut(&mut inputs.frame);
+            if frame.client_view_at_ms.is_some() {
+                frame.client_view_at_ms = Some(epoch.as_millisecond() as u64);
+            }
+        }
     }
 
     /// Advance the fetch worker's replay clock by `elapsed`.
@@ -633,6 +646,17 @@ impl IdleCycleFixture {
         views
             .lock()
             .note_focus_event(focused, unfocused, sent_at_ms);
+    }
+
+    pub fn set_client_views(&mut self, views: Vec<crate::pane::ClientPaneView>, at_ms: u64) {
+        let mut data = self.sink.host_data.lock().expect("host data");
+        let inputs = data.inputs.as_mut().expect("seeded inputs");
+        let frame = Arc::make_mut(&mut inputs.frame);
+        frame.viewed_panes = views.iter().map(|view| view.pane_id.clone()).collect();
+        frame.client_views = views;
+        frame.client_view_fresh = true;
+        frame.client_sample_withheld = false;
+        frame.client_view_at_ms = Some(at_ms);
     }
 
     /// The `auto-approve` helper requests the host handed off since the last call,
@@ -1277,29 +1301,14 @@ impl FetchWorker {
         );
     }
 
-    /// Feed fresh, non-withheld client focus at its source observation time
-    /// into the auto-approve memory, then run the pass on the worker clock:
-    /// every fresh client view the host sampled counts, whether or not a
-    /// sidebar is painted or the pane is any row's attention pane.
     fn approve_asks(&mut self, state: &StatePaths, fold: &WorkspaceFold) {
         if let Some(frame) = &fold.frame
             && !frame.client_sample_withheld
+            && frame.client_view_fresh
+            && let Some(at_ms) = frame.client_view_at_ms
         {
-            if frame.client_view_fresh
-                && let Some(at_ms) = frame.client_view_at_ms
-            {
-                let views = frame.client_views.iter().map(|view| &view.pane_id);
-                for pane in frame.viewed_panes.iter().chain(views) {
-                    self.auto_approve.saw(pane, at_ms);
-                }
-            }
-            if let Some(presence) = &frame.presence
-                && let Some(at_ms) = frame.presence_views_at_ms
-            {
-                for view in &presence.client_views {
-                    self.auto_approve.saw(&view.pane_id, at_ms);
-                }
-            }
+            self.auto_approve
+                .observe_client_views(&frame.client_views, at_ms);
         }
         let snapshot = fold.workspace.snapshot();
         let has_eligible = snapshot

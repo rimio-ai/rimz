@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{AgentState, AskKind, OpenAsk, PermissionMode};
 use crate::disk::atomic::write_temp_then_rename_cache;
-use crate::ids::{AgentKind, AgentSessionId, AskId, PaneId, WorkspaceId};
+use crate::ids::{AgentKind, AgentSessionId, AskId, MuxClientId, PaneId, WorkspaceId};
+use crate::pane::ClientPaneView;
 use crate::store::snapshot::SidebarSnapshot;
 use crate::{RuntimePaths, StatePaths};
 
@@ -27,18 +28,13 @@ pub struct AutoApproveRequest {
     pub label: String,
     pub ask_id: AskId,
     pub ask_since: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accounted_viewers: Option<BTreeSet<MuxClientId>>,
 }
 
 fn clock_is_due(clock_start: Timestamp, now: Timestamp, delay: Duration) -> bool {
     let elapsed = now.duration_since(clock_start);
     !elapsed.is_negative() && elapsed.unsigned_abs() >= delay
-}
-
-fn timestamp_from_unix_ms(at_ms: u64) -> Timestamp {
-    i64::try_from(at_ms)
-        .ok()
-        .and_then(|ms| Timestamp::from_millisecond(ms).ok())
-        .unwrap_or(Timestamp::MAX)
 }
 
 /// The open native blocking permission ask RimZ may confirm for `agent`, at
@@ -95,17 +91,51 @@ fn spawn_auto_approve(runtime: &RuntimePaths, request: &AutoApproveRequest) -> b
     true
 }
 
+#[derive(Default)]
+struct ClientViewTracker {
+    at_ms: Option<u64>,
+    views: BTreeSet<ClientPaneView>,
+}
+
+impl ClientViewTracker {
+    fn observe(&mut self, views: &[ClientPaneView], at_ms: u64) -> Vec<PaneId> {
+        if self.at_ms.is_some_and(|prev| at_ms <= prev) {
+            return Vec::new();
+        }
+        let next: BTreeSet<_> = views.iter().cloned().collect();
+        let changed = self
+            .views
+            .symmetric_difference(&next)
+            .map(|view| view.pane_id.clone())
+            .collect();
+        self.at_ms = Some(at_ms);
+        self.views = next;
+        changed
+    }
+
+    fn viewers_on(&self, pane_id: &PaneId) -> Option<BTreeSet<MuxClientId>> {
+        self.at_ms?;
+        Some(
+            self.views
+                .iter()
+                .filter(|view| view.pane_id == *pane_id)
+                .map(|view| view.client_id.clone())
+                .collect(),
+        )
+    }
+
+    fn has_pane(&self, pane_id: &PaneId) -> bool {
+        self.views.iter().any(|view| view.pane_id == *pane_id)
+    }
+}
+
 pub(crate) struct AutoApprover {
     observed_since: Timestamp,
-    /// Latest client focus instant (Unix ms) seen per bound agent pane; pruned
-    /// to bound agent panes on every framed fold.
+    client_views: ClientViewTracker,
     seen_ms: HashMap<PaneId, u64>,
     /// Open eligible asks with a settled durable claim in
     /// `records/auto-approve.json`; pruned to open eligible asks on every pass.
     claimed: HashSet<AskId>,
-    /// Open eligible asks' latest clock restart floor from host focus sightings
-    /// or `records/auto-approve.json`; pruned to open eligible asks on every
-    /// pass.
     restarted_at: HashMap<AskId, Timestamp>,
     spawn: Box<dyn FnMut(&AutoApproveRequest) -> bool + Send>,
 }
@@ -126,6 +156,7 @@ impl AutoApprover {
     ) -> Self {
         Self {
             observed_since,
+            client_views: ClientViewTracker::default(),
             seen_ms: HashMap::new(),
             claimed: HashSet::new(),
             restarted_at: HashMap::new(),
@@ -138,14 +169,18 @@ impl AutoApprover {
         self.observed_since = observed_since;
     }
 
-    /// Records that a client had `pane` focused at `at_ms` (Unix milliseconds).
     pub(crate) fn saw(&mut self, pane: &PaneId, at_ms: u64) {
-        // Look up before cloning: every final fold reports the same viewed panes.
         match self.seen_ms.get_mut(pane) {
             Some(seen) => *seen = (*seen).max(at_ms),
             None => {
                 self.seen_ms.insert(pane.clone(), at_ms);
             }
+        }
+    }
+
+    pub(crate) fn observe_client_views(&mut self, views: &[ClientPaneView], at_ms: u64) {
+        for pane in self.client_views.observe(views, at_ms) {
+            self.saw(&pane, at_ms);
         }
     }
 
@@ -157,13 +192,13 @@ impl AutoApprover {
         now: Timestamp,
         delay: Duration,
     ) {
-        // Only bound agent panes can hold an ask; a frameless fold binds none.
         if snapshot.panes_produced_at_ms.is_some() {
             self.seen_ms.retain(|pane, _| {
-                snapshot
-                    .agent_panes
-                    .iter()
-                    .any(|bound| bound.pane_id == *pane)
+                self.client_views.has_pane(pane)
+                    || snapshot
+                        .agent_panes
+                        .iter()
+                        .any(|bound| bound.pane_id == *pane)
             });
         }
         let open_eligible: HashSet<&AskId> = snapshot
@@ -188,7 +223,7 @@ impl AutoApprover {
                 continue;
             };
             if let Some(&at_ms) = self.seen_ms.get(&pane_id) {
-                let seen_ts = timestamp_from_unix_ms(at_ms);
+                let seen_ts = crate::utils::time::timestamp_from_unix_ms(at_ms);
                 if seen_ts >= ask.since {
                     self.restarted_at
                         .entry(ask.id.clone())
@@ -260,6 +295,7 @@ impl AutoApprover {
                 continue;
             }
             let peers = peers.get_or_insert_with(|| crate::address::addressable_agents(snapshot));
+            let accounted_viewers = self.client_views.viewers_on(&pane_id);
             let request = AutoApproveRequest {
                 workspace_id: runtime.workspace_id.clone(),
                 kind: agent.kind.clone(),
@@ -268,6 +304,7 @@ impl AutoApprover {
                 label: crate::address::agent_handle(agent, peers, false),
                 ask_id: ask.id.clone(),
                 ask_since: ask.since,
+                accounted_viewers,
             };
             if !(self.spawn)(&request) {
                 continue;

@@ -357,6 +357,7 @@ pub struct ClientPresence {
     pub unfocused_clients: BTreeSet<crate::ids::MuxClientId>,
     pub client_modes: BTreeMap<crate::ids::MuxClientId, crate::pane::RoomMode>,
     pub(crate) unrouted_clients: BTreeSet<crate::ids::MuxClientId>,
+    pub(crate) unrouted_client_input_ms: BTreeMap<crate::ids::MuxClientId, u64>,
 }
 
 impl ClientPresence {
