@@ -116,7 +116,7 @@ pub use loop_::{
 pub use lsp::{LspConfig, LspPolicy, LspServerConfig, LspServerKind};
 pub(crate) use mcps::unlisted_refusal;
 pub use mcps::{McpListErr, McpName, mcp_capabilities, mcps_limit, served_marks, server_mark};
-pub use middleware::MiddlewareConfig;
+pub use middleware::{MiddlewareConfig, MiddlewareDataSource};
 pub use mux::{MultiplexerConfig, MuxStatusBar, RoomStyle};
 pub(crate) use mux::{MuxConfig, RoomConfig};
 pub(crate) use mux::{TmuxConfig, TmuxExtendedKeysFormat, TmuxPaneBorderStatus, ZellijConfig};

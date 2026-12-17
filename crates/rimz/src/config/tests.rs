@@ -4867,6 +4867,195 @@ fn middleware_launch_parses_valid_and_refuses_malformed_with_key_and_file() {
 }
 
 #[test]
+fn middleware_data_parses_sources_and_refuses_malformed_rows_with_key_and_file() {
+    let dir = tempdir().unwrap();
+    let path = write(
+        &dir,
+        "[middleware]\nlaunch = [\"route\"]\n\n\
+         [middleware.data.billing]\ncommand = [\"probe\", \"--json\"]\n\n\
+         [middleware.data.ci-status_2]\ncommand = [\"sh\", \"-c\", \"echo {}\"]\nevery = \"24h\"\ntimeout = \"60s\"\n\n\
+         [middleware.data.fast]\ncommand = [\"probe\"]\nevery = \"10s\"\ntimeout = \"1s\"\n",
+    );
+    let loaded = load_no_fragments(&path).expect("valid data sources load");
+    let source = |command: &[&str], every: u64, timeout: u64| MiddlewareDataSource {
+        command: command.iter().map(|arg| (*arg).to_owned()).collect(),
+        every: std::time::Duration::from_secs(every),
+        timeout: std::time::Duration::from_secs(timeout),
+    };
+    assert_eq!(loaded.middleware.launch, ["route"]);
+    assert_eq!(
+        loaded.middleware.data,
+        BTreeMap::from([
+            ("billing".to_owned(), source(&["probe", "--json"], 300, 10)),
+            (
+                "ci-status_2".to_owned(),
+                source(&["sh", "-c", "echo {}"], 86_400, 60)
+            ),
+            ("fast".to_owned(), source(&["probe"], 10, 1)),
+        ])
+    );
+    assert!(loaded.notices.unknown_keys.is_empty());
+
+    let row = |body: &str| format!("[middleware.data.billing]\n{body}\n");
+    let command_hint = "must be an argv array such as";
+    let every_hint = "must be a duration from 10s to 1d";
+    let timeout_hint = "must be a duration from 1s to 1m";
+    let name_hint = "must start with a lowercase letter";
+    let long_name = "a".repeat(65);
+    let invalid_cases = [
+        (
+            "string command",
+            row("command = \"probe --json\""),
+            "middleware.data.billing.command",
+            command_hint,
+        ),
+        (
+            "missing command",
+            row("every = \"5m\""),
+            "middleware.data.billing.command",
+            command_hint,
+        ),
+        (
+            "empty command",
+            row("command = []"),
+            "middleware.data.billing.command",
+            command_hint,
+        ),
+        (
+            "empty program",
+            row("command = [\"\", \"--json\"]"),
+            "middleware.data.billing.command",
+            command_hint,
+        ),
+        (
+            "non-string argument",
+            row("command = [\"probe\", 1]"),
+            "middleware.data.billing.command",
+            command_hint,
+        ),
+        (
+            "every below range",
+            row("command = [\"probe\"]\nevery = \"9s\""),
+            "middleware.data.billing.every",
+            every_hint,
+        ),
+        (
+            "every above range",
+            row("command = [\"probe\"]\nevery = \"25h\""),
+            "middleware.data.billing.every",
+            every_hint,
+        ),
+        (
+            "every not a duration",
+            row("command = [\"probe\"]\nevery = \"soon\""),
+            "middleware.data.billing.every",
+            every_hint,
+        ),
+        (
+            "every not a string",
+            row("command = [\"probe\"]\nevery = 300"),
+            "middleware.data.billing.every",
+            every_hint,
+        ),
+        (
+            "timeout zero",
+            row("command = [\"probe\"]\ntimeout = \"0s\""),
+            "middleware.data.billing.timeout",
+            timeout_hint,
+        ),
+        (
+            "timeout above range",
+            row("command = [\"probe\"]\ntimeout = \"61s\""),
+            "middleware.data.billing.timeout",
+            timeout_hint,
+        ),
+        (
+            "unknown row key",
+            row("command = [\"probe\"]\nshell = true"),
+            "middleware.data.billing.shell",
+            "only `command`, `every`, and `timeout` are valid",
+        ),
+        (
+            "uppercase name",
+            "[middleware.data.Billing]\ncommand = [\"probe\"]\n".to_owned(),
+            "middleware.data.Billing",
+            name_hint,
+        ),
+        (
+            "leading digit",
+            "[middleware.data.1billing]\ncommand = [\"probe\"]\n".to_owned(),
+            "middleware.data.1billing",
+            name_hint,
+        ),
+        (
+            "prototype name",
+            "[middleware.data.__proto__]\ncommand = [\"probe\"]\n".to_owned(),
+            "middleware.data.__proto__",
+            name_hint,
+        ),
+        (
+            "dotted name",
+            "[middleware.data.\"a.b\"]\ncommand = [\"probe\"]\n".to_owned(),
+            "middleware.data.a.b",
+            name_hint,
+        ),
+        (
+            "name over 64 bytes",
+            format!("[middleware.data.{long_name}]\ncommand = [\"probe\"]\n"),
+            "middleware.data.aaaa",
+            name_hint,
+        ),
+        (
+            "data not a table",
+            "[middleware]\ndata = 1\n".to_owned(),
+            "middleware.data",
+            "table of `[middleware.data.<name>]` sources",
+        ),
+        (
+            "row not a table",
+            "[middleware]\ndata = { billing = 1 }\n".to_owned(),
+            "middleware.data.billing",
+            "must be a table with `command`, `every`, and `timeout`",
+        ),
+        (
+            "unknown middleware key",
+            "[middleware]\nrun = []\n".to_owned(),
+            "middleware.run",
+            "only `middleware.launch` and `middleware.data` are valid",
+        ),
+    ];
+    let invalid_actual: Vec<_> = invalid_cases
+        .iter()
+        .map(|(name, text, expected_key, hint)| {
+            let path = write(&dir, text);
+            let path_str = path.display().to_string();
+            let err = load_no_fragments(&path).err().map(|err| {
+                let top = err.to_string();
+                let summary = err
+                    .diagnosis()
+                    .map(|diagnosis| diagnosis.summary())
+                    .unwrap_or_default();
+                let full = format!("{:#}", anyhow::Error::from(err));
+                (top, summary, full)
+            });
+            let ok = err.as_ref().is_some_and(|(top, summary, full)| {
+                top.contains(&path_str)
+                    && summary.contains(expected_key)
+                    && full.contains(&path_str)
+                    && full.contains(expected_key)
+                    && full.contains(hint)
+            });
+            (*name, ok, err)
+        })
+        .collect();
+    let failed: Vec<_> = invalid_actual.iter().filter(|(_, ok, _)| !ok).collect();
+    assert!(
+        failed.is_empty(),
+        "expected every malformed data source to fail naming key, file, and what is valid:\nfailed: {failed:#?}"
+    );
+}
+
+#[test]
 fn lenient_load_records_malformed_middleware_as_unreadable_core_only() {
     if std::env::var_os("RIMZ_TEST_MIDDLEWARE_CORE_HOME").is_none() {
         let home = tempdir().unwrap();

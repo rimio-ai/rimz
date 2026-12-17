@@ -5311,6 +5311,110 @@ fn middleware_launch_set_get_unset_and_validation_round_trip() {
 }
 
 #[test]
+fn middleware_data_rows_refuse_set_and_unset_naming_the_file_and_read_through_get() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let text = "[middleware.data.billing]\ncommand = [\"probe\", \"--json\"]\n";
+    std::fs::write(&path, text).unwrap();
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        &path,
+        dir.path().join("agents-home"),
+    ));
+    let core = path.display().to_string();
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for key in [
+        "middleware.data",
+        "middleware.data.billing",
+        "middleware.data.billing.command",
+        "middleware.data.fresh",
+        "middleware.data.fresh.every",
+    ] {
+        for (verb, result) in [
+            ("set", editor.set(key, r#"["probe"]"#)),
+            ("unset", editor.unset(key)),
+        ] {
+            actual.push((verb, key, result.map_err(|err| err.to_string())));
+            expected.push((
+                verb,
+                key,
+                Err(format!(
+                    "config key `{key}` belongs to a `[middleware.data.<name>]` data source; edit {core}"
+                )),
+            ));
+        }
+    }
+    let whole = editor.set(
+        "middleware",
+        r#"{ launch = [], data = { fresh = { command = ["probe"] } } }"#,
+    );
+    actual.push(("set", "middleware", whole.map_err(|err| err.to_string())));
+    expected.push((
+        "set",
+        "middleware",
+        Err(format!(
+            "config key `middleware.data` belongs to a `[middleware.data.<name>]` data source; edit {core}"
+        )),
+    ));
+    assert_eq!(actual, expected);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+
+    let row = editor.get(Some("middleware.data.billing")).unwrap();
+    assert_eq!(
+        row,
+        toml::Value::try_from(serde_json::json!({
+            "command": ["probe", "--json"], "every": "5m", "timeout": "10s"
+        }))
+        .unwrap()
+    );
+    let unknown = editor.get(Some("middleware.data.fresh")).unwrap_err();
+    assert!(
+        matches!(unknown, ConfigEditErr::UnknownKey { .. }),
+        "an undeclared source reads as unknown: {unknown:?}"
+    );
+
+    let parent = [
+        ("set", editor.set("middleware", r#"{ launch = ["audit"] }"#)),
+        ("unset", editor.unset("middleware")),
+    ]
+    .map(|(verb, result)| (verb, result.map_err(|err| err.to_string())));
+    let refusal = format!(
+        "config key `middleware` contains `[middleware.data.<name>]` data sources; set `middleware.launch` or edit {core}"
+    );
+    assert_eq!(
+        parent,
+        [("set", Err(refusal.clone())), ("unset", Err(refusal))]
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+
+    editor
+        .set("middleware.launch", r#"["audit"]"#)
+        .expect("set middleware.launch beside data rows");
+    let launched = std::fs::read_to_string(&path).unwrap();
+    assert!(launched.contains(text), "data row kept: {launched}");
+    editor
+        .unset("middleware.launch")
+        .expect("unset middleware.launch beside data rows");
+    let unset = std::fs::read_to_string(&path).unwrap();
+    assert!(unset.contains(text), "data row kept: {unset}");
+    assert_eq!(
+        editor.get(Some("middleware.launch")).unwrap(),
+        toml::Value::Array(Vec::new())
+    );
+
+    let empty = tempfile::tempdir().unwrap();
+    let empty = ConfigEditor::new(MachineConfigFiles::from_paths(
+        empty.path().join("config.toml"),
+        empty.path().join("agents-home"),
+    ));
+    let unset = empty.get(Some("middleware.data")).unwrap_err();
+    assert!(
+        matches!(unset, ConfigEditErr::UnsetKey { .. }),
+        "no declared source reads as unset: {unset:?}"
+    );
+}
+
+#[test]
 fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
     struct ShapeRow {
         key: &'static str,

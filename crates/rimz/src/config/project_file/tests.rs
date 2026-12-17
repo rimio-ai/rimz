@@ -463,6 +463,14 @@ fn machine_only_removed_and_task_state_keys_emit_notices() {
 }
 
 #[test]
+fn middleware_data_rows_are_machine_only() {
+    assert_eq!(
+        notices("[middleware.data.billing]\ncommand = ['probe', '--json']\nevery = '1m'\n"),
+        vec![machine_only("middleware")]
+    );
+}
+
+#[test]
 fn machine_only_account_tables_warn_and_are_ignored_alongside_account_selections() {
     let text = concat!(
         "[accounts]\n",

@@ -345,6 +345,13 @@ pub(crate) mod duration_serde {
         }
     }
 
+    pub(crate) fn serialize<S: serde::Serializer>(
+        value: &Duration,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        CompactDuration(*value).serialize(serializer)
+    }
+
     pub(crate) mod optional {
         use crate::utils::time::duration_serde::CompactDuration;
         use serde::{Deserialize, Deserializer, Serialize, Serializer};
