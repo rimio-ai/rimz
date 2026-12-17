@@ -368,6 +368,47 @@
     return makePlan(invId, res.planId, res.plan)
   }
 
+  const readWindowOptions = (caller, options, allowReason) => {
+    let reason = null
+    let per = null
+    if (options === undefined) return { reason, per }
+    const shape = allowReason ? '{ reason, per }' : '{ per }'
+    if (options === null || typeof options !== 'object' || isArray(options)) {
+      throw new NativeTypeError(`\`${caller}\` options must be a plain object \`${shape}\``)
+    }
+    const optionsProto = getPrototypeOf(options)
+    if (optionsProto !== null && optionsProto !== NativeObjectPrototype) {
+      throw new NativeTypeError(`\`${caller}\` options must be a plain object \`${shape}\``)
+    }
+    const ks = objectKeys(options)
+    for (let i = 0; i < ks.length; i++) {
+      if (ks[i] !== 'per' && (!allowReason || ks[i] !== 'reason')) {
+        throw new NativeTypeError(`\`${caller}\` received unknown option \`${ks[i]}\``)
+      }
+    }
+    if (allowReason && apply(hasOwn, options, ['reason'])) {
+      const rawReason = options.reason
+      if (rawReason !== undefined) {
+        if (!isNonEmptyString(rawReason)) {
+          throw new NativeTypeError(`\`${caller}\` option \`reason\` must be a non-empty string`)
+        }
+        reason = rawReason
+      }
+    }
+    if (apply(hasOwn, options, ['per'])) {
+      const rawPer = options.per
+      if (rawPer !== undefined) {
+        if (typeof rawPer !== 'string') {
+          throw new NativeTypeError(
+            `\`${caller}\` option \`per\` must be a compact duration string from 1s to 30d (units s, m, h, d)`,
+          )
+        }
+        per = rawPer
+      }
+    }
+    return { reason, per }
+  }
+
   function limit(plan, key, max, options) {
     if (typeof key !== 'string') {
       throw new NativeTypeError('`limit` key must be a string')
@@ -375,31 +416,7 @@
     if (typeof max !== 'number' || !isInteger(max) || max < 0 || max > MAX_LIMIT) {
       throw new NativeTypeError('`limit` max must be an integer between 0 and 4294967295')
     }
-    let reason = null
-    if (options !== undefined) {
-      if (options === null || typeof options !== 'object' || isArray(options)) {
-        throw new NativeTypeError('`limit` options must be a plain object `{ reason }`')
-      }
-      const optionsProto = getPrototypeOf(options)
-      if (optionsProto !== null && optionsProto !== NativeObjectPrototype) {
-        throw new NativeTypeError('`limit` options must be a plain object `{ reason }`')
-      }
-      const ks = objectKeys(options)
-      for (let i = 0; i < ks.length; i++) {
-        if (ks[i] !== 'reason') {
-          throw new NativeTypeError(`\`limit\` received unknown option \`${ks[i]}\``)
-        }
-      }
-      if (apply(hasOwn, options, ['reason'])) {
-        const rawReason = options.reason
-        if (rawReason !== undefined) {
-          if (!isNonEmptyString(rawReason)) {
-            throw new NativeTypeError('`limit` option `reason` must be a non-empty string')
-          }
-          reason = rawReason
-        }
-      }
-    }
+    const { reason, per } = readWindowOptions('limit', options, true)
     const invId = host.currentInvocation()
     if (invId === 0) {
       throw new NativeError('`limit` can only be called inside a middleware')
@@ -411,7 +428,7 @@
     if (meta.invocationId !== invId) {
       throw new NativeError('`limit` cannot limit a plan from another invocation')
     }
-    const res = host.addLimit(invId, meta.planId, key, max, reason)
+    const res = host.addLimit(invId, meta.planId, key, max, reason, per)
     if (res.status === 'fault') {
       if (res.needsStack) {
         host.attachFaultStack((new NativeError()).stack || '')
@@ -614,14 +631,26 @@
 
   const installCountHelper = target => {
     const countCache = new NativeMap()
-    const count = key => {
+    const readCached = (key, per) => {
+      const byPer = apply(mapGet, countCache, [key])
+      return byPer === undefined ? undefined : apply(mapGet, byPer, [per])
+    }
+    const writeCached = (key, per, value) => {
+      let byPer = apply(mapGet, countCache, [key])
+      if (byPer === undefined) {
+        byPer = new NativeMap()
+        apply(mapSet, countCache, [key, byPer])
+      }
+      apply(mapSet, byPer, [per, value])
+    }
+    const count = (key, options) => {
       if (typeof key !== 'string') {
         throw new NativeTypeError('`ctx.count` requires a string key')
       }
-      if (apply(mapHas, countCache, [key])) {
-        return apply(mapGet, countCache, [key])
-      }
-      const res = host.readCount(key)
+      const { per } = readWindowOptions('ctx.count', options, false)
+      const cached = readCached(key, per)
+      if (cached !== undefined) return cached
+      const res = host.readCount(key, per)
       if (res.status === 'fault') {
         if (res.needsStack) {
           host.attachFaultStack((new NativeError()).stack || '')
@@ -630,7 +659,7 @@
       }
       if (res.status === 'latched') throw OUTCOME_SENTINEL
       if (res.status === 'type_error') throw new NativeTypeError(res.message)
-      apply(mapSet, countCache, [key, res.value])
+      writeCached(key, per, res.value)
       return res.value
     }
     freeze(count)

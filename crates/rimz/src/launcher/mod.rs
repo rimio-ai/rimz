@@ -890,6 +890,9 @@ fn prepare_layout_with_clock(
                     let census = ctx_input
                         .as_ref()
                         .and_then(|input| input.take_label_census());
+                    let starts = ctx_input
+                        .as_ref()
+                        .and_then(|input| input.take_launch_starts());
                     drop(ctx_input);
                     let mut pass = match pass_outcome.map_err(|err| {
                         for warning in &err.error.warnings {
@@ -994,6 +997,7 @@ fn prepare_layout_with_clock(
                                 limits,
                                 exclude_launch: None,
                                 census,
+                                starts,
                                 headroom_hold,
                                 traces,
                             })

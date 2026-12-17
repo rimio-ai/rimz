@@ -24,10 +24,10 @@ use super::loader::{
 };
 use super::{
     AcceptedPlan, Chain, ChainError, EntrySpec, EvalOutcome, EvalTrace, Evaluation, FactKey,
-    FactReader, HoldOutcome, LabelCount, Limits, LogEntry, MiddlewareChange, NextCallTrace,
-    PlanFields, PlanLimit, PlanPassReason, RefusalOutcome, RejectOutcome, RequestField,
-    ResolvedPlan, TraceLimit, TraceOutcome, TracePlan, build_plan_json, changed_fields,
-    trace_limits, validate_label_key,
+    FactReader, HoldOutcome, LabelCount, LimitWindow, Limits, LogEntry, MiddlewareChange,
+    NextCallTrace, PlanFields, PlanLimit, PlanPassReason, RefusalOutcome, RejectOutcome,
+    RequestField, ResolvedPlan, TraceLimit, TraceOutcome, TracePlan, build_plan_json,
+    changed_fields, trace_limits, validate_label_key,
 };
 use crate::harness::seat::{SeatRequest, normalized_preset_value};
 use crate::harness::workflow_script::heap::Heap;
@@ -41,7 +41,10 @@ struct WorkerResult {
 enum WorkerMsg {
     Resolve(Box<SeatRequest>),
     Fact(Box<FactKey>),
-    Count(String),
+    Count {
+        key: String,
+        per: Option<LimitWindow>,
+    },
     Done(Box<WorkerResult>),
 }
 
@@ -126,7 +129,9 @@ impl StoredPlan {
 }
 
 fn insert_plan_limit(limits: &mut Vec<PlanLimit>, limit: PlanLimit) {
-    match limits.binary_search_by(|entry| entry.key.as_str().cmp(limit.key.as_str())) {
+    match limits.binary_search_by(|entry| {
+        (entry.key.as_str(), entry.per).cmp(&(limit.key.as_str(), limit.per))
+    }) {
         Ok(idx) => {
             if limit.max < limits[idx].max {
                 limits[idx] = limit;
@@ -177,7 +182,7 @@ struct EvalState {
     plans: BTreeMap<u64, StoredPlan>,
     logs: Vec<LogEntry>,
     facts: Vec<FactKey>,
-    counts: BTreeMap<String, LabelCount>,
+    counts: BTreeMap<(String, Option<LimitWindow>), LabelCount>,
     latched: Option<LatchedOutcome>,
     fault: Option<ChainError>,
 }
@@ -482,8 +487,8 @@ where
                         };
                     }
                 }
-                Ok(WorkerMsg::Count(key)) => {
-                    let reply = HostReply::Count(facts.read_count(&key));
+                Ok(WorkerMsg::Count { key, per }) => {
+                    let reply = HostReply::Count(facts.read_count(&key, per));
                     if to_worker_tx.send(reply).is_err() {
                         let err = fallback_chain_error(
                             chain,
@@ -802,7 +807,11 @@ fn trace_outcome_heap_bytes(outcome: &TraceOutcome) -> usize {
                     + plan
                         .limits
                         .iter()
-                        .map(|limit| std::mem::size_of::<TraceLimit>() + limit.key.len())
+                        .map(|limit| {
+                            std::mem::size_of::<TraceLimit>()
+                                + limit.key.len()
+                                + limit.per.as_ref().map_or(0, String::len)
+                        })
                         .sum::<usize>()
             }
             TraceOutcome::Reject {
@@ -1190,15 +1199,22 @@ enum CountRead {
     Latched,
 }
 
+struct CountQuery<'a> {
+    inv_id: Option<u64>,
+    key: &'a str,
+    per: Option<LimitWindow>,
+}
+
 fn read_count_worker(
     state: &Rc<RefCell<EvalState>>,
     heap: &Rc<Heap>,
     interrupted: &Rc<Cell<bool>>,
     to_host: &Rc<SyncSender<WorkerMsg>>,
     to_worker: &Rc<Receiver<HostReply>>,
-    inv_id: Option<u64>,
-    key: &str,
+    query: CountQuery<'_>,
 ) -> CountRead {
+    let CountQuery { inv_id, key, per } = query;
+    let cache_key = (key.to_owned(), per);
     {
         let mut held = state.borrow_mut();
         if held.fault.is_some() || record_cap_if_hit(&mut held, heap, interrupted, inv_id) {
@@ -1207,12 +1223,18 @@ fn read_count_worker(
         if held.latched.is_some() {
             return CountRead::Latched;
         }
-        if let Some(&cached) = held.counts.get(key) {
+        if let Some(&cached) = held.counts.get(&cache_key) {
             return CountRead::Ok(cached);
         }
     }
 
-    if to_host.send(WorkerMsg::Count(key.to_owned())).is_err() {
+    if to_host
+        .send(WorkerMsg::Count {
+            key: key.to_owned(),
+            per,
+        })
+        .is_err()
+    {
         let mut held = state.borrow_mut();
         let (stem, file) = match inv_id {
             Some(id) => held.target_for_invocation(id),
@@ -1269,6 +1291,7 @@ fn read_count_worker(
 
     let canonical_fact = FactKey::Count {
         key: key.to_owned(),
+        per: per.map(LimitWindow::canonical),
     };
     if !held.facts.contains(&canonical_fact) {
         if !heap.hold(canonical_fact.heap_bytes()) {
@@ -1277,11 +1300,11 @@ fn read_count_worker(
         }
         held.facts.push(canonical_fact);
     }
-    if !heap.hold(std::mem::size_of::<LabelCount>() + key.len()) {
+    if !heap.hold(std::mem::size_of::<(Option<LimitWindow>, LabelCount)>() + key.len()) {
         record_cap_if_hit(&mut held, heap, interrupted, inv_id);
         return CountRead::Fault(false);
     }
-    held.counts.insert(key.to_owned(), count);
+    held.counts.insert(cache_key, count);
     CountRead::Ok(count)
 }
 
@@ -2115,39 +2138,49 @@ fn install_eval_prelude<'js>(
         let interrupted = Rc::clone(interrupted);
         let to_host = Rc::clone(to_host);
         let to_worker = Rc::clone(to_worker);
-        Function::new(ctx.clone(), move |ctx: Ctx<'js>, key: String| {
-            if let Some(reply) = check_fault_or_latched(&state, &heap, &interrupted, None) {
-                return reply.into_js(&ctx);
-            }
-            if let Err(message) = validate_label_key(&key) {
-                return status_type_error(&ctx, &message);
-            }
-            let count = match read_count_worker(
-                &state,
-                &heap,
-                &interrupted,
-                &to_host,
-                &to_worker,
-                None,
-                &key,
-            ) {
-                CountRead::Ok(count) => count,
-                CountRead::Fault(needs_stack) => return status_fault(&ctx, needs_stack),
-                CountRead::Latched => return status_simple(&ctx, "latched"),
-            };
-            let total = Value::from(count.total());
-            let js_val = match json_value(&ctx, Some(&total)).catch(&ctx) {
-                Ok(js) => js,
-                Err(caught) => {
-                    record_json_fault(&ctx, &state, &heap, &interrupted, None, caught);
-                    return status_fault(&ctx, false);
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, key: String, raw_per: Option<String>| {
+                if let Some(reply) = check_fault_or_latched(&state, &heap, &interrupted, None) {
+                    return reply.into_js(&ctx);
                 }
-            };
-            let obj = null_proto_object(&ctx)?;
-            obj.set("status", "ok")?;
-            obj.set("value", js_val)?;
-            Ok(obj)
-        })?
+                if let Err(message) = validate_label_key(&key) {
+                    return status_type_error(&ctx, &message);
+                }
+                let per = match raw_per.as_deref().map(LimitWindow::parse).transpose() {
+                    Ok(per) => per,
+                    Err(message) => return status_type_error(&ctx, &message),
+                };
+                let count = match read_count_worker(
+                    &state,
+                    &heap,
+                    &interrupted,
+                    &to_host,
+                    &to_worker,
+                    CountQuery {
+                        inv_id: None,
+                        key: &key,
+                        per,
+                    },
+                ) {
+                    CountRead::Ok(count) => count,
+                    CountRead::Fault(needs_stack) => return status_fault(&ctx, needs_stack),
+                    CountRead::Latched => return status_simple(&ctx, "latched"),
+                };
+                let total = Value::from(count.total());
+                let js_val = match json_value(&ctx, Some(&total)).catch(&ctx) {
+                    Ok(js) => js,
+                    Err(caught) => {
+                        record_json_fault(&ctx, &state, &heap, &interrupted, None, caught);
+                        return status_fault(&ctx, false);
+                    }
+                };
+                let obj = null_proto_object(&ctx)?;
+                obj.set("status", "ok")?;
+                obj.set("value", js_val)?;
+                Ok(obj)
+            },
+        )?
     })?;
 
     host.set("addNote", {
@@ -2218,7 +2251,8 @@ fn install_eval_prelude<'js>(
                   plan_id: u64,
                   key: String,
                   max: u32,
-                  reason: Option<String>| {
+                  reason: Option<String>,
+                  raw_per: Option<String>| {
                 let (stem, file) = match (|| {
                     let mut held = state.borrow_mut();
                     if held.fault.is_some()
@@ -2258,14 +2292,21 @@ fn install_eval_prelude<'js>(
                 if let Err(message) = validate_label_key(&key) {
                     return status_type_error(&ctx, &message);
                 }
+                let per = match raw_per.as_deref().map(LimitWindow::parse).transpose() {
+                    Ok(per) => per,
+                    Err(message) => return status_type_error(&ctx, &message),
+                };
                 let count = match read_count_worker(
                     &state,
                     &heap,
                     &interrupted,
                     &to_host,
                     &to_worker,
-                    Some(inv_id),
-                    &key,
+                    CountQuery {
+                        inv_id: Some(inv_id),
+                        key: &key,
+                        per,
+                    },
                 ) {
                     CountRead::Ok(count) => count,
                     CountRead::Fault(needs_stack) => return status_fault(&ctx, needs_stack),
@@ -2279,13 +2320,17 @@ fn install_eval_prelude<'js>(
                     let max_u64 = u64::from(max);
                     if needed > max_u64 {
                         let seat_word = if needed == 1 { "seat" } else { "seats" };
+                        let label_desc = match per {
+                            Some(window) => format!("`{key}` (per {window})"),
+                            None => format!("`{key}`"),
+                        };
                         let reject_reason = reason.unwrap_or_else(|| {
                             format!(
-                                "limit `{key}` allows at most {max}, but this launch needs at least {needed} {seat_word}"
+                                "limit {label_desc} allows at most {max}, but this launch needs at least {needed} {seat_word}"
                             )
                         });
                         let raise = format!(
-                            "raise the `{key}` limit in {} to at least {needed}",
+                            "raise the {label_desc} limit in {} to at least {needed}",
                             file.display()
                         );
                         let fixes = vec![if max == 0 {
@@ -2306,10 +2351,17 @@ fn install_eval_prelude<'js>(
                         }
                         return status_simple(&ctx, "latched");
                     }
-                    let running = external.saturating_add(intra);
-                    if running.saturating_add(1) > max_u64 {
-                        let hold_reason = reason.unwrap_or_else(|| {
-                            format!("limit `{key}` reached ({running}/{max} running)")
+                    let current = external.saturating_add(intra);
+                    if current.saturating_add(1) > max_u64 {
+                        let hold_key = match per {
+                            Some(window) => format!("limit:{key}/{window}"),
+                            None => format!("limit:{key}"),
+                        };
+                        let hold_reason = reason.unwrap_or_else(|| match per {
+                            Some(window) => {
+                                format!("limit `{key}` reached ({current}/{max} started in {window})")
+                            }
+                            None => format!("limit `{key}` reached ({current}/{max} running)"),
                         });
                         {
                             let mut held = state.borrow_mut();
@@ -2318,7 +2370,7 @@ fn install_eval_prelude<'js>(
                                     stem: stem.unwrap_or_default(),
                                     file,
                                     reason: hold_reason,
-                                    key: format!("limit:{key}"),
+                                    key: hold_key,
                                 });
                             }
                         }
@@ -2343,6 +2395,7 @@ fn install_eval_prelude<'js>(
                             PlanLimit {
                                 key,
                                 max,
+                                per,
                                 file,
                                 reason,
                             },

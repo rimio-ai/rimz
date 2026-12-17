@@ -275,6 +275,13 @@ fn open_room(workspace: &WorkspaceId) -> Result<Option<crate::store::Store>, Str
         .map(Some)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LabelLimit {
+    pub(crate) key: String,
+    pub(crate) max: u32,
+    pub(crate) per: Option<Duration>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct StartRequest<'a> {
     pub(crate) root: &'a Path,
@@ -283,7 +290,7 @@ pub(crate) struct StartRequest<'a> {
     pub(crate) task: &'a str,
     pub(crate) automation_stamped: bool,
     pub(crate) reservations: &'a [LaunchReservationSeat],
-    pub(crate) limits: &'a [(String, u32)],
+    pub(crate) limits: &'a [LabelLimit],
     pub(crate) exclude_launch: Option<&'a AgentSessionId>,
 }
 
@@ -304,7 +311,7 @@ struct Run {
     skip: bool,
     automation_stamped: bool,
     reservations: Vec<LaunchReservationSeat>,
-    limits: Vec<(String, u32)>,
+    limits: Vec<LabelLimit>,
     exclude_launch: Option<AgentSessionId>,
 }
 
@@ -336,20 +343,33 @@ pub(crate) struct AdmittedStart {
 #[derive(Debug)]
 pub(crate) enum AdmitOutcome {
     Admitted(AdmittedStart),
-    Held { kind: HoldKind, text: String },
-    OverLimit { key: String, max: u32, count: usize },
+    Held {
+        kind: HoldKind,
+        text: String,
+    },
+    OverLimit {
+        key: String,
+        max: u32,
+        per: Option<Duration>,
+        count: usize,
+    },
 }
 
 #[derive(Debug)]
 enum Attempt {
     Admitted(AdmittedStart),
     Held(Hold),
-    OverLimit { key: String, max: u32, count: usize },
+    OverLimit {
+        key: String,
+        max: u32,
+        per: Option<Duration>,
+        count: usize,
+    },
 }
 
 pub(crate) fn admit_reservations(
     seats: &[LaunchReservationSeat],
-    limits: &[(String, u32)],
+    limits: &[LabelLimit],
     exclude_launch: Option<&AgentSessionId>,
 ) -> Result<AdmitOutcome> {
     let host: Arc<dyn Host> = Arc::new(SystemHost);
@@ -360,9 +380,17 @@ pub(crate) fn admit_reservations(
                 reservations: Some(guard),
             }))
         }
-        launch_reservations::ReserveOutcome::OverLimit { key, max, count } => {
-            Ok(AdmitOutcome::OverLimit { key, max, count })
-        }
+        launch_reservations::ReserveOutcome::OverLimit {
+            key,
+            max,
+            per,
+            count,
+        } => Ok(AdmitOutcome::OverLimit {
+            key,
+            max,
+            per,
+            count,
+        }),
     }
 }
 
@@ -392,7 +420,17 @@ fn try_admit_request(
             kind: hold.kind,
             text: hold.text,
         }),
-        Attempt::OverLimit { key, max, count } => Ok(AdmitOutcome::OverLimit { key, max, count }),
+        Attempt::OverLimit {
+            key,
+            max,
+            per,
+            count,
+        } => Ok(AdmitOutcome::OverLimit {
+            key,
+            max,
+            per,
+            count,
+        }),
     }
 }
 
@@ -419,9 +457,17 @@ fn admit_once_in(
     let has_reservations = run.has_reservations();
     match try_admit_in(host, config, &run) {
         Ok(Attempt::Admitted(admitted)) => Ok(AdmitOutcome::Admitted(admitted)),
-        Ok(Attempt::OverLimit { key, max, count }) => {
-            Ok(AdmitOutcome::OverLimit { key, max, count })
-        }
+        Ok(Attempt::OverLimit {
+            key,
+            max,
+            per,
+            count,
+        }) => Ok(AdmitOutcome::OverLimit {
+            key,
+            max,
+            per,
+            count,
+        }),
         Err(error @ ThrottleError::LaunchReservation(_)) => Err(error),
         _ if skip && !has_reservations => Ok(AdmitOutcome::Admitted(AdmittedStart::default())),
         Ok(Attempt::Held(hold)) => Err(ThrottleError::Held {
@@ -500,8 +546,18 @@ fn try_admit_in(host: &Arc<dyn Host>, config: &ThrottleConfig, run: &Run) -> Res
                 run.exclude_launch.as_ref(),
             )? {
                 launch_reservations::ReserveOutcome::Reserved(guard) => Some(guard),
-                launch_reservations::ReserveOutcome::OverLimit { key, max, count } => {
-                    return Ok(Attempt::OverLimit { key, max, count });
+                launch_reservations::ReserveOutcome::OverLimit {
+                    key,
+                    max,
+                    per,
+                    count,
+                } => {
+                    return Ok(Attempt::OverLimit {
+                        key,
+                        max,
+                        per,
+                        count,
+                    });
                 }
             }
         } else {

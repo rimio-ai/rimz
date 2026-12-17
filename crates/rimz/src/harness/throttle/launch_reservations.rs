@@ -3,6 +3,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +13,7 @@ use crate::disk::lock::{LockErr, WorkspaceLock};
 use crate::ids::{AgentSessionId, WorkspaceId};
 use crate::proc::ProcessLiveness;
 
-use super::{Host, Owner, SystemHost};
+use super::{Host, LabelLimit, Owner, SystemHost};
 
 const LAUNCH_RESERVATION_VERSION: u32 = 1;
 const DIR_MODE: u32 = 0o700;
@@ -188,13 +189,18 @@ impl LabelCensus {
 #[derive(Debug)]
 pub(super) enum ReserveOutcome {
     Reserved(LaunchReservationGuard),
-    OverLimit { key: String, max: u32, count: usize },
+    OverLimit {
+        key: String,
+        max: u32,
+        per: Option<Duration>,
+        count: usize,
+    },
 }
 
 pub(super) fn reserve_launch_seats_in(
     host: &Arc<dyn Host>,
     seats: &[LaunchReservationSeat],
-    limits: &[(String, u32)],
+    limits: &[LabelLimit],
     exclude_launch: Option<&AgentSessionId>,
 ) -> Result<ReserveOutcome, LaunchReservationErr> {
     let labeled = collect_labeled_seats(seats);
@@ -211,7 +217,7 @@ pub(super) fn reserve_launch_seats_locked_in(
     host: &Arc<dyn Host>,
     lock: &WorkspaceLock,
     seats: &[LaunchReservationSeat],
-    limits: &[(String, u32)],
+    limits: &[LabelLimit],
     exclude_launch: Option<&AgentSessionId>,
 ) -> Result<ReserveOutcome, LaunchReservationErr> {
     let labeled = collect_labeled_seats(seats);
@@ -386,9 +392,9 @@ fn reservation_suppressed_by_audit(
 fn check_limits_locked(
     host: &dyn Host,
     labeled: &[(AgentSessionId, WorkspaceId, Vec<String>)],
-    limits: &[(String, u32)],
+    limits: &[LabelLimit],
     exclude_launch: Option<&AgentSessionId>,
-) -> Option<(String, u32, usize)> {
+) -> Option<(String, u32, Option<Duration>, usize)> {
     if limits.is_empty() {
         return None;
     }
@@ -398,15 +404,24 @@ fn check_limits_locked(
             *launch_counts.entry(label.as_str()).or_insert(0) += 1;
         }
     }
-    let census = label_census_in(host, exclude_launch);
-    for (key, max) in limits {
-        let count = census.count(key);
-        let needed = launch_counts.get(key.as_str()).copied().unwrap_or(0);
+    let has_concurrent = limits.iter().any(|limit| limit.per.is_none());
+    let has_windowed = limits.iter().any(|limit| limit.per.is_some());
+    let census = has_concurrent.then(|| label_census_in(host, exclude_launch));
+    let windowed =
+        has_windowed.then(|| (host.now_ms(), super::launch_starts::launch_starts_in(host)));
+    for limit in limits {
+        let count = match limit.per {
+            None => census.as_ref().map_or(0, |census| census.count(&limit.key)),
+            Some(window) => windowed.as_ref().map_or(0, |(now_ms, starts)| {
+                starts.count(&limit.key, window, *now_ms)
+            }),
+        };
+        let needed = launch_counts.get(limit.key.as_str()).copied().unwrap_or(0);
         let total = u64::try_from(count)
             .unwrap_or(u64::MAX)
             .saturating_add(u64::try_from(needed).unwrap_or(u64::MAX));
-        if total > u64::from(*max) {
-            return Some((key.clone(), *max, count));
+        if total > u64::from(limit.max) {
+            return Some((limit.key.clone(), limit.max, limit.per, count));
         }
     }
     None
@@ -416,15 +431,20 @@ fn write_labeled_seats_locked(
     host: &Arc<dyn Host>,
     _lock: &WorkspaceLock,
     labeled: Vec<(AgentSessionId, WorkspaceId, Vec<String>)>,
-    limits: &[(String, u32)],
+    limits: &[LabelLimit],
     exclude_launch: Option<&AgentSessionId>,
 ) -> Result<ReserveOutcome, LaunchReservationErr> {
     let dir = host.launch_reservations_dir();
     sweep_reservations(host.as_ref(), &dir)?;
-    if let Some((key, max, count)) =
+    if let Some((key, max, per, count)) =
         check_limits_locked(host.as_ref(), &labeled, limits, exclude_launch)
     {
-        return Ok(ReserveOutcome::OverLimit { key, max, count });
+        return Ok(ReserveOutcome::OverLimit {
+            key,
+            max,
+            per,
+            count,
+        });
     }
     atomic::create_dir_all_mode(&dir, DIR_MODE).map_err(LaunchReservationErr::Write)?;
     let owner = host.owner();

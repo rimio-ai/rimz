@@ -49,6 +49,29 @@ pub struct LaunchStarts {
 }
 
 impl LaunchStarts {
+    #[cfg(test)]
+    pub(crate) fn from_entries(
+        pending: &[(&str, AgentSessionId)],
+        started: &[(&str, AgentSessionId, u64)],
+    ) -> Self {
+        let mut by_label: BTreeMap<String, LabelStarts> = BTreeMap::new();
+        for (label, seat_id) in pending {
+            by_label
+                .entry((*label).to_owned())
+                .or_default()
+                .pending
+                .push(seat_id.clone());
+        }
+        for (label, seat_id, started_ms) in started {
+            by_label
+                .entry((*label).to_owned())
+                .or_default()
+                .started
+                .push((seat_id.clone(), *started_ms));
+        }
+        Self { by_label }
+    }
+
     pub fn count(&self, label: &str, window: Duration, now_ms: u64) -> usize {
         let Some(entries) = self.by_label.get(label) else {
             return 0;

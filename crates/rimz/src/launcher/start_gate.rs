@@ -10,13 +10,14 @@ use super::middleware::{
 use super::{Interaction, Notice, Starter};
 use crate::agents::AgentState;
 use crate::config::{ThrottleConfig, WorktreeConfig};
-use crate::harness::middleware::{ChainError, PlanLimit, TraceOutcome};
+use crate::harness::middleware::{ChainError, LimitWindow, PlanLimit, TraceOutcome};
 use crate::harness::spec::AgentCell;
 use crate::harness::throttle::{
-    AdmitOutcome, AdmittedStart, LaunchReservationSeat, POLL_INTERVAL, StartRequest, ThrottleError,
-    admit_once, admit_reservations, try_admit,
+    AdmitOutcome, AdmittedStart, LabelLimit, LaunchReservationSeat, POLL_INTERVAL, StartRequest,
+    ThrottleError, admit_once, admit_reservations, try_admit,
 };
 use crate::ids::{AgentKind, AgentSessionId, HoldKind, WorkspaceId};
+use crate::utils::time::format_duration_compact;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StartClass {
@@ -159,6 +160,7 @@ pub(super) struct SeatLimit {
     pub(super) trace_index: Option<usize>,
     pub(super) key: String,
     pub(super) max: u32,
+    pub(super) per: Option<LimitWindow>,
     pub(super) file: PathBuf,
     pub(super) reason: Option<String>,
 }
@@ -175,17 +177,18 @@ pub(super) fn seat_limits_from_plan(
             trace_index,
             key: limit.key,
             max: limit.max,
+            per: limit.per,
             file: limit.file,
             reason: limit.reason,
         })
         .collect()
 }
 
-fn tightest_seat_limits(limits: &[SeatLimit]) -> BTreeMap<&str, &SeatLimit> {
-    let mut tightest: BTreeMap<&str, &SeatLimit> = BTreeMap::new();
+fn tightest_seat_limits(limits: &[SeatLimit]) -> BTreeMap<(&str, Option<LimitWindow>), &SeatLimit> {
+    let mut tightest: BTreeMap<(&str, Option<LimitWindow>), &SeatLimit> = BTreeMap::new();
     for limit in limits {
         tightest
-            .entry(limit.key.as_str())
+            .entry((limit.key.as_str(), limit.per))
             .and_modify(|existing| {
                 if limit.max < existing.max {
                     *existing = limit;
@@ -208,9 +211,9 @@ fn launch_label_counts<'a>(reservations: &'a [LaunchReservationSeat]) -> BTreeMa
 
 fn check_whole_launch_limits<'a>(
     needed_counts: &BTreeMap<&str, usize>,
-    tightest: &BTreeMap<&'a str, &'a SeatLimit>,
+    tightest: &BTreeMap<(&'a str, Option<LimitWindow>), &'a SeatLimit>,
 ) -> Option<(&'a SeatLimit, usize)> {
-    for (key, limit) in tightest {
+    for ((key, _), limit) in tightest {
         let needed = needed_counts.get(key).copied().unwrap_or(0);
         if u64::try_from(needed).unwrap_or(u64::MAX) > u64::from(limit.max) {
             return Some((*limit, needed));
@@ -220,18 +223,33 @@ fn check_whole_launch_limits<'a>(
 }
 
 fn check_whole_launch_capacity<'a>(
-    census: &crate::harness::throttle::LabelCensus,
+    census: Option<&crate::harness::throttle::LabelCensus>,
+    starts: Option<&crate::harness::throttle::LaunchStarts>,
+    attempt_ms: u64,
     needed_counts: &BTreeMap<&str, usize>,
-    tightest: &BTreeMap<&'a str, &'a SeatLimit>,
+    tightest: &BTreeMap<(&'a str, Option<LimitWindow>), &'a SeatLimit>,
 ) -> Option<(&'a SeatLimit, usize, usize)> {
-    for (key, limit) in tightest {
+    for ((key, per), limit) in tightest {
         let needed = needed_counts.get(key).copied().unwrap_or(0);
-        let running = census.count(key);
-        let total = u64::try_from(running)
+        let current = match per {
+            None => {
+                let Some(census) = census else {
+                    continue;
+                };
+                census.count(key)
+            }
+            Some(window) => {
+                let Some(starts) = starts else {
+                    continue;
+                };
+                starts.count(key, window.as_duration(), attempt_ms)
+            }
+        };
+        let total = u64::try_from(current)
             .unwrap_or(u64::MAX)
             .saturating_add(u64::try_from(needed).unwrap_or(u64::MAX));
         if total > u64::from(limit.max) {
-            return Some((*limit, running, needed));
+            return Some((*limit, current, needed));
         }
     }
     None
@@ -239,15 +257,18 @@ fn check_whole_launch_capacity<'a>(
 
 fn whole_launch_reject_detail(limit: &SeatLimit, needed: usize) -> (String, Vec<String>) {
     let seat_word = if needed == 1 { "seat" } else { "seats" };
+    let label_desc = match limit.per {
+        Some(window) => format!("`{}` (per {window})", limit.key),
+        None => format!("`{}`", limit.key),
+    };
     let reason = limit.reason.clone().unwrap_or_else(|| {
         format!(
-            "limit `{}` allows at most {}, but this launch needs {needed} {seat_word}",
-            limit.key, limit.max
+            "limit {label_desc} allows at most {}, but this launch needs {needed} {seat_word}",
+            limit.max
         )
     });
     let raise = format!(
-        "raise the `{}` limit in {} to at least {needed}",
-        limit.key,
+        "raise the {label_desc} limit in {} to at least {needed}",
         limit.file.display()
     );
     let fixes = vec![if limit.max == 0 {
@@ -295,11 +316,28 @@ fn traces_with_limit_reject(
     })
 }
 
-fn limit_hold_raw_reason(key: &str, max: u32, count: usize, needed: usize) -> String {
+fn limit_hold_key(key: &str, per: Option<Duration>) -> String {
+    match per {
+        Some(window) => format!("limit:{key}/{}", format_duration_compact(window)),
+        None => format!("limit:{key}"),
+    }
+}
+
+fn limit_hold_raw_reason(
+    key: &str,
+    max: u32,
+    per: Option<Duration>,
+    count: usize,
+    needed: usize,
+) -> String {
+    let scope = match per {
+        Some(window) => format!("started in {}", format_duration_compact(window)),
+        None => "running".to_owned(),
+    };
     if needed > 1 {
-        format!("limit `{key}` reached ({count}/{max} running, this launch needs {needed})")
+        format!("limit `{key}` reached ({count}/{max} {scope}, this launch needs {needed})")
     } else {
-        format!("limit `{key}` reached ({count}/{max} running)")
+        format!("limit `{key}` reached ({count}/{max} {scope})")
     }
 }
 
@@ -309,11 +347,12 @@ fn limit_hold_with_traces(
     count: usize,
     needed: usize,
 ) -> (String, String, Vec<SeatTraceEntry>) {
-    let hold_key = format!("limit:{}", limit.key);
+    let per = limit.per.map(LimitWindow::as_duration);
+    let hold_key = limit_hold_key(&limit.key, per);
     let raw_reason = limit
         .reason
         .clone()
-        .unwrap_or_else(|| limit_hold_raw_reason(&limit.key, limit.max, count, needed));
+        .unwrap_or_else(|| limit_hold_raw_reason(&limit.key, limit.max, per, count, needed));
     let reason = super::middleware::format_hold_reason(&limit.file, &limit.seat, &raw_reason);
     let hold_traces = rewrite_trace_outcome(traces, limit.trace_index, &limit.file, |stem| {
         TraceOutcome::Hold {
@@ -328,17 +367,20 @@ fn limit_hold_with_traces(
 
 fn stale_limit_hold_with_traces(
     traces: Vec<SeatTraceEntry>,
-    tightest: &BTreeMap<&str, &SeatLimit>,
+    tightest: &BTreeMap<(&str, Option<LimitWindow>), &SeatLimit>,
     needed_counts: &BTreeMap<&str, usize>,
     key: &str,
     max: u32,
+    per: Option<Duration>,
     count: usize,
 ) -> (String, String, Vec<SeatTraceEntry>) {
     let needed = needed_counts.get(key).copied().unwrap_or(1);
-    let Some(limit) = tightest.get(key).copied() else {
+    let Some(&limit) = tightest.iter().find_map(|((entry_key, window), limit)| {
+        (*entry_key == key && window.map(LimitWindow::as_duration) == per).then_some(limit)
+    }) else {
         return (
-            limit_hold_raw_reason(key, max, count, needed),
-            format!("limit:{key}"),
+            limit_hold_raw_reason(key, max, per, count, needed),
+            limit_hold_key(key, per),
             traces,
         );
     };
@@ -358,6 +400,7 @@ pub(super) enum AttemptStep<T> {
         limits: Vec<SeatLimit>,
         exclude_launch: Option<AgentSessionId>,
         census: Option<crate::harness::throttle::LabelCensus>,
+        starts: Option<crate::harness::throttle::LaunchStarts>,
         headroom_hold: Option<super::workflow_host::HeadroomHold>,
         traces: Vec<SeatTraceEntry>,
     },
@@ -436,15 +479,23 @@ enum AdmissionCall<'a> {
     },
     ReserveOnly {
         reservations: &'a [LaunchReservationSeat],
-        limits: &'a [(String, u32)],
+        limits: &'a [LabelLimit],
         exclude_launch: Option<&'a AgentSessionId>,
     },
 }
 
 enum AdmissionResult {
     Admitted(AdmittedStart),
-    Held { kind: HoldKind, text: String },
-    OverLimit { key: String, max: u32, count: usize },
+    Held {
+        kind: HoldKind,
+        text: String,
+    },
+    OverLimit {
+        key: String,
+        max: u32,
+        per: Option<Duration>,
+        count: usize,
+    },
 }
 
 impl From<AdmitOutcome> for AdmissionResult {
@@ -452,7 +503,17 @@ impl From<AdmitOutcome> for AdmissionResult {
         match outcome {
             AdmitOutcome::Admitted(admitted) => Self::Admitted(admitted),
             AdmitOutcome::Held { kind, text } => Self::Held { kind, text },
-            AdmitOutcome::OverLimit { key, max, count } => Self::OverLimit { key, max, count },
+            AdmitOutcome::OverLimit {
+                key,
+                max,
+                per,
+                count,
+            } => Self::OverLimit {
+                key,
+                max,
+                per,
+                count,
+            },
         }
     }
 }
@@ -632,6 +693,7 @@ fn run_attempts_with<T>(
                 limits,
                 exclude_launch,
                 census,
+                starts,
                 headroom_hold,
                 traces,
             }) => {
@@ -669,9 +731,14 @@ fn run_attempts_with<T>(
                     }
                     return Err(hold.into());
                 }
-                if let Some(census) = census.as_ref()
-                    && let Some((limit, count, needed)) =
-                        check_whole_launch_capacity(census, &needed_counts, &tightest)
+                if (census.is_some() || starts.is_some())
+                    && let Some((limit, count, needed)) = check_whole_launch_capacity(
+                        census.as_ref(),
+                        starts.as_ref(),
+                        attempt_ms,
+                        &needed_counts,
+                        &tightest,
+                    )
                 {
                     let (reason, hold_key, hold_traces) =
                         limit_hold_with_traces(traces, limit, count, needed);
@@ -692,9 +759,13 @@ fn run_attempts_with<T>(
                         }
                         return Err(held.clone().into_timeout(wait));
                     }
-                    let throttle_limits: Vec<(String, u32)> = tightest
+                    let throttle_limits: Vec<LabelLimit> = tightest
                         .iter()
-                        .map(|(key, limit)| ((*key).to_owned(), limit.max))
+                        .map(|((key, _), limit)| LabelLimit {
+                            key: (*key).to_owned(),
+                            max: limit.max,
+                            per: limit.per.map(LimitWindow::as_duration),
+                        })
                         .collect();
                     let request = admission
                         .as_ref()
@@ -746,7 +817,12 @@ fn run_attempts_with<T>(
                         Err(err) => {
                             return Err(err.into());
                         }
-                        Ok(AdmissionResult::OverLimit { key, max, count }) => {
+                        Ok(AdmissionResult::OverLimit {
+                            key,
+                            max,
+                            per,
+                            count,
+                        }) => {
                             let now = clock.now_ms();
                             if stale_retries < MAX_STALE_RETRIES
                                 && (class == StartClass::WorkflowStep || now < deadline_ms)
@@ -761,6 +837,7 @@ fn run_attempts_with<T>(
                                 &needed_counts,
                                 &key,
                                 max,
+                                per,
                                 count,
                             );
                             middleware_hold(

@@ -361,6 +361,7 @@ pub(super) struct AttemptFactMemo {
     readings: BTreeMap<ReadingMemoKey, Option<String>>,
     ci_source: Option<crate::harness::when::CiSource>,
     label_census: Option<crate::harness::throttle::LabelCensus>,
+    launch_starts: Option<crate::harness::throttle::LaunchStarts>,
     accepted_labels: BTreeMap<String, usize>,
 }
 
@@ -379,6 +380,10 @@ impl AttemptFactMemo {
     pub(super) fn take_label_census(&mut self) -> Option<crate::harness::throttle::LabelCensus> {
         self.label_census.take()
     }
+
+    pub(super) fn take_launch_starts(&mut self) -> Option<crate::harness::throttle::LaunchStarts> {
+        self.launch_starts.take()
+    }
 }
 
 trait MachineHost {
@@ -393,6 +398,9 @@ trait MachineHost {
         _exclude_launch: Option<&crate::ids::AgentSessionId>,
     ) -> crate::harness::throttle::LabelCensus {
         crate::harness::throttle::LabelCensus::default()
+    }
+    fn launch_starts(&self) -> crate::harness::throttle::LaunchStarts {
+        crate::harness::throttle::LaunchStarts::default()
     }
 }
 
@@ -427,7 +435,18 @@ impl MachineHost for SystemMachineHost {
     ) -> crate::harness::throttle::LabelCensus {
         crate::harness::throttle::label_census(exclude_launch)
     }
+
+    fn launch_starts(&self) -> crate::harness::throttle::LaunchStarts {
+        crate::harness::throttle::launch_starts()
+    }
 }
+
+const _: () = assert!(
+    crate::harness::middleware::LimitWindow::MAX.as_secs()
+        == crate::harness::throttle::LAUNCH_START_RETENTION.as_secs()
+        && crate::harness::middleware::LimitWindow::MAX.subsec_nanos()
+            == crate::harness::throttle::LAUNCH_START_RETENTION.subsec_nanos()
+);
 
 const PROPERTY_FACTS: &[&str] = &["accounts", "agents", "machine"];
 
@@ -787,29 +806,59 @@ impl FactReader for LaunchFactReader<'_> {
                 provider,
                 account,
             } => self.read_reading(key, provider.as_deref(), account.as_deref()),
-            FactKey::Count { key } => {
-                let count = self.read_count(key)?;
+            FactKey::Count { key, per } => {
+                let parsed_per = per
+                    .as_deref()
+                    .map(crate::harness::middleware::LimitWindow::parse)
+                    .transpose()?;
+                let count = self.read_count(key, parsed_per)?;
                 Ok((
-                    FactKey::Count { key: key.clone() },
+                    FactKey::Count {
+                        key: key.clone(),
+                        per: parsed_per.map(crate::harness::middleware::LimitWindow::canonical),
+                    },
                     Value::from(count.total()),
                 ))
             }
         }
     }
 
-    fn read_count(&mut self, raw_key: &str) -> std::result::Result<LabelCount, String> {
+    fn read_count(
+        &mut self,
+        raw_key: &str,
+        per: Option<crate::harness::middleware::LimitWindow>,
+    ) -> std::result::Result<LabelCount, String> {
         crate::harness::middleware::validate_label_key(raw_key)?;
-        let external = if let Some(overridden) = self
-            .overrides
-            .and_then(|overrides| overrides.lookup_count(raw_key))
-        {
-            overridden
-        } else {
-            let mut memo = self.memo.borrow_mut();
-            let census = memo
-                .label_census
-                .get_or_insert_with(|| self.machine_host.label_census(self.exclude_launch));
-            census.count(raw_key)
+        let external = match per {
+            None => {
+                if let Some(overridden) = self
+                    .overrides
+                    .and_then(|overrides| overrides.lookup_count(raw_key))
+                {
+                    overridden
+                } else {
+                    let mut memo = self.memo.borrow_mut();
+                    let census = memo
+                        .label_census
+                        .get_or_insert_with(|| self.machine_host.label_census(self.exclude_launch));
+                    census.count(raw_key)
+                }
+            }
+            Some(window) => {
+                if let Some(overridden) = self
+                    .overrides
+                    .and_then(|overrides| overrides.lookup_starts(raw_key, window))
+                {
+                    overridden
+                } else {
+                    let now_ms = u64::try_from(self.now.as_millisecond()).unwrap_or(0);
+                    let mut memo = self.memo.borrow_mut();
+                    let starts = memo
+                        .launch_starts
+                        .get_or_insert_with(|| self.machine_host.launch_starts());
+                    starts.count(raw_key, window.as_duration(), now_ms)
+                }
+            }
         };
         let earlier_seats = self.memo.borrow().accepted_label_count(raw_key);
         Ok(LabelCount {
@@ -825,7 +874,7 @@ impl FactReader for LaunchFactReader<'_> {
 
 const VALID_CONTEXT_KEYS: &[&str] = &[
     "origin", "loop", "workflow", "caller", "launch", "seat", "now", "accounts", "agents",
-    "machine", "reading", "counts",
+    "machine", "reading", "counts", "starts",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -840,6 +889,7 @@ pub(super) struct ContextOverride {
     properties: BTreeMap<String, Value>,
     readings: BTreeMap<String, ReadingOverride>,
     counts: BTreeMap<String, usize>,
+    starts: BTreeMap<String, BTreeMap<crate::harness::middleware::LimitWindow, usize>>,
     now: Option<jiff::Timestamp>,
 }
 
@@ -849,6 +899,7 @@ impl ContextOverride {
         let mut properties = BTreeMap::new();
         let mut readings = BTreeMap::new();
         let mut counts = BTreeMap::new();
+        let mut starts = BTreeMap::new();
         let mut now = None;
         for (key, value) in map {
             if !VALID_CONTEXT_KEYS.contains(&key.as_str()) {
@@ -938,6 +989,45 @@ impl ContextOverride {
                         counts.insert(raw_key.clone(), count);
                     }
                 }
+                "starts" => {
+                    let obj = value
+                        .as_object()
+                        .ok_or_else(|| "context `starts` must be a JSON object".to_owned())?;
+                    for (raw_key, raw_windows) in obj {
+                        crate::harness::middleware::validate_label_key(raw_key).map_err(|err| {
+                            format!("invalid context starts key `{raw_key}`: {err}")
+                        })?;
+                        let windows_obj = raw_windows.as_object().ok_or_else(|| {
+                            format!(
+                                "context starts `{raw_key}` must be a JSON object mapping windows to counts"
+                            )
+                        })?;
+                        let mut parsed_windows = BTreeMap::new();
+                        for (raw_window, raw_count) in windows_obj {
+                            let window = crate::harness::middleware::LimitWindow::parse(raw_window)
+                                .map_err(|err| {
+                                    format!(
+                                        "invalid window `{raw_window}` in context starts `{raw_key}`: {err}"
+                                    )
+                                })?;
+                            if parsed_windows.contains_key(&window) {
+                                return Err(format!(
+                                    "duplicate window `{window}` in context starts `{raw_key}`"
+                                ));
+                            }
+                            let count = raw_count
+                                .as_u64()
+                                .and_then(|value| usize::try_from(value).ok())
+                                .ok_or_else(|| {
+                                    format!(
+                                        "context starts `{raw_key}` window `{raw_window}` must be a non-negative integer"
+                                    )
+                                })?;
+                            parsed_windows.insert(window, count);
+                        }
+                        starts.insert(raw_key.clone(), parsed_windows);
+                    }
+                }
                 name if PROPERTY_FACTS.contains(&name) => {
                     properties.insert(key.clone(), value.clone());
                 }
@@ -951,12 +1041,21 @@ impl ContextOverride {
             properties,
             readings,
             counts,
+            starts,
             now,
         })
     }
 
     pub(super) fn now(&self) -> Option<jiff::Timestamp> {
         self.now
+    }
+
+    pub(super) fn lookup_starts(
+        &self,
+        key: &str,
+        per: crate::harness::middleware::LimitWindow,
+    ) -> Option<usize> {
+        self.starts.get(key)?.get(&per).copied()
     }
 
     fn apply_eager(&self, base: Value) -> Value {
@@ -1085,6 +1184,10 @@ impl<'f> LaunchCtxInput<'f> {
 
     pub(super) fn take_label_census(&self) -> Option<crate::harness::throttle::LabelCensus> {
         self.fact_memo.borrow_mut().take_label_census()
+    }
+
+    pub(super) fn take_launch_starts(&self) -> Option<crate::harness::throttle::LaunchStarts> {
+        self.fact_memo.borrow_mut().take_launch_starts()
     }
 }
 

@@ -298,16 +298,23 @@ pub(super) fn run_off_kernel_chain<T>(
                     value,
                     reservations,
                     limits,
-                } => Ok(AttemptStep::Ready {
-                    value,
-                    admission: None,
-                    reservations,
-                    limits,
-                    exclude_launch: start.exclude_launch.cloned(),
-                    census: attempt.fact_memo.borrow_mut().take_label_census(),
-                    headroom_hold: None,
-                    traces: attempt.take_traces(),
-                }),
+                } => {
+                    let (census, starts) = {
+                        let mut memo = attempt.fact_memo.borrow_mut();
+                        (memo.take_label_census(), memo.take_launch_starts())
+                    };
+                    Ok(AttemptStep::Ready {
+                        value,
+                        admission: None,
+                        reservations,
+                        limits,
+                        exclude_launch: start.exclude_launch.cloned(),
+                        census,
+                        starts,
+                        headroom_hold: None,
+                        traces: attempt.take_traces(),
+                    })
+                }
                 OffKernelOutcome::Hold { reason, key } => Ok(AttemptStep::Hold {
                     reason,
                     key,

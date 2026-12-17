@@ -517,6 +517,9 @@ pub(super) fn prepare(
                 let census = ctx_input
                     .as_ref()
                     .and_then(|input| input.take_label_census());
+                let starts = ctx_input
+                    .as_ref()
+                    .and_then(|input| input.take_launch_starts());
                 drop(ctx_input);
                 let mut pass = match pass_outcome.map_err(|err| {
                     start_gate::AttemptError::with_traces(
@@ -604,6 +607,7 @@ pub(super) fn prepare(
                             limits,
                             exclude_launch: None,
                             census,
+                            starts,
                             headroom_hold,
                             traces,
                         })
@@ -863,6 +867,9 @@ pub(super) fn prepare(
                 let census = ctx_input
                     .as_ref()
                     .and_then(|input| input.take_label_census());
+                let starts = ctx_input
+                    .as_ref()
+                    .and_then(|input| input.take_launch_starts());
                 drop(builder);
                 drop(ctx_input);
                 let seat_traces: Vec<middleware::SeatTraceEntry> = report
@@ -973,6 +980,7 @@ pub(super) fn prepare(
                             limits: start_gate::seat_limits_from_plan(&label, trace_index, limits),
                             exclude_launch: None,
                             census,
+                            starts,
                             headroom_hold,
                             traces: seat_traces,
                         })

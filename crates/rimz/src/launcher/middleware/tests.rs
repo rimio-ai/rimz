@@ -3832,6 +3832,20 @@ fn explain_layout_launch_runs_chain_with_context_overrides_and_writes_nothing() 
                 "#,
             )
             .unwrap();
+            std::fs::write(
+                mw_dir.join("starts_branch.js"),
+                r#"
+                export default function (req, ctx, next) {
+                    const heavyHour = ctx.count("heavy", { per: "1h" });
+                    log(`heavyHour=${heavyHour}`);
+                    if (heavyHour === 1) {
+                        return next({ ...req, model: "haiku" });
+                    }
+                    return next({ ...req, model: "sonnet" });
+                }
+                "#,
+            )
+            .unwrap();
             let explain_reservations = env.rimz_home.join("launch-reservations");
             std::fs::create_dir_all(&explain_reservations).unwrap();
             std::fs::write(
@@ -4274,9 +4288,11 @@ fn explain_layout_launch_runs_chain_with_context_overrides_and_writes_nothing() 
                     vec![
                         FactKey::Count {
                             key: "heavy".to_owned(),
+                            per: None,
                         },
                         FactKey::Count {
                             key: "live-only".to_owned(),
+                            per: None,
                         },
                     ]
                 );
@@ -4338,6 +4354,45 @@ fn explain_layout_launch_runs_chain_with_context_overrides_and_writes_nothing() 
                     bad_counts_err,
                     ExplainLaunchError::InvalidContext(_)
                 ));
+
+                let starts_machine = load_machine(&["starts_branch"]);
+                let starts_live = explain_layout_launch(ExplainLaunchRequest {
+                    workspace: &workspace,
+                    runtime: &runtime,
+                    state: &state,
+                    snapshot: None,
+                    machine: &starts_machine,
+                    effective: &effective,
+                    seat: &base_seat,
+                    knobs: &knobs,
+                    scope: ProfileScope::Agents,
+                    budget: None,
+                    lane: None,
+                    embedded: EmbeddedAdmission::Inspect,
+                    agents: &[],
+                    context: None,
+                    now,
+                })
+                .expect("live windowed count explain must succeed");
+                assert_eq!(
+                    starts_live
+                        .layout
+                        .agent_cells()
+                        .next()
+                        .unwrap()
+                        .launch
+                        .model
+                        .as_deref(),
+                    Some("haiku")
+                );
+                let starts_live_trace = starts_live.trace.expect("trace present");
+                assert_eq!(
+                    starts_live_trace.facts,
+                    vec![FactKey::Count {
+                        key: "heavy".to_owned(),
+                        per: Some("1h".to_owned()),
+                    }]
+                );
 
                 let after = crate::testkit::read_only::snapshot_tree(&roots);
                 assert_eq!(before, after, "explain_layout_launch must write nothing");
@@ -4691,6 +4746,7 @@ fn machine_log_caps_trace_limits_at_32_and_sheds_them_over_64kib() {
         .map(|idx| TraceLimit {
             key: format!("lim-{idx:02}"),
             max: idx + 1,
+            per: (idx % 2 == 1).then(|| "1h".to_owned()),
         })
         .collect();
     let logged_many = EvalTrace {
@@ -4759,6 +4815,7 @@ fn machine_log_caps_trace_limits_at_32_and_sheds_them_over_64kib() {
                         .map(|idx| TraceLimit {
                             key: format!("shed-{idx:02}-{}", "x".repeat(110)),
                             max: 2,
+                            per: Some("1h".to_owned()),
                         })
                         .collect(),
                 }),
@@ -4838,7 +4895,7 @@ fn launch_fact_reader_splits_external_and_earlier_seats_for_limit_and_overrides(
             counts: BTreeMap::from([("heavy".to_owned(), 2usize)]),
         });
     assert_eq!(
-        reader.read_count("heavy").unwrap(),
+        reader.read_count("heavy", None).unwrap(),
         LabelCount {
             external: 2,
             earlier_seats: 1,
@@ -4847,6 +4904,7 @@ fn launch_fact_reader_splits_external_and_earlier_seats_for_limit_and_overrides(
     let (_, sum) = reader
         .read(&FactKey::Count {
             key: "heavy".to_owned(),
+            per: None,
         })
         .unwrap();
     assert_eq!(sum, json!(3));
@@ -4860,7 +4918,7 @@ fn launch_fact_reader_splits_external_and_earlier_seats_for_limit_and_overrides(
         })
         .with_overrides(Some(&overrides));
     assert_eq!(
-        overridden_reader.read_count("heavy").unwrap(),
+        overridden_reader.read_count("heavy", None).unwrap(),
         LabelCount {
             external: 0,
             earlier_seats: 1,
@@ -4869,7 +4927,264 @@ fn launch_fact_reader_splits_external_and_earlier_seats_for_limit_and_overrides(
     let (_, overridden_sum) = overridden_reader
         .read(&FactKey::Count {
             key: "heavy".to_owned(),
+            per: None,
         })
         .unwrap();
     assert_eq!(overridden_sum, json!(1));
+}
+
+#[test]
+fn context_override_parses_starts_canonicalizes_and_refuses_duplicates_and_bad_windows() {
+    use crate::harness::middleware::LimitWindow;
+
+    let valid: serde_json::Map<String, Value> =
+        serde_json::from_str(r#"{"starts":{"heavy":{"60m":3,"24h":10}}}"#).unwrap();
+    let parsed = ContextOverride::parse(&valid).expect("valid starts must parse");
+    let one_hour = LimitWindow::parse("1h").unwrap();
+    let one_day = LimitWindow::parse("1d").unwrap();
+    assert_eq!(parsed.lookup_starts("heavy", one_hour), Some(3));
+    assert_eq!(parsed.lookup_starts("heavy", one_day), Some(10));
+    assert_eq!(
+        parsed.lookup_starts("heavy", LimitWindow::parse("5m").unwrap()),
+        None
+    );
+
+    let unknown: serde_json::Map<String, Value> = serde_json::from_str(r#"{"bogus":1}"#).unwrap();
+    let unknown_err = ContextOverride::parse(&unknown).unwrap_err();
+    assert!(
+        unknown_err.contains("starts"),
+        "unknown context key error must list `starts`: {unknown_err}"
+    );
+
+    for (case, raw, expected_sub) in [
+        ("non-object starts", r#"{"starts":1}"#, "object"),
+        ("empty label", r#"{"starts":{"":{"1h":1}}}"#, "starts"),
+        (
+            "non-object window map",
+            r#"{"starts":{"heavy":2}}"#,
+            "object",
+        ),
+        ("zero window", r#"{"starts":{"heavy":{"0s":1}}}"#, "1s"),
+        (
+            "over 30d window",
+            r#"{"starts":{"heavy":{"31d":1}}}"#,
+            "30d",
+        ),
+        ("malformed window", r#"{"starts":{"heavy":{"1w":1}}}"#, "1s"),
+        (
+            "duplicate canonical",
+            r#"{"starts":{"heavy":{"60m":1,"1h":2}}}"#,
+            "1h",
+        ),
+        (
+            "negative count",
+            r#"{"starts":{"heavy":{"1h":-1}}}"#,
+            "non-negative",
+        ),
+        (
+            "float count",
+            r#"{"starts":{"heavy":{"1h":1.5}}}"#,
+            "non-negative",
+        ),
+        (
+            "string count",
+            r#"{"starts":{"heavy":{"1h":"2"}}}"#,
+            "non-negative",
+        ),
+    ] {
+        let doc: serde_json::Map<String, Value> = serde_json::from_str(raw).unwrap();
+        let err = ContextOverride::parse(&doc).expect_err(&format!("{case} must be refused"));
+        assert!(
+            err.contains(expected_sub),
+            "{case}: expected {expected_sub:?} in {err}"
+        );
+    }
+}
+
+#[test]
+fn launch_fact_reader_memoizes_launch_starts_once_respects_ctx_now_and_adds_earlier_seats() {
+    use crate::harness::middleware::LimitWindow;
+    use crate::harness::throttle::LaunchStarts;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingStartsHost {
+        census_reads: Rc<AtomicUsize>,
+        starts_reads: Rc<AtomicUsize>,
+        starts: LaunchStarts,
+    }
+
+    impl MachineHost for CountingStartsHost {
+        fn pressure(
+            &self,
+            _resource: crate::proc::pressure::Resource,
+        ) -> Option<crate::proc::pressure::Pressure> {
+            None
+        }
+
+        fn memory_available_bytes(&self) -> Option<u64> {
+            None
+        }
+
+        fn disk_free_bytes(&self, _checkout: &Path) -> Option<u64> {
+            None
+        }
+
+        fn label_census(
+            &self,
+            _exclude_launch: Option<&crate::ids::AgentSessionId>,
+        ) -> crate::harness::throttle::LabelCensus {
+            self.census_reads.fetch_add(1, Ordering::SeqCst);
+            crate::harness::throttle::LabelCensus::from_counts(BTreeMap::from([(
+                "heavy".to_owned(),
+                1usize,
+            )]))
+        }
+
+        fn launch_starts(&self) -> LaunchStarts {
+            self.starts_reads.fetch_add(1, Ordering::SeqCst);
+            self.starts.clone()
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("repo");
+    std::fs::create_dir_all(&project_root).unwrap();
+    let workspace = dir_workspace(&project_root);
+    let state = crate::StatePaths::for_project_root_under(&project_root, dir.path()).unwrap();
+    let runtime = crate::RuntimePaths::for_state_under(&state, dir.path());
+    let machine = MachineConfig::default();
+    let base_ms: i64 = 2_000_000_000_000;
+    let now = jiff::Timestamp::from_millisecond(base_ms).unwrap();
+    let scope = LaunchFactScope {
+        runtime: &runtime,
+        state: &state,
+        workspace: &workspace,
+        machine: &machine,
+    };
+
+    let census_reads = Rc::new(AtomicUsize::new(0));
+    let starts_reads = Rc::new(AtomicUsize::new(0));
+    let starts = LaunchStarts::from_entries(
+        &[("heavy", crate::ids::AgentSessionId::from("pending-1"))],
+        &[
+            (
+                "heavy",
+                crate::ids::AgentSessionId::from("recent-1"),
+                (base_ms - 1_800_000) as u64,
+            ),
+            (
+                "heavy",
+                crate::ids::AgentSessionId::from("old-1"),
+                (base_ms - 7_200_000) as u64,
+            ),
+        ],
+    );
+    let memo = Rc::new(RefCell::new(AttemptFactMemo::default()));
+    memo.borrow_mut()
+        .record_accepted_labels(&["heavy".to_owned()].into_iter().collect());
+
+    let mut reader = LaunchFactReader::new(scope, project_root.clone(), now, Rc::clone(&memo))
+        .with_machine_host(CountingStartsHost {
+            census_reads: Rc::clone(&census_reads),
+            starts_reads: Rc::clone(&starts_reads),
+            starts: starts.clone(),
+        });
+
+    assert_eq!(
+        reader.read_count("heavy", None).unwrap(),
+        LabelCount {
+            external: 1,
+            earlier_seats: 1,
+        }
+    );
+    assert_eq!(census_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        starts_reads.load(Ordering::SeqCst),
+        0,
+        "concurrent count must not read launch_starts"
+    );
+
+    let one_hour = LimitWindow::parse("1h").unwrap();
+    let one_day = LimitWindow::parse("1d").unwrap();
+    assert_eq!(
+        reader.read_count("heavy", Some(one_hour)).unwrap(),
+        LabelCount {
+            external: 2,
+            earlier_seats: 1,
+        },
+        "1h window counts pending-1 + recent-1 (not old-1)"
+    );
+    assert_eq!(
+        reader.read_count("heavy", Some(one_day)).unwrap(),
+        LabelCount {
+            external: 3,
+            earlier_seats: 1,
+        },
+        "1d window counts pending-1 + recent-1 + old-1"
+    );
+    assert_eq!(
+        starts_reads.load(Ordering::SeqCst),
+        1,
+        "launch_starts must be read at most once per attempt across windows"
+    );
+    let (_, sum_1h) = reader
+        .read(&FactKey::Count {
+            key: "heavy".to_owned(),
+            per: Some("1h".to_owned()),
+        })
+        .unwrap();
+    assert_eq!(sum_1h, json!(3));
+
+    let later_memo = Rc::new(RefCell::new(AttemptFactMemo::default()));
+    let later_now = jiff::Timestamp::from_millisecond(base_ms + 3_600_000).unwrap();
+    let mut later_reader = LaunchFactReader::new(
+        scope,
+        project_root.clone(),
+        later_now,
+        Rc::clone(&later_memo),
+    )
+    .with_machine_host(CountingStartsHost {
+        census_reads: Rc::clone(&census_reads),
+        starts_reads: Rc::clone(&starts_reads),
+        starts: starts.clone(),
+    });
+    assert_eq!(
+        later_reader.read_count("heavy", Some(one_hour)).unwrap(),
+        LabelCount {
+            external: 1,
+            earlier_seats: 0,
+        },
+        "advancing ctx.now by 1h drops recent-1 from 1h window, leaving only pending-1"
+    );
+
+    let override_doc: serde_json::Map<String, Value> =
+        serde_json::from_str(r#"{"starts":{"heavy":{"60m":5}}}"#).unwrap();
+    let overrides = ContextOverride::parse(&override_doc).unwrap();
+    let override_starts_reads = Rc::new(AtomicUsize::new(0));
+    let override_memo = Rc::new(RefCell::new(AttemptFactMemo::default()));
+    override_memo
+        .borrow_mut()
+        .record_accepted_labels(&["heavy".to_owned()].into_iter().collect());
+    let mut overridden_reader =
+        LaunchFactReader::new(scope, project_root, now, Rc::clone(&override_memo))
+            .with_machine_host(CountingStartsHost {
+                census_reads: Rc::clone(&census_reads),
+                starts_reads: Rc::clone(&override_starts_reads),
+                starts,
+            })
+            .with_overrides(Some(&overrides));
+    assert_eq!(
+        overridden_reader
+            .read_count("heavy", Some(one_hour))
+            .unwrap(),
+        LabelCount {
+            external: 5,
+            earlier_seats: 1,
+        }
+    );
+    assert_eq!(
+        override_starts_reads.load(Ordering::SeqCst),
+        0,
+        "starts override for key+window must not read live launch_starts"
+    );
 }
