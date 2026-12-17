@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands   ? Keys                                                    rimz-7552
+ fail█                                                                                            1
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+▶! @fail-agent     claude  run failing build         54m  │ @fail-agent · claude
+                                                          │ ! failed 54m ago
+                                                          │   run failing build
+                                                          │ ───────────────────────────────────────
+                                                          │ run failing build
+                                                          │ ───────────────────────────────────────
+                                                          │   where   #lane-fail · branch lane-fail
+                                                          │   model   Sonnet 4.6 · xhigh
+                                                          │   active  54m ago
+                                                          │   started 55m ago
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+ Alt+p, then  / Agents   p Commands   ? Keys
+ $ rimz pane focus @fail-agent#lane-fail                                                 esc cancel

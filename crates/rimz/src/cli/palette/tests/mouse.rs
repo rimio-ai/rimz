@@ -2644,7 +2644,7 @@ fn click_guard_arms_across_all_eight_non_input_triggers() {
     assert!(
         matches!(
             cat_state.finish_catalog_load(Arc::clone(&cache), Arc::clone(&keys), stale_gen),
-            CatalogLoadApply::StaleKeymap(_)
+            CatalogLoadApply::StaleKeymap
         ),
         "stale keymap result returns StaleKeymap for retry"
     );
@@ -4971,6 +4971,377 @@ fn tab_select_queued_while_busy_is_discarded_when_busy_ends() {
         &|state| {
             let _ = state.handle_event(Event::Resize(100, 30), 10, Some(t0));
         },
+    );
+}
+
+const RIMZ_KEYMAP: &str = "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n";
+const TMUX_KEYMAP: &str = "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"tmux\"\n";
+
+fn with_room_keys(mut state: PaletteState, config: &str) -> PaletteState {
+    let machine: MachineConfig = toml::from_str(config).expect("room keymap config");
+    state.with_keys_data(KeysData::from_machine(&machine));
+    state
+}
+
+fn press_at(
+    state: &mut PaletteState,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+    now: Option<Instant>,
+) -> Option<KeyOutcome> {
+    state.handle_event(
+        Event::Key(ratatui::crossterm::event::KeyEvent::new(code, modifiers)),
+        10,
+        now,
+    )
+}
+
+fn press(state: &mut PaletteState, code: KeyCode, modifiers: KeyModifiers) -> Option<KeyOutcome> {
+    press_at(state, code, modifiers, None)
+}
+
+fn type_keys(state: &mut PaletteState, text: &str) {
+    for ch in text.chars() {
+        press(state, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+}
+
+fn notice_and_footer(state: &mut PaletteState, width: u16, height: u16) -> (String, String) {
+    let text = fixtures::buffer_text(&fixtures::render_state_buffer(state, width, height, true));
+    let rows: Vec<&str> = text.lines().collect();
+    (
+        rows[rows.len() - 2].to_owned(),
+        rows[rows.len() - 1].to_owned(),
+    )
+}
+
+fn agents_fail(config: &str) -> PaletteState {
+    let mut state = with_room_keys(fixture_state("agents.inbox-shared-role"), config);
+    type_keys(&mut state, "fail");
+    state
+}
+
+#[test]
+fn room_palette_chords_switch_tabs_keeping_memory() {
+    let mut state = agents_fail(RIMZ_KEYMAP);
+    let selected = state.selected;
+    assert_eq!(
+        press(&mut state, KeyCode::Char('/'), KeyModifiers::ALT),
+        None,
+        "the current tab's chord is a no-op"
+    );
+    assert_eq!((state.mode(), state.query.as_str()), (Mode::Cards, "fail"));
+
+    assert_eq!(
+        press(
+            &mut state,
+            KeyCode::Char('P'),
+            KeyModifiers::ALT | KeyModifiers::SHIFT
+        ),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.mode(), Mode::Commands);
+    assert_eq!(
+        press(&mut state, KeyCode::Char('n'), KeyModifiers::ALT),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.mode(), Mode::New);
+    assert_eq!(
+        press(&mut state, KeyCode::Char('/'), KeyModifiers::ALT),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        (state.mode(), state.query.as_str(), state.selected),
+        (Mode::Cards, "fail", selected),
+        "Agents comes back as it was left"
+    );
+}
+
+#[test]
+fn room_prefix_then_key_switches_tabs_and_lists_the_tab_keys() {
+    let mut state = agents_fail(RIMZ_KEYMAP);
+    assert_eq!(
+        press(&mut state, KeyCode::Char('p'), KeyModifiers::ALT),
+        Some(KeyOutcome::Continue)
+    );
+    let (notice, footer) = notice_and_footer(&mut state, 100, 30);
+    assert_eq!(notice, " Alt+p, then  / Agents   p Commands   ? Keys");
+    assert!(
+        footer.starts_with(" $ rimz pane focus @fail-agent") && footer.ends_with("  esc cancel"),
+        "prefix footer keeps the command and offers only esc cancel: {footer:?}"
+    );
+    assert_eq!(
+        press(&mut state, KeyCode::Char('?'), KeyModifiers::NONE),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.mode(), Mode::Keys);
+    press(&mut state, KeyCode::Char('/'), KeyModifiers::ALT);
+    assert_eq!((state.mode(), state.query.as_str()), (Mode::Cards, "fail"));
+
+    press(&mut state, KeyCode::Char('p'), KeyModifiers::ALT);
+    press(&mut state, KeyCode::Char('p'), KeyModifiers::ALT);
+    assert_eq!(
+        state.mode(),
+        Mode::Commands,
+        "the prefix chord again acts as the prefix table says"
+    );
+
+    let mut tmux = agents_fail(TMUX_KEYMAP);
+    assert_eq!(
+        press(&mut tmux, KeyCode::Char('b'), KeyModifiers::CONTROL),
+        Some(KeyOutcome::Continue)
+    );
+    let (notice, footer) = notice_and_footer(&mut tmux, 60, 16);
+    assert_eq!(notice, " Ctrl+b, then  w Agents  N New  : Commands  ? Keys");
+    assert!(footer.ends_with("  esc cancel"), "{footer:?}");
+    press(&mut tmux, KeyCode::Char('?'), KeyModifiers::NONE);
+    assert_eq!(tmux.mode(), Mode::Keys);
+    press(&mut tmux, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    press(&mut tmux, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert_eq!((tmux.mode(), tmux.query.as_str()), (Mode::Cards, "fail"));
+}
+
+#[test]
+fn room_keys_the_palette_does_not_act_on_are_consumed_with_a_notice() {
+    let mut state = agents_fail(RIMZ_KEYMAP);
+    press(&mut state, KeyCode::Char('p'), KeyModifiers::ALT);
+    assert_eq!(
+        press(&mut state, KeyCode::Char('z'), KeyModifiers::NONE),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.query, "fail", "the follow-up key is not typed");
+    let (notice, footer) = notice_and_footer(&mut state, 100, 30);
+    assert_eq!(notice, " Alt+p z works outside the palette");
+    assert!(
+        footer.ends_with("⏎ go to pane  ⇥ actions  esc for j/k"),
+        "{footer:?}"
+    );
+    type_keys(&mut state, "x");
+    assert_eq!(state.query, "failx");
+    let (notice, _) = notice_and_footer(&mut state, 100, 30);
+    assert!(
+        !notice.contains("works outside"),
+        "the notice lasts until the next key: {notice:?}"
+    );
+
+    assert_eq!(
+        press(&mut state, KeyCode::Char('z'), KeyModifiers::ALT),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.query, "failx");
+    let (notice, _) = notice_and_footer(&mut state, 100, 30);
+    assert_eq!(notice, " Alt+z works outside the palette");
+
+    let mut tmux = agents_fail(TMUX_KEYMAP);
+    press(&mut tmux, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    press(&mut tmux, KeyCode::Char('x'), KeyModifiers::NONE);
+    let (notice, footer) = notice_and_footer(&mut tmux, 60, 16);
+    assert_eq!(notice, " Ctrl+b x works outside the palette");
+    assert!(footer.ends_with("⏎ go to pane"), "{footer:?}");
+    press(&mut tmux, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    press(&mut tmux, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    let (notice, _) = notice_and_footer(&mut tmux, 60, 16);
+    assert_eq!(notice, " Ctrl+b Ctrl+b works outside the palette");
+    assert_eq!((tmux.mode(), tmux.query.as_str()), (Mode::Cards, "fail"));
+}
+
+#[test]
+fn room_prefix_cancels_on_esc_paste_and_click_without_side_effects() {
+    let mut state = agents_fail(RIMZ_KEYMAP);
+    press(&mut state, KeyCode::Char('p'), KeyModifiers::ALT);
+    assert_eq!(
+        press(&mut state, KeyCode::Esc, KeyModifiers::NONE),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        state.input_mode,
+        InputMode::Typing,
+        "Esc cancels the prefix without entering navigation"
+    );
+    let (notice, _) = notice_and_footer(&mut state, 100, 30);
+    assert!(!notice.contains("then"), "{notice:?}");
+    type_keys(&mut state, "?");
+    assert_eq!(state.query, "fail?");
+    press(&mut state, KeyCode::Backspace, KeyModifiers::NONE);
+
+    press(&mut state, KeyCode::Char('p'), KeyModifiers::ALT);
+    state.handle_event(Event::Paste("x".to_owned()), 10, None);
+    assert_eq!(
+        state.query, "failx",
+        "a paste cancels the prefix, then pastes"
+    );
+    type_keys(&mut state, "?");
+    assert_eq!(state.query, "failx?");
+
+    let t0 = Instant::now();
+    let _ = fixtures::render_state_buffer_at(&mut state, 100, 30, true, Some(t0), false);
+    press(&mut state, KeyCode::Char('p'), KeyModifiers::ALT);
+    let (tab_x, tab_y) = state
+        .frame_hits()
+        .tabs
+        .iter()
+        .find(|tab| tab.mode == Mode::Commands)
+        .map(|tab| (tab.columns.start, tab.y))
+        .expect("Commands tab hit");
+    send_left_click(&mut state, tab_x, tab_y, t0 + Duration::from_secs(1));
+    assert_eq!(
+        state.mode(),
+        Mode::Commands,
+        "a click cancels the prefix, then acts"
+    );
+    type_keys(&mut state, "?");
+    assert!(state.query.ends_with('?'), "{:?}", state.query);
+}
+
+#[test]
+fn room_prefix_never_answers_the_launch_ask() {
+    let t0 = Instant::now();
+    let at = |ms: u64| Some(t0 + Duration::from_millis(ms));
+    let mut state = with_room_keys(
+        PaletteState::new(Mode::Cards, None, "rimz-7552"),
+        TMUX_KEYMAP,
+    );
+    state.open_launch_ask_at(
+        LaunchAsk::UnmanagedCheckout {
+            name: "scratch".to_owned(),
+            path: "/tmp/scratch".to_owned(),
+            text: "Create a worktree for scratch?".to_owned(),
+        },
+        &["agents".to_owned(), "launch".to_owned()],
+        Some(t0),
+    );
+    let pending = |state: &PaletteState| {
+        state
+            .launch_ask()
+            .map(|ask| ask.pending_accept_at.is_some())
+    };
+
+    assert_eq!(
+        press_at(
+            &mut state,
+            KeyCode::Char('b'),
+            KeyModifiers::CONTROL,
+            at(300)
+        ),
+        None
+    );
+    assert_eq!(
+        press_at(&mut state, KeyCode::Char('y'), KeyModifiers::NONE, at(400)),
+        None
+    );
+    assert_eq!(pending(&state), Some(false), "a swallowed y never answers");
+    assert!(!state.tick_launch_ask(t0 + Duration::from_secs(2)));
+
+    press_at(&mut state, KeyCode::Char('y'), KeyModifiers::NONE, at(500));
+    assert_eq!(pending(&state), Some(true));
+    assert_eq!(
+        press_at(
+            &mut state,
+            KeyCode::Char('b'),
+            KeyModifiers::CONTROL,
+            at(502)
+        ),
+        None
+    );
+    assert_eq!(
+        pending(&state),
+        Some(false),
+        "a consumed chord after y cancels the timed yes"
+    );
+    assert!(!state.tick_launch_ask(t0 + Duration::from_secs(2)));
+    press_at(&mut state, KeyCode::Esc, KeyModifiers::NONE, at(600));
+    assert!(
+        state.launch_ask().is_some(),
+        "Esc after the prefix is swallowed, not a decline"
+    );
+
+    press_at(
+        &mut state,
+        KeyCode::Char('b'),
+        KeyModifiers::CONTROL,
+        at(700),
+    );
+    assert!(state.close_takeover(), "the ask ends between the two keys");
+    assert_eq!(
+        press_at(&mut state, KeyCode::Char('?'), KeyModifiers::NONE, at(800)),
+        None
+    );
+    assert_eq!((state.mode(), state.query.as_str()), (Mode::Cards, ""));
+}
+
+#[test]
+fn room_keymap_decides_which_chords_the_palette_answers() {
+    let mut native = agents_fail("[room]\nstyle = \"native\"\n");
+    press(
+        &mut native,
+        KeyCode::Char('P'),
+        KeyModifiers::ALT | KeyModifiers::SHIFT,
+    );
+    assert_eq!(
+        (native.mode(), native.query.as_str()),
+        (Mode::Cards, "fail"),
+        "native style binds no palette keys"
+    );
+
+    let mut unloaded = fixture_state("agents.inbox-shared-role");
+    type_keys(&mut unloaded, "fail");
+    press(
+        &mut unloaded,
+        KeyCode::Char('P'),
+        KeyModifiers::ALT | KeyModifiers::SHIFT,
+    );
+    press(&mut unloaded, KeyCode::Char('p'), KeyModifiers::ALT);
+    type_keys(&mut unloaded, "?");
+    assert_eq!(
+        (unloaded.mode(), unloaded.query.as_str()),
+        (Mode::Cards, "fail?"),
+        "a key before the keymap loads behaves as today"
+    );
+
+    let mut custom = agents_fail(
+        "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n[keys.bind.normal]\n\"Alt+o\" = \"palette.cards\"\n",
+    );
+    press(
+        &mut custom,
+        KeyCode::Char('P'),
+        KeyModifiers::ALT | KeyModifiers::SHIFT,
+    );
+    assert_eq!(custom.mode(), Mode::Commands);
+    assert_eq!(
+        press(&mut custom, KeyCode::Char('o'), KeyModifiers::ALT),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        (custom.mode(), custom.query.as_str()),
+        (Mode::Cards, "fail")
+    );
+
+    let mut editor = with_room_keys(
+        fixture_state("new.prompt"),
+        "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\nprefix = \"Ctrl+a\"\n",
+    );
+    let before = editor.prompt_editor().expect("prompt editor").area.cursor();
+    press(&mut editor, KeyCode::Char('x'), KeyModifiers::CONTROL);
+    assert_eq!(
+        press(&mut editor, KeyCode::Char('a'), KeyModifiers::CONTROL),
+        Some(KeyOutcome::Continue)
+    );
+    let (notice, _) = notice_and_footer(&mut editor, 100, 30);
+    assert!(notice.starts_with(" Ctrl+a, then  / Agents"), "{notice:?}");
+    press(&mut editor, KeyCode::Esc, KeyModifiers::NONE);
+    let area = &editor
+        .prompt_editor()
+        .expect("Esc cancels only the prefix")
+        .area;
+    assert_eq!(
+        area.cursor(),
+        before,
+        "the room prefix wins over the editor's line start"
+    );
+    assert_ne!(
+        press(&mut editor, KeyCode::Char('e'), KeyModifiers::CONTROL),
+        Some(KeyOutcome::OpenExternalEditor),
+        "a consumed chord disarms a pending Ctrl+x"
     );
 }
 

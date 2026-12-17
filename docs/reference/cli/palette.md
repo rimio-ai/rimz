@@ -91,6 +91,8 @@ Inside the output view and while an action command runs:
 | `Esc` | Cancel a running command (staying in the output view); once stopped (or on static plan output), return to the Commands list, Keys tab, or `ACTIONS`. | Close find, clear highlights, and remember the query for `n`/`N`. | Cancel the running action (SIGINT, then SIGTERM after 2 s, then SIGKILL after 5 s). |
 | `Ctrl-c` | Cancel any running command and close the palette. | Cancel any running command and close the palette. | Cancel the running action and close the palette. |
 
+Room palette keys (`Alt+/`, `Alt+P`, `Alt+n` and prefix `?` in the default `rimz` keymap, and their overrides) switch tabs from every state in these tables and are dropped where a tab request is; other keys the room binds are not typed. See [Room and popup targeting](#room-and-popup-targeting).
+
 Inside the prompt editor and prompt history list:
 
 | Key | Prompt editor | Prompt history (`^r`) |
@@ -497,6 +499,8 @@ Opening a fresh palette float on Zellij reveals the tab's floating layer, so exi
 - **Opener preserved:** reopening never updates the live palette's opener, query, draft, or selection.
 - **Tab-only request:** the reopen message carries a tab only. A plain reopen without `--mode` requests `Agents`; `--mode commands` requests `Commands`; `--mode new` (including `--mode new --new-worktree`) requests `New` as left without seeding `-w --from-trunk`; `--mode worktrees` requests `Agents` as left; and `--mode keys` (including prefix `?`) requests `Keys`. `--repeat` sends no tab request: it shows and focuses the live palette without launching or repeating.
 - **Dropped while busy:** a tab-select request arriving while a tab click would be dropped (below 32 by 8, launching, checking on `Enter`, running an action, reopening, continuing, a running output view, `THE LAUNCH ASKS`, or during an external editor or terminal handoff) is dropped, while showing and focusing the palette still happen.
+
+Inside an open palette, the room's own palette keys switch tabs on both multiplexers. On Zellij, the room binding catches the key and sends the tab request above. A tmux popup delivers keys to the palette instead, so the palette resolves this room's keymap from saved config (the table the Keys tab lists) and acts on its `palette.cards`, `palette.commands`, `palette.new_agent` and `keys.help` bindings in normal and prefix mode, with the same result: the tab is restored as left, the current tab does nothing, and the key is dropped wherever a tab request is dropped. After the prefix chord, the notice line shows `<prefix>, then` and the keys that switch tabs. Another key is not typed and shows `<prefix> <key> works outside the palette`, and `Esc` cancels. Any other chord the room binds in normal mode is not typed either and shows `<chord> works outside the palette` until the next key. A key the room binds wins over the palette's own use of it, as in every pane. Where a tab request is dropped, room keys are swallowed silently, the prefix together with the key after it, so a prefix never answers `THE LAUNCH ASKS`. A click or paste cancels the prefix and then acts as usual, and a key pressed before the palette reads the keymap (right after its first frame) acts as an ordinary key. Under `[room] style = "native"` RimZ binds no palette keys.
 
 Without a terminal on stdin and stdout, the in-terminal form refuses with `` rimz palette needs a terminal; run `rimz palette --popup` ``.
 

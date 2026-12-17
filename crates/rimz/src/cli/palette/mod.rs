@@ -351,12 +351,10 @@ impl CatalogLoader {
         if !matches!(self, Self::Idle) {
             return false;
         }
-        self.start_with(state, now, || {
-            let machine = MachineConfig::load_settings_lenient();
-            (
-                Arc::new(CommandCatalogCache::build(machine.room_keymap())),
-                Arc::new(KeysData::from_machine(&machine)),
-            )
+        let keys = state.room_keys();
+        let room_keymap = keys.room_keymap.clone();
+        self.start_with(state, now, move || {
+            (Arc::new(CommandCatalogCache::build(room_keymap)), keys)
         })
     }
 
@@ -405,15 +403,9 @@ impl CatalogLoader {
                     *self = Self::Done;
                     dirty
                 }
-                CatalogLoadApply::StaleKeymap(current_keys) => {
+                CatalogLoadApply::StaleKeymap => {
                     *self = Self::Idle;
-                    let room_keymap = current_keys.room_keymap.clone();
-                    self.start_with(state, Instant::now(), move || {
-                        (
-                            Arc::new(CommandCatalogCache::build(room_keymap)),
-                            current_keys,
-                        )
-                    })
+                    self.ensure_started(state, Instant::now())
                 }
             },
             Err(TryRecvError::Empty) => false,
@@ -1178,6 +1170,12 @@ impl LoopDriver {
         }
     }
 
+    fn load_room_keymap_if_ready(&mut self, state: &mut PaletteState) {
+        if self.first_frame_drawn {
+            self.mark_dirty(state.ensure_room_keymap_loaded());
+        }
+    }
+
     fn start_applied_keys_if_ready(
         &mut self,
         loader: &mut AppliedKeysLoader,
@@ -1594,6 +1592,7 @@ fn run_terminal(
         };
         let (drew, preview_needed) =
             driver.draw_if_dirty_at(&mut terminal, &mut state, active_theme, Some(now))?;
+        driver.load_room_keymap_if_ready(&mut state);
         driver.start_applied_keys_if_ready(&mut applied_keys_loader, |loader| {
             loader.ensure_started(ctx.runtime().clone(), mux);
         });

@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands   ? Keys            rimz-7552
+ fail█                                                    1
+▶! @fail-agent     claude  run failing build           54m
+
+
+
+
+
+
+
+
+
+
+
+ Ctrl+b, then  w Agents  N New  : Commands  ? Keys
+ $ rimz pane focus @fail-agent#lane-fail         esc cancel
