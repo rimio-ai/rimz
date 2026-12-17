@@ -1912,6 +1912,7 @@ type CountPartsResponder = Box<dyn FnMut(&str, Option<LimitWindow>) -> Result<La
 
 struct RecordingFacts {
     props: &'static [&'static str],
+    data: Vec<String>,
     calls: Vec<FactKey>,
     responder: FactResponder,
     count_parts: Option<CountPartsResponder>,
@@ -1934,6 +1935,7 @@ impl RecordingFacts {
     ) -> Self {
         Self {
             props,
+            data: Vec::new(),
             calls: Vec::new(),
             responder: Box::new(responder),
             count_parts: None,
@@ -1954,6 +1956,7 @@ impl RecordingFacts {
     ) -> Self {
         Self {
             props,
+            data: Vec::new(),
             calls: Vec::new(),
             responder: Box::new(|fact| Err(format!("unexpected fact {fact:?}"))),
             count_parts: Some(Box::new(responder)),
@@ -1965,11 +1968,20 @@ impl RecordingFacts {
         self.enforce_limits = enforce_limits;
         self
     }
+
+    fn with_data_sources(mut self, names: &[&str]) -> Self {
+        self.data = names.iter().map(|name| (*name).to_owned()).collect();
+        self
+    }
 }
 
 impl FactReader for RecordingFacts {
     fn properties(&self) -> &'static [&'static str] {
         self.props
+    }
+
+    fn data_sources(&self) -> Vec<String> {
+        self.data.clone()
     }
 
     fn read(&mut self, fact: &FactKey) -> Result<(FactKey, Value), String> {
@@ -2088,6 +2100,222 @@ fn lazy_properties_do_not_fire_on_inspect_and_return_same_frozen_value() {
     assert_eq!(
         eval.trace.facts,
         vec![FactKey::Property("machine".to_owned())]
+    );
+}
+
+fn data_reply(name: &str, error: Option<&str>, value: Value) -> (FactKey, Value) {
+    (
+        FactKey::Data {
+            name: name.to_owned(),
+            error: error.map(str::to_owned),
+        },
+        value,
+    )
+}
+
+#[test]
+fn ctx_data_lists_sources_without_reading_and_reads_each_touched_source_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "inspect_data.js",
+        r#"
+        export default function (req, ctx, next) {
+            const data = ctx.data;
+            if (Object.getPrototypeOf(data) !== null) throw new Error("ctx.data must have a null prototype");
+            if (!Object.isFrozen(data)) throw new Error("ctx.data must be frozen");
+            if (Object.keys(ctx).includes("data")) throw new Error("data must be non-enumerable on ctx");
+            if (JSON.stringify(ctx).includes("billing")) throw new Error("JSON.stringify(ctx) reached a source");
+            const keys = Object.keys(data).join(",");
+            if (keys !== "billing,deploys") throw new Error("unexpected keys: " + keys);
+            if (!("deploys" in data)) throw new Error("declared source missing");
+            if (data.typo !== undefined) throw new Error("undeclared source must be undefined");
+            if (data.toString !== undefined) throw new Error("ctx.data must not inherit Object.prototype");
+            let threw = false;
+            try { data.billing = 1; } catch (err) { threw = err instanceof TypeError; }
+            if (!threw) throw new Error("ctx.data.billing was writable");
+            log(ctx);
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "outer_data.js",
+        r#"
+        export default function (req, ctx, next) {
+            const first = ctx.data.billing;
+            if (first !== ctx.data.billing) throw new Error("second touch returned a different reference");
+            if (!Object.isFrozen(first) || !Object.isFrozen(first.value) || !Object.isFrozen(first.value.seats)) {
+                throw new Error("data reply not deeply frozen");
+            }
+            if (first.value.seats[0] !== 3 || first.readAt !== "2026-12-13T11:59:00Z" || first.ageMs !== 60000 || first.error !== null) {
+                throw new Error("unexpected billing reply: " + JSON.stringify(first));
+            }
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "inner_data.js",
+        r#"
+        export default function (req, ctx, next) {
+            void ctx.data.billing;
+            const failed = ctx.data.deploys;
+            if (failed.value !== null || failed.readAt !== null || failed.ageMs !== null || failed.error !== "not refreshed yet") {
+                throw new Error("unexpected deploys reply: " + JSON.stringify(failed));
+            }
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "only_billing.js",
+        r#"
+        export default function (req, ctx, next) {
+            void ctx.data.billing;
+            return next(req);
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+    let responder = |fact: &FactKey| match fact {
+        FactKey::Data { name, error: None } if name == "billing" => Ok(data_reply(
+            "billing",
+            None,
+            json!({ "value": { "seats": [3] }, "readAt": "2026-12-13T11:59:00Z", "ageMs": 60000, "error": null }),
+        )),
+        FactKey::Data { name, error: None } if name == "deploys" => Ok(data_reply(
+            "deploys",
+            Some("not refreshed yet"),
+            json!({ "value": null, "readAt": null, "ageMs": null, "error": "not refreshed yet" }),
+        )),
+        other => Err(format!("unexpected fact {other:?}")),
+    };
+
+    let inspect_chain = Chain::load(tmp.path(), &stems(&["inspect_data"])).unwrap();
+    let mut inspect_facts = RecordingFacts::with_canonical(&[], |_| {
+        panic!("ctx.data must not read a source that is listed but not touched")
+    })
+    .with_data_sources(&["billing", "deploys"]);
+    let eval = inspect_chain.evaluate(&base, &sample_ctx(), &mut inspect_facts, ok_next);
+    assert!(
+        matches!(eval.outcome, Ok(EvalOutcome::Plan(_))),
+        "{:?}",
+        eval.outcome
+    );
+    assert!(inspect_facts.calls.is_empty());
+    assert!(eval.trace.facts.is_empty());
+
+    let touch_chain = Chain::load(tmp.path(), &stems(&["outer_data", "inner_data"])).unwrap();
+    let mut touch_facts =
+        RecordingFacts::with_canonical(&[], responder).with_data_sources(&["billing", "deploys"]);
+    let eval = touch_chain.evaluate(&base, &sample_ctx(), &mut touch_facts, ok_next);
+    assert!(
+        matches!(eval.outcome, Ok(EvalOutcome::Plan(_))),
+        "a source read carrying an error is a successful read: {:?}",
+        eval.outcome
+    );
+    assert_eq!(
+        touch_facts.calls,
+        vec![
+            data_reply("billing", None, Value::Null).0,
+            data_reply("deploys", None, Value::Null).0,
+        ]
+    );
+    assert_eq!(
+        eval.trace.facts,
+        vec![
+            data_reply("billing", None, Value::Null).0,
+            data_reply("deploys", Some("not refreshed yet"), Value::Null).0,
+        ]
+    );
+
+    let only_chain = Chain::load(tmp.path(), &stems(&["only_billing"])).unwrap();
+    let mut only_facts =
+        RecordingFacts::with_canonical(&[], responder).with_data_sources(&["billing", "deploys"]);
+    let eval = only_chain.evaluate(&base, &sample_ctx(), &mut only_facts, ok_next);
+    assert!(matches!(eval.outcome, Ok(EvalOutcome::Plan(_))));
+    assert_eq!(
+        eval.trace.facts,
+        vec![data_reply("billing", None, Value::Null).0]
+    );
+
+    let mut no_sources = RecordingFacts::with_canonical(&[], responder);
+    let eval = only_chain.evaluate(&base, &sample_ctx(), &mut no_sources, ok_next);
+    assert!(matches!(eval.outcome, Ok(EvalOutcome::Plan(_))));
+    assert!(no_sources.calls.is_empty());
+    assert!(eval.trace.facts.is_empty());
+}
+
+#[test]
+fn ctx_data_reply_ignores_object_prototype_accessors() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "data_trap.js",
+        r#"
+        let hits = 0;
+        export default function (req, ctx, next) {
+            for (const [prop, val] of [
+                ["status", "fault"],
+                ["needsStack", true],
+                ["readAt", "spoofed-read-at"],
+                ["ageMs", 1],
+                ["error", "spoofed-error"],
+                ["typo", "spoofed-source"],
+                ["value", "spoofed-value"],
+            ]) {
+                Object.defineProperty(Object.prototype, prop, {
+                    configurable: true,
+                    get() {
+                        hits += 1;
+                        log(`trap-get:${prop}`);
+                        return val;
+                    },
+                    set() {
+                        hits += 1;
+                        log(`trap-set:${prop}`);
+                    },
+                });
+            }
+            if (ctx.data.typo !== undefined) throw new Error("ctx.data inherited a prototype accessor");
+            const billing = ctx.data.billing;
+            if (billing.value !== 5 || billing.readAt !== null || billing.ageMs !== null || billing.error !== "cache unreadable: boom") {
+                throw new Error("unexpected billing reply");
+            }
+            if (ctx.data.billing !== billing) throw new Error("cached reply changed");
+            if (hits !== 0) throw new Error(`prototype accessor fired ${hits} times`);
+            return next(req);
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+    let chain = Chain::load(tmp.path(), &stems(&["data_trap"])).unwrap();
+    let mut facts = RecordingFacts::with_canonical(&[], |fact| match fact {
+        FactKey::Data { name, .. } if name == "billing" => Ok(data_reply(
+            "billing",
+            Some("cache unreadable: boom"),
+            json!({ "value": 5, "readAt": null, "ageMs": null, "error": "cache unreadable: boom" }),
+        )),
+        other => Err(format!("unexpected fact {other:?}")),
+    })
+    .with_data_sources(&["billing"]);
+    let eval = chain.evaluate(&base, &sample_ctx(), &mut facts, ok_next);
+    let outcome = eval
+        .outcome
+        .unwrap_or_else(|err| panic!("expected accepted plan, got error: {err:?}"));
+    assert!(
+        matches!(outcome, EvalOutcome::Plan(_)),
+        "expected plan, got {outcome:?}"
+    );
+    assert_eq!(
+        facts.calls,
+        vec![data_reply("billing", None, Value::Null).0]
     );
 }
 
@@ -2850,6 +3078,8 @@ fn trace_json_round_trips_all_variants_and_omits_ctx_prompt_and_handle() {
             void ctx.machine;
             void ctx.reading("window.5h.left", { provider: "claude", account: "work" });
             void ctx.count("heavy");
+            void ctx.data.billing;
+            void ctx.data.ledger;
             log("picked model");
             return note(next({ ...req, model: "opus" }), "rerouted");
         }
@@ -2862,10 +3092,16 @@ fn trace_json_round_trips_all_variants_and_omits_ctx_prompt_and_handle() {
 
     let chain = Chain::load(tmp.path(), &stems(&["plan_mw"])).unwrap();
     let base = SeatRequest::for_profile("claude");
-    let mut facts = RecordingFacts::new(&["machine"], |fact| match fact {
-        FactKey::Count { .. } => Ok(json!(3)),
-        _ => Ok(json!({ "sentinel": "CTX_SENTINEL_VALUE" })),
-    });
+    let mut facts = RecordingFacts::with_canonical(&["machine"], |fact| match fact {
+        FactKey::Count { .. } => Ok((fact.clone(), json!(3))),
+        FactKey::Data { name, .. } if name == "billing" => Ok(data_reply(
+            "billing",
+            Some("exited with status 3"),
+            json!({ "value": "CTX_SENTINEL_VALUE", "error": "exited with status 3" }),
+        )),
+        _ => Ok((fact.clone(), json!({ "sentinel": "CTX_SENTINEL_VALUE" }))),
+    })
+    .with_data_sources(&["billing", "ledger"]);
     let eval = chain.evaluate(&base, &ctx, &mut facts, |req| {
         let mut fields = sample_fields(req);
         fields.readiness = PlanReadiness::No(PlanUnavailableReason::Exhausted);
@@ -2909,6 +3145,14 @@ fn trace_json_round_trips_all_variants_and_omits_ctx_prompt_and_handle() {
     assert_eq!(json_val["facts"][1]["account"], "work");
     assert_eq!(json_val["facts"][2]["kind"], "count");
     assert_eq!(json_val["facts"][2]["key"], "heavy");
+    assert_eq!(
+        json_val["facts"][3],
+        json!({ "kind": "data", "name": "billing", "error": "exited with status 3" })
+    );
+    assert_eq!(
+        json_val["facts"][4],
+        json!({ "kind": "data", "name": "ledger" })
+    );
     assert_eq!(json_val["logs"][0]["next_call"], Value::Null);
     assert_eq!(json_val["logs"][0]["returned"], true);
 }

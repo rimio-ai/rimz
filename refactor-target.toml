@@ -258,7 +258,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1612
+surface-budget = 1615
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -966,7 +966,7 @@ allowed-dependencies = [
     # Parses and canonicalizes `per` compact duration windows (`1s..=30d`).
     "utils::time",
 ]
-surface-budget = 51
+surface-budget = 52
 
 [[module]]
 path = "crates/rimz/src/harness/workflow_run"

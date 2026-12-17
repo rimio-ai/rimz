@@ -245,6 +245,10 @@ pub enum FactKey {
         key: String,
         per: Option<String>,
     },
+    Data {
+        name: String,
+        error: Option<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -265,6 +269,11 @@ enum FactKeyWire {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         per: Option<String>,
     },
+    Data {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
 }
 
 impl Serialize for FactKey {
@@ -283,6 +292,10 @@ impl Serialize for FactKey {
             Self::Count { key, per } => FactKeyWire::Count {
                 key: key.clone(),
                 per: per.clone(),
+            },
+            Self::Data { name, error } => FactKeyWire::Data {
+                name: name.clone(),
+                error: error.clone(),
             },
         };
         wire.serialize(serializer)
@@ -303,6 +316,7 @@ impl<'de> Deserialize<'de> for FactKey {
                 account,
             },
             FactKeyWire::Count { key, per } => Self::Count { key, per },
+            FactKeyWire::Data { name, error } => Self::Data { name, error },
         })
     }
 }
@@ -322,6 +336,7 @@ impl FactKey {
                         + account.as_ref().map_or(0, String::len)
                 }
                 Self::Count { key, per } => key.len() + per.as_ref().map_or(0, String::len),
+                Self::Data { name, error } => name.len() + error.as_ref().map_or(0, String::len),
             }
     }
 }
@@ -340,6 +355,10 @@ impl LabelCount {
 
 pub trait FactReader {
     fn properties(&self) -> &'static [&'static str];
+
+    fn data_sources(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     fn read(&mut self, fact: &FactKey) -> Result<(FactKey, Value), String>;
 
@@ -371,7 +390,7 @@ impl FactReader for () {
     fn read(&mut self, fact: &FactKey) -> Result<(FactKey, Value), String> {
         let value = match fact {
             FactKey::Count { .. } => Value::from(0u64),
-            FactKey::Property(_) | FactKey::Reading { .. } => Value::Null,
+            FactKey::Property(_) | FactKey::Reading { .. } | FactKey::Data { .. } => Value::Null,
         };
         Ok((fact.clone(), value))
     }
