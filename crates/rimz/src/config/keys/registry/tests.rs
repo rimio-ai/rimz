@@ -424,121 +424,6 @@ fn bindings_by_action_tracks_user_origin_moved_prefix_and_custom_runs() {
 }
 
 #[test]
-fn bindings_for_argv_matches_named_and_custom_bindings_without_room_flags() {
-    let km = machine(
-        "[room]\nstyle = 'rimz'\n\
-         [keys]\nkeymap = 'tmux'\n\
-         [keys.bind.normal]\n\
-         'Alt+y' = { run = 'rimz worktree list' }\n\
-         'Alt+r' = { run = 'rimz --root /other/repo worktree list' }\n\
-         'Alt+z' = { run = 'rimz pane zoom --session-name B' }\n\
-         'Alt+u' = { run = 'rimz --mux tmux sidebar walk next --session-name demo --from-pane tmux:%1' }\n\
-         'Alt+m' = { run = 'rimz message @coder -- --session-name literal' }\n",
-    )
-    .room_keymap();
-
-    let next_bindings = bindings_for_argv(&km, &["sidebar", "walk", "next"]);
-    let worktree = bindings_for_argv(&km, &["worktree", "list"]);
-    let zoom = bindings_for_argv(&km, &["pane", "zoom"]);
-    let matched_chords = |bindings: &[KeyBinding]| -> Vec<(KeyMode, KeyChord)> {
-        bindings.iter().map(|b| (b.mode, b.chord)).collect()
-    };
-    assert_eq!(
-        vec![
-            ("sidebar walk next", matched_chords(&next_bindings)),
-            ("worktree list", matched_chords(&worktree)),
-            ("pane zoom", matched_chords(&zoom)),
-        ],
-        vec![
-            (
-                "sidebar walk next",
-                vec![
-                    (KeyMode::Normal, chord("Alt+j")),
-                    (KeyMode::Prefix, chord("j")),
-                ],
-            ),
-            ("worktree list", vec![(KeyMode::Normal, chord("Alt+y"))]),
-            ("pane zoom", vec![(KeyMode::Prefix, chord("z"))]),
-        ]
-    );
-
-    assert_eq!(
-        next_bindings[0].runs,
-        ActionRuns::Rimz(&["sidebar", "walk", "next"])
-    );
-    assert_eq!(
-        next_bindings[1].chord_path,
-        Some(vec![chord("Ctrl+b"), chord("j")])
-    );
-
-    assert_eq!(
-        bindings_for_argv(
-            &km,
-            &[
-                "--mux",
-                "tmux",
-                "--root",
-                "/tmp/project",
-                "sidebar",
-                "walk",
-                "next",
-                "--session-name=demo",
-                "--from-pane",
-                "tmux:%2",
-                "--client",
-                "/dev/pts/1",
-            ]
-        ),
-        next_bindings
-    );
-
-    assert_eq!(
-        worktree[0].runs,
-        ActionRuns::Custom(vec!["worktree".into(), "list".into()])
-    );
-    assert_eq!(zoom[0].chord_path, Some(vec![chord("Ctrl+b"), chord("z")]));
-
-    let close = bindings_for_argv(&km, &["sidebar", "close"]);
-    assert_eq!(close.len(), 1);
-    assert_eq!(close[0].mode, KeyMode::Prefix);
-    assert_eq!(close[0].chord, chord("x"));
-
-    let rimz_km = machine("[room]\nstyle = 'rimz'\n").room_keymap();
-    let tab_close = bindings_for_argv(&rimz_km, &["sidebar", "close", "--tab"]);
-    assert_eq!(tab_close.len(), 1);
-    assert_eq!(tab_close[0].mode, KeyMode::Normal);
-    assert_eq!(tab_close[0].chord, chord("Alt+X"));
-
-    assert!(bindings_for_argv(&rimz_km, &["sidebar", "split", "down"]).is_empty());
-
-    let keys_help = bindings_for_argv(&km, &["keys"]);
-    assert_eq!(keys_help.len(), 1);
-    assert_eq!(keys_help[0].mode, KeyMode::Prefix);
-    assert_eq!(keys_help[0].chord, chord("?"));
-    assert_eq!(keys_help[0].runs, ActionRuns::KeysHelp);
-    assert_eq!(
-        keys_help[0].chord_path,
-        Some(vec![chord("Ctrl+b"), chord("?")])
-    );
-    assert_eq!(
-        bindings_for_argv(&km, &["--mux", "tmux", "keys"]),
-        keys_help
-    );
-    assert!(bindings_for_argv(&km, &["keys", "--wait"]).is_empty());
-
-    let literal = bindings_for_argv(
-        &km,
-        &["message", "@coder", "--", "--session-name", "literal"],
-    );
-    assert_eq!(literal.len(), 1);
-    assert_eq!(literal[0].chord, chord("Alt+m"));
-    assert!(bindings_for_argv(&km, &["message", "@coder", "--"]).is_empty());
-
-    assert!(bindings_for_argv(&km, &[]).is_empty());
-    assert!(bindings_for_argv(&km, &["does", "not", "exist"]).is_empty());
-}
-
-#[test]
 fn display_chord_family_collapses_contiguous_digit_ranges_and_rejects_others() {
     let alt_digits: Vec<Vec<KeyChord>> = ('1'..='9').map(|d| vec![KeyChord::Alt(d)]).collect();
     let alt_refs: Vec<&[KeyChord]> = alt_digits.iter().map(Vec::as_slice).collect();
@@ -653,7 +538,7 @@ fn display_chord_family_collapses_contiguous_digit_ranges_and_rejects_others() {
 }
 
 #[test]
-fn bindings_for_argv_skips_bindings_in_unreachable_modes() {
+fn bindings_by_action_leaves_unreachable_modes_without_a_chord_path() {
     let km = machine(
         "[room]\nstyle = 'rimz'\n\
          [keys.bind.prefix]\n\
@@ -672,35 +557,14 @@ fn bindings_for_argv_skips_bindings_in_unreachable_modes() {
         Some(vec![chord("Alt+p"), chord("p")])
     );
 
-    let worktree = bindings_for_argv(&km, &["worktree", "list"]);
-    let next = bindings_for_argv(&km, &["sidebar", "walk", "next"]);
-    let matched = |list: &[KeyBinding]| -> Vec<(KeyMode, KeyChord, Option<Vec<KeyChord>>)> {
-        list.iter()
-            .map(|b| (b.mode, b.chord, b.chord_path.clone()))
-            .collect()
-    };
-    assert_eq!(
-        vec![
-            ("worktree list", matched(&worktree)),
-            ("sidebar walk next", matched(&next)),
-        ],
-        vec![
-            (
-                "worktree list",
-                vec![(
-                    KeyMode::Pane,
-                    chord("w"),
-                    Some(vec![chord("Alt+p"), chord("p"), chord("w")]),
-                )],
-            ),
-            (
-                "sidebar walk next",
-                vec![(KeyMode::Normal, chord("Alt+j"), Some(vec![chord("Alt+j")]))],
-            ),
-        ]
-    );
-
     let by_action = bindings_by_action(&km);
+    assert!(
+        by_action["rimz worktree list"]
+            .iter()
+            .any(|b| b.mode == KeyMode::Pane
+                && b.chord == chord("w")
+                && b.chord_path == Some(vec![chord("Alt+p"), chord("p"), chord("w")]))
+    );
     assert!(
         by_action["rimz worktree list"]
             .iter()
