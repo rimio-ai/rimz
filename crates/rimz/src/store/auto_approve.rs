@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::disk::atomic;
 use crate::disk::lock::{self, WorkspaceLock};
 use crate::disk::paths::StatePaths;
-use crate::ids::{AgentKind, AgentSessionId, AskId};
+use crate::ids::{AgentKind, AgentSessionId, AskId, MuxClientId};
 
 const AUTO_APPROVE_VERSION: u32 = 1;
 const CLAIM_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -53,17 +53,17 @@ pub struct AutoApproveClaim {
     pub provisional: bool,
 }
 
-/// Strict snapshot of `records/auto-approve.json`: durable at-most-once claims
-/// and helper-recorded focus restart floors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutoApproveRestart {
+    pub at: Timestamp,
+    pub viewers: Option<BTreeSet<MuxClientId>>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AutoApproveState {
     pub claims: Vec<AutoApproveClaim>,
-    /// Helper-recorded focus sightings (`Focused`, `UnplacedViewer`,
-    /// `FocusAnchor`) keyed by [`AskId`]. Each entry restarts that ask's
-    /// delay clock from at least the recorded timestamp without settling a
-    /// claim, and is removed when the ask settles, ages past 30 days, or the
-    /// room resets.
     pub restarts: BTreeMap<AskId, Timestamp>,
+    pub restart_viewers: BTreeMap<AskId, BTreeSet<MuxClientId>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -72,6 +72,8 @@ struct AutoApproveRecord {
     claims: Vec<AutoApproveClaim>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     restarts: BTreeMap<AskId, Timestamp>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    restart_viewers: BTreeMap<AskId, BTreeSet<MuxClientId>>,
 }
 
 fn write_record(paths: &StatePaths, state: AutoApproveState) -> Result<(), AutoApproveStoreErr> {
@@ -81,19 +83,25 @@ fn write_record(paths: &StatePaths, state: AutoApproveState) -> Result<(), AutoA
             version: AUTO_APPROVE_VERSION,
             claims: state.claims,
             restarts: state.restarts,
+            restart_viewers: state.restart_viewers,
         },
     )?;
     Ok(())
 }
 
-fn prune_restarts(restarts: &mut BTreeMap<AskId, Timestamp>, now: Timestamp) {
+fn prune_restarts(
+    restarts: &mut BTreeMap<AskId, Timestamp>,
+    restart_viewers: &mut BTreeMap<AskId, BTreeSet<MuxClientId>>,
+    now: Timestamp,
+) {
     let retention_secs = CLAIM_RETENTION.as_secs() as i64;
     restarts.retain(|_, at| now.duration_since(*at).as_secs() < retention_secs);
+    restart_viewers.retain(|ask_id, _| restarts.contains_key(ask_id));
 }
 
-/// Strict lock-free read of durable auto-approve claims and focus restart
-/// floors. Absent file reads as empty; unreadable, corrupt, or unknown-version
-/// files fail closed.
+/// Strict lock-free read of durable auto-approve claims and restart floors.
+/// Absent file reads as empty; unreadable, corrupt, or unknown-version files
+/// fail closed.
 pub fn read_strict(paths: &StatePaths) -> Result<AutoApproveState, AutoApproveStoreErr> {
     let path = &paths.auto_approve_claims;
     let bytes = match fs::read(path) {
@@ -120,6 +128,7 @@ pub fn read_strict(paths: &StatePaths) -> Result<AutoApproveState, AutoApproveSt
     Ok(AutoApproveState {
         claims: record.claims,
         restarts: record.restarts,
+        restart_viewers: record.restart_viewers,
     })
 }
 
@@ -146,14 +155,14 @@ pub fn is_sent(paths: &StatePaths, ask_id: &AskId) -> bool {
 }
 
 /// Drop a provisional (unsettled) reservation for `ask_id` before any keystroke
-/// is sent, optionally recording a monotonic focus restart floor at `restart_at`
-/// in the same atomic write. Refuses to drop or restart an already-settled
-/// (`!provisional`) claim. Callers must never invoke this once a keystroke may
-/// have reached the pane.
+/// is sent, optionally recording `restart` (a monotonic restart floor and, on a
+/// viewer-change hold, the live viewer set) in the same atomic write. Refuses
+/// to drop or restart an already-settled (`!provisional`) claim. Callers must
+/// never invoke this once a keystroke may have reached the pane.
 pub fn release(
     paths: &StatePaths,
     ask_id: &AskId,
-    restart_at: Option<Timestamp>,
+    restart: Option<AutoApproveRestart>,
 ) -> Result<bool, AutoApproveStoreErr> {
     let _guard = WorkspaceLock::acquire(&paths.workspace_lock)?;
     let mut state = read_strict(paths)?;
@@ -167,13 +176,17 @@ pub fn release(
     let before = state.claims.len();
     state.claims.retain(|claim| claim.ask_id != *ask_id);
     let dropped = state.claims.len() != before;
-    if let Some(at) = restart_at {
-        prune_restarts(&mut state.restarts, at);
+    if let Some(restart) = restart {
+        let at = restart.at;
+        prune_restarts(&mut state.restarts, &mut state.restart_viewers, at);
         state
             .restarts
             .entry(ask_id.clone())
             .and_modify(|prev| *prev = (*prev).max(at))
             .or_insert(at);
+        if let Some(viewers) = restart.viewers {
+            state.restart_viewers.insert(ask_id.clone(), viewers);
+        }
         write_record(paths, state)?;
         return Ok(true);
     }
@@ -185,7 +198,7 @@ pub fn release(
 }
 
 /// Mark an existing claim for `ask_id` as sending keys, persisted immediately
-/// before the post-lock focus re-sample and first keystroke so racing hook
+/// before the post-lock hold re-sample and first keystroke so racing hook
 /// transcript writers attribute RimZ origin. Preserves `provisional` so a
 /// racing host fold cannot cache the reservation before the re-sample commits.
 pub fn mark_sent(paths: &StatePaths, ask_id: &AskId) -> Result<bool, AutoApproveStoreErr> {
@@ -220,7 +233,8 @@ pub fn settle(
     else {
         return Ok(false);
     };
-    let restart_removed = state.restarts.remove(ask_id).is_some();
+    let restart_removed =
+        state.restarts.remove(ask_id).is_some() | state.restart_viewers.remove(ask_id).is_some();
     if claim.keys_sent == keys_sent && !claim.provisional && !restart_removed {
         return Ok(true);
     }
@@ -251,9 +265,14 @@ pub fn claim(paths: &StatePaths, claim: AutoApproveClaim) -> Result<bool, AutoAp
             .as_secs()
             < retention_secs
     });
-    prune_restarts(&mut state.restarts, claim.claimed_at);
+    prune_restarts(
+        &mut state.restarts,
+        &mut state.restart_viewers,
+        claim.claimed_at,
+    );
     if !claim.provisional {
         state.restarts.remove(&claim.ask_id);
+        state.restart_viewers.remove(&claim.ask_id);
     }
     state.claims.push(claim);
     write_record(paths, state)?;
@@ -279,6 +298,10 @@ mod tests {
 
     fn ask_id(hex16: &str) -> AskId {
         AskId::parse(&format!("ask_{hex16}")).expect("ask id")
+    }
+
+    fn restart_at(at: Timestamp) -> AutoApproveRestart {
+        AutoApproveRestart { at, viewers: None }
     }
 
     fn make_claim(hex16: &str, at: Timestamp) -> AutoApproveClaim {
@@ -372,7 +395,12 @@ mod tests {
             "settled claim must remain durable"
         );
         assert!(
-            !release(&paths, &ask, Some(now + Duration::from_secs(10))).expect("restart refused"),
+            !release(
+                &paths,
+                &ask,
+                Some(restart_at(now + Duration::from_secs(10)))
+            )
+            .expect("restart refused"),
             "release must refuse a settled sent claim"
         );
 
@@ -383,8 +411,12 @@ mod tests {
         assert_eq!(state.claims.len(), 1);
         assert!(!state.claims[0].keys_sent && !state.claims[0].provisional);
         assert!(
-            !release(&paths, &ask, Some(now + Duration::from_secs(10)))
-                .expect("restart refused on settled"),
+            !release(
+                &paths,
+                &ask,
+                Some(restart_at(now + Duration::from_secs(10)))
+            )
+            .expect("restart refused on settled"),
             "release must refuse an already-settled unsent claim"
         );
 
@@ -395,13 +427,13 @@ mod tests {
         prov2.provisional = true;
         assert!(claim(&paths, prov2.clone()).expect("prov2 claim"));
         let t1 = now + Duration::from_secs(30);
-        assert!(release(&paths, &ask2, Some(t1)).expect("release with restart"));
+        assert!(release(&paths, &ask2, Some(restart_at(t1))).expect("release with restart"));
         let state = read_strict(&paths).expect("read after restart");
         assert!(state.claims.iter().all(|c| c.ask_id != ask2));
         assert_eq!(state.restarts.get(&ask2), Some(&t1));
 
         // Older timestamp does not regress the restart floor.
-        assert!(release(&paths, &ask2, Some(now)).expect("older restart"));
+        assert!(release(&paths, &ask2, Some(restart_at(now))).expect("older restart"));
         assert_eq!(
             read_strict(&paths).expect("read").restarts.get(&ask2),
             Some(&t1)
@@ -412,7 +444,7 @@ mod tests {
         assert!(claim(&paths, prov2.clone()).expect("reclaim prov2"));
         assert!(mark_sent(&paths, &ask2).expect("mark sent ask2"));
         assert!(is_sent(&paths, &ask2));
-        assert!(release(&paths, &ask2, Some(t2)).expect("restart before send"));
+        assert!(release(&paths, &ask2, Some(restart_at(t2))).expect("restart before send"));
         assert!(!is_sent(&paths, &ask2));
         let state = read_strict(&paths).expect("read after post-mark_sent restart");
         assert!(state.claims.iter().all(|c| c.ask_id != ask2));
@@ -484,7 +516,10 @@ mod tests {
         let fresh = old + Duration::from_secs(31 * 24 * 60 * 60);
 
         assert!(claim(&paths, make_claim("0000000000000004", old)).expect("claim old"));
-        assert!(release(&paths, &ask_id("0000000000000008"), Some(old)).expect("restart old"));
+        assert!(
+            release(&paths, &ask_id("0000000000000008"), Some(restart_at(old)))
+                .expect("restart old")
+        );
         assert!(claim(&paths, make_claim("0000000000000005", fresh)).expect("claim fresh"));
         let state = read_strict(&paths).expect("read");
         assert_eq!(state.claims, vec![make_claim("0000000000000005", fresh)]);
@@ -528,13 +563,147 @@ mod tests {
         let now = Timestamp::from_second(1_700_000_000).expect("ts");
 
         assert!(claim(&paths, make_claim("0000000000000007", now)).expect("claim"));
-        assert!(release(&paths, &ask_id("000000000000000b"), Some(now)).expect("restart"));
+        assert!(
+            release(&paths, &ask_id("000000000000000b"), Some(restart_at(now))).expect("restart")
+        );
         assert!(paths.auto_approve_claims.exists());
 
         store.reset_records(false).expect("reset");
         assert!(!paths.auto_approve_claims.exists());
         assert!(!is_sent(&paths, &ask_id("0000000000000007")));
         let after = read_strict(&paths).expect("empty after reset");
-        assert!(after.claims.is_empty() && after.restarts.is_empty());
+        assert!(
+            after.claims.is_empty()
+                && after.restarts.is_empty()
+                && after.restart_viewers.is_empty()
+        );
+    }
+
+    #[test]
+    fn restart_viewers_persist_with_floor_clear_on_settle_claim_and_prune_and_stay_legacy_readable()
+    {
+        #[derive(Deserialize)]
+        struct OlderBinaryRecord {
+            version: u32,
+            claims: Vec<AutoApproveClaim>,
+            #[serde(default)]
+            restarts: BTreeMap<AskId, Timestamp>,
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (paths, _) = test_paths(dir.path());
+        let now = Timestamp::from_second(1_700_000_000).expect("ts");
+        let ask_settle = ask_id("00000000000000c1");
+        let ask_claim = ask_id("00000000000000c2");
+        let ask_prune = ask_id("00000000000000c3");
+        let c1 = MuxClientId::Tmux("c1".to_owned());
+        let z1 = MuxClientId::Zellij(1);
+        let c1_set: BTreeSet<_> = [c1.clone()].into_iter().collect();
+        let z1_set: BTreeSet<_> = [z1.clone()].into_iter().collect();
+
+        let mut prov = make_claim("00000000000000c1", now);
+        prov.provisional = true;
+        assert!(claim(&paths, prov.clone()).expect("claim"));
+        let t1 = now + Duration::from_secs(30);
+        assert!(
+            release(
+                &paths,
+                &ask_settle,
+                Some(AutoApproveRestart {
+                    at: t1,
+                    viewers: Some(c1_set.clone()),
+                }),
+            )
+            .expect("release with viewers")
+        );
+        let state = read_strict(&paths).expect("read");
+        assert_eq!(state.restarts.get(&ask_settle), Some(&t1));
+        assert_eq!(state.restart_viewers.get(&ask_settle), Some(&c1_set));
+
+        let raw = std::fs::read(&paths.auto_approve_claims).expect("read raw");
+        let older: OlderBinaryRecord =
+            serde_json::from_slice(&raw).expect("older binary ignores restart_viewers");
+        assert_eq!(older.version, AUTO_APPROVE_VERSION);
+        assert!(older.claims.is_empty());
+        assert_eq!(older.restarts.get(&ask_settle), Some(&t1));
+
+        let t2 = now + Duration::from_secs(60);
+        assert!(release(&paths, &ask_settle, Some(restart_at(t2))).expect("input restart"));
+        let state = read_strict(&paths).expect("read after input restart");
+        assert_eq!(state.restarts.get(&ask_settle), Some(&t2));
+        assert_eq!(state.restart_viewers.get(&ask_settle), Some(&c1_set));
+
+        let t3 = now + Duration::from_secs(90);
+        assert!(
+            release(
+                &paths,
+                &ask_settle,
+                Some(AutoApproveRestart {
+                    at: t3,
+                    viewers: Some(BTreeSet::new()),
+                }),
+            )
+            .expect("empty viewer set on leave")
+        );
+        assert_eq!(
+            read_strict(&paths)
+                .expect("read empty viewer set")
+                .restart_viewers
+                .get(&ask_settle),
+            Some(&BTreeSet::new())
+        );
+
+        assert!(claim(&paths, prov).expect("reclaim"));
+        assert!(settle(&paths, &ask_settle, true).expect("settle"));
+        let after_settle = read_strict(&paths).expect("read after settle");
+        assert!(!after_settle.restarts.contains_key(&ask_settle));
+        assert!(!after_settle.restart_viewers.contains_key(&ask_settle));
+        assert!(
+            !std::fs::read_to_string(&paths.auto_approve_claims)
+                .expect("read json")
+                .contains("restart_viewers")
+        );
+
+        assert!(
+            release(
+                &paths,
+                &ask_claim,
+                Some(AutoApproveRestart {
+                    at: t1,
+                    viewers: Some(z1_set.clone()),
+                }),
+            )
+            .expect("release ask_claim")
+        );
+        assert!(claim(&paths, make_claim("00000000000000c2", t2)).expect("settled claim"));
+        let after_claim = read_strict(&paths).expect("read after settled claim");
+        assert!(!after_claim.restarts.contains_key(&ask_claim));
+        assert!(!after_claim.restart_viewers.contains_key(&ask_claim));
+
+        assert!(
+            release(
+                &paths,
+                &ask_prune,
+                Some(AutoApproveRestart {
+                    at: now,
+                    viewers: Some(z1_set),
+                }),
+            )
+            .expect("release ask_prune")
+        );
+        let fresh = now + Duration::from_secs(31 * 24 * 60 * 60);
+        assert!(claim(&paths, make_claim("00000000000000c4", fresh)).expect("prune on claim"));
+        let after_prune = read_strict(&paths).expect("read after prune");
+        assert!(after_prune.restarts.is_empty());
+        assert!(after_prune.restart_viewers.is_empty());
+
+        std::fs::write(
+            &paths.auto_approve_claims,
+            format!(r#"{{"version": 1, "claims": [], "restarts": {{"{ask_prune}": "{fresh}"}}}}"#),
+        )
+        .expect("write legacy");
+        let legacy = read_strict(&paths).expect("read legacy");
+        assert_eq!(legacy.restarts.get(&ask_prune), Some(&fresh));
+        assert!(legacy.restart_viewers.is_empty());
     }
 }

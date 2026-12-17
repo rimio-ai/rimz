@@ -1,3 +1,5 @@
+use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -5,11 +7,12 @@ use jiff::Timestamp;
 use rimz::agents::{AnswerRequest, AskDelivery, AskKind, PermissionDecision};
 use rimz::harness::assist_log::{Assist, AssistRecord, AutoApproveOutcome};
 use rimz::harness::auto_approve::{AutoApproveRequest, due_permission_ask};
+use rimz::ids::MuxClientId;
 use rimz::launcher::answer::{
     DEFAULT_ANSWER_WAIT, NativeAnswerDelivery, NativeAnswerErr, NativeAnswerOutcome,
     PaneHoldReason, check_pane_hold, deliver_native_answer,
 };
-use rimz::store::auto_approve::AutoApproveClaim;
+use rimz::store::auto_approve::{AutoApproveClaim, AutoApproveRestart};
 use rimz::store::snapshot::find_agent;
 use rimz::transcript::AskAnswer;
 
@@ -18,27 +21,24 @@ use super::Ctx;
 const DEFAULT_DRAIN_WAIT: Duration = Duration::from_secs(5);
 const MAX_DRAIN_ATTEMPTS: usize = 3;
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 enum AutoApproveGate {
     NotDue,
     StoreUnreadable,
-    Focused {
-        reason: PaneHoldReason,
-        at: Timestamp,
-    },
+    Restart(AutoApproveRestart),
     Held(PaneHoldReason),
     MarkSentFailed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum ClaimAction {
-    ReleaseAndRestart(Timestamp),
+    ReleaseAndRestart(AutoApproveRestart),
     Release,
 }
 
 fn gate_claim_action(gate: &AutoApproveGate) -> ClaimAction {
     match gate {
-        AutoApproveGate::Focused { at, .. } => ClaimAction::ReleaseAndRestart(*at),
+        AutoApproveGate::Restart(restart) => ClaimAction::ReleaseAndRestart(restart.clone()),
         AutoApproveGate::NotDue
         | AutoApproveGate::StoreUnreadable
         | AutoApproveGate::Held(_)
@@ -52,17 +52,17 @@ fn resolve_gate_decline(
     gate: AutoApproveGate,
 ) -> AutoApproveGate {
     match gate_claim_action(&gate) {
-        ClaimAction::ReleaseAndRestart(at) => {
-            release_claim(paths, request, Some(at));
-            if let AutoApproveGate::Focused { reason, .. } = &gate {
-                tracing::debug!(
-                    workspace = %request.workspace_id,
-                    ask_id = %request.ask_id,
-                    ?reason,
-                    restarted_at = %at,
-                    "auto-approve: pane focused; restarting delay clock",
-                );
-            }
+        ClaimAction::ReleaseAndRestart(restart) => {
+            let restarted_at = restart.at;
+            let viewers = restart.viewers.clone();
+            release_claim(paths, request, Some(restart));
+            tracing::debug!(
+                workspace = %request.workspace_id,
+                ask_id = %request.ask_id,
+                ?viewers,
+                %restarted_at,
+                "auto-approve: pane active; restarting delay clock",
+            );
         }
         ClaimAction::Release => {
             release_claim(paths, request, None);
@@ -104,9 +104,10 @@ fn drain_wait() -> Duration {
 fn release_claim(
     paths: &rimz::StatePaths,
     request: &AutoApproveRequest,
-    restart_at: Option<Timestamp>,
+    restart: Option<AutoApproveRestart>,
 ) {
-    if let Err(error) = rimz::store::auto_approve::release(paths, &request.ask_id, restart_at) {
+    let restart_at = restart.as_ref().map(|entry| entry.at);
+    if let Err(error) = rimz::store::auto_approve::release(paths, &request.ask_id, restart) {
         tracing::warn!(
             workspace = %request.workspace_id,
             ask_id = %request.ask_id,
@@ -129,28 +130,33 @@ fn settle_claim(paths: &rimz::StatePaths, request: &AutoApproveRequest, keys_sen
     }
 }
 
+fn gate_for_hold(
+    hold: std::result::Result<BTreeSet<MuxClientId>, PaneHoldReason>,
+) -> std::result::Result<BTreeSet<MuxClientId>, AutoApproveGate> {
+    hold.map_err(|reason| match reason {
+        PaneHoldReason::Restart { at, viewers } => {
+            AutoApproveGate::Restart(AutoApproveRestart { at, viewers })
+        }
+        PaneHoldReason::FocusUnreadable => AutoApproveGate::Held(reason),
+    })
+}
+
 fn sample_pane_hold(
     ctx: &Ctx,
     pane: &rimz::launcher::agent_pane::AgentPane,
-) -> std::result::Result<(), AutoApproveGate> {
+    delay: Duration,
+    accounted_viewers: &[&BTreeSet<MuxClientId>],
+) -> std::result::Result<BTreeSet<MuxClientId>, AutoApproveGate> {
     let backend = rimz::mux::backend_for(pane.pane_id.mux());
-    match check_pane_hold(
+    let hold = check_pane_hold(
         backend.as_ref(),
         ctx.runtime(),
         &pane.session_name,
         &pane.pane_id,
-    ) {
-        None => Ok(()),
-        Some(
-            reason @ (PaneHoldReason::Focused
-            | PaneHoldReason::UnplacedViewer
-            | PaneHoldReason::FocusAnchor),
-        ) => Err(AutoApproveGate::Focused {
-            reason,
-            at: Timestamp::now(),
-        }),
-        Some(reason @ PaneHoldReason::FocusUnreadable) => Err(AutoApproveGate::Held(reason)),
-    }
+        delay,
+        accounted_viewers,
+    );
+    gate_for_hold(hold)
 }
 
 pub(super) fn run(request: AutoApproveRequest) -> Result<()> {
@@ -269,6 +275,7 @@ pub(super) fn run(request: AutoApproveRequest) -> Result<()> {
             return Ok(());
         }
 
+        let first_sample_viewers: OnceCell<BTreeSet<MuxClientId>> = OnceCell::new();
         delivery_result = deliver_native_answer(
             NativeAnswerDelivery {
                 workspace: &ctx.workspace,
@@ -287,9 +294,8 @@ pub(super) fn run(request: AutoApproveRequest) -> Result<()> {
             |pane, fresh_agent| {
                 let decline = |gate| Err(resolve_gate_decline(ctx.store.paths(), &request, gate));
                 let check_now = Timestamp::now();
-                let restart_floor = match rimz::store::auto_approve::read_strict(ctx.store.paths())
-                {
-                    Ok(state) => state.restarts.get(&request.ask_id).copied(),
+                let state = match rimz::store::auto_approve::read_strict(ctx.store.paths()) {
+                    Ok(state) => state,
                     Err(error) => {
                         tracing::warn!(
                             workspace = %request.workspace_id,
@@ -300,13 +306,24 @@ pub(super) fn run(request: AutoApproveRequest) -> Result<()> {
                         return decline(AutoApproveGate::StoreUnreadable);
                     }
                 };
+                let restart_floor = state.restarts.get(&request.ask_id).copied();
                 if !due_permission_ask(fresh_agent, restart_floor, check_now, delay)
                     .is_some_and(|ask| ask.id == request.ask_id)
                 {
                     return decline(AutoApproveGate::NotDue);
                 }
-                if let Err(gate) = sample_pane_hold(&ctx, pane) {
-                    return decline(gate);
+                let mut accounted = Vec::with_capacity(2);
+                if let Some(viewers) = request.accounted_viewers.as_ref() {
+                    accounted.push(viewers);
+                }
+                if let Some(viewers) = state.restart_viewers.get(&request.ask_id) {
+                    accounted.push(viewers);
+                }
+                match sample_pane_hold(&ctx, pane, delay, &accounted) {
+                    Ok(live_viewers) => {
+                        let _ = first_sample_viewers.set(live_viewers);
+                    }
+                    Err(gate) => return decline(gate),
                 }
                 pressed_at = check_now;
                 Ok(())
@@ -333,7 +350,9 @@ pub(super) fn run(request: AutoApproveRequest) -> Result<()> {
                         return decline(AutoApproveGate::MarkSentFailed);
                     }
                 }
-                if let Err(gate) = sample_pane_hold(&ctx, pane) {
+                let accounted: Vec<&BTreeSet<MuxClientId>> =
+                    first_sample_viewers.get().into_iter().collect();
+                if let Err(gate) = sample_pane_hold(&ctx, pane, delay, &accounted) {
                     return decline(gate);
                 }
                 committed_send = true;
@@ -438,6 +457,7 @@ mod tests {
             label: "@claude".to_owned(),
             ask_id,
             ask_since: since,
+            accounted_viewers: None,
         }
     }
 
@@ -490,19 +510,41 @@ mod tests {
             super::super::parse_helper_request(&make_json(Some("due"))).expect("parse with due");
         let with_seen: AutoApproveRequest =
             super::super::parse_helper_request(&make_json(Some("seen"))).expect("parse with seen");
+        assert_eq!(without_reason.accounted_viewers, None);
         assert_eq!(with_due, without_reason);
         assert_eq!(with_seen, without_reason);
+
+        let with_empty = serde_json::json!({
+            "workspace_id": ws,
+            "kind": "claude",
+            "agent_id": "sess-helper-test",
+            "pane_id": pane_id,
+            "label": "@claude",
+            "ask_id": ask_id,
+            "ask_since": since,
+            "accounted_viewers": [],
+        })
+        .to_string();
+        let parsed_empty: AutoApproveRequest =
+            super::super::parse_helper_request(&with_empty).expect("parse empty accounted_viewers");
+        assert_eq!(parsed_empty.accounted_viewers, Some(BTreeSet::new()));
     }
 
     #[test]
     fn live_focus_gate_restarts_clock_on_every_platform() {
         let since = Timestamp::from_second(1_700_000_000).expect("ts");
         let sighted_at = since + Duration::from_secs(320);
+        let viewer_set: BTreeSet<_> = [MuxClientId::Tmux("c1".to_owned())].into_iter().collect();
 
-        for (idx, reason) in [
-            PaneHoldReason::Focused,
-            PaneHoldReason::UnplacedViewer,
-            PaneHoldReason::FocusAnchor,
+        for (idx, restart) in [
+            AutoApproveRestart {
+                at: sighted_at,
+                viewers: None,
+            },
+            AutoApproveRestart {
+                at: sighted_at,
+                viewers: Some(viewer_set.clone()),
+            },
         ]
         .into_iter()
         .enumerate()
@@ -515,20 +557,58 @@ mod tests {
             let request = test_request(ws, ask_id.clone(), since);
 
             seed_marked_claim(&paths, &request, sighted_at);
-            let gate = AutoApproveGate::Focused {
-                reason,
-                at: sighted_at,
-            };
+            let gate = AutoApproveGate::Restart(restart.clone());
             assert_eq!(
                 gate_claim_action(&gate),
-                ClaimAction::ReleaseAndRestart(sighted_at)
+                ClaimAction::ReleaseAndRestart(restart.clone())
             );
             let _ = resolve_gate_decline(&paths, &request, gate);
             let state = read_strict(&paths).expect("read");
-            assert!(state.claims.is_empty(), "{reason:?}: {state:?}");
-            assert_eq!(state.restarts.get(&ask_id), Some(&sighted_at), "{reason:?}");
-            assert!(!is_sent(&paths, &ask_id), "{reason:?}");
+            assert!(state.claims.is_empty(), "{restart:?}: {state:?}");
+            assert_eq!(
+                state.restarts.get(&ask_id),
+                Some(&sighted_at),
+                "{restart:?}"
+            );
+            assert_eq!(
+                state.restart_viewers.get(&ask_id).cloned(),
+                restart.viewers,
+                "{restart:?}"
+            );
+            assert!(!is_sent(&paths, &ask_id), "{restart:?}");
         }
+    }
+
+    #[test]
+    fn gate_for_hold_restarts_with_viewers_and_holds_on_unreadable_focus() {
+        let input_at = Timestamp::from_second(1_700_000_120).expect("ts");
+        let now = Timestamp::from_second(1_700_000_320).expect("ts");
+        let live: BTreeSet<_> = [MuxClientId::Zellij(1)].into_iter().collect();
+        let actual = [
+            gate_for_hold(Ok(live.clone())),
+            gate_for_hold(Err(PaneHoldReason::Restart {
+                at: input_at,
+                viewers: None,
+            })),
+            gate_for_hold(Err(PaneHoldReason::Restart {
+                at: now,
+                viewers: Some(live.clone()),
+            })),
+            gate_for_hold(Err(PaneHoldReason::FocusUnreadable)),
+        ];
+        let expected = [
+            Ok(live.clone()),
+            Err(AutoApproveGate::Restart(AutoApproveRestart {
+                at: input_at,
+                viewers: None,
+            })),
+            Err(AutoApproveGate::Restart(AutoApproveRestart {
+                at: now,
+                viewers: Some(live),
+            })),
+            Err(AutoApproveGate::Held(PaneHoldReason::FocusUnreadable)),
+        ];
+        assert_eq!(actual, expected);
     }
 
     #[test]

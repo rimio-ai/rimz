@@ -5266,6 +5266,485 @@ fn approve_asks_ignores_carried_or_withheld_client_views() {
             "{label} must not restart the default 5-minute clock past open + 5m"
         );
     }
+
+    let other_pane = PaneId::from_parts(MuxName::Zellij, "terminal_9");
+    let other_view = crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: other_pane,
+    };
+    let make_framed = |session: &str,
+                       snapshot: &SidebarSnapshot,
+                       client_views: Vec<crate::pane::ClientPaneView>,
+                       viewed_panes: Vec<PaneId>,
+                       fresh: bool,
+                       withheld: bool,
+                       at_ms: Option<u64>,
+                       presence_at_ms: Option<u64>| {
+        let mut frame =
+            crate::sidebar::frame::assemble_frame(Vec::new(), young_ms, session.to_owned());
+        frame.client_views = client_views.clone();
+        frame.viewed_panes = viewed_panes;
+        frame.client_view_fresh = fresh;
+        frame.client_sample_withheld = withheld;
+        frame.client_view_at_ms = at_ms;
+        frame.presence_views_at_ms = presence_at_ms;
+        if let Some(sampled_at_ms) = presence_at_ms {
+            frame.presence = Some(crate::store::snapshot::PresenceSample {
+                human_clients: 1,
+                last_input_ms: Some(sampled_at_ms),
+                client_input_ms: [(view.client_id.clone(), sampled_at_ms)].into(),
+                client_views: vec![view.clone()],
+                sampled_at_ms,
+            });
+        }
+        WorkspaceFold {
+            sampled_at: Instant::now(),
+            workspace: WorkspaceSnapshot(snapshot.clone()),
+            frame: Some(Arc::new(frame)),
+        }
+    };
+    let diff_results: Vec<(&str, bool)> = [
+        (
+            "carried new arrival neither restarts nor replaces baseline",
+            vec![other_view.clone()],
+            vec![view.clone()],
+            Vec::new(),
+            false,
+            false,
+            Some(young_ms),
+            None,
+        ),
+        (
+            "withheld new arrival neither restarts nor replaces baseline",
+            vec![other_view.clone()],
+            vec![view.clone()],
+            Vec::new(),
+            true,
+            true,
+            Some(young_ms),
+            None,
+        ),
+        (
+            "carried leave neither restarts nor replaces baseline",
+            vec![view.clone()],
+            Vec::new(),
+            Vec::new(),
+            false,
+            false,
+            Some(young_ms),
+            None,
+        ),
+        (
+            "withheld leave neither restarts nor replaces baseline",
+            vec![view.clone()],
+            Vec::new(),
+            Vec::new(),
+            true,
+            true,
+            Some(young_ms),
+            None,
+        ),
+        (
+            "presence views and clock without fresh frame view ignored",
+            vec![other_view.clone()],
+            vec![other_view.clone()],
+            Vec::new(),
+            false,
+            false,
+            None,
+            Some(young_ms),
+        ),
+        (
+            "viewed_panes without client_views ignored",
+            vec![other_view.clone()],
+            vec![other_view.clone()],
+            vec![agent_pane.clone()],
+            true,
+            false,
+            Some(young_ms),
+            None,
+        ),
+    ]
+    .into_iter()
+    .map(
+        |(label, baseline, mid, viewed, fresh, withheld, mid_at, presence_at)| {
+            let fixture = FetchFixture::new();
+            let snapshot = auto_approve_test_snapshot(
+                &fixture.workspace_id,
+                &agent_pane,
+                "00000000000000a2",
+                since,
+                young,
+            );
+            let mut worker = fixture.worker();
+            let spawned = Arc::new(Mutex::new(Vec::new()));
+            let sink_log = Arc::clone(&spawned);
+            worker.clock = super::super::clock::LoopClock::play(young);
+            worker.auto_approve =
+                crate::harness::auto_approve::AutoApprover::with_spawner(since, move |request| {
+                    sink_log.lock().unwrap().push(request.ask_id.clone());
+                    true
+                });
+            let (wake, _events) = wake_channel();
+            let (mut sink, _reader) = single_sink(fixture.host_data.clone(), wake);
+            let session = worker.config.session_name.clone();
+            for fold in [
+                make_framed(
+                    &session,
+                    &snapshot,
+                    baseline.clone(),
+                    Vec::new(),
+                    true,
+                    false,
+                    Some(before_ms),
+                    None,
+                ),
+                make_framed(
+                    &session,
+                    &snapshot,
+                    mid,
+                    viewed,
+                    fresh,
+                    withheld,
+                    mid_at,
+                    presence_at,
+                ),
+                make_framed(
+                    &session,
+                    &snapshot,
+                    baseline,
+                    Vec::new(),
+                    true,
+                    false,
+                    Some(young_ms + 10_000),
+                    None,
+                ),
+            ] {
+                worker.publish_fold(
+                    &fixture.state,
+                    fold,
+                    FetchPhase::Final,
+                    SnapshotSource::Cached,
+                    &mut sink,
+                );
+            }
+            worker.clock.advance(Duration::from_secs(4 * 60));
+            worker.publish_fold(
+                &fixture.state,
+                frameless(snapshot),
+                FetchPhase::Final,
+                SnapshotSource::Cached,
+                &mut sink,
+            );
+            (label, spawned.lock().unwrap().len() == 1)
+        },
+    )
+    .collect();
+    let expected: Vec<(&str, bool)> = diff_results
+        .iter()
+        .map(|&(label, _)| (label, true))
+        .collect();
+    assert_eq!(diff_results, expected);
+}
+
+#[test]
+fn approve_asks_restarts_only_on_client_view_arrival_or_leave() {
+    let since = jiff::Timestamp::from_second(1_700_000_000).expect("ts");
+    let before_ms = (since - Duration::from_secs(10)).as_millisecond() as u64;
+    let young = since + Duration::from_secs(60);
+    let young_ms = young.as_millisecond() as u64;
+    let agent_pane = PaneId::from_parts(MuxName::Zellij, "terminal_3");
+    let other_pane = PaneId::from_parts(MuxName::Zellij, "terminal_9");
+    let third_pane = PaneId::from_parts(MuxName::Zellij, "terminal_10");
+    let c1_agent = crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: agent_pane.clone(),
+    };
+    let c2_agent = crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(2),
+        pane_id: agent_pane.clone(),
+    };
+    let c1_other = crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: other_pane,
+    };
+    let c1_third = crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: third_pane,
+    };
+
+    let run_case = |reads: Vec<(u64, Vec<crate::pane::ClientPaneView>)>,
+                    presence_only_after: bool|
+     -> (bool, bool) {
+        let fixture = FetchFixture::new();
+        let snapshot = auto_approve_test_snapshot(
+            &fixture.workspace_id,
+            &agent_pane,
+            "00000000000000a5",
+            since,
+            young,
+        );
+        let mut worker = fixture.worker();
+        let spawned = Arc::new(Mutex::new(Vec::new()));
+        let sink_log = Arc::clone(&spawned);
+        worker.clock = super::super::clock::LoopClock::play(young);
+        worker.auto_approve =
+            crate::harness::auto_approve::AutoApprover::with_spawner(since, move |request| {
+                sink_log.lock().unwrap().push(request.ask_id.clone());
+                true
+            });
+        let (wake, _events) = wake_channel();
+        let (mut sink, _reader) = single_sink(fixture.host_data.clone(), wake);
+        let session = worker.config.session_name.clone();
+        for (at_ms, views) in reads {
+            let mut frame =
+                crate::sidebar::frame::assemble_frame(Vec::new(), at_ms, session.clone());
+            frame.client_views = views;
+            frame.client_view_fresh = true;
+            frame.client_view_at_ms = Some(at_ms);
+            if presence_only_after && at_ms == young_ms {
+                frame.presence_views_at_ms = Some(young_ms + 30_000);
+                frame.presence = Some(crate::store::snapshot::PresenceSample {
+                    human_clients: 1,
+                    last_input_ms: Some(young_ms + 30_000),
+                    client_input_ms: [(c1_agent.client_id.clone(), young_ms + 30_000)].into(),
+                    client_views: vec![c2_agent.clone()],
+                    sampled_at_ms: young_ms + 30_000,
+                });
+            }
+            worker.publish_fold(
+                &fixture.state,
+                WorkspaceFold {
+                    sampled_at: Instant::now(),
+                    workspace: WorkspaceSnapshot(snapshot.clone()),
+                    frame: Some(Arc::new(frame)),
+                },
+                FetchPhase::Final,
+                SnapshotSource::Cached,
+                &mut sink,
+            );
+        }
+        worker.clock.advance(Duration::from_secs(4 * 60));
+        worker.publish_fold(
+            &fixture.state,
+            frameless(snapshot.clone()),
+            FetchPhase::Final,
+            SnapshotSource::Cached,
+            &mut sink,
+        );
+        let at_open_due = !spawned.lock().unwrap().is_empty();
+        spawned.lock().unwrap().clear();
+        worker.clock.advance(Duration::from_secs(60));
+        worker.publish_fold(
+            &fixture.state,
+            frameless(snapshot),
+            FetchPhase::Final,
+            SnapshotSource::Cached,
+            &mut sink,
+        );
+        let at_young_due = !spawned.lock().unwrap().is_empty();
+        (at_open_due, at_young_due)
+    };
+
+    let cases = [
+        (
+            "staying client does not restart",
+            run_case(
+                vec![
+                    (before_ms, vec![c1_agent.clone()]),
+                    (young_ms, vec![c1_agent.clone()]),
+                ],
+                false,
+            ),
+            (true, true),
+        ),
+        (
+            "first sighting restarts once and staying afterwards does not",
+            run_case(
+                vec![
+                    (young_ms, vec![c1_agent.clone()]),
+                    (young_ms + 30_000, vec![c1_agent.clone()]),
+                ],
+                false,
+            ),
+            (false, true),
+        ),
+        (
+            "second client arrival restarts",
+            run_case(
+                vec![
+                    (before_ms, vec![c1_agent.clone()]),
+                    (young_ms, vec![c1_agent.clone(), c2_agent.clone()]),
+                ],
+                false,
+            ),
+            (false, true),
+        ),
+        (
+            "one client leaving while another stays restarts",
+            run_case(
+                vec![
+                    (before_ms, vec![c1_agent.clone(), c2_agent.clone()]),
+                    (young_ms, vec![c1_agent.clone()]),
+                ],
+                false,
+            ),
+            (false, true),
+        ),
+        (
+            "all clients detaching restarts",
+            run_case(
+                vec![(before_ms, vec![c1_agent.clone()]), (young_ms, Vec::new())],
+                false,
+            ),
+            (false, true),
+        ),
+        (
+            "move between other panes does not restart",
+            run_case(
+                vec![
+                    (before_ms, vec![c1_other.clone()]),
+                    (young_ms, vec![c1_third]),
+                ],
+                false,
+            ),
+            (true, true),
+        ),
+        (
+            "same or older client_view_at_ms ignored",
+            run_case(
+                vec![
+                    (before_ms, vec![c1_other.clone()]),
+                    (before_ms, vec![c1_agent.clone()]),
+                    (before_ms - 1, vec![c2_agent.clone()]),
+                    (young_ms, vec![c1_other.clone()]),
+                ],
+                false,
+            ),
+            (true, true),
+        ),
+        (
+            "presence change and input clock ignored by host",
+            run_case(
+                vec![
+                    (before_ms, vec![c1_agent.clone()]),
+                    (young_ms, vec![c1_agent.clone()]),
+                ],
+                true,
+            ),
+            (true, true),
+        ),
+    ];
+    let actual: Vec<_> = cases.iter().map(|(label, got, _)| (*label, *got)).collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(label, _, want)| (*label, *want))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn approve_asks_keeps_arrival_during_transient_binding_gap() {
+    let since = jiff::Timestamp::from_second(1_700_000_000).expect("ts");
+    let before_ms = (since - Duration::from_secs(10)).as_millisecond() as u64;
+    let young = since + Duration::from_secs(60);
+    let young_ms = young.as_millisecond() as u64;
+    let agent_pane = PaneId::from_parts(MuxName::Zellij, "terminal_3");
+    let other_pane = PaneId::from_parts(MuxName::Zellij, "terminal_9");
+    let c1_other = crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: other_pane,
+    };
+    let c1_agent = crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: agent_pane.clone(),
+    };
+
+    let fixture = FetchFixture::new();
+    let mut bound = auto_approve_test_snapshot(
+        &fixture.workspace_id,
+        &agent_pane,
+        "00000000000000a6",
+        since,
+        young,
+    );
+    bound.panes_produced_at_ms = Some(before_ms);
+    let unbound = SidebarSnapshot {
+        panes_produced_at_ms: Some(young_ms),
+        agent_panes: Arc::new(Vec::new()),
+        ..bound.clone()
+    };
+    let rebound = SidebarSnapshot {
+        panes_produced_at_ms: Some(young_ms + 30_000),
+        ..bound.clone()
+    };
+
+    let mut worker = fixture.worker();
+    let spawned = Arc::new(Mutex::new(Vec::new()));
+    let sink_log = Arc::clone(&spawned);
+    worker.clock = super::super::clock::LoopClock::play(young);
+    worker.auto_approve =
+        crate::harness::auto_approve::AutoApprover::with_spawner(since, move |request| {
+            sink_log.lock().unwrap().push(request.ask_id.clone());
+            true
+        });
+    let (wake, _events) = wake_channel();
+    let (mut sink, _reader) = single_sink(fixture.host_data.clone(), wake);
+    let session = worker.config.session_name.clone();
+    let framed = |snapshot: SidebarSnapshot,
+                  views: Vec<crate::pane::ClientPaneView>,
+                  at_ms: u64| {
+        let mut frame = crate::sidebar::frame::assemble_frame(Vec::new(), at_ms, session.clone());
+        frame.client_views = views;
+        frame.client_view_fresh = true;
+        frame.client_view_at_ms = Some(at_ms);
+        WorkspaceFold {
+            sampled_at: Instant::now(),
+            workspace: WorkspaceSnapshot(snapshot),
+            frame: Some(Arc::new(frame)),
+        }
+    };
+
+    for fold in [
+        framed(bound, vec![c1_other], before_ms),
+        framed(unbound, vec![c1_agent.clone()], young_ms),
+        framed(rebound.clone(), vec![c1_agent], young_ms + 30_000),
+    ] {
+        worker.publish_fold(
+            &fixture.state,
+            fold,
+            FetchPhase::Final,
+            SnapshotSource::Cached,
+            &mut sink,
+        );
+    }
+
+    worker.clock.advance(Duration::from_secs(4 * 60));
+    worker.publish_fold(
+        &fixture.state,
+        frameless(rebound.clone()),
+        FetchPhase::Final,
+        SnapshotSource::Cached,
+        &mut sink,
+    );
+    assert!(
+        spawned.lock().unwrap().is_empty(),
+        "arrival during binding gap must delay past open + 5m"
+    );
+
+    worker.clock.advance(Duration::from_secs(60));
+    worker.publish_fold(
+        &fixture.state,
+        frameless(rebound),
+        FetchPhase::Final,
+        SnapshotSource::Cached,
+        &mut sink,
+    );
+    assert_eq!(
+        *spawned.lock().unwrap(),
+        [crate::ids::AskId::parse("ask_00000000000000a6").unwrap()],
+        "rebound pane must dispatch once arrival + 5m elapses"
+    );
 }
 
 #[test]
@@ -5491,6 +5970,14 @@ fn approve_asks_honors_configured_delay_and_skips_invalid_value() {
             );
         }
         "2m-focus-then-fix" => {
+            let since_ms = since.as_millisecond() as u64;
+            let mut baseline_frame = crate::sidebar::frame::assemble_frame(
+                Vec::new(),
+                since_ms,
+                worker.config.session_name.clone(),
+            );
+            baseline_frame.client_view_fresh = true;
+            baseline_frame.client_view_at_ms = Some(since_ms);
             let visit = since + Duration::from_secs(2 * 60);
             let visit_ms = visit.as_millisecond() as u64;
             let mut visit_frame = crate::sidebar::frame::assemble_frame(
@@ -5498,21 +5985,26 @@ fn approve_asks_honors_configured_delay_and_skips_invalid_value() {
                 visit_ms,
                 worker.config.session_name.clone(),
             );
-            visit_frame.viewed_panes = vec![agent_pane.clone()];
+            visit_frame.client_views = vec![crate::pane::ClientPaneView {
+                client_id: crate::ids::MuxClientId::Zellij(1),
+                pane_id: agent_pane.clone(),
+            }];
             visit_frame.client_view_fresh = true;
             visit_frame.client_view_at_ms = Some(visit_ms);
             worker.clock = super::super::clock::LoopClock::play(visit);
-            worker.publish_fold(
-                &fixture.state,
-                WorkspaceFold {
-                    sampled_at: Instant::now(),
-                    workspace: WorkspaceSnapshot(snapshot.clone()),
-                    frame: Some(Arc::new(visit_frame)),
-                },
-                FetchPhase::Final,
-                SnapshotSource::Cached,
-                &mut sink,
-            );
+            for frame in [baseline_frame, visit_frame] {
+                worker.publish_fold(
+                    &fixture.state,
+                    WorkspaceFold {
+                        sampled_at: Instant::now(),
+                        workspace: WorkspaceSnapshot(snapshot.clone()),
+                        frame: Some(Arc::new(frame)),
+                    },
+                    FetchPhase::Final,
+                    SnapshotSource::Cached,
+                    &mut sink,
+                );
+            }
             assert!(spawned.lock().unwrap().is_empty());
 
             crate::config::ConfigEditor::machine()
@@ -5544,7 +6036,7 @@ fn approve_asks_honors_configured_delay_and_skips_invalid_value() {
             );
             assert!(
                 spawned.lock().unwrap().is_empty(),
-                "focus sighting during invalid delay must survive pane unbind and hold until visit + 3m"
+                "arrival during invalid delay must survive pane unbind and hold until visit + 3m"
             );
 
             worker.clock =

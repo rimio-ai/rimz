@@ -14,6 +14,13 @@ pub fn unix_now_ms() -> u64 {
         .min(u128::from(u64::MAX)) as u64
 }
 
+pub(crate) fn timestamp_from_unix_ms(at_ms: u64) -> jiff::Timestamp {
+    i64::try_from(at_ms)
+        .ok()
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+        .unwrap_or(jiff::Timestamp::MAX)
+}
+
 #[cfg(test)]
 thread_local! {
     static REPLAY_CLOCK: std::cell::Cell<Option<jiff::Timestamp>> =
@@ -522,5 +529,14 @@ mod tests {
         }
         assert_eq!(pinned_clock(), None);
         assert_ne!(unix_now_ms(), expected_ms);
+    }
+
+    #[test]
+    fn timestamp_from_unix_ms_converts_and_saturates_to_max() {
+        let ts = "2023-11-14T22:13:20.250Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap();
+        assert_eq!(timestamp_from_unix_ms(ts.as_millisecond() as u64), ts);
+        assert_eq!(timestamp_from_unix_ms(u64::MAX), jiff::Timestamp::MAX);
     }
 }

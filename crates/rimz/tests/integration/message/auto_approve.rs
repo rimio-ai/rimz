@@ -52,7 +52,7 @@ case "$1" in
   list-clients)
     [ -f "$RIMZ_TEST_AA_FAIL_CLIENTS" ] && exit 1
     if [ -n "${{RIMZ_TEST_AA_FOCUS_ON_SENT:-}}" ] && [ -f "$RIMZ_TEST_AA_FOCUS_ON_SENT" ] && grep -Eq '"keys_sent"[[:space:]]*:[[:space:]]*true' "$RIMZ_TEST_AA_FOCUS_ON_SENT"; then
-      printf 'human|%%3|1|root||focused\n'
+      printf 'human|%%3|%s|root||focused\n' "${{RIMZ_TEST_AA_FOCUS_ON_SENT_ACTIVITY:-1}}"
     else
       cat "$RIMZ_TEST_AA_CLIENTS"
     fi
@@ -282,6 +282,7 @@ exit 0"#,
             label: format!("@{}", self.kind),
             ask_id: ask_id.clone(),
             ask_since,
+            accounted_viewers: None,
         }
     }
 
@@ -302,33 +303,52 @@ exit 0"#,
             .expect("rewrite auto-approve.json");
     }
 
-    /// The room host's fetch cycle over a Zellij room: the agent's tab
-    /// (`tab_1`, holding `terminal_3` and `extra`) has no sidebar pane, and the
-    /// room's one sidebar and its client's view sit in `tab_2` on `terminal_9`.
+    /// The room host's fetch cycle over a tmux or Zellij room: the agent's tab
+    /// or window (holding the agent pane and `extra`) has no sidebar pane, and
+    /// the room's one sidebar and its client's view sit in a second tab or
+    /// window.
     fn host_cycle(&self, extra: &[&str]) -> rimz::sidebar_pane::app::IdleCycleFixture {
         let session = self
             .env
             .resolve_workspace(&self.env.project_root)
             .session_name;
+        let (agent_raw, viewer_raw, sidebar_raw, tab_1, tab_2, client_id) = match self.mux {
+            MuxName::Tmux => (
+                "%3",
+                "%9",
+                "%99",
+                "@1",
+                "@2",
+                rimz::ids::MuxClientId::Tmux("human".to_owned()),
+            ),
+            MuxName::Zellij => (
+                "terminal_3",
+                "terminal_9",
+                "sidebar_0",
+                "tab_1",
+                "tab_2",
+                rimz::ids::MuxClientId::Zellij(1),
+            ),
+        };
         let pane = |raw: &str, tab: &str, command: &str| {
             let mut pane = agent_pane(&self.env, command);
-            pane.pane_id = PaneId::from_parts(MuxName::Zellij, raw);
+            pane.pane_id = PaneId::from_parts(self.mux, raw);
             pane.session_name = session.clone();
             pane.view_id = Some(tab.to_owned());
             pane
         };
-        let mut panes = vec![pane("terminal_3", "tab_1", &self.kind)];
-        panes.extend(extra.iter().map(|raw| pane(raw, "tab_1", &self.kind)));
-        panes.push(pane("sidebar_0", "tab_2", rimz::pane::SIDEBAR_CHROME_TITLE));
-        panes.push(pane("terminal_9", "tab_2", "zsh"));
+        let mut panes = vec![pane(agent_raw, tab_1, &self.kind)];
+        panes.extend(extra.iter().map(|raw| pane(raw, tab_1, &self.kind)));
+        panes.push(pane(sidebar_raw, tab_2, rimz::pane::SIDEBAR_CHROME_TITLE));
+        panes.push(pane(viewer_raw, tab_2, "zsh"));
         let mut frame = rimz::sidebar::frame::assemble_frame(
             panes,
             rimz::utils::time::unix_now_ms(),
             session.clone(),
         );
-        frame.viewed_panes = vec![PaneId::from_parts(MuxName::Zellij, "terminal_9")];
+        frame.viewed_panes = vec![PaneId::from_parts(self.mux, viewer_raw)];
         frame.client_views = vec![rimz::pane::ClientPaneView {
-            client_id: rimz::ids::MuxClientId::Zellij(1),
+            client_id,
             pane_id: frame.viewed_panes[0].clone(),
         }];
         rimz::sidebar_pane::app::IdleCycleFixture::new(
@@ -382,10 +402,71 @@ exit 0"#,
     }
 
     fn set_focused(&self, focused: bool) {
+        self.set_focused_with_input(focused, None);
+    }
+
+    fn clear_zellij_client_inputs(&self) {
+        let probe = self.env.runtime_paths().lane_path("probe");
+        if let Some(lanes) = probe.parent()
+            && let Ok(entries) = std::fs::read_dir(lanes)
+        {
+            for entry in entries.flatten() {
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("zellij-input-")
+                {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+
+    fn set_zellij_client_input(&self, client_id: u32, at: Option<jiff::Timestamp>) {
+        self.clear_zellij_client_inputs();
+        let Some(at) = at else {
+            return;
+        };
+        let session = self
+            .env
+            .resolve_workspace(&self.env.project_root)
+            .session_name;
+        let runtime = self.env.runtime_paths();
+        runtime.ensure_dirs().unwrap();
+        let outcome = rimz::sidebar::presence::ingest_zellij_wake(
+            self.env.store().paths(),
+            &runtime,
+            &rimz::sidebar::presence::ZellijWake {
+                reason: rimz::sidebar::presence::ZellijWakeReason::Input {
+                    client_id,
+                    last_input_ms: at.as_millisecond() as u64,
+                },
+                session_name: Some(session),
+                pane_id: None,
+                active_tab: None,
+                focus_generation: None,
+                focus_clients: Vec::new(),
+                topology: None,
+                telemetry: None,
+            },
+        )
+        .expect("ingest zellij input wake");
+        assert!(matches!(
+            outcome,
+            rimz::sidebar::presence::ZellijWakeOutcome::Accepted { .. }
+        ));
+    }
+
+    fn set_focused_with_input(&self, focused: bool, input_at: Option<jiff::Timestamp>) {
         match self.mux {
             MuxName::Tmux => {
                 let pane = if focused { "%3" } else { "%9" };
-                std::fs::write(&self.clients, format!("human|{pane}|1|root||focused\n")).unwrap();
+                let activity_s = input_at.map_or(1, jiff::Timestamp::as_second);
+                std::fs::write(
+                    &self.clients,
+                    format!("human|{pane}|{activity_s}|root||focused\n"),
+                )
+                .unwrap();
             }
             MuxName::Zellij => {
                 let pane = if focused { "terminal_3" } else { "terminal_9" };
@@ -394,6 +475,7 @@ exit 0"#,
                     format!("CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 {pane} claude\n"),
                 )
                 .unwrap();
+                self.set_zellij_client_input(1, input_at);
             }
         }
     }
@@ -620,66 +702,152 @@ fn auto_approve_unconfirmed_and_failed_presses_keep_once_mark_and_never_double_p
 }
 
 #[test]
-fn auto_approve_restarts_clock_on_focus_and_presses_after_unfocus_and_delay() {
-    // 1. Unreadable focus releases the reservation with no restart floor; a
-    // focused pane releases the reservation and restarts the 5-minute clock
-    // instead of settling a claim, suppressing presses until 5 minutes after
-    // the sighting and pressing once after the user leaves and the delay passes.
+fn auto_approve_restarts_clock_on_arrival_and_presses_parked_idle_client_after_delay() {
     for mux in [MuxName::Tmux, MuxName::Zellij] {
         let fixture = AutoApproveFixture::new(mux, "claude", Some(PermissionMode::AutoApprove));
         let ask_id = AskId::parse("ask_00000000000000c1").unwrap();
-        let since = fixture.open_ask(AskKind::Permission, &ask_id, DUE_AGE);
+        let since =
+            jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() - 12 * 60).unwrap();
+        fixture.open_ask_at(AskKind::Permission, &ask_id, since);
         fixture.install_confirm_hook(false);
         let req = fixture.request(&ask_id, since);
 
         std::fs::write(&fixture.fail_clients, b"1").unwrap();
         run_success(
             &mut fixture.helper_cmd(&req, 2_000),
-            "fail closed on unreadable focus",
+            "fail closed on unreadable client view",
         );
         assert!(
             fixture.write_events().is_empty(),
-            "unreadable focus ({mux:?}) must fail closed"
+            "unreadable client view ({mux:?}) must fail closed"
         );
         let state = read_strict(fixture.env.store().paths()).unwrap();
         assert!(
             state.claims.is_empty() && state.restarts.is_empty(),
-            "unreadable focus ({mux:?}) must release with no restart floor: {state:?}"
+            "unreadable client view ({mux:?}) must release with no restart floor: {state:?}"
+        );
+        std::fs::remove_file(&fixture.fail_clients).unwrap();
+
+        let agent_pane = fixture.pane_id.clone();
+        let mut host = fixture.host_cycle(&[]);
+        host.set_clock(since - Duration::from_secs(30));
+        host.run_cycle();
+
+        let arrival = since + Duration::from_secs(2 * 60);
+        let arrived_client = match mux {
+            MuxName::Tmux => rimz::ids::MuxClientId::Tmux("human".to_owned()),
+            MuxName::Zellij => rimz::ids::MuxClientId::Zellij(1),
+        };
+        host.set_client_views(
+            vec![rimz::pane::ClientPaneView {
+                client_id: arrived_client,
+                pane_id: agent_pane.clone(),
+            }],
+            arrival.as_millisecond() as u64,
+        );
+        host.advance_clock(DELAY + Duration::from_secs(30));
+        host.run_cycle();
+        assert!(
+            host.take_auto_approve_requests().is_empty(),
+            "arrival ({mux:?}) must push due time past open + 5m"
         );
 
-        std::fs::remove_file(&fixture.fail_clients).unwrap();
-        fixture.set_focused(true);
-        let before_focus = jiff::Timestamp::now() - Duration::from_secs(1);
-        let focused = run_success(&mut fixture.helper_cmd(&req, 2_000), "held while focused");
-        // A transient decline (unreadable focus, a hook drain failure, pending ingress) leaves
-        // the ask pressable; the helper's stderr names which one did.
-        let focused_stderr = String::from_utf8_lossy(&focused.stderr);
+        host.advance_clock(Duration::from_secs(2 * 60 - 1));
+        host.run_cycle();
         assert!(
-            fixture.write_events().is_empty(),
-            "focused ask ({mux:?}) must not press\n{focused_stderr}"
+            host.take_auto_approve_requests().is_empty(),
+            "1s before arrival + 5m ({mux:?}) must wait"
+        );
+
+        host.advance_clock(Duration::from_secs(1));
+        host.run_cycle();
+        let requests = host.take_auto_approve_requests();
+        assert_eq!(
+            requests.len(),
+            1,
+            "expected dispatch at arrival + 5m ({mux:?})"
+        );
+
+        fixture.set_focused_with_input(true, None);
+        let pressed = run_success(
+            &mut fixture.helper_cmd(&requests[0], 5_000),
+            "presses while parked client stays idle past delay",
+        );
+        let stderr = String::from_utf8_lossy(&pressed.stderr);
+        assert_eq!(
+            fixture.write_events().len(),
+            1,
+            "parked idle client ({mux:?}) must be pressed after arrival + delay\n{stderr}"
         );
         let state = read_strict(fixture.env.store().paths()).unwrap();
-        assert!(
-            state.claims.is_empty(),
-            "focused ask ({mux:?}) must not settle a claim: {state:?}"
-        );
-        let restarted_at = *state
-            .restarts
-            .get(&ask_id)
-            .expect("focus sighting must record a restart floor");
-        assert!(
-            restarted_at >= before_focus,
-            "restart floor must reflect the live focus sighting: {restarted_at}"
-        );
+        assert_eq!(state.claims.len(), 1, "{state:?}");
+        assert!(state.claims[0].keys_sent && !state.claims[0].provisional);
+        assert!(state.restarts.is_empty(), "{state:?}");
+        assert_eq!(fixture.assist_stats()["rollup"]["auto_approvals"], 1);
+    }
 
-        fixture.set_focused(false);
+    let fixture =
+        AutoApproveFixture::new(MuxName::Tmux, "claude", Some(PermissionMode::AutoApprove));
+    let ask_id = AskId::parse("ask_00000000000000c2").unwrap();
+    let since = fixture.open_ask(AskKind::Permission, &ask_id, DUE_AGE);
+    let typing_path = fixture.env.runtime_paths().lane_path("typing.json");
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &typing_path,
+        &json!({
+            "panes": {
+                fixture.pane_id.to_string(): {
+                    "tty": null,
+                    "atime_s": null,
+                    "viewers": [],
+                    "quiet_until_ms": 0,
+                    "input_ms": rimz::utils::time::unix_now_ms().saturating_sub(2_000)
+                }
+            }
+        }),
+    )
+    .unwrap();
+    fixture.install_confirm_hook(false);
+    fixture.set_focused_with_input(true, None);
+    let req = fixture.request(&ask_id, since);
+    run_success(
+        &mut fixture.helper_cmd(&req, 5_000),
+        "parked idle client presses despite typing.json input_ms",
+    );
+    assert_eq!(fixture.write_events().len(), 1);
+}
+
+#[test]
+fn auto_approve_holds_on_recent_viewer_input_and_presses_one_delay_later_on_tmux_and_zellij() {
+    for mux in [MuxName::Tmux, MuxName::Zellij] {
+        let fixture = AutoApproveFixture::new(mux, "claude", Some(PermissionMode::AutoApprove));
+        let ask_id = AskId::parse("ask_00000000000000c9").unwrap();
+        let now_s = jiff::Timestamp::now().as_second();
+        let since = jiff::Timestamp::from_second(now_s - 10 * 60).unwrap();
+        fixture.open_ask_at(AskKind::Permission, &ask_id, since);
+        fixture.install_confirm_hook(false);
+        let req = fixture.request(&ask_id, since);
+
+        let recent_input = match mux {
+            MuxName::Tmux => jiff::Timestamp::from_second(now_s - 60).unwrap(),
+            MuxName::Zellij => {
+                jiff::Timestamp::from_millisecond((now_s - 60) * 1_000 + 420).unwrap()
+            }
+        };
+        fixture.set_focused_with_input(true, Some(recent_input));
         run_success(
             &mut fixture.helper_cmd(&req, 2_000),
-            "held during fresh delay after unfocus",
+            "held while viewer input is within delay",
         );
         assert!(
             fixture.write_events().is_empty(),
-            "ask ({mux:?}) must not press before the default 5-minute delay passes after focus sighting"
+            "recent viewer input ({mux:?}) must hold press"
+        );
+        let state = read_strict(fixture.env.store().paths()).unwrap();
+        assert!(state.claims.is_empty(), "{mux:?}: {state:?}");
+        assert_eq!(
+            state.restarts.get(&ask_id),
+            Some(&recent_input),
+            "restart floor ({mux:?}) must equal the viewer's input instant: {state:?}"
         );
         assert!(
             fixture.assist_stats()["events"]
@@ -688,73 +856,184 @@ fn auto_approve_restarts_clock_on_focus_and_presses_after_unfocus_and_delay() {
                 .is_empty()
         );
 
-        fixture.backdate_restart(&ask_id, jiff::Timestamp::now() - DUE_AGE);
+        let mut host = fixture.host_cycle(&[]);
+        host.set_clock(since);
+        let before_due = recent_input + DELAY - Duration::from_secs(1);
+        host.advance_clock(before_due.duration_since(since).unsigned_abs());
+        host.run_cycle();
+        assert!(
+            host.take_auto_approve_requests().is_empty(),
+            "host ({mux:?}) must wait until recent_input + delay"
+        );
+        host.advance_clock(Duration::from_secs(1));
+        host.run_cycle();
+        assert_eq!(
+            host.take_auto_approve_requests().len(),
+            1,
+            "host ({mux:?}) must respawn at recent_input + delay"
+        );
+
+        let aged_input = jiff::Timestamp::from_second(now_s - 5 * 60 - 5).unwrap();
+        fixture.set_focused_with_input(true, Some(aged_input));
+        run_success(
+            &mut fixture.helper_cmd(&req, 500),
+            "held while durable restart floor is still within delay",
+        );
+        assert!(
+            fixture.write_events().is_empty(),
+            "durable floor ({mux:?}) must hold until recent_input + delay"
+        );
+
+        fixture.backdate_restart(&ask_id, aged_input);
         run_success(
             &mut fixture.helper_cmd(&req, 5_000),
-            "presses after unfocus and delay",
+            "presses one delay after viewer input while still parked",
         );
         assert_eq!(
             fixture.write_events().len(),
             1,
-            "ask ({mux:?}) must press once after unfocus and delay"
+            "press ({mux:?}) must land once input is past delay even while parked"
         );
         let state = read_strict(fixture.env.store().paths()).unwrap();
-        assert_eq!(state.claims.len(), 1, "{state:?}");
+        assert_eq!(state.claims.len(), 1, "{mux:?}: {state:?}");
         assert!(state.claims[0].keys_sent && !state.claims[0].provisional);
-        assert!(
-            state.restarts.is_empty(),
-            "settling the ask must clear its restart floor: {state:?}"
-        );
+        assert!(state.restarts.is_empty(), "{mux:?}: {state:?}");
         assert_eq!(fixture.assist_stats()["rollup"]["auto_approvals"], 1);
+    }
+}
+
+#[test]
+fn auto_approve_holds_on_unaccounted_viewer_change_and_presses_one_delay_later_on_tmux_and_zellij()
+{
+    {
+        let fixture =
+            AutoApproveFixture::new(MuxName::Tmux, "claude", Some(PermissionMode::AutoApprove));
+        let ask_id = AskId::parse("ask_00000000000000ca").unwrap();
+        let since =
+            jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() - 12 * 60).unwrap();
+        fixture.open_ask_at(AskKind::Permission, &ask_id, since);
+        fixture.install_confirm_hook(false);
+
+        let mut host = fixture.host_cycle(&[]);
+        host.set_clock(since - Duration::from_secs(30));
+        host.set_client_views(
+            vec![rimz::pane::ClientPaneView {
+                client_id: rimz::ids::MuxClientId::Tmux("human".to_owned()),
+                pane_id: fixture.pane_id.clone(),
+            }],
+            (since - Duration::from_secs(10)).as_millisecond() as u64,
+        );
+        host.run_cycle();
+        host.advance_clock(DELAY + Duration::from_secs(30));
+        host.run_cycle();
+        let requests = host.take_auto_approve_requests();
+        assert_eq!(requests.len(), 1, "host must dispatch due tmux ask");
+        assert_eq!(
+            requests[0].accounted_viewers,
+            Some(
+                [rimz::ids::MuxClientId::Tmux("human".to_owned())]
+                    .into_iter()
+                    .collect()
+            )
+        );
+
+        fixture.set_focused_with_input(false, None);
+        let before = jiff::Timestamp::now() - Duration::from_secs(1);
+        run_success(
+            &mut fixture.helper_cmd(&requests[0], 2_000),
+            "tmux unaccounted leave holds",
+        );
+        let after = jiff::Timestamp::now() + Duration::from_secs(1);
+        assert!(
+            fixture.write_events().is_empty(),
+            "tmux leave missed by host must hold press"
+        );
+        let state = read_strict(fixture.env.store().paths()).unwrap();
+        assert!(state.claims.is_empty(), "{state:?}");
+        let floor = state
+            .restarts
+            .get(&ask_id)
+            .copied()
+            .expect("tmux leave must record restart floor");
+        assert!(
+            floor >= before && floor <= after,
+            "restart floor {floor} must be at sample instant ({before}..={after})"
+        );
+        assert_eq!(
+            state.restart_viewers.get(&ask_id),
+            Some(&std::collections::BTreeSet::new()),
+            "tmux leave must record empty live viewer set: {state:?}"
+        );
+
+        fixture.backdate_restart(&ask_id, jiff::Timestamp::now() - DUE_AGE);
+        run_success(
+            &mut fixture.helper_cmd(&requests[0], 5_000),
+            "tmux presses one delay after unaccounted leave",
+        );
+        assert_eq!(fixture.write_events().len(), 1);
+        let state = read_strict(fixture.env.store().paths()).unwrap();
+        assert_eq!(state.claims.len(), 1);
+        assert!(state.restarts.is_empty() && state.restart_viewers.is_empty());
     }
 
     {
         let fixture =
-            AutoApproveFixture::new(MuxName::Tmux, "claude", Some(PermissionMode::AutoApprove));
-        let ask_id = AskId::parse("ask_00000000000000c2").unwrap();
-        let since = fixture.open_ask(AskKind::Permission, &ask_id, DUE_AGE);
-        let typing_path = fixture.env.runtime_paths().lane_path("typing.json");
-        rimz::disk::atomic::write_temp_then_rename_cache(
-            &typing_path,
-            &json!({
-                "panes": {
-                    fixture.pane_id.to_string(): {
-                        "tty": null,
-                        "atime_s": null,
-                        "viewers": [],
-                        "quiet_until_ms": 0,
-                        "input_ms": rimz::utils::time::unix_now_ms().saturating_sub(2_000)
-                    }
-                }
-            }),
-        )
-        .unwrap();
+            AutoApproveFixture::new(MuxName::Zellij, "claude", Some(PermissionMode::AutoApprove));
+        let ask_id = AskId::parse("ask_00000000000000cb").unwrap();
+        let since =
+            jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() - 12 * 60).unwrap();
+        fixture.open_ask_at(AskKind::Permission, &ask_id, since);
         fixture.install_confirm_hook(false);
-        fixture.set_focused(true);
-        let req = fixture.request(&ask_id, since);
 
+        let mut host = fixture.host_cycle(&[]);
+        host.set_clock(since - Duration::from_secs(30));
+        host.run_cycle();
+        host.advance_clock(DELAY + Duration::from_secs(30));
+        host.run_cycle();
+        let requests = host.take_auto_approve_requests();
+        assert_eq!(requests.len(), 1, "host must dispatch due zellij ask");
+        assert_eq!(
+            requests[0].accounted_viewers,
+            Some(std::collections::BTreeSet::new())
+        );
+
+        fixture.set_focused_with_input(true, None);
+        let before = jiff::Timestamp::now() - Duration::from_secs(1);
         run_success(
-            &mut fixture.helper_cmd(&req, 500),
-            "focused pane with input since ask restarts clock instead of settling",
+            &mut fixture.helper_cmd(&requests[0], 2_000),
+            "zellij unaccounted clockless arrival holds",
         );
-        assert!(fixture.write_events().is_empty());
-        let state = read_strict(fixture.env.store().paths()).unwrap();
+        let after = jiff::Timestamp::now() + Duration::from_secs(1);
         assert!(
-            state.claims.is_empty() && state.restarts.contains_key(&ask_id),
-            "focused pane with pane input must restart clock without settling: {state:?}"
+            fixture.write_events().is_empty(),
+            "clockless zellij arrival missed by host must hold press"
+        );
+        let state = read_strict(fixture.env.store().paths()).unwrap();
+        assert!(state.claims.is_empty(), "{state:?}");
+        let floor = state
+            .restarts
+            .get(&ask_id)
+            .copied()
+            .expect("zellij arrival must record restart floor");
+        assert!(
+            floor >= before && floor <= after,
+            "restart floor {floor} must be at sample instant ({before}..={after})"
+        );
+        assert_eq!(
+            state.restart_viewers.get(&ask_id),
+            Some(&[rimz::ids::MuxClientId::Zellij(1)].into_iter().collect()),
+            "zellij arrival must record live viewer set: {state:?}"
         );
 
-        fixture.set_focused(false);
         fixture.backdate_restart(&ask_id, jiff::Timestamp::now() - DUE_AGE);
         run_success(
-            &mut fixture.helper_cmd(&req, 5_000),
-            "presses once after unfocus and delay despite prior pane input",
+            &mut fixture.helper_cmd(&requests[0], 5_000),
+            "zellij presses one delay later while host stays stale",
         );
         assert_eq!(fixture.write_events().len(), 1);
         let state = read_strict(fixture.env.store().paths()).unwrap();
-        assert_eq!(state.claims.len(), 1, "{state:?}");
-        assert!(state.claims[0].keys_sent && !state.claims[0].provisional);
-        assert!(state.restarts.is_empty(), "{state:?}");
+        assert_eq!(state.claims.len(), 1);
+        assert!(state.restarts.is_empty() && state.restart_viewers.is_empty());
     }
 }
 
@@ -1355,24 +1634,27 @@ fn auto_approve_resamples_focus_after_claim_lock_wait_and_restarts_clock() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("spawn helper");
+    let recent_input =
+        jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() - 45).unwrap();
     std::thread::sleep(Duration::from_millis(150));
-    fixture.set_focused(true);
+    fixture.set_focused_with_input(true, Some(recent_input));
     drop(lock);
 
     let out = child.wait_with_output().expect("wait helper");
     assert!(out.status.success(), "{out:?}");
     assert!(
         fixture.write_events().is_empty(),
-        "focus gained during claim wait must hold"
+        "active viewer gained during claim wait must hold"
     );
     let state = read_strict(fixture.env.store().paths()).unwrap();
     assert!(
         state.claims.is_empty(),
-        "focus must not settle a claim: {state:?}"
+        "active viewer must not settle a claim: {state:?}"
     );
-    assert!(
-        state.restarts.contains_key(&ask_id),
-        "focus gained during claim wait must record a restart floor: {state:?}"
+    assert_eq!(
+        state.restarts.get(&ask_id),
+        Some(&recent_input),
+        "active viewer gained during claim wait must record input instant: {state:?}"
     );
 
     fixture.set_focused(false);
@@ -1579,15 +1861,23 @@ fn auto_approve_resamples_focus_after_mark_sent_and_restarts_clock_without_press
     fixture.install_confirm_hook(false);
     let req = fixture.request(&ask_id, since);
 
+    let recent_input =
+        jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() - 30).unwrap();
+    let before_run = jiff::Timestamp::now() - Duration::from_secs(1);
     let mut cmd = fixture.helper_cmd(&req, 500);
     cmd.env(
         "RIMZ_TEST_AA_FOCUS_ON_SENT",
         &fixture.env.store().paths().auto_approve_claims,
+    )
+    .env(
+        "RIMZ_TEST_AA_FOCUS_ON_SENT_ACTIVITY",
+        recent_input.as_second().to_string(),
     );
     run_success(
         &mut cmd,
         "late visit after mark_sent must abort before sending keys",
     );
+    let after_run = jiff::Timestamp::now() + Duration::from_secs(1);
     assert!(
         fixture.write_events().is_empty(),
         "a focus visit sampled after mark_sent must send nothing"
@@ -1612,9 +1902,23 @@ fn auto_approve_resamples_focus_after_mark_sent_and_restarts_clock_without_press
         state.claims.is_empty(),
         "post-mark_sent focus hold must drop the reservation instead of settling: {state:?}"
     );
+    let floor = state
+        .restarts
+        .get(&ask_id)
+        .copied()
+        .expect("aborted post-mark_sent arrival must record restart floor");
     assert!(
-        state.restarts.contains_key(&ask_id),
-        "aborted post-mark_sent focus visit must record a restart floor: {state:?}"
+        floor >= before_run && floor <= after_run && floor > recent_input,
+        "post-mark_sent arrival floor {floor} must be at sample instant ({before_run}..={after_run}), beating older input {recent_input}: {state:?}"
+    );
+    assert_eq!(
+        state.restart_viewers.get(&ask_id),
+        Some(
+            &[rimz::ids::MuxClientId::Tmux("human".to_owned())]
+                .into_iter()
+                .collect()
+        ),
+        "aborted post-mark_sent arrival must record arrived viewer set: {state:?}"
     );
 
     run_success(
@@ -1624,15 +1928,17 @@ fn auto_approve_resamples_focus_after_mark_sent_and_restarts_clock_without_press
     assert!(fixture.write_events().is_empty());
 
     fixture.backdate_restart(&ask_id, jiff::Timestamp::now() - DUE_AGE);
+    let mut after_leave_req = req;
+    after_leave_req.accounted_viewers = Some(std::collections::BTreeSet::new());
     run_success(
-        &mut fixture.helper_cmd(&req, 5_000),
+        &mut fixture.helper_cmd(&after_leave_req, 5_000),
         "presses once after post-mark_sent focus delay passes",
     );
     assert_eq!(fixture.write_events().len(), 1);
     let state = read_strict(fixture.env.store().paths()).unwrap();
     assert_eq!(state.claims.len(), 1);
     assert!(state.claims[0].keys_sent && !state.claims[0].provisional);
-    assert!(state.restarts.is_empty());
+    assert!(state.restarts.is_empty() && state.restart_viewers.is_empty());
 }
 
 #[test]

@@ -1,10 +1,12 @@
+use std::collections::BTreeSet;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use jiff::Timestamp;
 
 use crate::agents::{AgentState, AnswerStep};
-use crate::ids::{AgentKind, AgentSessionId, AskId, MuxName, PaneId};
+use crate::ids::{AgentKind, AgentSessionId, AskId, MuxClientId, MuxName, PaneId};
 use crate::launcher::agent_pane::{AgentPane, FindErr};
 use crate::mux::{ClientFocusOptions, ClientView, MuxBackend, MuxErr};
 use crate::transcript::{AskAnswer, TranscriptEntry, TranscriptKind};
@@ -255,34 +257,48 @@ fn record_answer_if_missing(
     Ok(())
 }
 
-/// Why automated pane input must hold off rather than press keys.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaneHoldReason {
-    /// A client is currently viewing or focused on the pane.
-    Focused,
-    /// At least one attached human viewer cannot be placed on a specific pane
-    /// (for example a tmux `ignore-size` read-only share or a Zellij `-` pane
-    /// row), so focus holds fail closed.
-    UnplacedViewer,
-    /// A fresh RimZ focus jump is in flight to this pane.
-    FocusAnchor,
-    /// Live focus could not be read from the multiplexer (fail-closed).
+    Restart {
+        at: Timestamp,
+        viewers: Option<BTreeSet<MuxClientId>>,
+    },
     FocusUnreadable,
 }
 
-fn has_unplaced_viewer(view: &ClientView) -> bool {
-    if !view.presence.unrouted_clients.is_empty() {
-        return true;
-    }
-    if view.presence.human_clients == 0 {
-        return false;
-    }
-    let routed_clients: std::collections::BTreeSet<&crate::ids::MuxClientId> = view
-        .clients
+fn input_within_delay(input_ms: u64, now_ms: u64, delay: Duration) -> bool {
+    now_ms
+        .checked_sub(input_ms)
+        .is_none_or(|elapsed_ms| Duration::from_millis(elapsed_ms) < delay)
+}
+
+fn latest_pane_input_ms(view: &ClientView, pane_id: &PaneId) -> Option<u64> {
+    view.clients
         .iter()
-        .map(|client| &client.client_id)
-        .collect();
-    view.presence.human_clients > routed_clients.len()
+        .filter(|client| &client.pane_id == pane_id)
+        .filter_map(|client| {
+            view.presence
+                .client_input_ms
+                .get(&client.client_id)
+                .copied()
+        })
+        .max()
+}
+
+fn latest_unplaced_input_ms(view: &ClientView) -> Option<u64> {
+    let unrouted = view.presence.unrouted_client_input_ms.values().copied();
+    let unlisted = view
+        .presence
+        .client_input_ms
+        .iter()
+        .filter(|(client_id, _)| {
+            !view
+                .clients
+                .iter()
+                .any(|client| &client.client_id == *client_id)
+        })
+        .map(|(_, &at_ms)| at_ms);
+    unrouted.chain(unlisted).max()
 }
 
 pub fn check_pane_hold(
@@ -290,12 +306,16 @@ pub fn check_pane_hold(
     runtime: &RuntimePaths,
     session_name: &str,
     pane_id: &PaneId,
-) -> Option<PaneHoldReason> {
+    delay: Duration,
+    accounted_viewers: &[&BTreeSet<MuxClientId>],
+) -> std::result::Result<BTreeSet<MuxClientId>, PaneHoldReason> {
     check_pane_hold_with(
         runtime,
         session_name,
         pane_id,
         crate::utils::time::unix_now_ms(),
+        delay,
+        accounted_viewers,
         || {
             backend.client_view(ClientFocusOptions {
                 session_name: Some(session_name.to_owned()),
@@ -310,247 +330,49 @@ fn check_pane_hold_with(
     session_name: &str,
     pane_id: &PaneId,
     now_ms: u64,
+    delay: Duration,
+    accounted_viewers: &[&BTreeSet<MuxClientId>],
     read_view: impl FnOnce() -> Result<ClientView, MuxErr>,
-) -> Option<PaneHoldReason> {
+) -> std::result::Result<BTreeSet<MuxClientId>, PaneHoldReason> {
     let Ok(view) = read_view() else {
-        return Some(PaneHoldReason::FocusUnreadable);
+        return Err(PaneHoldReason::FocusUnreadable);
     };
-    if view.viewed_panes.contains(pane_id)
-        || view.clients.iter().any(|client| &client.pane_id == pane_id)
-    {
-        return Some(PaneHoldReason::Focused);
-    }
-    if has_unplaced_viewer(&view) {
-        return Some(PaneHoldReason::UnplacedViewer);
-    }
+    let live_viewers: BTreeSet<MuxClientId> = view
+        .clients
+        .iter()
+        .filter(|client| &client.pane_id == pane_id)
+        .map(|client| client.client_id.clone())
+        .collect();
 
-    if let Some(anchor) = crate::mux::focus_anchor::load(runtime)
-        && anchor.session_name == session_name
-        && &anchor.pane_id == pane_id
-        && anchor.is_fresh_at(now_ms)
-    {
-        return Some(PaneHoldReason::FocusAnchor);
-    }
+    let recent_input = |input_ms: Option<u64>| {
+        input_ms
+            .filter(|&input_ms| input_within_delay(input_ms, now_ms, delay))
+            .map(|input_ms| input_ms.min(now_ms))
+    };
+    let anchored = crate::mux::focus_anchor::load(runtime).is_some_and(|anchor| {
+        anchor.session_name == session_name
+            && &anchor.pane_id == pane_id
+            && anchor.is_fresh_at(now_ms)
+    });
+    let viewers_changed =
+        !accounted_viewers.is_empty() && !accounted_viewers.iter().any(|set| **set == live_viewers);
+    let restart_ms = [
+        recent_input(latest_pane_input_ms(&view, pane_id)),
+        recent_input(latest_unplaced_input_ms(&view)),
+        (anchored || viewers_changed).then_some(now_ms),
+    ]
+    .into_iter()
+    .flatten()
+    .max();
 
-    None
+    match restart_ms {
+        Some(at_ms) => Err(PaneHoldReason::Restart {
+            at: crate::utils::time::timestamp_from_unix_ms(at_ms),
+            viewers: viewers_changed.then_some(live_viewers),
+        }),
+        None => Ok(live_viewers),
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ids::{FocusNonce, MuxClientId, MuxName, WorkspaceId};
-    use crate::mux::ClientPresence;
-    use crate::mux::focus_anchor::{FocusAnchor, FocusIntentState, FocusOrigin};
-    use crate::pane::ClientPaneView;
-
-    fn test_runtime(dir: &std::path::Path) -> RuntimePaths {
-        RuntimePaths::under(WorkspaceId::from_project_root(dir), dir).expect("runtime")
-    }
-
-    fn pane(mux: MuxName, id: &str) -> PaneId {
-        PaneId::from_parts(mux, id)
-    }
-
-    fn client(mux: MuxName, pane_id: &PaneId) -> ClientPaneView {
-        let client_id = match mux {
-            MuxName::Tmux => MuxClientId::Tmux("c1".to_owned()),
-            MuxName::Zellij => MuxClientId::Zellij(1),
-        };
-        ClientPaneView {
-            client_id,
-            pane_id: pane_id.clone(),
-        }
-    }
-
-    #[test]
-    fn unfocused_pane_with_no_anchor_clears_hold() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let runtime = test_runtime(dir.path());
-        for (mux, target, other) in [
-            (
-                MuxName::Tmux,
-                pane(MuxName::Tmux, "%1"),
-                pane(MuxName::Tmux, "%2"),
-            ),
-            (
-                MuxName::Zellij,
-                pane(MuxName::Zellij, "terminal_1"),
-                pane(MuxName::Zellij, "terminal_2"),
-            ),
-        ] {
-            let hold = check_pane_hold_with(&runtime, "room", &target, 50_000, || {
-                Ok(ClientView {
-                    viewed_panes: vec![other.clone()],
-                    clients: vec![client(mux, &other)],
-                    presence: ClientPresence::default(),
-                })
-            });
-            assert_eq!(hold, None, "unfocused {mux:?} pane should clear hold");
-        }
-    }
-
-    #[test]
-    fn focused_pane_in_viewed_panes_or_clients_holds_on_tmux_and_zellij() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let runtime = test_runtime(dir.path());
-        for (mux, target) in [
-            (MuxName::Tmux, pane(MuxName::Tmux, "%1")),
-            (MuxName::Zellij, pane(MuxName::Zellij, "terminal_1")),
-        ] {
-            let in_viewed = check_pane_hold_with(&runtime, "room", &target, 50_000, || {
-                Ok(ClientView {
-                    viewed_panes: vec![target.clone()],
-                    clients: Vec::new(),
-                    presence: ClientPresence::default(),
-                })
-            });
-            assert_eq!(
-                in_viewed,
-                Some(PaneHoldReason::Focused),
-                "{mux:?} viewed_panes"
-            );
-
-            let in_clients = check_pane_hold_with(&runtime, "room", &target, 50_000, || {
-                Ok(ClientView {
-                    viewed_panes: Vec::new(),
-                    clients: vec![client(mux, &target)],
-                    presence: ClientPresence::default(),
-                })
-            });
-            assert_eq!(in_clients, Some(PaneHoldReason::Focused), "{mux:?} clients");
-        }
-    }
-
-    #[test]
-    fn unplaced_tmux_readonly_share_and_zellij_dash_pane_hold() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let runtime = test_runtime(dir.path());
-        let tmux_target = pane(MuxName::Tmux, "%1");
-        let zellij_target = pane(MuxName::Zellij, "terminal_1");
-
-        // tmux read-only share (`ignore-size` without `no-output`) lands in
-        // `presence.unrouted_clients` and must hold.
-        let readonly_view = crate::mux::tmux::parse_client_view(
-            b"human|%2|1|root||focused\nreadonly|%2|1|root||ignore-size,read-only\n",
-        );
-        assert!(!readonly_view.presence.unrouted_clients.is_empty());
-        assert_eq!(
-            check_pane_hold_with(&runtime, "room", &tmux_target, 50_000, || Ok(
-                readonly_view.clone()
-            )),
-            Some(PaneHoldReason::UnplacedViewer)
-        );
-
-        // A headless monitor (`ignore-size,no-output`) is not an unrouted viewer.
-        let headless_view = crate::mux::tmux::parse_client_view(
-            b"human|%2|1|root||focused\nprobe|%2|1|root||ignore-size,no-output\n",
-        );
-        assert!(headless_view.presence.unrouted_clients.is_empty());
-        assert_eq!(
-            check_pane_hold_with(&runtime, "room", &tmux_target, 50_000, || Ok(
-                headless_view.clone()
-            )),
-            None
-        );
-
-        // Zellij client row with pane `-` increments `human_clients` with no
-        // routed pane entry and must hold.
-        let dash_view = crate::mux::zellij::parse_client_view(
-            b"CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_2 zsh\n2 - zsh\n",
-            |_| None,
-        )
-        .expect("zellij client view");
-        assert_eq!(dash_view.presence.human_clients, 2);
-        assert_eq!(dash_view.clients.len(), 1);
-        assert_eq!(
-            check_pane_hold_with(&runtime, "room", &zellij_target, 50_000, || Ok(
-                dash_view.clone()
-            )),
-            Some(PaneHoldReason::UnplacedViewer)
-        );
-
-        // Once every counted Zellij client is placed on another pane, the hold clears.
-        let placed_view = crate::mux::zellij::parse_client_view(
-            b"CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_2 zsh\n2 terminal_3 zsh\n",
-            |_| None,
-        )
-        .expect("zellij client view");
-        assert_eq!(
-            check_pane_hold_with(&runtime, "room", &zellij_target, 50_000, || Ok(
-                placed_view.clone()
-            )),
-            None
-        );
-    }
-
-    #[test]
-    fn unreadable_client_view_fails_closed_on_tmux_and_zellij() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let runtime = test_runtime(dir.path());
-        for target in [
-            pane(MuxName::Tmux, "%1"),
-            pane(MuxName::Zellij, "terminal_1"),
-        ] {
-            let hold = check_pane_hold_with(&runtime, "room", &target, 50_000, || {
-                Err(MuxErr::Command {
-                    program: "mux".to_owned(),
-                    args: "list-clients".to_owned(),
-                    stderr: "server down".to_owned(),
-                })
-            });
-            assert_eq!(hold, Some(PaneHoldReason::FocusUnreadable));
-        }
-    }
-
-    #[test]
-    fn fresh_focus_anchor_holds_and_stale_or_other_pane_anchor_clears() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let runtime = test_runtime(dir.path());
-        let target = pane(MuxName::Tmux, "%1");
-        let other = pane(MuxName::Tmux, "%2");
-        let now_ms = 50_000u64;
-
-        let make_anchor = |session: &str, pane_id: &PaneId, issued_at_ms: u64| FocusAnchor {
-            nonce: FocusNonce::new(),
-            session_name: session.to_owned(),
-            pane_id: pane_id.clone(),
-            origin: FocusOrigin::User,
-            repair_generation: None,
-            input_at_ms: None,
-            issued_at_ms,
-            applied_at_ms: None,
-            state: FocusIntentState::Requested,
-            pre_action: Vec::new(),
-            source_pane: None,
-            placement: None,
-            order: None,
-        };
-
-        crate::mux::focus_anchor::store(&runtime, &make_anchor("room", &target, now_ms - 500))
-            .expect("store fresh anchor");
-        assert_eq!(
-            check_pane_hold_with(&runtime, "room", &target, now_ms, || Ok(
-                ClientView::default()
-            )),
-            Some(PaneHoldReason::FocusAnchor)
-        );
-
-        crate::mux::focus_anchor::store(&runtime, &make_anchor("room", &target, now_ms - 10_000))
-            .expect("store stale anchor");
-        assert_eq!(
-            check_pane_hold_with(&runtime, "room", &target, now_ms, || Ok(
-                ClientView::default()
-            )),
-            None
-        );
-
-        crate::mux::focus_anchor::store(&runtime, &make_anchor("room", &other, now_ms - 100))
-            .expect("store other pane anchor");
-        assert_eq!(
-            check_pane_hold_with(&runtime, "room", &target, now_ms, || Ok(
-                ClientView::default()
-            )),
-            None
-        );
-    }
-}
+mod tests;

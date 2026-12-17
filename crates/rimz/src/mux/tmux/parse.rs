@@ -74,6 +74,7 @@ pub(crate) fn parse_client_view(stdout: &[u8]) -> ClientView {
     let mut unfocused_clients = std::collections::BTreeSet::new();
     let mut client_modes = std::collections::BTreeMap::new();
     let mut unrouted_clients = std::collections::BTreeSet::new();
+    let mut unrouted_client_input_ms = std::collections::BTreeMap::new();
     for line in String::from_utf8_lossy(stdout).lines() {
         let mut cols = line.splitn(6, '|');
         let (Some(raw_client), Some(raw_pane)) = (cols.next(), cols.next()) else {
@@ -88,10 +89,17 @@ pub(crate) fn parse_client_view(stdout: &[u8]) -> ClientView {
         let key_table = cols.next().unwrap_or_default();
         let pane_mode = cols.next().unwrap_or_default();
         let flags = cols.next().unwrap_or_default();
+        let activity_ms = activity_s
+            .and_then(|activity| activity.parse::<u64>().ok())
+            .map(|activity| activity.saturating_mul(1_000));
         let flagged = |name| flags.split(',').any(|flag| flag.trim() == name);
         if flagged("ignore-size") {
             if !flagged("no-output") {
-                unrouted_clients.insert(MuxClientId::Tmux(raw_client.to_owned()));
+                let client_id = MuxClientId::Tmux(raw_client.to_owned());
+                if let Some(activity_ms) = activity_ms {
+                    unrouted_client_input_ms.insert(client_id.clone(), activity_ms);
+                }
+                unrouted_clients.insert(client_id);
             }
             continue;
         }
@@ -106,9 +114,6 @@ pub(crate) fn parse_client_view(stdout: &[u8]) -> ClientView {
             client_id: client_id.clone(),
             pane_id: pane.clone(),
         });
-        let activity_ms = activity_s
-            .and_then(|activity| activity.parse::<u64>().ok())
-            .map(|activity| activity.saturating_mul(1_000));
         if let Some(activity_ms) = activity_ms {
             client_input_ms.insert(client_id.clone(), activity_ms);
         }
@@ -144,6 +149,7 @@ pub(crate) fn parse_client_view(stdout: &[u8]) -> ClientView {
             unfocused_clients,
             client_modes,
             unrouted_clients,
+            unrouted_client_input_ms,
         },
     }
 }
@@ -407,9 +413,12 @@ mod tests {
         let view = parse_client_view(
             b"human|%10|1700000000|root||attached,focused,UTF-8\n\
               share|%10|1700000001|root||attached,focused,ignore-size,read-only,UTF-8\n\
+              share-bad|%10|bad|root||attached,focused,ignore-size,read-only,UTF-8\n\
               watch|%10|1700000002|root||attached,focused,control-mode,ignore-size,no-output,UTF-8\n",
         );
         let human = MuxClientId::Tmux("human".to_owned());
+        let share = MuxClientId::Tmux("share".to_owned());
+        let share_bad = MuxClientId::Tmux("share-bad".to_owned());
         assert_eq!(
             view.clients
                 .iter()
@@ -422,10 +431,15 @@ mod tests {
             view.presence.client_input_ms.keys().collect::<Vec<_>>(),
             [&human]
         );
+        assert_eq!(view.presence.last_input_ms(), Some(1_700_000_000_000));
         assert_eq!(
             view.presence.unrouted_clients,
-            [MuxClientId::Tmux("share".to_owned())].into(),
+            [share.clone(), share_bad].into(),
             "the share draws output; the no-output watch draws nothing"
+        );
+        assert_eq!(
+            view.presence.unrouted_client_input_ms,
+            [(share, 1_700_000_001_000)].into(),
         );
     }
 
