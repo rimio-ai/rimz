@@ -478,24 +478,23 @@ pub(super) fn render(
             .selected_new_row(view.entries)
             .map(|row| row.name().to_owned())
             .unwrap_or_default();
-        let (history_enabled, history_count, editor_name, use_zellij_chord) = state
+        let (history_enabled, history_count, editor_name) = state
             .launch_setup()
             .map(|setup| {
                 (
                     setup.prompt_history_enabled,
                     setup.prompt_history.len(),
                     setup.editor_name.clone(),
-                    setup.use_zellij_editor_chord,
                 )
             })
-            .unwrap_or_else(|| (true, 0, "vi".to_owned(), false));
+            .unwrap_or_else(|| (true, 0, "vi".to_owned()));
         let show_cursor = !(state.is_launching() || state.is_checking());
         let meta = super::prompt_editor::EditorRenderMeta {
             profile_name: &profile_name,
             history_enabled,
             history_count,
             editor_name: &editor_name,
-            use_zellij_chord,
+            room_takes_ctrl_g: state.keys_data().takes_ctrl_g(state.mux()),
             show_cursor,
             large: layout.large,
         };
@@ -1821,11 +1820,11 @@ fn footer_hints(
                 hint("esc", "done"),
             ]);
         }
-        let (use_zellij_chord, history_enabled) =
-            state.launch_setup().map_or((false, true), |setup| {
-                (setup.use_zellij_editor_chord, setup.prompt_history_enabled)
-            });
-        let editor_key = super::prompt_editor::editor_key_label(use_zellij_chord);
+        let history_enabled = state
+            .launch_setup()
+            .is_none_or(|setup| setup.prompt_history_enabled);
+        let editor_key =
+            super::prompt_editor::editor_key_label(state.keys_data().takes_ctrl_g(state.mux()));
         let mut hints = vec![
             hint("⏎", "launch"),
             hint("^j", "newline"),

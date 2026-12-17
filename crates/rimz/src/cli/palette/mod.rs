@@ -2060,7 +2060,6 @@ fn build_launch_data(
     workspace: &ResolvedWorkspace,
     runtime_paths: &RuntimePaths,
     state_paths: &StatePaths,
-    mux: MuxName,
 ) -> (LaunchDataState, Option<Arc<PreviewEnv>>) {
     let setup = launch_setup(
         &machine,
@@ -2068,7 +2067,6 @@ fn build_launch_data(
         &workspace.project_root,
         runtime_paths,
         state_paths,
-        mux,
         None,
     );
     let repo_root = setup
@@ -2106,7 +2104,6 @@ fn load_launch(
             &child_workspace,
             runtime_paths,
             state_paths,
-            mux,
         ),
         Err(error) => (
             LaunchDataState::ConfigError(format!("loading machine config: {error:#}")),
@@ -2121,7 +2118,6 @@ fn launch_setup(
     project_root: &Path,
     runtime_paths: &RuntimePaths,
     state_paths: &StatePaths,
-    mux: MuxName,
     now: Option<Timestamp>,
 ) -> LaunchSetup {
     let load_now = now.unwrap_or_else(Timestamp::now);
@@ -2202,8 +2198,6 @@ fn launch_setup(
         (Vec::new(), purge_prompt_history_for_disabled())
     };
     let editor_name = rimz::tui::editor::display_name();
-    let use_zellij_editor_chord =
-        mux == MuxName::Zellij && machine.room.style == rimz::config::RoomStyle::Native;
     LaunchSetup {
         profiles,
         teams,
@@ -2217,7 +2211,6 @@ fn launch_setup(
         prompt_history,
         prompt_history_notice,
         editor_name,
-        use_zellij_editor_chord,
         now,
     }
 }

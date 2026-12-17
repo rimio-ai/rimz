@@ -2739,7 +2739,6 @@ fn places8(history: FoldedHistory) -> LaunchSetup {
         prompt_history: Vec::new(),
         prompt_history_notice: None,
         editor_name: "nvim".to_owned(),
-        use_zellij_editor_chord: false,
         now: Some(fixture_now()),
     }
 }
@@ -2819,7 +2818,6 @@ fn places104(history: FoldedHistory) -> LaunchSetup {
         prompt_history: Vec::new(),
         prompt_history_notice: None,
         editor_name: "nvim".to_owned(),
-        use_zellij_editor_chord: false,
         now: Some(fixture_now()),
     }
 }
