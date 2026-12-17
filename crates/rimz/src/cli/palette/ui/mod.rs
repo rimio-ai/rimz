@@ -13,6 +13,7 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
+use ratatui::text::Span;
 use rimz::config::{GlyphRole, SchemeSwatch, ThemeConfig, ThemeProviderStyle};
 use rimz::store::snapshot::{ProcessState, WorktreeCi, WorktreeMarker};
 use rimz::theme::{Palette, Tone, resolve_provider_brand, theme_glyphs};
@@ -1178,6 +1179,30 @@ fn render_input(
             nav_trimmed_leading_space,
         });
     }
+}
+
+pub(super) fn grapheme_clusters(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+    let mut char_idx = 0usize;
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        loop {
+            let first = rest.chars().next()?;
+            if first.is_control() {
+                rest = &rest[first.len_utf8()..];
+                char_idx += 1;
+                continue;
+            }
+            let len = Span::raw(rest)
+                .styled_graphemes(Style::default())
+                .next()
+                .map_or(first.len_utf8(), |grapheme| grapheme.symbol.len());
+            let (cluster, tail) = rest.split_at(len);
+            let start = char_idx;
+            char_idx += cluster.chars().count();
+            rest = tail;
+            return Some((start..char_idx, cluster));
+        }
+    })
 }
 
 pub(super) fn scrolled_text_slice(text: &str, scroll: usize) -> &str {
@@ -2405,14 +2430,24 @@ impl<'a> StyledSeg<'a> {
 }
 
 pub(super) fn put_char(buf: &mut Buffer, x: u16, y: u16, ch: char, style: Style) {
+    put_symbol(
+        buf,
+        x,
+        y,
+        ch.encode_utf8(&mut [0; 4]),
+        ch.width().unwrap_or(0),
+        style,
+    );
+}
+
+fn put_symbol(buf: &mut Buffer, x: u16, y: u16, symbol: &str, w: usize, style: Style) {
     if x < buf.area.x || x >= buf.area.right() || y < buf.area.y || y >= buf.area.bottom() {
         return;
     }
-    let w = ch.width().unwrap_or(0);
     if w == 0 || x + w as u16 > buf.area.right() {
         return;
     }
-    buf[(x, y)].set_char(ch).set_style(style);
+    buf[(x, y)].set_symbol(symbol).set_style(style);
     for dx in 1..w {
         buf[(x + dx as u16, y)].set_symbol("").set_style(style);
     }
@@ -2505,14 +2540,12 @@ pub(super) fn put_styled_segments(
     let mut prev_x: Option<u16> = None;
     'outer: for seg in segments {
         let mut hi = 0usize;
-        for (idx, ch) in seg.text.chars().enumerate() {
-            let w = ch.width().unwrap_or(0);
+        for (chars, cluster) in grapheme_clusters(seg.text) {
+            let w = UnicodeWidthStr::width(cluster);
             if w == 0 {
-                if !ch.is_control()
-                    && let Some(px) = prev_x
-                {
+                if let Some(px) = prev_x {
                     let mut combined = buf[(px, y)].symbol().to_owned();
-                    combined.push(ch);
+                    combined.push_str(cluster);
                     buf[(px, y)].set_symbol(&combined);
                 }
                 continue;
@@ -2520,17 +2553,16 @@ pub(super) fn put_styled_segments(
             if used + w > budget {
                 break 'outer;
             }
-            while hi < seg.indices.len() && seg.indices[hi] < idx {
+            while hi < seg.indices.len() && seg.indices[hi] < chars.start {
                 hi += 1;
             }
-            let style = if hi < seg.indices.len() && seg.indices[hi] == idx {
-                hi += 1;
+            let style = if hi < seg.indices.len() && seg.indices[hi] < chars.end {
                 seg.match_style.unwrap_or(seg.style)
             } else {
                 seg.style
             };
             let drawn = x >= buf.area.x && x + w as u16 <= buf.area.right();
-            put_char(buf, x, y, ch, style);
+            put_symbol(buf, x, y, cluster, w, style);
             prev_x = drawn.then_some(x);
             x += w as u16;
             used += w;

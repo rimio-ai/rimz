@@ -34,7 +34,7 @@ use rimz::store::snapshot::{
 };
 use rimz::tui::text_area::{TextAreaOutcome, sanitize_paste};
 use rimz::worktree::WorktreeClass;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use crate::cli::agents_cmd::draft::{
     DraftParse, LaunchDraft, Slot, TeamDraft, TeamDraftParse, TeamSlot, lex_spanned, quote_word,
@@ -9751,16 +9751,16 @@ impl PaletteState {
             return 0;
         }
         let suffix_budget = avail_width.saturating_sub(1);
-        let chars: Vec<char> = editable_text.chars().collect();
+        let clusters: Vec<_> = super::ui::grapheme_clusters(editable_text).collect();
         let mut width = 0usize;
-        let mut start = chars.len();
-        for (index, &ch) in chars.iter().enumerate().rev() {
-            let ch_w = UnicodeWidthChar::width(ch).unwrap_or(0);
-            if width + ch_w > suffix_budget {
+        let mut start = editable_text.chars().count();
+        for (chars, cluster) in clusters.into_iter().rev() {
+            let cluster_w = UnicodeWidthStr::width(cluster);
+            if width + cluster_w > suffix_budget {
                 break;
             }
-            width += ch_w;
-            start = index;
+            width += cluster_w;
+            start = chars.start;
         }
         start
     }

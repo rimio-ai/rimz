@@ -5804,6 +5804,51 @@ fn input_line_click_places_cursor_at_clicked_cell_and_preserves_non_movable_fiel
     );
     assert_eq!(wide.cursor, "漢a".len());
 
+    let zwj = "\u{1F469}\u{200D}\u{1F4BB}";
+    let mut joined = fixture_state("agents.populated");
+    joined.set_query(format!("{zwj}ab"));
+    let joined_buf = fixtures::render_state_buffer(&mut joined, 100, 30, true);
+    let (a_before_cursor_x, _) =
+        find_text_cell_on_row(&joined_buf, 1, "ab").expect("ab before the cursor");
+    assert_eq!(
+        send_left_click(
+            &mut joined,
+            a_before_cursor_x,
+            1,
+            t0 + Duration::from_millis(510)
+        ),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        joined.cursor,
+        zwj.len(),
+        "a click on `a` after a ZWJ emoji before the cursor lands before `a`"
+    );
+    let joined_buf = fixtures::render_state_buffer(&mut joined, 100, 30, true);
+    let (emoji_x, _) = find_text_cell_on_row(&joined_buf, 1, zwj).expect("ZWJ emoji");
+    assert_eq!(
+        send_left_click(&mut joined, emoji_x + 1, 1, t0 + Duration::from_millis(520)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(joined.cursor, 0);
+    let joined_buf = fixtures::render_state_buffer(&mut joined, 100, 30, true);
+    let (a_after_cursor_x, _) =
+        find_text_cell_on_row(&joined_buf, 1, "ab").expect("ab after the cursor");
+    assert_eq!(
+        send_left_click(
+            &mut joined,
+            a_after_cursor_x,
+            1,
+            t0 + Duration::from_millis(530)
+        ),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        joined.cursor,
+        zwj.len(),
+        "a click on `a` after a ZWJ emoji after the cursor lands before `a`"
+    );
+
     let mut scrolled = fixture_state("agents.populated");
     let long_q = "0123456789abcdefghijklmnopqrstuvwxyz0123456789";
     scrolled.set_query(long_q.to_owned());
@@ -5822,6 +5867,29 @@ fn input_line_click_places_cursor_at_clicked_cell_and_preserves_non_movable_fiel
     let _ = fixtures::render_state_buffer(&mut scrolled, 32, 8, true);
     assert!(scrolled.query.is_char_boundary(scrolled.cursor));
     assert!(ell_x < z_x);
+
+    let (block_x, _) = find_text_cell_on_row(&scroll_buf, 1, "█").expect("block cursor");
+    let suffix_cells = usize::from(block_x - ell_x - 1);
+    let edge_q = format!("{}{zwj}{}", "0".repeat(20), "t".repeat(suffix_cells - 2));
+    let mut edge = fixture_state("agents.populated");
+    edge.set_query(edge_q.clone());
+    let edge_buf = fixtures::render_state_buffer(&mut edge, 32, 8, true);
+    let (edge_ell_x, _) = find_text_cell_on_row(&edge_buf, 1, "…").expect("scrolled ellipsis");
+    let first_visible = edge_buf[(edge_ell_x + 1, 1)].symbol().to_owned();
+    assert_eq!(
+        send_left_click(
+            &mut edge,
+            edge_ell_x + 1,
+            1,
+            t0 + Duration::from_millis(560)
+        ),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        (first_visible.as_str(), edge.cursor),
+        (zwj, 20),
+        "a scroll edge inside a ZWJ emoji keeps the whole grapheme and a click lands before it in {edge_q:?}"
+    );
 
     let mut picker = fixture_state("new.profiles");
     picker.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
