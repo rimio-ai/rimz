@@ -2,7 +2,7 @@
 
 With `[room] style = "rimz"`, RimZ binds a room keymap in the multiplexer: normal-mode chords that work from any pane and across every mode RimZ manages (tmux copy mode and Zellij scroll and search modes included), a prefix layer, and sticky modes. `[keys] keymap` picks one of four bundled keymaps, `rimz`, `tmux`, `zellij` or `vim`, and `[keys.bind.<mode>]` tables override single keys on top of it. The [configuration guide](../guide/configuration.md#room-keymap) shows the settings; this page lists the vocabulary, the modes, and every bundled table. `rimz keys` prints the resolved keymap for your machine. Both `rimz keys` and the palette's [Keys tab](./cli/palette.md#keys) show the keymap in config; an open room keeps the bindings it last received until `rimz reload` runs or the room is opened again. tmux shares one key table across a server, so opening any tmux room rebinds every room on that server. The palette flags when a room differs from saved config.
 
-The in-pane `[keys.sidebar]` keys are separate and stay the same under every keymap ([sidebar keys](../guide/configuration.md#sidebar-keys)). Keys and mouse inside the palette are fixed and documented in [the palette reference](./cli/palette.md#keys-and-mouse).
+The in-pane `[keys.sidebar]` keys are separate and stay the same under every keymap ([sidebar keys](../guide/configuration.md#sidebar-keys)). Keys and mouse inside the palette are fixed and documented in [the palette reference](./cli/palette.md#keys-and-mouse), except that the room's palette keys switch its tabs and other keys the room binds are not typed ([palette](./cli/palette.md#room-and-popup-targeting)).
 
 ## Choosing a keymap
 

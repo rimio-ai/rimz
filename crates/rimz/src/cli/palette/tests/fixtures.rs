@@ -9,7 +9,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{
-    Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
@@ -489,6 +489,24 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: false,
         build: build_agents_inbox_shared_role,
+    },
+    PaletteFixture {
+        name: "agents.prefix-pending",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_agents_prefix_pending,
+    },
+    PaletteFixture {
+        name: "agents.prefix-pending-tmux",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_prefix_pending_tmux,
+    },
+    PaletteFixture {
+        name: "agents.prefix-unbound",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_agents_prefix_unbound,
     },
     PaletteFixture {
         name: "agents.search-address",
@@ -9189,6 +9207,37 @@ pub(super) fn shared_role_fixture_state(mode: Mode, opener: Option<PaneId>) -> P
 
 fn build_agents_inbox_shared_role() -> PaletteState {
     shared_role_fixture_state(Mode::Cards, None)
+}
+
+fn agents_fail_under_keymap(keymap: &str) -> PaletteState {
+    let config = format!("[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"{keymap}\"\n");
+    let machine: MachineConfig = toml::from_str(&config).expect("bundled keymap config");
+    let mut state = shared_role_fixture_state(Mode::Cards, None);
+    state.with_keys_data(KeysData::from_machine(&machine));
+    type_chars(&mut state, "fail");
+    state
+}
+
+fn press_event(state: &mut PaletteState, code: KeyCode, mods: KeyModifiers) {
+    state.handle_event(Event::Key(KeyEvent::new(code, mods)), 10, None);
+}
+
+fn build_agents_prefix_pending() -> PaletteState {
+    let mut state = agents_fail_under_keymap("rimz");
+    press_event(&mut state, KeyCode::Char('p'), KeyModifiers::ALT);
+    state
+}
+
+fn build_agents_prefix_pending_tmux() -> PaletteState {
+    let mut state = agents_fail_under_keymap("tmux");
+    press_event(&mut state, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    state
+}
+
+fn build_agents_prefix_unbound() -> PaletteState {
+    let mut state = build_agents_prefix_pending();
+    press_event(&mut state, KeyCode::Char('z'), KeyModifiers::NONE);
+    state
 }
 
 fn build_agents_search_address() -> PaletteState {

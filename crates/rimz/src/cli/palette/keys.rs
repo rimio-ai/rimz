@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 
+use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use rimz::config::MachineConfig;
 use rimz::config::keys::registry::{
     self, ActionFamily, ActionRuns, BindingOrigin, KeyBinding, SidebarEntry,
 };
 use rimz::config::keys::sidebar::{SidebarChord, SidebarKey, SidebarKeymap};
-use rimz::config::keys::{KeyAction, KeyChord, KeyMode, KeyPaletteMode, RoomKeymap};
+use rimz::config::keys::{
+    KeyAction, KeyActionName, KeyChord, KeyDirection, KeyMode, KeyPaletteMode, RoomKeymap,
+};
 use rimz::ids::{MuxName, PaneId};
 
 use super::Mode;
@@ -108,6 +111,36 @@ impl KeysData {
 
     pub(super) fn is_native(&self) -> bool {
         self.room_keymap.style.is_none()
+    }
+
+    pub(super) fn room_key(&self, mode: KeyMode, chord: KeyChord) -> Option<RoomKey> {
+        let action = self.room_keymap.modes.get(&mode)?.get(&chord)?;
+        Some(match action {
+            KeyAction::Named(KeyActionName::Palette(palette)) => {
+                RoomKey::Tab(palette_mode_to_tab(*palette))
+            }
+            KeyAction::Named(KeyActionName::KeysHelp) => RoomKey::Tab(Mode::Keys),
+            KeyAction::Named(KeyActionName::Mode(KeyMode::Prefix)) => RoomKey::Prefix,
+            _ => RoomKey::Elsewhere,
+        })
+    }
+
+    pub(super) fn prefix_hint(&self, prefix: KeyChord) -> PrefixHint {
+        let bindings = self.room_keymap.modes.get(&KeyMode::Prefix);
+        let tab_keys = [Mode::Cards, Mode::New, Mode::Commands, Mode::Keys]
+            .into_iter()
+            .filter_map(|tab| {
+                bindings?
+                    .keys()
+                    .copied()
+                    .filter(|&chord| {
+                        self.room_key(KeyMode::Prefix, chord) == Some(RoomKey::Tab(tab))
+                    })
+                    .max_by_key(|&chord| (matches!(chord, KeyChord::Character(_)), chord))
+                    .map(|chord| (chord, mode_tab_name(tab)))
+            })
+            .collect();
+        PrefixHint { prefix, tab_keys }
     }
 
     fn custom_exclusion(&self, argv: &[String]) -> Option<ExclusionClass> {
@@ -476,6 +509,46 @@ fn mode_tab_name(mode: Mode) -> &'static str {
         Mode::New => "New",
         Mode::Commands => "Commands",
         Mode::Keys => "Keys",
+    }
+}
+
+pub(super) struct PrefixHint {
+    pub(super) prefix: KeyChord,
+    pub(super) tab_keys: Vec<(KeyChord, &'static str)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RoomKey {
+    Tab(Mode),
+    Prefix,
+    Elsewhere,
+}
+
+pub(super) fn key_chord(code: KeyCode, modifiers: KeyModifiers) -> Option<KeyChord> {
+    let alt = modifiers.contains(KeyModifiers::ALT);
+    let ctrl = modifiers.contains(KeyModifiers::CONTROL);
+    let direction = match code {
+        KeyCode::Char(key) if key.is_ascii_graphic() => {
+            return match (alt, ctrl) {
+                (false, false) => Some(KeyChord::Character(key)),
+                (true, false) => Some(KeyChord::Alt(key)),
+                (false, true) => Some(KeyChord::Ctrl(key)),
+                (true, true) => None,
+            };
+        }
+        KeyCode::Esc if !alt && !ctrl => return Some(KeyChord::Esc),
+        KeyCode::Enter if !alt && !ctrl => return Some(KeyChord::Enter),
+        KeyCode::Left => KeyDirection::Left,
+        KeyCode::Right => KeyDirection::Right,
+        KeyCode::Up => KeyDirection::Up,
+        KeyCode::Down => KeyDirection::Down,
+        _ => return None,
+    };
+    match (alt, ctrl) {
+        (false, false) => Some(KeyChord::Arrow(direction)),
+        (true, false) => Some(KeyChord::AltArrow(direction)),
+        (false, true) => Some(KeyChord::CtrlArrow(direction)),
+        (true, true) => None,
     }
 }
 

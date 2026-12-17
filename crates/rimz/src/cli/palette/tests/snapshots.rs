@@ -46,9 +46,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 242);
+    assert_eq!(FIXTURES.len(), 245);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 242);
+    assert_eq!(unique.len(), 245);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -67,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 320);
+    assert_eq!(expected_pairs.len(), 323);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -93,6 +93,22 @@ fn fixture_buffer_snapshots() {
             let snap_name = format!("{}@{}", item.name, size.label());
             insta::assert_snapshot!(snap_name, buffer_text(&buffer));
         }
+    }
+}
+
+#[test]
+fn prefix_hint_bolds_keys_and_mutes_tab_names() {
+    let config = ThemeConfig::default();
+    let palette = Palette::resolve(&config, config.effective_theme_mode().depth(true));
+    let muted = tui_color(palette.muted);
+    let buf = render_fixture_buffer(fixture("agents.prefix-pending"), FixtureSize::L, false);
+    let y = 28;
+    for (key, tab) in [("/", "Agents"), ("p", "Commands"), ("?", "Keys")] {
+        let key_x = find_substring_x(&buf, y, &format!("{key} {tab}"));
+        let tab_cell = &buf[(key_x + 2, y)];
+        assert!(buf[(key_x, y)].modifier.contains(Modifier::BOLD), "{key}");
+        assert!(!tab_cell.modifier.contains(Modifier::BOLD), "{tab}");
+        assert_eq!(tab_cell.fg, muted, "{tab}");
     }
 }
 

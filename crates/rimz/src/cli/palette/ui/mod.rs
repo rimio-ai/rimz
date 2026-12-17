@@ -24,7 +24,7 @@ use super::command_form::{
     ParsedCommandLine,
 };
 use super::commands::{CommandRowKind, destructive_verb};
-use super::keys::{FAILED_RELOAD_TAIL, KeyRowKind};
+use super::keys::{FAILED_RELOAD_TAIL, KeyRowKind, PrefixHint};
 use super::launch::ContinueSeatOutcome;
 use super::model::{
     Entry, InputMode, LaunchAskState, ListMessage, NewRowRef, NoticeTone, PaletteState,
@@ -567,7 +567,17 @@ pub(super) fn render(
         }
     }
 
-    if let Some(notice) = state.active_notice_with_draft_and_picker(
+    if let Some(hint) = state.room_prefix_hint() {
+        render_prefix_hint(
+            buf,
+            area.x,
+            layout.bottom_y,
+            area.width,
+            &hint,
+            layout.large,
+            theme,
+        );
+    } else if let Some(notice) = state.active_notice_with_draft_and_picker(
         view.new_draft,
         view.picker_view,
         view.command_parsed,
@@ -1388,6 +1398,42 @@ fn render_notice(
     put_truncated(buf, x + 1, y, max_w, &text, style);
 }
 
+fn render_prefix_hint(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    width: u16,
+    hint: &PrefixHint,
+    large: bool,
+    theme: &PaletteTheme,
+) {
+    let gap = if large { "   " } else { "  " };
+    let head = format!("{}, then", hint.prefix);
+    let keys: Vec<String> = hint
+        .tab_keys
+        .iter()
+        .map(|(key, _)| key.to_string())
+        .collect();
+    let mut segs = vec![StyledSeg::plain(&head, theme.muted())];
+    for (idx, (key, (_, tab))) in keys.iter().zip(&hint.tab_keys).enumerate() {
+        segs.push(StyledSeg::plain(
+            if idx == 0 { "  " } else { gap },
+            theme.muted(),
+        ));
+        segs.push(StyledSeg::plain(key, theme.title()));
+        segs.push(StyledSeg::plain(" ", theme.muted()));
+        segs.push(StyledSeg::plain(tab, theme.muted()));
+    }
+    put_styled_segments(
+        buf,
+        x + 1,
+        y,
+        usize::from(width.saturating_sub(1)),
+        &segs,
+        theme.muted(),
+    );
+}
+
 fn render_footer(
     buf: &mut Buffer,
     x: u16,
@@ -1657,6 +1703,9 @@ fn footer_hints(
 ) -> (Vec<(&'static str, Cow<'static, str>)>, usize) {
     let hint = |key: &'static str, word: &'static str| (key, Cow::Borrowed(word));
     let one = |hints| (hints, 1usize);
+    if state.room_prefix_hint().is_some() {
+        return one(vec![hint("esc", "cancel")]);
+    }
     if state.launch_ask().is_some() {
         return one(vec![hint("⏎", "answer"), hint("y", "yes"), hint("n", "no")]);
     }

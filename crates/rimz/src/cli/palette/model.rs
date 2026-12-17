@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use ratatui::crossterm::event::{
-    Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use rimz::address::closed::{ClosedAgent, ClosedBlock, ClosedClock, Reopen};
 use rimz::address::{
@@ -19,7 +19,7 @@ use rimz::agents::{
     AgentState, AgentStatus, AskKind, CompactRequest, ModelCatalog, ParkDemotion, find_definition,
     single_line_description,
 };
-use rimz::config::keys::RoomKeymap;
+use rimz::config::keys::{KeyChord, KeyMode, RoomKeymap};
 use rimz::config::quick::{CurrentValue, QuickSetting};
 use rimz::config::tiers::ModelTier;
 use rimz::config::{AnimationRole, CombinationKey, MachineConfig};
@@ -64,8 +64,8 @@ use super::commands::{
     seed_new_query_for_args, target_address_for_history,
 };
 use super::keys::{
-    FAILED_RELOAD_NOTICE, KeyRowData, KeyRowKind, KeysData, PENDING_RELOAD_NOTICE,
-    build_key_entries, format_resolver_notice,
+    FAILED_RELOAD_NOTICE, KeyRowData, KeyRowKind, KeysData, PENDING_RELOAD_NOTICE, PrefixHint,
+    RoomKey, build_key_entries, format_resolver_notice,
 };
 use super::launch::{
     ContinueFocusTarget, ContinuePlan, ContinueReason, ContinueReport, ContinueRunKind,
@@ -2994,7 +2994,7 @@ enum CatalogLoadState {
 #[derive(Clone, Debug)]
 pub(super) enum CatalogLoadApply {
     Applied { dirty: bool },
-    StaleKeymap(Arc<KeysData>),
+    StaleKeymap,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3079,6 +3079,18 @@ pub(super) struct PaletteState {
     last_click: Option<LastClick>,
     tab_memory: TabMemory,
     viewport_too_small: bool,
+    room_key: RoomKeyState,
+}
+
+#[derive(Clone, Debug, Default)]
+enum RoomKeyState {
+    #[default]
+    Idle,
+    Prefix {
+        chord: KeyChord,
+        silent: bool,
+    },
+    Outside(String),
 }
 
 impl PaletteState {
@@ -3152,6 +3164,7 @@ impl PaletteState {
             last_click: None,
             tab_memory: TabMemory::default(),
             viewport_too_small: false,
+            room_key: RoomKeyState::Idle,
         }
     }
 
@@ -3258,38 +3271,139 @@ impl PaletteState {
                 None
             }
             PaletteEvent::Terminal(Event::Paste(text)) => {
+                self.room_key = RoomKeyState::Idle;
                 self.handle_paste(&text);
                 None
             }
             PaletteEvent::Terminal(Event::Key(key)) if key.kind != KeyEventKind::Release => {
-                if self.viewport_too_small && !is_too_small_allowed_key(key.code, key.modifiers) {
-                    return None;
+                let had_room_notice = matches!(self.room_key, RoomKeyState::Outside(_));
+                if let Some(changed) = self.take_room_key(key.code, key.modifiers) {
+                    return (changed || had_room_notice).then_some(KeyOutcome::Continue);
                 }
-                let busy_without_ask = self.is_busy_without_ask();
-                let was_checking = self.is_checking();
-                let ask_before = self
-                    .launch_ask()
-                    .map(|ask| (ask.selected, ask.pending_accept_at));
-                let outcome = self.handle_key_at(key.code, key.modifiers, page_size, now);
-                if outcome == KeyOutcome::Continue {
-                    if busy_without_ask && was_checking == self.is_checking() {
-                        return None;
-                    }
-                    if let Some(before) = ask_before
-                        && self
-                            .launch_ask()
-                            .is_some_and(|ask| (ask.selected, ask.pending_accept_at) == before)
-                    {
-                        return None;
-                    }
-                }
-                Some(outcome)
+                self.handle_terminal_key(key, page_size, now)
+                    .or(had_room_notice.then_some(KeyOutcome::Continue))
             }
             PaletteEvent::Terminal(Event::Mouse(mouse)) => {
+                let cancelled = matches!(mouse.kind, MouseEventKind::Down(_))
+                    && matches!(self.room_key, RoomKeyState::Prefix { .. });
+                if cancelled {
+                    self.room_key = RoomKeyState::Idle;
+                }
                 self.handle_mouse_at(mouse, page_size, now)
+                    .or(cancelled.then_some(KeyOutcome::Continue))
             }
             PaletteEvent::Terminal(_) => None,
         }
+    }
+
+    fn take_room_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Option<bool> {
+        let keys = self.keys_data.clone()?;
+        let previous = std::mem::take(&mut self.room_key);
+        let chord = super::keys::key_chord(code, modifiers);
+        let dropped = self.drops_tab_select();
+        if let RoomKeyState::Prefix {
+            chord: prefix,
+            silent,
+        } = previous
+        {
+            self.disarm_pending_keys();
+            if silent || dropped {
+                return Some(false);
+            }
+            if chord == Some(KeyChord::Esc) {
+                return Some(true);
+            }
+            match chord.and_then(|chord| keys.room_key(KeyMode::Prefix, chord)) {
+                Some(RoomKey::Tab(tab)) => {
+                    self.switch_tab(tab);
+                }
+                _ => {
+                    let key = chord.map_or_else(|| code.to_string(), |chord| chord.to_string());
+                    self.room_key =
+                        RoomKeyState::Outside(format!("{prefix} {key} works outside the palette"));
+                }
+            }
+            return Some(true);
+        }
+        let chord = chord?;
+        let room_key = keys.room_key(KeyMode::Normal, chord)?;
+        self.disarm_pending_keys();
+        if dropped {
+            if room_key == RoomKey::Prefix {
+                self.room_key = RoomKeyState::Prefix {
+                    chord,
+                    silent: true,
+                };
+            }
+            return Some(false);
+        }
+        Some(match room_key {
+            RoomKey::Tab(tab) => self.switch_tab(tab),
+            RoomKey::Prefix => {
+                self.room_key = RoomKeyState::Prefix {
+                    chord,
+                    silent: false,
+                };
+                true
+            }
+            RoomKey::Elsewhere => {
+                self.room_key = RoomKeyState::Outside(format!("{chord} works outside the palette"));
+                true
+            }
+        })
+    }
+
+    fn disarm_pending_keys(&mut self) {
+        if let Some(editor) = self.prompt_editor_mut() {
+            editor.pending_ctrl_x = false;
+        }
+        if let Some(ask) = self.launch_ask_mut() {
+            ask.pending_accept_at = None;
+        }
+    }
+
+    pub(super) fn room_prefix_hint(&self) -> Option<PrefixHint> {
+        let RoomKeyState::Prefix {
+            chord,
+            silent: false,
+        } = self.room_key
+        else {
+            return None;
+        };
+        if self.drops_tab_select() {
+            return None;
+        }
+        Some(self.keys_data().prefix_hint(chord))
+    }
+
+    fn handle_terminal_key(
+        &mut self,
+        key: KeyEvent,
+        page_size: usize,
+        now: Option<Instant>,
+    ) -> Option<KeyOutcome> {
+        if self.viewport_too_small && !is_too_small_allowed_key(key.code, key.modifiers) {
+            return None;
+        }
+        let busy_without_ask = self.is_busy_without_ask();
+        let was_checking = self.is_checking();
+        let ask_before = self
+            .launch_ask()
+            .map(|ask| (ask.selected, ask.pending_accept_at));
+        let outcome = self.handle_key_at(key.code, key.modifiers, page_size, now);
+        if outcome == KeyOutcome::Continue {
+            if busy_without_ask && was_checking == self.is_checking() {
+                return None;
+            }
+            if let Some(before) = ask_before
+                && self
+                    .launch_ask()
+                    .is_some_and(|ask| (ask.selected, ask.pending_accept_at) == before)
+            {
+                return None;
+            }
+        }
+        Some(outcome)
     }
 
     fn handle_mouse_at(
@@ -9972,9 +10086,9 @@ impl PaletteState {
     ) -> CatalogLoadApply {
         if self.commands_cache.is_none()
             && loaded_generation != self.keys_generation
-            && let Some(current_keys) = self.keys_data.clone()
+            && self.keys_data.is_some()
         {
-            return CatalogLoadApply::StaleKeymap(current_keys);
+            return CatalogLoadApply::StaleKeymap;
         }
         let prev_selected_id = (self.mode() == Mode::Commands)
             .then(|| {
@@ -10028,18 +10142,8 @@ impl PaletteState {
             self.catalog_load = CatalogLoadState::Ready;
             return false;
         }
-        let (cache, keys) = if let Some(current_keys) = self.keys_data.clone() {
-            (
-                Arc::new(CommandCatalogCache::build(current_keys.room_keymap.clone())),
-                current_keys,
-            )
-        } else {
-            let machine = MachineConfig::load_settings_lenient();
-            (
-                Arc::new(CommandCatalogCache::build(machine.room_keymap())),
-                Arc::new(KeysData::from_machine(&machine)),
-            )
-        };
+        let keys = self.room_keys();
+        let cache = Arc::new(CommandCatalogCache::build(keys.room_keymap.clone()));
         matches!(
             self.finish_catalog_load(cache, keys, self.keys_generation),
             CatalogLoadApply::Applied { dirty: true }
@@ -10055,17 +10159,12 @@ impl PaletteState {
             })
             .flatten();
         let mut changed = false;
-        if !self.is_catalog_pending() && (self.commands_cache.is_none() || self.keys_data.is_none())
-        {
-            let machine = MachineConfig::load_settings_lenient();
+        if !self.is_catalog_pending() {
+            changed |= self.ensure_room_keymap_loaded();
             if self.commands_cache.is_none() {
-                self.commands_cache =
-                    Some(Arc::new(CommandCatalogCache::build(machine.room_keymap())));
+                let room_keymap = self.room_keys().room_keymap.clone();
+                self.commands_cache = Some(Arc::new(CommandCatalogCache::build(room_keymap)));
                 self.catalog_load = CatalogLoadState::Ready;
-                changed = true;
-            }
-            if self.keys_data.is_none() {
-                self.keys_data = Some(Arc::new(KeysData::from_machine(&machine)));
                 changed = true;
             }
         }
@@ -10099,13 +10198,24 @@ impl PaletteState {
         changed
     }
 
-    pub(super) fn ensure_keys_loaded(&mut self) -> bool {
-        let mut changed = false;
-        if self.keys_data.is_none() {
-            let machine = MachineConfig::load_settings_lenient();
-            self.keys_data = Some(Arc::new(KeysData::from_machine(&machine)));
-            changed = true;
+    pub(super) fn room_keys(&mut self) -> Arc<KeysData> {
+        Arc::clone(self.keys_data.get_or_insert_with(|| {
+            Arc::new(KeysData::from_machine(
+                &MachineConfig::load_settings_lenient(),
+            ))
+        }))
+    }
+
+    pub(super) fn ensure_room_keymap_loaded(&mut self) -> bool {
+        if self.keys_data.is_some() {
+            return false;
         }
+        self.room_keys();
+        true
+    }
+
+    pub(super) fn ensure_keys_loaded(&mut self) -> bool {
+        let mut changed = self.ensure_room_keymap_loaded();
         if matches!(self.settings, SettingsState::Unloaded) {
             self.settings = SettingsState::load_from_disk();
             changed = true;
@@ -11452,6 +11562,12 @@ impl PaletteState {
     ) -> Option<Notice> {
         if let Some(ask) = self.launch_ask() {
             return Some(ask.notice());
+        }
+        if let RoomKeyState::Outside(text) = &self.room_key {
+            return Some(Notice {
+                tone: NoticeTone::Muted,
+                text: text.clone(),
+            });
         }
         if let Some(view) = self.output_view() {
             return view.start_error_notice();
