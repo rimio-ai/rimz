@@ -161,19 +161,19 @@ pub fn home_relative(path: &str) -> String {
 }
 
 pub fn home_relative_to(home: Option<&str>, path: &str) -> String {
-    let Some(home) = home.filter(|home| !home.is_empty()) else {
-        return path.to_owned();
-    };
+    home.and_then(|home| abbreviate_home(home, path))
+        .unwrap_or_else(|| path.to_owned())
+}
+
+fn abbreviate_home(home: &str, path: &str) -> Option<String> {
+    if home.is_empty() {
+        return None;
+    }
     if path == home {
-        return "~".to_owned();
+        return Some("~".to_owned());
     }
-    match path
-        .strip_prefix(home)
-        .and_then(|rest| rest.strip_prefix('/'))
-    {
-        Some(rest) => format!("~/{rest}"),
-        None => path.to_owned(),
-    }
+    let rest = path.strip_prefix(home)?.strip_prefix('/')?;
+    Some(format!("~/{rest}"))
 }
 
 pub fn home_relative_path(path: &std::path::Path) -> String {
@@ -182,10 +182,27 @@ pub fn home_relative_path(path: &std::path::Path) -> String {
 }
 
 pub fn home_relative_path_to(home: Option<&str>, path: &std::path::Path) -> String {
-    home_relative_to(
-        home,
-        &crate::utils::path::normalize_path_lexical(path).to_string_lossy(),
-    )
+    let lexical = crate::utils::path::normalize_path_lexical(path)
+        .to_string_lossy()
+        .into_owned();
+    let Some(home) = home else {
+        return lexical;
+    };
+    abbreviate_home(home, &lexical)
+        .or_else(|| abbreviate_canonical(home, &lexical))
+        .unwrap_or(lexical)
+}
+
+fn abbreviate_canonical(home: &str, lexical: &str) -> Option<String> {
+    if home.is_empty() || !std::path::Path::new(lexical).is_absolute() {
+        return None;
+    }
+    let canonical = std::fs::canonicalize(lexical).ok()?;
+    let canonical = canonical.to_str()?;
+    abbreviate_home(home, canonical).or_else(|| {
+        let canonical_home = std::fs::canonicalize(home).ok()?;
+        abbreviate_home(canonical_home.to_str()?, canonical)
+    })
 }
 
 pub fn one_line(message: &str) -> String {
@@ -773,6 +790,44 @@ mod tests {
                 std::path::Path::new("/srv/repo/../worktrees/old-spike"),
             ),
             "/srv/worktrees/old-spike"
+        );
+
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let real_home = root.join("data/home/tester");
+        let spelled_home = root.join("home-tester");
+        let outside = root.join("srv/data");
+        std::fs::create_dir_all(real_home.join("room-worktrees/old-spike")).unwrap();
+        std::fs::create_dir_all(real_home.join("proj/x")).unwrap();
+        std::fs::create_dir_all(outside.join("y")).unwrap();
+        symlink(&real_home, &spelled_home).unwrap();
+        symlink(real_home.join("proj"), root.join("srv/proj-link")).unwrap();
+        symlink(&outside, real_home.join("out")).unwrap();
+        let home = spelled_home.to_str().unwrap();
+        let show = |path: std::path::PathBuf| home_relative_path_to(Some(home), &path);
+
+        assert_eq!(
+            [
+                show(real_home.join("room-worktrees/old-spike")),
+                show(real_home.join("room-worktrees/../room-worktrees/old-spike")),
+                show(root.join("srv/proj-link/x")),
+                show(spelled_home.join("out/y")),
+                show(outside.join("y")),
+                show(spelled_home.join("gone/z")),
+                show(real_home.join("gone/z")),
+            ],
+            [
+                "~/room-worktrees/old-spike".to_owned(),
+                "~/room-worktrees/old-spike".to_owned(),
+                "~/proj/x".to_owned(),
+                "~/out/y".to_owned(),
+                outside.join("y").display().to_string(),
+                "~/gone/z".to_owned(),
+                real_home.join("gone/z").display().to_string(),
+            ],
+            "a physical path under a symlinked HOME, a symlinked root into HOME, a spelled path through a symlink out of HOME, a physical path outside HOME, and missing paths"
         );
     }
 }

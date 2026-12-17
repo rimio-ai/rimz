@@ -292,6 +292,37 @@ fn channel_interaction_cross_repo_and_unmanaged_checkout_contracts() {
     assert!(yes);
     assert!(!no);
     assert!(notices.is_empty());
+
+    let dir = tempfile::tempdir().unwrap();
+    let real_home = std::fs::canonicalize(dir.path())
+        .unwrap()
+        .join("data/home/tester");
+    let spelled_home = dir.path().join("home-tester");
+    let physical = real_home.join("room-worktrees/old-spike");
+    std::fs::create_dir_all(&physical).unwrap();
+    std::os::unix::fs::symlink(&real_home, &spelled_home).unwrap();
+    let (mut host, channel) = pair().unwrap();
+    let mut interaction = ChannelInteraction::new(channel, RecordedNotices(Vec::new()));
+    let env =
+        std::collections::BTreeMap::from([("HOME".to_owned(), spelled_home.display().to_string())]);
+    let ask_path = physical.clone();
+    let worker = std::thread::spawn(move || {
+        crate::utils::env::with_frame(env, spelled_home, || {
+            interaction.unmanaged_checkout("old-spike", &ask_path)
+        })
+        .unwrap()
+    });
+    assert_eq!(
+        wait_recv(&mut host),
+        RecvStatus::Message(ChildMessage::Ask(LaunchAsk::UnmanagedCheckout {
+            text: "Worktree `old-spike` at ~/room-worktrees/old-spike is not RimZ-managed. Enter it without adopting it or enabling automatic cleanup?".to_owned(),
+            name: "old-spike".to_owned(),
+            path: physical.display().to_string(),
+        })),
+        "a physical path under a symlinked HOME must read home-relative while the raw path stays physical"
+    );
+    host.send_answer(false).unwrap();
+    assert!(!worker.join().unwrap());
 }
 
 #[test]
