@@ -292,10 +292,6 @@ impl AppliedKeysLoader {
         matches!(self, Self::Pending(_))
     }
 
-    fn ensure_started(&mut self, runtime: RuntimePaths, mux: MuxName) {
-        self.start_with(move || rimz::mux::room_settings::applied_keys(&runtime, mux));
-    }
-
     fn start_with(&mut self, work: impl FnOnce() -> Option<RoomKeysRecord> + Send + 'static) {
         if !matches!(self, Self::Idle) {
             return;
@@ -309,6 +305,18 @@ impl AppliedKeysLoader {
             Ok(_) => Self::Pending(rx),
             Err(_) => Self::Done,
         };
+    }
+
+    fn read_now(
+        &mut self,
+        state: &mut PaletteState,
+        read: impl FnOnce() -> Option<RoomKeysRecord>,
+    ) -> bool {
+        if !matches!(self, Self::Idle) {
+            return false;
+        }
+        *self = Self::Done;
+        state.apply_room_keys_record(read())
     }
 
     fn poll(&mut self, state: &mut PaletteState) -> bool {
@@ -1176,13 +1184,16 @@ impl LoopDriver {
         }
     }
 
-    fn start_applied_keys_if_ready(
+    fn load_applied_keys(
         &mut self,
+        state: &mut PaletteState,
         loader: &mut AppliedKeysLoader,
-        start: impl FnOnce(&mut AppliedKeysLoader),
+        read: impl FnOnce() -> Option<RoomKeysRecord> + Send + 'static,
     ) {
-        if self.first_frame_drawn {
-            start(loader);
+        if state.mode() == Mode::Keys {
+            self.mark_dirty(loader.read_now(state, read));
+        } else if self.first_frame_drawn {
+            loader.start_with(read);
         }
     }
 
@@ -1372,6 +1383,10 @@ fn run_terminal(
     let mut closed_loader = ClosedLoader::new();
     let mut catalog_loader = CatalogLoader::new();
     let mut applied_keys_loader = AppliedKeysLoader::new();
+    let read_applied_keys = || {
+        let runtime = ctx.runtime().clone();
+        move || rimz::mux::room_settings::applied_keys(&runtime, mux)
+    };
     let mut team_seat_loader = TeamSeatLoader::new();
     let mut command_completer_loader = CommandCompleterLoader::new(
         Some(ctx.workspace.clone()),
@@ -1477,6 +1492,7 @@ fn run_terminal(
         }
         if state.mode() == Mode::Keys {
             driver.mark_dirty(state.ensure_keys_loaded());
+            driver.load_applied_keys(&mut state, &mut applied_keys_loader, read_applied_keys());
         }
         if state.take_theme_reload_needed() {
             saved_theme_config = ThemeConfig::load_lenient();
@@ -1593,9 +1609,7 @@ fn run_terminal(
         let (drew, preview_needed) =
             driver.draw_if_dirty_at(&mut terminal, &mut state, active_theme, Some(now))?;
         driver.load_room_keymap_if_ready(&mut state);
-        driver.start_applied_keys_if_ready(&mut applied_keys_loader, |loader| {
-            loader.ensure_started(ctx.runtime().clone(), mux);
-        });
+        driver.load_applied_keys(&mut state, &mut applied_keys_loader, read_applied_keys());
         if driver.defer_first_refresh {
             driver.defer_first_refresh = false;
             let (changed, snapshot) = refresh(&mut state, &mut reader, ctx);
