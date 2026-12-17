@@ -3411,6 +3411,56 @@ fn put_styled_segments_attaches_combining_marks_to_previous_cell() {
     assert_eq!(end_trunc, 5);
     assert_eq!(buf[(3, 1)].symbol(), "e\u{0301}");
     assert_eq!(buf[(4, 1)].symbol(), "…");
+
+    let zwj = "\u{1F469}\u{200D}\u{1F4BB}";
+    let text = format!("{zwj}ab");
+    let bold = style.add_modifier(ratatui::style::Modifier::BOLD);
+    let mut zwj_buf = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 10, 2));
+    let end_zwj = super::ui::put_styled_segments(
+        &mut zwj_buf,
+        0,
+        0,
+        10,
+        &[super::ui::StyledSeg::highlighted(
+            &text,
+            style,
+            bold,
+            &[1, 3],
+        )],
+        style,
+    );
+    let drawn: Vec<(&str, bool)> = (0..4)
+        .map(|x| {
+            let cell = &zwj_buf[(x, 0)];
+            (
+                cell.symbol(),
+                cell.modifier.contains(ratatui::style::Modifier::BOLD),
+            )
+        })
+        .collect();
+    assert_eq!(
+        (end_zwj, drawn),
+        (4, vec![(zwj, true), ("", true), ("a", true), ("b", false)]),
+        "a ZWJ sequence draws as one two-cell grapheme, highlighted when any of its chars matched"
+    );
+
+    let end_zwj_trunc = super::ui::put_styled_segments(
+        &mut zwj_buf,
+        0,
+        1,
+        3,
+        &[super::ui::StyledSeg::plain(&text, style)],
+        style,
+    );
+    assert_eq!(
+        (
+            end_zwj_trunc,
+            zwj_buf[(0, 1)].symbol(),
+            zwj_buf[(2, 1)].symbol()
+        ),
+        (3, zwj, "…"),
+        "truncation keeps the whole ZWJ grapheme before the ellipsis"
+    );
 }
 
 #[test]
