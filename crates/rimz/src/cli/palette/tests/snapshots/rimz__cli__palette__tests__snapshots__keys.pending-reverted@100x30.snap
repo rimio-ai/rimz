@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New   > Commands  [? Keys]                                                   rimz-7552
+ ? █                                                                                            112
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ NORMAL                             anywhere in the room  │ Agents palette
+▶ Alt+/    Agents palette                        palette  │ palette.cards · normal mode
+  Alt+P    Commands palette                      palette  │ ───────────────────────────────────────
+  Alt+n    New agent                             palette  │   runs    rimz palette --popup --mode
+  Alt+j    Next card                   sidebar walk next  │           cards
+  Alt+k    Previous card               sidebar walk prev  │   also    Alt+p /
+  Alt+;    Last card                        sidebar last  │   from    the rimz keymap
+  Alt+J    Next worktree    sidebar walk next --worktree  │
+  Alt+K    Previous worktree       sidebar walk prev --…  │
+  Alt+?    Needs-you filter        sidebar filter needs…  │
+  Alt+x    Close card                      sidebar close  │
+  Alt+T    Reopen closed card             sidebar reopen  │
+  Alt+h    Focus pane left                          tmux  │
+  Alt+l    Focus pane right                         tmux  │
+  Alt+z    Zoom pane                           pane zoom  │
+  Alt+t    New tab                                  tmux  │
+  Alt+X    Close tab                 sidebar close --tab  │
+  Alt+0    Dashboard tab                   tab dashboard  │
+  Alt+1…9  Terminal tab 1 to 9            tab terminal N  │
+  Alt+p    Prefix mode                              mode  │
+ PREFIX                                      Alt+p, then  │
+  /        Agents palette                        palette  │
+  Alt+p    Commands palette                      palette  │
+  p        Commands palette                      palette  │
+  ?        Keys                                  palette ↓│
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ opens the Agents tab                                                           ⏎ open  esc for j/k

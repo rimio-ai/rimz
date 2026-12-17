@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New   > Commands  [? Keys]                                                   rimz-7552
+ ? █                                                                                            120
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ NORMAL                             anywhere in the room  │ New agent
+▶ Alt+n    New agent                             palette  │ palette.new_agent · normal mode
+  Alt+j    Next card                   sidebar walk next  │ ───────────────────────────────────────
+  Alt+k    Previous card               sidebar walk prev  │   runs    rimz palette --popup --mode
+  Alt+;    Last card                        sidebar last  │           new
+  Alt+J    Next worktree    sidebar walk next --worktree  │   also    Ctrl+b N, o in the sidebar
+  Alt+K    Previous worktree       sidebar walk prev --…  │   from    the tmux keymap
+  Alt+?    Needs-you filter        sidebar filter needs…  │
+  Alt+0    Dashboard tab                   tab dashboard  │
+  Alt+1…9  Terminal tab 1 to 9            tab terminal N  │
+  Ctrl+b   Prefix mode                              mode  │
+ PREFIX                                     Ctrl+b, then  │
+  f        Agents palette                        palette  │
+  w        Agents palette                        palette  │
+  :        Commands palette                      palette  │
+  N        New agent                             palette  │
+  ?        Keys                                  palette  │
+  j        Next card                   sidebar walk next  │
+  k        Previous card               sidebar walk prev  │
+  ;        Last card                        sidebar last  │
+  l        Last card                        sidebar last  │
+  1…9      Card 1 to 9                    sidebar slot N  │
+  J        Next worktree    sidebar walk next --worktree  │
+  K        Previous worktree       sidebar walk prev --…  │
+  x        Close card                      sidebar close ↓│
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ opens the New tab                                                              ⏎ open  esc for j/k

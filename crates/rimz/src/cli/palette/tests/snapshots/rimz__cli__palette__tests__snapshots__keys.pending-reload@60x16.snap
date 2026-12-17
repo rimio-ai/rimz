@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
   Alt+K    Previous worktree  sidebar walk prev --worktree
   Alt+?    Needs-you filter         sidebar filter needs-…
   Alt+x    Close card                        sidebar close ↓
- ⚠ open rooms still have the old keys: reload applies these
+ ⚠ this room still has the old keys: ↻ reload applies these
  $ rimz reload                           ⏎ run  esc for j/k

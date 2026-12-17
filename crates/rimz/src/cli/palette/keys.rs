@@ -19,7 +19,10 @@ use crate::cli::catalog::{
 };
 
 pub(super) const PENDING_RELOAD_NOTICE: &str =
-    "open rooms still have the old keys: reload applies these";
+    "this room still has the old keys: ↻ reload applies these";
+pub(super) const FAILED_RELOAD_TAIL: &str = " · rimz doctor";
+pub(super) const FAILED_RELOAD_NOTICE: &str =
+    "reload ran, but this room still has the old keys · rimz doctor";
 
 const TMUX_PREFIX_REPLACES: &[(&str, &str)] =
     &[("f", "tmux find-window"), ("w", "tmux choose-tree")];

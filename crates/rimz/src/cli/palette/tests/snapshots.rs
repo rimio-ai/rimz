@@ -46,9 +46,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 237);
+    assert_eq!(FIXTURES.len(), 242);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 237);
+    assert_eq!(unique.len(), 242);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -67,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 312);
+    assert_eq!(expected_pairs.len(), 320);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -1464,6 +1464,55 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             let footer_x = find_substring_x(&custom_excluded, 29, "press Alt+y in your pane");
             assert_eq!(custom_excluded[(footer_x, 29)].fg, muted);
             assert!(!row_text(&custom_excluded, 29).contains("⏎"));
+        }
+
+        let keys_reopened_l =
+            render_fixture_buffer(fixture("keys.pending-reopened"), FixtureSize::L, no_color);
+        let keys_reopened_s =
+            render_fixture_buffer(fixture("keys.pending-reopened"), FixtureSize::S, no_color);
+        let cmds_keys_l = render_fixture_buffer(
+            fixture("commands.keys-row-pending"),
+            FixtureSize::L,
+            no_color,
+        );
+        let cmds_keys_s = render_fixture_buffer(
+            fixture("commands.keys-row-pending"),
+            FixtureSize::S,
+            no_color,
+        );
+        if no_color {
+            assert_all_reset(&keys_reopened_l);
+            assert_all_reset(&keys_reopened_s);
+            assert_all_reset(&cmds_keys_l);
+            assert_all_reset(&cmds_keys_s);
+        } else {
+            let warn_l_x = find_substring_x(&keys_reopened_l, 28, "⚠");
+            assert_eq!(keys_reopened_l[(warn_l_x, 28)].fg, warn);
+            let warn_s_x = find_substring_x(&keys_reopened_s, 14, "⚠");
+            assert_eq!(keys_reopened_s[(warn_s_x, 14)].fg, warn);
+
+            let cmds_warn_x = find_substring_x(&cmds_keys_l, 28, "⚠");
+            assert_eq!(cmds_keys_l[(cmds_warn_x, 28)].fg, warn);
+            let list_chord_x = find_substring_x(&cmds_keys_l, 3, "Ctrl+b ?");
+            assert_eq!(cmds_keys_l[(list_chord_x, 3)].fg, faint);
+            assert_eq!(cmds_keys_l[(list_chord_x, 3)].bg, selection_bg);
+            let details_key_y = (3..28u16)
+                .find(|&y| row_text(&cmds_keys_l, y).contains("Ctrl+b ? after ↻ reload"))
+                .expect("commands.keys-row-pending@L must render details key line");
+            let details_chord_x = find_substring_x(&cmds_keys_l, details_key_y, "Ctrl+b ?");
+            assert_eq!(cmds_keys_l[(details_chord_x, details_key_y)].fg, faint);
+            let after_x = find_substring_x(&cmds_keys_l, details_key_y, "after ↻ reload");
+            assert_eq!(cmds_keys_l[(after_x, details_key_y)].fg, muted);
+
+            let narrow_chord_x = find_substring_x(&cmds_keys_s, 2, "Ctrl+b ?");
+            assert_eq!(cmds_keys_s[(narrow_chord_x, 2)].fg, faint);
+            assert_eq!(cmds_keys_s[(narrow_chord_x, 2)].bg, selection_bg);
+            assert!(
+                !row_text(&cmds_keys_s, 14).contains('⚠'),
+                "commands.keys-row-pending@S must keep selection strip without pending warning"
+            );
+            let strip_after_x = find_substring_x(&cmds_keys_s, 14, "Ctrl+b ? after ↻ reload");
+            assert_eq!(cmds_keys_s[(strip_after_x, 14)].fg, muted);
         }
     }
 

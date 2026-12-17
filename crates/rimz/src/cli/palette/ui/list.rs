@@ -230,6 +230,7 @@ pub(super) fn render_list(
 
     let selected = state.selected;
     let now = state.now();
+    let pending_reload = state.is_pending_reload();
     render_viewport_rows(
         buf,
         area,
@@ -238,7 +239,17 @@ pub(super) fn render_list(
         theme,
         |row| row.is_selected(selected),
         |buf, area, y, row, is_selected| {
-            render_row(buf, area, y, row, is_selected, now, compact_headers, theme);
+            render_row(
+                buf,
+                area,
+                y,
+                row,
+                is_selected,
+                now,
+                compact_headers,
+                pending_reload,
+                theme,
+            );
             if let Some(entry_idx) = row.entry_idx()
                 && let Some(entry) = view.entries.get(entry_idx)
             {
@@ -915,6 +926,7 @@ fn render_command_row(
     entry: &Entry,
     row: &CommandRowData,
     selected: bool,
+    pending_reload: bool,
     primary_style: Style,
     muted_style: Style,
     match_style: Style,
@@ -938,12 +950,21 @@ fn render_command_row(
 
     let key = row.chord.primary.as_deref();
     let key_w = key.map_or(0, UnicodeWidthStr::width);
+    let key_style = if pending_reload {
+        if selected {
+            theme.on_selection(theme.faint())
+        } else {
+            theme.faint()
+        }
+    } else {
+        primary_style
+    };
     let (avail_before_key, key_x) = if let Some(key_text) = key
         && key_w > 0
         && key_w + 4 <= total_w
     {
         let kx = right_x.saturating_sub(key_w as u16);
-        put_str(buf, kx, y, area.right() - 1, key_text, primary_style);
+        put_str(buf, kx, y, area.right() - 1, key_text, key_style);
         (
             usize::from(kx.saturating_sub(content_x)).saturating_sub(1),
             Some(kx),
@@ -1740,6 +1761,7 @@ fn render_row(
     selected: bool,
     now: Timestamp,
     compact_headers: bool,
+    pending_reload: bool,
     theme: &PaletteTheme,
 ) {
     if selected {
@@ -1824,6 +1846,7 @@ fn render_row(
                     entry,
                     row,
                     selected,
+                    pending_reload,
                     primary_style,
                     muted_style,
                     match_style,

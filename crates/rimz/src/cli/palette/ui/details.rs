@@ -24,13 +24,13 @@ use crate::cli::palette::command_form::{
     CommandFormFieldId, CommandFormRow, CommandFormView, ParsedCommandLine,
 };
 use crate::cli::palette::commands::{CommandRowKind, run_kind_details_then, run_kind_strip_then};
-use crate::cli::palette::keys::{KeyRowData, KeyRowKind};
+use crate::cli::palette::keys::{KeyGroup, KeyRowData, KeyRowKind};
 use crate::cli::palette::launch::{
     ContinuePlan, ContinueSeatOutcome, PendingLaunch, SeatOutcomeKind, root_checkout_name,
 };
 use crate::cli::palette::model::{
     Candidate, ClosedMute, ClosedRow, ContinueOutcomeState, Entry, LaunchFailure, PaletteState,
-    RoomGroup, RowAgeClock, RowStatusHead, SelectedNewRow, format_closed_age,
+    PendingKeysState, RoomGroup, RowAgeClock, RowStatusHead, SelectedNewRow, format_closed_age,
     format_closed_details_ago, format_details_ago, format_row_age,
 };
 use crate::cli::palette::mouse::{FormRowHit, FormRowTarget, FrameHits, StripHit};
@@ -1542,7 +1542,12 @@ fn render_setting_details(
     cur.kv_wrapped(buf, false, "undo", &undo, theme.muted(), theme);
 }
 
-fn render_reload_details(buf: &mut Buffer, cur: &mut PaneCursor, theme: &PaletteTheme) {
+fn render_reload_details(
+    buf: &mut Buffer,
+    cur: &mut PaneCursor,
+    pending: &PendingKeysState,
+    theme: &PaletteTheme,
+) {
     cur.title(buf, "reload", None, theme);
     cur.wrapped(
         buf,
@@ -1551,6 +1556,20 @@ fn render_reload_details(buf: &mut Buffer, cur: &mut PaneCursor, theme: &Palette
         None,
     );
     cur.rule(buf, theme);
+    if let PendingKeysState::RecordMismatch {
+        room_label,
+        saved_label,
+        ..
+    } = pending
+    {
+        cur.kv_wrapped(buf, false, "room", room_label, theme.body(), theme);
+        let saved_display = if room_label == saved_label {
+            format!("{saved_label} (keys differ)")
+        } else {
+            saved_label.clone()
+        };
+        cur.kv_wrapped(buf, false, "saved", &saved_display, theme.body(), theme);
+    }
     cur.kv_wrapped(
         buf,
         false,
@@ -1575,7 +1594,7 @@ fn render_keys_details(
         return;
     };
     if matches!(row.kind, KeyRowKind::ReloadRow) {
-        render_reload_details(buf, cur, theme);
+        render_reload_details(buf, cur, &state.pending_keys_state(), theme);
         return;
     }
     if matches!(row.kind, KeyRowKind::NativeRoomStyle) {
@@ -1605,7 +1624,12 @@ fn render_keys_details(
         cur.kv_wrapped(buf, false, "also", &also, theme.muted(), theme);
     }
     if !row.origin.is_empty() {
-        cur.kv_wrapped(buf, false, "from", &row.origin, theme.muted(), theme);
+        let origin = if state.is_pending_reload() && matches!(row.group, KeyGroup::Mode { .. }) {
+            format!("{} · after reload", row.origin)
+        } else {
+            row.origin.clone()
+        };
+        cur.kv_wrapped(buf, false, "from", &origin, theme.muted(), theme);
     }
     if let KeyRowKind::CustomExcluded(class) = row.kind {
         cur.rule(buf, theme);
@@ -1763,7 +1787,7 @@ fn render_command_details(
         return;
     }
     if matches!(row.kind, CommandRowKind::Reload) {
-        render_reload_details(buf, cur, theme);
+        render_reload_details(buf, cur, &state.pending_keys_state(), theme);
         return;
     }
 
@@ -1927,10 +1951,23 @@ fn render_command_details(
 
     if row.entry.is_some() {
         if let Some(primary) = row.chord.primary.as_deref() {
-            cur.kv_single(buf, false, "key", primary, theme.body(), theme);
+            if state.is_pending_reload() {
+                let segs = [
+                    StyledSeg::plain(primary, theme.faint()),
+                    StyledSeg::plain(" after ↻ reload", theme.muted()),
+                ];
+                cur.kv_segments(buf, false, Some("key"), &segs, theme);
+            } else {
+                cur.kv_single(buf, false, "key", primary, theme.body(), theme);
+            }
             if row.chord.all.len() > 1 {
                 let also = row.chord.all[1..].join(", ");
-                cur.kv_single(buf, false, "also", &also, theme.muted(), theme);
+                let also_style = if state.is_pending_reload() {
+                    theme.faint()
+                } else {
+                    theme.muted()
+                };
+                cur.kv_single(buf, false, "also", &also, also_style, theme);
             }
         } else {
             cur.kv_single(buf, false, "key", "none bound", theme.muted(), theme);
@@ -2745,6 +2782,17 @@ fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) 
             {
                 return Some(format!("⇥ {summary} · {}", run_kind_strip_then(run)));
             }
+            let pending_chord = (state.is_pending_reload() && row.entry.is_some())
+                .then_some(row.chord.primary.as_deref())
+                .flatten();
+            let append_pending_chord = |mut text: String| -> String {
+                if let Some(primary) = pending_chord {
+                    text.push_str(" · ");
+                    text.push_str(primary);
+                    text.push_str(" after ↻ reload");
+                }
+                text
+            };
             if let CommandRowKind::Target {
                 action_kind,
                 target_handle,
@@ -2784,32 +2832,35 @@ fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) 
                     }
                 }
                 if *action_kind == TargetActionKind::Compact {
-                    return Some(format!(
+                    return Some(append_pending_chord(format!(
                         "{target_handle} · compacts at its next turn boundary"
-                    ));
+                    )));
                 }
                 if *action_kind == TargetActionKind::Stop && *resumable {
-                    return Some(format!(
+                    return Some(append_pending_chord(format!(
                         "{target_handle} · closes pane & children; stays resumable"
-                    ));
+                    )));
                 }
                 if entry.continue_launch.is_some() {
                     return Some(format!(
                         "{target_handle} · resumes closed seats in background tabs"
                     ));
                 }
-                return Some(format!("{target_handle} · {}", run_kind_strip_then(run)));
+                return Some(append_pending_chord(format!(
+                    "{target_handle} · {}",
+                    run_kind_strip_then(run)
+                )));
             }
-            let base = run_kind_strip_then(run).to_owned();
+            let mut text = append_pending_chord(run_kind_strip_then(run).to_owned());
             if let Some(hist) = &row.history_use {
                 let noun = if hist.count == 1 { "time" } else { "times" };
-                return Some(format!(
-                    "{base} · used {} {noun}, last {}",
+                text.push_str(&format!(
+                    " · used {} {noun}, last {}",
                     hist.count,
                     format_details_ago(hist.last_used, state.now())
                 ));
             }
-            Some(base)
+            Some(text)
         }
         Mode::New => view.new_draft.map(|draft| draft.strip.clone()),
         Mode::Keys => entries

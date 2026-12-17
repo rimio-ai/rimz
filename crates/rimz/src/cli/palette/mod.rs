@@ -43,6 +43,7 @@ use rimz::agents::login::RoomLoginSet;
 use rimz::config::{MachineConfig, ThemeConfig, ThemeMode};
 use rimz::ids::{AskId, MuxClientId, MuxName, PaneId};
 use rimz::launcher::answer_channel::LAUNCH_ANSWERS_ENV;
+use rimz::mux::room_settings::RoomKeysRecord;
 use rimz::mux::{ClientFocusOptions, ClientView, PopupOutcome, PopupRequest};
 use rimz::sidebar::consumer::{PublishedSnapshotReader, published_frame_exists};
 use rimz::store::snapshot::SidebarSnapshot;
@@ -271,6 +272,58 @@ impl ClosedLoader {
                 state.set_closed_state(ClosedState::Failed(
                     "closed agents worker exited".to_owned(),
                 ))
+            }
+        }
+    }
+}
+
+enum AppliedKeysLoader {
+    Idle,
+    Pending(mpsc::Receiver<Option<RoomKeysRecord>>),
+    Done,
+}
+
+impl AppliedKeysLoader {
+    fn new() -> Self {
+        Self::Idle
+    }
+
+    fn is_pending(&self) -> bool {
+        matches!(self, Self::Pending(_))
+    }
+
+    fn ensure_started(&mut self, runtime: RuntimePaths, mux: MuxName) {
+        self.start_with(move || rimz::mux::room_settings::applied_keys(&runtime, mux));
+    }
+
+    fn start_with(&mut self, work: impl FnOnce() -> Option<RoomKeysRecord> + Send + 'static) {
+        if !matches!(self, Self::Idle) {
+            return;
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        *self = match std::thread::Builder::new()
+            .name("palette-applied-keys".into())
+            .spawn(move || {
+                let _ = tx.send(work());
+            }) {
+            Ok(_) => Self::Pending(rx),
+            Err(_) => Self::Done,
+        };
+    }
+
+    fn poll(&mut self, state: &mut PaletteState) -> bool {
+        let Self::Pending(rx) = self else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(record) => {
+                *self = Self::Done;
+                state.apply_room_keys_record(record)
+            }
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => {
+                *self = Self::Done;
+                false
             }
         }
     }
@@ -1125,6 +1178,16 @@ impl LoopDriver {
         }
     }
 
+    fn start_applied_keys_if_ready(
+        &mut self,
+        loader: &mut AppliedKeysLoader,
+        start: impl FnOnce(&mut AppliedKeysLoader),
+    ) {
+        if self.first_frame_drawn {
+            start(loader);
+        }
+    }
+
     #[cfg(test)]
     fn apply_event(
         &mut self,
@@ -1310,6 +1373,7 @@ fn run_terminal(
     let mut launch_loader = LaunchLoader::new();
     let mut closed_loader = ClosedLoader::new();
     let mut catalog_loader = CatalogLoader::new();
+    let mut applied_keys_loader = AppliedKeysLoader::new();
     let mut team_seat_loader = TeamSeatLoader::new();
     let mut command_completer_loader = CommandCompleterLoader::new(
         Some(ctx.workspace.clone()),
@@ -1423,6 +1487,9 @@ fn run_terminal(
             preview_theme_cache = None;
             driver.mark_dirty(true);
         }
+        if state.take_room_keys_reload_needed() {
+            applied_keys_loader = AppliedKeysLoader::new();
+        }
         if let Some((req_id, completer)) = state.take_pending_command_completer() {
             command_completer_loader.request(req_id, completer);
         }
@@ -1445,6 +1512,7 @@ fn run_terminal(
         driver.mark_dirty(launch_loader.poll(now, &mut state, Some(&mut preview_worker)));
         driver.mark_dirty(closed_loader.poll(&mut state));
         driver.mark_dirty(catalog_loader.poll(&mut state));
+        driver.mark_dirty(applied_keys_loader.poll(&mut state));
         driver.mark_dirty(state.tick_catalog_loading(now));
         match state.pending_team_seat_load() {
             Some(team) => {
@@ -1526,6 +1594,9 @@ fn run_terminal(
         };
         let (drew, preview_needed) =
             driver.draw_if_dirty_at(&mut terminal, &mut state, active_theme, Some(now))?;
+        driver.start_applied_keys_if_ready(&mut applied_keys_loader, |loader| {
+            loader.ensure_started(ctx.runtime().clone(), mux);
+        });
         if driver.defer_first_refresh {
             driver.defer_first_refresh = false;
             let (changed, snapshot) = refresh(&mut state, &mut reader, ctx);
@@ -1540,6 +1611,7 @@ fn run_terminal(
                 &mut state,
                 Some(&mut preview_worker),
             ));
+            driver.mark_dirty(applied_keys_loader.poll(&mut state));
             if driver.dirty {
                 continue;
             }
@@ -1599,6 +1671,7 @@ fn run_terminal(
             preview_worker.is_busy()
                 || closed_loader.is_pending()
                 || catalog_loader.is_pending()
+                || applied_keys_loader.is_pending()
                 || running_output.is_some()
                 || running_act.is_some(),
         );

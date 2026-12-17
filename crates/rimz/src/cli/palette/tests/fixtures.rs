@@ -29,6 +29,7 @@ use rimz::launcher::answer_channel::{
     ChannelInteraction, ChildMessage, LaunchAsk, LaunchRefusal, RecvStatus,
 };
 use rimz::launcher::{Interaction, Notice as LauncherNotice};
+use rimz::mux::room_settings::{AppliedKeymap, RoomKeysRecord};
 use rimz::store::snapshot::{
     AgentCard, ProcessCard, ProcessState, RowCard, SidebarInactive, SidebarPlace, SidebarRow,
     SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup, SidebarWorktreeKind, WorktreeCi,
@@ -830,6 +831,36 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::S],
         isolated_home: false,
         build: build_keys_pending_reload,
+    },
+    PaletteFixture {
+        name: "keys.pending-reopened",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_keys_pending_reopened,
+    },
+    PaletteFixture {
+        name: "commands.pending-reopened",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_pending_reopened,
+    },
+    PaletteFixture {
+        name: "commands.keys-row-pending",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_keys_row_pending,
+    },
+    PaletteFixture {
+        name: "keys.pending-reverted",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_keys_pending_reverted,
+    },
+    PaletteFixture {
+        name: "keys.no-record",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_keys_no_record,
     },
     PaletteFixture {
         name: "keys.custom",
@@ -4629,6 +4660,61 @@ style = \"native\"
         .room_keymap()
 }
 
+fn fixture_clean_rimz_keymap() -> RoomKeymap {
+    const TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"rimz\"
+";
+    toml::from_str::<MachineConfig>(TOML)
+        .expect("static fixture clean rimz keymap")
+        .room_keymap()
+}
+
+fn fixture_tmux_keymap() -> RoomKeymap {
+    const TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"tmux\"
+";
+    toml::from_str::<MachineConfig>(TOML)
+        .expect("static fixture tmux keymap")
+        .room_keymap()
+}
+
+fn fixture_room_keys_record(applied: &RoomKeymap) -> RoomKeysRecord {
+    RoomKeysRecord {
+        applied: AppliedKeymap {
+            fingerprint: applied.fingerprint(),
+            keymap_name: applied.keymap_name().map(str::to_owned),
+            room_style: applied.room_style(),
+            applied_at_ms: 1_700_000_000_000,
+        },
+        sent_fingerprint: None,
+    }
+}
+
+fn fixture_settings_values_with_keymap(
+    rimz_style: bool,
+    keymap_name: Option<&str>,
+) -> Vec<(&'static rimz::config::quick::QuickSetting, CurrentValue)> {
+    QUICK_SETTINGS
+        .iter()
+        .map(|setting| {
+            let value = match setting.key {
+                "room.style" if rimz_style => CurrentValue::Set("rimz".to_owned()),
+                "keys.keymap" => keymap_name
+                    .map(|name| CurrentValue::Set(name.to_owned()))
+                    .unwrap_or(CurrentValue::Unset),
+                _ => CurrentValue::Unset,
+            };
+            (setting, value)
+        })
+        .collect()
+}
+
 fn fixture_command_history(now: Timestamp) -> Vec<CommandUse> {
     let min20 = inbox_mins_ago(now, 20);
     let hr2 = inbox_hours_ago(now, 2);
@@ -5785,6 +5871,46 @@ fn build_keys_notices() -> PaletteState {
 fn build_keys_pending_reload() -> PaletteState {
     let mut state = build_keys_list();
     state.with_pending_reload(true);
+    state
+}
+
+fn build_keys_pending_reopened() -> PaletteState {
+    let applied = fixture_clean_rimz_keymap();
+    let saved = fixture_tmux_keymap();
+    let mut state = keys_state_m5(saved, Vec::new());
+    state.with_settings(fixture_settings_values_with_keymap(true, Some("tmux")));
+    state.with_room_keys_record(Some(fixture_room_keys_record(&applied)));
+    state
+}
+
+fn build_commands_pending_reopened() -> PaletteState {
+    let applied = fixture_clean_rimz_keymap();
+    let saved = fixture_tmux_keymap();
+    let mut state = commands_state_m5(Some(pane(2)), Vec::new(), saved.clone());
+    state.with_settings(fixture_settings_values_with_keymap(true, Some("tmux")));
+    state.with_keys_data(KeysData::new(saved, SidebarKeymap::default(), Vec::new()));
+    state.with_room_keys_record(Some(fixture_room_keys_record(&applied)));
+    state
+}
+
+fn build_commands_keys_row_pending() -> PaletteState {
+    let mut state = build_commands_pending_reopened();
+    type_chars(&mut state, "keys");
+    state
+}
+
+fn build_keys_pending_reverted() -> PaletteState {
+    let applied = fixture_clean_rimz_keymap();
+    let mut state = keys_state_m5(applied.clone(), Vec::new());
+    state.with_room_keys_record(Some(fixture_room_keys_record(&applied)));
+    state
+}
+
+fn build_keys_no_record() -> PaletteState {
+    let saved = fixture_tmux_keymap();
+    let mut state = keys_state_m5(saved, Vec::new());
+    state.with_settings(fixture_settings_values_with_keymap(true, Some("tmux")));
+    state.with_room_keys_record(None);
     state
 }
 

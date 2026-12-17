@@ -38808,6 +38808,147 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
         !via_act.entries().iter().any(|e| e.id == "key:reload"),
         "Act reload exiting 0 without begin_reload_act must also clear Keys pending reload row"
     );
+
+    let applied_rimz = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n");
+    let saved_tmux = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n");
+    let make_record_pending = || {
+        let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+        state.with_settings(
+            QUICK_SETTINGS
+                .iter()
+                .map(|s| {
+                    let val = match s.key {
+                        "room.style" => CurrentValue::Set("rimz".to_owned()),
+                        "keys.keymap" => CurrentValue::Set("tmux".to_owned()),
+                        _ => CurrentValue::Unset,
+                    };
+                    (s, val)
+                })
+                .collect(),
+        );
+        state.with_command_keymap(saved_tmux.clone());
+        state.with_command_history(Vec::new());
+        state.with_keys_data(super::keys::KeysData::new(
+            saved_tmux.clone(),
+            rimz::config::keys::sidebar::SidebarKeymap::default(),
+            Vec::new(),
+        ));
+        state.with_room_keys_record(Some(make_test_room_keys_record(&applied_rimz, None)));
+        state
+    };
+
+    let mut rec_output = make_record_pending();
+    assert!(
+        rec_output
+            .entries()
+            .iter()
+            .any(|e| e.id == "setting:reload"),
+        "record mismatch must surface setting:reload before reload runs"
+    );
+    rec_output.set_query(">reload".to_owned());
+    rec_output.open_output_view_from_commands(vec!["reload".to_owned()], true, false);
+    rec_output.output_view_mut().expect("output view").status =
+        super::output::OutputStatus::Exited {
+            code: Some(0),
+            elapsed: Duration::from_millis(50),
+        };
+    rec_output.finish_output_view_run();
+    assert!(
+        rec_output.take_room_keys_reload_needed(),
+        "Commands >reload exiting 0 must schedule a fresh applied-keys read"
+    );
+    assert!(
+        !rec_output.take_room_keys_reload_needed(),
+        "reload-needed flag must clear once taken"
+    );
+    rec_output.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    rec_output.set_query(">".to_owned());
+    assert!(
+        rec_output
+            .entries()
+            .iter()
+            .any(|e| e.id == "setting:reload"),
+        "Commands >reload exiting 0 must not fabricate record.applied before the re-read lands"
+    );
+    assert!(
+        rec_output.apply_room_keys_record(Some(make_test_room_keys_record(
+            &saved_tmux,
+            Some(&saved_tmux),
+        ))),
+        "re-reading a matching record after reload must mark state dirty"
+    );
+    assert!(
+        !rec_output
+            .entries()
+            .iter()
+            .any(|e| e.id == "setting:reload"),
+        "re-read matching record after reload must clear setting:reload"
+    );
+    rec_output.set_query("?".to_owned());
+    assert!(
+        !rec_output.entries().iter().any(|e| e.id == "key:reload"),
+        "re-read matching record after reload must clear Keys reload row"
+    );
+    assert!(
+        rec_output.active_notice().is_none(),
+        "re-read matching record after reload must clear pending notice, got {:?}",
+        rec_output.active_notice()
+    );
+
+    let mut rec_stale = make_record_pending();
+    rec_stale.set_query(">reload".to_owned());
+    rec_stale.open_output_view_from_commands(vec!["reload".to_owned()], true, false);
+    rec_stale.output_view_mut().expect("output view").status =
+        super::output::OutputStatus::Exited {
+            code: Some(0),
+            elapsed: Duration::from_millis(50),
+        };
+    rec_stale.finish_output_view_run();
+    assert!(rec_stale.take_room_keys_reload_needed());
+    assert!(
+        rec_stale.apply_room_keys_record(Some(make_test_room_keys_record(
+            &applied_rimz,
+            Some(&saved_tmux),
+        ))),
+        "re-reading a still-stale record with sent == saved must mark state dirty"
+    );
+    rec_stale.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    rec_stale.set_query(">".to_owned());
+    assert!(rec_stale.entries().iter().any(|e| e.id == "setting:reload"));
+    assert_eq!(
+        rec_stale.active_notice().map(|n| n.text),
+        Some("reload ran, but this room still has the old keys · rimz doctor".to_owned())
+    );
+    rec_stale.set_query("?".to_owned());
+    assert_eq!(
+        rec_stale.active_notice().map(|n| n.text),
+        Some("reload ran, but this room still has the old keys · rimz doctor".to_owned())
+    );
+
+    let mut rec_act = make_record_pending();
+    rec_act.begin_act(&["reload".to_owned()], "reload".to_owned());
+    rec_act.finish_act(super::output::ActOutcome::Success);
+    assert!(rec_act.closed);
+    assert!(
+        rec_act.take_room_keys_reload_needed(),
+        "Act reload exiting 0 must schedule a fresh applied-keys read without fabricating applied"
+    );
+    assert!(
+        rec_act.apply_room_keys_record(Some(make_test_room_keys_record(
+            &saved_tmux,
+            Some(&saved_tmux),
+        )))
+    );
+    rec_act.set_query("?".to_owned());
+    assert!(
+        !rec_act.entries().iter().any(|e| e.id == "key:reload"),
+        "re-read matching record after Act reload must clear Keys reload row"
+    );
+    assert!(
+        rec_act.active_notice().is_none(),
+        "re-read matching record after Act reload must clear pending notice, got {:?}",
+        rec_act.active_notice()
+    );
 }
 
 #[test]
@@ -42712,5 +42853,580 @@ fn worktree_picker_keeps_highlighted_tree_and_shows_holders_and_unknown_across_v
     assert!(
         err_result.outcome.is_err(),
         "inspect_owned failure must propagate as Err instead of an empty Ok map"
+    );
+}
+
+fn parse_test_machine(toml_text: &str) -> rimz::config::MachineConfig {
+    rimz::config::MachineConfig::parse_text(
+        std::path::Path::new("config.toml"),
+        toml_text,
+        std::path::Path::new("missing-definitions"),
+    )
+    .expect("parse test machine config")
+}
+
+fn parse_test_room_keymap(toml_text: &str) -> rimz::config::keys::RoomKeymap {
+    parse_test_machine(toml_text).room_keymap()
+}
+
+fn make_test_room_keys_record(
+    applied: &rimz::config::keys::RoomKeymap,
+    sent: Option<&rimz::config::keys::RoomKeymap>,
+) -> rimz::mux::room_settings::RoomKeysRecord {
+    rimz::mux::room_settings::RoomKeysRecord {
+        applied: rimz::mux::room_settings::AppliedKeymap {
+            fingerprint: applied.fingerprint(),
+            keymap_name: applied.keymap_name().map(str::to_owned),
+            room_style: applied.room_style(),
+            applied_at_ms: 1_700_000_000_000,
+        },
+        sent_fingerprint: sent.map(rimz::config::keys::RoomKeymap::fingerprint),
+    }
+}
+
+fn render_state_buffer(
+    state: &mut PaletteState,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    use ratatui::backend::TestBackend;
+
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), true, false);
+    terminal
+        .draw(|frame| {
+            ui::render(frame, state, &theme);
+        })
+        .unwrap();
+    terminal.backend().buffer().clone()
+}
+
+#[test]
+fn room_keys_record_drives_pending_state_and_failed_reload_notice() {
+    let applied_rimz = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n");
+    let saved_tmux = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n");
+
+    let mut mismatch = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    mismatch.with_keys_data(super::keys::KeysData::new(
+        saved_tmux.clone(),
+        rimz::config::keys::sidebar::SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    mismatch.with_room_keys_record(Some(make_test_room_keys_record(&applied_rimz, None)));
+    assert_eq!(
+        mismatch.entries().first().map(|e| e.id.as_str()),
+        Some("key:reload"),
+        "record mismatch must pin key:reload first in Keys"
+    );
+    let notice = mismatch
+        .active_notice()
+        .expect("record mismatch must show pending notice");
+    assert_eq!(notice.tone, NoticeTone::Warn);
+    assert_eq!(
+        notice.text,
+        "this room still has the old keys: ↻ reload applies these"
+    );
+
+    let mut matched = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    matched.with_keys_data(super::keys::KeysData::new(
+        applied_rimz.clone(),
+        rimz::config::keys::sidebar::SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    matched.with_room_keys_record(Some(make_test_room_keys_record(&applied_rimz, None)));
+    assert!(
+        !matched.entries().iter().any(|e| e.id == "key:reload"),
+        "matching applied and saved fingerprints must clear key:reload"
+    );
+    assert!(matched.active_notice().is_none());
+
+    let mut missing = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    missing.with_keys_data(super::keys::KeysData::new(
+        saved_tmux.clone(),
+        rimz::config::keys::sidebar::SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    missing.with_room_keys_record(None);
+    assert!(
+        !missing.entries().iter().any(|e| e.id == "key:reload"),
+        "missing applied-keys record must not show pending reload on open (R6)"
+    );
+    assert!(missing.active_notice().is_none());
+
+    let mut failed = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    failed.with_keys_data(super::keys::KeysData::new(
+        saved_tmux.clone(),
+        rimz::config::keys::sidebar::SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    failed.with_room_keys_record(Some(make_test_room_keys_record(
+        &applied_rimz,
+        Some(&saved_tmux),
+    )));
+    let r5 = failed
+        .active_notice()
+        .expect("sent == saved != applied must show R5 failed-reload notice");
+    assert_eq!(r5.tone, NoticeTone::Warn);
+    assert_eq!(
+        r5.text,
+        "reload ran, but this room still has the old keys · rimz doctor"
+    );
+    let narrow = render_state_buffer(&mut failed, 60, 16);
+    let narrow_text = fixtures::buffer_text(&narrow);
+    assert!(
+        narrow_text.contains("· rimz doctor"),
+        "narrow R5 notice must preserve · rimz doctor tail:\n{narrow_text}"
+    );
+}
+
+#[test]
+fn room_keys_record_places_commands_reload_row_by_r3_rule() {
+    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+
+    let build_commands = |applied: &rimz::config::keys::RoomKeymap,
+                          saved: &rimz::config::keys::RoomKeymap| {
+        let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+        state.with_settings(
+            QUICK_SETTINGS
+                .iter()
+                .map(|s| (s, CurrentValue::Unset))
+                .collect(),
+        );
+        state.with_command_keymap(saved.clone());
+        state.with_keys_data(super::keys::KeysData::new(
+            saved.clone(),
+            rimz::config::keys::sidebar::SidebarKeymap::default(),
+            Vec::new(),
+        ));
+        state.with_command_history(Vec::new());
+        state.with_room_keys_record(Some(make_test_room_keys_record(applied, None)));
+        state
+    };
+
+    let rimz_km = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n");
+    let native_km = parse_test_room_keymap("[room]\nstyle = 'native'\n");
+    let tmux_km = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n");
+    let custom_bind_km = parse_test_room_keymap(
+        "[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n[keys.bind.normal]\n'Alt+s' = 'pane.split.down'\n",
+    );
+
+    let style_diff = build_commands(&native_km, &rimz_km);
+    let ids: Vec<String> = style_diff.entries().into_iter().map(|e| e.id).collect();
+    let style_idx = ids
+        .iter()
+        .position(|id| id == "setting:room.style")
+        .expect("room.style row");
+    assert_eq!(
+        ids.get(style_idx + 1).map(String::as_str),
+        Some("setting:reload"),
+        "when room_style differs, ↻ reload must sit directly under Room style: {ids:?}"
+    );
+
+    let keymap_diff = build_commands(&rimz_km, &tmux_km);
+    let ids: Vec<String> = keymap_diff.entries().into_iter().map(|e| e.id).collect();
+    let km_idx = ids
+        .iter()
+        .position(|id| id == "setting:keys.keymap")
+        .expect("keys.keymap row");
+    assert_eq!(
+        ids.get(km_idx + 1).map(String::as_str),
+        Some("setting:reload"),
+        "when only keymap differs, ↻ reload must sit directly under Keymap: {ids:?}"
+    );
+
+    let mut filtered = build_commands(&rimz_km, &tmux_km);
+    filtered.set_query(">keys".to_owned());
+    let f_ids: Vec<String> = filtered.entries().into_iter().map(|e| e.id).collect();
+    let f_km_idx = f_ids
+        .iter()
+        .position(|id| id == "setting:keys.keymap")
+        .expect("filtered keys.keymap row");
+    assert_eq!(
+        f_ids.get(f_km_idx + 1).map(String::as_str),
+        Some("setting:reload"),
+        "filtered >keys must keep ↻ reload directly under Keymap: {f_ids:?}"
+    );
+
+    let bind_diff = build_commands(&rimz_km, &custom_bind_km);
+    let b_ids: Vec<String> = bind_diff.entries().into_iter().map(|e| e.id).collect();
+    let b_km_idx = b_ids
+        .iter()
+        .position(|id| id == "setting:keys.keymap")
+        .expect("keys.keymap row on bind diff");
+    assert_eq!(
+        b_ids.get(b_km_idx + 1).map(String::as_str),
+        Some("setting:reload"),
+        "bind-only diff must place ↻ reload directly under Keymap: {b_ids:?}"
+    );
+}
+
+#[test]
+fn pending_keys_details_and_commands_q2_narrow_strip() {
+    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+
+    let rimz_km = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n");
+    let tmux_km = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n");
+    let bind_km = parse_test_room_keymap(
+        "[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n[keys.bind.normal]\n'Alt+s' = 'pane.split.down'\n",
+    );
+
+    let mut keys_diff = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    keys_diff.with_keys_data(super::keys::KeysData::new(
+        tmux_km.clone(),
+        rimz::config::keys::sidebar::SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    keys_diff.with_room_keys_record(Some(make_test_room_keys_record(&rimz_km, None)));
+    let reload_l = fixtures::buffer_text(&render_state_buffer(&mut keys_diff, 100, 30));
+    assert!(
+        reload_l.contains("room    rimz keymap") && reload_l.contains("saved   tmux keymap"),
+        "record-backed reload details must show room and saved labels:\n{reload_l}"
+    );
+
+    let entries = keys_diff.entries();
+    let mode_idx = entries
+        .iter()
+        .position(|e| {
+            e.key_row
+                .as_deref()
+                .is_some_and(|r| matches!(r.group, super::keys::KeyGroup::Mode { .. }))
+        })
+        .expect("mode key row");
+    let sidebar_idx = entries
+        .iter()
+        .position(|e| {
+            e.key_row
+                .as_deref()
+                .is_some_and(|r| matches!(r.group, super::keys::KeyGroup::Sidebar))
+        })
+        .expect("sidebar key row");
+    keys_diff.selected = mode_idx;
+    let mode_l = fixtures::buffer_text(&render_state_buffer(&mut keys_diff, 100, 30));
+    assert!(
+        mode_l.contains("the tmux keymap · after") && mode_l.contains("          reload"),
+        "pending room chord details must append · after reload to from:\n{mode_l}"
+    );
+    keys_diff.selected = sidebar_idx;
+    let sidebar_l = fixtures::buffer_text(&render_state_buffer(&mut keys_diff, 100, 30));
+    assert!(
+        !sidebar_l.contains("· after reload"),
+        "sidebar-only chord details must not append · after reload:\n{sidebar_l}"
+    );
+
+    let mut same_label = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    same_label.with_keys_data(super::keys::KeysData::new(
+        bind_km,
+        rimz::config::keys::sidebar::SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    same_label.with_room_keys_record(Some(make_test_room_keys_record(&rimz_km, None)));
+    let same_l = fixtures::buffer_text(&render_state_buffer(&mut same_label, 100, 30));
+    assert!(
+        same_l.contains("room    rimz keymap")
+            && same_l.contains("saved   rimz keymap (keys differ)"),
+        "same-label diff must show (keys differ) on saved line:\n{same_l}"
+    );
+
+    let mut in_session_only = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    in_session_only.with_keys_data(super::keys::KeysData::new(
+        tmux_km.clone(),
+        rimz::config::keys::sidebar::SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    in_session_only.with_pending_reload(true);
+    let in_session_l = fixtures::buffer_text(&render_state_buffer(&mut in_session_only, 100, 30));
+    assert!(
+        !in_session_l.contains("room    ") && !in_session_l.contains("saved   "),
+        "in-session pending without record must omit room/saved rows:\n{in_session_l}"
+    );
+
+    let mut cmds = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    cmds.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|s| (s, CurrentValue::Unset))
+            .collect(),
+    );
+    cmds.with_command_keymap(tmux_km.clone());
+    cmds.with_keys_data(super::keys::KeysData::new(
+        tmux_km,
+        rimz::config::keys::sidebar::SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    cmds.with_command_history(Vec::new());
+    cmds.with_room_keys_record(Some(make_test_room_keys_record(&rimz_km, None)));
+    cmds.set_query(">keys".to_owned());
+
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), true, false);
+    let cmds_l = render_state_buffer(&mut cmds, 100, 30);
+    let cmds_l_text = fixtures::buffer_text(&cmds_l);
+    assert!(
+        cmds_l_text.contains("⚠ this room still has the old keys: ↻ reload applies these"),
+        "wide Commands must show pending reload warning:\n{cmds_l_text}"
+    );
+    assert!(
+        cmds_l_text.contains("Ctrl+b ? after ↻ reload"),
+        "wide Commands details must show <chord> after ↻ reload:\n{cmds_l_text}"
+    );
+    let keys_row_y = (2..28u16)
+        .find(|&y| {
+            let line: String = (0..58).map(|x| cmds_l[(x, y)].symbol()).collect();
+            line.contains("keys") && line.contains("Ctrl+b ?")
+        })
+        .expect("keys command row with Ctrl+b ?");
+    let keys_row_str: String = (0..58).map(|x| cmds_l[(x, keys_row_y)].symbol()).collect();
+    let chord_x = keys_row_str.find("Ctrl+b ?").expect("chord x") as u16;
+    assert_eq!(
+        cmds_l[(chord_x, keys_row_y)].fg,
+        theme.faint().fg.expect("faint fg"),
+        "pending Commands chord must draw in theme.faint()"
+    );
+
+    let cmds_s = render_state_buffer(&mut cmds, 60, 16);
+    let cmds_s_text = fixtures::buffer_text(&cmds_s);
+    assert!(
+        !cmds_s_text.contains("⚠"),
+        "narrow Commands (60x16) must not show pending reload warning (m7 Q2):\n{cmds_s_text}"
+    );
+    let strip_row: String = (0..60).map(|x| cmds_s[(x, 14)].symbol()).collect();
+    assert!(
+        strip_row.contains("Ctrl+b ? after ↻ reload"),
+        "narrow Commands strip must preserve selection strip with <chord> after ↻ reload (m7 Q2), got: {strip_row:?}"
+    );
+}
+
+#[test]
+fn setting_write_and_revert_on_disk_recompares_against_record_despite_core_memo() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    let mut env = std::collections::BTreeMap::new();
+    env.insert(
+        "RIMZ_HOME".to_owned(),
+        dir.path().to_string_lossy().into_owned(),
+    );
+
+    rimz::utils::env::with_frame(env, dir.path().to_path_buf(), || {
+        std::fs::write(
+            &config_path,
+            "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n",
+        )
+        .expect("write initial config");
+
+        let applied = rimz::config::MachineConfig::reload_settings_lenient().room_keymap();
+        let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+        state.ensure_commands_loaded(Timestamp::now());
+        state.with_room_keys_record(Some(make_test_room_keys_record(&applied, None)));
+        assert!(!state.entries().iter().any(|e| e.id == "setting:reload"));
+
+        std::fs::write(
+            &config_path,
+            "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"tmux\"\n",
+        )
+        .expect("write tmux config");
+        let keymap_setting = super::settings::setting_by_key("keys.keymap").expect("keys.keymap");
+        state.begin_setting_write(super::settings::PendingSettingWrite {
+            setting: keymap_setting,
+            display_value: "tmux".to_owned(),
+            is_unset: false,
+        });
+        state.finish_act(super::output::ActOutcome::Success);
+        assert!(
+            state.entries().iter().any(|e| e.id == "setting:reload"),
+            "setting write to tmux within 2s must detect mismatch despite CORE_MEMO"
+        );
+
+        std::fs::write(
+            &config_path,
+            "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n",
+        )
+        .expect("revert config back to rimz");
+        state.begin_setting_write(super::settings::PendingSettingWrite {
+            setting: keymap_setting,
+            display_value: "rimz".to_owned(),
+            is_unset: false,
+        });
+        state.finish_act(super::output::ActOutcome::Success);
+        assert!(
+            !state.entries().iter().any(|e| e.id == "setting:reload"),
+            "reverting setting back to applied keymap within 2s must clear pending immediately (R7)"
+        );
+
+        std::fs::write(&config_path, "[room]\nstyle = \"native\"\n")
+            .expect("write native base config");
+        let applied_native = rimz::config::MachineConfig::reload_settings_lenient().room_keymap();
+        let mut native_state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+        native_state.ensure_commands_loaded(Timestamp::now());
+        native_state.with_room_keys_record(Some(make_test_room_keys_record(&applied_native, None)));
+        assert!(
+            !native_state
+                .entries()
+                .iter()
+                .any(|e| e.id == "setting:reload")
+        );
+
+        std::fs::write(
+            &config_path,
+            "[room]\nstyle = \"native\"\n[sidebar]\nfocus_key = \"Alt+q\"\n",
+        )
+        .expect("write sidebar focus_key change alongside theme write");
+        let theme_setting = super::settings::setting_by_key("theme.scheme").expect("theme.scheme");
+        native_state.begin_setting_write(super::settings::PendingSettingWrite {
+            setting: theme_setting,
+            display_value: "default".to_owned(),
+            is_unset: true,
+        });
+        native_state.finish_act(super::output::ActOutcome::Success);
+        assert!(
+            native_state
+                .entries()
+                .iter()
+                .any(|e| e.id == "setting:reload"),
+            "every palette setting write reload must re-compare against applied record (R7)"
+        );
+    });
+}
+
+#[test]
+fn applied_keys_loader_stays_off_first_frame_and_updates_selection_on_arrival() {
+    use ratatui::backend::TestBackend;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let applied_rimz = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n");
+    let saved_tmux = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n");
+
+    let mut state = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    state.with_keys_data(super::keys::KeysData::new(
+        saved_tmux.clone(),
+        rimz::config::keys::sidebar::SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    let mut driver = LoopDriver::new(true, Instant::now());
+    let mut loader = AppliedKeysLoader::new();
+    let launch_loader = LaunchLoader::new();
+    let reads = Arc::new(AtomicUsize::new(0));
+
+    let reads_before = Arc::clone(&reads);
+    driver.start_applied_keys_if_ready(&mut loader, move |l| {
+        l.start_with(move || {
+            reads_before.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+    });
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        0,
+        "applied-keys record must never be read before first frame draws"
+    );
+    assert!(!loader.is_pending());
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), false, false);
+    let (drew, _) = driver
+        .draw_if_dirty(&mut terminal, &mut state, &theme)
+        .unwrap();
+    assert!(drew);
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+
+    let (gate_tx, gate_rx) = mpsc::sync_channel::<()>(0);
+    let reads_after = Arc::clone(&reads);
+    let record = make_test_room_keys_record(&applied_rimz, None);
+    let record_for_thread = record.clone();
+    driver.start_applied_keys_if_ready(&mut loader, move |l| {
+        l.start_with(move || {
+            reads_after.fetch_add(1, Ordering::SeqCst);
+            let _ = gate_rx.recv();
+            Some(record_for_thread)
+        });
+    });
+    assert!(
+        loader.is_pending(),
+        "applied-keys loader must start immediately after first frame draws"
+    );
+    assert_eq!(
+        loop_poll_timeout(&launch_loader, false, loader.is_pending()),
+        LAUNCH_POLL_INTERVAL
+    );
+
+    gate_tx.send(()).expect("release applied-keys worker");
+    let wait_dirty = |loader: &mut AppliedKeysLoader, state: &mut PaletteState| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if loader.poll(state) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "applied-keys loader did not finish in time"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait_dirty(&mut loader, &mut state);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert_eq!(state.selected, 0);
+    assert_eq!(
+        state.entries().get(state.selected).map(|e| e.id.as_str()),
+        Some("key:reload"),
+        "Keys selection at top must land on key:reload when mismatch arrives"
+    );
+
+    loader = AppliedKeysLoader::new();
+    let reads_reload = Arc::clone(&reads);
+    let matched = make_test_room_keys_record(&saved_tmux, Some(&saved_tmux));
+    driver.start_applied_keys_if_ready(&mut loader, move |l| {
+        l.start_with(move || {
+            reads_reload.fetch_add(1, Ordering::SeqCst);
+            Some(matched)
+        });
+    });
+    wait_dirty(&mut loader, &mut state);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert!(!state.is_pending_reload());
+
+    let mut before_keys = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    assert!(!before_keys.apply_room_keys_record(Some(record.clone())));
+    assert!(
+        !before_keys.is_pending_reload(),
+        "state must stay clean until keys_data provides saved config"
+    );
+    before_keys.with_keys_data(super::keys::KeysData::new(
+        saved_tmux.clone(),
+        rimz::config::keys::sidebar::SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    assert!(before_keys.is_pending_reload());
+
+    let mut moved = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    moved.with_keys_data(super::keys::KeysData::new(
+        saved_tmux.clone(),
+        rimz::config::keys::sidebar::SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    moved.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let chosen_id = moved.entries()[moved.selected].id.clone();
+    assert!(moved.apply_room_keys_record(Some(record.clone())));
+    assert_eq!(
+        moved.entries()[moved.selected].id,
+        chosen_id,
+        "Keys arrival must preserve selection once moved off row 0"
+    );
+
+    let mut returned_to_top = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    returned_to_top.with_keys_data(super::keys::KeysData::new(
+        saved_tmux,
+        rimz::config::keys::sidebar::SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    returned_to_top.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    returned_to_top.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    assert!(returned_to_top.apply_room_keys_record(Some(record)));
+    assert_eq!(returned_to_top.selected, 0);
+    assert_eq!(
+        returned_to_top
+            .entries()
+            .first()
+            .map(|entry| entry.id.as_str()),
+        Some("key:reload"),
+        "Keys arrival with selection at top must stay on key:reload"
     );
 }

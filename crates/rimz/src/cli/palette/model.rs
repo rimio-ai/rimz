@@ -25,6 +25,7 @@ use rimz::config::tiers::ModelTier;
 use rimz::config::{AnimationRole, CombinationKey, MachineConfig};
 use rimz::ids::{AskId, MuxName, PaneId};
 use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
+use rimz::mux::room_settings::RoomKeysRecord;
 use rimz::store::snapshot::{
     AgentCard, CardDescription, InboxKey, InboxTier, NeedsYou, NeedsYouAsk, PrStack, ProcessCard,
     ProcessState, RowCard, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
@@ -63,8 +64,8 @@ use super::commands::{
     seed_new_query_for_args, target_address_for_history,
 };
 use super::keys::{
-    KeyRowData, KeyRowKind, KeysData, PENDING_RELOAD_NOTICE, build_key_entries,
-    format_resolver_notice,
+    FAILED_RELOAD_NOTICE, KeyRowData, KeyRowKind, KeysData, PENDING_RELOAD_NOTICE,
+    build_key_entries, format_resolver_notice,
 };
 use super::launch::{
     ContinueFocusTarget, ContinuePlan, ContinueReason, ContinueReport, ContinueRunKind,
@@ -107,7 +108,7 @@ use super::score::{
 };
 use super::settings::{
     PendingSettingWrite, SettingPickerState, SettingPickerView, SettingsState,
-    build_setting_picker_view, is_keymap_key, is_theme_key, setting_by_key, setting_row_footer,
+    build_setting_picker_view, is_theme_key, setting_by_key, setting_row_footer,
 };
 use super::ui::ScrollState;
 
@@ -2996,6 +2997,20 @@ pub(super) enum CatalogLoadApply {
     StaleKeymap(Arc<KeysData>),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PendingKeysState {
+    Clean,
+    InSession {
+        after_setting: Option<&'static str>,
+    },
+    RecordMismatch {
+        room_label: String,
+        saved_label: String,
+        after_setting: &'static str,
+        reload_attempted: bool,
+    },
+}
+
 #[derive(Clone)]
 pub(super) struct PaletteState {
     pub(super) query: String,
@@ -3021,8 +3036,10 @@ pub(super) struct PaletteState {
     mux: MuxName,
     pending_setting_write: Option<PendingSettingWrite>,
     theme_reload_needed: bool,
-    reload_after_setting: Option<&'static str>,
-    pending_reload_keys: bool,
+    room_keys_record: Option<RoomKeysRecord>,
+    room_keys_reload_needed: bool,
+    in_session_pending_reload: bool,
+    in_session_reload_after: Option<&'static str>,
     reload_act_in_flight: bool,
     command_completer_seq: u64,
     command_completer_pending: Option<(u64, CompleterId)>,
@@ -3092,8 +3109,10 @@ impl PaletteState {
             mux: MuxName::Tmux,
             pending_setting_write: None,
             theme_reload_needed: false,
-            reload_after_setting: None,
-            pending_reload_keys: false,
+            room_keys_record: None,
+            room_keys_reload_needed: false,
+            in_session_pending_reload: false,
+            in_session_reload_after: None,
             reload_act_in_flight: false,
             command_completer_seq: 0,
             command_completer_pending: None,
@@ -4504,6 +4523,10 @@ impl PaletteState {
         std::mem::take(&mut self.theme_reload_needed)
     }
 
+    pub(super) fn take_room_keys_reload_needed(&mut self) -> bool {
+        std::mem::take(&mut self.room_keys_reload_needed)
+    }
+
     pub(super) fn begin_act(&mut self, args: &[String], command_path: String) {
         let cmd = command_line(args);
         let display_command = cmd.strip_prefix("rimz ").unwrap_or(&cmd).to_owned();
@@ -4577,15 +4600,24 @@ impl PaletteState {
                     if is_theme_key(pending.setting.key) {
                         self.theme_reload_needed = true;
                     }
-                    if is_keymap_key(pending.setting.key) && !self.settings.is_in_memory() {
-                        let machine = MachineConfig::load_settings_lenient();
-                        if self.commands_cache.is_some() {
-                            self.commands_cache =
-                                Some(Arc::new(CommandCatalogCache::build(machine.room_keymap())));
-                            self.catalog_load = CatalogLoadState::Ready;
-                        }
+                    if !self.settings.is_in_memory() {
+                        let prev_fp = self
+                            .keys_data
+                            .as_deref()
+                            .map(|data| data.room_keymap.fingerprint());
+                        let machine = MachineConfig::reload_settings_lenient();
+                        let next_keymap = machine.room_keymap();
+                        let next_fp = next_keymap.fingerprint();
+                        let keymap_changed = prev_fp.as_deref() != Some(next_fp.as_str());
                         self.keys_data = Some(Arc::new(KeysData::from_machine(&machine)));
-                        self.keys_generation = self.keys_generation.wrapping_add(1);
+                        if keymap_changed {
+                            if self.commands_cache.is_some() {
+                                self.commands_cache =
+                                    Some(Arc::new(CommandCatalogCache::build(next_keymap)));
+                                self.catalog_load = CatalogLoadState::Ready;
+                            }
+                            self.keys_generation = self.keys_generation.wrapping_add(1);
+                        }
                     }
                     let after = pending
                         .setting
@@ -4594,21 +4626,22 @@ impl PaletteState {
                         tone: NoticeTone::Success,
                         text: after.sentence,
                     });
-                    if after.offers_reload {
-                        self.reload_after_setting = Some(pending.setting.key);
-                        self.pending_reload_keys = true;
-                        let entries = self.entries();
-                        if self.mode() == Mode::Commands {
-                            if let Some(idx) = entries
-                                .iter()
-                                .position(|entry| entry.id == "setting:reload")
-                            {
-                                self.selected = idx;
-                            }
-                        } else if self.mode() == Mode::Keys {
-                            self.selected = 0;
-                            self.scroll = 0;
+                    if self.room_keys_record.is_some() {
+                        let pending_reload = self.is_pending_reload();
+                        if pending_reload && after.offers_reload {
+                            self.in_session_reload_after = Some(pending.setting.key);
+                            self.select_reload_row();
+                        } else if !pending_reload {
+                            self.in_session_pending_reload = false;
+                            self.in_session_reload_after = None;
+                            let len = self.entries().len();
+                            self.selected = self.selected.min(len.saturating_sub(1));
+                            self.scroll = self.scroll.min(len.saturating_sub(1));
                         }
+                    } else if after.offers_reload {
+                        self.in_session_pending_reload = true;
+                        self.in_session_reload_after = Some(pending.setting.key);
+                        self.select_reload_row();
                     }
                 }
                 ActOutcome::Failed { notice } => {
@@ -4644,8 +4677,7 @@ impl PaletteState {
         match outcome {
             ActOutcome::Success => {
                 if was_reload || finished_path.as_deref() == Some("reload") {
-                    self.reload_after_setting = None;
-                    self.pending_reload_keys = false;
+                    self.mark_reload_succeeded();
                 }
                 self.closed = true;
             }
@@ -10275,7 +10307,138 @@ impl PaletteState {
 
     #[cfg(test)]
     pub(super) fn with_pending_reload(&mut self, pending: bool) {
-        self.pending_reload_keys = pending;
+        self.in_session_pending_reload = pending;
+        if !pending {
+            self.in_session_reload_after = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_room_keys_record(&mut self, record: Option<RoomKeysRecord>) {
+        self.room_keys_record = record;
+        if self.room_keys_record.is_some() {
+            self.in_session_pending_reload = false;
+        }
+    }
+
+    pub(super) fn pending_keys_state(&self) -> PendingKeysState {
+        if let Some(record) = self.room_keys_record.as_ref()
+            && let Some(saved) = self.keys_data.as_deref().map(|data| &data.room_keymap)
+        {
+            let saved_fp = saved.fingerprint();
+            if record.applied.fingerprint == saved_fp {
+                return PendingKeysState::Clean;
+            }
+            let after_setting = self.in_session_reload_after.unwrap_or(
+                if record.applied.room_style != saved.room_style() {
+                    "room.style"
+                } else {
+                    "keys.keymap"
+                },
+            );
+            return PendingKeysState::RecordMismatch {
+                room_label: record.applied.label(),
+                saved_label: saved.label(),
+                after_setting,
+                reload_attempted: record.sent_fingerprint.as_deref() == Some(saved_fp.as_str()),
+            };
+        }
+        if self.in_session_pending_reload {
+            PendingKeysState::InSession {
+                after_setting: self.in_session_reload_after,
+            }
+        } else {
+            PendingKeysState::Clean
+        }
+    }
+
+    pub(super) fn is_pending_reload(&self) -> bool {
+        !matches!(self.pending_keys_state(), PendingKeysState::Clean)
+    }
+
+    fn pending_reload_after_setting(&self) -> Option<&'static str> {
+        match self.pending_keys_state() {
+            PendingKeysState::Clean => None,
+            PendingKeysState::InSession { after_setting } => after_setting,
+            PendingKeysState::RecordMismatch { after_setting, .. } => Some(after_setting),
+        }
+    }
+
+    fn pending_reload_notice(&self) -> Option<Notice> {
+        let text = match self.pending_keys_state() {
+            PendingKeysState::Clean => return None,
+            PendingKeysState::RecordMismatch {
+                reload_attempted: true,
+                ..
+            } => FAILED_RELOAD_NOTICE,
+            PendingKeysState::InSession { .. }
+            | PendingKeysState::RecordMismatch {
+                reload_attempted: false,
+                ..
+            } => PENDING_RELOAD_NOTICE,
+        };
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: text.to_owned(),
+        })
+    }
+
+    fn select_reload_row(&mut self) {
+        let entries = self.entries();
+        if self.mode() == Mode::Commands {
+            if let Some(idx) = entries
+                .iter()
+                .position(|entry| entry.id == "setting:reload")
+            {
+                self.selected = idx;
+            }
+        } else if self.mode() == Mode::Keys {
+            self.selected = 0;
+            self.scroll = 0;
+        }
+    }
+
+    fn mark_reload_succeeded(&mut self) {
+        self.in_session_pending_reload = false;
+        self.in_session_reload_after = None;
+        self.room_keys_reload_needed = true;
+    }
+
+    pub(super) fn apply_room_keys_record(&mut self, record: Option<RoomKeysRecord>) -> bool {
+        let prev_state = self.pending_keys_state();
+        let mode = self.mode();
+        let prev_selected_id = matches!(mode, Mode::Keys | Mode::Commands)
+            .then(|| {
+                self.entries()
+                    .get(self.selected)
+                    .map(|entry| entry.id.clone())
+            })
+            .flatten();
+        self.room_keys_record = record;
+        if self.room_keys_record.is_some() {
+            self.in_session_pending_reload = false;
+        }
+        if self.pending_keys_state() == prev_state || !matches!(mode, Mode::Keys | Mode::Commands) {
+            return false;
+        }
+        let entries = self.entries();
+        let keep_top = mode == Mode::Keys && self.selected == 0;
+        if !keep_top
+            && let Some(prev_id) = prev_selected_id
+            && let Some(pos) = entries.iter().position(|entry| entry.id == prev_id)
+        {
+            self.selected = pos;
+        } else if mode == Mode::Commands && self.is_commands_empty_query() {
+            self.selected = initial_command_selection(&entries);
+        } else {
+            self.selected = self.selected.min(entries.len().saturating_sub(1));
+        }
+        self.scroll = if keep_top {
+            0
+        } else {
+            self.scroll.min(entries.len().saturating_sub(1))
+        };
+        true
     }
 
     #[cfg(test)]
@@ -10540,8 +10703,7 @@ impl PaletteState {
             )
             && view.command_path == "reload"
         {
-            self.reload_after_setting = None;
-            self.pending_reload_keys = false;
+            self.mark_reload_succeeded();
         }
     }
 
@@ -11286,6 +11448,7 @@ impl PaletteState {
         draft: Option<&NewDraftView>,
         picker: Option<&PickerView>,
         command_parsed: Option<&ParsedCommandLine>,
+        large: bool,
     ) -> Option<Notice> {
         if let Some(ask) = self.launch_ask() {
             return Some(ask.notice());
@@ -11386,12 +11549,9 @@ impl PaletteState {
                 text: error.clone(),
             });
         }
-        if self.mode() == Mode::Keys && self.setting_picker.is_none() {
-            if self.pending_reload_keys {
-                return Some(Notice {
-                    tone: NoticeTone::Warn,
-                    text: PENDING_RELOAD_NOTICE.to_owned(),
-                });
+        if self.mode() == Mode::Keys && self.setting_picker.is_none() && self.takeover.is_none() {
+            if let Some(notice) = self.pending_reload_notice() {
+                return Some(notice);
             }
             if let Some(text) = format_resolver_notice(&self.keys_data().resolver_notices) {
                 return Some(Notice {
@@ -11399,6 +11559,15 @@ impl PaletteState {
                     text,
                 });
             }
+        }
+        if self.mode() == Mode::Commands
+            && large
+            && self.setting_picker.is_none()
+            && self.command_field.is_none()
+            && self.takeover.is_none()
+            && let Some(notice) = self.pending_reload_notice()
+        {
+            return Some(notice);
         }
         None
     }
@@ -11421,6 +11590,7 @@ impl PaletteState {
             draft.as_ref(),
             picker.as_ref(),
             command_parsed.as_ref(),
+            true,
         )
     }
 
@@ -12554,7 +12724,7 @@ impl PaletteState {
                         team_load: team_load.unwrap_or(&TeamSeatLoadState::NotNeeded),
                         history: self.command_history.uses(),
                         settings: &self.settings,
-                        reload_after_setting: self.reload_after_setting,
+                        reload_after_setting: self.pending_reload_after_setting(),
                         session: &self.session,
                     },
                 )
@@ -12564,7 +12734,7 @@ impl PaletteState {
                 raw_query,
                 self.keys_data(),
                 self.mux,
-                self.pending_reload_keys,
+                self.is_pending_reload(),
                 &self.session,
                 self.opener.as_ref(),
             ),

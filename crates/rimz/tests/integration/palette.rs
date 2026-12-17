@@ -2131,3 +2131,169 @@ fn tab_select_queued_during_editor_and_terminal_handoffs_is_discarded_on_return(
         "datagram queued during editor handoff must be discarded on return:\n{after_editor}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn palette_applied_keys_record_persists_pending_across_opens_and_clears_on_revert() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let session = env.resolve_workspace(&env.project_root).session_name;
+
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"tmux\"\n",
+    )
+    .unwrap();
+    let applied_rimz = rimz::config::MachineConfig::parse_text(
+        std::path::Path::new("config.toml"),
+        "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n",
+        std::path::Path::new("missing-definitions"),
+    )
+    .unwrap()
+    .room_keymap();
+    let runtime = env.runtime_paths();
+    let tmux_keys_path = runtime
+        .root
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("tmux-keys.json");
+    std::fs::create_dir_all(tmux_keys_path.parent().unwrap()).unwrap();
+    let record_json = serde_json::json!({
+        "version": 1,
+        "applied": {
+            "fingerprint": applied_rimz.fingerprint(),
+            "keymap_name": applied_rimz.keymap_name(),
+            "room_style": applied_rimz.room_style(),
+            "applied_at_ms": 1_700_000_000_000u64,
+        },
+    });
+    std::fs::write(
+        &tmux_keys_path,
+        serde_json::to_vec_pretty(&record_json).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        rimz::mux::room_settings::applied_keys(&runtime, rimz::ids::MuxName::Tmux).is_some(),
+        "seeded tmux applied-keys record must be readable"
+    );
+
+    let spawn_palette = |mode: &str| {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 100,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut command = CommandBuilder::new(env.rimz_bin());
+        env.pin_pty_command(&mut command);
+        command.cwd(&env.project_root);
+        command.args([
+            "palette",
+            "--mode",
+            mode,
+            "--session-name",
+            &session,
+            "--mux",
+            "tmux",
+        ]);
+        let child = pair.slave.spawn_command(command).unwrap();
+        drop(pair.slave);
+        let terminal = FakeTerminal::new(pair.master, Duration::ZERO, Answers::StatusOnly);
+        (child, terminal)
+    };
+    let wait = |terminal: &FakeTerminal, label: &str, pred: &dyn Fn(&str) -> bool| -> String {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let mut parser = vt100::Parser::new(
+                NonZeroU16::new(24).unwrap(),
+                NonZeroU16::new(100).unwrap(),
+                0,
+            );
+            parser.process(&terminal.output());
+            let screen = parser.screen().contents();
+            if pred(&screen) {
+                return screen;
+            }
+            assert!(Instant::now() < deadline, "{label} timed out:\n{screen}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+
+    let (mut keys_child, keys_term) = spawn_palette("keys");
+    let keys_screen = wait(
+        &keys_term,
+        "reopened Keys shows pending reload",
+        &|screen| {
+            screen.contains("[? Keys]")
+                && screen.contains("↻ reload")
+                && screen.contains("room    rimz keymap")
+                && screen.contains("saved   tmux keymap")
+                && screen.contains("⚠ this room still has the old keys: ↻ reload applies these")
+        },
+    );
+    assert!(keys_screen.contains("$ rimz reload"));
+    keys_term.write(b"\x03");
+    assert!(keys_child.wait().unwrap().success());
+    keys_term.finish();
+
+    let (mut cmds_child, cmds_term) = spawn_palette("commands");
+    wait(
+        &cmds_term,
+        "reopened Commands shows pending reload",
+        &|screen| {
+            screen.contains("[> Commands]")
+                && screen.contains("OPEN AND CONNECT ROOMS")
+                && screen.contains("↻ reload")
+                && screen.contains("⚠ this room still has the old keys: ↻ reload applies these")
+        },
+    );
+    cmds_term.write(b"keys");
+    wait(
+        &cmds_term,
+        "Commands > keys shows after reload details",
+        &|screen| {
+            screen.contains("Ctrl+b ? after ↻ reload")
+                && screen.contains("Keymap")
+                && screen.contains("↻ reload")
+        },
+    );
+    cmds_term.write(b"\x15keymap");
+    wait(&cmds_term, "Keymap row highlighted for revert", &|screen| {
+        screen.contains("$ rimz config set keys.keymap ‹keymap›")
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    cmds_term.write(b"\r");
+    wait(&cmds_term, "Keymap picker open", &|screen| {
+        screen.contains("Keymap › keymap:")
+    });
+    cmds_term.write(b"rimz");
+    wait(&cmds_term, "Keymap rimz highlighted", &|screen| {
+        screen.contains("$ rimz config set keys.keymap rimz")
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    cmds_term.write(b"\r");
+    wait(
+        &cmds_term,
+        "reverting Keymap to rimz clears reload row immediately despite CORE_MEMO",
+        &|screen| {
+            screen.contains("✓ Keymap rimz")
+                && !screen.contains("Keymap › keymap:")
+                && !screen.contains("↻ reload")
+        },
+    );
+    cmds_term.write(b"\x15?");
+    let cleared_keys = wait(&cmds_term, "Keys tab clean after revert", &|screen| {
+        screen.contains("[? Keys]") && screen.contains("the rimz keymap")
+    });
+    assert!(
+        !cleared_keys.contains("↻ reload")
+            && !cleared_keys.contains("this room still has the old keys"),
+        "Keys tab must be clean after reverting to applied keymap:\n{cleared_keys}"
+    );
+    cmds_term.write(b"\x03");
+    assert!(cmds_child.wait().unwrap().success());
+    cmds_term.finish();
+}
