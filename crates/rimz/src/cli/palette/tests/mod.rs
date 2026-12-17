@@ -38578,6 +38578,91 @@ fn quick_settings_order_custom_width_unchanged_refusal_reload_and_unreadable() {
         let row = entry.command_row.as_deref().expect("setting row");
         assert_eq!(row.about, "config unreadable", "{}", entry.label);
     }
+
+    let mut ignored_state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    ignored_state.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|s| {
+                let value = match s.key {
+                    "theme.mode" => CurrentValue::NotInEffect {
+                        value: "truecolor".to_owned(),
+                        ignored: rimz::config::quick::IgnoredFile {
+                            file_name: "theme.toml",
+                            reader: "the sidebar",
+                            invalid_key: Some("style"),
+                        },
+                    },
+                    "theme.style" => CurrentValue::Invalid {
+                        raw: "\"fancy\"".to_owned(),
+                        reason: "unknown variant `fancy`".to_owned(),
+                    },
+                    _ => CurrentValue::Unset,
+                };
+                (s, value)
+            })
+            .collect(),
+    );
+    ignored_state.set_query(">colour".to_owned());
+    let entries = ignored_state.entries();
+    let selected = &entries[ignored_state.selected];
+    assert_eq!(
+        (
+            selected.id.as_str(),
+            selected
+                .command_row
+                .as_deref()
+                .map(|row| row.about.as_str())
+        ),
+        ("setting:theme.mode", Some("truecolor · not in effect"))
+    );
+    let wide = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut ignored_state,
+        100,
+        30,
+        false,
+    ));
+    for expected in [
+        "now     truecolor · not in effect",
+        "in use  auto: theme.toml has an",
+    ] {
+        assert!(
+            wide.lines().any(|line| line.contains(expected)),
+            "{expected}:\n{wide}"
+        );
+    }
+    let narrow = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut ignored_state,
+        60,
+        16,
+        false,
+    ));
+    assert!(
+        narrow
+            .lines()
+            .any(|line| line.trim_end()
+                == " in use: auto · theme.toml is ignored until style is fixed"),
+        "{narrow}"
+    );
+    ignored_state.open_setting_picker_for_test("theme.mode");
+    let picker = ignored_state.resolve_setting_picker().expect("picker");
+    assert_eq!(
+        picker
+            .selected_row()
+            .map(|row| (row.value.display.as_str(), row.is_current)),
+        Some(("truecolor", true))
+    );
+    assert_eq!(
+        ignored_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        ignored_state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "unchanged".to_owned(),
+        })
+    );
 }
 
 #[test]

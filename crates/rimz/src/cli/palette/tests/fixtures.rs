@@ -21,7 +21,7 @@ use rimz::agents::{
 use rimz::command_history::CommandUse;
 use rimz::config::keys::RoomKeymap;
 use rimz::config::keys::sidebar::SidebarKeymap;
-use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+use rimz::config::quick::{CurrentValue, IgnoredFile, QUICK_SETTINGS};
 use rimz::config::{CombinationFields, CombinationKey, MachineConfig, ThemeConfig};
 use rimz::ids::{AgentKind, AskId, Lane, LoginKey, PaneId, WorkspaceId};
 use rimz::launch_history::{self, LaunchOrigin};
@@ -819,6 +819,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::S],
         isolated_home: false,
         build: build_settings_refused,
+    },
+    PaletteFixture {
+        name: "settings.not-in-effect",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_settings_not_in_effect,
     },
     PaletteFixture {
         name: "keys.list",
@@ -5842,6 +5848,41 @@ fn build_settings_keymap_native() -> PaletteState {
     press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
     type_chars(&mut state, "vim");
     finish_setting_picker_enter(&mut state, ActOutcome::Success);
+    state
+}
+
+fn build_settings_not_in_effect() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    state.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|setting| {
+                let value = match setting.key {
+                    "theme.style" => CurrentValue::Invalid {
+                        raw: "\"fancy\"".to_owned(),
+                        reason: "unknown variant `fancy`, expected `default` or `modern`"
+                            .to_owned(),
+                    },
+                    "theme.mode" => CurrentValue::NotInEffect {
+                        value: "truecolor".to_owned(),
+                        ignored: IgnoredFile {
+                            file_name: "theme.toml",
+                            reader: "the sidebar",
+                            invalid_key: Some("style"),
+                        },
+                    },
+                    _ => CurrentValue::Unset,
+                };
+                (setting, value)
+            })
+            .collect(),
+    );
+    type_chars(&mut state, "colour");
     state
 }
 
