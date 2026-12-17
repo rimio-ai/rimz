@@ -158,6 +158,30 @@ pub(super) struct MachineConfigHealth {
     pub(super) launch_middleware: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) launch_middleware_checks: Vec<LaunchMiddlewareCheck>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) data_sources: Vec<DataSourceHealth>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) data_sources_unscheduled: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct DataSourceHealth {
+    pub(super) name: String,
+    pub(super) command: Vec<String>,
+    pub(super) every: String,
+    pub(super) verdict: DataSourceVerdict,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) age_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum DataSourceVerdict {
+    Ok,
+    NeverRun,
+    Failed,
 }
 
 #[derive(Debug, Serialize)]

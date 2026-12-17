@@ -3,7 +3,7 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
- > █                                                                                            204
+ > █                                                                                            205
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  FOR @level-kernel · claude  ⢿ working                    │ agents compact
   pane focus           Jump to a pane                     │ Compact an agent's context at its next

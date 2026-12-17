@@ -50,7 +50,7 @@ fn entry<'a>(path: &[&str]) -> &'a CatalogEntry {
 #[test]
 fn every_visible_leaf_is_classified_or_excluded_with_no_stale_or_duplicate_entries() {
     let leaves = visible_leaves();
-    assert_eq!(leaves.len(), 208, "unexpected visible leaf count");
+    assert_eq!(leaves.len(), 209, "unexpected visible leaf count");
 
     let mut admitted_set = BTreeSet::new();
     for path in admitted_paths() {
@@ -114,7 +114,7 @@ fn every_visible_leaf_is_classified_or_excluded_with_no_stale_or_duplicate_entri
 
     let cat = catalog();
     assert_eq!(cat.entries().len(), admitted_set.len());
-    assert_eq!(cat.entries().len(), 184);
+    assert_eq!(cat.entries().len(), 185);
     assert_eq!(cat.excluded().len(), 24);
     for verb in ["steer", "edit", "interrupt", "requeue"] {
         assert!(

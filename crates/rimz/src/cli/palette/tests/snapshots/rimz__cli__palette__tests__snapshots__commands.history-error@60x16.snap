@@ -3,7 +3,7 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents   + New  [> Commands]  ? Keys            rimz-7552
- > █                                                    204
+ > █                                                    205
  FOR @level-kernel · claude  ? waiting 4m
 ▶ pane focus           Jump to a pane
   agents show          Show one agent card

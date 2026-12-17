@@ -4069,6 +4069,7 @@ fn bounded_output(
         stderr: stderr.as_bytes().to_vec(),
         stdin: None,
         timed_out,
+        stdout_over_limit: false,
     }
 }
 

@@ -1436,6 +1436,98 @@ fn doctor_flags_clock_tasks_without_a_scheduler() {
 }
 
 #[test]
+fn doctor_reports_middleware_data_verdicts_and_a_missing_scheduler() {
+    let env = Env::new();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        concat!(
+            "[middleware.data.broken]\ncommand = [\"sh\", \"-c\", \"echo nope >&2; exit 3\"]\n",
+            "[middleware.data.fresh]\ncommand = [\"sh\", \"-c\", \"printf 1\"]\n",
+            "[middleware.data.idle]\ncommand = [\"sh\", \"-c\", \"printf 2\"]\nevery = \"1h\"\n",
+        ),
+    )
+    .unwrap();
+    let refresh = env
+        .rimz()
+        .args(["middleware", "refresh", "broken", "fresh"])
+        .output()
+        .unwrap();
+    assert_eq!(refresh.status.code(), Some(1), "{refresh:?}");
+
+    let report = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
+    let sources: Vec<_> = report["machine_config"]["data_sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|source| {
+            (
+                source["name"].clone(),
+                source["every"].clone(),
+                source["verdict"].clone(),
+                source["error"].clone(),
+                source["age_ms"].is_u64(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sources,
+        vec![
+            (
+                json!("broken"),
+                json!("5m"),
+                json!("failed"),
+                json!("exited with status 3; stderr: nope"),
+                false
+            ),
+            (json!("fresh"), json!("5m"), json!("ok"), Value::Null, true),
+            (
+                json!("idle"),
+                json!("1h"),
+                json!("never_run"),
+                json!("not refreshed yet"),
+                false
+            ),
+        ],
+        "{report}"
+    );
+    assert_eq!(report["machine_config"]["data_sources_unscheduled"], true);
+    let human = env
+        .rimz()
+        .args(["--color", "never", "doctor"])
+        .output()
+        .unwrap();
+    assert!(human.status.success(), "{human:?}");
+    let human = String::from_utf8(human.stdout).unwrap();
+    for line in [
+        "middleware data: broken, fresh, idle",
+        "broken (`sh -c 'echo nope >&2; exit 3'`, every 5m): refresh failed: exited with status 3; stderr: nope",
+        "fresh (`sh -c 'printf 1'`, every 5m): last read ",
+        "idle (`sh -c 'printf 2'`, every 1h): not refreshed yet",
+        "middleware data refreshes only while a room is open or the loop timer is active, and neither is",
+        "run `rimz middleware refresh --force broken`",
+        "run `rimz middleware refresh idle`",
+    ] {
+        assert!(human.contains(line), "missing {line:?} in:\n{human}");
+    }
+    assert!(!human.contains("launches refuse"), "{human}");
+
+    env.record(&env.project_root);
+    crate::common::room::seed_sidebar_heartbeat(
+        &env.runtime_paths(),
+        MuxName::Tmux,
+        "rimz-test",
+        "sidebar",
+    );
+    let report = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
+    assert!(
+        report["machine_config"]
+            .get("data_sources_unscheduled")
+            .is_none(),
+        "an open room keeps time: {report}"
+    );
+}
+
+#[test]
 fn doctor_checks_selected_servers_and_reports_startup_causes() {
     let env = Env::new();
     std::fs::write(env.project_root.join("Cargo.toml"), "").unwrap();

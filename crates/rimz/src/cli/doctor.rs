@@ -439,11 +439,46 @@ fn collect_machine_config() -> model::MachineConfigHealth {
         }
         _ => Vec::new(),
     };
+    let now = jiff::Timestamp::now();
+    let data_sources: Vec<_> = machine
+        .middleware
+        .data
+        .iter()
+        .map(|(name, source)| {
+            let read = rimz::harness::middleware_data::read(name, source, now);
+            let verdict = match (&read.error, read.last_attempt_at) {
+                (None, _) => model::DataSourceVerdict::Ok,
+                (Some(_), None) => model::DataSourceVerdict::NeverRun,
+                (Some(_), Some(_)) => model::DataSourceVerdict::Failed,
+            };
+            model::DataSourceHealth {
+                name: name.clone(),
+                command: source.command.clone(),
+                every: rimz::utils::time::format_duration_compact(source.every),
+                verdict,
+                age_ms: read.age_ms,
+                error: read.error,
+            }
+        })
+        .collect();
+    let data_sources_unscheduled = !data_sources.is_empty()
+        && !super::loop_timer::status()
+            .as_ref()
+            .is_ok_and(super::loop_timer::TimerStatus::active)
+        && !rimz::workspace::known_workspaces_read_only()
+            .unwrap_or_default()
+            .into_iter()
+            .any(|room| {
+                rimz::RuntimePaths::for_project_root(&room.project_root)
+                    .is_ok_and(|runtime| rimz::sidebar::fresh_sidebar_present(&runtime))
+            });
     model::MachineConfigHealth {
         broken_files,
         definition_warnings,
         launch_middleware,
         launch_middleware_checks,
+        data_sources,
+        data_sources_unscheduled,
     }
 }
 

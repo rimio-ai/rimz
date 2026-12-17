@@ -593,7 +593,7 @@ Condition runs in `loop logs` include `when: <expression> · held <duration>` an
 
 ## Timer
 
-`rimz loop timer install` installs one user-level timer that ticks every minute: a systemd user timer on Linux, a launchd agent on macOS. Each tick re-reads every task and fires due clock tasks only for roots without an open room; a root with a room is left to that room. One timer covers every root, so adding or editing a task needs no reinstall.
+`rimz loop timer install` installs one user-level timer that ticks every minute: a systemd user timer on Linux, a launchd agent on macOS. Each tick re-reads every task and fires due clock tasks only for roots without an open room; a root with a room is left to that room. After that walk, each tick also starts a background refresh of due [middleware data sources](../middleware.md#data-sources), with or without an open room. One timer covers every root, so adding or editing a task needs no reinstall.
 
 | Command | Prints |
 | --- | --- |

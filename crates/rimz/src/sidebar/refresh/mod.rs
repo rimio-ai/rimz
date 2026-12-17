@@ -121,6 +121,7 @@ pub struct ProducerRefreshState {
     cohort_effort: crate::agents::spending::EffortParseMemo,
     orphan_sweep_checked_at_ms: Option<u64>,
     auto_gc: crate::harness::auto_gc::AutoGcMemo,
+    middleware_data: crate::harness::middleware_data::RefreshMemo,
     auto_continue_checks: HashMap<(AgentKind, AgentSessionId), Instant>,
     budget_checks: HashMap<(AgentKind, AgentSessionId), Instant>,
     session_checks: HashMap<(AgentKind, AgentSessionId), Instant>,
@@ -543,6 +544,16 @@ pub(super) fn refresh_heavy_lanes(
             &mut state.auto_gc,
         );
     });
+    if pass == RefreshPass::Host {
+        steps.step("middleware_data", || {
+            crate::harness::middleware_data::refresh_if_due(
+                runtime,
+                &config.middleware.data,
+                base.now,
+                &mut state.middleware_data,
+            );
+        });
+    }
     let probe_demand = steps.step("diff_stats", || {
         let lane = crate::lane::current();
         let before_probe = crate::lane::spawn_count(lane);

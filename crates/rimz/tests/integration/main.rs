@@ -40,6 +40,7 @@ mod loop_schedule;
 mod lsp;
 mod mcp_server;
 mod message;
+mod middleware;
 mod mux_command;
 mod notes;
 mod oauth_usage;

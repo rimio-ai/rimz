@@ -10,7 +10,9 @@ mod pane_probe;
 pub(crate) mod pressure;
 pub mod stream;
 
-pub(crate) use bounded::{BoundedOutput, KillScope, pump_child, run_bounded_output};
+pub(crate) use bounded::{
+    BoundedOutput, KillScope, OutputLimits, pump_child, run_bounded_output, run_limited_output,
+};
 
 use std::collections::HashSet;
 #[cfg(target_os = "linux")]
@@ -1267,6 +1269,7 @@ pub(crate) mod replay {
             stderr: Vec::new(),
             stdin: None,
             timed_out: true,
+            stdout_over_limit: false,
         })
     }
 
@@ -1303,6 +1306,7 @@ pub(crate) mod replay {
                     stderr: captured.stderr.clone(),
                     stdin: None,
                     timed_out: false,
+                    stdout_over_limit: false,
                 }),
                 None => Err(io::Error::new(
                     io::ErrorKind::NotFound,

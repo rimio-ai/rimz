@@ -2363,12 +2363,22 @@ pub(super) fn spawn_loop_drain(
 ) -> std::io::Result<()> {
     let mut args = loop_run_args(Some(project_root), name, None, None, None);
     args.push("--drain".into());
+    spawn_on_host(runtime, &args, name, "loop-drain", host)
+}
+
+pub(crate) fn spawn_on_host(
+    runtime: &RuntimePaths,
+    args: &[OsString],
+    name: &str,
+    label: &'static str,
+    host: LoopRunHost,
+) -> std::io::Result<()> {
     if host == LoopRunHost::Detached {
-        return crate::child_process::spawn_detached_rimz(runtime, &args, "loop-drain");
+        return crate::child_process::spawn_detached_rimz(runtime, args, label);
     }
-    let (program, args) = loop_run_command(host, &crate::proc::rimz_exe(), &args, name);
+    let (program, args) = loop_run_command(host, &crate::proc::rimz_exe(), args, name);
     if let Some(pid) =
-        crate::child_process::spawn_detached_program(&program, &args, runtime, "loop-drain")?
+        crate::child_process::spawn_detached_program(&program, &args, runtime, label)?
         && host == LoopRunHost::TransientScope
     {
         wait_for_scope(pid, name);

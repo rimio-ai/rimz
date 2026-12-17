@@ -15,13 +15,102 @@ launch = ["first", "second"]
 
 - Each entry in `middleware.launch` is a non-empty file stem containing no `/`, `\`, or NUL byte, and cannot be `.` or `..`. Each stem `<stem>` resolves to `~/.rimz/middleware/<stem>.js` (`$RIMZ_HOME/middleware/<stem>.js` when `RIMZ_HOME` is set).
 - An absent `[middleware]` table, an absent `launch` key, or `launch = []` leaves the chain empty. An empty chain reads no files and creates no QuickJS runtime.
-- A non-list `launch` value, a non-string, empty, separator- or NUL-containing, or `.`/`..` entry, or any unknown key under `[middleware]` makes `config.toml` unreadable and refuses launches and strict config reads. A `[middleware]` table in project `.rimz/config.toml` warns as a machine-only key and is ignored.
+- A non-list `launch` value, a non-string, empty, separator- or NUL-containing, or `.`/`..` entry, or any key under `[middleware]` other than `launch` and `data` makes `config.toml` unreadable and refuses launches and strict config reads. A `[middleware]` table in project `.rimz/config.toml` warns as a machine-only key and is ignored.
 - Each module must be a regular UTF-8 file inside the canonical `~/.rimz/middleware` directory (a symlink whose target leaves that directory is refused) and must fit within the 32 MiB memory limit.
 - Each module must export a default function: `export default function (req, ctx, next) { ... }`. Top-level `await` is refused.
 - Static relative imports starting with `./` or `../` are allowed when the target resolves canonically to a regular UTF-8 file inside the canonical `~/.rimz/middleware` directory. Import attributes (`with { ... }`) and dynamic `import()` are refused.
 - RimZ loads all listed stems and their static imports once per launch attempt and snapshots their source bytes in memory, so every seat in one attempt sees the same files. Each seat evaluates the chain in a fresh QuickJS runtime and context, so module-level variables never carry from one seat to another.
 - Room entry and `rimz doctor` run the same loader on every listed stem: each module's top level runs under the per-file [limits](#limits), and no middleware function is called. Room entry still opens and records one warning per failing stem (naming the stem, file, load error, enabled chain, and fix); `rimz doctor` reports each file under `MACHINE CONFIG` (and JSON `machine_config.launch_middleware_checks`).
 - Middleware runs on fresh launches (typed, supervised `-p`, subagent, MCP `agent`, `team`, and `subagent`, loop fire, workflow `agent` and `team` steps, and `rimz message --create`), including reconcile-only re-issues onto a live cohort (so a rejection, `hold`, refusal, or missing listed file blocks them, while `limit` passes without holding or rejecting a launch that starts no seat), on fresh refill seats in `--continue` cohort resumes and lane resumes (`rimz agents resume <lane>` with or without `--fresh`), on override molts (`rimz agents molt` or MCP `self_molt` with `--harness`, `--model`, or `--effort`), and on conversation forks (`rimz agents fork`). Command-only layouts load and validate the listed chain (refusing on a missing or broken file) without evaluating any agent seats. Replay paths that do not choose a seat afresh (recorded seats in `--continue` and lane resume, `rimz agents resume @<ref>`, `rimz agents restart`, plain `rimz agents molt` and plain MCP `self_molt`, room rebirth including its fresh team refill seats, supervised retries, child follow-ups, unload wakes, startup relaunches, and loop deliver fires) do not run middleware.
+
+## Data sources
+
+A data source is a command RimZ runs on a schedule, outside any launch, whose JSON stdout it caches for launch middleware to read. Declare each source in `~/.rimz/config.toml` as a `[middleware.data.<name>]` table:
+
+```toml
+[middleware.data.billing]
+command = ["my-billing-probe", "--json"]
+every = "5m"
+timeout = "10s"
+```
+
+| Key | Value | Default |
+| --- | --- | --- |
+| `command` | Argv array of strings whose first entry names a non-empty program. RimZ runs it without a shell; run a pipeline as `["sh", "-c", "..."]`. | Required |
+| `every` | Refresh interval, a duration from `10s` to `24h` (`s`, `m`, `h`, `d`). | `"5m"` |
+| `timeout` | Longest run before RimZ kills the command, a duration from `1s` to `1m` (`s`, `m`, `h`, `d`). | `"10s"` |
+
+- `<name>` starts with a lowercase ASCII letter, continues with lowercase ASCII letters, digits, `_`, and `-`, and is at most 64 bytes.
+- A malformed name, a row that is not a table, a missing or malformed `command`, an unparsable or out-of-range duration, or a key other than `command`, `every`, and `timeout` makes `config.toml` unreadable, as a malformed `launch` list does, with an error naming the key and the file.
+- `rimz config set` and `rimz config unset` refuse `middleware.data` and every key under it, and `rimz config set middleware` refuses a table holding `data`, naming `config.toml` to edit. While `config.toml` declares a source, `rimz config set middleware` and `rimz config unset middleware` refuse too, naming `middleware.launch` and `config.toml` ([what set refuses](./cli/config.md#what-set-refuses)); `rimz config set middleware.launch` and `rimz config unset middleware.launch` leave the data source rows as they are. `rimz config get middleware.data.<name>` prints a declared row with its defaults filled in.
+- Removing a `[middleware.data.<name>]` table stops its refreshes and leaves its cache record and lock file in place.
+
+### Refresh
+
+A refresh runs one source's command and replaces its cache record:
+
+- The command runs directly (no shell) in its own process group, with stdin from `/dev/null`, from `$HOME` (the RimZ home directory when `HOME` is unset or empty), with RimZ's environment minus `RIMZ_CHANNEL`, `RIMZ_WORKTREE_PATH`, the room pin (`RIMZ_WORKSPACE_ID` and `RIMZ_PROJECT_ROOT`), every `RIMZ_AGENT_*` and `RIMZ_LOOP_*` variable, the run, team, launch, and workflow variables, the mount-view markers, and the multiplexer pane variables.
+- A run succeeds when the command exits `0` within `timeout` and its stdout, at most 256 KiB, parses as one JSON value (surrounding whitespace allowed). The record stores the value, its `read_at` takes the time the run started, and its `last_attempt_at` the time the run ended.
+- Any other result keeps the record's previous `value` and `read_at`, sets `last_attempt_at` to the time the run ended, and stores `error`. At `timeout`, or once stdout passes 256 KiB, RimZ kills the command's whole process group.
+- `error` is one line of at most 1 KiB, with whitespace runs collapsed to single spaces and control characters written as escapes (an escape byte reads `\u{1b}`): the reason, then `; stderr: ` and the end of the command's stderr (RimZ keeps its last 4 KiB) when stderr is not empty.
+
+| Reason | Cause |
+| --- | --- |
+| `` could not run `<program>`: <error> `` | The program could not start, for example because it is not on `PATH`. |
+| `timed out after <timeout>` | The command outlived `timeout`. |
+| `output exceeded 256 KiB` | Stdout passed 256 KiB. |
+| `exited with status <code>` | The command exited non-zero. |
+| `killed by signal: <n> (<NAME>)` | A signal ended the command. |
+| `output is not one JSON value: <parse error>` | Stdout is empty, is not JSON, or holds more than one value. |
+
+A source is due when its cache holds no readable record, its record names a different `command` than the declaration, or its last attempt, successful or not, ended `every` or more ago or carries a future time. A failing source therefore runs once per `every`.
+
+Three things refresh due sources, one source at a time in name order:
+
+- `rimz middleware refresh` ([below](#rimz-middleware-refresh)).
+- Each open room's sidebar host, at most once every 10 seconds, checks whether any source is due and, when one is, starts one detached `rimz middleware refresh`.
+- `rimz loop tick`, which the [loop timer](./cli/loop.md#timer) runs, checks after its task walk, whether or not any room is open, and when a source is due starts one `rimz middleware refresh` that outlives the tick (in its own transient scope under systemd, in its own process group otherwise) without waiting for it. A failed start logs a warning and leaves the tick's result alone. A tick that refuses its pass because it cannot start loop runs outside the timer's unit starts no refresh either.
+
+With no room open and no active loop timer, nothing refreshes, and `rimz doctor` warns.
+
+Each source refreshes under the lock `~/.rimz/cache/middleware-data/<name>.lock`. A refresher that finds the lock held skips that source and goes on to the next, while `--force` waits for it, up to the source's `timeout` plus 30 seconds. Without `--force`, a refresher checks again under the lock whether the source is still due, so two refreshers do not run one source twice in one interval.
+
+### Cache record
+
+Each source's record is `~/.rimz/cache/middleware-data/<name>.json` (`$RIMZ_HOME/cache/middleware-data/<name>.json` when `RIMZ_HOME` is set), one JSON object:
+
+| Field | Value |
+| --- | --- |
+| `v` | Record version, `1`. |
+| `command` | The argv that produced the record. |
+| `value` | The last successful JSON value, `null` before any success. |
+| `read_at` | RFC 3339 time the last successful refresh started, or `null`. |
+| `last_attempt_at` | RFC 3339 time the last refresh ended, successful or not. |
+| `error` | The last refresh's error, `null` after a success. |
+
+Reading a source never runs its command, takes a lock, or writes. A reader returns `value` only when `read_at` is set, and reads a missing record as `not refreshed yet`, a record whose `command` differs from the declaration as `command changed since the last refresh`, and an unparsable record or one of another version as `cache unreadable: <error>`. `rimz doctor` lists each source under `MACHINE CONFIG` with its last read and verdict ([doctor](./cli/getting-started.md#diagnose-with-doctor)).
+
+### `rimz middleware refresh`
+
+```sh
+rimz middleware refresh [NAME...] [--force]
+```
+
+Runs the selected sources that are due, one at a time in name order, and prints one line per source. It needs no room.
+
+| Argument | Effect |
+| --- | --- |
+| `NAME...` | Declared source names to refresh. Default: every declared source. An undeclared name fails before any refresh with `` unknown middleware data source `NAME`; declared: <names> `` (`none` when no source is declared). |
+| `--force` | Run each selected source whether or not it is due, waiting for a refresh in progress instead of skipping it. |
+
+| Line | Meaning |
+| --- | --- |
+| `<name>: refreshed` | The command succeeded and the record holds its value. |
+| `<name>: not due (read <age> ago, next refresh in <wait>)` | The last attempt is newer than `every`. `read <age> ago` reads `no successful read` when no refresh has succeeded. |
+| `<name>: skipped, a refresh is in progress` | Another refresher holds the source's lock. |
+| `<name>: failed: <error>` | The refresh failed and the record keeps its previous value. |
+
+With no source declared, it prints `no middleware data sources declared; add [middleware.data.<name>] to ~/.rimz/config.toml` and exits `0`. An unreadable `config.toml` refuses the command with its error. It exits `0` when no selected refresh failed, `1` when one failed (after every line, with `<n> middleware data source(s) failed to refresh` on stderr) or `config.toml` is unreadable, and `2` for an undeclared `NAME`.
 
 ## Signature and globals
 

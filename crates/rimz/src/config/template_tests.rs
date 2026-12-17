@@ -172,6 +172,34 @@ fn template_lists_optional_sidebar_theme_slots() {
 }
 
 #[test]
+fn template_middleware_data_example_loads_as_a_source() {
+    let template = Kind::Core.template();
+    let snippet: String = template
+        .lines()
+        .skip_while(|line| *line != "## [middleware.data.billing]")
+        .take(4)
+        .map(|line| line.strip_prefix("## ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, &snippet).unwrap();
+    let loaded = MachineConfig::load_from(&path, &dir.path().join("agents")).unwrap();
+    assert_eq!(
+        loaded.middleware.data,
+        std::collections::BTreeMap::from([(
+            "billing".to_owned(),
+            crate::config::MiddlewareDataSource {
+                command: vec!["my-billing-probe".to_owned(), "--json".to_owned()],
+                every: std::time::Duration::from_secs(300),
+                timeout: std::time::Duration::from_secs(10),
+            }
+        )]),
+        "{snippet}"
+    );
+}
+
+#[test]
 fn template_lists_capacity_override_examples() {
     let template = Kind::Core.template();
     for line in [
