@@ -162,7 +162,7 @@ out/<reader>/<shell-name>.output              watched-command output
 locks/*.lock                                  room, workspace, publish, subagent-zone, loop-instances,
                                               loop-run-<name>[-<checkout id>], loop-watch-<name>, loop-backlog,
                                               lease-gate, message-sweep, sidebar-launch, snapshot, recovery,
-                                              hibernate, hibernate-batch, read-marks, room-settings, tab-owners, trunk-state,
+                                              hibernate, hibernate-batch, read-marks, room-settings, applied-keys, tab-owners, trunk-state,
                                               topology-writer, authoritative-pane-probe, focus-anchor, focus-dispatch, typing,
                                               pr-state, diff-stats, budget.fleet, hook-drainer,
                                               hook-drainer-spawn, hook-ingress, lsp-usage, unread, sidecar locks,
@@ -267,6 +267,7 @@ lanes/{pane-topology,presence-desired,topology-writer-conflict}.json topology
 lanes/zellij-input-<session-hash>-<client>.json per-client input clocks
 lanes/zellij-mode-<session-hash>-<client>.json stamped per-client mode observations
 lanes/room-settings.json                     asserted Zellij session and client settings
+lanes/applied-keys.json                      per-room Zellij applied and sent room-keymap record
 lanes/{authoritative-pane-probe,focus-anchor}.json focus and pane truth
 lanes/typing.json                            Linux terminal-input timing and non-typing exclusions
 lanes/{group-roots,diff-stats,cohort-spend,pipeline,bookings,pr-state,trunk-state,keep-warm,metrics-sample}.json enrichment
@@ -293,6 +294,7 @@ Other subsystems publish their own latency files into the same directory, and ea
 | Auto-continue lanes | [providers.md](./agents/providers.md#auto-continue) |
 | Message wake lane and sweep lock | [messaging.md](./harness/messaging.md) |
 | Topology lanes | [multiplexers.md](./multiplexers.md) |
+| Applied room-keymap records (`lanes/applied-keys.json`, runtime-root `tmux-keys.json`) | [multiplexers.md](./multiplexers.md#room-keys) |
 | Sidebar lanes | [state.md](./sidebar/state.md#published-lanes) |
 | Agent telemetry | [adapter_copilot.md](./agents/adapter_copilot.md) |
 
