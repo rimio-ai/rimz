@@ -1125,11 +1125,15 @@ fn build_arg_form_row(
     }
 
     if arg.required || missing_required_id == Some(arg.id.as_str()) {
+        let text = arg.required_unless.map_or_else(
+            || "required".to_owned(),
+            |flag| format!("required, or {flag}"),
+        );
         return CommandFormRow {
             id: CommandFormFieldId::Arg(arg.id.clone()),
             label,
             segments: vec![FormSegment {
-                text: "required".to_owned(),
+                text,
                 tone: FormTone::Warn,
             }],
             mark: None,
