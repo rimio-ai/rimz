@@ -2628,6 +2628,20 @@ impl LaunchAskState {
         }
     }
 
+    pub(super) fn literal_paths(&self) -> Vec<String> {
+        let raw: Vec<&str> = match &self.ask {
+            LaunchAsk::UnmanagedCheckout { path, .. } => vec![path],
+            LaunchAsk::CrossRepo {
+                room_root,
+                git_root,
+                ..
+            } => vec![room_root, git_root],
+        };
+        raw.into_iter()
+            .map(|path| rimz::theme::fmt::home_relative_path(Path::new(path)))
+            .collect()
+    }
+
     pub(super) fn decline_label(&self) -> String {
         match &self.origin {
             LaunchAskOrigin::New => "no, back to the form".to_owned(),

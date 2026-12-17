@@ -3490,7 +3490,7 @@ pub(super) fn render_launch_ask(
         label: "THE LAUNCH ASKS",
         warn: true,
     }];
-    push_wrapped_paragraphs(&mut rows, ask.text(), prose_w);
+    push_wrapped_paragraphs(&mut rows, ask.text(), &ask.literal_paths(), prose_w);
     rows.push(LaunchTakeoverRow::Blank);
     rows.push(LaunchTakeoverRow::Option {
         idx: 0,
@@ -3532,9 +3532,9 @@ pub(super) fn render_launch_refused(
         warn: false,
     }];
     let headline = format!("worktree `{}` has work in progress.", refused.name);
-    push_wrapped_paragraphs(&mut rows, &headline, prose_w);
+    push_wrapped_paragraphs(&mut rows, &headline, &[], prose_w);
     for fact in &refused.facts {
-        push_wrapped_paragraphs(&mut rows, fact, prose_w);
+        push_wrapped_paragraphs(&mut rows, fact, &[], prose_w);
     }
     rows.push(LaunchTakeoverRow::Blank);
     for (idx, option) in refused.options.iter().enumerate() {
@@ -3693,13 +3693,18 @@ pub(super) fn render_continue_outcome(
     outcome.scroll = scroll;
 }
 
-fn push_wrapped_paragraphs(rows: &mut Vec<LaunchTakeoverRow>, text: &str, max_width: usize) {
+fn push_wrapped_paragraphs(
+    rows: &mut Vec<LaunchTakeoverRow>,
+    text: &str,
+    literals: &[String],
+    max_width: usize,
+) {
     for paragraph in text.split('\n') {
         if paragraph.trim().is_empty() {
             rows.push(LaunchTakeoverRow::Blank);
             continue;
         }
-        for line in wrap_backtick_lines(paragraph, max_width) {
+        for line in wrap_backtick_lines(paragraph, literals, max_width) {
             rows.push(LaunchTakeoverRow::Text(line));
         }
     }
