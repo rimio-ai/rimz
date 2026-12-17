@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys            rimz-7552
+ > █                                                    205
+ FOR @level-kernel · claude  ? waiting 4m
+▶ pane focus           Jump to a pane
+  agents show          Show one agent card
+  agents logs -n 40    Show the messages to and from one …
+  pane capture         Print what a pane shows right now
+  agents compact       Compact an agent's context at its …
+  agents restart       Stop an agent and relaunch it in p…
+  agents stop          Stop a supervised run or close an …
+ SETTINGS
+  Theme                TokyoNight Night · default
+  Theme style          default
+  Colour depth         auto · default                      ↓
+ @level-kernel · closes the palette when it succeeds
+ $ rimz pane focus @level-kernel         ⏎ run  ⇥ arguments

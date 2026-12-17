@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New   > Commands  [? Keys]           rimz-7552
+ ? █                                                    121
+▶↻ reload              rebind open rooms now
+ NORMAL                               anywhere in the room
+  Alt+n    New agent                               palette
+  Alt+j    Next card                     sidebar walk next
+  Alt+k    Previous card                 sidebar walk prev
+  Alt+;    Last card                          sidebar last
+  Alt+J    Next worktree      sidebar walk next --worktree
+  Alt+K    Previous worktree  sidebar walk prev --worktree
+  Alt+?    Needs-you filter         sidebar filter needs-…
+  Alt+0    Dashboard tab                     tab dashboard
+  Alt+1…9  Terminal tab 1 to 9              tab terminal N
+  Ctrl+b   Prefix mode                                mode ↓
+ ⚠ this room still has the old keys: ↻ reload applies these
+ $ rimz reload                           ⏎ run  esc for j/k

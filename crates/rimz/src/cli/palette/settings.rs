@@ -129,10 +129,6 @@ pub(super) fn is_theme_key(key: &str) -> bool {
     matches!(key, "theme.scheme" | "theme.style" | "theme.mode")
 }
 
-pub(super) fn is_keymap_key(key: &str) -> bool {
-    matches!(key, "room.style" | "keys.keymap")
-}
-
 pub(super) fn scheme_swatch(name: &str) -> Option<&'static SchemeSwatch> {
     static SWATCHES: OnceLock<HashMap<String, SchemeSwatch>> = OnceLock::new();
     let map = SWATCHES.get_or_init(|| {

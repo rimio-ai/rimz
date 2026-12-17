@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
+ > █                                                                                            205
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ FOR @level-kernel · claude  ? waiting 4m                 │ pane focus
+▶ pane focus           Jump to a pane                     │ Jump to a pane
+  agents show          Show one agent card                │ ───────────────────────────────────────
+  agents logs -n 40    Show the messages to and from on…  │   target  @level-kernel · claude
+  pane capture         Print what a pane shows right now  │           ? waiting 4m · permission · …
+  agents compact       Compact an agent's context at it…  │           Bash: cargo xtask check --all
+  agents restart       Stop an agent and relaunch it in…  │ ───────────────────────────────────────
+  agents stop          Stop a supervised run or close a…  │   then    Focuses @level-kernel's pane
+ SETTINGS                                                 │           and closes the palette.
+  Theme                TokyoNight Night · default         │   key     none bound
+  Theme style          default                            │
+  Colour depth         auto · default                     │
+  Sidebar width        auto · default                     │
+  Card density         auto · default                     │
+  Pets                 off · default                      │
+  Room style           rimz                               │
+  Keymap               tmux                               │
+ ↻ reload              rebind open rooms now              │
+ OPEN AND CONNECT ROOMS                                   │
+  sessions             Full-screen picker: live rooms, …  │
+  remote ports         Show automatic port forwards for…  │
+  remote add …         Save a named remote target         │
+  remote update …      Change a saved remote target or …  │
+  remote setup …       Install rimz on a remote alias, …  │
+  remote rm …          Delete a saved remote alias       ↓│
+ ⚠ this room still has the old keys: ↻ reload applies these
+ $ rimz pane focus @level-kernel                                    ⏎ run  ⇥ arguments  esc for j/k

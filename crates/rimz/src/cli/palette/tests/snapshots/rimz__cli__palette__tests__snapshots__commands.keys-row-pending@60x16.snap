@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys            rimz-7552
+ > keys█                                                  4
+▶ keys                 Show the resolved room ke… Ctrl+b ?
+  Keymap               tmux
+ ↻ reload              rebind open rooms now
+  Room style           rimz
+
+
+
+
+
+
+
+
+ opens the Keys tab · Ctrl+b ? after ↻ reload
+ opens the Keys tab                     ⏎ open  esc for j/k
