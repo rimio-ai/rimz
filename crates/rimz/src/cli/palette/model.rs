@@ -6612,6 +6612,15 @@ impl PaletteState {
     pub(super) fn tick_ages(&mut self, now: Timestamp) -> bool {
         let old_now = self.now;
         self.now = now;
+        if self.mode() == Mode::Commands {
+            return self.command_target().is_some_and(|target| match target {
+                ActionTarget::Closed { row, .. } => {
+                    format_closed_age(row.agent.closed, old_now)
+                        != format_closed_age(row.agent.closed, now)
+                }
+                ActionTarget::LiveCard { .. } | ActionTarget::RowlessGroup(_) => false,
+            });
+        }
         if self.mode() != Mode::Cards {
             return false;
         }
