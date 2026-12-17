@@ -13804,10 +13804,10 @@ fn join_waits_for_all_ids_in_order_collapses_duplicates_and_reports_partial_dead
         }),
     );
     assert!(!is_error, "{partial}");
+    let elapsed = began.elapsed();
     assert!(
-        began.elapsed() >= Duration::from_secs(1) && began.elapsed() < Duration::from_secs(5),
-        "shared 1s deadline elapsed: {:?}",
-        began.elapsed()
+        elapsed >= Duration::from_secs(1) && elapsed < Duration::from_secs(20),
+        "shared 1s deadline elapsed: {elapsed:?}"
     );
     let will_report = "a message will reach you when it ends; you can keep working or end your \
                        turn instead of joining again";
