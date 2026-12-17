@@ -869,6 +869,18 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_commands_keys_row_pending,
     },
     PaletteFixture {
+        name: "commands.pending-typed-form",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_pending_typed_form,
+    },
+    PaletteFixture {
+        name: "commands.pending-target-row",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_pending_target_row,
+    },
+    PaletteFixture {
         name: "keys.pending-reverted",
         sizes: &[FixtureSize::L],
         isolated_home: false,
@@ -5924,6 +5936,37 @@ fn build_commands_pending_reopened() -> PaletteState {
 fn build_commands_keys_row_pending() -> PaletteState {
     let mut state = build_commands_pending_reopened();
     type_chars(&mut state, "keys");
+    state
+}
+
+fn commands_pending_reload(saved: RoomKeymap) -> PaletteState {
+    let mut state = commands_state_m5(Some(pane(2)), Vec::new(), saved.clone());
+    state.with_settings(fixture_settings_values_with_keymap(true, Some("rimz")));
+    state.with_keys_data(KeysData::new(saved, SidebarKeymap::default(), Vec::new()));
+    state.with_room_keys_record(Some(fixture_room_keys_record(&fixture_tmux_keymap())));
+    state
+}
+
+fn build_commands_pending_typed_form() -> PaletteState {
+    let mut state = commands_pending_reload(fixture_clean_rimz_keymap());
+    type_chars(&mut state, "sidebar walk next --worktree");
+    state
+}
+
+fn build_commands_pending_target_row() -> PaletteState {
+    const TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"rimz\"
+[keys.bind.normal]
+\"Alt+x\" = { run = \"rimz agents stop @level-kernel\" }
+";
+    let saved = toml::from_str::<MachineConfig>(TOML)
+        .expect("static fixture stop binding")
+        .room_keymap();
+    let mut state = commands_pending_reload(saved);
+    select_label(&mut state, "agents stop");
     state
 }
 

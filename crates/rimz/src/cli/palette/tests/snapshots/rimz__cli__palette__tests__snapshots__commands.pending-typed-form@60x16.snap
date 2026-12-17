@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys            rimz-7552
+ > sidebar walk next --worktree█                          1
+▶ sidebar walk         Focus the next or previous v… Alt+J
+
+
+
+
+
+
+
+
+
+
+
+ ⇥ next · --worktree · Alt+J after ↻ reload · closes the pa…
+ $ rimz sidebar walk next …e --session-name rimz-7552  ⏎ run

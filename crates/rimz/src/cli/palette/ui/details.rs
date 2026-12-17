@@ -2775,24 +2775,25 @@ fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) 
             let run = view
                 .command_parsed
                 .map_or(row.run, |parsed| parsed.effective_run);
+            let pending_chord = (state.is_pending_reload() && row.entry.is_some())
+                .then_some(row.chord.primary.as_deref())
+                .flatten();
+            let after_pending_chord = |then: &str| -> String {
+                match pending_chord {
+                    Some(primary) => format!("{primary} after ↻ reload · {then}"),
+                    None => then.to_owned(),
+                }
+            };
             if row.command_line_mode
                 && let Some(summary) = view
                     .command_form
                     .and_then(|form| form.strip_summary.as_deref())
             {
-                return Some(format!("⇥ {summary} · {}", run_kind_strip_then(run)));
+                return Some(format!(
+                    "⇥ {summary} · {}",
+                    after_pending_chord(run_kind_strip_then(run))
+                ));
             }
-            let pending_chord = (state.is_pending_reload() && row.entry.is_some())
-                .then_some(row.chord.primary.as_deref())
-                .flatten();
-            let append_pending_chord = |mut text: String| -> String {
-                if let Some(primary) = pending_chord {
-                    text.push_str(" · ");
-                    text.push_str(primary);
-                    text.push_str(" after ↻ reload");
-                }
-                text
-            };
             if let CommandRowKind::Target {
                 action_kind,
                 target_handle,
@@ -2832,26 +2833,28 @@ fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) 
                     }
                 }
                 if *action_kind == TargetActionKind::Compact {
-                    return Some(append_pending_chord(format!(
-                        "{target_handle} · compacts at its next turn boundary"
-                    )));
+                    return Some(format!(
+                        "{target_handle} · {}",
+                        after_pending_chord("compacts at its next turn boundary")
+                    ));
                 }
                 if *action_kind == TargetActionKind::Stop && *resumable {
-                    return Some(append_pending_chord(format!(
-                        "{target_handle} · closes pane & children; stays resumable"
-                    )));
+                    return Some(format!(
+                        "{target_handle} · {}",
+                        after_pending_chord("closes pane & children; stays resumable")
+                    ));
                 }
                 if entry.continue_launch.is_some() {
                     return Some(format!(
                         "{target_handle} · resumes closed seats in background tabs"
                     ));
                 }
-                return Some(append_pending_chord(format!(
+                return Some(format!(
                     "{target_handle} · {}",
-                    run_kind_strip_then(run)
-                )));
+                    after_pending_chord(run_kind_strip_then(run))
+                ));
             }
-            let mut text = append_pending_chord(run_kind_strip_then(run).to_owned());
+            let mut text = after_pending_chord(run_kind_strip_then(run));
             if let Some(hist) = &row.history_use {
                 let noun = if hist.count == 1 { "time" } else { "times" };
                 text.push_str(&format!(
