@@ -524,7 +524,7 @@ fn render_card_actions_details(
                 cur.kv_segments(buf, false, Some("where"), &segs, theme);
             }
             CardPlace::OtherCheckout { path } => {
-                let display = rimz::theme::fmt::home_relative(&path.display().to_string());
+                let display = rimz::theme::fmt::home_relative_path(path);
                 cur.kv_single(buf, false, "where", &display, theme.body(), theme);
             }
             CardPlace::Unknown => {
@@ -625,7 +625,7 @@ fn render_card_actions_details(
                 } else if let Some(path) =
                     row.agent.worktree_path.as_deref().filter(|s| !s.is_empty())
                 {
-                    let display = rimz::theme::fmt::home_relative(path);
+                    let display = rimz::theme::fmt::home_relative_path(std::path::Path::new(path));
                     cur.kv_single(buf, false, "where", &display, theme.body(), theme);
                 }
             }
@@ -1298,7 +1298,7 @@ fn render_closed_details(
                 theme,
             );
         } else if let Some(path) = row.agent.worktree_path.as_deref().filter(|s| !s.is_empty()) {
-            let display = rimz::theme::fmt::home_relative(path);
+            let display = rimz::theme::fmt::home_relative_path(std::path::Path::new(path));
             cur.kv_single(buf, false, "where", &display, theme.body(), theme);
         }
     }

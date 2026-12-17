@@ -284,7 +284,7 @@ fn merge_opt_stats(target: &mut Option<CombinationStats>, incoming: Option<Combi
 
 pub(super) fn machine_config_display_path() -> String {
     let path = rimz::disk::paths::rimz_home().join("config.toml");
-    rimz::theme::fmt::home_relative(&path.display().to_string())
+    rimz::theme::fmt::home_relative_path(&path)
 }
 
 pub(super) fn fold_model_name<'a>(catalog: &'a ModelCatalog, spelling: &'a str) -> &'a str {
@@ -970,7 +970,7 @@ fn build_team_entry(
     });
     let source = repo_source
         .or_else(|| sources.team(name))
-        .map(|path| rimz::theme::fmt::home_relative(&path.display().to_string()))
+        .map(rimz::theme::fmt::home_relative_path)
         .or_else(|| (name == "peer").then(|| "built-in".to_owned()));
     let leader = team.leader.clone().or_else(|| {
         seats
