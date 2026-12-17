@@ -43347,8 +43347,41 @@ fn pending_keys_details_and_commands_q2_narrow_strip() {
     );
     let strip_row: String = (0..60).map(|x| cmds_s[(x, 14)].symbol()).collect();
     assert!(
-        strip_row.contains("Ctrl+b ? after ↻ reload"),
-        "narrow Commands strip must preserve selection strip with <chord> after ↻ reload (m7 Q2), got: {strip_row:?}"
+        strip_row.starts_with(" Ctrl+b ? after ↻ reload · "),
+        "narrow Commands strip must lead with <chord> after ↻ reload (m7 Q2, R8 3.1), got: {strip_row:?}"
+    );
+
+    let narrow_strip = |state: &mut PaletteState| -> String {
+        let buffer = render_state_buffer(state, 60, 16);
+        (0..60)
+            .map(|x| buffer[(x, 14)].symbol())
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    };
+    cmds.set_query(">pane zoom".to_owned());
+    let act = narrow_strip(&mut cmds);
+    assert!(
+        act.starts_with(" Ctrl+b z after ↻ reload · closes the palette") && act.ends_with('…'),
+        "an Act row with a tmux prefix chord keeps the whole qualifier and truncates the then-text: {act:?}"
+    );
+
+    let fixture = |name: &str| {
+        (fixtures::FIXTURES
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("missing fixture {name}"))
+            .build)()
+    };
+    assert_eq!(
+        narrow_strip(&mut fixture("commands.pending-typed-form")),
+        " ⇥ next · --worktree · Alt+J after ↻ reload · closes the pa…",
+        "a typed argument form carries the qualifier after its typed values"
+    );
+    let target = narrow_strip(&mut fixture("commands.pending-target-row"));
+    assert!(
+        target.starts_with(" @") && target.contains(" · Alt+x after ↻ reload · "),
+        "a target row reads @<target> · <chord> after ↻ reload · <then>: {target:?}"
     );
 }
 
