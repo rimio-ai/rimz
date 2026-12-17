@@ -5,12 +5,12 @@ expression: buffer_text(&buffer)
   Agents   + New  [> Commands]  ? Keys            rimz-7552
  > worktree merge › name: █                              29
  NAME for worktree merge
-▶  lane-closed  unlanded · @closed-solo
-   lane-cont    landed · team forge
-   lane-done    landed · @done-agent
-   lane-fail    landed · @fail-agent
-   probe        landed · @reviewer +2
-   rec-lane     landed · dirty · @scout +2
+▶  lane-closed  unlanded          @closed-solo
+   lane-cont    landed            team forge
+   lane-done    landed            @done-agent
+   lane-fail    landed            @fail-agent
+   probe        landed            @reviewer +2
+   rec-lane     landed · dirty    @scout +2
    scroll-01    landed · dirty
    scroll-02    landed · dirty
    scroll-03    landed · dirty

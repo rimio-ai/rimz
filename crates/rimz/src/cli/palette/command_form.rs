@@ -1878,7 +1878,7 @@ pub(super) struct CommandPickerOption {
     pub(super) label: String,
     pub(super) right: String,
     pub(super) right_faint: bool,
-    pub(super) reserve_right_slot: bool,
+    pub(super) state_slot: Option<String>,
     pub(super) checked: bool,
     pub(super) agent_status: Option<(RowStatusHead, String)>,
     pub(super) is_new_worktree: bool,
@@ -1893,10 +1893,16 @@ impl CommandPickerOption {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum HeadingNote {
+    Faint(String),
+    Muted(String),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct CommandPickerView {
     pub(super) heading: String,
-    pub(super) heading_right: Option<String>,
+    pub(super) heading_right: Option<HeadingNote>,
     pub(super) count: usize,
     pub(super) rows: Vec<CommandPickerOption>,
     pub(super) selected: usize,
@@ -2014,7 +2020,7 @@ fn build_command_picker_view_inner(
                             String::new()
                         },
                         right_faint: true,
-                        reserve_right_slot: false,
+                        state_slot: None,
                         checked,
                         agent_status: None,
                         is_new_worktree: false,
@@ -2057,7 +2063,7 @@ fn build_command_picker_view_inner(
                     label: flag,
                     right: help,
                     right_faint: false,
-                    reserve_right_slot: false,
+                    state_slot: None,
                     checked: extracted.flags.contains(&spec.id),
                     agent_status: None,
                     is_new_worktree: false,
@@ -2069,7 +2075,7 @@ fn build_command_picker_view_inner(
                 .then(|| ("no matching flag".to_owned(), false));
             CommandPickerView {
                 heading,
-                heading_right: Some("space toggles".to_owned()),
+                heading_right: Some(HeadingNote::Faint("space toggles".to_owned())),
                 count,
                 rows,
                 selected: 0,
@@ -2114,7 +2120,7 @@ fn build_command_picker_view_inner(
                     label: label.to_owned(),
                     right: right.to_owned(),
                     right_faint: true,
-                    reserve_right_slot: false,
+                    state_slot: None,
                     checked,
                     agent_status: None,
                     is_new_worktree: false,
@@ -2161,7 +2167,7 @@ fn build_command_picker_view_inner(
                     label: card.label.clone(),
                     right,
                     right_faint: false,
-                    reserve_right_slot: false,
+                    state_slot: None,
                     checked: current == Some(card.target.as_str()),
                     agent_status: Some((card.status_head, card.kind.clone())),
                     is_new_worktree: false,
@@ -2203,7 +2209,7 @@ fn build_command_picker_view_inner(
                             label: new_label.to_owned(),
                             right: "type a new worktree name".to_owned(),
                             right_faint: true,
-                            reserve_right_slot: false,
+                            state_slot: None,
                             checked: false,
                             agent_status: None,
                             is_new_worktree: true,
@@ -2233,7 +2239,10 @@ fn build_command_picker_view_inner(
                     let (heading_right, empty_message) = if rows.is_empty() {
                         (None, slow.then(|| ("reading worktrees…".to_owned(), false)))
                     } else {
-                        (slow.then(|| "reading worktrees…".to_owned()), None)
+                        (
+                            slow.then(|| HeadingNote::Faint("reading worktrees…".to_owned())),
+                            None,
+                        )
                     };
                     CommandPickerView {
                         heading,
@@ -2267,17 +2276,24 @@ fn build_command_picker_view_inner(
                             dirty: false,
                             external: false,
                         };
-                        let verdict = match &field.worktree_verdicts {
-                            WorktreeVerdictState::Loading => None,
-                            WorktreeVerdictState::Ready(map) => {
-                                Some(map.get(&item.value).copied().unwrap_or(unknown_verdict))
-                            }
-                            WorktreeVerdictState::Failed => Some(unknown_verdict),
+                        let state = match &field.worktree_verdicts {
+                            WorktreeVerdictState::Loading => String::new(),
+                            WorktreeVerdictState::Ready(map) => map
+                                .get(&item.value)
+                                .copied()
+                                .unwrap_or(unknown_verdict)
+                                .to_string(),
+                            WorktreeVerdictState::Failed => unknown_verdict.to_string(),
                         };
-                        let right = worktree_right_meta(&item.value, cards, groups, verdict);
+                        let holders = worktree_holders(&item.value, cards, groups);
+                        let meta = [state.as_str(), holders.as_str()]
+                            .into_iter()
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · ");
                         if !filter.is_empty()
                             && match_field(filter, &item.value, FieldKind::Identity).is_none()
-                            && match_field(filter, &right, FieldKind::Prose).is_none()
+                            && match_field(filter, &meta, FieldKind::Prose).is_none()
                             && item
                                 .help
                                 .as_deref()
@@ -2288,9 +2304,9 @@ fn build_command_picker_view_inner(
                         rows.push(CommandPickerOption {
                             value: item.value.clone(),
                             label: item.value.clone(),
-                            right,
+                            right: holders,
                             right_faint: false,
-                            reserve_right_slot: true,
+                            state_slot: Some(state),
                             checked: current == Some(item.value.as_str()),
                             agent_status: None,
                             is_new_worktree: false,
@@ -2306,7 +2322,9 @@ fn build_command_picker_view_inner(
                         };
                         (None, Some((msg, false)))
                     } else if visible_candidates.is_empty() {
-                        (Some("no worktrees".to_owned()), None)
+                        (Some(HeadingNote::Faint("no worktrees".to_owned())), None)
+                    } else if field.worktree_verdicts == WorktreeVerdictState::Loading {
+                        (Some(HeadingNote::Muted("reading state…".to_owned())), None)
                     } else {
                         (None, None)
                     };
@@ -2377,7 +2395,7 @@ fn build_command_picker_view_inner(
                             label: item.value.clone(),
                             right: item.help.clone().unwrap_or_default(),
                             right_faint: false,
-                            reserve_right_slot: false,
+                            state_slot: None,
                             checked: current == Some(item.value.as_str()),
                             agent_status: None,
                             is_new_worktree: false,
@@ -2424,7 +2442,7 @@ fn build_command_picker_view_inner(
                     label,
                     right: help,
                     right_faint: false,
-                    reserve_right_slot: false,
+                    state_slot: None,
                     checked: false,
                     agent_status: None,
                     is_new_worktree: false,
@@ -2468,12 +2486,7 @@ fn flag_override_help(entry: &CatalogEntry, spec: &ArgSpec) -> Option<String> {
     Some(desc.to_owned())
 }
 
-fn worktree_right_meta(
-    name: &str,
-    cards: &[Candidate],
-    groups: &[RoomGroup],
-    verdict: Option<WorktreeStateWord>,
-) -> String {
+fn worktree_holders(name: &str, cards: &[Candidate], groups: &[RoomGroup]) -> String {
     let group = groups
         .iter()
         .find(|g| !g.root_lane && g.kind == SidebarWorktreeKind::Worktree && g.label == name)
@@ -2486,27 +2499,16 @@ fn worktree_right_meta(
             })
         });
     let holders: Vec<&Candidate> = cards.iter().filter(|c| c.worktree == name).collect();
-    let holder_text = if holders.is_empty() {
-        group
-            .and_then(|g| g.team.as_deref())
-            .map(|team| format!("team {team}"))
-    } else if let Some(team) = group.and_then(|g| g.team.as_deref())
+    let team = group.and_then(|g| g.team.as_deref());
+    if let Some(team) = team
         && holders.iter().all(|c| c.team.as_deref() == Some(team))
     {
-        Some(format!("team {team}"))
-    } else {
-        let first = &holders[0].label;
-        if holders.len() == 1 {
-            Some(first.clone())
-        } else {
-            Some(format!("{first} +{}", holders.len() - 1))
-        }
-    };
-    match (verdict.map(|word| word.to_string()), holder_text) {
-        (Some(state), Some(holders)) => format!("{state} · {holders}"),
-        (Some(state), None) => state,
-        (None, Some(holders)) => holders,
-        (None, None) => String::new(),
+        return format!("team {team}");
+    }
+    match holders.as_slice() {
+        [] => String::new(),
+        [only] => only.label.clone(),
+        [first, rest @ ..] => format!("{} +{}", first.label, rest.len()),
     }
 }
 

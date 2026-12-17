@@ -6,12 +6,12 @@ expression: buffer_text(&buffer)
  > worktree merge › name: █                                                                      29
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  NAME for worktree merge                                  │ worktree merge
-▶  lane-closed  unlanded · @closed-solo                   │ Rebase a clean worktree onto its base
-   lane-cont    landed · team forge                       │ branch and fast-forward that branch to
-   lane-done    landed · @done-agent                      │ it; the tree stays
-   lane-fail    landed · @fail-agent                      │ ───────────────────────────────────────
-   probe        landed · @reviewer +2                     │ › name    lane-closed
-   rec-lane     landed · dirty · @scout +2                │   flags   none of 1 set
+▶  lane-closed  unlanded          @closed-solo            │ Rebase a clean worktree onto its base
+   lane-cont    landed            team forge              │ branch and fast-forward that branch to
+   lane-done    landed            @done-agent             │ it; the tree stays
+   lane-fail    landed            @fail-agent             │ ───────────────────────────────────────
+   probe        landed            @reviewer +2            │ › name    lane-closed
+   rec-lane     landed · dirty    @scout +2               │   flags   none of 1 set
    scroll-01    landed · dirty                            │ ───────────────────────────────────────
    scroll-02    landed · dirty                            │   then    runs in this terminal; a key
    scroll-03    landed · dirty                            │           brings you back

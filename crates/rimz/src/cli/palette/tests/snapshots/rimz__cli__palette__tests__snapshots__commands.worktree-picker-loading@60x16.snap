@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys            rimz-7552
+ > worktree merge › name: █                              29
+ NAME for worktree merge                    reading state…
+▶  lane-closed                    @closed-solo
+   lane-cont                      team forge
+   lane-done                      @done-agent
+   lane-fail                      @fail-agent
+   probe                          @reviewer +2
+   rec-lane                       @scout +2
+   scroll-01
+   scroll-02
+   scroll-03
+   scroll-04
+   scroll-05                                               ↓
+ ⇥ [lane-closed]
+ $ rimz worktree merge lane-closed  ⏎ pick  ⇥ next  ⇧⇥ back

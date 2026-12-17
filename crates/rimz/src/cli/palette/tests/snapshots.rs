@@ -67,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 326);
+    assert_eq!(expected_pairs.len(), 327);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -110,6 +110,19 @@ fn prefix_hint_bolds_keys_and_mutes_tab_names() {
         assert!(!tab_cell.modifier.contains(Modifier::BOLD), "{tab}");
         assert_eq!(tab_cell.fg, muted, "{tab}");
     }
+}
+
+#[test]
+fn worktree_picker_mutes_reading_state_on_the_heading() {
+    let config = ThemeConfig::default();
+    let palette = Palette::resolve(&config, config.effective_theme_mode().depth(true));
+    let buf = render_fixture_buffer(
+        fixture("commands.worktree-picker-loading"),
+        FixtureSize::L,
+        false,
+    );
+    let x = find_substring_x(&buf, 3, "reading state…");
+    assert_eq!(buf[(x, 3)].fg, tui_color(palette.muted));
 }
 
 #[test]
