@@ -39092,17 +39092,19 @@ keymap = \"rimz\"
     state.with_keys_data(super::keys::KeysData::new(
         keymap,
         SidebarKeymap::default(),
-        vec![
-            "notice one".to_owned(),
-            "notice two".to_owned(),
-            "notice three".to_owned(),
-        ],
+        ["notice one", "notice two", "notice three"]
+            .into_iter()
+            .map(|message| rimz::config::keys::KeyNotice {
+                message: message.to_owned(),
+                ignored: None,
+            })
+            .collect(),
     ));
     assert_eq!(
         state.active_notice(),
         Some(Notice {
             tone: NoticeTone::Warn,
-            text: "notice one · +2 more: rimz doctor".to_owned(),
+            text: "notice one · +2 more: rimz keys".to_owned(),
         })
     );
 
@@ -39233,6 +39235,95 @@ keymap = \"rimz\"
     assert!(
         native.resolve_setting_picker().is_some(),
         "Enter on native Room style row must open room.style picker"
+    );
+}
+
+#[test]
+fn keys_notice_shows_ignored_bindings_from_saved_config_on_load_and_after_settings_reload() {
+    use rimz::config::keys::sidebar::SidebarKeymap;
+    use rimz::config::keys::{BindingTable, IgnoredBinding, IgnoredReason, KeyMode, KeyNotice};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    let env = std::collections::BTreeMap::from([(
+        "RIMZ_HOME".to_owned(),
+        dir.path().to_string_lossy().into_owned(),
+    )]);
+    let chords_for = |state: &PaletteState, action: &str| -> Vec<String> {
+        state
+            .entries()
+            .iter()
+            .filter_map(|entry| entry.key_row.as_deref())
+            .filter(|row| row.action_id == action)
+            .map(|row| row.chord_display.clone())
+            .collect()
+    };
+
+    rimz::utils::env::with_frame(env, dir.path().to_path_buf(), || {
+        std::fs::write(
+            &config_path,
+            "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n[keys.bind.normal]\n\"Alt+ü\" = \"palette.cards\"\n[keys.bind.prefix]\n\"q\" = \"bogus\"\n",
+        )
+        .expect("write config with ignored bindings");
+        let mut state = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+        state.ensure_keys_loaded();
+        assert_eq!(
+            state.active_notice(),
+            Some(Notice {
+                tone: NoticeTone::Warn,
+                text: "Alt+ü (normal): not a chord · +1 more: rimz keys".to_owned(),
+            })
+        );
+        let cards = chords_for(&state, "palette.cards");
+        assert!(
+            cards.contains(&"Alt+/".to_owned()) && !cards.contains(&"Alt+ü".to_owned()),
+            "the ignored binding leaves palette.cards on its bundled chords: {cards:?}"
+        );
+
+        std::fs::write(
+            &config_path,
+            "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n[keys.bind.normal]\n\"x\" = \"card.close\"\n",
+        )
+        .expect("rewrite config with another ignored binding");
+        state.begin_setting_write(super::settings::PendingSettingWrite {
+            setting: super::settings::setting_by_key("theme.scheme").expect("theme.scheme"),
+            display_value: "default".to_owned(),
+            is_unset: true,
+        });
+        state.finish_act(super::output::ActOutcome::Success);
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+        assert_eq!(
+            state.active_notice().map(|notice| notice.text),
+            Some("x (normal): needs Alt or Ctrl".to_owned()),
+            "a settings reload re-resolves the ignored bindings"
+        );
+
+        let tmux = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n");
+        state.with_room_keys_record(Some(make_test_room_keys_record(&tmux, None)));
+        assert_eq!(
+            state.active_notice().map(|notice| notice.text),
+            Some(super::keys::PENDING_RELOAD_NOTICE.to_owned()),
+            "a pending-reload notice wins over ignored bindings"
+        );
+    });
+
+    let mut reworded = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    reworded.with_keys_data(super::keys::KeysData::new(
+        parse_test_room_keymap("[room]\nstyle = 'rimz'\n"),
+        SidebarKeymap::default(),
+        vec![KeyNotice {
+            message: "keys.bind.normal.\"Alt+ü\": any resolver wording; binding ignored".to_owned(),
+            ignored: Some(IgnoredBinding {
+                table: BindingTable::Room(KeyMode::Normal),
+                key: "Alt+ü".to_owned(),
+                reason: IgnoredReason::NotAChord,
+            }),
+        }],
+    ));
+    assert_eq!(
+        reworded.active_notice().map(|notice| notice.text),
+        Some("Alt+ü (normal): not a chord".to_owned()),
+        "the notice renders from the typed fields, not the resolver's message"
     );
 }
 
@@ -40412,12 +40503,12 @@ fn review_m5_p7_p10_p11_settings_notices_sidebar_case_and_recent_variant_label()
         "commands.fresh strip must fit without truncation:\n{fresh_60}"
     );
 
-    let mut notices = build_fixture_state("keys.notices");
+    let mut notices = build_fixture_state("keys.ignored-binding");
     let notices_60 =
         fixtures::buffer_text(&fixtures::render_state_buffer(&mut notices, 60, 16, false));
     assert!(
-        notices_60.contains("⚠ Alt+ü (normal): not a chord · +1 more: rimz doctor"),
-        "keys.notices must compact keys.bind prefix and fit whole:\n{notices_60}"
+        notices_60.contains("⚠ Alt+ü (normal): not a chord · +1 more: rimz keys"),
+        "keys.ignored-binding must render the typed notice and fit whole:\n{notices_60}"
     );
 
     let mut native = build_fixture_state("keys.native-style");

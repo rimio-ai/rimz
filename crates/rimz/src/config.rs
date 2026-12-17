@@ -685,8 +685,12 @@ impl ConfigNotices {
             self.unknown_keys
                 .retain(|notice| notice.key != "keys" && !notice.key.starts_with("keys."));
         }
-        config.resolve_room_keymap(&mut self.key_bindings);
-        keys::sidebar::SidebarKeymap::resolve(&config.keys.sidebar, &mut self.key_bindings);
+        let (_, _, notices) = config.keymaps_with_notices();
+        self.key_bindings.extend(
+            notices
+                .into_iter()
+                .map(|(setting, notice)| (setting, notice.message)),
+        );
     }
 }
 

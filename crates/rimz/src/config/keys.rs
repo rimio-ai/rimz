@@ -453,6 +453,63 @@ impl fmt::Display for KeyAction {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyNotice {
+    pub message: String,
+    pub ignored: Option<IgnoredBinding>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IgnoredBinding {
+    pub table: BindingTable,
+    pub key: String,
+    pub reason: IgnoredReason,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindingTable {
+    Room(KeyMode),
+    Sidebar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IgnoredReason {
+    NotAChord,
+    NeedsModifier,
+    TerminalKey,
+    UnknownAction,
+    NotAnAction,
+    BadRun,
+    Duplicate,
+    Overlap,
+}
+
+type KeyNotices = BTreeMap<String, KeyNotice>;
+
+impl KeyNotice {
+    fn setting(message: String) -> Self {
+        Self {
+            message,
+            ignored: None,
+        }
+    }
+}
+
+fn ignore_binding(notices: &mut KeyNotices, binding: IgnoredBinding, why: &str) {
+    let setting = match binding.table {
+        BindingTable::Room(mode) => format!("keys.bind.{mode}.{:?}", binding.key),
+        BindingTable::Sidebar => format!("keys.sidebar.{:?}", binding.key),
+    };
+    let message = format!("{setting}: {why}; binding ignored");
+    notices.insert(
+        setting,
+        KeyNotice {
+            message,
+            ignored: Some(binding),
+        },
+    );
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomKeymap {
     pub modes: BTreeMap<KeyMode, BTreeMap<KeyChord, KeyAction>>,
@@ -612,14 +669,21 @@ pub enum KeyScrollback {
 
 impl MachineConfig {
     pub fn room_keymap(&self) -> RoomKeymap {
-        self.resolve_room_keymap(&mut BTreeMap::new())
+        self.resolve_room_keymap(&mut KeyNotices::new())
     }
 
     pub fn sidebar_keymap(&self) -> sidebar::SidebarKeymap {
-        sidebar::SidebarKeymap::resolve(&self.keys.sidebar, &mut BTreeMap::new())
+        sidebar::SidebarKeymap::resolve(&self.keys.sidebar, &mut KeyNotices::new())
     }
 
-    pub(super) fn resolve_room_keymap(&self, notices: &mut BTreeMap<String, String>) -> RoomKeymap {
+    pub fn keymaps_with_notices(&self) -> (RoomKeymap, sidebar::SidebarKeymap, KeyNotices) {
+        let mut notices = KeyNotices::new();
+        let room = self.resolve_room_keymap(&mut notices);
+        let sidebar = sidebar::SidebarKeymap::resolve(&self.keys.sidebar, &mut notices);
+        (room, sidebar, notices)
+    }
+
+    fn resolve_room_keymap(&self, notices: &mut KeyNotices) -> RoomKeymap {
         if self.room.style == RoomStyle::Native {
             let mut normal = BTreeMap::new();
             for (name, key, action) in [
@@ -634,7 +698,9 @@ impl MachineConfig {
                     if chord.is_terminal_control() {
                         notices.insert(
                             name.into(),
-                            format!("{name}: {TERMINAL_CONTROL_REFUSAL}; binding ignored"),
+                            KeyNotice::setting(format!(
+                                "{name}: {TERMINAL_CONTROL_REFUSAL}; binding ignored"
+                            )),
                         );
                     } else if chord.is_modified() {
                         normal.insert(
@@ -663,10 +729,10 @@ impl MachineConfig {
             .unwrap_or_else(|| {
                 notices.insert(
                     "keys.keymap".into(),
-                    format!(
+                    KeyNotice::setting(format!(
                         "keys.keymap: expected {}; using the rimz keymap",
                         bundled_keymap_names()
-                    ),
+                    )),
                 );
                 bundled_keymap_entry("rimz").expect("the rimz keymap is bundled")
             });
@@ -680,11 +746,11 @@ impl MachineConfig {
                 .unwrap_or_else(|| {
                     notices.insert(
                         "keys.prefix".into(),
-                        format!(
+                        KeyNotice::setting(format!(
                             "keys.prefix: expected a modified chord such as Alt+p, not a terminal \
                              key alias; using {}",
                             keymap.default_prefix
-                        ),
+                        )),
                     );
                     keymap.default_prefix
                 })
@@ -794,12 +860,15 @@ pub(super) fn bundled_keymap_names() -> String {
     }
 }
 
-fn overlay(map: &mut RoomKeymap, user: &Value, notices: &mut BTreeMap<String, String>) {
+fn overlay(map: &mut RoomKeymap, user: &Value, notices: &mut KeyNotices) {
     let Some(modes) = user.as_object() else {
         notices.insert(
             "keys.bind".into(),
-            "keys.bind: expected normal, prefix, pane, tab, resize, or move tables; bindings ignored"
-                .into(),
+            KeyNotice::setting(
+                "keys.bind: expected normal, prefix, pane, tab, resize, or move tables; bindings \
+                 ignored"
+                    .into(),
+            ),
         );
         return;
     };
@@ -808,21 +877,22 @@ fn overlay(map: &mut RoomKeymap, user: &Value, notices: &mut BTreeMap<String, St
         let Some(mode) = KeyMode::parse(name) else {
             notices.insert(
                 path.clone(),
-                format!(
+                KeyNotice::setting(format!(
                     "{path}: expected normal, prefix, pane, tab, resize, or move; bindings ignored"
-                ),
+                )),
             );
             continue;
         };
         let Some(entries) = entries.as_object() else {
             notices.insert(
                 path.clone(),
-                format!("{path}: expected a table of key bindings; bindings ignored"),
+                KeyNotice::setting(format!(
+                    "{path}: expected a table of key bindings; bindings ignored"
+                )),
             );
             continue;
         };
         for (key, value) in entries {
-            let path = format!("{path}.{key:?}");
             match binding(mode, key, value) {
                 Ok((key, Some(action))) => {
                     map.modes.entry(mode).or_default().insert(key, action);
@@ -832,9 +902,15 @@ fn overlay(map: &mut RoomKeymap, user: &Value, notices: &mut BTreeMap<String, St
                     map.modes.entry(mode).or_default().remove(&key);
                     map.user_bindings.remove(&(mode, key));
                 }
-                Err(reason) => {
-                    notices.insert(path.clone(), format!("{path}: {reason}; binding ignored"));
-                }
+                Err((reason, why)) => ignore_binding(
+                    notices,
+                    IgnoredBinding {
+                        table: BindingTable::Room(mode),
+                        key: key.clone(),
+                        reason,
+                    },
+                    why,
+                ),
             }
         }
     }
@@ -844,14 +920,22 @@ fn binding(
     mode: KeyMode,
     raw: &str,
     value: &Value,
-) -> Result<(KeyChord, Option<KeyAction>), &'static str> {
-    let key = KeyChord::parse(raw)
-        .ok_or("expected an ASCII key such as x, Alt+x, Ctrl+x, Esc, Enter, or Left")?;
+) -> Result<(KeyChord, Option<KeyAction>), (IgnoredReason, &'static str)> {
+    use IgnoredReason::{
+        BadRun, NeedsModifier, NotAChord, NotAnAction, TerminalKey, UnknownAction,
+    };
+    let key = KeyChord::parse(raw).ok_or((
+        NotAChord,
+        "expected an ASCII key such as x, Alt+x, Ctrl+x, Esc, Enter, or Left",
+    ))?;
     if mode == KeyMode::Normal && !key.is_modified() {
-        return Err("normal-mode keys need an Alt or Ctrl modifier, such as Alt+x");
+        return Err((
+            NeedsModifier,
+            "normal-mode keys need an Alt or Ctrl modifier, such as Alt+x",
+        ));
     }
     if matches!(mode, KeyMode::Normal | KeyMode::Prefix) && key.is_terminal_control() {
-        return Err(TERMINAL_CONTROL_REFUSAL);
+        return Err((TerminalKey, TERMINAL_CONTROL_REFUSAL));
     }
     if let Some(name) = value.as_str() {
         return if name == "none" {
@@ -859,25 +943,37 @@ fn binding(
         } else {
             KeyActionName::parse(name)
                 .map(|name| (key, Some(KeyAction::Named(name))))
-                .ok_or("unknown action; use a named action such as card.close, or { run = \"rimz ...\" }")
+                .ok_or((
+                    UnknownAction,
+                    "unknown action; use a named action such as card.close, or { run = \"rimz ...\" }",
+                ))
         };
     }
-    let run = value
-        .as_object()
-        .ok_or("expected an action name or { run = \"rimz ...\" }")?;
+    let run = value.as_object().ok_or((
+        NotAnAction,
+        "expected an action name or { run = \"rimz ...\" }",
+    ))?;
     if run.len() != 1 || !run.contains_key("run") {
-        return Err("a command binding accepts only `run`; use { run = \"rimz ...\" }");
+        return Err((
+            BadRun,
+            "a command binding accepts only `run`; use { run = \"rimz ...\" }",
+        ));
     }
     let run = run["run"]
         .as_str()
-        .ok_or("run must be a string starting with `rimz`")?;
-    let mut args =
-        shlex::split(run).ok_or("run has unmatched quotes; quote each argument as in a shell")?;
+        .ok_or((BadRun, "run must be a string starting with `rimz`"))?;
+    let mut args = shlex::split(run).ok_or((
+        BadRun,
+        "run has unmatched quotes; quote each argument as in a shell",
+    ))?;
     if args.first().map(String::as_str) != Some("rimz") {
-        return Err("run must start with `rimz`; other programs are not room key actions");
+        return Err((
+            BadRun,
+            "run must start with `rimz`; other programs are not room key actions",
+        ));
     }
     if args.iter().any(|arg| arg.contains('\0')) {
-        return Err("run arguments must not contain NUL");
+        return Err((BadRun, "run arguments must not contain NUL"));
     }
     args.remove(0);
     Ok((key, Some(KeyAction::Run { args })))

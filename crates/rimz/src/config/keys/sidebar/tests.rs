@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::MachineConfig;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 fn config(text: &str) -> MachineConfig {
@@ -12,7 +13,7 @@ fn config(text: &str) -> MachineConfig {
 }
 
 fn sequence(raw: &str) -> Vec<SidebarChord> {
-    parse_sequence(raw).unwrap_or_else(|reason| panic!("{raw}: {reason}"))
+    parse_sequence(raw).unwrap_or_else(|reason| panic!("{raw}: {reason:?}"))
 }
 
 fn action(map: &SidebarKeymap, raw: &str) -> SequenceMatch {
@@ -123,7 +124,8 @@ fn chords_share_the_room_aliases_and_keep_case() {
         assert!(SidebarChord::parse(raw).is_err(), "{raw}");
     }
     for raw in ["Ctrl+i", "Ctrl+m", "Ctrl+[", "Ctrl+h", "c-I"] {
-        let reason = SidebarChord::parse(raw).unwrap_err();
+        let (kind, reason) = SidebarChord::parse(raw).unwrap_err();
+        assert_eq!(kind, IgnoredReason::TerminalKey, "{raw}: {reason}");
         assert!(reason.contains("terminal"), "{raw}: {reason}");
     }
 }
@@ -164,33 +166,44 @@ fn user_sequences_override_defaults_and_none_unbinds() {
 
 #[test]
 fn invalid_entries_warn_with_dotted_paths_and_keep_the_rest() {
-    for (entry, path, reason) in [
+    use IgnoredReason::{NotAChord, NotAnAction, Overlap, TerminalKey, UnknownAction};
+    for (entry, path, reason, typed) in [
         (
             "'Ctrl+i' = 'move.down'",
             "keys.sidebar.\"Ctrl+i\"",
             "terminal",
+            TerminalKey,
         ),
         (
             "'Hyper+x' = 'move.down'",
             "keys.sidebar.\"Hyper+x\"",
             "not a key",
+            NotAChord,
         ),
         (
             "'v' = 'move.sideways'",
             "keys.sidebar.\"v\"",
             "unknown action",
+            UnknownAction,
         ),
-        ("'v' = 42", "keys.sidebar.\"v\"", "action name"),
-        ("'' = 'move.down'", "keys.sidebar.\"\"", "key sequence"),
+        ("'v' = 42", "keys.sidebar.\"v\"", "action name", NotAnAction),
+        (
+            "'' = 'move.down'",
+            "keys.sidebar.\"\"",
+            "key sequence",
+            NotAChord,
+        ),
         (
             "'g' = 'move.top'",
             "keys.sidebar.\"g\"",
             "\"g\" is a prefix of the bound sequence \"g g\"",
+            Overlap,
         ),
         (
             "'G G' = 'move.top'",
             "keys.sidebar.\"G G\"",
             "\"G G\" extends the bound sequence \"G\"",
+            Overlap,
         ),
     ] {
         let machine = config(&format!("[keys.sidebar]\n{entry}\n'w' = 'help'\n"));
@@ -200,6 +213,19 @@ fn invalid_entries_warn_with_dotted_paths_and_keep_the_rest() {
         assert!(notice.starts_with(path), "{notice}");
         assert!(notice.contains(reason), "{notice}");
         assert!(notice.ends_with("binding ignored"), "{notice}");
+        let (_, _, typed_notices) = machine.keymaps_with_notices();
+        assert_eq!(&typed_notices[path].message, notice, "{entry}");
+        let ignored = typed_notices[path].ignored.as_ref();
+        assert_eq!(
+            ignored.map(|binding| (binding.table, binding.reason)),
+            Some((BindingTable::Sidebar, typed)),
+            "{entry}"
+        );
+        assert_eq!(
+            ignored.map(|binding| format!("keys.sidebar.{:?}", binding.key)),
+            Some(path.to_owned()),
+            "{entry}"
+        );
         let map = machine.sidebar_keymap();
         assert_eq!(action(&map, "w"), SequenceMatch::Action(A::Help), "{entry}");
         assert_eq!(action(&map, "g g"), SequenceMatch::Action(A::MoveTop));
@@ -223,6 +249,14 @@ fn duplicate_canonical_sequences_report_notices_and_keep_defaults() {
         assert!(notice.contains(other), "{notice}");
         assert!(notice.ends_with("binding ignored"), "{notice}");
     }
+    let (_, _, typed_notices) = collided_default.keymaps_with_notices();
+    assert!(
+        typed_notices.values().all(|notice| notice
+            .ignored
+            .as_ref()
+            .is_some_and(|binding| binding.reason == IgnoredReason::Duplicate)),
+        "{typed_notices:?}"
+    );
     let map = collided_default.sidebar_keymap();
     assert_eq!(action(&map, "Ctrl+l"), SequenceMatch::Action(A::ViewRedraw));
     assert_eq!(action(&map, "w"), SequenceMatch::Action(A::Help));

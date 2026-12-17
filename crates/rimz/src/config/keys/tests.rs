@@ -229,19 +229,20 @@ fn overlays_win_over_the_bundled_dashboard_and_terminal_chords() {
 
 #[test]
 fn invalid_bindings_drop_only_themselves_under_strict_and_lenient_loads() {
-    for (binding, reason) in [
-        ("'Alt+x'=42", "action name or { run"),
-        ("'Alt+x'={run='rimz ping', typo=true}", "only `run`"),
-        ("'Super+x'='card.close'", "Alt+x"),
-        ("'Alt+x'='not.an.action'", "unknown action"),
-        ("'x'='card.close'", "modifier"),
-        ("'Esc'='mode.exit'", "modifier"),
-        ("'Enter'='mode.exit'", "modifier"),
-        ("'Alt+x'={run='echo no'}", "start with `rimz`"),
-        ("'Alt+x'={run='rimz \"unclosed'}", "quot"),
-        ("'Alt+x'={run=42}", "string"),
-        ("'Alt+x'=[true]", "action name or { run"),
-        ("'Left'='pane.focus.left'", "modifier"),
+    use IgnoredReason::{BadRun, NeedsModifier, NotAChord, NotAnAction, UnknownAction};
+    for (binding, reason, typed) in [
+        ("'Alt+x'=42", "action name or { run", NotAnAction),
+        ("'Alt+x'={run='rimz ping', typo=true}", "only `run`", BadRun),
+        ("'Super+x'='card.close'", "Alt+x", NotAChord),
+        ("'Alt+x'='not.an.action'", "unknown action", UnknownAction),
+        ("'x'='card.close'", "modifier", NeedsModifier),
+        ("'Esc'='mode.exit'", "modifier", NeedsModifier),
+        ("'Enter'='mode.exit'", "modifier", NeedsModifier),
+        ("'Alt+x'={run='echo no'}", "start with `rimz`", BadRun),
+        ("'Alt+x'={run='rimz \"unclosed'}", "quot", BadRun),
+        ("'Alt+x'={run=42}", "string", BadRun),
+        ("'Alt+x'=[true]", "action name or { run", NotAnAction),
+        ("'Left'='pane.focus.left'", "modifier", NeedsModifier),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
@@ -251,6 +252,23 @@ fn invalid_bindings_drop_only_themselves_under_strict_and_lenient_loads() {
         )).unwrap();
         let strict = MachineConfig::load_from(&path, &definitions).unwrap();
         let lenient = MachineConfig::load_lenient_from(&path, &definitions, &BTreeMap::new());
+        let settings_only =
+            MachineConfig::load_settings_lenient_from(&path, &dir.path().join("theme.toml"));
+        assert!(settings_only.notices.key_bindings.is_empty());
+        let (_, _, typed_notices) = settings_only.keymaps_with_notices();
+        assert_eq!(typed_notices.len(), 1, "{binding}: {typed_notices:?}");
+        let (setting, typed_notice) = typed_notices.iter().next().unwrap();
+        let ignored = typed_notice.ignored.as_ref();
+        assert_eq!(
+            ignored.map(|ignored| (ignored.table, ignored.reason)),
+            Some((BindingTable::Room(KeyMode::Normal), typed)),
+            "{binding}"
+        );
+        assert_eq!(
+            ignored.map(|ignored| format!("keys.bind.normal.{:?}", ignored.key)),
+            Some(setting.clone()),
+            "{binding}"
+        );
         for machine in [strict, lenient] {
             assert_eq!(machine.timezone.as_deref(), Some("UTC"));
             assert!(machine.notices.unreadable_files.is_empty());
@@ -264,6 +282,7 @@ fn invalid_bindings_drop_only_themselves_under_strict_and_lenient_loads() {
             assert!(notice.contains(reason), "{notice}");
             assert!(notice.contains("keys.bind.normal."), "{notice}");
             assert!(notice.contains("binding ignored"), "{notice}");
+            assert_eq!(notice, &typed_notice.message, "{binding}");
             let map = machine.room_keymap();
             assert_eq!(
                 action(&map, KeyMode::Normal, "Alt+x").as_deref(),
