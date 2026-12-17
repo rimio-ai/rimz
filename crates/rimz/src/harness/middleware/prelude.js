@@ -11,6 +11,7 @@
   const { isArray } = NativeArray
   const { isInteger } = Number
   const {
+    create: createObject,
     freeze,
     isFrozen,
     getOwnPropertyNames,
@@ -530,7 +531,9 @@
       const byAccount = apply(mapGet, byProvider, [provider])
       if (byAccount === undefined) return undefined
       if (!apply(mapHas, byAccount, [account])) return undefined
-      return { value: apply(mapGet, byAccount, [account]) }
+      const hit = createObject(null)
+      hit.value = apply(mapGet, byAccount, [account])
+      return hit
     }
     const writeCached = (key, provider, account, value) => {
       let byProvider = apply(mapGet, readingCache, [key])
@@ -765,14 +768,21 @@
       throw FAULT_SENTINEL
     }
 
+    const chainResult = (status, planId) => {
+      const out = createObject(null)
+      out.status = status
+      if (planId !== undefined) out.planId = planId
+      return out
+    }
+
     try {
       const planId = runLayer(0, frozenInitialReq)
-      return { status: 'plan', planId }
+      return chainResult('plan', planId)
     } catch (err) {
-      if (err === OUTCOME_SENTINEL) return { status: 'latched' }
-      if (err === FAULT_SENTINEL) return { status: 'fault' }
+      if (err === OUTCOME_SENTINEL) return chainResult('latched')
+      if (err === FAULT_SENTINEL) return chainResult('fault')
       host.recordThrow(0, err)
-      return { status: 'fault' }
+      return chainResult('fault')
     }
   }
 

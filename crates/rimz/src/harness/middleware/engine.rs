@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 
 use super::loader::{
     DYNAMIC_IMPORT_MSG, PRELUDE, PRELUDE_NAME, build_runtime, cap_error, eval_options,
-    extract_caught, extract_exception, find_location, make_module_key, parse_module_key, pump_jobs,
+    extract_caught, extract_exception, find_location, make_module_key, null_proto_object,
+    parse_module_key, pump_jobs,
 };
 use super::{
     AcceptedPlan, Chain, ChainError, EntrySpec, EvalOutcome, EvalTrace, Evaluation, FactKey,
@@ -230,71 +231,76 @@ impl Resolver for SnapshotResolver {
         name: &str,
         attributes: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<String> {
-        let mut state = self.state.borrow_mut();
-        if !state.declaring {
-            let (stem, file) = state
-                .target_for_module_key(base)
-                .unwrap_or_else(|| state.current_target());
-            state.fault.get_or_insert(ChainError {
-                stem,
-                file,
-                location: None,
-                message: DYNAMIC_IMPORT_MSG.to_owned(),
-            });
-            return Err(Exception::throw_message(ctx, DYNAMIC_IMPORT_MSG));
-        }
-        let Some(importing_rel) = parse_module_key(base) else {
-            let (stem, file) = state.current_target();
-            state.fault.get_or_insert(ChainError {
-                stem,
-                file,
-                location: None,
-                message: DYNAMIC_IMPORT_MSG.to_owned(),
-            });
-            return Err(Exception::throw_message(ctx, DYNAMIC_IMPORT_MSG));
-        };
-        if attributes.is_some() {
-            let (stem, file) = state.current_target();
-            let reason = format!("cannot import '{name}': import attributes are not supported");
-            state.fault.get_or_insert(ChainError {
-                stem,
-                file,
-                location: None,
-                message: reason.clone(),
-            });
-            return Err(Exception::throw_message(ctx, &reason));
-        }
-        let resolved_rel = match resolve_relative(importing_rel, name) {
-            Ok(rel) => rel,
-            Err(_) => {
+        let has_attributes = attributes.is_some();
+        drop(attributes);
+        let resolved: Result<String, String> = (|| {
+            let mut state = self.state.borrow_mut();
+            if !state.declaring {
+                let (stem, file) = state
+                    .target_for_module_key(base)
+                    .unwrap_or_else(|| state.current_target());
+                state.fault.get_or_insert(ChainError {
+                    stem,
+                    file,
+                    location: None,
+                    message: DYNAMIC_IMPORT_MSG.to_owned(),
+                });
+                return Err(DYNAMIC_IMPORT_MSG.to_owned());
+            }
+            let Some(importing_rel) = parse_module_key(base) else {
                 let (stem, file) = state.current_target();
-                let reason = format!("cannot import '{name}': path not in middleware snapshot");
+                state.fault.get_or_insert(ChainError {
+                    stem,
+                    file,
+                    location: None,
+                    message: DYNAMIC_IMPORT_MSG.to_owned(),
+                });
+                return Err(DYNAMIC_IMPORT_MSG.to_owned());
+            };
+            if has_attributes {
+                let (stem, file) = state.current_target();
+                let reason = format!("cannot import '{name}': import attributes are not supported");
                 state.fault.get_or_insert(ChainError {
                     stem,
                     file,
                     location: None,
                     message: reason.clone(),
                 });
-                return Err(Exception::throw_message(ctx, &reason));
+                return Err(reason);
             }
-        };
-        let canonical_rel = state
-            .aliases
-            .get(&resolved_rel)
-            .cloned()
-            .unwrap_or(resolved_rel);
-        if !state.files.contains_key(&canonical_rel) {
-            let (stem, file) = state.current_target();
-            let reason = format!("cannot import '{name}': file not in middleware snapshot");
-            state.fault.get_or_insert(ChainError {
-                stem,
-                file,
-                location: None,
-                message: reason.clone(),
-            });
-            return Err(Exception::throw_message(ctx, &reason));
-        }
-        Ok(make_module_key(&canonical_rel))
+            let resolved_rel = match resolve_relative(importing_rel, name) {
+                Ok(rel) => rel,
+                Err(_) => {
+                    let (stem, file) = state.current_target();
+                    let reason = format!("cannot import '{name}': path not in middleware snapshot");
+                    state.fault.get_or_insert(ChainError {
+                        stem,
+                        file,
+                        location: None,
+                        message: reason.clone(),
+                    });
+                    return Err(reason);
+                }
+            };
+            let canonical_rel = state
+                .aliases
+                .get(&resolved_rel)
+                .cloned()
+                .unwrap_or(resolved_rel);
+            if !state.files.contains_key(&canonical_rel) {
+                let (stem, file) = state.current_target();
+                let reason = format!("cannot import '{name}': file not in middleware snapshot");
+                state.fault.get_or_insert(ChainError {
+                    stem,
+                    file,
+                    location: None,
+                    message: reason.clone(),
+                });
+                return Err(reason);
+            }
+            Ok(make_module_key(&canonical_rel))
+        })();
+        resolved.map_err(|reason| Exception::throw_message(ctx, &reason))
     }
 }
 
@@ -918,17 +924,100 @@ enum ChainReturn {
     Fault,
 }
 
+enum EarlyReply {
+    Fault(bool),
+    Latched,
+}
+
+impl EarlyReply {
+    fn into_js<'js>(self, ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
+        match self {
+            Self::Fault(needs_stack) => status_fault(ctx, needs_stack),
+            Self::Latched => status_simple(ctx, "latched"),
+        }
+    }
+}
+
 fn status_fault<'js>(ctx: &Ctx<'js>, needs_stack: bool) -> rquickjs::Result<Object<'js>> {
-    let obj = Object::new(ctx.clone())?;
+    let obj = null_proto_object(ctx)?;
     obj.set("status", "fault")?;
     obj.set("needsStack", needs_stack)?;
     Ok(obj)
 }
 
 fn status_simple<'js>(ctx: &Ctx<'js>, status: &str) -> rquickjs::Result<Object<'js>> {
-    let obj = Object::new(ctx.clone())?;
+    let obj = null_proto_object(ctx)?;
     obj.set("status", status)?;
     Ok(obj)
+}
+
+fn status_type_error<'js>(ctx: &Ctx<'js>, message: &str) -> rquickjs::Result<Object<'js>> {
+    let obj = null_proto_object(ctx)?;
+    obj.set("status", "type_error")?;
+    obj.set("message", message)?;
+    Ok(obj)
+}
+
+fn record_fault(state: &RefCell<EvalState>, inv_id: Option<u64>, message: String) {
+    let mut held = state.borrow_mut();
+    let (stem, file) = match inv_id {
+        Some(id) => held.target_for_invocation(id),
+        None => held.current_target(),
+    };
+    held.fault.get_or_insert(ChainError {
+        stem,
+        file,
+        location: None,
+        message,
+    });
+}
+
+fn check_fault_or_latched(
+    state: &RefCell<EvalState>,
+    heap: &Heap,
+    interrupted: &Cell<bool>,
+    inv_id: Option<u64>,
+) -> Option<EarlyReply> {
+    let mut held = state.borrow_mut();
+    if held.fault.is_some() || record_cap_if_hit(&mut held, heap, interrupted, inv_id) {
+        return Some(EarlyReply::Fault(false));
+    }
+    if held.latched.is_some() {
+        return Some(EarlyReply::Latched);
+    }
+    None
+}
+
+fn record_json_fault<'js>(
+    ctx: &Ctx<'js>,
+    state: &RefCell<EvalState>,
+    heap: &Heap,
+    interrupted: &Cell<bool>,
+    inv_id: Option<u64>,
+    caught: CaughtError<'js>,
+) {
+    let info = {
+        let mut held = state.borrow_mut();
+        if record_cap_if_hit(&mut held, heap, interrupted, inv_id) {
+            None
+        } else {
+            let display = held.display.clone();
+            let (stem, file) = match inv_id {
+                Some(id) => held.target_for_invocation(id),
+                None => held.current_target(),
+            };
+            Some((display, stem, file))
+        }
+    };
+    if let Some((display, stem, file)) = info {
+        let (message, location) = extract_caught(ctx, caught, &display, heap);
+        state.borrow_mut().fault.get_or_insert(ChainError {
+            stem,
+            file,
+            location,
+            message,
+        });
+    }
 }
 
 fn record_cap_if_hit(
@@ -1017,101 +1106,69 @@ fn read_fact_js<'js>(
     to_worker: &Rc<Receiver<HostReply>>,
     fact: FactKey,
 ) -> rquickjs::Result<Object<'js>> {
-    {
-        let mut held = state.borrow_mut();
-        if held.fault.is_some() || record_cap_if_hit(&mut held, heap, interrupted, None) {
-            return status_fault(ctx, false);
-        }
-        if held.latched.is_some() {
-            return status_simple(ctx, "latched");
-        }
+    if let Some(reply) = check_fault_or_latched(state, heap, interrupted, None) {
+        return reply.into_js(ctx);
     }
 
     if to_host
         .send(WorkerMsg::Fact(Box::new(fact.clone())))
         .is_err()
     {
-        let mut held = state.borrow_mut();
-        let (stem, file) = held.current_target();
-        held.fault.get_or_insert(ChainError {
-            stem,
-            file,
-            location: None,
-            message: "fact channel closed".to_owned(),
-        });
+        record_fault(state, None, "fact channel closed".to_owned());
         return status_fault(ctx, false);
     }
 
     let reply = match to_worker.recv() {
         Ok(HostReply::Fact(result)) => result,
         Ok(_) | Err(_) => {
-            let mut held = state.borrow_mut();
-            let (stem, file) = held.current_target();
-            held.fault.get_or_insert(ChainError {
-                stem,
-                file,
-                location: None,
-                message: "fact channel closed".to_owned(),
-            });
+            record_fault(state, None, "fact channel closed".to_owned());
             return status_fault(ctx, false);
         }
     };
 
-    {
+    let faulted = {
         let mut held = state.borrow_mut();
-        if held.fault.is_some() || record_cap_if_hit(&mut held, heap, interrupted, None) {
-            return status_fault(ctx, false);
-        }
+        held.fault.is_some() || record_cap_if_hit(&mut held, heap, interrupted, None)
+    };
+    if faulted {
+        return status_fault(ctx, false);
     }
 
     let (canonical_fact, value) = match reply {
         Ok(pair) => pair,
         Err(message) => {
-            let mut held = state.borrow_mut();
-            let (stem, file) = held.current_target();
-            held.fault.get_or_insert(ChainError {
-                stem,
-                file,
-                location: None,
-                message,
-            });
+            record_fault(state, None, message);
             return status_fault(ctx, true);
         }
     };
 
-    {
+    let capped = {
         let mut held = state.borrow_mut();
         if !held.facts.contains(&canonical_fact) {
             if !heap.hold(canonical_fact.heap_bytes()) {
                 record_cap_if_hit(&mut held, heap, interrupted, None);
-                return status_fault(ctx, false);
+                true
+            } else {
+                held.facts.push(canonical_fact.clone());
+                false
             }
-            held.facts.push(canonical_fact.clone());
+        } else {
+            false
         }
+    };
+    if capped {
+        return status_fault(ctx, false);
     }
 
     let js_val = match json_value(ctx, Some(&value)).catch(ctx) {
         Ok(js) => js,
         Err(caught) => {
-            let mut held = state.borrow_mut();
-            if record_cap_if_hit(&mut held, heap, interrupted, None) {
-                return status_fault(ctx, false);
-            }
-            let display = held.display.clone();
-            let (stem, file) = held.current_target();
-            drop(held);
-            let (message, location) = extract_caught(ctx, caught, &display, heap);
-            state.borrow_mut().fault.get_or_insert(ChainError {
-                stem,
-                file,
-                location,
-                message,
-            });
+            record_json_fault(ctx, state, heap, interrupted, None, caught);
             return status_fault(ctx, false);
         }
     };
 
-    let obj = Object::new(ctx.clone())?;
+    let obj = null_proto_object(ctx)?;
     obj.set("status", "ok")?;
     obj.set("value", js_val)?;
     if let FactKey::Reading {
@@ -1246,12 +1303,17 @@ fn derive_plan_js<'js, F>(
 where
     F: FnOnce(&mut StoredPlan) -> Result<(), String>,
 {
-    let (plan_json, updated) = {
+    enum DeriveErr {
+        TypeError(String),
+        Fault,
+    }
+
+    let step: Result<(Value, StoredPlan), DeriveErr> = (|| {
         let mut held = state.borrow_mut();
         if held.fault.is_some()
             || record_cap_if_hit(&mut held, heap, interrupted, Some(call.inv_id))
         {
-            return status_simple(ctx, "fault");
+            return Err(DeriveErr::Fault);
         }
         let Some(existing) = held.plans.get(&call.plan_id) else {
             let (stem, file) = held.target_for_invocation(call.inv_id);
@@ -1261,7 +1323,7 @@ where
                 location: None,
                 message: format!("`{}` expects a plan returned by `next`", call.helper),
             });
-            return status_simple(ctx, "fault");
+            return Err(DeriveErr::Fault);
         };
         if existing.owner_inv_id != call.inv_id {
             let (stem, file) = held.target_for_invocation(call.inv_id);
@@ -1274,18 +1336,15 @@ where
                     call.helper, call.foreign_action
                 ),
             });
-            return status_simple(ctx, "fault");
+            return Err(DeriveErr::Fault);
         }
         let mut updated = existing.clone();
         if let Err(message) = mutate(&mut updated) {
-            let obj = Object::new(ctx.clone())?;
-            obj.set("status", "type_error")?;
-            obj.set("message", message)?;
-            return Ok(obj);
+            return Err(DeriveErr::TypeError(message));
         }
         if !heap.hold(updated.heap_bytes()) {
             record_cap_if_hit(&mut held, heap, interrupted, Some(call.inv_id));
-            return status_simple(ctx, "fault");
+            return Err(DeriveErr::Fault);
         }
         let limits_view = trace_limits(&updated.limits);
         let plan_json = match build_plan_json(
@@ -1304,29 +1363,21 @@ where
                     location: None,
                     message: format!("failed to build plan object: {err}"),
                 });
-                return status_simple(ctx, "fault");
+                return Err(DeriveErr::Fault);
             }
         };
-        (plan_json, updated)
+        Ok((plan_json, updated))
+    })();
+    let (plan_json, updated) = match step {
+        Ok(pair) => pair,
+        Err(DeriveErr::TypeError(message)) => return status_type_error(ctx, &message),
+        Err(DeriveErr::Fault) => return status_simple(ctx, "fault"),
     };
 
     let plan_js = match json_value(ctx, Some(&plan_json)).catch(ctx) {
         Ok(js) => js,
         Err(caught) => {
-            let mut held = state.borrow_mut();
-            if record_cap_if_hit(&mut held, heap, interrupted, Some(call.inv_id)) {
-                return status_simple(ctx, "fault");
-            }
-            let display = held.display.clone();
-            let (stem, file) = held.target_for_invocation(call.inv_id);
-            drop(held);
-            let (message, location) = extract_caught(ctx, caught, &display, heap);
-            state.borrow_mut().fault.get_or_insert(ChainError {
-                stem,
-                file,
-                location,
-                message,
-            });
+            record_json_fault(ctx, state, heap, interrupted, Some(call.inv_id), caught);
             return status_simple(ctx, "fault");
         }
     };
@@ -1339,7 +1390,7 @@ where
         id
     };
 
-    let obj = Object::new(ctx.clone())?;
+    let obj = null_proto_object(ctx)?;
     obj.set("status", "ok")?;
     obj.set("planId", new_plan_id)?;
     obj.set("plan", plan_js)?;
@@ -1354,7 +1405,7 @@ fn install_eval_prelude<'js>(
     to_host: &Rc<SyncSender<WorkerMsg>>,
     to_worker: &Rc<Receiver<HostReply>>,
 ) -> rquickjs::Result<Function<'js>> {
-    let host = Object::new(ctx.clone())?;
+    let host = null_proto_object(ctx)?;
 
     host.set("refusedGlobal", {
         let state = Rc::clone(state);
@@ -1387,54 +1438,61 @@ fn install_eval_prelude<'js>(
         let heap = Rc::clone(heap);
         let interrupted = Rc::clone(interrupted);
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, index: usize| {
-            let mut held = state.borrow_mut();
-            if held.fault.is_some() || record_cap_if_hit(&mut held, &heap, &interrupted, None) {
-                return status_simple(&ctx, "fault");
-            }
-            let Some(entry) = held.entries.get(index).cloned() else {
-                let (stem, file) = held.current_target();
-                held.fault.get_or_insert(ChainError {
-                    stem,
-                    file,
-                    location: None,
-                    message: "middleware index out of bounds".to_owned(),
-                });
-                return status_simple(&ctx, "fault");
-            };
-            let (req_in, enclosing_next_call) = if index == 0 {
-                (held.base.clone(), None)
-            } else {
-                let parent_frame = held.invocations.last();
-                let req = parent_frame.and_then(|frame| frame.active_next_req.clone());
-                let enclosing = parent_frame
-                    .and_then(|frame| frame.active_next_call)
-                    .and_then(|idx| held.next_call_traces.get(idx))
-                    .map(|call| call.id);
-                match req {
-                    Some(req) => (req, enclosing),
-                    None => {
-                        held.fault.get_or_insert(ChainError {
-                            stem: Some(entry.stem),
-                            file: entry.file,
-                            location: None,
-                            message: "missing parent request when entering middleware".to_owned(),
-                        });
-                        return status_simple(&ctx, "fault");
-                    }
+            let inv_id = (|| {
+                let mut held = state.borrow_mut();
+                if held.fault.is_some() || record_cap_if_hit(&mut held, &heap, &interrupted, None) {
+                    return None;
                 }
+                let Some(entry) = held.entries.get(index).cloned() else {
+                    let (stem, file) = held.current_target();
+                    held.fault.get_or_insert(ChainError {
+                        stem,
+                        file,
+                        location: None,
+                        message: "middleware index out of bounds".to_owned(),
+                    });
+                    return None;
+                };
+                let (req_in, enclosing_next_call) = if index == 0 {
+                    (held.base.clone(), None)
+                } else {
+                    let parent_frame = held.invocations.last();
+                    let req = parent_frame.and_then(|frame| frame.active_next_req.clone());
+                    let enclosing = parent_frame
+                        .and_then(|frame| frame.active_next_call)
+                        .and_then(|idx| held.next_call_traces.get(idx))
+                        .map(|call| call.id);
+                    match req {
+                        Some(req) => (req, enclosing),
+                        None => {
+                            held.fault.get_or_insert(ChainError {
+                                stem: Some(entry.stem),
+                                file: entry.file,
+                                location: None,
+                                message: "missing parent request when entering middleware"
+                                    .to_owned(),
+                            });
+                            return None;
+                        }
+                    }
+                };
+                held.next_inv_id += 1;
+                let inv_id = held.next_inv_id;
+                held.invocations.push(InvocationFrame {
+                    id: inv_id,
+                    stem: entry.stem,
+                    file: entry.file,
+                    req_in,
+                    enclosing_next_call,
+                    active_next_req: None,
+                    active_next_call: None,
+                });
+                Some(inv_id)
+            })();
+            let Some(inv_id) = inv_id else {
+                return status_simple(&ctx, "fault");
             };
-            held.next_inv_id += 1;
-            let inv_id = held.next_inv_id;
-            held.invocations.push(InvocationFrame {
-                id: inv_id,
-                stem: entry.stem,
-                file: entry.file,
-                req_in,
-                enclosing_next_call,
-                active_next_req: None,
-                active_next_call: None,
-            });
-            let obj = Object::new(ctx)?;
+            let obj = null_proto_object(&ctx)?;
             obj.set("status", "ok")?;
             obj.set("invId", inv_id)?;
             Ok(obj)
@@ -1480,15 +1538,15 @@ fn install_eval_prelude<'js>(
         Function::new(
             ctx.clone(),
             move |ctx: Ctx<'js>, inv_id: u64, next_req: JsValue<'js>| {
-                {
+                let early = (|| {
                     let mut held = state.borrow_mut();
                     if held.fault.is_some()
                         || record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id))
                     {
-                        return status_fault(&ctx, false);
+                        return Some(EarlyReply::Fault(false));
                     }
                     if held.latched.is_some() {
-                        return status_simple(&ctx, "latched");
+                        return Some(EarlyReply::Latched);
                     }
                     let valid = held
                         .invocations
@@ -1504,27 +1562,35 @@ fn install_eval_prelude<'js>(
                                 "`next` cannot be called re-entrantly or outside its own invocation"
                                     .to_owned(),
                         });
-                        return status_fault(&ctx, true);
+                        return Some(EarlyReply::Fault(true));
                     }
+                    None
+                })();
+                if let Some(reply) = early {
+                    return reply.into_js(&ctx);
                 }
 
                 let decoded_json = match decode_request_js(&ctx, next_req) {
                     Ok(value) => value,
                     Err(RequestDecodeErr::Invalid(msg)) => {
-                        let mut held = state.borrow_mut();
-                        if held.fault.is_some()
-                            || record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id))
-                        {
-                            return status_fault(&ctx, false);
-                        }
-                        let (stem, file) = held.target_for_invocation(inv_id);
-                        held.fault.get_or_insert(ChainError {
-                            stem,
-                            file,
-                            location: None,
-                            message: format!("invalid request passed to `next`: {msg}"),
-                        });
-                        return status_fault(&ctx, true);
+                        let needs_stack = {
+                            let mut held = state.borrow_mut();
+                            if held.fault.is_some()
+                                || record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id))
+                            {
+                                false
+                            } else {
+                                let (stem, file) = held.target_for_invocation(inv_id);
+                                held.fault.get_or_insert(ChainError {
+                                    stem,
+                                    file,
+                                    location: None,
+                                    message: format!("invalid request passed to `next`: {msg}"),
+                                });
+                                true
+                            }
+                        };
+                        return status_fault(&ctx, needs_stack);
                     }
                     Err(RequestDecodeErr::Js(caught)) => {
                         let (already_faulted, display, stem, file) = {
@@ -1544,43 +1610,38 @@ fn install_eval_prelude<'js>(
                         }
                         let (message, location) = extract_caught(&ctx, caught, &display, &heap);
                         let needs_stack = location.is_none();
-                        let mut held = state.borrow_mut();
-                        if record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id)) {
-                            return status_fault(&ctx, false);
-                        }
-                        held.fault.get_or_insert(ChainError {
-                            stem,
-                            file,
-                            location,
-                            message: format!("invalid request passed to `next`: {message}"),
-                        });
+                        let needs_stack = {
+                            let mut held = state.borrow_mut();
+                            if record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id)) {
+                                false
+                            } else {
+                                held.fault.get_or_insert(ChainError {
+                                    stem,
+                                    file,
+                                    location,
+                                    message: format!("invalid request passed to `next`: {message}"),
+                                });
+                                needs_stack
+                            }
+                        };
                         return status_fault(&ctx, needs_stack);
                     }
                 };
 
+                if let Some(reply) =
+                    check_fault_or_latched(&state, &heap, &interrupted, Some(inv_id))
                 {
-                    let mut held = state.borrow_mut();
-                    if held.fault.is_some()
-                        || record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id))
-                    {
-                        return status_fault(&ctx, false);
-                    }
-                    if held.latched.is_some() {
-                        return status_simple(&ctx, "latched");
-                    }
+                    return reply.into_js(&ctx);
                 }
 
                 let decoded: SeatRequest = match deserialize_seat_request(decoded_json) {
                     Ok(req) => normalize_seat_request(req),
                     Err(err) => {
-                        let mut held = state.borrow_mut();
-                        let (stem, file) = held.target_for_invocation(inv_id);
-                        held.fault.get_or_insert(ChainError {
-                            stem,
-                            file,
-                            location: None,
-                            message: format!("invalid request passed to `next`: {err}"),
-                        });
+                        record_fault(
+                            &state,
+                            Some(inv_id),
+                            format!("invalid request passed to `next`: {err}"),
+                        );
                         return status_fault(&ctx, true);
                     }
                 };
@@ -1588,14 +1649,11 @@ fn install_eval_prelude<'js>(
                 let clean_json = match serde_json::to_value(&decoded) {
                     Ok(val) => val,
                     Err(err) => {
-                        let mut held = state.borrow_mut();
-                        let (stem, file) = held.target_for_invocation(inv_id);
-                        held.fault.get_or_insert(ChainError {
-                            stem,
-                            file,
-                            location: None,
-                            message: format!("failed to serialize request: {err}"),
-                        });
+                        record_fault(
+                            &state,
+                            Some(inv_id),
+                            format!("failed to serialize request: {err}"),
+                        );
                         return status_fault(&ctx, false);
                     }
                 };
@@ -1603,30 +1661,17 @@ fn install_eval_prelude<'js>(
                 let clean_js = match json_value(&ctx, Some(&clean_json)).catch(&ctx) {
                     Ok(js) => js,
                     Err(caught) => {
-                        let mut held = state.borrow_mut();
-                        if record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id)) {
-                            return status_fault(&ctx, false);
-                        }
-                        let display = held.display.clone();
-                        let (stem, file) = held.target_for_invocation(inv_id);
-                        drop(held);
-                        let (message, location) = extract_caught(&ctx, caught, &display, &heap);
-                        state.borrow_mut().fault.get_or_insert(ChainError {
-                            stem,
-                            file,
-                            location,
-                            message,
-                        });
+                        record_json_fault(&ctx, &state, &heap, &interrupted, Some(inv_id), caught);
                         return status_fault(&ctx, false);
                     }
                 };
 
-                {
+                let recorded = (|| {
                     let mut held = state.borrow_mut();
                     if held.fault.is_some()
                         || record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id))
                     {
-                        return status_fault(&ctx, false);
+                        return false;
                     }
                     let Some((parent, stem, file)) = held
                         .invocations
@@ -1641,7 +1686,7 @@ fn install_eval_prelude<'js>(
                             location: None,
                             message: "middleware invocation stack corrupted".to_owned(),
                         });
-                        return status_fault(&ctx, false);
+                        return false;
                     };
                     let pending_bytes = std::mem::size_of::<PendingNextCall>()
                         + stem.len()
@@ -1649,7 +1694,7 @@ fn install_eval_prelude<'js>(
                         + seat_request_heap_bytes(&decoded);
                     if !heap.hold(pending_bytes) {
                         record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id));
-                        return status_fault(&ctx, false);
+                        return false;
                     }
                     held.next_call_seq += 1;
                     let call_id = held.next_call_seq;
@@ -1666,9 +1711,13 @@ fn install_eval_prelude<'js>(
                         frame.active_next_req = Some(decoded);
                         frame.active_next_call = Some(trace_idx);
                     }
+                    true
+                })();
+                if !recorded {
+                    return status_fault(&ctx, false);
                 }
 
-                let obj = Object::new(ctx)?;
+                let obj = null_proto_object(&ctx)?;
                 obj.set("status", "ok")?;
                 obj.set("req", clean_js)?;
                 Ok(obj)
@@ -1725,12 +1774,12 @@ fn install_eval_prelude<'js>(
         Function::new(
             ctx.clone(),
             move |ctx: Ctx<'js>, inv_id: u64, inner_plan_id: u64| {
-                let (plan_json, cloned, trace_outcome) = {
+                let prepared = (|| {
                     let mut held = state.borrow_mut();
                     if held.fault.is_some()
                         || record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id))
                     {
-                        return status_simple(&ctx, "fault");
+                        return None;
                     }
                     let Some(inner) = held.plans.get(&inner_plan_id) else {
                         let (stem, file) = held.target_for_invocation(inv_id);
@@ -1740,7 +1789,7 @@ fn install_eval_prelude<'js>(
                             location: None,
                             message: "missing inner plan handle".to_owned(),
                         });
-                        return status_simple(&ctx, "fault");
+                        return None;
                     };
                     let limits_view = trace_limits(&inner.limits);
                     let trace_outcome = TraceOutcome::Plan {
@@ -1754,7 +1803,7 @@ fn install_eval_prelude<'js>(
                     };
                     if !heap.hold(inner.heap_bytes() + trace_outcome_heap_bytes(&trace_outcome)) {
                         record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id));
-                        return status_simple(&ctx, "fault");
+                        return None;
                     }
                     let plan_json = match build_plan_json(
                         &inner.request,
@@ -1772,10 +1821,10 @@ fn install_eval_prelude<'js>(
                                 location: None,
                                 message: format!("failed to build plan object: {err}"),
                             });
-                            return status_simple(&ctx, "fault");
+                            return None;
                         }
                     };
-                    (
+                    Some((
                         plan_json,
                         StoredPlan {
                             owner_inv_id: inv_id,
@@ -1788,26 +1837,16 @@ fn install_eval_prelude<'js>(
                             limits: inner.limits.clone(),
                         },
                         trace_outcome,
-                    )
+                    ))
+                })();
+                let Some((plan_json, cloned, trace_outcome)) = prepared else {
+                    return status_simple(&ctx, "fault");
                 };
 
                 let plan_js = match json_value(&ctx, Some(&plan_json)).catch(&ctx) {
                     Ok(js) => js,
                     Err(caught) => {
-                        let mut held = state.borrow_mut();
-                        if record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id)) {
-                            return status_simple(&ctx, "fault");
-                        }
-                        let display = held.display.clone();
-                        let (stem, file) = held.target_for_invocation(inv_id);
-                        drop(held);
-                        let (message, location) = extract_caught(&ctx, caught, &display, &heap);
-                        state.borrow_mut().fault.get_or_insert(ChainError {
-                            stem,
-                            file,
-                            location,
-                            message,
-                        });
+                        record_json_fault(&ctx, &state, &heap, &interrupted, Some(inv_id), caught);
                         return status_simple(&ctx, "fault");
                     }
                 };
@@ -1829,7 +1868,7 @@ fn install_eval_prelude<'js>(
                     id
                 };
 
-                let obj = Object::new(ctx)?;
+                let obj = null_proto_object(&ctx)?;
                 obj.set("status", "ok")?;
                 obj.set("planId", new_plan_id)?;
                 obj.set("plan", plan_js)?;
@@ -1845,15 +1884,15 @@ fn install_eval_prelude<'js>(
         let to_host = Rc::clone(to_host);
         let to_worker = Rc::clone(to_worker);
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, inv_id: u64| {
-            let req = {
+            let req = match (|| {
                 let mut held = state.borrow_mut();
                 if held.fault.is_some()
                     || record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id))
                 {
-                    return status_fault(&ctx, false);
+                    return Err(EarlyReply::Fault(false));
                 }
                 if held.latched.is_some() {
-                    return status_simple(&ctx, "latched");
+                    return Err(EarlyReply::Latched);
                 }
                 let Some(req) = held
                     .invocations
@@ -1868,7 +1907,7 @@ fn install_eval_prelude<'js>(
                         location: None,
                         message: "missing request for resolver call".to_owned(),
                     });
-                    return status_fault(&ctx, false);
+                    return Err(EarlyReply::Fault(false));
                 };
                 if held.next_calls >= held.limits.max_next_calls {
                     let (stem, file) = held.target_for_invocation(inv_id);
@@ -1881,61 +1920,52 @@ fn install_eval_prelude<'js>(
                             "middleware exceeded the limit of {cap} `next` calls per seat"
                         ),
                     });
-                    return status_fault(&ctx, true);
+                    return Err(EarlyReply::Fault(true));
                 }
                 held.next_calls += 1;
-                req
+                Ok(req)
+            })() {
+                Ok(req) => req,
+                Err(reply) => return reply.into_js(&ctx),
             };
 
             if to_host
                 .send(WorkerMsg::Resolve(Box::new(req.clone())))
                 .is_err()
             {
-                let mut held = state.borrow_mut();
-                let (stem, file) = held.target_for_invocation(inv_id);
-                held.fault.get_or_insert(ChainError {
-                    stem,
-                    file,
-                    location: None,
-                    message: "resolver channel closed".to_owned(),
-                });
+                record_fault(&state, Some(inv_id), "resolver channel closed".to_owned());
                 return status_fault(&ctx, false);
             }
 
             let reply = match to_worker.recv() {
                 Ok(reply) => reply,
                 Err(_) => {
-                    let mut held = state.borrow_mut();
-                    let (stem, file) = held.target_for_invocation(inv_id);
-                    held.fault.get_or_insert(ChainError {
-                        stem,
-                        file,
-                        location: None,
-                        message: "resolver channel closed".to_owned(),
-                    });
+                    record_fault(&state, Some(inv_id), "resolver channel closed".to_owned());
                     return status_fault(&ctx, false);
                 }
             };
 
-            {
+            let faulted = {
                 let mut held = state.borrow_mut();
-                if held.fault.is_some()
+                held.fault.is_some()
                     || record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id))
-                {
-                    return status_fault(&ctx, false);
-                }
+            };
+            if faulted {
+                return status_fault(&ctx, false);
             }
 
             match reply {
                 HostReply::Refusal { err_id, message } => {
-                    let mut held = state.borrow_mut();
-                    let changes = compute_refusal_changes(&held.base, &req, &held.invocations);
-                    held.latched = Some(LatchedOutcome::Refusal {
-                        err_id,
-                        message,
-                        request: req,
-                        changes,
-                    });
+                    {
+                        let mut held = state.borrow_mut();
+                        let changes = compute_refusal_changes(&held.base, &req, &held.invocations);
+                        held.latched = Some(LatchedOutcome::Refusal {
+                            err_id,
+                            message,
+                            request: req,
+                            changes,
+                        });
+                    }
                     status_simple(&ctx, "latched")
                 }
                 HostReply::Plan { handle_id, fields } => {
@@ -1943,14 +1973,11 @@ fn install_eval_prelude<'js>(
                     let plan_json = match build_plan_json(&req, &fields, &[], &empty_labels, &[]) {
                         Ok(val) => val,
                         Err(err) => {
-                            let mut held = state.borrow_mut();
-                            let (stem, file) = held.target_for_invocation(inv_id);
-                            held.fault.get_or_insert(ChainError {
-                                stem,
-                                file,
-                                location: None,
-                                message: format!("failed to build plan object: {err}"),
-                            });
+                            record_fault(
+                                &state,
+                                Some(inv_id),
+                                format!("failed to build plan object: {err}"),
+                            );
                             return status_fault(&ctx, false);
                         }
                     };
@@ -1967,27 +1994,23 @@ fn install_eval_prelude<'js>(
                         std::mem::size_of::<StoredPlan>()
                             + trace_outcome_heap_bytes(&trace_outcome),
                     ) {
-                        let mut held = state.borrow_mut();
-                        record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id));
+                        {
+                            let mut held = state.borrow_mut();
+                            record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id));
+                        }
                         return status_fault(&ctx, false);
                     }
                     let plan_js = match json_value(&ctx, Some(&plan_json)).catch(&ctx) {
                         Ok(js) => js,
                         Err(caught) => {
-                            let mut held = state.borrow_mut();
-                            if record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id)) {
-                                return status_fault(&ctx, false);
-                            }
-                            let display = held.display.clone();
-                            let (stem, file) = held.target_for_invocation(inv_id);
-                            drop(held);
-                            let (message, location) = extract_caught(&ctx, caught, &display, &heap);
-                            state.borrow_mut().fault.get_or_insert(ChainError {
-                                stem,
-                                file,
-                                location,
-                                message,
-                            });
+                            record_json_fault(
+                                &ctx,
+                                &state,
+                                &heap,
+                                &interrupted,
+                                Some(inv_id),
+                                caught,
+                            );
                             return status_fault(&ctx, false);
                         }
                     };
@@ -2023,21 +2046,18 @@ fn install_eval_prelude<'js>(
                         );
                         id
                     };
-                    let obj = Object::new(ctx)?;
+                    let obj = null_proto_object(&ctx)?;
                     obj.set("status", "ok")?;
                     obj.set("planId", plan_id)?;
                     obj.set("plan", plan_js)?;
                     Ok(obj)
                 }
                 HostReply::Fact(_) | HostReply::Count(_) => {
-                    let mut held = state.borrow_mut();
-                    let (stem, file) = held.target_for_invocation(inv_id);
-                    held.fault.get_or_insert(ChainError {
-                        stem,
-                        file,
-                        location: None,
-                        message: "unexpected fact reply for resolver call".to_owned(),
-                    });
+                    record_fault(
+                        &state,
+                        Some(inv_id),
+                        "unexpected fact reply for resolver call".to_owned(),
+                    );
                     status_fault(&ctx, false)
                 }
             }
@@ -2096,20 +2116,11 @@ fn install_eval_prelude<'js>(
         let to_host = Rc::clone(to_host);
         let to_worker = Rc::clone(to_worker);
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, key: String| {
-            {
-                let mut held = state.borrow_mut();
-                if held.fault.is_some() || record_cap_if_hit(&mut held, &heap, &interrupted, None) {
-                    return status_fault(&ctx, false);
-                }
-                if held.latched.is_some() {
-                    return status_simple(&ctx, "latched");
-                }
+            if let Some(reply) = check_fault_or_latched(&state, &heap, &interrupted, None) {
+                return reply.into_js(&ctx);
             }
             if let Err(message) = validate_label_key(&key) {
-                let obj = Object::new(ctx)?;
-                obj.set("status", "type_error")?;
-                obj.set("message", message)?;
-                return Ok(obj);
+                return status_type_error(&ctx, &message);
             }
             let count = match read_count_worker(
                 &state,
@@ -2128,24 +2139,11 @@ fn install_eval_prelude<'js>(
             let js_val = match json_value(&ctx, Some(&total)).catch(&ctx) {
                 Ok(js) => js,
                 Err(caught) => {
-                    let mut held = state.borrow_mut();
-                    if record_cap_if_hit(&mut held, &heap, &interrupted, None) {
-                        return status_fault(&ctx, false);
-                    }
-                    let display = held.display.clone();
-                    let (stem, file) = held.current_target();
-                    drop(held);
-                    let (message, location) = extract_caught(&ctx, caught, &display, &heap);
-                    state.borrow_mut().fault.get_or_insert(ChainError {
-                        stem,
-                        file,
-                        location,
-                        message,
-                    });
+                    record_json_fault(&ctx, &state, &heap, &interrupted, None, caught);
                     return status_fault(&ctx, false);
                 }
             };
-            let obj = Object::new(ctx)?;
+            let obj = null_proto_object(&ctx)?;
             obj.set("status", "ok")?;
             obj.set("value", js_val)?;
             Ok(obj)
@@ -2221,15 +2219,15 @@ fn install_eval_prelude<'js>(
                   key: String,
                   max: u32,
                   reason: Option<String>| {
-                let (stem, file) = {
+                let (stem, file) = match (|| {
                     let mut held = state.borrow_mut();
                     if held.fault.is_some()
                         || record_cap_if_hit(&mut held, &heap, &interrupted, Some(inv_id))
                     {
-                        return status_fault(&ctx, false);
+                        return Err(EarlyReply::Fault(false));
                     }
                     if held.latched.is_some() {
-                        return status_simple(&ctx, "latched");
+                        return Err(EarlyReply::Latched);
                     }
                     let Some(existing) = held.plans.get(&plan_id) else {
                         let (stem, file) = held.target_for_invocation(inv_id);
@@ -2239,7 +2237,7 @@ fn install_eval_prelude<'js>(
                             location: None,
                             message: "`limit` expects a plan returned by `next`".to_owned(),
                         });
-                        return status_fault(&ctx, false);
+                        return Err(EarlyReply::Fault(false));
                     };
                     if existing.owner_inv_id != inv_id {
                         let (stem, file) = held.target_for_invocation(inv_id);
@@ -2250,15 +2248,15 @@ fn install_eval_prelude<'js>(
                             message: "`limit` cannot limit a plan from another invocation"
                                 .to_owned(),
                         });
-                        return status_fault(&ctx, false);
+                        return Err(EarlyReply::Fault(false));
                     }
-                    held.target_for_invocation(inv_id)
+                    Ok(held.target_for_invocation(inv_id))
+                })() {
+                    Ok(target) => target,
+                    Err(reply) => return reply.into_js(&ctx),
                 };
                 if let Err(message) = validate_label_key(&key) {
-                    let obj = Object::new(ctx)?;
-                    obj.set("status", "type_error")?;
-                    obj.set("message", message)?;
-                    return Ok(obj);
+                    return status_type_error(&ctx, &message);
                 }
                 let count = match read_count_worker(
                     &state,
@@ -2273,7 +2271,8 @@ fn install_eval_prelude<'js>(
                     CountRead::Fault(needs_stack) => return status_fault(&ctx, needs_stack),
                     CountRead::Latched => return status_simple(&ctx, "latched"),
                 };
-                if state.borrow().enforce_limits {
+                let enforce_limits = state.borrow().enforce_limits;
+                if enforce_limits {
                     let intra = u64::try_from(count.earlier_seats).unwrap_or(u64::MAX);
                     let external = u64::try_from(count.external).unwrap_or(u64::MAX);
                     let needed = intra.saturating_add(1);
@@ -2294,14 +2293,16 @@ fn install_eval_prelude<'js>(
                         } else {
                             format!("{raise}, or launch fewer seats under `{key}`")
                         }];
-                        let mut held = state.borrow_mut();
-                        if held.latched.is_none() {
-                            held.latched = Some(LatchedOutcome::Reject {
-                                stem: stem.unwrap_or_default(),
-                                file,
-                                reason: reject_reason,
-                                fixes,
-                            });
+                        {
+                            let mut held = state.borrow_mut();
+                            if held.latched.is_none() {
+                                held.latched = Some(LatchedOutcome::Reject {
+                                    stem: stem.unwrap_or_default(),
+                                    file,
+                                    reason: reject_reason,
+                                    fixes,
+                                });
+                            }
                         }
                         return status_simple(&ctx, "latched");
                     }
@@ -2310,14 +2311,16 @@ fn install_eval_prelude<'js>(
                         let hold_reason = reason.unwrap_or_else(|| {
                             format!("limit `{key}` reached ({running}/{max} running)")
                         });
-                        let mut held = state.borrow_mut();
-                        if held.latched.is_none() {
-                            held.latched = Some(LatchedOutcome::Hold {
-                                stem: stem.unwrap_or_default(),
-                                file,
-                                reason: hold_reason,
-                                key: format!("limit:{key}"),
-                            });
+                        {
+                            let mut held = state.borrow_mut();
+                            if held.latched.is_none() {
+                                held.latched = Some(LatchedOutcome::Hold {
+                                    stem: stem.unwrap_or_default(),
+                                    file,
+                                    reason: hold_reason,
+                                    key: format!("limit:{key}"),
+                                });
+                            }
                         }
                         return status_simple(&ctx, "latched");
                     }
@@ -2385,20 +2388,28 @@ fn install_eval_prelude<'js>(
         let heap = Rc::clone(heap);
         let interrupted = Rc::clone(interrupted);
         Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-            let mut held = state.borrow_mut();
-            if held.fault.is_some() || record_cap_if_hit(&mut held, &heap, &interrupted, None) {
-                return status_simple(&ctx, "fault");
+            let status = (|| {
+                let mut held = state.borrow_mut();
+                if held.fault.is_some() || record_cap_if_hit(&mut held, &heap, &interrupted, None) {
+                    return Err("fault");
+                }
+                if held.latched.is_some() {
+                    return Err("latched");
+                }
+                held.invocations
+                    .last()
+                    .map(|frame| frame.id)
+                    .ok_or("no_invocation")
+            })();
+            match status {
+                Ok(inv_id) => {
+                    let obj = null_proto_object(&ctx)?;
+                    obj.set("status", "ok")?;
+                    obj.set("invId", inv_id)?;
+                    Ok(obj)
+                }
+                Err(code) => status_simple(&ctx, code),
             }
-            if held.latched.is_some() {
-                return status_simple(&ctx, "latched");
-            }
-            let Some(inv_id) = held.invocations.last().map(|frame| frame.id) else {
-                return status_simple(&ctx, "no_invocation");
-            };
-            let obj = Object::new(ctx)?;
-            obj.set("status", "ok")?;
-            obj.set("invId", inv_id)?;
-            Ok(obj)
         })?
     })?;
 
@@ -2407,10 +2418,10 @@ fn install_eval_prelude<'js>(
         let heap = Rc::clone(heap);
         let interrupted = Rc::clone(interrupted);
         Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-            let value_json = {
+            let value_json = (|| {
                 let mut held = state.borrow_mut();
                 if held.fault.is_some() || record_cap_if_hit(&mut held, &heap, &interrupted, None) {
-                    return status_simple(&ctx, "fault");
+                    return None;
                 }
                 let Some(outcome) = held.latched.take() else {
                     let (stem, file) = held.current_target();
@@ -2420,31 +2431,21 @@ fn install_eval_prelude<'js>(
                         location: None,
                         message: "missing latched outcome inside `attempt`".to_owned(),
                     });
-                    return status_simple(&ctx, "fault");
+                    return None;
                 };
-                latched_to_js_value(&outcome)
+                Some(latched_to_js_value(&outcome))
+            })();
+            let Some(value_json) = value_json else {
+                return status_simple(&ctx, "fault");
             };
             let js_val = match json_value(&ctx, Some(&value_json)).catch(&ctx) {
                 Ok(js) => js,
                 Err(caught) => {
-                    let mut held = state.borrow_mut();
-                    if record_cap_if_hit(&mut held, &heap, &interrupted, None) {
-                        return status_simple(&ctx, "fault");
-                    }
-                    let display = held.display.clone();
-                    let (stem, file) = held.current_target();
-                    drop(held);
-                    let (message, location) = extract_caught(&ctx, caught, &display, &heap);
-                    state.borrow_mut().fault.get_or_insert(ChainError {
-                        stem,
-                        file,
-                        location,
-                        message,
-                    });
+                    record_json_fault(&ctx, &state, &heap, &interrupted, None, caught);
                     return status_simple(&ctx, "fault");
                 }
             };
-            let obj = Object::new(ctx)?;
+            let obj = null_proto_object(&ctx)?;
             obj.set("status", "ok")?;
             obj.set("value", js_val)?;
             Ok(obj)
@@ -2459,36 +2460,27 @@ fn install_eval_prelude<'js>(
             let maybe_json = {
                 let mut held = state.borrow_mut();
                 if held.fault.is_some() || record_cap_if_hit(&mut held, &heap, &interrupted, None) {
-                    return status_simple(&ctx, "fault");
+                    Err(())
+                } else {
+                    Ok(held
+                        .latched
+                        .take()
+                        .map(|outcome| latched_to_js_value(&outcome)))
                 }
-                held.latched
-                    .take()
-                    .map(|outcome| latched_to_js_value(&outcome))
             };
-            let Some(value_json) = maybe_json else {
-                return status_simple(&ctx, "ok");
+            let value_json = match maybe_json {
+                Ok(Some(value_json)) => value_json,
+                Ok(None) => return status_simple(&ctx, "ok"),
+                Err(()) => return status_simple(&ctx, "fault"),
             };
             let js_val = match json_value(&ctx, Some(&value_json)).catch(&ctx) {
                 Ok(js) => js,
                 Err(caught) => {
-                    let mut held = state.borrow_mut();
-                    if record_cap_if_hit(&mut held, &heap, &interrupted, None) {
-                        return status_simple(&ctx, "fault");
-                    }
-                    let display = held.display.clone();
-                    let (stem, file) = held.current_target();
-                    drop(held);
-                    let (message, location) = extract_caught(&ctx, caught, &display, &heap);
-                    state.borrow_mut().fault.get_or_insert(ChainError {
-                        stem,
-                        file,
-                        location,
-                        message,
-                    });
+                    record_json_fault(&ctx, &state, &heap, &interrupted, None, caught);
                     return status_simple(&ctx, "fault");
                 }
             };
-            let obj = Object::new(ctx)?;
+            let obj = null_proto_object(&ctx)?;
             obj.set("status", "latched")?;
             obj.set("value", js_val)?;
             Ok(obj)
