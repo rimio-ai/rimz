@@ -2622,7 +2622,6 @@ fn click_guard_arms_across_all_eight_non_input_triggers() {
     let cache = Arc::new(CommandCatalogCache::build(
         rimz::config::keys::RoomKeymap::default(),
     ));
-    let keys = Arc::new(KeysData::from_machine(&MachineConfig::default()));
     let mut cat_state = open_palette_state(SeedMode::Commands, None, "rimz-7552");
     cat_state.with_settings(
         QUICK_SETTINGS
@@ -2643,14 +2642,14 @@ fn click_guard_arms_across_all_eight_non_input_triggers() {
     cat_state.with_keys_data(KeysData::from_machine(&MachineConfig::default()));
     assert!(
         matches!(
-            cat_state.finish_catalog_load(Arc::clone(&cache), Arc::clone(&keys), stale_gen),
+            cat_state.finish_catalog_load(Arc::clone(&cache), stale_gen),
             CatalogLoadApply::StaleKeymap
         ),
         "stale keymap result returns StaleKeymap for retry"
     );
     let fresh_gen = cat_state.keys_generation();
     assert!(matches!(
-        cat_state.finish_catalog_load(cache, keys, fresh_gen),
+        cat_state.finish_catalog_load(cache, fresh_gen),
         CatalogLoadApply::Applied { dirty: true }
     ));
     let _ = fixtures::render_state_buffer_at(&mut cat_state, 100, 30, true, Some(t1), false);
@@ -5343,6 +5342,60 @@ fn room_keymap_decides_which_chords_the_palette_answers() {
         Some(KeyOutcome::OpenExternalEditor),
         "a consumed chord disarms a pending Ctrl+x"
     );
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    let env = BTreeMap::from([(
+        "RIMZ_HOME".to_owned(),
+        dir.path().to_string_lossy().into_owned(),
+    )]);
+    rimz::utils::env::with_frame(env, dir.path().to_path_buf(), || {
+        const SAVED: &str = "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n";
+        std::fs::write(&config_path, SAVED).expect("write saved config");
+        let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+        state.ensure_commands_loaded(jiff::Timestamp::now());
+
+        std::fs::write(
+            &config_path,
+            format!("{SAVED}[keys.bind.normal]\n\"Alt+o\" = \"palette.cards\"\n"),
+        )
+        .expect("bind Alt+o");
+        state.set_query(">reload".to_owned());
+        state.open_output_view_from_commands(vec!["reload".to_owned()], true, false);
+        state.output_view_mut().expect("output view").status =
+            super::super::output::OutputStatus::Exited {
+                code: Some(1),
+                elapsed: Duration::from_millis(50),
+            };
+        state.finish_output_view_run();
+        press(&mut state, KeyCode::Esc, KeyModifiers::NONE);
+        press(&mut state, KeyCode::Char('o'), KeyModifiers::ALT);
+        assert_eq!(
+            state.mode(),
+            Mode::Cards,
+            "after a reload re-reads saved keys, the popup answers the newly saved chord"
+        );
+
+        std::fs::write(
+            &config_path,
+            format!(
+                "{SAVED}[keys.bind.normal]\n\"Alt+o\" = \"palette.cards\"\n\"Alt+i\" = \"keys.help\"\n"
+            ),
+        )
+        .expect("bind Alt+i");
+        state.begin_setting_write(super::super::settings::PendingSettingWrite {
+            setting: super::super::settings::setting_by_key("theme.scheme").expect("theme.scheme"),
+            display_value: "default".to_owned(),
+            is_unset: true,
+        });
+        state.finish_act(ActOutcome::Success);
+        press(&mut state, KeyCode::Char('i'), KeyModifiers::ALT);
+        assert_eq!(
+            state.mode(),
+            Mode::Keys,
+            "after a settings write, the popup answers the newly saved chord"
+        );
+    });
 }
 
 #[test]

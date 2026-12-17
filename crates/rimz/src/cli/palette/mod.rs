@@ -61,7 +61,6 @@ use super::{Ctx, GlobalFlags};
 use actions::TeamSeatLoader;
 use command_form::{CommandCompleterLoader, WorktreeVerdictLoader};
 use commands::{CommandCatalogCache, CommandExec};
-use keys::KeysData;
 use launch::{
     FoldedHistory, LaunchDataState, LaunchPollEvent, LaunchSetup, PendingLaunch, Place,
     RunningLaunch, place_flag_text, same_path,
@@ -340,7 +339,7 @@ impl AppliedKeysLoader {
 enum CatalogLoader {
     Idle,
     Pending {
-        rx: mpsc::Receiver<(Arc<CommandCatalogCache>, Arc<KeysData>)>,
+        rx: mpsc::Receiver<Arc<CommandCatalogCache>>,
         keys_generation: u64,
     },
     Done,
@@ -359,10 +358,9 @@ impl CatalogLoader {
         if !matches!(self, Self::Idle) {
             return false;
         }
-        let keys = state.room_keys();
-        let room_keymap = keys.room_keymap.clone();
+        let room_keymap = state.room_keys().room_keymap.clone();
         self.start_with(state, now, move || {
-            (Arc::new(CommandCatalogCache::build(room_keymap)), keys)
+            Arc::new(CommandCatalogCache::build(room_keymap))
         })
     }
 
@@ -370,7 +368,7 @@ impl CatalogLoader {
         &mut self,
         state: &mut PaletteState,
         now: Instant,
-        work: impl FnOnce() -> (Arc<CommandCatalogCache>, Arc<KeysData>) + Send + 'static,
+        work: impl FnOnce() -> Arc<CommandCatalogCache> + Send + 'static,
     ) -> bool {
         if !matches!(self, Self::Idle) {
             return false;
@@ -406,7 +404,7 @@ impl CatalogLoader {
         };
         let keys_generation = *keys_generation;
         match rx.try_recv() {
-            Ok((cache, keys)) => match state.finish_catalog_load(cache, keys, keys_generation) {
+            Ok(cache) => match state.finish_catalog_load(cache, keys_generation) {
                 CatalogLoadApply::Applied { dirty } => {
                     *self = Self::Done;
                     dirty

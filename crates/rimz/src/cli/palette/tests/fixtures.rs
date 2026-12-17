@@ -8562,10 +8562,9 @@ fn build_mouse_catalog_late() -> PaletteState {
         )))
     );
     let cache = Arc::new(CommandCatalogCache::build(fixture_commands_keymap()));
-    let keys = Arc::new(KeysData::from_machine(&MachineConfig::default()));
     let generation = state.keys_generation();
     assert!(matches!(
-        state.finish_catalog_load(cache, keys, generation),
+        state.finish_catalog_load(cache, generation),
         CatalogLoadApply::Applied { dirty: true }
     ));
     let t1 = t0 + Duration::from_secs(1);

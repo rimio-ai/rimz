@@ -4714,23 +4714,7 @@ impl PaletteState {
                     if is_theme_key(pending.setting.key) {
                         self.theme_reload_needed = true;
                     }
-                    if !self.settings.is_in_memory() {
-                        let next =
-                            KeysData::from_machine(&MachineConfig::reload_settings_lenient());
-                        let keymap_changed =
-                            self.keys_data.as_deref().map(KeysData::room_fingerprint)
-                                != Some(next.room_fingerprint());
-                        if keymap_changed {
-                            if self.commands_cache.is_some() {
-                                self.commands_cache = Some(Arc::new(CommandCatalogCache::build(
-                                    next.room_keymap.clone(),
-                                )));
-                                self.catalog_load = CatalogLoadState::Ready;
-                            }
-                            self.keys_generation = self.keys_generation.wrapping_add(1);
-                        }
-                        self.keys_data = Some(Arc::new(next));
-                    }
+                    self.reload_saved_keys();
                     let after = pending
                         .setting
                         .after_write(&pending.display_value, self.settings.effective_room_style());
@@ -4785,12 +4769,13 @@ impl PaletteState {
             }
             return;
         }
-        let was_reload = std::mem::take(&mut self.reload_act_in_flight);
+        if std::mem::take(&mut self.reload_act_in_flight)
+            || finished_path.as_deref() == Some("reload")
+        {
+            self.finish_reload_run(outcome == ActOutcome::Success);
+        }
         match outcome {
             ActOutcome::Success => {
-                if was_reload || finished_path.as_deref() == Some("reload") {
-                    self.mark_reload_succeeded();
-                }
                 self.closed = true;
             }
             ActOutcome::Failed { notice } => {
@@ -10079,13 +10064,9 @@ impl PaletteState {
     pub(super) fn finish_catalog_load(
         &mut self,
         cache: Arc<CommandCatalogCache>,
-        keys: Arc<KeysData>,
         loaded_generation: u64,
     ) -> CatalogLoadApply {
-        if self.commands_cache.is_none()
-            && loaded_generation != self.keys_generation
-            && self.keys_data.is_some()
-        {
+        if self.commands_cache.is_none() && loaded_generation != self.keys_generation {
             return CatalogLoadApply::StaleKeymap;
         }
         let prev_selected_id = (self.mode() == Mode::Commands)
@@ -10097,9 +10078,6 @@ impl PaletteState {
             .flatten();
         if self.commands_cache.is_none() {
             self.commands_cache = Some(cache);
-        }
-        if self.keys_data.is_none() {
-            self.keys_data = Some(keys);
         }
         self.catalog_load = CatalogLoadState::Ready;
         if self.mode() != Mode::Commands {
@@ -10140,10 +10118,11 @@ impl PaletteState {
             self.catalog_load = CatalogLoadState::Ready;
             return false;
         }
-        let keys = self.room_keys();
-        let cache = Arc::new(CommandCatalogCache::build(keys.room_keymap.clone()));
+        let cache = Arc::new(CommandCatalogCache::build(
+            self.room_keys().room_keymap.clone(),
+        ));
         matches!(
-            self.finish_catalog_load(cache, keys, self.keys_generation),
+            self.finish_catalog_load(cache, self.keys_generation),
             CatalogLoadApply::Applied { dirty: true }
         )
     }
@@ -10507,10 +10486,35 @@ impl PaletteState {
         }
     }
 
-    fn mark_reload_succeeded(&mut self) {
-        self.in_session_pending_reload = false;
-        self.in_session_reload_after = None;
+    fn finish_reload_run(&mut self, succeeded: bool) {
+        if succeeded {
+            self.in_session_pending_reload = false;
+            self.in_session_reload_after = None;
+        }
         self.room_keys_reload_needed = true;
+        self.reload_saved_keys();
+        let len = self.entries().len();
+        self.selected = self.selected.min(len.saturating_sub(1));
+        self.scroll = self.scroll.min(len.saturating_sub(1));
+    }
+
+    fn reload_saved_keys(&mut self) {
+        if self.settings.is_in_memory() {
+            return;
+        }
+        let next = KeysData::from_machine(&MachineConfig::reload_settings_lenient());
+        if self.keys_data.as_deref().map(KeysData::room_fingerprint)
+            != Some(next.room_fingerprint())
+        {
+            if self.commands_cache.is_some() {
+                self.commands_cache = Some(Arc::new(CommandCatalogCache::build(
+                    next.room_keymap.clone(),
+                )));
+                self.catalog_load = CatalogLoadState::Ready;
+            }
+            self.keys_generation = self.keys_generation.wrapping_add(1);
+        }
+        self.keys_data = Some(Arc::new(next));
     }
 
     pub(super) fn apply_room_keys_record(&mut self, record: Option<RoomKeysRecord>) -> bool {
@@ -10805,14 +10809,15 @@ impl PaletteState {
     }
 
     pub(super) fn finish_output_view_run(&mut self) {
-        if let Some(view) = self.output_view()
-            && matches!(
+        let Some(view) = self.output_view() else {
+            return;
+        };
+        if view.command_path == "reload" {
+            let succeeded = matches!(
                 view.status,
                 super::output::OutputStatus::Exited { code: Some(0), .. }
-            )
-            && view.command_path == "reload"
-        {
-            self.mark_reload_succeeded();
+            );
+            self.finish_reload_run(succeeded);
         }
     }
 

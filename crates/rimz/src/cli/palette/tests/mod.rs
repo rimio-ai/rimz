@@ -38922,6 +38922,119 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
         "re-read matching record after Act reload must clear pending notice, got {:?}",
         rec_act.active_notice()
     );
+
+    let elapsed = Duration::from_millis(50);
+    let run_output = |state: &mut PaletteState, status: super::output::OutputStatus| {
+        state.set_query(">reload".to_owned());
+        state.open_output_view_from_commands(vec!["reload".to_owned()], true, false);
+        state.output_view_mut().expect("output view").status = status;
+        state.finish_output_view_run();
+    };
+    let finish_act = |state: &mut PaletteState, outcome: super::output::ActOutcome| {
+        state.begin_act(&["reload".to_owned()], "reload".to_owned());
+        state.begin_reload_act();
+        state.finish_act(outcome);
+    };
+    type Finish<'a> = &'a dyn Fn(&mut PaletteState);
+    let unfinished: [(&str, Finish); 5] = [
+        ("output view exit 1", &|state| {
+            run_output(
+                state,
+                super::output::OutputStatus::Exited {
+                    code: Some(1),
+                    elapsed,
+                },
+            );
+        }),
+        ("output view canceled", &|state| {
+            run_output(state, super::output::OutputStatus::Canceled { elapsed });
+        }),
+        ("output view killed", &|state| {
+            run_output(state, super::output::OutputStatus::Killed { elapsed });
+        }),
+        ("Act failed", &|state| {
+            finish_act(
+                state,
+                super::output::ActOutcome::Failed {
+                    notice: "reload exited 1".to_owned(),
+                },
+            );
+        }),
+        ("Act canceled", &|state| {
+            finish_act(
+                state,
+                super::output::ActOutcome::Canceled {
+                    command_path: "reload".to_owned(),
+                    killed: false,
+                },
+            );
+        }),
+    ];
+    for (label, finish) in unfinished {
+        let mut state = make_record_pending();
+        finish(&mut state);
+        assert!(
+            state.take_room_keys_reload_needed(),
+            "{label}: a finished reload must schedule a fresh applied-keys read"
+        );
+        state.apply_room_keys_record(Some(make_test_room_keys_record(
+            &saved_tmux,
+            Some(&saved_tmux),
+        )));
+        assert!(
+            !state.is_pending_reload(),
+            "{label}: a matching record after a failed reload must clear the warning"
+        );
+        state.set_query("?".to_owned());
+        assert!(
+            !state.entries().iter().any(|e| e.id == "key:reload"),
+            "{label}: a matching record after a failed reload must clear the Keys reload row"
+        );
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    let env = std::collections::BTreeMap::from([(
+        "RIMZ_HOME".to_owned(),
+        dir.path().to_string_lossy().into_owned(),
+    )]);
+    rimz::utils::env::with_frame(env, dir.path().to_path_buf(), || {
+        std::fs::write(
+            &config_path,
+            "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n",
+        )
+        .expect("write applied config");
+        let applied = rimz::config::MachineConfig::reload_settings_lenient().room_keymap();
+        std::fs::write(
+            &config_path,
+            "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"tmux\"\n",
+        )
+        .expect("write saved tmux config");
+        let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+        state.ensure_commands_loaded(Timestamp::now());
+        state.with_room_keys_record(Some(make_test_room_keys_record(&applied, None)));
+        assert!(state.is_pending_reload());
+
+        std::fs::write(
+            &config_path,
+            "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n",
+        )
+        .expect("revert the config in a shell");
+        run_output(
+            &mut state,
+            super::output::OutputStatus::Exited {
+                code: Some(1),
+                elapsed,
+            },
+        );
+        assert!(
+            !state.is_pending_reload(),
+            "a finished reload re-reads saved keys, so an outside revert clears the warning"
+        );
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+        state.set_query(">".to_owned());
+        assert!(!state.entries().iter().any(|e| e.id == "setting:reload"));
+    });
 }
 
 #[test]
@@ -39513,14 +39626,9 @@ fn catalog_loader_waits_for_first_frame_and_shows_loading_after_150ms() {
 
     driver.start_catalog_if_ready(&mut state, &mut catalog_loader, start, |l, s, at| {
         l.start_with(s, at, || {
-            (
-                Arc::new(super::commands::CommandCatalogCache::build(
-                    rimz::config::keys::RoomKeymap::default(),
-                )),
-                Arc::new(super::keys::KeysData::from_machine(
-                    &MachineConfig::default(),
-                )),
-            )
+            Arc::new(super::commands::CommandCatalogCache::build(
+                rimz::config::keys::RoomKeymap::default(),
+            ))
         })
     });
     assert!(
@@ -39548,14 +39656,9 @@ fn catalog_loader_waits_for_first_frame_and_shows_loading_after_150ms() {
     driver.start_catalog_if_ready(&mut state, &mut catalog_loader, start, |l, s, at| {
         l.start_with(s, at, move || {
             let _ = gate_rx.recv();
-            (
-                Arc::new(super::commands::CommandCatalogCache::build(
-                    rimz::config::keys::RoomKeymap::default(),
-                )),
-                Arc::new(super::keys::KeysData::from_machine(
-                    &MachineConfig::default(),
-                )),
-            )
+            Arc::new(super::commands::CommandCatalogCache::build(
+                rimz::config::keys::RoomKeymap::default(),
+            ))
         })
     });
     assert!(
@@ -39634,9 +39737,6 @@ fn deferred_catalog_load_with_whitespace_query_skips_destructive_recent_row() {
     let cache = Arc::new(super::commands::CommandCatalogCache::build(
         rimz::config::keys::RoomKeymap::default(),
     ));
-    let keys = Arc::new(super::keys::KeysData::from_machine(
-        &MachineConfig::default(),
-    ));
 
     let mut typed_state = open_palette_state(SeedMode::Commands, None, "rimz-7552");
     typed_state.with_settings(
@@ -39652,7 +39752,7 @@ fn deferred_catalog_load_with_whitespace_query_skips_destructive_recent_row() {
     typed_state.handle_key(KeyCode::Char(' '), KeyModifiers::NONE, 10);
     assert_eq!(typed_state.query, "> ");
     let typed_gen = typed_state.keys_generation();
-    typed_state.finish_catalog_load(Arc::clone(&cache), Arc::clone(&keys), typed_gen);
+    typed_state.finish_catalog_load(Arc::clone(&cache), typed_gen);
     let typed_entries = typed_state.entries();
     assert_eq!(
         typed_entries[0].command_row.as_deref().map(|r| r.danger),
@@ -39680,7 +39780,7 @@ fn deferred_catalog_load_with_whitespace_query_skips_destructive_recent_row() {
     set_state.ensure_commands_loaded(now);
     set_state.set_query("> ".to_owned());
     let set_gen = set_state.keys_generation();
-    set_state.finish_catalog_load(cache, keys, set_gen);
+    set_state.finish_catalog_load(cache, set_gen);
     let set_entries = set_state.entries();
     let set_selected = set_entries
         .get(set_state.selected)
@@ -39749,12 +39849,9 @@ keymap = \"rimz\"
     let mut catalog_loader = CatalogLoader::new();
     catalog_loader.start_with(&mut state, start, move || {
         let _ = gate_rx.recv();
-        let out = (
-            Arc::new(super::commands::CommandCatalogCache::build(
-                old_machine.room_keymap(),
-            )),
-            Arc::new(super::keys::KeysData::from_machine(&old_machine)),
-        );
+        let out = Arc::new(super::commands::CommandCatalogCache::build(
+            old_machine.room_keymap(),
+        ));
         let _ = done_tx.send(());
         out
     });
@@ -40682,9 +40779,6 @@ fn review_m5_p9_late_catalog_and_refresh_preserve_selection_by_identity() {
     let cache = Arc::new(super::commands::CommandCatalogCache::build(
         rimz::config::keys::RoomKeymap::default(),
     ));
-    let keys = Arc::new(super::keys::KeysData::from_machine(
-        &MachineConfig::default(),
-    ));
 
     let make_deferred = || {
         let mut s = open_palette_state(SeedMode::Commands, None, "rimz-7552");
@@ -40707,7 +40801,7 @@ fn review_m5_p9_late_catalog_and_refresh_preserve_selection_by_identity() {
         Some("setting:theme.scheme")
     );
     let gen0 = untouched.keys_generation();
-    untouched.finish_catalog_load(Arc::clone(&cache), Arc::clone(&keys), gen0);
+    untouched.finish_catalog_load(Arc::clone(&cache), gen0);
     assert_eq!(
         selected_id(&untouched).as_deref(),
         Some("recent:stats --window week"),
@@ -40719,7 +40813,7 @@ fn review_m5_p9_late_catalog_and_refresh_preserve_selection_by_identity() {
     let picked = selected_id(&moved_down);
     assert_eq!(picked.as_deref(), Some("setting:theme.style"));
     let gen1 = moved_down.keys_generation();
-    moved_down.finish_catalog_load(Arc::clone(&cache), Arc::clone(&keys), gen1);
+    moved_down.finish_catalog_load(Arc::clone(&cache), gen1);
     assert_eq!(
         selected_id(&moved_down),
         picked,
@@ -40733,7 +40827,7 @@ fn review_m5_p9_late_catalog_and_refresh_preserve_selection_by_identity() {
         Some("setting:theme.scheme")
     );
     let gen2 = acted_row0.keys_generation();
-    acted_row0.finish_catalog_load(Arc::clone(&cache), Arc::clone(&keys), gen2);
+    acted_row0.finish_catalog_load(Arc::clone(&cache), gen2);
     assert_eq!(
         selected_id(&acted_row0).as_deref(),
         Some("setting:theme.scheme"),
@@ -40752,7 +40846,7 @@ fn review_m5_p9_late_catalog_and_refresh_preserve_selection_by_identity() {
         "before catalog arrives, >st must select a SETTINGS row: {before_typed:?}"
     );
     let gen3 = typed.keys_generation();
-    typed.finish_catalog_load(Arc::clone(&cache), Arc::clone(&keys), gen3);
+    typed.finish_catalog_load(Arc::clone(&cache), gen3);
     assert_eq!(
         selected_id(&typed),
         before_typed,
@@ -40825,8 +40919,7 @@ keymap = \"rimz\"
     let old_cache = Arc::new(super::commands::CommandCatalogCache::build(
         old_machine.room_keymap(),
     ));
-    let old_keys = Arc::new(super::keys::KeysData::from_machine(&old_machine));
-    let _ = direct.finish_catalog_load(old_cache, old_keys, stale_gen);
+    let _ = direct.finish_catalog_load(old_cache, stale_gen);
     assert!(
         direct.is_catalog_pending(),
         "stale finish_catalog_load must not rebuild cache synchronously on the UI thread"
