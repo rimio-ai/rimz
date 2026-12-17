@@ -16,7 +16,7 @@ use super::{
 };
 use crate::cli::palette::Mode;
 use crate::cli::palette::actions::{ActionTarget, CardActionsState};
-use crate::cli::palette::command_form::{CommandPickerOption, CommandPickerView};
+use crate::cli::palette::command_form::{CommandPickerOption, CommandPickerView, HeadingNote};
 use crate::cli::palette::commands::{CommandRowData, CommandRowKind};
 use crate::cli::palette::keys::{KeyGroup, KeyRowData, KeyRowKind, native_style_note_lines};
 use crate::cli::palette::launch::{
@@ -1044,6 +1044,8 @@ enum CmdPickerRow<'a> {
     Option(usize, &'a CommandPickerOption),
 }
 
+const WORKTREE_STATE_SLOT_W: usize = 16;
+
 fn render_command_picker_list(
     buf: &mut Buffer,
     area: Rect,
@@ -1056,16 +1058,13 @@ fn render_command_picker_list(
     if viewport_h == 0 || area.width < 4 {
         return;
     }
+    let heading_right = picker.heading_right.as_ref().map(|note| match note {
+        HeadingNote::Faint(text) => (text.as_str(), theme.faint()),
+        HeadingNote::Muted(text) => (text.as_str(), theme.muted()),
+    });
 
     if let Some((placeholder, help)) = &picker.text_prompt {
-        paint_header_row(
-            buf,
-            area,
-            area.y,
-            &picker.heading,
-            picker.heading_right.as_deref().map(|s| (s, theme.faint())),
-            theme,
-        );
+        paint_header_row(buf, area, area.y, &picker.heading, heading_right, theme);
         if viewport_h > 1 {
             let content_w = usize::from(area.width).saturating_sub(4);
             put_truncated(
@@ -1097,14 +1096,7 @@ fn render_command_picker_list(
     }
 
     if let Some((msg, is_alarm)) = &picker.empty_message {
-        paint_header_row(
-            buf,
-            area,
-            area.y,
-            &picker.heading,
-            picker.heading_right.as_deref().map(|s| (s, theme.faint())),
-            theme,
-        );
+        paint_header_row(buf, area, area.y, &picker.heading, heading_right, theme);
         if viewport_h > 1 {
             let style = if *is_alarm {
                 theme.alarm()
@@ -1169,14 +1161,7 @@ fn render_command_picker_list(
         |row| matches!(row, CmdPickerRow::Option(idx, _) if selected_idx == Some(*idx)),
         |buf, area, y, row, is_selected| match row {
             CmdPickerRow::Header => {
-                paint_header_row(
-                    buf,
-                    area,
-                    y,
-                    &picker.heading,
-                    picker.heading_right.as_deref().map(|s| (s, theme.faint())),
-                    theme,
-                );
+                paint_header_row(buf, area, y, &picker.heading, heading_right, theme);
             }
             CmdPickerRow::Option(_, opt) => {
                 if let Some(field_id) = field_id.as_ref() {
@@ -1258,16 +1243,27 @@ fn render_command_picker_list(
                     }
                 } else {
                     let col_w = label_col_w.max(UnicodeWidthStr::width(opt.label.as_str()).min(18));
-                    let show_help = !opt.right.is_empty() && col_w + 4 < row_w;
-                    let left_w = if show_help || (opt.reserve_right_slot && col_w + 4 < row_w) {
-                        col_w
-                    } else {
-                        row_w
-                    };
+                    let has_columns = col_w + 4 < row_w;
+                    let left_w =
+                        if has_columns && (opt.state_slot.is_some() || !opt.right.is_empty()) {
+                            col_w
+                        } else {
+                            row_w
+                        };
                     put_truncated(buf, content_x, y, left_w, &opt.label, primary_style);
-                    if show_help {
-                        let hx = content_x + (col_w + 2) as u16;
-                        let hw = row_w.saturating_sub(col_w + 2);
+                    if !has_columns {
+                        return;
+                    }
+                    let mut hx = content_x + (col_w + 2) as u16;
+                    if let Some(state) = &opt.state_slot {
+                        let slot_w =
+                            UnicodeWidthStr::width(state.as_str()).max(WORKTREE_STATE_SLOT_W);
+                        let room = usize::from(right_x.saturating_sub(hx));
+                        put_truncated(buf, hx, y, slot_w.min(room), state, muted_style);
+                        hx = hx.saturating_add((slot_w + 2) as u16);
+                    }
+                    if !opt.right.is_empty() && hx < right_x {
+                        let hw = usize::from(right_x - hx);
                         put_truncated(buf, hx, y, hw, &opt.right, muted_style);
                     }
                 }

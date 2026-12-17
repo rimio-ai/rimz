@@ -654,7 +654,7 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
     },
     PaletteFixture {
         name: "commands.worktree-picker-loading",
-        sizes: &[FixtureSize::L],
+        sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: false,
         build: build_commands_worktree_picker_loading,
     },

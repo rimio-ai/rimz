@@ -36231,21 +36231,13 @@ fn commands_worktree_picker_computes_room_meta_filters_worktree_backed_and_shows
         .expect("worktree picker pending verdicts")
         .rows;
     assert_eq!(
-        pending_rows
-            .iter()
-            .find(|r| r.value == "feat-landed")
-            .expect("feat-landed row")
-            .right,
-        "@coder",
-        "worktree slot must show room holders immediately while omitting the state word before verdicts arrive"
+        worktree_row_meta(&pending_rows, "feat-landed"),
+        (Some(""), "@coder"),
+        "worktree holders must show immediately beside a blank state slot before verdicts arrive"
     );
     assert_eq!(
-        pending_rows
-            .iter()
-            .find(|r| r.value == "idle-tree")
-            .expect("idle-tree row")
-            .right,
-        "",
+        worktree_row_meta(&pending_rows, "idle-tree"),
+        (Some(""), ""),
         "idle worktree with no room group must stay blank before verdicts arrive"
     );
 
@@ -36270,21 +36262,13 @@ fn commands_worktree_picker_computes_room_meta_filters_worktree_backed_and_shows
     let (_, _, picker_ready) = state.resolve_command_view(&state.entries());
     let ready_rows = picker_ready.expect("worktree picker ready").rows;
     assert_eq!(
-        ready_rows
-            .iter()
-            .find(|r| r.value == "feat-landed")
-            .expect("feat-landed row")
-            .right,
-        "landed · @coder",
-        "worktree right metadata must combine verdict state word with room holders"
+        worktree_row_meta(&ready_rows, "feat-landed"),
+        (Some("landed"), "@coder"),
+        "verdict state word must fill the state slot beside unchanged room holders"
     );
     assert_eq!(
-        ready_rows
-            .iter()
-            .find(|r| r.value == "idle-tree")
-            .expect("idle-tree row")
-            .right,
-        "landed · dirty",
+        worktree_row_meta(&ready_rows, "idle-tree"),
+        (Some("landed · dirty"), ""),
         "idle worktree with no room group must show its verdict state word"
     );
 
@@ -36299,14 +36283,10 @@ fn commands_worktree_picker_computes_room_meta_filters_worktree_backed_and_shows
     );
     state.set_worktree_verdicts(override_verdicts);
     let (_, _, picker_override) = state.resolve_command_view(&state.entries());
-    let override_row = picker_override
-        .expect("worktree picker override")
-        .rows
-        .into_iter()
-        .find(|r| r.value == "feat-landed")
-        .expect("feat-landed row");
+    let override_rows = picker_override.expect("worktree picker override").rows;
     assert_eq!(
-        override_row.right, "unlanded · dirty · @coder",
+        worktree_row_meta(&override_rows, "feat-landed"),
+        (Some("unlanded · dirty"), "@coder"),
         "verdict must override room group landed_glyph"
     );
 
@@ -36330,9 +36310,22 @@ fn commands_worktree_picker_computes_room_meta_filters_worktree_backed_and_shows
     assert!(picker_new_empty.rows[0].is_new_worktree);
     assert_eq!(picker_new_empty.empty_message, None);
     assert_eq!(
-        picker_new_empty.heading_right.as_deref(),
-        Some("no worktrees")
+        picker_new_empty.heading_right,
+        Some(super::command_form::HeadingNote::Faint(
+            "no worktrees".to_owned()
+        ))
     );
+}
+
+fn worktree_row_meta<'a>(
+    rows: &'a [super::command_form::CommandPickerOption],
+    value: &str,
+) -> (Option<&'a str>, &'a str) {
+    let row = rows
+        .iter()
+        .find(|r| r.value == value)
+        .unwrap_or_else(|| panic!("worktree row {value} in {rows:?}"));
+    (row.state_slot.as_deref(), row.right.as_str())
 }
 
 #[test]
@@ -36388,6 +36381,7 @@ fn worktree_picker_verdicts_match_list_words_and_preserve_layout_selection_and_s
             1,
             true,
         ),
+        make_inspected("wt-triple", LandedVerdict::Unlanded, 1, true),
     ];
     for idx in 1..=26 {
         trees.push(make_inspected(
@@ -36398,7 +36392,38 @@ fn worktree_picker_verdicts_match_list_words_and_preserve_layout_selection_and_s
         ));
     }
 
+    let holder_cards = [
+        ("wt-landed", "@lander"),
+        ("wt-external", "@ext"),
+        ("very-long-worktree-name-exceeding-18", "@long"),
+        ("wt-triple", "@tri"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(idx, (tree, label))| {
+        let mut card = closed_test_live_card(
+            &format!("holder-{idx}"),
+            idx as u32 + 1,
+            label,
+            "claude",
+            "idle",
+            "holding",
+        );
+        card.worktree = tree.to_owned();
+        card.lane = Some(tree.to_owned());
+        card
+    })
+    .collect();
+
     let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.refresh_room_at(
+        RoomRoster {
+            cards: holder_cards,
+            groups: Vec::new(),
+        },
+        true,
+        closed_test_now(),
+    );
     state.with_command_keymap(fixture_rimz_keymap(""));
     state.with_command_history(Vec::new());
     assert_eq!(state.take_pending_worktree_verdicts(), None);
@@ -36431,6 +36456,20 @@ fn worktree_picker_verdicts_match_list_words_and_preserve_layout_selection_and_s
 
     let before_top_s = fixtures::render_state_buffer(&mut state, 60, 16, true);
     let before_top_l = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let heading_text = |frame: &ratatui::buffer::Buffer, y: u16, list_w: u16| -> String {
+        let text: String = (0..list_w).map(|x| frame[(x, y)].symbol()).collect();
+        text.trim_end().to_owned()
+    };
+    for (label, frame, heading_y, list_w) in [
+        ("60x16", &before_top_s, 2, 60),
+        ("100x30", &before_top_l, 3, 58),
+    ] {
+        assert!(
+            heading_text(frame, heading_y, list_w).ends_with("reading state…"),
+            "{label} heading must right-align reading state… while verdicts load:\n{}",
+            fixtures::buffer_text(frame)
+        );
+    }
 
     for _ in 0..27 {
         state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
@@ -36502,8 +36541,8 @@ fn worktree_picker_verdicts_match_list_words_and_preserve_layout_selection_and_s
             .find(|r| r.value == entry.managed.marker.name)
             .expect("tree row");
         assert_eq!(
-            row.right,
-            WorktreeStateWord::from_inspected(entry).to_string(),
+            row.state_slot,
+            Some(WorktreeStateWord::from_inspected(entry).to_string()),
             "picker state word must equal worktree list state word for {}",
             entry.managed.marker.name
         );
@@ -36540,6 +36579,64 @@ fn worktree_picker_verdicts_match_list_words_and_preserve_layout_selection_and_s
     }
     let after_top_s = fixtures::render_state_buffer(&mut state, 60, 16, true);
     let after_top_l = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    for (label, frame, heading_y, list_w) in [
+        ("60x16", &after_top_s, 2, 60),
+        ("100x30", &after_top_l, 3, 58),
+    ] {
+        assert!(
+            heading_text(frame, heading_y, list_w) == " NAME for worktree merge",
+            "{label} heading must drop reading state… once verdicts land:\n{}",
+            fixtures::buffer_text(frame)
+        );
+    }
+    let holder_x = |frame: &ratatui::buffer::Buffer, y: u16, list_w: u16| -> Option<u16> {
+        (3..list_w).find(|&x| frame[(x, y)].symbol() == "@")
+    };
+    for (label, before, after, first_row, visible, list_w) in [
+        ("60x16", &before_top_s, &after_top_s, 3u16, 11usize, 60u16),
+        ("100x30", &before_top_l, &after_top_l, 4, 22, 58),
+    ] {
+        let mut before_columns = std::collections::BTreeSet::new();
+        let mut holder_rows = Vec::new();
+        for (idx, tree) in trees.iter().take(visible).enumerate() {
+            let y = first_row + idx as u16;
+            let name = &tree.managed.marker.name;
+            let before_x = holder_x(before, y, list_w);
+            let after_x = holder_x(after, y, list_w);
+            let overflow = unicode_width::UnicodeWidthStr::width(
+                WorktreeStateWord::from_inspected(tree).to_string().as_str(),
+            )
+            .saturating_sub(16) as u16;
+            if let Some(x) = before_x {
+                before_columns.insert(x);
+                holder_rows.push((name.as_str(), overflow));
+            }
+            assert_eq!(
+                after_x,
+                before_x.map(|x| x + overflow),
+                "{name}'s holders must keep their column on arrival unless its state block passes 16 cells at {label}:\nbefore:\n{}\nafter:\n{}",
+                fixtures::buffer_text(before),
+                fixtures::buffer_text(after)
+            );
+        }
+        assert_eq!(
+            holder_rows,
+            vec![
+                ("wt-landed", 0),
+                ("wt-external", 3),
+                ("very-long-worktree-name-exceeding-18", 10),
+                ("wt-triple", 11),
+            ],
+            "every holder row must be on screen at {label}, with 19-, 26- and 27-cell blocks overflowing:\n{}",
+            fixtures::buffer_text(before)
+        );
+        assert_eq!(
+            before_columns.len(),
+            1,
+            "holders must share one column while verdicts load at {label}:\n{}",
+            fixtures::buffer_text(before)
+        );
+    }
     for (label, before, after, list_rows) in [
         (
             "60x16 top (long name)",
@@ -36752,8 +36849,8 @@ fn worktree_verdict_loader_runs_only_for_worktree_picker_and_matches_inspect_own
     );
     let (_, _, early_view) = early.resolve_command_view(&early.entries());
     assert_eq!(
-        early_view.expect("early view").rows[0].right,
-        "landed · dirty",
+        worktree_row_meta(&early_view.expect("early view").rows, "dirty-landed"),
+        (Some("landed · dirty"), ""),
         "verdicts arriving before candidates must still populate rows when candidates land"
     );
 }
@@ -42739,24 +42836,13 @@ fn worktree_picker_keeps_highlighted_tree_and_shows_holders_and_unknown_across_v
     let (mut state, req_id) = open_remove_picker(vec!["api", "docs"]);
     let (_, _, initial_view) = state.resolve_command_view(&state.entries());
     let initial_rows = initial_view.expect("initial worktree picker").rows;
-    assert_eq!(
-        initial_rows
-            .iter()
-            .find(|r| r.value == "api")
-            .expect("api row")
-            .right,
-        "",
-        "unheld tree must omit state word while verdicts are still loading"
-    );
-    assert_eq!(
-        initial_rows
-            .iter()
-            .find(|r| r.value == "docs")
-            .expect("docs row")
-            .right,
-        "",
-        "unheld tree must omit state word while verdicts are still loading"
-    );
+    for value in ["api", "docs"] {
+        assert_eq!(
+            worktree_row_meta(&initial_rows, value),
+            (Some(""), ""),
+            "unheld tree {value} must keep a blank state slot while verdicts are still loading"
+        );
+    }
 
     state.handle_key(KeyCode::Char('d'), KeyModifiers::NONE, 10);
     let (_, _, filtered_before) = state.resolve_command_view(&state.entries());
@@ -42862,8 +42948,8 @@ fn worktree_picker_keeps_highlighted_tree_and_shows_holders_and_unknown_across_v
         "holder handle must be filterable before verdicts arrive"
     );
     assert_eq!(
-        coder_before.selected_row().map(|r| r.right.as_str()),
-        Some("@coder")
+        worktree_row_meta(&coder_before.rows, "beta"),
+        (Some(""), "@coder")
     );
     let mut coder_verdicts = std::collections::BTreeMap::new();
     coder_verdicts.insert(
@@ -42887,8 +42973,8 @@ fn worktree_picker_keeps_highlighted_tree_and_shows_holders_and_unknown_across_v
         Some("beta")
     );
     assert_eq!(
-        coder_after.selected_row().map(|r| r.right.as_str()),
-        Some("landed · @coder")
+        worktree_row_meta(&coder_after.rows, "beta"),
+        (Some("landed"), "@coder")
     );
     coder_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     assert_eq!(coder_state.query, ">worktree remove beta");
@@ -42905,8 +42991,8 @@ fn worktree_picker_keeps_highlighted_tree_and_shows_holders_and_unknown_across_v
         "team holder text must be filterable before verdicts arrive"
     );
     assert_eq!(
-        team_before.selected_row().map(|r| r.right.as_str()),
-        Some("team forge")
+        worktree_row_meta(&team_before.rows, "alpha"),
+        (Some(""), "team forge")
     );
     let mut holder_verdicts = std::collections::BTreeMap::new();
     holder_verdicts.insert(
@@ -42930,8 +43016,8 @@ fn worktree_picker_keeps_highlighted_tree_and_shows_holders_and_unknown_across_v
         Some("alpha")
     );
     assert_eq!(
-        team_after.selected_row().map(|r| r.right.as_str()),
-        Some("landed · team forge")
+        worktree_row_meta(&team_after.rows, "alpha"),
+        (Some("landed"), "team forge")
     );
     holder_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     assert_eq!(holder_state.query, ">worktree remove alpha");
@@ -42955,12 +43041,8 @@ fn worktree_picker_keeps_highlighted_tree_and_shows_holders_and_unknown_across_v
     let (_, _, missing_view) = missing_state.resolve_command_view(&missing_state.entries());
     let missing_rows = missing_view.expect("missing verdict view").rows;
     assert_eq!(
-        missing_rows
-            .iter()
-            .find(|r| r.value == "orphan")
-            .expect("orphan row")
-            .right,
-        "unknown",
+        worktree_row_meta(&missing_rows, "orphan"),
+        (Some("unknown"), ""),
         "tree omitted from a finished verdict pass must show unknown instead of staying blank"
     );
 
@@ -42974,21 +43056,13 @@ fn worktree_picker_keeps_highlighted_tree_and_shows_holders_and_unknown_across_v
     let (_, _, failed_view) = failed_state.resolve_command_view(&failed_state.entries());
     let failed_rows = failed_view.expect("failed verdict view").rows;
     assert_eq!(
-        failed_rows
-            .iter()
-            .find(|r| r.value == "beta")
-            .expect("beta row")
-            .right,
-        "unknown · @coder",
+        worktree_row_meta(&failed_rows, "beta"),
+        (Some("unknown"), "@coder"),
         "failed verdict pass must show unknown alongside holders"
     );
     assert_eq!(
-        failed_rows
-            .iter()
-            .find(|r| r.value == "docs")
-            .expect("docs row")
-            .right,
-        "unknown",
+        worktree_row_meta(&failed_rows, "docs"),
+        (Some("unknown"), ""),
         "failed verdict pass must show unknown for unheld tree"
     );
 
