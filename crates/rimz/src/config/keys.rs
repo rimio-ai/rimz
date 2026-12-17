@@ -461,6 +461,142 @@ pub struct RoomKeymap {
     user_bindings: BTreeSet<(KeyMode, KeyChord)>,
 }
 
+pub(crate) fn room_keymap_label(room_style: RoomStyle, keymap_name: Option<&str>) -> String {
+    match room_style {
+        RoomStyle::Native => "native style".to_owned(),
+        RoomStyle::Rimz => match keymap_name {
+            Some(name) if !name.is_empty() => format!("{name} keymap"),
+            _ => "rimz style".to_owned(),
+        },
+    }
+}
+
+fn push_len_prefixed_str(bytes: &mut Vec<u8>, value: &str) {
+    bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(value.as_bytes());
+}
+
+fn push_direction(bytes: &mut Vec<u8>, direction: KeyDirection) {
+    bytes.push(match direction {
+        KeyDirection::Left => 0,
+        KeyDirection::Right => 1,
+        KeyDirection::Up => 2,
+        KeyDirection::Down => 3,
+    });
+}
+
+fn push_chord(bytes: &mut Vec<u8>, chord: KeyChord) {
+    match chord {
+        KeyChord::Character(key) => {
+            bytes.push(0);
+            bytes.extend_from_slice(&u32::from(key).to_le_bytes());
+        }
+        KeyChord::Alt(key) => {
+            bytes.push(1);
+            bytes.extend_from_slice(&u32::from(key).to_le_bytes());
+        }
+        KeyChord::Ctrl(key) => {
+            bytes.push(2);
+            bytes.extend_from_slice(&u32::from(key).to_le_bytes());
+        }
+        KeyChord::Esc => bytes.push(3),
+        KeyChord::Enter => bytes.push(4),
+        KeyChord::Arrow(direction) => {
+            bytes.push(5);
+            push_direction(bytes, direction);
+        }
+        KeyChord::AltArrow(direction) => {
+            bytes.push(6);
+            push_direction(bytes, direction);
+        }
+        KeyChord::CtrlArrow(direction) => {
+            bytes.push(7);
+            push_direction(bytes, direction);
+        }
+    }
+}
+
+fn push_mode(bytes: &mut Vec<u8>, mode: KeyMode) {
+    bytes.push(match mode {
+        KeyMode::Normal => 0,
+        KeyMode::Prefix => 1,
+        KeyMode::Pane => 2,
+        KeyMode::Tab => 3,
+        KeyMode::Resize => 4,
+        KeyMode::Move => 5,
+    });
+}
+
+fn push_action(bytes: &mut Vec<u8>, action: &KeyAction) {
+    match action {
+        KeyAction::Named(name) => {
+            bytes.push(0);
+            push_len_prefixed_str(bytes, &name.to_string());
+            if let KeyActionName::Command { args, .. } = name {
+                bytes.push(1);
+                bytes.extend_from_slice(&(args.len() as u64).to_le_bytes());
+                for arg in *args {
+                    push_len_prefixed_str(bytes, arg);
+                }
+            } else {
+                bytes.push(0);
+            }
+        }
+        KeyAction::Run { args } => {
+            bytes.push(1);
+            bytes.extend_from_slice(&(args.len() as u64).to_le_bytes());
+            for arg in args {
+                push_len_prefixed_str(bytes, arg);
+            }
+        }
+    }
+}
+
+impl RoomKeymap {
+    pub fn fingerprint(&self) -> String {
+        let mut bytes = Vec::from(&b"room-keymap-v1\0"[..]);
+        match self.style {
+            None => bytes.push(0),
+            Some(RoomKeyStyle { prefix, scrollback }) => {
+                bytes.push(1);
+                push_chord(&mut bytes, prefix);
+                bytes.push(match scrollback {
+                    KeyScrollback::Vi => 0,
+                    KeyScrollback::Native => 1,
+                });
+            }
+        }
+        for (&mode, bindings) in &self.modes {
+            if bindings.is_empty() {
+                continue;
+            }
+            push_mode(&mut bytes, mode);
+            bytes.extend_from_slice(&(bindings.len() as u64).to_le_bytes());
+            for (&chord, action) in bindings {
+                push_chord(&mut bytes, chord);
+                push_action(&mut bytes, action);
+            }
+        }
+        crate::build_id::of_bytes(&bytes)
+    }
+
+    pub fn room_style(&self) -> RoomStyle {
+        if self.style.is_some() {
+            RoomStyle::Rimz
+        } else {
+            RoomStyle::Native
+        }
+    }
+
+    pub fn keymap_name(&self) -> Option<&'static str> {
+        self.keymap_name
+    }
+
+    pub fn label(&self) -> String {
+        room_keymap_label(self.room_style(), self.keymap_name)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RoomKeyStyle {
     pub prefix: KeyChord,

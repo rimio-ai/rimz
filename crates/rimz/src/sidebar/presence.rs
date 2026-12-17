@@ -246,6 +246,19 @@ pub fn ingest_zellij_wake(
         if writer_changed {
             clear_superseded_conflict(runtime, incoming.writer.as_ref())?;
         }
+        if let Some(config_hash) = incoming
+            .writer
+            .as_ref()
+            .and_then(|writer| writer.config.as_deref())
+            && let Err(err) =
+                crate::mux::room_settings::promote_zellij_keys(runtime, config_hash, now_ms)
+        {
+            tracing::debug!(
+                session = %incoming.session_name,
+                error = %err,
+                "promoting applied room keys failed",
+            );
+        }
     }
 
     write_presence_stamp(runtime, MuxName::Zellij, wake.session_name.as_deref());

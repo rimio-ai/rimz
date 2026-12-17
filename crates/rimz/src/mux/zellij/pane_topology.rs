@@ -639,6 +639,7 @@ pub(super) fn clear_birth_presence_state(runtime: &RuntimePaths) -> crate::mux::
     .map_err(super::output_error)?;
     remove_if_present(&pane_topology_cache_path(runtime))?;
     remove_if_present(&presence_desired_path(runtime))?;
+    super::super::room_settings::clear_zellij_keys(runtime).map_err(super::output_error)?;
     Ok(())
 }
 

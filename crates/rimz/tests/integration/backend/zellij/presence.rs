@@ -1923,6 +1923,32 @@ fn rimz_keymap_clears_bindings_and_keeps_modes_per_client() {
     room.backend()
         .converge_presence_plugin_for(&presence)
         .unwrap();
+    let initial_fp = machine.room_keymap().fingerprint();
+    let initial_keys = poll_until(
+        SPAWN_TIMEOUT,
+        || {
+            Ok(rimz::mux::room_settings::applied_keys(
+                &opts.runtime,
+                MuxName::Zellij,
+            ))
+        },
+        |record| {
+            record
+                .as_ref()
+                .is_some_and(|record| record.applied.fingerprint == initial_fp)
+        },
+        "presence plugin echo promotes Zellij applied-keys record to saved fingerprint",
+    )
+    .expect("applied keys record after initial convergence");
+    assert_eq!(
+        initial_keys.applied.room_style,
+        rimz::config::RoomStyle::Rimz
+    );
+    assert_eq!(initial_keys.applied.keymap_name.as_deref(), Some("rimz"));
+    assert_eq!(
+        initial_keys.sent_fingerprint.as_deref(),
+        Some(initial_fp.as_str())
+    );
     first.send(b"\x07\x1bx");
     let key_runs = || {
         poke_lines(&log)
@@ -2078,12 +2104,12 @@ fn rimz_keymap_clears_bindings_and_keeps_modes_per_client() {
     claim.pane_id = Some(first.view().clients[0].pane_id.clone());
     rimz::disk::atomic::write_temp_then_rename_cache(&heartbeat, &claim).unwrap();
     crate::common::room::date_heartbeat_as_live(&heartbeat);
-    std::fs::write(
-        &config_path,
-        "[room]\nstyle='rimz'\n[keys.bind.normal]\n\"Alt+x\"='none'\n\
-         \"Alt+y\"={run='rimz config set sidebar.focus_key Alt+v'}\n",
-    )
-    .unwrap();
+    let reloaded_config = "[room]\nstyle='rimz'\n[keys.bind.normal]\n\"Alt+x\"='none'\n\
+         \"Alt+y\"={run='rimz config set sidebar.focus_key Alt+v'}\n";
+    let reloaded_machine: rimz::config::MachineConfig = toml::from_str(reloaded_config).unwrap();
+    let reloaded_fp = reloaded_machine.room_keymap().fingerprint();
+    assert_ne!(reloaded_fp, initial_fp);
+    std::fs::write(&config_path, reloaded_config).unwrap();
     let fixture = room.command();
     let output = std::process::Command::new(&opts.rimz_bin)
         .scrub_session_env()
@@ -2101,6 +2127,26 @@ fn rimz_keymap_clears_bindings_and_keeps_modes_per_client() {
         "reload failed; stdout: {}; stderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
+    );
+    let reloaded_keys = poll_until(
+        SPAWN_TIMEOUT,
+        || {
+            Ok(rimz::mux::room_settings::applied_keys(
+                &opts.runtime,
+                MuxName::Zellij,
+            ))
+        },
+        |record| {
+            record
+                .as_ref()
+                .is_some_and(|record| record.applied.fingerprint == reloaded_fp)
+        },
+        "reload plugin echo updates Zellij applied-keys record to new fingerprint",
+    )
+    .expect("applied keys record after reload");
+    assert_eq!(
+        reloaded_keys.sent_fingerprint.as_deref(),
+        Some(reloaded_fp.as_str())
     );
     let focus_key = || {
         let config = std::fs::read_to_string(&config_path).map_err(|err| err.to_string())?;

@@ -1240,3 +1240,134 @@ fn concurrent_topology_writers_finish_on_newest_generation() {
         );
     }
 }
+
+#[test]
+fn zellij_wake_promotes_sent_keys_on_matching_config_handles_echo_before_sent_and_skips_redundant_writes()
+ {
+    use std::os::unix::fs::MetadataExt;
+
+    let (_dir, state, runtime) = paths();
+    let cfg_rimz = crate::config::MachineConfig::parse_text(
+        std::path::Path::new("config.toml"),
+        "[room]\nstyle = 'rimz'\n",
+        std::path::Path::new("missing"),
+    )
+    .unwrap();
+    let cfg_tmux = crate::config::MachineConfig::parse_text(
+        std::path::Path::new("config.toml"),
+        "[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n",
+        std::path::Path::new("missing"),
+    )
+    .unwrap();
+    let rimz_map = cfg_rimz.room_keymap();
+    let tmux_map = cfg_tmux.room_keymap();
+
+    let pin =
+        |ms: i64| crate::utils::time::pin_clock(jiff::Timestamp::from_millisecond(ms).unwrap());
+
+    let mut early = wake(ZellijWakeReason::Alive);
+    early.topology = Some(topology(
+        10_000,
+        Some(identified_writer(1, 100, "build-1", "cfg-1")),
+    ));
+    {
+        let _clock = pin(10_000);
+        ingest_zellij_wake(&state, &runtime, &early).unwrap();
+    }
+    assert_eq!(
+        crate::mux::room_settings::applied_keys(&runtime, MuxName::Zellij),
+        None,
+        "echo before sent leaves no applied record"
+    );
+
+    crate::mux::room_settings::record_zellij_keys_sent(&runtime, &rimz_map, "cfg-1").unwrap();
+
+    let mut wrong_cfg = wake(ZellijWakeReason::Alive);
+    wrong_cfg.topology = Some(topology(
+        10_100,
+        Some(identified_writer(1, 100, "build-1", "cfg-other")),
+    ));
+    {
+        let _clock = pin(10_100);
+        ingest_zellij_wake(&state, &runtime, &wrong_cfg).unwrap();
+    }
+    assert_eq!(
+        crate::mux::room_settings::applied_keys(&runtime, MuxName::Zellij),
+        None,
+        "mismatched writer config does not promote sent"
+    );
+
+    let mut matching = wake(ZellijWakeReason::Alive);
+    matching.topology = Some(topology(
+        10_200,
+        Some(identified_writer(1, 100, "build-1", "cfg-1")),
+    ));
+    {
+        let _clock = pin(10_200);
+        ingest_zellij_wake(&state, &runtime, &matching).unwrap();
+    }
+    let promoted = crate::mux::room_settings::applied_keys(&runtime, MuxName::Zellij)
+        .expect("next accepted wake with matching config promotes sent to applied");
+    assert_eq!(promoted.applied.fingerprint, rimz_map.fingerprint());
+    assert_eq!(promoted.applied.keymap_name.as_deref(), Some("rimz"));
+    assert_eq!(promoted.applied.room_style, crate::config::RoomStyle::Rimz);
+    assert_eq!(promoted.applied.applied_at_ms, 10_200);
+    assert_eq!(promoted.sent_fingerprint, Some(rimz_map.fingerprint()));
+
+    let keys_path = runtime.lane_path("applied-keys.json");
+    let held_open = std::fs::File::open(&keys_path).unwrap();
+    let before_meta = held_open.metadata().unwrap();
+
+    let mut repeat = wake(ZellijWakeReason::Alive);
+    repeat.topology = Some(topology(
+        10_500,
+        Some(identified_writer(1, 100, "build-1", "cfg-1")),
+    ));
+    {
+        let _clock = pin(10_500);
+        ingest_zellij_wake(&state, &runtime, &repeat).unwrap();
+    }
+    let after_meta = std::fs::metadata(&keys_path).unwrap();
+    assert_eq!(
+        (before_meta.dev(), before_meta.ino()),
+        (after_meta.dev(), after_meta.ino()),
+        "already-applied wake must not rewrite applied-keys.json"
+    );
+    assert_eq!(
+        crate::mux::room_settings::applied_keys(&runtime, MuxName::Zellij)
+            .unwrap()
+            .applied
+            .applied_at_ms,
+        10_200
+    );
+    drop(held_open);
+
+    crate::mux::room_settings::record_zellij_keys_sent(&runtime, &tmux_map, "cfg-2").unwrap();
+    let mut old_writer = wake(ZellijWakeReason::Alive);
+    old_writer.topology = Some(topology(
+        10_600,
+        Some(identified_writer(1, 100, "build-1", "cfg-1")),
+    ));
+    {
+        let _clock = pin(10_600);
+        ingest_zellij_wake(&state, &runtime, &old_writer).unwrap();
+    }
+    let still_old = crate::mux::room_settings::applied_keys(&runtime, MuxName::Zellij).unwrap();
+    assert_eq!(still_old.applied.fingerprint, rimz_map.fingerprint());
+    assert_eq!(still_old.sent_fingerprint, Some(tmux_map.fingerprint()));
+
+    let mut new_writer = wake(ZellijWakeReason::Alive);
+    new_writer.topology = Some(topology(
+        10_700,
+        Some(identified_writer(2, 200, "build-1", "cfg-2")),
+    ));
+    {
+        let _clock = pin(10_700);
+        ingest_zellij_wake(&state, &runtime, &new_writer).unwrap();
+    }
+    let updated = crate::mux::room_settings::applied_keys(&runtime, MuxName::Zellij).unwrap();
+    assert_eq!(updated.applied.fingerprint, tmux_map.fingerprint());
+    assert_eq!(updated.applied.keymap_name.as_deref(), Some("tmux"));
+    assert_eq!(updated.applied.applied_at_ms, 10_700);
+    assert_eq!(updated.sent_fingerprint, Some(tmux_map.fingerprint()));
+}

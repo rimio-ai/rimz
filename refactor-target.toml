@@ -219,7 +219,7 @@ upward-dependencies = [
     "harness::workflow_script",
     "store::message",
 ]
-surface-budget = 458
+surface-budget = 463
 
 [[module]]
 path = "crates/rimz/src/daemon_content.rs"
@@ -245,7 +245,7 @@ allowed-dependencies = [
     "sock",
     "utils",
 ]
-surface-budget = 372
+surface-budget = 374
 
 [[module]]
 path = "crates/rimz/src/packs"
@@ -307,7 +307,7 @@ surface-budget = 95
 
 [[module]]
 path = "crates/rimz/src/mux"
-surface-budget = 330
+surface-budget = 336
 
 [[module]]
 path = "crates/rimz/src/mux/zellij"

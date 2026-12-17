@@ -1,13 +1,87 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::{
-    MachineConfig, MultiplexerConfig, MuxConfig, RoomConfig, TmuxConfig, ZellijConfig,
+    MachineConfig, MultiplexerConfig, MuxConfig, RoomConfig, RoomStyle, TmuxConfig, ZellijConfig,
+    keys::RoomKeymap,
 };
 use crate::disk::{atomic, lock::WorkspaceLock, paths::RuntimePaths};
 use crate::ids::MuxName;
+
+const KEYS_RECORD_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct AppliedKeymap {
+    pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keymap_name: Option<String>,
+    pub room_style: RoomStyle,
+    pub applied_at_ms: u64,
+}
+
+impl AppliedKeymap {
+    fn from_keymap(keymap: &RoomKeymap, applied_at_ms: u64) -> Self {
+        Self {
+            fingerprint: keymap.fingerprint(),
+            keymap_name: keymap.keymap_name().map(str::to_owned),
+            room_style: keymap.room_style(),
+            applied_at_ms,
+        }
+    }
+
+    pub fn label(&self) -> String {
+        crate::config::keys::room_keymap_label(self.room_style, self.keymap_name.as_deref())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomKeysRecord {
+    pub applied: AppliedKeymap,
+    pub sent_fingerprint: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct SentKeymap {
+    pub(super) fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) keymap_name: Option<String>,
+    pub(super) room_style: RoomStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) plugin_config: Option<String>,
+}
+
+impl SentKeymap {
+    fn from_keymap(keymap: &RoomKeymap, plugin_config: Option<String>) -> Self {
+        Self {
+            fingerprint: keymap.fingerprint(),
+            keymap_name: keymap.keymap_name().map(str::to_owned),
+            room_style: keymap.room_style(),
+            plugin_config,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct KeysRecordFile {
+    version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) applied: Option<AppliedKeymap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sent: Option<SentKeymap>,
+}
+
+impl Default for KeysRecordFile {
+    fn default() -> Self {
+        Self {
+            version: KEYS_RECORD_VERSION,
+            applied: None,
+            sent: None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppliesWhen {
@@ -266,6 +340,162 @@ pub(crate) fn pending(
     mux: MuxName,
 ) -> PendingSettings {
     diff(read(runtime).as_ref(), config, mux)
+}
+
+fn keys_paths(runtime: &RuntimePaths, mux: MuxName) -> (PathBuf, PathBuf) {
+    match mux {
+        MuxName::Tmux => (runtime.tmux_keys_path(), runtime.tmux_keys_lock()),
+        MuxName::Zellij => (
+            runtime.lane_path("applied-keys.json"),
+            runtime.lock_path("applied-keys.lock"),
+        ),
+    }
+}
+
+pub(super) fn read_keys_file(path: &std::path::Path) -> Option<KeysRecordFile> {
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice::<KeysRecordFile>(&bytes)
+        .ok()
+        .filter(|record| record.version == KEYS_RECORD_VERSION)
+}
+
+fn update_keys_file(
+    runtime: &RuntimePaths,
+    mux: MuxName,
+    change: impl FnOnce(&mut KeysRecordFile) -> bool,
+) -> Result<bool, SettingsWriteErr> {
+    let (path, lock) = keys_paths(runtime, mux);
+    let _lock = WorkspaceLock::acquire(&lock)?;
+    let mut record = read_keys_file(&path).unwrap_or_default();
+    if change(&mut record) {
+        atomic::write_temp_then_rename_cache(&path, &record)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn zellij_promotion(
+    record: &KeysRecordFile,
+    plugin_config: &str,
+    applied_at_ms: u64,
+) -> Option<AppliedKeymap> {
+    let sent = record
+        .sent
+        .as_ref()
+        .filter(|sent| sent.plugin_config.as_deref() == Some(plugin_config))?;
+    if record.applied.as_ref().is_some_and(|applied| {
+        applied.fingerprint == sent.fingerprint
+            && applied.keymap_name == sent.keymap_name
+            && applied.room_style == sent.room_style
+    }) {
+        return None;
+    }
+    Some(AppliedKeymap {
+        fingerprint: sent.fingerprint.clone(),
+        keymap_name: sent.keymap_name.clone(),
+        room_style: sent.room_style,
+        applied_at_ms,
+    })
+}
+
+pub fn applied_keys(runtime: &RuntimePaths, mux: MuxName) -> Option<RoomKeysRecord> {
+    let (path, _) = keys_paths(runtime, mux);
+    let file = read_keys_file(&path)?;
+    Some(RoomKeysRecord {
+        applied: file.applied?,
+        sent_fingerprint: file.sent.map(|sent| sent.fingerprint),
+    })
+}
+
+fn record_keys_sent(
+    runtime: &RuntimePaths,
+    mux: MuxName,
+    keymap: &RoomKeymap,
+    plugin_config: Option<String>,
+) -> Result<(), SettingsWriteErr> {
+    let next = SentKeymap::from_keymap(keymap, plugin_config);
+    update_keys_file(runtime, mux, |record| {
+        if record.sent.as_ref() == Some(&next) {
+            return false;
+        }
+        record.sent = Some(next);
+        true
+    })
+    .map(|_| ())
+}
+
+pub(super) fn apply_tmux_keys<T, E>(
+    runtime: &RuntimePaths,
+    keymap: &RoomKeymap,
+    apply: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    if let Err(err) = record_keys_sent(runtime, MuxName::Tmux, keymap, None) {
+        tracing::debug!(error = %err, "recording sent room keymap failed");
+    }
+    let result = apply();
+    if result.is_ok()
+        && let Err(err) = update_keys_file(runtime, MuxName::Tmux, |record| {
+            record.sent = Some(SentKeymap::from_keymap(keymap, None));
+            record.applied = Some(AppliedKeymap::from_keymap(
+                keymap,
+                crate::utils::time::unix_now_ms(),
+            ));
+            true
+        })
+    {
+        tracing::debug!(error = %err, "recording applied room keymap failed");
+    }
+    result
+}
+
+pub(crate) fn record_zellij_keys_sent(
+    runtime: &RuntimePaths,
+    keymap: &RoomKeymap,
+    plugin_config: &str,
+) -> Result<(), SettingsWriteErr> {
+    record_keys_sent(
+        runtime,
+        MuxName::Zellij,
+        keymap,
+        Some(plugin_config.to_owned()),
+    )
+}
+
+pub(crate) fn promote_zellij_keys(
+    runtime: &RuntimePaths,
+    plugin_config: &str,
+    applied_at_ms: u64,
+) -> Result<bool, SettingsWriteErr> {
+    let (path, lock) = keys_paths(runtime, MuxName::Zellij);
+    if read_keys_file(&path)
+        .and_then(|record| zellij_promotion(&record, plugin_config, applied_at_ms))
+        .is_none()
+    {
+        return Ok(false);
+    }
+    let _lock = WorkspaceLock::acquire(&lock)?;
+    let Some(mut record) = read_keys_file(&path) else {
+        return Ok(false);
+    };
+    let Some(applied) = zellij_promotion(&record, plugin_config, applied_at_ms) else {
+        return Ok(false);
+    };
+    record.applied = Some(applied);
+    atomic::write_temp_then_rename_cache(&path, &record)?;
+    Ok(true)
+}
+
+pub(super) fn clear_zellij_keys(runtime: &RuntimePaths) -> Result<(), SettingsWriteErr> {
+    let (path, lock) = keys_paths(runtime, MuxName::Zellij);
+    let _lock = WorkspaceLock::acquire(&lock)?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(SettingsWriteErr::Atomic(atomic::AtomicErr::Io {
+            path,
+            source,
+        })),
+    }
 }
 
 #[cfg(test)]

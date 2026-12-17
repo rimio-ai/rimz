@@ -622,6 +622,7 @@ impl RoomContext {
     fn register_room_keys(&self) {
         crate::mux::register_room_keys(
             self.backend.as_ref(),
+            &self.runtime,
             &self.machine_config,
             &crate::proc::rimz_exe(),
         );

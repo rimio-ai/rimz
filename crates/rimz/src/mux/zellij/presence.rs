@@ -203,6 +203,43 @@ fn writer_matches(writer: &TopologyWriter, build: &str, config: &str) -> bool {
     writer.build.as_deref() == Some(build) && writer.config.as_deref() == Some(config)
 }
 
+fn record_zellij_keys(
+    runtime: &paths::RuntimePaths,
+    session_name: &str,
+    keymap: &crate::config::keys::RoomKeymap,
+    config_hash: &str,
+    writer_current: bool,
+) {
+    if let Err(err) =
+        super::super::room_settings::record_zellij_keys_sent(runtime, keymap, config_hash)
+    {
+        tracing::debug!(
+            session = %session_name,
+            error = %err,
+            "recording sent room keymap failed",
+        );
+    }
+    let now_ms = unix_now_ms();
+    let should_promote = writer_current
+        || current_presence_writer(
+            read_pane_topology_cache(runtime, session_name).as_ref(),
+            now_ms,
+            presence_plugin_build(),
+            config_hash,
+        )
+        .is_some();
+    if should_promote
+        && let Err(err) =
+            super::super::room_settings::promote_zellij_keys(runtime, config_hash, now_ms)
+    {
+        tracing::debug!(
+            session = %session_name,
+            error = %err,
+            "promoting applied room keymap failed",
+        );
+    }
+}
+
 fn restore_presence_desired(
     runtime: Option<&paths::RuntimePaths>,
     session_name: &str,
@@ -281,7 +318,17 @@ impl ZellijBackend {
                     presence_plugin_build(),
                     &identity.config_hash,
                 )
-                .map(|writer| self.cleanup_current_presence_plugin_for(opts, writer))
+                .map(|writer| {
+                    let outcome = self.cleanup_current_presence_plugin_for(opts, writer)?;
+                    record_zellij_keys(
+                        &runtime,
+                        &opts.session_name,
+                        &opts.keymap,
+                        &identity.config_hash,
+                        true,
+                    );
+                    Ok(outcome)
+                })
                 .transpose()
             });
         match current {
@@ -356,6 +403,13 @@ impl ZellijBackend {
                 {
                     tracing::debug!(error = %err, "recording live room settings failed");
                 }
+                record_zellij_keys(
+                    &runtime,
+                    &opts.session_name,
+                    &opts.keymap,
+                    config_hash,
+                    false,
+                );
                 if let Err(err) = write_presence_desired(&runtime, &desired) {
                     tracing::debug!(
                         session = %opts.session_name,
