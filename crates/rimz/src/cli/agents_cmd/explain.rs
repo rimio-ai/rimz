@@ -2088,6 +2088,17 @@ fn format_fact_key(fact: &rimz::harness::middleware::FactKey) -> String {
             key,
             per: Some(per),
         } => format!("ctx.count({key:?}, per={per:?})"),
+        FactKey::Data { name, error } => {
+            let access = if name.contains('-') {
+                format!("ctx.data[{name:?}]")
+            } else {
+                format!("ctx.data.{name}")
+            };
+            match error {
+                Some(error) => format!("{access} (error: {error})"),
+                None => access,
+            }
+        }
     }
 }
 
@@ -2409,7 +2420,7 @@ mod tests {
     }
 
     #[test]
-    fn format_fact_key_and_middleware_trace_render_count_facts() {
+    fn format_fact_key_and_middleware_trace_render_count_and_data_facts() {
         use rimz::harness::middleware::{EvalTrace, FactKey, TraceOutcome};
         use std::path::PathBuf;
 
@@ -2439,6 +2450,20 @@ mod tests {
             }),
             r#"ctx.count("heavy", per="1h")"#
         );
+        assert_eq!(
+            format_fact_key(&FactKey::Data {
+                name: "billing".to_owned(),
+                error: None,
+            }),
+            "ctx.data.billing"
+        );
+        assert_eq!(
+            format_fact_key(&FactKey::Data {
+                name: "foo-bar".to_owned(),
+                error: Some("not refreshed yet".to_owned()),
+            }),
+            r#"ctx.data["foo-bar"] (error: not refreshed yet)"#
+        );
 
         let trace = EvalTrace {
             chain: Vec::new(),
@@ -2460,6 +2485,10 @@ mod tests {
                     key: "heavy".to_owned(),
                     per: Some("1h".to_owned()),
                 },
+                FactKey::Data {
+                    name: "billing".to_owned(),
+                    error: Some("exited with status 3".to_owned()),
+                },
             ],
         };
         let mut out = Vec::new();
@@ -2467,7 +2496,7 @@ mod tests {
         let rendered = String::from_utf8(out).unwrap();
         assert!(
             rendered.contains(
-                "  facts:\n    ctx.machine\n    ctx.count(\"heavy\")\n    ctx.count(\"heavy\", per=\"1h\")\n"
+                "  facts:\n    ctx.machine\n    ctx.count(\"heavy\")\n    ctx.count(\"heavy\", per=\"1h\")\n    ctx.data.billing (error: exited with status 3)\n"
             ),
             "unexpected middleware trace render:\n{rendered}"
         );

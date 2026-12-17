@@ -138,6 +138,117 @@ fn refresh_prints_one_line_per_source_and_fails_when_a_refresh_fails() {
 }
 
 #[test]
+fn explain_reads_refreshed_sources_and_context_overrides_without_running_a_command() {
+    let env = Env::new();
+    let count = env.home_root.join("runs");
+    let count_arg = toml::Value::from(count.to_string_lossy().into_owned());
+    std::fs::create_dir_all(env.rimz_home().join("middleware")).unwrap();
+    std::fs::write(
+        env.rimz_home().join("middleware/route.js"),
+        r#"
+        export default function (req, ctx, next) {
+            const seats = ctx.data.seats;
+            const deploys = ctx.data["deploy-log"];
+            log(`seats=${JSON.stringify(seats.value)} deploys=${deploys.error}`);
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+    write_config(
+        &env,
+        &format!(
+            concat!(
+                "[agents]\nisolation = \"host\"\n",
+                "[middleware]\nlaunch = [\"route\"]\n",
+                "[middleware.data.seats]\n",
+                "command = [\"sh\", \"-c\", \"echo run >> \\\"$1\\\"; printf '{{\\\"free\\\": 2}}'\", \"sh\", {count}]\n",
+                "[middleware.data.deploy-log]\n",
+                "command = [\"sh\", \"-c\", \"echo run >> \\\"$1\\\"; exit 4\", \"sh\", {count}]\n",
+            ),
+            count = count_arg
+        ),
+    );
+    let refresh = text(&env.rimz().args(["middleware", "refresh"]).output().unwrap());
+    assert_eq!(refresh.0, Some(1), "{refresh:?}");
+    assert_eq!(runs(&count), 2, "{refresh:?}");
+
+    let human = text(
+        &env.rimz()
+            .args(["agents", "explain", "claude"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(human.0, Some(0), "{human:?}");
+    assert!(
+        human.1.contains(
+            "  facts:\n    ctx.data.seats\n    ctx.data[\"deploy-log\"] (error: exited with status 4)\n"
+        ),
+        "{}",
+        human.1
+    );
+
+    let explain_json = |context: Option<&str>| {
+        let mut command = env.rimz();
+        command.args(["agents", "explain", "claude", "--json"]);
+        if let Some(context) = context {
+            command.args(["--context", context]);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{:?}", text(&output));
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let live = explain_json(None);
+    assert_eq!(
+        live["middleware"]["facts"],
+        json!([
+            { "kind": "data", "name": "seats" },
+            { "kind": "data", "name": "deploy-log", "error": "exited with status 4" },
+        ])
+    );
+    assert_eq!(
+        live["middleware"]["logs"][0]["message"],
+        json!("seats={\"free\":2} deploys=exited with status 4")
+    );
+
+    let overridden = explain_json(Some(
+        r#"{"data": {"seats": {"value": {"free": 0}}, "deploy-log": {"value": [], "readAt": "2026-12-17T00:00:00Z"}}}"#,
+    ));
+    assert_eq!(
+        overridden["middleware"]["facts"],
+        json!([
+            { "kind": "data", "name": "seats" },
+            { "kind": "data", "name": "deploy-log" },
+        ])
+    );
+    assert_eq!(
+        overridden["middleware"]["logs"][0]["message"],
+        json!("seats={\"free\":0} deploys=null")
+    );
+
+    let refused = text(
+        &env.rimz()
+            .args([
+                "agents",
+                "explain",
+                "claude",
+                "--context",
+                r#"{"data": {"seats": {"stale": true}}}"#,
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(refused.0, Some(2), "{refused:?}");
+    assert!(
+        refused.2.contains(
+            "unknown field `stale` in context data `seats`; valid fields are: value, readAt, ageMs, error"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(runs(&count), 2, "explain never runs a source's command");
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn loop_tick_starts_a_refresh_it_does_not_wait_for_and_none_without_a_run_host() {
     let mut seen = Vec::new();

@@ -517,15 +517,15 @@
   defineProperty(globalThis, 'log', hidden(log))
   defineProperty(globalThis, 'attempt', hidden(attempt))
 
-  const installLazyProperty = (target, propName) => {
+  const installLazyProperty = (target, propName, enumerable, read) => {
     let loaded = false
     let cached
     defineProperty(target, propName, {
-      enumerable: false,
+      enumerable,
       configurable: false,
       get() {
         if (loaded) return cached
-        const res = host.readProperty(propName)
+        const res = read(propName)
         if (res.status === 'fault') {
           if (res.needsStack) {
             host.attachFaultStack((new NativeError()).stack || '')
@@ -537,6 +537,20 @@
         loaded = true
         return cached
       },
+    })
+  }
+
+  const installDataObject = (target, names) => {
+    const data = createObject(null)
+    for (let i = 0; i < names.length; i++) {
+      installLazyProperty(data, names[i], true, host.readData)
+    }
+    freeze(data)
+    defineProperty(target, 'data', {
+      value: data,
+      enumerable: false,
+      writable: false,
+      configurable: false,
     })
   }
 
@@ -671,11 +685,12 @@
     })
   }
 
-  const runChain = (middlewares, initialReq, rawCtx, lazyProps) => {
+  const runChain = (middlewares, initialReq, rawCtx, lazyProps, dataSources) => {
     if (rawCtx !== null && typeof rawCtx === 'object') {
       for (let i = 0; i < lazyProps.length; i++) {
-        installLazyProperty(rawCtx, lazyProps[i])
+        installLazyProperty(rawCtx, lazyProps[i], false, host.readProperty)
       }
+      installDataObject(rawCtx, dataSources)
       installReadingHelper(rawCtx)
       installCountHelper(rawCtx)
     }

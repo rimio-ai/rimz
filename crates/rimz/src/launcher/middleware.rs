@@ -23,6 +23,7 @@ use crate::harness::middleware::{
     MiddlewareChange, PlanFields, PlanPass, PlanPassReason, PlanReadiness, PlanUnavailableReason,
     PlanUnknownReason, RejectOutcome, RequestField, ResolvedPlan, changed_fields,
 };
+use crate::harness::middleware_data::DataRead;
 use crate::harness::seat::SeatRequest;
 
 mod log;
@@ -363,6 +364,7 @@ pub(super) struct AttemptFactMemo {
     label_census: Option<crate::harness::throttle::LabelCensus>,
     launch_starts: Option<crate::harness::throttle::LaunchStarts>,
     accepted_labels: BTreeMap<String, usize>,
+    data: BTreeMap<String, DataRead>,
 }
 
 impl AttemptFactMemo {
@@ -779,11 +781,57 @@ impl<'a> LaunchFactReader<'a> {
             },
         ))
     }
+
+    fn read_data(&mut self, name: &str) -> std::result::Result<(FactKey, Value), String> {
+        if let Some(given) = self
+            .overrides
+            .and_then(|overrides| overrides.data.get(name))
+        {
+            return Ok(data_reply(name, &given.resolve(self.now)));
+        }
+        if let Some(read) = self.memo.borrow().data.get(name) {
+            return Ok(data_reply(name, read));
+        }
+        let source = self
+            .scope
+            .machine
+            .middleware
+            .data
+            .get(name)
+            .ok_or_else(|| format!("unknown data source `{name}`"))?;
+        let read = crate::harness::middleware_data::read(name, source, self.now);
+        let reply = data_reply(name, &read);
+        self.memo.borrow_mut().data.insert(name.to_owned(), read);
+        Ok(reply)
+    }
+}
+
+fn data_reply(name: &str, read: &DataRead) -> (FactKey, Value) {
+    (
+        FactKey::Data {
+            name: name.to_owned(),
+            error: read.error.clone(),
+        },
+        json!({
+            "value": read.value,
+            "readAt": read.read_at.map(|at| at.to_string()),
+            "ageMs": read.age_ms,
+            "error": read.error,
+        }),
+    )
 }
 
 impl FactReader for LaunchFactReader<'_> {
     fn properties(&self) -> &'static [&'static str] {
         PROPERTY_FACTS
+    }
+
+    fn data_sources(&self) -> Vec<String> {
+        let mut names: BTreeSet<&String> = self.scope.machine.middleware.data.keys().collect();
+        if let Some(overrides) = self.overrides {
+            names.extend(overrides.data.keys());
+        }
+        names.into_iter().cloned().collect()
     }
 
     fn read(&mut self, fact: &FactKey) -> std::result::Result<(FactKey, Value), String> {
@@ -820,6 +868,7 @@ impl FactReader for LaunchFactReader<'_> {
                     Value::from(count.total()),
                 ))
             }
+            FactKey::Data { name, .. } => self.read_data(name),
         }
     }
 
@@ -874,8 +923,88 @@ impl FactReader for LaunchFactReader<'_> {
 
 const VALID_CONTEXT_KEYS: &[&str] = &[
     "origin", "loop", "workflow", "caller", "launch", "seat", "now", "accounts", "agents",
-    "machine", "reading", "counts", "starts",
+    "machine", "reading", "counts", "starts", "data",
 ];
+
+const DATA_OVERRIDE_FIELDS: &[&str] = &["value", "readAt", "ageMs", "error"];
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct DataOverride {
+    value: Option<Value>,
+    read_at: Option<jiff::Timestamp>,
+    age_ms: Option<u64>,
+    error: Option<String>,
+}
+
+impl DataOverride {
+    fn parse(name: &str, raw: &Value) -> std::result::Result<Self, String> {
+        let fields = raw.as_object().ok_or_else(|| {
+            format!(
+                "context data `{name}` must be an object with fields {}",
+                DATA_OVERRIDE_FIELDS.join(", ")
+            )
+        })?;
+        let mut parsed = Self::default();
+        for (field, value) in fields {
+            match (field.as_str(), value) {
+                (known, Value::Null) if DATA_OVERRIDE_FIELDS.contains(&known) => {}
+                ("value", value) => parsed.value = Some(value.clone()),
+                ("readAt", value) => {
+                    let read_at = value
+                        .as_str()
+                        .and_then(|text| text.parse::<jiff::Timestamp>().ok())
+                        .ok_or_else(|| {
+                            format!(
+                                "context data `{name}` field `readAt` must be an RFC 3339 timestamp string"
+                            )
+                        })?;
+                    parsed.read_at = Some(read_at);
+                }
+                ("ageMs", value) => {
+                    let age_ms = value.as_u64().ok_or_else(|| {
+                        format!(
+                            "context data `{name}` field `ageMs` must be a non-negative integer"
+                        )
+                    })?;
+                    parsed.age_ms = Some(age_ms);
+                }
+                ("error", value) => {
+                    let error = value.as_str().ok_or_else(|| {
+                        format!("context data `{name}` field `error` must be a string")
+                    })?;
+                    parsed.error = Some(error.to_owned());
+                }
+                _ => {
+                    return Err(format!(
+                        "unknown field `{field}` in context data `{name}`; valid fields are: {}",
+                        DATA_OVERRIDE_FIELDS.join(", ")
+                    ));
+                }
+            }
+        }
+        Ok(parsed)
+    }
+
+    fn resolve(&self, now: jiff::Timestamp) -> DataRead {
+        let read_at = self.read_at.or_else(|| match self.age_ms {
+            Some(age) => i64::try_from(age)
+                .ok()
+                .and_then(|ms| now.checked_sub(jiff::SignedDuration::from_millis(ms)).ok()),
+            None => self.value.is_some().then_some(now),
+        });
+        DataRead {
+            value: self.value.clone(),
+            age_ms: self.age_ms.or_else(|| {
+                read_at.map(|read_at| {
+                    u64::try_from(now.duration_since(read_at).as_millis()).unwrap_or(0)
+                })
+            }),
+            read_at,
+            last_attempt_at: None,
+            error: self.error.clone(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ReadingOverride {
@@ -890,6 +1019,7 @@ pub(super) struct ContextOverride {
     readings: BTreeMap<String, ReadingOverride>,
     counts: BTreeMap<String, usize>,
     starts: BTreeMap<String, BTreeMap<crate::harness::middleware::LimitWindow, usize>>,
+    data: BTreeMap<String, DataOverride>,
     now: Option<jiff::Timestamp>,
 }
 
@@ -900,6 +1030,7 @@ impl ContextOverride {
         let mut readings = BTreeMap::new();
         let mut counts = BTreeMap::new();
         let mut starts = BTreeMap::new();
+        let mut data = BTreeMap::new();
         let mut now = None;
         for (key, value) in map {
             if !VALID_CONTEXT_KEYS.contains(&key.as_str()) {
@@ -1028,6 +1159,16 @@ impl ContextOverride {
                         starts.insert(raw_key.clone(), parsed_windows);
                     }
                 }
+                "data" => {
+                    let obj = value
+                        .as_object()
+                        .ok_or_else(|| "context `data` must be a JSON object".to_owned())?;
+                    for (name, raw) in obj {
+                        MiddlewareConfig::validate_data_name(name)
+                            .map_err(|rule| format!("context data source name `{name}` {rule}"))?;
+                        data.insert(name.clone(), DataOverride::parse(name, raw)?);
+                    }
+                }
                 name if PROPERTY_FACTS.contains(&name) => {
                     properties.insert(key.clone(), value.clone());
                 }
@@ -1042,6 +1183,7 @@ impl ContextOverride {
             readings,
             counts,
             starts,
+            data,
             now,
         })
     }

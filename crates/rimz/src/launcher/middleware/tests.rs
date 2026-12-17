@@ -2208,9 +2208,14 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
             .unwrap();
 
             let work_home = install_claude_home(&env.home, "claude-work");
-            let config_toml = format!(
+            let mut config_toml = format!(
                 "[accounts.claude.work]\nhome = {work_home:?}\nhistory = \"standalone\"\nbudget = \"25/day\"\n[accounts.use]\nclaude = \"work\"\n",
             );
+            for source in ["billing", "broken", "corrupt", "never"] {
+                config_toml.push_str(&format!(
+                    "[middleware.data.{source}]\ncommand = [\"gh\", \"api\", \"{source}\"]\n"
+                ));
+            }
             let config_path = env.rimz_home.join("config.toml");
             std::fs::write(&config_path, &config_toml).unwrap();
             let machine =
@@ -2433,6 +2438,38 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
             )
             .unwrap();
 
+            let data_dir = env.rimz_home.join("cache/middleware-data");
+            std::fs::create_dir_all(&data_dir).unwrap();
+            for (source, read_at, value, error) in [
+                (
+                    "billing",
+                    now - jiff::SignedDuration::from_secs(30),
+                    json!({ "seats": 3 }),
+                    None,
+                ),
+                (
+                    "broken",
+                    now - jiff::SignedDuration::from_hours(2),
+                    json!(["v1"]),
+                    Some("exited with status 3"),
+                ),
+            ] {
+                std::fs::write(
+                    data_dir.join(format!("{source}.json")),
+                    serde_json::to_vec(&json!({
+                        "v": 1,
+                        "command": ["gh", "api", source],
+                        "value": value,
+                        "read_at": read_at.to_string(),
+                        "last_attempt_at": now.to_string(),
+                        "error": error,
+                    }))
+                    .unwrap(),
+                )
+                .unwrap();
+            }
+            std::fs::write(data_dir.join("corrupt.json"), b"{not json").unwrap();
+
             std::fs::write(
                 mw_dir.join("read_all.js"),
                 r#"
@@ -2473,6 +2510,25 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
                     if (ctx.count("heavy") !== 2) throw new Error("bad count(heavy): " + ctx.count("heavy"));
                     if (ctx.count("dead-only") !== 0) throw new Error("dead-only reservation must not count");
                     if (ctx.count("absent") !== 0) throw new Error("absent label must read 0");
+                    if (Object.keys(ctx.data).join(",") !== "billing,broken,corrupt,never") {
+                        throw new Error("unexpected ctx.data keys: " + Object.keys(ctx.data));
+                    }
+                    const billing = ctx.data.billing;
+                    if (billing.value.seats !== 3 || billing.ageMs !== 30000 || billing.error !== null) {
+                        throw new Error("unexpected ctx.data.billing: " + JSON.stringify(billing));
+                    }
+                    const broken = ctx.data.broken;
+                    if (broken.value[0] !== "v1" || broken.ageMs !== 7200000 || broken.error !== "exited with status 3") {
+                        throw new Error("unexpected ctx.data.broken: " + JSON.stringify(broken));
+                    }
+                    const corrupt = ctx.data.corrupt;
+                    if (corrupt.value !== null || corrupt.readAt !== null || !corrupt.error.startsWith("cache unreadable: ")) {
+                        throw new Error("unexpected ctx.data.corrupt: " + JSON.stringify(corrupt));
+                    }
+                    const never = ctx.data.never;
+                    if (never.value !== null || never.ageMs !== null || never.error !== "not refreshed yet") {
+                        throw new Error("unexpected ctx.data.never: " + JSON.stringify(never));
+                    }
                     return next(req);
                 }
                 "#,
@@ -3186,6 +3242,269 @@ fn context_override_parse_validates_keys_now_and_readings() {
 }
 
 #[test]
+fn context_override_parses_data_sources_and_refuses_bad_names_shapes_and_fields() {
+    let parse_obj = |raw: &str| {
+        let map: serde_json::Map<String, Value> = serde_json::from_str(raw).unwrap();
+        ContextOverride::parse(&map)
+    };
+
+    let unknown = parse_obj(r#"{"bogus": 1}"#).unwrap_err();
+    assert!(unknown.contains("data"), "unexpected error: {unknown}");
+
+    for (raw, needle) in [
+        (
+            r#"{"data": "billing"}"#,
+            "context `data` must be a JSON object",
+        ),
+        (
+            r#"{"data": {"Billing": {}}}"#,
+            "must start with a lowercase letter",
+        ),
+        (
+            r#"{"data": {"bill.ing": {}}}"#,
+            "must start with a lowercase letter",
+        ),
+        (
+            r#"{"data": {"billing": null}}"#,
+            "context data `billing` must be an object",
+        ),
+        (
+            r#"{"data": {"billing": [1]}}"#,
+            "context data `billing` must be an object",
+        ),
+        (
+            r#"{"data": {"billing": {"value": 1, "age": 5}}}"#,
+            "unknown field `age` in context data `billing`; valid fields are: value, readAt, ageMs, error",
+        ),
+        (
+            r#"{"data": {"billing": {"readAt": "yesterday"}}}"#,
+            "context data `billing` field `readAt` must be an RFC 3339 timestamp string",
+        ),
+        (
+            r#"{"data": {"billing": {"readAt": 5}}}"#,
+            "context data `billing` field `readAt` must be an RFC 3339 timestamp string",
+        ),
+        (
+            r#"{"data": {"billing": {"ageMs": -1}}}"#,
+            "context data `billing` field `ageMs` must be a non-negative integer",
+        ),
+        (
+            r#"{"data": {"billing": {"ageMs": 1.5}}}"#,
+            "context data `billing` field `ageMs` must be a non-negative integer",
+        ),
+        (
+            r#"{"data": {"billing": {"error": 3}}}"#,
+            "context data `billing` field `error` must be a string",
+        ),
+    ] {
+        let err = parse_obj(raw).expect_err(raw);
+        assert!(err.contains(needle), "{raw}: {err}");
+    }
+
+    let parsed = parse_obj(
+        r#"{"data": {
+            "billing": {"value": {"seats": 3}},
+            "deploys": {"value": null, "readAt": null, "ageMs": null, "error": "boom"},
+            "empty": {}
+        }}"#,
+    )
+    .expect("valid data override must parse");
+    assert_eq!(parsed.now(), None);
+}
+
+#[test]
+fn launch_fact_reader_reads_data_sources_once_per_attempt_against_ctx_now_and_overrides_win() {
+    crate::testkit::read_only::run_in_sandbox(
+        "RIMZ_TEST_MW_DATA_READER",
+        "launcher::middleware::tests::launch_fact_reader_reads_data_sources_once_per_attempt_against_ctx_now_and_overrides_win",
+        |_| launch_fact_reader_reads_data_sources_in_the_sandbox(),
+    );
+}
+
+fn launch_fact_reader_reads_data_sources_in_the_sandbox() {
+    use crate::config::MiddlewareDataSource;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("repo");
+    std::fs::create_dir_all(&project_root).unwrap();
+    let workspace = dir_workspace(&project_root);
+    let state = crate::StatePaths::for_project_root_under(&project_root, dir.path()).unwrap();
+    let runtime = crate::RuntimePaths::for_state_under(&state, dir.path());
+    let mut machine = MachineConfig::default();
+    for name in ["billing", "deploys", "future", "never"] {
+        machine.middleware.data.insert(
+            name.to_owned(),
+            MiddlewareDataSource {
+                command: vec!["probe".to_owned(), name.to_owned()],
+                every: Duration::from_secs(300),
+                timeout: Duration::from_secs(10),
+            },
+        );
+    }
+    let now = jiff::Timestamp::from_second(2_000_000_000).unwrap();
+    let cache = crate::disk::paths::middleware_data_dir();
+    std::fs::create_dir_all(&cache).unwrap();
+    let write_record =
+        |name: &str, read_at: Option<jiff::Timestamp>, value: Value, error: Option<&str>| {
+            std::fs::write(
+                cache.join(format!("{name}.json")),
+                serde_json::to_vec(&json!({
+                    "v": 1,
+                    "command": ["probe", name],
+                    "value": value,
+                    "read_at": read_at.map(|at| at.to_string()),
+                    "last_attempt_at": now.to_string(),
+                    "error": error,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+    let billing_at = now - jiff::SignedDuration::from_secs(90);
+    let deploys_at = now - jiff::SignedDuration::from_hours(2);
+    write_record("billing", Some(billing_at), json!({ "seats": 3 }), None);
+    write_record(
+        "deploys",
+        Some(deploys_at),
+        json!(["v1"]),
+        Some("exited with status 3"),
+    );
+    write_record(
+        "future",
+        Some(now + jiff::SignedDuration::from_secs(5)),
+        json!(1),
+        None,
+    );
+
+    let scope = LaunchFactScope {
+        runtime: &runtime,
+        state: &state,
+        workspace: &workspace,
+        machine: &machine,
+    };
+    let key = |name: &str, error: Option<&str>| FactKey::Data {
+        name: name.to_owned(),
+        error: error.map(str::to_owned),
+    };
+    let read =
+        |reader: &mut LaunchFactReader<'_>, name: &str| reader.read(&key(name, None)).unwrap();
+    let memo = Rc::new(RefCell::new(AttemptFactMemo::default()));
+    let mut reader = LaunchFactReader::new(scope, project_root.clone(), now, Rc::clone(&memo));
+    assert_eq!(
+        reader.data_sources(),
+        vec!["billing", "deploys", "future", "never"]
+    );
+    assert_eq!(
+        read(&mut reader, "billing"),
+        (
+            key("billing", None),
+            json!({ "value": { "seats": 3 }, "readAt": billing_at.to_string(), "ageMs": 90_000, "error": null })
+        )
+    );
+    assert_eq!(
+        read(&mut reader, "deploys"),
+        (
+            key("deploys", Some("exited with status 3")),
+            json!({ "value": ["v1"], "readAt": deploys_at.to_string(), "ageMs": 7_200_000, "error": "exited with status 3" })
+        )
+    );
+    assert_eq!(read(&mut reader, "future").1["ageMs"], json!(0));
+    assert_eq!(
+        read(&mut reader, "never"),
+        (
+            key("never", Some("not refreshed yet")),
+            json!({ "value": null, "readAt": null, "ageMs": null, "error": "not refreshed yet" })
+        )
+    );
+
+    write_record("billing", Some(now), json!({ "seats": 9 }), None);
+    std::fs::write(cache.join("never.json"), b"{not json").unwrap();
+    let mut sibling = LaunchFactReader::new(scope, project_root.clone(), now, Rc::clone(&memo));
+    assert_eq!(
+        read(&mut sibling, "billing").1["value"],
+        json!({ "seats": 3 }),
+        "a sibling seat of the same attempt sees the attempt's snapshot"
+    );
+    let mut next_attempt = LaunchFactReader::new(
+        scope,
+        project_root.clone(),
+        now,
+        Rc::new(RefCell::new(AttemptFactMemo::default())),
+    );
+    assert_eq!(
+        read(&mut next_attempt, "billing").1["value"],
+        json!({ "seats": 9 })
+    );
+    let (corrupt_key, corrupt) = read(&mut next_attempt, "never");
+    let FactKey::Data {
+        error: Some(corrupt_error),
+        ..
+    } = corrupt_key
+    else {
+        panic!("a corrupt record reads with an error: {corrupt_key:?}");
+    };
+    assert!(
+        corrupt_error.starts_with("cache unreadable: "),
+        "{corrupt_error}"
+    );
+    assert_eq!(corrupt["error"], json!(corrupt_error));
+    assert_eq!(corrupt["value"], Value::Null);
+    assert!(next_attempt.read(&key("typo", None)).is_err());
+
+    let override_map: serde_json::Map<String, Value> = serde_json::from_value(json!({
+        "data": {
+            "billing": { "value": { "seats": 1 } },
+            "extra": { "error": "boom" },
+            "aged": { "value": 2, "ageMs": 5_000 },
+            "dated": { "value": 3, "readAt": (now - jiff::SignedDuration::from_secs(60)).to_string() },
+            "given": { "value": 4, "readAt": (now - jiff::SignedDuration::from_secs(60)).to_string(), "ageMs": 7 },
+            "ahead": { "value": 5, "readAt": (now + jiff::SignedDuration::from_secs(60)).to_string() },
+        }
+    }))
+    .unwrap();
+    let overrides = ContextOverride::parse(&override_map).unwrap();
+    let mut overridden = LaunchFactReader::new(
+        scope,
+        project_root,
+        now,
+        Rc::new(RefCell::new(AttemptFactMemo::default())),
+    )
+    .with_overrides(Some(&overrides));
+    assert_eq!(
+        overridden.data_sources(),
+        vec![
+            "aged", "ahead", "billing", "dated", "deploys", "extra", "future", "given", "never"
+        ]
+    );
+    assert_eq!(
+        read(&mut overridden, "billing"),
+        (
+            key("billing", None),
+            json!({ "value": { "seats": 1 }, "readAt": now.to_string(), "ageMs": 0, "error": null })
+        )
+    );
+    assert_eq!(
+        read(&mut overridden, "extra"),
+        (
+            key("extra", Some("boom")),
+            json!({ "value": null, "readAt": null, "ageMs": null, "error": "boom" })
+        )
+    );
+    assert_eq!(
+        read(&mut overridden, "aged").1,
+        json!({ "value": 2, "readAt": (now - jiff::SignedDuration::from_secs(5)).to_string(), "ageMs": 5_000, "error": null })
+    );
+    assert_eq!(read(&mut overridden, "dated").1["ageMs"], json!(60_000));
+    assert_eq!(read(&mut overridden, "given").1["ageMs"], json!(7));
+    assert_eq!(read(&mut overridden, "ahead").1["ageMs"], json!(0));
+    assert_eq!(
+        read(&mut overridden, "deploys").1["error"],
+        json!("exited with status 3"),
+        "a source the override does not name still reads its cache"
+    );
+}
+
+#[test]
 fn ctx_count_memoizes_census_per_attempt_adds_earlier_seats_and_applies_overrides() {
     struct FakeCountHost {
         counts: Rc<RefCell<BTreeMap<String, usize>>>,
@@ -3878,18 +4197,51 @@ fn explain_layout_launch_runs_chain_with_context_overrides_and_writes_nothing() 
             )
             .unwrap();
 
-            let load_machine = |launch_entries: &[&str]| {
+            std::fs::write(
+                mw_dir.join("data_branch.js"),
+                r#"
+                export default function (req, ctx, next) {
+                    const billing = ctx.data.billing;
+                    const never = ctx.data.never;
+                    const extra = ctx.data.extra;
+                    log(`seats=${billing.value.seats} never=${never.error} extra=${extra === undefined ? "absent" : extra.error}`);
+                    if (billing.value.seats === 3 && billing.ageMs === 60000 && never.error === "not refreshed yet" && extra === undefined) {
+                        return next({ ...req, model: "haiku" });
+                    }
+                    return next({ ...req, model: "sonnet" });
+                }
+                "#,
+            )
+            .unwrap();
+            let data_dir = env.rimz_home.join("cache/middleware-data");
+            std::fs::create_dir_all(&data_dir).unwrap();
+            std::fs::write(
+                data_dir.join("billing.json"),
+                serde_json::to_vec(&json!({
+                    "v": 1,
+                    "command": ["gh", "api", "billing"],
+                    "value": { "seats": 3 },
+                    "read_at": (now - jiff::SignedDuration::from_secs(60)).to_string(),
+                    "last_attempt_at": (now - jiff::SignedDuration::from_secs(60)).to_string(),
+                    "error": null,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+
+            let load_machine_with = |launch_entries: &[&str], extra: &str| {
                 let list = launch_entries
                     .iter()
                     .map(|stem| format!("{stem:?}"))
                     .collect::<Vec<_>>()
                     .join(", ");
                 let toml = format!(
-                    "[accounts.claude.work]\nhome = {work_home:?}\nhistory = \"standalone\"\n[accounts.use]\nclaude = \"work\"\n[middleware]\nlaunch = [{list}]\n"
+                    "[accounts.claude.work]\nhome = {work_home:?}\nhistory = \"standalone\"\n[accounts.use]\nclaude = \"work\"\n[middleware]\nlaunch = [{list}]\n{extra}"
                 );
                 let cfg_path = env.rimz_home.join("config.toml");
                 MachineConfig::parse_text(&cfg_path, &toml, &env.rimz_home).unwrap()
             };
+            let load_machine = |launch_entries: &[&str]| load_machine_with(launch_entries, "");
 
             let mut frame_env = crate::utils::env::snapshot();
             frame_env.insert(
@@ -4393,6 +4745,104 @@ fn explain_layout_launch_runs_chain_with_context_overrides_and_writes_nothing() 
                         per: Some("1h".to_owned()),
                     }]
                 );
+
+                let data_machine = load_machine_with(
+                    &["data_branch"],
+                    "[middleware.data.billing]\ncommand = [\"gh\", \"api\", \"billing\"]\n[middleware.data.never]\ncommand = [\"gh\", \"api\", \"never\"]\n",
+                );
+                let explain_data = |context: Option<&serde_json::Map<String, Value>>| {
+                    explain_layout_launch(ExplainLaunchRequest {
+                        workspace: &workspace,
+                        runtime: &runtime,
+                        state: &state,
+                        snapshot: None,
+                        machine: &data_machine,
+                        effective: &effective,
+                        seat: &base_seat,
+                        knobs: &knobs,
+                        scope: ProfileScope::Agents,
+                        budget: None,
+                        lane: None,
+                        embedded: EmbeddedAdmission::Inspect,
+                        agents: &[],
+                        context,
+                        now,
+                    })
+                };
+                let data_fact = |name: &str, error: Option<&str>| FactKey::Data {
+                    name: name.to_owned(),
+                    error: error.map(str::to_owned),
+                };
+                let data_live = explain_data(None).expect("live data explain must succeed");
+                assert_eq!(
+                    data_live
+                        .layout
+                        .agent_cells()
+                        .next()
+                        .unwrap()
+                        .launch
+                        .model
+                        .as_deref(),
+                    Some("haiku")
+                );
+                assert_eq!(
+                    data_live.trace.expect("trace present").facts,
+                    vec![
+                        data_fact("billing", None),
+                        data_fact("never", Some("not refreshed yet")),
+                    ]
+                );
+
+                let later_doc: serde_json::Map<String, Value> = serde_json::from_value(
+                    json!({ "now": (now + jiff::SignedDuration::from_secs(60)).to_string() }),
+                )
+                .unwrap();
+                assert_eq!(
+                    explain_data(Some(&later_doc))
+                        .expect("later explain must succeed")
+                        .layout
+                        .agent_cells()
+                        .next()
+                        .unwrap()
+                        .launch
+                        .model
+                        .as_deref(),
+                    Some("sonnet"),
+                    "ageMs is measured against the overridden ctx.now"
+                );
+
+                let data_doc: serde_json::Map<String, Value> = serde_json::from_str(
+                    r#"{"data": {"billing": {"value": {"seats": 1}}, "extra": {"error": "boom"}}}"#,
+                )
+                .unwrap();
+                let data_overridden =
+                    explain_data(Some(&data_doc)).expect("data override explain must succeed");
+                assert_eq!(
+                    data_overridden
+                        .layout
+                        .agent_cells()
+                        .next()
+                        .unwrap()
+                        .launch
+                        .model
+                        .as_deref(),
+                    Some("sonnet")
+                );
+                assert_eq!(
+                    data_overridden.trace.expect("trace present").facts,
+                    vec![
+                        data_fact("billing", None),
+                        data_fact("never", Some("not refreshed yet")),
+                        data_fact("extra", Some("boom")),
+                    ]
+                );
+
+                let bad_data_doc: serde_json::Map<String, Value> =
+                    serde_json::from_str(r#"{"data": {"Billing": {}}}"#).unwrap();
+                assert!(matches!(
+                    explain_data(Some(&bad_data_doc)).err(),
+                    Some(ExplainLaunchError::InvalidContext(_))
+                ));
 
                 let after = crate::testkit::read_only::snapshot_tree(&roots);
                 assert_eq!(before, after, "explain_layout_launch must write nothing");

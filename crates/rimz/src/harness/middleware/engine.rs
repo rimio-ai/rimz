@@ -423,6 +423,7 @@ where
 
     let eval_config = WorkerEvalConfig {
         lazy_props: facts.properties(),
+        data_sources: facts.data_sources(),
         limits,
         enforce_limits: facts.enforce_limits(),
     };
@@ -2106,6 +2107,25 @@ fn install_eval_prelude<'js>(
         })?
     })?;
 
+    host.set("readData", {
+        let state = Rc::clone(state);
+        let heap = Rc::clone(heap);
+        let interrupted = Rc::clone(interrupted);
+        let to_host = Rc::clone(to_host);
+        let to_worker = Rc::clone(to_worker);
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, name: String| {
+            read_fact_js(
+                &ctx,
+                &state,
+                &heap,
+                &interrupted,
+                &to_host,
+                &to_worker,
+                FactKey::Data { name, error: None },
+            )
+        })?
+    })?;
+
     host.set("readReading", {
         let state = Rc::clone(state);
         let heap = Rc::clone(heap);
@@ -2656,6 +2676,7 @@ fn install_eval_prelude<'js>(
 
 struct WorkerEvalConfig {
     lazy_props: &'static [&'static str],
+    data_sources: Vec<String>,
     limits: Limits,
     enforce_limits: bool,
 }
@@ -2670,6 +2691,7 @@ fn run_worker(
 ) -> WorkerResult {
     let WorkerEvalConfig {
         lazy_props,
+        data_sources,
         limits,
         enforce_limits,
     } = eval_config;
@@ -3013,12 +3035,16 @@ fn run_worker(
                 }
             })?;
 
-        let lazy_props_js = (|| -> rquickjs::Result<Array<'_>> {
-            let arr = Array::new(ctx.clone())?;
+        let lazy_args = (|| -> rquickjs::Result<(Array<'_>, Array<'_>)> {
+            let props = Array::new(ctx.clone())?;
             for (idx, prop) in lazy_props.iter().enumerate() {
-                arr.set(idx, *prop)?;
+                props.set(idx, *prop)?;
             }
-            Ok(arr)
+            let sources = Array::new(ctx.clone())?;
+            for (idx, name) in data_sources.iter().enumerate() {
+                sources.set(idx, name.as_str())?;
+            }
+            Ok((props, sources))
         })()
         .catch(&ctx)
         .map_err(|caught| {
@@ -3033,8 +3059,9 @@ fn run_worker(
             }
         })?;
 
+        let (lazy_props_js, data_sources_js) = lazy_args;
         let result_obj: Object = match run_chain
-            .call((middlewares, base_js, ctx_js, lazy_props_js))
+            .call((middlewares, base_js, ctx_js, lazy_props_js, data_sources_js))
             .catch(&ctx)
         {
             Ok(obj) => obj,
