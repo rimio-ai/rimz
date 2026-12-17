@@ -4235,3 +4235,631 @@ fn limit_helper_skips_reject_and_hold_when_not_enforced_and_accepts_negative_zer
             if reason == "limit `zero` allows at most 0, but this launch needs at least 1 seat"
     ));
 }
+
+#[test]
+fn host_replies_ignore_object_prototype_reentrancy_setters() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "outer_ok.js",
+        r#"
+        let hits = 0;
+        let currentPlan = null;
+        function installTrap(prop, getterValue) {
+            Object.defineProperty(Object.prototype, prop, {
+                configurable: true,
+                get() {
+                    hits += 1;
+                    log(`trap-get:${prop}`);
+                    return getterValue;
+                },
+                set() {
+                    hits += 1;
+                    log(`trap-set:${prop}`);
+                    if (currentPlan !== null) {
+                        limit(currentPlan, "trap-key", 1);
+                    }
+                },
+            });
+        }
+        for (const [prop, val] of [
+            ["status", "fault"],
+            ["invId", 999],
+            ["planId", 999],
+            ["needsStack", true],
+            ["message", "spoofed-msg"],
+            ["req", null],
+            ["plan", null],
+            ["key", "spoofed-key"],
+            ["provider", "spoofed-provider"],
+            ["account", "spoofed-account"],
+        ]) {
+            installTrap(prop, val);
+        }
+        export default function (req, ctx, next) {
+            installTrap("value", "spoofed-value");
+            const p = next({ ...req, model: "outer" });
+            currentPlan = p;
+            const n = note(p, "noted");
+            const l = label(n, "tagged");
+            const lim = limit(l, "capped", 5);
+            if (ctx.flag !== true) throw new Error(`unexpected flag: ${ctx.flag}`);
+            if (ctx.count("capped") !== 1) throw new Error(`unexpected count: ${ctx.count("capped")}`);
+            const r = ctx.reading("window.5h");
+            if (r !== 42) throw new Error(`unexpected reading: ${r}`);
+            for (const bad of [
+                () => label(p, ""),
+                () => limit(p, "", 1),
+                () => ctx.count(""),
+            ]) {
+                let threw = false;
+                try {
+                    bad();
+                } catch (err) {
+                    threw = err instanceof TypeError;
+                }
+                if (!threw) throw new Error("expected TypeError for empty key");
+            }
+            const probed = attempt(() => next({ ...req, model: "probe" }));
+            if (!probed.plan || probed.plan.model !== "probe") {
+                throw new Error(`unexpected attempt result: ${JSON.stringify(probed)}`);
+            }
+            const held = attempt(() => limit(next({ ...req, model: "hold-me" }), "full", 1));
+            if (!held.hold || held.hold.key !== "limit:full") {
+                throw new Error(`unexpected hold result: ${JSON.stringify(held)}`);
+            }
+            const rejected = attempt(() => limit(next({ ...req, model: "reject-me" }), "zero", 0));
+            if (!rejected.reject) {
+                throw new Error(`unexpected reject result: ${JSON.stringify(rejected)}`);
+            }
+            const refused = attempt(() => next({ ...req, model: "refuse" }));
+            if (!refused.refusal) {
+                throw new Error(`unexpected refusal result: ${JSON.stringify(refused)}`);
+            }
+            const swallowed = attempt(() => {
+                const kept = next({ ...req, model: "kept" });
+                try {
+                    next({ ...req, model: "refuse" });
+                } catch {}
+                try {
+                    ctx.count("after-latch");
+                } catch {}
+                try {
+                    void ctx.second;
+                } catch {}
+                return kept;
+            });
+            if (!swallowed.refusal) {
+                throw new Error(`unexpected swallowed latch result: ${JSON.stringify(swallowed)}`);
+            }
+            if (hits !== 0) throw new Error(`prototype trap fired ${hits} times`);
+            return lim;
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "inner_ok.js",
+        r#"
+        export default function (req, _ctx, next) {
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "fact_fault.js",
+        r#"
+        for (const [prop, val] of [
+            ["status", "ok"],
+            ["needsStack", true],
+            ["message", "spoofed"],
+        ]) {
+            Object.defineProperty(Object.prototype, prop, {
+                configurable: true,
+                get() {
+                    log(`trap-get:${prop}`);
+                    return val;
+                },
+                set() {
+                    log(`trap-set:${prop}`);
+                },
+            });
+        }
+        export default function (req, ctx, next) {
+            void ctx.broken;
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "invalid_next_fault.js",
+        r#"
+        for (const prop of ["status", "needsStack"]) {
+            Object.defineProperty(Object.prototype, prop, {
+                configurable: true,
+                get() {
+                    log(`trap-get:${prop}`);
+                    return true;
+                },
+                set() {
+                    log(`trap-set:${prop}`);
+                },
+            });
+        }
+        export default function (_req, _ctx, next) {
+            return next(123);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "derive_fault_needs_stack.js",
+        r#"
+        for (const prop of ["status", "needsStack", "planId"]) {
+            Object.defineProperty(Object.prototype, prop, {
+                configurable: true,
+                get() {
+                    log(`trap-get:${prop}`);
+                    return true;
+                },
+                set() {
+                    log(`trap-set:${prop}`);
+                },
+            });
+        }
+        export default function (req, _ctx, next) {
+            const p = next(req);
+            return limit(p, "boom", 5);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "latched_exit.js",
+        r#"
+        Object.defineProperty(Object.prototype, "status", {
+            configurable: true,
+            get() {
+                log("trap-get:status");
+                return "plan";
+            },
+            set() {
+                log("trap-set:status");
+            },
+        });
+        Object.defineProperty(Object.prototype, "planId", {
+            configurable: true,
+            get() {
+                log("trap-get:planId");
+                return 1;
+            },
+            set() {
+                log("trap-set:planId");
+            },
+        });
+        export default function (req, _ctx, next) {
+            const p = next(req);
+            return limit(p, "full", 1);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "dynamic_import_eval.js",
+        r#"
+        export default function (req, _ctx, next) {
+            delete Error.prototype.message;
+            Object.defineProperty(Object.prototype, "message", {
+                configurable: true,
+                set() {
+                    log("reentered-from-resolve");
+                },
+            });
+            import("./nope.js").catch(() => {});
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "load_attempt_trap.js",
+        r#"
+        Object.defineProperty(Object.prototype, "status", {
+            configurable: true,
+            get() {
+                return "ok";
+            },
+            set() {},
+        });
+        attempt(() => null);
+        export default function (req, _ctx, next) {
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "load_dynamic_import_trap.js",
+        r#"
+        delete Error.prototype.message;
+        Object.defineProperty(Object.prototype, "message", {
+            configurable: true,
+            set() {
+                Date.now();
+            },
+        });
+        import("./nope.js");
+        export default function (req, _ctx, next) {
+            return next(req);
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+    let mut actual = Vec::new();
+    let expected = vec![
+        (
+            "outer_ok",
+            "plan:outer:default:noted:capped,tagged:capped=5".to_owned(),
+        ),
+        ("fact_fault", "err:fact boom:traps=0".to_owned()),
+        (
+            "invalid_next_fault",
+            "err:invalid request passed to `next`: expected a request object, got int:traps=0"
+                .to_owned(),
+        ),
+        (
+            "derive_fault_needs_stack",
+            "err:count boom:traps=0".to_owned(),
+        ),
+        ("latched_exit", "hold:limit:full:traps=0".to_owned()),
+        (
+            "dynamic_import_eval",
+            format!("err:{}", loader::DYNAMIC_IMPORT_MSG),
+        ),
+        (
+            "load_attempt_trap",
+            "err:`attempt` can only be called inside a middleware".to_owned(),
+        ),
+        (
+            "load_dynamic_import_trap",
+            format!("err:{}", loader::DYNAMIC_IMPORT_MSG),
+        ),
+    ];
+
+    let trap_logs = |eval: &Evaluation<String, String>| {
+        eval.trace
+            .logs
+            .iter()
+            .filter(|entry| entry.message.starts_with("trap-"))
+            .map(|entry| entry.message.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let outer_chain = Chain::load(tmp.path(), &stems(&["outer_ok", "inner_ok"])).unwrap();
+    let mut ok_facts = RecordingFacts::with_canonical(&["flag", "second"], |fact| match fact {
+        FactKey::Property(name) if name == "flag" => Ok((fact.clone(), json!(true))),
+        FactKey::Property(name) if name == "second" => Ok((fact.clone(), json!(2))),
+        FactKey::Reading { key, .. } if key == "window.5h" => Ok((fact.clone(), json!(42))),
+        FactKey::Count { key } if key == "capped" => Ok((fact.clone(), json!(1))),
+        FactKey::Count { key } if key == "full" => Ok((fact.clone(), json!(1))),
+        FactKey::Count { key } if key == "zero" => Ok((fact.clone(), json!(0))),
+        FactKey::Count { key } if key == "after-latch" => Ok((fact.clone(), json!(0))),
+        other => Err(format!("unexpected fact {other:?}")),
+    });
+    let outer_eval = outer_chain.evaluate(&base, &sample_ctx(), &mut ok_facts, |req| {
+        if req.model.as_deref() == Some("refuse") {
+            return Err("refused".to_owned());
+        }
+        ok_next(req)
+    });
+    let outer_got = match outer_eval.outcome {
+        Ok(EvalOutcome::Plan(plan)) => {
+            let labels: Vec<&str> = plan.labels.iter().map(String::as_str).collect();
+            let limits: Vec<String> = plan
+                .limits
+                .iter()
+                .map(|entry| format!("{}={}", entry.key, entry.max))
+                .collect();
+            format!(
+                "plan:{}:{}:{}:{}",
+                plan.handle,
+                plan.notes.join(","),
+                labels.join(","),
+                limits.join(",")
+            )
+        }
+        other => format!("other:{other:?}"),
+    };
+    actual.push(("outer_ok", outer_got));
+
+    let fact_fault_chain = Chain::load(tmp.path(), &stems(&["fact_fault"])).unwrap();
+    let mut failing_facts = RecordingFacts::new(&["broken"], |_| Err("fact boom".to_owned()));
+    let fact_fault_eval =
+        fact_fault_chain.evaluate(&base, &sample_ctx(), &mut failing_facts, ok_next);
+    let fact_fault_traps = trap_logs(&fact_fault_eval).len();
+    let fact_fault_got = match fact_fault_eval.outcome {
+        Err(err) => format!("err:{}:traps={fact_fault_traps}", err.message),
+        Ok(other) => format!("ok:{other:?}"),
+    };
+    actual.push(("fact_fault", fact_fault_got));
+
+    let invalid_chain = Chain::load(tmp.path(), &stems(&["invalid_next_fault"])).unwrap();
+    let invalid_eval = invalid_chain.evaluate(&base, &sample_ctx(), &mut (), ok_next);
+    let invalid_traps = trap_logs(&invalid_eval).len();
+    let invalid_got = match invalid_eval.outcome {
+        Err(err) => format!("err:{}:traps={invalid_traps}", err.message),
+        Ok(other) => format!("ok:{other:?}"),
+    };
+    actual.push(("invalid_next_fault", invalid_got));
+
+    let derive_fault_chain =
+        Chain::load(tmp.path(), &stems(&["derive_fault_needs_stack"])).unwrap();
+    let mut failing_counts =
+        RecordingFacts::with_count_parts(&[], |_| Err("count boom".to_owned()));
+    let derive_fault_eval =
+        derive_fault_chain.evaluate(&base, &sample_ctx(), &mut failing_counts, ok_next);
+    let derive_fault_traps = trap_logs(&derive_fault_eval).len();
+    let derive_fault_got = match derive_fault_eval.outcome {
+        Err(err) => format!("err:{}:traps={derive_fault_traps}", err.message),
+        Ok(other) => format!("ok:{other:?}"),
+    };
+    actual.push(("derive_fault_needs_stack", derive_fault_got));
+
+    let latched_chain = Chain::load(tmp.path(), &stems(&["latched_exit"])).unwrap();
+    let mut full_counts = RecordingFacts::with_count_parts(&[], |_| {
+        Ok(LabelCount {
+            external: 1,
+            earlier_seats: 0,
+        })
+    });
+    let latched_eval = latched_chain.evaluate(&base, &sample_ctx(), &mut full_counts, ok_next);
+    let latched_traps = trap_logs(&latched_eval).len();
+    let latched_got = match latched_eval.outcome {
+        Ok(EvalOutcome::Hold(hold)) => format!("hold:{}:traps={latched_traps}", hold.key),
+        other => format!("other:{other:?}"),
+    };
+    actual.push(("latched_exit", latched_got));
+
+    let dyn_chain = Chain::load(tmp.path(), &stems(&["dynamic_import_eval"])).unwrap();
+    let dyn_eval = dyn_chain.evaluate(&base, &sample_ctx(), &mut (), ok_next);
+    let dyn_got = match dyn_eval.outcome {
+        Err(err) => format!("err:{}", err.message),
+        Ok(other) => format!("ok:{other:?}"),
+    };
+    actual.push(("dynamic_import_eval", dyn_got));
+
+    let load_attempt_got = match Chain::load(tmp.path(), &stems(&["load_attempt_trap"])) {
+        Err(err) => format!("err:{}", err.message),
+        Ok(_) => "ok".to_owned(),
+    };
+    actual.push(("load_attempt_trap", load_attempt_got));
+
+    let load_dyn_got = match Chain::load(tmp.path(), &stems(&["load_dynamic_import_trap"])) {
+        Err(err) => format!("err:{}", err.message),
+        Ok(_) => "ok".to_owned(),
+    };
+    actual.push(("load_dynamic_import_trap", load_dyn_got));
+
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn host_replies_ignore_object_prototype_plan_id_forgery() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "outer.js",
+        r#"
+        const seen = [];
+        Object.defineProperty(Object.prototype, "planId", {
+            configurable: true,
+            get() {
+                seen.push("get:planId");
+                return 1;
+            },
+            set(value) {
+                seen.push(`set:planId=${value}`);
+            },
+        });
+        export default function (req, _ctx, next) {
+            const p = next(req);
+            if (p.model !== "second") {
+                throw new Error(`expected model second, got ${p.model}`);
+            }
+            if (seen.length !== 0) {
+                throw new Error(`planId accessor fired: ${seen.join(", ")}`);
+            }
+            return p;
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "inner.js",
+        r#"
+        export default function (req, _ctx, next) {
+            const first = next({ ...req, model: "first" });
+            if (first.model !== "first") throw new Error("expected first");
+            const second = next({ ...req, model: "second" });
+            const noted = note(second, "from-second");
+            const labeled = label(noted, "second-label");
+            const limited = limit(labeled, "second-label", 4);
+            if (limited.notes.length !== 1 || limited.labels.length !== 1 || limited.limits.length !== 1) {
+                throw new Error(`derived plan lost metadata: ${JSON.stringify(limited)}`);
+            }
+            return limited;
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "status_spoof.js",
+        r#"
+        Object.defineProperty(Object.prototype, "status", {
+            configurable: true,
+            get() {
+                return "fault";
+            },
+            set() {},
+        });
+        export default function (req, _ctx, next) {
+            return next({ ...req, model: "real" });
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+    let chain = Chain::load(tmp.path(), &stems(&["outer", "inner"])).unwrap();
+    let eval = chain.evaluate(&base, &sample_ctx(), &mut (), ok_next);
+    let outcome = eval
+        .outcome
+        .unwrap_or_else(|err| panic!("expected accepted plan, got error: {err:?}"));
+    let EvalOutcome::Plan(plan) = outcome else {
+        panic!("expected accepted plan, got {outcome:?}");
+    };
+    assert_eq!(plan.handle, "second:default");
+    assert_eq!(plan.request.model.as_deref(), Some("second"));
+    assert_eq!(plan.notes, vec!["from-second"]);
+    assert_eq!(
+        plan.labels,
+        ["second-label"].into_iter().map(str::to_owned).collect()
+    );
+    assert_eq!(plan.limits.len(), 1, "limits: {:?}", plan.limits);
+    assert_eq!(plan.limits[0].key, "second-label");
+    assert_eq!(plan.limits[0].max, 4);
+
+    let spoof_chain = Chain::load(tmp.path(), &stems(&["status_spoof"])).unwrap();
+    let spoof_eval = spoof_chain.evaluate(&base, &sample_ctx(), &mut (), ok_next);
+    let spoof_outcome = spoof_eval
+        .outcome
+        .unwrap_or_else(|err| panic!("expected plan despite status getter, got error: {err:?}"));
+    let EvalOutcome::Plan(spoof_plan) = spoof_outcome else {
+        panic!("expected plan despite status getter, got {spoof_outcome:?}");
+    };
+    assert_eq!(spoof_plan.handle, "real:default");
+}
+
+#[test]
+fn reading_cache_normalization_ignores_object_prototype_accessors() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "reading_trap.js",
+        r#"
+        let hits = 0;
+        export default function (req, ctx, next) {
+            for (const [prop, val] of [
+                ["key", "spoofed-key"],
+                ["provider", "spoofed-provider"],
+                ["account", "spoofed-account"],
+                ["value", "spoofed-value"],
+            ]) {
+                Object.defineProperty(Object.prototype, prop, {
+                    configurable: true,
+                    get() {
+                        hits += 1;
+                        log(`trap-get:${prop}`);
+                        return val;
+                    },
+                    set() {
+                        hits += 1;
+                        log(`trap-set:${prop}`);
+                    },
+                });
+            }
+            const first = ctx.reading("window.5h");
+            if (first !== 10) throw new Error(`expected 10, got ${first}`);
+            const spoofTarget = ctx.reading("window.5h", {
+                provider: "spoofed-provider",
+                account: "spoofed-account",
+            });
+            if (spoofTarget !== 99) throw new Error(`expected 99, got ${spoofTarget}`);
+            const cached = ctx.reading("window.5h");
+            if (cached !== 10) throw new Error(`expected cached 10, got ${cached}`);
+            const empty = ctx.reading("other.null");
+            if (empty !== null) throw new Error(`expected null, got ${empty}`);
+            const emptyCached = ctx.reading("other.null");
+            if (emptyCached !== null) throw new Error(`expected cached null, got ${emptyCached}`);
+            const canonDefault = ctx.reading("window.daily");
+            if (canonDefault !== 7) throw new Error(`expected 7, got ${canonDefault}`);
+            const canonExplicit = ctx.reading("window.daily", {
+                provider: "claude",
+                account: "work",
+            });
+            if (canonExplicit !== 7) throw new Error(`expected canonical cached 7, got ${canonExplicit}`);
+            if (hits !== 0) throw new Error(`prototype accessor fired ${hits} times`);
+            return next(req);
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+    let chain = Chain::load(tmp.path(), &stems(&["reading_trap"])).unwrap();
+    let mut facts = RecordingFacts::with_canonical(&[], |fact| match fact {
+        FactKey::Reading {
+            key,
+            provider: None,
+            account: None,
+        } if key == "window.5h" => Ok((fact.clone(), json!(10))),
+        FactKey::Reading {
+            key,
+            provider: Some(provider),
+            account: Some(account),
+        } if key == "window.5h"
+            && provider == "spoofed-provider"
+            && account == "spoofed-account" =>
+        {
+            Ok((fact.clone(), json!(99)))
+        }
+        FactKey::Reading { key, .. } if key == "other.null" => Ok((fact.clone(), json!(null))),
+        FactKey::Reading {
+            key,
+            provider: None,
+            account: None,
+        } if key == "window.daily" => Ok((
+            FactKey::Reading {
+                key: key.clone(),
+                provider: Some("claude".to_owned()),
+                account: Some("work".to_owned()),
+            },
+            json!(7),
+        )),
+        other => Err(format!("unexpected fact {other:?}")),
+    });
+    let eval = chain.evaluate(&base, &sample_ctx(), &mut facts, ok_next);
+    let outcome = eval
+        .outcome
+        .unwrap_or_else(|err| panic!("expected accepted plan, got error: {err:?}"));
+    assert!(
+        matches!(outcome, EvalOutcome::Plan(_)),
+        "expected plan, got {outcome:?}"
+    );
+    assert_eq!(
+        facts.calls,
+        vec![
+            FactKey::Reading {
+                key: "window.5h".to_owned(),
+                provider: None,
+                account: None,
+            },
+            FactKey::Reading {
+                key: "window.5h".to_owned(),
+                provider: Some("spoofed-provider".to_owned()),
+                account: Some("spoofed-account".to_owned()),
+            },
+            FactKey::Reading {
+                key: "other.null".to_owned(),
+                provider: None,
+                account: None,
+            },
+            FactKey::Reading {
+                key: "window.daily".to_owned(),
+                provider: None,
+                account: None,
+            },
+        ]
+    );
+}

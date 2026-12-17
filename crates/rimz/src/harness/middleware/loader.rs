@@ -42,6 +42,10 @@ pub(super) fn eval_options(name: &str) -> EvalOptions {
     options
 }
 
+pub(super) fn null_proto_object<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
+    Object::new_proto(ctx.clone(), None)
+}
+
 pub(super) struct JsRuntimeEnv {
     pub(super) context: Context,
     pub(super) runtime: Runtime,
@@ -290,93 +294,98 @@ impl Resolver for DiskResolver {
         name: &str,
         attributes: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<String> {
-        let mut state = self.state.borrow_mut();
-        if !state.declaring {
-            let file = parse_module_key(base)
-                .map(|rel| state.dir.join(rel))
-                .unwrap_or_else(|| state.entry_file.clone());
-            if state.fault.is_none() {
-                state.fault = Some(ChainError {
-                    stem: Some(state.stem.clone()),
-                    file,
-                    location: None,
-                    message: DYNAMIC_IMPORT_MSG.to_owned(),
-                });
+        let has_attributes = attributes.is_some();
+        drop(attributes);
+        let resolved: Result<String, String> = (|| {
+            let mut state = self.state.borrow_mut();
+            if !state.declaring {
+                let file = parse_module_key(base)
+                    .map(|rel| state.dir.join(rel))
+                    .unwrap_or_else(|| state.entry_file.clone());
+                if state.fault.is_none() {
+                    state.fault = Some(ChainError {
+                        stem: Some(state.stem.clone()),
+                        file,
+                        location: None,
+                        message: DYNAMIC_IMPORT_MSG.to_owned(),
+                    });
+                }
+                return Err(DYNAMIC_IMPORT_MSG.to_owned());
             }
-            return Err(Exception::throw_message(ctx, DYNAMIC_IMPORT_MSG));
-        }
-        let Some(importing_rel) = parse_module_key(base) else {
-            if state.fault.is_none() {
-                state.fault = Some(ChainError {
-                    stem: Some(state.stem.clone()),
-                    file: state.entry_file.clone(),
-                    location: None,
-                    message: DYNAMIC_IMPORT_MSG.to_owned(),
-                });
+            let Some(importing_rel) = parse_module_key(base) else {
+                if state.fault.is_none() {
+                    state.fault = Some(ChainError {
+                        stem: Some(state.stem.clone()),
+                        file: state.entry_file.clone(),
+                        location: None,
+                        message: DYNAMIC_IMPORT_MSG.to_owned(),
+                    });
+                }
+                return Err(DYNAMIC_IMPORT_MSG.to_owned());
+            };
+            let importer_file = state.dir.join(importing_rel);
+            let fail = |state: &mut LoadState, detail: String| -> Result<String, String> {
+                let reason = format!("cannot import '{name}': {detail}");
+                if state.fault.is_none() {
+                    state.fault = Some(ChainError {
+                        stem: Some(state.stem.clone()),
+                        file: state.entry_file.clone(),
+                        location: None,
+                        message: if importer_file == state.entry_file {
+                            reason.clone()
+                        } else {
+                            format!("{}: {reason}", importer_file.display())
+                        },
+                    });
+                }
+                Err(reason)
+            };
+            if has_attributes {
+                return fail(&mut state, "import attributes are not supported".to_owned());
             }
-            return Err(Exception::throw_message(ctx, DYNAMIC_IMPORT_MSG));
-        };
-        let importer_file = state.dir.join(importing_rel);
-        let fail = |state: &mut LoadState, detail: String| -> rquickjs::Result<String> {
-            let reason = format!("cannot import '{name}': {detail}");
-            if state.fault.is_none() {
-                state.fault = Some(ChainError {
-                    stem: Some(state.stem.clone()),
-                    file: state.entry_file.clone(),
-                    location: None,
-                    message: if importer_file == state.entry_file {
-                        reason.clone()
-                    } else {
-                        format!("{}: {reason}", importer_file.display())
-                    },
-                });
+            if !name.starts_with("./") && !name.starts_with("../") {
+                return fail(
+                    &mut state,
+                    "imports must use a relative path starting with `./` or `../`".to_owned(),
+                );
             }
-            Err(Exception::throw_message(ctx, &reason))
-        };
-        if attributes.is_some() {
-            return fail(&mut state, "import attributes are not supported".to_owned());
-        }
-        if !name.starts_with("./") && !name.starts_with("../") {
-            return fail(
-                &mut state,
-                "imports must use a relative path starting with `./` or `../`".to_owned(),
-            );
-        }
-        let resolved_rel = match resolve_relative(importing_rel, name) {
-            Ok(rel) => rel,
-            Err(ResolveErr::Leaves) => {
+            let resolved_rel = match resolve_relative(importing_rel, name) {
+                Ok(rel) => rel,
+                Err(ResolveErr::Leaves) => {
+                    return fail(
+                        &mut state,
+                        "path leaves the middleware directory".to_owned(),
+                    );
+                }
+                Err(ResolveErr::NotFile) => {
+                    return fail(&mut state, "path is not a file".to_owned());
+                }
+            };
+            let canonical = match state.canonical_dir.join(&resolved_rel).canonicalize() {
+                Ok(path) => path,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return fail(&mut state, "file does not exist".to_owned());
+                }
+                Err(error) => {
+                    return fail(&mut state, error.to_string());
+                }
+            };
+            let Some(canonical_rel) = canonical_relative(&canonical, &state.canonical_dir) else {
                 return fail(
                     &mut state,
                     "path leaves the middleware directory".to_owned(),
                 );
+            };
+            let target_key = make_module_key(&canonical_rel);
+            let shown = state.dir.join(&canonical_rel).display().to_string();
+            if resolved_rel != canonical_rel {
+                state.aliases.insert(resolved_rel, canonical_rel);
             }
-            Err(ResolveErr::NotFile) => {
-                return fail(&mut state, "path is not a file".to_owned());
-            }
-        };
-        let canonical = match state.canonical_dir.join(&resolved_rel).canonicalize() {
-            Ok(path) => path,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return fail(&mut state, "file does not exist".to_owned());
-            }
-            Err(error) => {
-                return fail(&mut state, error.to_string());
-            }
-        };
-        let Some(canonical_rel) = canonical_relative(&canonical, &state.canonical_dir) else {
-            return fail(
-                &mut state,
-                "path leaves the middleware directory".to_owned(),
-            );
-        };
-        let target_key = make_module_key(&canonical_rel);
-        let shown = state.dir.join(&canonical_rel).display().to_string();
-        if resolved_rel != canonical_rel {
-            state.aliases.insert(resolved_rel, canonical_rel);
-        }
-        state.display.entry(target_key.clone()).or_insert(shown);
-        state.resolved_paths.insert(target_key.clone(), canonical);
-        Ok(target_key)
+            state.display.entry(target_key.clone()).or_insert(shown);
+            state.resolved_paths.insert(target_key.clone(), canonical);
+            Ok(target_key)
+        })();
+        resolved.map_err(|reason| Exception::throw_message(ctx, &reason))
     }
 }
 
@@ -512,7 +521,7 @@ fn install_load_prelude<'js>(
     state: &Rc<RefCell<LoadState>>,
     heap: &Rc<Heap>,
 ) -> rquickjs::Result<()> {
-    let host = Object::new(ctx.clone())?;
+    let host = null_proto_object(ctx)?;
     host.set("refusedGlobal", {
         let state = Rc::clone(state);
         Function::new(ctx.clone(), move |sentence: String, stack: String| {
@@ -532,7 +541,7 @@ fn install_load_prelude<'js>(
     host.set(
         "beginAttempt",
         Function::new(ctx.clone(), |ctx: Ctx<'js>| {
-            let obj = Object::new(ctx)?;
+            let obj = null_proto_object(&ctx)?;
             obj.set("status", "no_invocation")?;
             Ok::<_, rquickjs::Error>(obj)
         })?,
