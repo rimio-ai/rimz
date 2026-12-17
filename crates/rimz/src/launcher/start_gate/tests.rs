@@ -7996,8 +7996,17 @@ fn labeled_refill_lane_fresh_fork_and_crash_windows_lifecycle() {
         1,
         "simultaneous reservation and committed row must count once"
     );
-    refill_guard.release();
+    refill_guard.commit().expect("commit refill start");
     assert!(launch_reservation_files().is_empty());
+    assert_eq!(
+        crate::harness::throttle::launch_starts().count(
+            "heavy",
+            crate::harness::throttle::LAUNCH_START_RETENTION,
+            crate::utils::time::unix_now_ms(),
+        ),
+        1,
+        "committed refill guard must record one start"
+    );
     assert_eq!(
         crate::harness::throttle::label_census(None).count("heavy"),
         1,
@@ -8199,8 +8208,17 @@ fn labeled_lane_fresh_seats_reserve_replan_and_materialize() {
         2,
         "simultaneous reservations and committed rows must not double-count"
     );
-    guard.release();
+    guard.commit().expect("commit lane start");
     assert!(launch_reservation_files().is_empty());
+    assert_eq!(
+        crate::harness::throttle::launch_starts().count(
+            "lane-heavy",
+            crate::harness::throttle::LAUNCH_START_RETENTION,
+            crate::utils::time::unix_now_ms(),
+        ),
+        2,
+        "committed lane-fresh guard must record both fresh seats"
+    );
     assert_eq!(
         crate::harness::throttle::label_census(None).count("lane-heavy"),
         2,
@@ -8510,7 +8528,8 @@ fn ctx_count_sees_live_rows_and_another_launch_uncommitted_reservation() {
         .launch_reservations
         .take()
         .expect("launch_a guard")
-        .release();
+        .commit()
+        .expect("commit launch_a start");
     assert!(launch_reservation_files().is_empty());
 
     let launch_d = run_prepare(None);

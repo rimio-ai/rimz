@@ -1722,6 +1722,18 @@ pub fn launch_reservations_dir() -> PathBuf {
     rimz_home().join("launch-reservations")
 }
 
+pub fn launch_starts_dir() -> PathBuf {
+    rimz_home().join("launch-starts")
+}
+
+pub fn launch_starts_path() -> PathBuf {
+    launch_starts_dir().join("starts.jsonl")
+}
+
+pub(crate) fn launch_starts_lock() -> PathBuf {
+    launch_starts_dir().join("starts.lock")
+}
+
 fn launch_history_dir_under(home: &Path) -> PathBuf {
     home.join("launch-history")
 }

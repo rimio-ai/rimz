@@ -13,7 +13,7 @@ use crate::harness::throttle::tests::{FakeHost, agent, workspace};
 use crate::pane::{RuntimeOwner, RuntimeOwnerKind};
 
 fn write_launch_reservations_in(
-    host: &dyn Host,
+    host: &Arc<dyn Host>,
     seats: &[LaunchReservationSeat],
 ) -> Result<LaunchReservationGuard, LaunchReservationErr> {
     match reserve_launch_seats_in(host, seats, &[], None)? {
@@ -25,7 +25,7 @@ fn write_launch_reservations_in(
 }
 
 fn write_launch_reservations_locked_in(
-    host: &dyn Host,
+    host: &Arc<dyn Host>,
     lock: &WorkspaceLock,
     seats: &[LaunchReservationSeat],
 ) -> Result<LaunchReservationGuard, LaunchReservationErr> {
@@ -79,14 +79,14 @@ fn write_round_trips_durable_record_shape_and_skips_unlabeled_seats() {
     fake.set_owner(4242, Some("987654321".to_owned()));
     let ws = workspace();
 
-    let _empty = write_launch_reservations_in(fake.as_ref(), &[seat("launch_unlabeled", &ws, &[])])
+    let _empty = write_launch_reservations_in(&fake.host(), &[seat("launch_unlabeled", &ws, &[])])
         .expect("unlabeled write succeeds");
     assert!(!fake.queue_lock().exists());
     assert!(!fake.launch_reservations_dir().exists());
 
     let fsyncs_before = atomic::testkit::fsync_count();
     let _guard = write_launch_reservations_in(
-        fake.as_ref(),
+        &fake.host(),
         &[
             seat("launch_seat_1", &ws, &["heavy", "acct:work", "heavy"]),
             seat("launch_seat_unlabeled", &ws, &[]),
@@ -145,14 +145,14 @@ fn write_locked_entry_writes_under_caller_lock_and_refuses_foreign_pid_ns() {
             let err = if entry == "locked" {
                 let lock = WorkspaceLock::acquire(&fake.queue_lock()).expect("lock");
                 write_launch_reservations_locked_in(
-                    fake.as_ref(),
+                    &fake.host(),
                     &lock,
                     &[seat("launch_foreign", &ws, &["heavy"])],
                 )
                 .expect_err("foreign PID ns must refuse")
             } else {
                 write_launch_reservations_in(
-                    fake.as_ref(),
+                    &fake.host(),
                     &[seat("launch_foreign", &ws, &["heavy"])],
                 )
                 .expect_err("foreign PID ns must refuse")
@@ -177,7 +177,7 @@ fn write_locked_entry_writes_under_caller_lock_and_refuses_foreign_pid_ns() {
     let ws = workspace();
     let lock = WorkspaceLock::acquire(&fake.queue_lock()).expect("lock");
     let guard = write_launch_reservations_locked_in(
-        fake.as_ref(),
+        &fake.host(),
         &lock,
         &[seat("launch_held_lock", &ws, &["gpu"])],
     )
@@ -185,7 +185,7 @@ fn write_locked_entry_writes_under_caller_lock_and_refuses_foreign_pid_ns() {
     drop(lock);
     let path = fake.launch_reservations_dir().join("launch_held_lock.json");
     assert!(path.is_file());
-    guard.release();
+    guard.commit().expect("commit");
     assert!(!path.exists());
 }
 
@@ -195,7 +195,7 @@ fn release_is_idempotent_and_last_clone_drop_unlinks() {
     let ws = workspace();
 
     let guard = write_launch_reservations_in(
-        fake.as_ref(),
+        &fake.host(),
         &[
             seat("launch_a", &ws, &["alpha"]),
             seat("launch_b", &ws, &["beta"]),
@@ -212,14 +212,14 @@ fn release_is_idempotent_and_last_clone_drop_unlinks() {
     assert!(path_a.is_file(), "dropping non-last clone keeps file");
     assert!(path_b.is_file(), "dropping non-last clone keeps file");
 
-    clone.release();
+    clone.commit().expect("commit");
     assert!(!path_a.exists(), "release unlinks file");
     assert!(!path_b.exists(), "release unlinks file");
-    clone.release();
+    clone.commit().expect("commit");
     drop(clone);
 
     let dropped_guard =
-        write_launch_reservations_in(fake.as_ref(), &[seat("launch_c", &ws, &["gamma"])])
+        write_launch_reservations_in(&fake.host(), &[seat("launch_c", &ws, &["gamma"])])
             .expect("write");
     let path_c = fake.launch_reservations_dir().join("launch_c.json");
     assert!(path_c.is_file());
@@ -227,11 +227,11 @@ fn release_is_idempotent_and_last_clone_drop_unlinks() {
     assert!(!path_c.exists(), "dropping last unreleased clone unlinks");
 
     let missing_guard =
-        write_launch_reservations_in(fake.as_ref(), &[seat("launch_d", &ws, &["delta"])])
+        write_launch_reservations_in(&fake.host(), &[seat("launch_d", &ws, &["delta"])])
             .expect("write");
     let path_d = fake.launch_reservations_dir().join("launch_d.json");
     std::fs::remove_file(&path_d).expect("remove manually");
-    missing_guard.release();
+    missing_guard.commit().expect("commit");
     assert!(!path_d.exists());
 }
 
@@ -242,15 +242,13 @@ fn dead_owner_filtered_without_mutation_and_unlinked_under_lock_while_foreign_ow
 
     fake.become_owner(10);
     let dead_guard =
-        write_launch_reservations_in(fake.as_ref(), &[seat("launch_dead", &ws, &["heavy"])])
+        write_launch_reservations_in(&fake.host(), &[seat("launch_dead", &ws, &["heavy"])])
             .expect("write dead owner");
-    std::mem::forget(dead_guard);
 
     fake.become_owner(20);
     let foreign_guard =
-        write_launch_reservations_in(fake.as_ref(), &[seat("launch_foreign", &ws, &["heavy"])])
+        write_launch_reservations_in(&fake.host(), &[seat("launch_foreign", &ws, &["heavy"])])
             .expect("write foreign owner");
-    std::mem::forget(foreign_guard);
 
     fake.kill(10);
     fake.mark_foreign(20);
@@ -268,7 +266,7 @@ fn dead_owner_filtered_without_mutation_and_unlinked_under_lock_while_foreign_ow
 
     fake.become_owner(30);
     let live_guard =
-        write_launch_reservations_in(fake.as_ref(), &[seat("launch_live", &ws, &["heavy"])])
+        write_launch_reservations_in(&fake.host(), &[seat("launch_live", &ws, &["heavy"])])
             .expect("next under-lock write");
 
     assert!(!dead_path.exists(), "under-lock write unlinks dead owner");
@@ -278,7 +276,9 @@ fn dead_owner_filtered_without_mutation_and_unlinked_under_lock_while_foreign_ow
     );
     let census_after = label_census_in(fake.as_ref(), None);
     assert_eq!(census_after.count("heavy"), 2);
-    live_guard.release();
+    live_guard.commit().expect("commit");
+    drop(dead_guard);
+    drop(foreign_guard);
 }
 
 #[test]
@@ -290,7 +290,7 @@ fn reservation_and_open_row_count_once_across_all_identity_forms() {
             let fake = FakeHost::new();
             let ws = workspace();
             let _guard = write_launch_reservations_in(
-                fake.as_ref(),
+                &fake.host(),
                 &[seat("launch_seat_x", &ws, &["heavy", "acct:work"])],
             )
             .expect("write reservation");
@@ -347,11 +347,9 @@ fn reservation_whose_row_failed_or_ended_does_not_count_while_owner_lives() {
         .map(|case| {
             let fake = FakeHost::new();
             let ws = workspace();
-            let _guard = write_launch_reservations_in(
-                fake.as_ref(),
-                &[seat("launch_done", &ws, &["heavy"])],
-            )
-            .expect("write");
+            let _guard =
+                write_launch_reservations_in(&fake.host(), &[seat("launch_done", &ws, &["heavy"])])
+                    .expect("write");
             match case {
                 "failed_in_snapshot" => {
                     let row = labeled_agent("launch_done", AgentStatus::Failed, &["heavy"]);
@@ -435,7 +433,7 @@ fn census_skips_unreadable_rooms_and_only_reads_audit_when_unmatched_reservation
     );
 
     let _guard = write_launch_reservations_in(
-        fake.as_ref(),
+        &fake.host(),
         &[
             seat("launch_ok_res", &ws_ok, &["heavy"]),
             seat("launch_bad_res", &ws_bad, &["heavy"]),
@@ -495,7 +493,7 @@ fn corrupt_files_ignored_by_census_and_unlinked_under_lock_while_census_is_byte_
     std::fs::create_dir(&dir_named_json).expect("mkdir unreadable_dir.json");
 
     let live_guard =
-        write_launch_reservations_in(fake.as_ref(), &[seat("launch_good", &ws, &["heavy"])])
+        write_launch_reservations_in(&fake.host(), &[seat("launch_good", &ws, &["heavy"])])
             .expect("write live before checking census");
     let before = tree_snapshot(fake.dir.path());
     let census = label_census_in(fake.as_ref(), None);
@@ -521,7 +519,7 @@ fn corrupt_files_ignored_by_census_and_unlinked_under_lock_while_census_is_byte_
         dir_named_json.is_dir(),
         "unreadable directory entry does not wedge writes"
     );
-    live_guard.release();
+    live_guard.commit().expect("commit");
 
     std::fs::write(&corrupt_json, b"truncated").expect("re-seed corrupt");
     let before_corrupt = tree_snapshot(fake.dir.path());
@@ -535,10 +533,10 @@ fn corrupt_files_ignored_by_census_and_unlinked_under_lock_while_census_is_byte_
     assert!(corrupt_json.is_file());
 
     let next_guard =
-        write_launch_reservations_in(fake.as_ref(), &[seat("launch_next", &ws, &["heavy"])])
+        write_launch_reservations_in(&fake.host(), &[seat("launch_next", &ws, &["heavy"])])
             .expect("next write unlinks corrupt");
     assert!(!corrupt_json.exists());
-    next_guard.release();
+    next_guard.commit().expect("commit");
 }
 
 #[test]
@@ -588,7 +586,7 @@ fn excluded_launch_and_non_open_rows_are_omitted_from_census() {
     );
 
     let _stale_source_res = write_launch_reservations_in(
-        fake.as_ref(),
+        &fake.host(),
         &[seat("launch_source", &ws, &["heavy", "acct:work"])],
     )
     .expect("write");
@@ -616,7 +614,7 @@ fn race_a_commit_and_release_between_room_and_reservation_reads_counts_once() {
     fake.set_agents(&ws, Vec::new());
 
     let guard =
-        write_launch_reservations_in(fake.as_ref(), &[seat("launch_race_a", &ws, &["heavy"])])
+        write_launch_reservations_in(&fake.host(), &[seat("launch_race_a", &ws, &["heavy"])])
             .expect("write");
     let ws_hook = ws.clone();
     let guard_hook = guard.clone();
@@ -629,7 +627,7 @@ fn race_a_commit_and_release_between_room_and_reservation_reads_counts_once() {
                 &["heavy"],
             )],
         );
-        guard_hook.release();
+        guard_hook.commit().expect("commit");
     });
 
     let census = label_census_in(fake.as_ref(), None);
@@ -650,7 +648,7 @@ fn race_a_commit_and_release_between_room_and_reservation_reads_counts_once() {
     fake_post.set_agents(&ws, Vec::new());
 
     let guard_post = write_launch_reservations_in(
-        fake_post.as_ref(),
+        &fake_post.host(),
         &[seat("launch_race_a_post", &ws, &["heavy"])],
     )
     .expect("write");
@@ -665,7 +663,7 @@ fn race_a_commit_and_release_between_room_and_reservation_reads_counts_once() {
                 &["heavy"],
             )],
         );
-        guard_post_hook.release();
+        guard_post_hook.commit().expect("commit");
         host.kill(77);
     });
 
@@ -686,7 +684,7 @@ fn race_b_open_row_committing_between_room_and_audit_reads_counts_once() {
     fake.set_agents(&ws, Vec::new());
 
     let _guard =
-        write_launch_reservations_in(fake.as_ref(), &[seat("launch_race_b", &ws, &["heavy"])])
+        write_launch_reservations_in(&fake.host(), &[seat("launch_race_b", &ws, &["heavy"])])
             .expect("write");
     let ws_hook = ws.clone();
     fake.on_before_audit(move |host| {
@@ -711,7 +709,7 @@ fn race_b_open_row_committing_between_room_and_audit_reads_counts_once() {
     let fake_excl = FakeHost::new();
     fake_excl.set_agents(&ws, Vec::new());
     let _guard_excl = write_launch_reservations_in(
-        fake_excl.as_ref(),
+        &fake_excl.host(),
         &[seat("launch_race_b_excl", &ws, &["heavy"])],
     )
     .expect("write");
@@ -751,7 +749,7 @@ fn override_molt_replacement_hidden_from_snapshot_counts_once_before_release() {
     replacement.launch_id = Some(AgentSessionId::from("launch_src"));
 
     let _guard =
-        write_launch_reservations_in(fake.as_ref(), &[seat("launch_replacement", &ws, &["new"])])
+        write_launch_reservations_in(&fake.host(), &[seat("launch_replacement", &ws, &["new"])])
             .expect("write");
     fake.set_agents(&ws, vec![source.clone()]);
     fake.set_audit_agents(&ws, vec![source, replacement]);
@@ -781,7 +779,7 @@ fn reserve_under_lock_checks_limits_dead_owners_live_reservations_and_exclusion(
 
     let limits = vec![("heavy".to_owned(), 2), ("heavy".to_owned(), 1)];
     let over = reserve_launch_seats_in(
-        fake.as_ref(),
+        &fake.host(),
         &[seat("launch_over", &ws, &["heavy"])],
         &limits,
         None,
@@ -806,7 +804,7 @@ fn reserve_under_lock_checks_limits_dead_owners_live_reservations_and_exclusion(
     );
 
     let excluded_ok = reserve_launch_seats_in(
-        fake.as_ref(),
+        &fake.host(),
         &[seat("launch_molt_repl", &ws, &["heavy"])],
         &limits,
         Some(&AgentSessionId::from("launch_src")),
@@ -815,19 +813,18 @@ fn reserve_under_lock_checks_limits_dead_owners_live_reservations_and_exclusion(
     let ReserveOutcome::Reserved(molt_guard) = excluded_ok else {
         panic!("expected Reserved when source row is excluded, got {excluded_ok:?}");
     };
-    molt_guard.release();
+    molt_guard.commit().expect("commit");
 
     fake.set_agents(&ws, Vec::new());
     fake.become_owner(9001);
     let dead_guard =
-        write_launch_reservations_in(fake.as_ref(), &[seat("launch_dead_owner", &ws, &["heavy"])])
+        write_launch_reservations_in(&fake.host(), &[seat("launch_dead_owner", &ws, &["heavy"])])
             .expect("seed dead reservation");
-    std::mem::forget(dead_guard);
     fake.kill(9001);
 
     fake.become_owner(9002);
     let after_dead = reserve_launch_seats_in(
-        fake.as_ref(),
+        &fake.host(),
         &[seat("launch_live_winner", &ws, &["heavy"])],
         &[("heavy".to_owned(), 1)],
         None,
@@ -846,7 +843,7 @@ fn reserve_under_lock_checks_limits_dead_owners_live_reservations_and_exclusion(
 
     fake.become_owner(9003);
     let blocked = reserve_launch_seats_in(
-        fake.as_ref(),
+        &fake.host(),
         &[seat("launch_challenger", &ws, &["heavy"])],
         &[("heavy".to_owned(), 1)],
         None,
@@ -871,5 +868,6 @@ fn reserve_under_lock_checks_limits_dead_owners_live_reservations_and_exclusion(
         ],
         "challenger must not write a reservation file"
     );
-    winner_guard.release();
+    winner_guard.commit().expect("commit");
+    drop(dead_guard);
 }

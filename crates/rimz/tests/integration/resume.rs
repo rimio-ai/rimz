@@ -7346,6 +7346,19 @@ mod agent_ref {
             names.sort();
             names
         };
+        let start_labels = |env: &Env| -> Vec<Vec<String>> {
+            let path = env.rimz_home().join("launch-starts/starts.jsonl");
+            let Ok(raw) = std::fs::read_to_string(path) else {
+                return Vec::new();
+            };
+            raw.lines()
+                .filter(|line| !line.is_empty())
+                .map(|line| {
+                    let value: serde_json::Value = serde_json::from_str(line).unwrap();
+                    serde_json::from_value(value["labels"].clone()).unwrap()
+                })
+                .collect()
+        };
 
         let same_pane = Fixture::new(LaunchParams::default(), false, None);
         let probe_dir = same_pane.env.home_root.join("same-pane-bin");
@@ -7412,6 +7425,7 @@ mod agent_ref {
             "same-pane launch must release reservation before exec, found: {during_exec:?}"
         );
         assert!(reservation_files(&same_pane.env).is_empty());
+        assert_eq!(start_labels(&same_pane.env), vec![vec!["in-place"]]);
 
         let fork_fixture = Fixture::new(LaunchParams::default(), false, None);
         write_launch_middleware(
@@ -7442,6 +7456,35 @@ mod agent_ref {
             "labeled fork must acquire throttle.lock to reserve"
         );
         assert!(reservation_files(&fork_fixture.env).is_empty());
+        assert_eq!(start_labels(&fork_fixture.env), vec![vec!["forked"]]);
+
+        let fork_fail = Fixture::new(LaunchParams::default(), false, None);
+        write_launch_middleware(
+            &fork_fail.env,
+            "tag-fork",
+            "export default (req, _ctx, next) => label(next(req), 'forked');\n",
+        );
+        std::fs::write(
+            fork_fail.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['tag-fork']\n",
+        )
+        .unwrap();
+        let blocked_starts = fork_fail.env.rimz_home().join("launch-starts/starts.jsonl");
+        std::fs::create_dir_all(&blocked_starts).unwrap();
+        let fork_fail_out = fork_fail
+            .command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin-fail"])
+            .bounded_output()
+            .unwrap();
+        let fork_fail_stderr = String::from_utf8_lossy(&fork_fail_out.stderr);
+        assert!(
+            !fork_fail_out.status.success(),
+            "fork must fail when start append fails:\nstderr={fork_fail_stderr}"
+        );
+        assert!(
+            fork_fail_stderr.contains(&blocked_starts.display().to_string()),
+            "fork failure must name {}, got:\n{fork_fail_stderr}",
+            blocked_starts.display()
+        );
 
         let molt_fixture = Fixture::new(LaunchParams::default(), true, None);
         write_launch_middleware(
@@ -7474,6 +7517,14 @@ mod agent_ref {
             "plain molt must not touch throttle.lock"
         );
         assert!(reservation_files(&molt_fixture.env).is_empty());
+        assert!(
+            !molt_fixture
+                .env
+                .rimz_home()
+                .join("launch-starts/starts.jsonl")
+                .exists(),
+            "plain molt must not write a launch start record"
+        );
 
         let override_molt_fixture = Fixture::new(LaunchParams::default(), true, None);
         write_launch_middleware(
@@ -7506,6 +7557,10 @@ mod agent_ref {
             "labeled override molt must acquire throttle.lock to reserve"
         );
         assert!(reservation_files(&override_molt_fixture.env).is_empty());
+        assert_eq!(
+            start_labels(&override_molt_fixture.env),
+            vec![vec!["molted"]]
+        );
 
         let restart_fixture = Fixture::new(LaunchParams::default(), true, None);
         write_launch_middleware(
@@ -7536,6 +7591,43 @@ mod agent_ref {
             "restart must not touch throttle.lock"
         );
         assert!(reservation_files(&restart_fixture.env).is_empty());
+        assert!(
+            !restart_fixture
+                .env
+                .rimz_home()
+                .join("launch-starts/starts.jsonl")
+                .exists(),
+            "restart must not write a launch start record"
+        );
+
+        let plain_resume = Fixture::new(LaunchParams::default(), false, None);
+        write_launch_middleware(
+            &plain_resume.env,
+            "tag-resume",
+            "export default (req, _ctx, next) => label(next(req), 'never');\n",
+        );
+        std::fs::write(
+            plain_resume.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['tag-resume']\n",
+        )
+        .unwrap();
+        let plain_resume_out = plain_resume
+            .command_args(&["resume", "saved"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            plain_resume_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&plain_resume_out.stderr)
+        );
+        assert!(
+            !plain_resume
+                .env
+                .rimz_home()
+                .join("launch-starts/starts.jsonl")
+                .exists(),
+            "plain resume must not write a launch start record"
+        );
 
         let lane_fresh = Fixture::new(
             LaunchParams {
@@ -7581,6 +7673,10 @@ mod agent_ref {
             "labeled lane --fresh must acquire throttle.lock to reserve"
         );
         assert!(reservation_files(&lane_fresh.env).is_empty());
+        assert_eq!(
+            start_labels(&lane_fresh.env),
+            vec![vec!["lane-fresh"], vec!["lane-fresh"]]
+        );
     }
 
     #[test]

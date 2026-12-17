@@ -1298,11 +1298,69 @@ fn open_fresh_releases_reservations_before_placement_and_retry_mints_fresh_witho
                 names.sort();
                 names
             };
+            let started_ids = || -> Vec<String> {
+                let path = crate::disk::paths::launch_starts_path();
+                let Ok(raw) = std::fs::read_to_string(path) else {
+                    return Vec::new();
+                };
+                raw.lines()
+                    .filter(|line| !line.is_empty())
+                    .map(|line| {
+                        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+                        value["seat_id"].as_str().unwrap().to_owned()
+                    })
+                    .collect()
+            };
 
             let fixture = Fixture::new();
             let labels: std::collections::BTreeSet<String> =
                 ["heavy"].into_iter().map(str::to_owned).collect();
             let ws_id = fixture.fresh.context.workspace.workspace_id.clone();
+
+            let backend = fake_backend::Backend::default();
+            let seat_pre_abort = crate::ids::AgentSessionId::from("seat-pre-abort-1");
+            let crate::harness::throttle::AdmitOutcome::Admitted(pre_abort_admitted) =
+                crate::harness::throttle::admit_reservations(
+                    &[crate::harness::throttle::LaunchReservationSeat {
+                        seat_id: seat_pre_abort.clone(),
+                        workspace_id: ws_id.clone(),
+                        labels: vec!["heavy".to_owned()],
+                    }],
+                    &[],
+                    None,
+                )
+                .expect("write pre-commit abort reservation")
+            else {
+                panic!("expected admitted");
+            };
+            assert_eq!(
+                reservation_files(),
+                vec!["seat-pre-abort-1.json".to_owned()]
+            );
+            let mut pre_abort_fresh = fixture.fresh.clone();
+            pre_abort_fresh.room = None;
+            for cell in pre_abort_fresh.layout.agent_cells_mut() {
+                cell.seat_id = Some(seat_pre_abort.clone());
+                cell.launch.labels = labels.clone();
+            }
+            pre_abort_fresh.launch_reservations = pre_abort_admitted.reservations;
+            assert!(
+                open_fresh(
+                    pre_abort_fresh,
+                    Some(fixture.leader()),
+                    &mut Unattended,
+                    &backend
+                )
+                .is_err()
+            );
+            assert!(
+                reservation_files().is_empty(),
+                "abort before commit must drop reservation"
+            );
+            assert!(
+                started_ids().is_empty(),
+                "abort before commit must not write a start record"
+            );
 
             let seat_abort = crate::ids::AgentSessionId::from("seat-abort-1");
             let crate::harness::throttle::AdmitOutcome::Admitted(abort_admitted) =
@@ -1328,7 +1386,6 @@ fn open_fresh_releases_reservations_before_placement_and_retry_mints_fresh_witho
                 cell.launch.labels = labels.clone();
             }
             abort_fresh.launch_reservations = Some(abort_guard);
-            let backend = fake_backend::Backend::default();
             assert!(
                 open_fresh(
                     abort_fresh,
@@ -1340,7 +1397,12 @@ fn open_fresh_releases_reservations_before_placement_and_retry_mints_fresh_witho
             );
             assert!(
                 reservation_files().is_empty(),
-                "abort before commit must drop reservation"
+                "compile failure after commit must leave no reservation"
+            );
+            assert_eq!(
+                started_ids(),
+                vec!["seat-abort-1".to_owned()],
+                "compile failure after begin_agent_launch_batch runs after reservation commit"
             );
 
             let seat_ok = crate::ids::AgentSessionId::from("seat-commit-1");
@@ -1388,6 +1450,11 @@ fn open_fresh_releases_reservations_before_placement_and_retry_mints_fresh_witho
             assert!(
                 reservation_files().is_empty(),
                 "reservation must be released right after commit even if placement fails"
+            );
+            assert_eq!(
+                started_ids(),
+                vec!["seat-abort-1".to_owned(), "seat-commit-1".to_owned()],
+                "commit at release site must record start even when placement fails"
             );
 
             let seat_retry = crate::ids::AgentSessionId::from("seat-retry-first");
@@ -1462,6 +1529,59 @@ fn open_fresh_releases_reservations_before_placement_and_retry_mints_fresh_witho
             assert!(
                 reservation_files().is_empty(),
                 "retry must write no launch reservations"
+            );
+            assert_eq!(
+                started_ids(),
+                vec![
+                    "seat-abort-1".to_owned(),
+                    "seat-commit-1".to_owned(),
+                    "seat-retry-first".to_owned(),
+                ],
+                "OpenedRun::retry must write no additional start record"
+            );
+
+            let starts_path = crate::disk::paths::launch_starts_path();
+            std::fs::remove_file(&starts_path).unwrap();
+            std::fs::create_dir_all(&starts_path).unwrap();
+            let seat_fail_start = crate::ids::AgentSessionId::from("seat-fail-start");
+            let crate::harness::throttle::AdmitOutcome::Admitted(fail_admitted) =
+                crate::harness::throttle::admit_reservations(
+                    &[crate::harness::throttle::LaunchReservationSeat {
+                        seat_id: seat_fail_start.clone(),
+                        workspace_id: fixture.fresh.context.workspace.workspace_id.clone(),
+                        labels: vec!["heavy".to_owned()],
+                    }],
+                    &[],
+                    None,
+                )
+                .expect("write reservation for failed append")
+            else {
+                panic!("expected admitted");
+            };
+            let mut fail_start_fresh = fixture.fresh.clone();
+            fail_start_fresh.name = Some("fail-start".into());
+            for cell in fail_start_fresh.layout.agent_cells_mut() {
+                cell.seat_id = Some(seat_fail_start.clone());
+                cell.launch.labels = labels.clone();
+            }
+            fail_start_fresh.launch_reservations = fail_admitted.reservations;
+            let err = open_fresh(
+                fail_start_fresh,
+                Some(fixture.leader()),
+                &mut Unattended,
+                &backend,
+            )
+            .err()
+            .expect("failed start append must fail launch");
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains(&starts_path.display().to_string()),
+                "failed start append must name {}, got: {msg}",
+                starts_path.display()
+            );
+            assert!(
+                reservation_files().is_empty(),
+                "failed start append must drop reservation file on unwind"
             );
         },
     );

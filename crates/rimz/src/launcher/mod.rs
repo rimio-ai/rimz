@@ -2731,8 +2731,11 @@ fn launch_resume_layout(
             description: None,
         },
     )?;
-    if let Some(reservations) = launch_reservations.take() {
-        reservations.release();
+    if let Some(reservations) = launch_reservations.take()
+        && let Err(error) = reservations.commit()
+    {
+        let _ = store.fail_agent_launch_batch(&launch_batch);
+        return Err(anyhow::Error::from(error));
     }
 
     let title = channel.as_deref().map_or_else(

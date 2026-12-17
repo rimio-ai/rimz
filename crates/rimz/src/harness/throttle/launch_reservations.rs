@@ -2,8 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +27,8 @@ pub enum LaunchReservationErr {
     Lock(#[from] LockErr),
     #[error("writing a launch reservation: {0}")]
     Write(#[source] AtomicErr),
+    #[error("writing launch start record: {0}")]
+    WriteStart(#[source] AtomicErr),
     #[error("reading {path}: {source}")]
     Io {
         path: PathBuf,
@@ -44,18 +45,18 @@ pub struct LaunchReservationSeat {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-struct LaunchReservationRecord {
+pub(super) struct LaunchReservationRecord {
     version: u32,
-    seat_id: AgentSessionId,
+    pub(super) seat_id: AgentSessionId,
     workspace_id: WorkspaceId,
     owner: Owner,
-    labels: Vec<String>,
+    pub(super) labels: Vec<String>,
     created_ms: u64,
 }
 
 #[derive(Deserialize)]
-struct VersionHeader {
-    version: u32,
+pub(super) struct VersionHeader {
+    pub(super) version: u32,
 }
 
 enum ReservationRead {
@@ -66,72 +67,104 @@ enum ReservationRead {
     Io(io::Error),
 }
 
+#[derive(Debug)]
+pub(super) struct ReservedEntry {
+    path: PathBuf,
+    pub(super) seat_id: AgentSessionId,
+    pub(super) labels: Vec<String>,
+}
+
 #[derive(Clone, Default)]
 pub struct LaunchReservationGuard(Arc<LaunchReservationGuardInner>);
 
 #[derive(Default)]
 struct LaunchReservationGuardInner {
-    paths: Vec<PathBuf>,
-    released: AtomicBool,
+    host: Option<Arc<dyn Host>>,
+    entries: Vec<ReservedEntry>,
+    released: Mutex<bool>,
 }
 
 impl fmt::Debug for LaunchReservationGuard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let released = self
+            .0
+            .released
+            .lock()
+            .map(|done| *done)
+            .unwrap_or_else(|err| *err.into_inner());
         f.debug_struct("LaunchReservationGuard")
-            .field("paths", &self.0.paths)
-            .field("released", &self.0.released.load(Ordering::SeqCst))
+            .field("entries", &self.0.entries)
+            .field("released", &released)
             .finish()
     }
 }
 
 impl LaunchReservationGuard {
-    fn new(paths: Vec<PathBuf>) -> Self {
+    fn new(host: Arc<dyn Host>, entries: Vec<ReservedEntry>) -> Self {
         Self(Arc::new(LaunchReservationGuardInner {
-            paths,
-            released: AtomicBool::new(false),
+            host: Some(host),
+            entries,
+            released: Mutex::new(false),
         }))
     }
 
-    pub fn release(&self) {
-        if self.0.released.swap(true, Ordering::SeqCst) {
-            return;
+    #[must_use = "durability barrier; check the result"]
+    pub fn commit(&self) -> Result<(), LaunchReservationErr> {
+        let mut done = self
+            .0
+            .released
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *done {
+            return Ok(());
         }
-        for path in &self.0.paths {
-            remove_launch_reservation(path);
+        if let Some(host) = &self.0.host
+            && !self.0.entries.is_empty()
+        {
+            super::launch_starts::append_starts_in(host.as_ref(), &self.0.entries)?;
         }
+        *done = true;
+        for entry in &self.0.entries {
+            remove_launch_reservation(&entry.path);
+        }
+        Ok(())
     }
 }
 
 impl Drop for LaunchReservationGuardInner {
     fn drop(&mut self) {
-        if !self.released.load(Ordering::SeqCst) {
-            for path in &self.paths {
-                remove_launch_reservation(path);
+        if !*self
+            .released
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            for entry in &self.entries {
+                remove_launch_reservation(&entry.path);
             }
         }
     }
 }
 
-struct RollbackPaths(Vec<PathBuf>);
+struct RollbackEntries(Vec<ReservedEntry>);
 
-impl RollbackPaths {
+impl RollbackEntries {
     fn new(capacity: usize) -> Self {
         Self(Vec::with_capacity(capacity))
     }
 
-    fn push(&mut self, path: PathBuf) {
-        self.0.push(path);
+    fn push(&mut self, entry: ReservedEntry) {
+        self.0.push(entry);
     }
 
-    fn into_paths(mut self) -> Vec<PathBuf> {
+    fn into_entries(mut self) -> Vec<ReservedEntry> {
         std::mem::take(&mut self.0)
     }
 }
 
-impl Drop for RollbackPaths {
+impl Drop for RollbackEntries {
     fn drop(&mut self) {
-        for path in &self.0 {
-            remove_launch_reservation(path);
+        for entry in &self.0 {
+            remove_launch_reservation(&entry.path);
         }
     }
 }
@@ -159,7 +192,7 @@ pub(super) enum ReserveOutcome {
 }
 
 pub(super) fn reserve_launch_seats_in(
-    host: &dyn Host,
+    host: &Arc<dyn Host>,
     seats: &[LaunchReservationSeat],
     limits: &[(String, u32)],
     exclude_launch: Option<&AgentSessionId>,
@@ -168,14 +201,14 @@ pub(super) fn reserve_launch_seats_in(
     if labeled.is_empty() {
         return Ok(ReserveOutcome::Reserved(LaunchReservationGuard::default()));
     }
-    check_foreign_pid_ns(host, &labeled)?;
+    check_foreign_pid_ns(host.as_ref(), &labeled)?;
     let lock =
         WorkspaceLock::acquire_with_timeout(&host.queue_lock(), super::admission_lock_wait())?;
     write_labeled_seats_locked(host, &lock, labeled, limits, exclude_launch)
 }
 
 pub(super) fn reserve_launch_seats_locked_in(
-    host: &dyn Host,
+    host: &Arc<dyn Host>,
     lock: &WorkspaceLock,
     seats: &[LaunchReservationSeat],
     limits: &[(String, u32)],
@@ -185,7 +218,7 @@ pub(super) fn reserve_launch_seats_locked_in(
     if labeled.is_empty() {
         return Ok(ReserveOutcome::Reserved(LaunchReservationGuard::default()));
     }
-    check_foreign_pid_ns(host, &labeled)?;
+    check_foreign_pid_ns(host.as_ref(), &labeled)?;
     write_labeled_seats_locked(host, lock, labeled, limits, exclude_launch)
 }
 
@@ -281,7 +314,7 @@ pub(super) fn label_census_in(
     LabelCensus { counts }
 }
 
-fn read_live_reservations(host: &dyn Host) -> Vec<LaunchReservationRecord> {
+pub(super) fn read_live_reservations(host: &dyn Host) -> Vec<LaunchReservationRecord> {
     let dir = host.launch_reservations_dir();
     let paths = match reservation_json_paths(&dir) {
         Ok(paths) => paths,
@@ -289,7 +322,7 @@ fn read_live_reservations(host: &dyn Host) -> Vec<LaunchReservationRecord> {
             tracing::warn!(
                 path = %dir.display(),
                 error = %err,
-                "skipping unreadable launch reservations directory in label census"
+                "skipping unreadable launch reservations directory"
             );
             return Vec::new();
         }
@@ -304,7 +337,7 @@ fn read_live_reservations(host: &dyn Host) -> Vec<LaunchReservationRecord> {
                 tracing::warn!(
                     path = %path.display(),
                     error = %reason,
-                    "ignoring corrupt launch reservation in label census"
+                    "ignoring corrupt launch reservation"
                 );
                 continue;
             }
@@ -312,7 +345,7 @@ fn read_live_reservations(host: &dyn Host) -> Vec<LaunchReservationRecord> {
                 tracing::warn!(
                     path = %path.display(),
                     version,
-                    "ignoring newer-version launch reservation in label census"
+                    "ignoring newer-version launch reservation"
                 );
                 continue;
             }
@@ -320,7 +353,7 @@ fn read_live_reservations(host: &dyn Host) -> Vec<LaunchReservationRecord> {
                 tracing::warn!(
                     path = %path.display(),
                     error = %err,
-                    "ignoring unreadable launch reservation in label census"
+                    "ignoring unreadable launch reservation"
                 );
                 continue;
             }
@@ -380,28 +413,30 @@ fn check_limits_locked(
 }
 
 fn write_labeled_seats_locked(
-    host: &dyn Host,
+    host: &Arc<dyn Host>,
     _lock: &WorkspaceLock,
     labeled: Vec<(AgentSessionId, WorkspaceId, Vec<String>)>,
     limits: &[(String, u32)],
     exclude_launch: Option<&AgentSessionId>,
 ) -> Result<ReserveOutcome, LaunchReservationErr> {
     let dir = host.launch_reservations_dir();
-    sweep_reservations(host, &dir)?;
-    if let Some((key, max, count)) = check_limits_locked(host, &labeled, limits, exclude_launch) {
+    sweep_reservations(host.as_ref(), &dir)?;
+    if let Some((key, max, count)) =
+        check_limits_locked(host.as_ref(), &labeled, limits, exclude_launch)
+    {
         return Ok(ReserveOutcome::OverLimit { key, max, count });
     }
     atomic::create_dir_all_mode(&dir, DIR_MODE).map_err(LaunchReservationErr::Write)?;
     let owner = host.owner();
     let created_ms = host.now_ms();
-    let mut written = RollbackPaths::new(labeled.len());
+    let mut written = RollbackEntries::new(labeled.len());
     for (seat_id, workspace_id, labels) in labeled {
         let record = LaunchReservationRecord {
             version: LAUNCH_RESERVATION_VERSION,
             seat_id: seat_id.clone(),
             workspace_id,
             owner: owner.clone(),
-            labels,
+            labels: labels.clone(),
             created_ms,
         };
         let mut bytes = serde_json::to_vec_pretty(&record)
@@ -409,11 +444,16 @@ fn write_labeled_seats_locked(
             .map_err(LaunchReservationErr::Write)?;
         bytes.push(b'\n');
         let path = reservation_path(&dir, &seat_id);
-        written.push(path.clone());
+        written.push(ReservedEntry {
+            path: path.clone(),
+            seat_id,
+            labels,
+        });
         atomic::write_bytes_atomically(&path, &bytes).map_err(LaunchReservationErr::Write)?;
     }
     Ok(ReserveOutcome::Reserved(LaunchReservationGuard::new(
-        written.into_paths(),
+        Arc::clone(host),
+        written.into_entries(),
     )))
 }
 

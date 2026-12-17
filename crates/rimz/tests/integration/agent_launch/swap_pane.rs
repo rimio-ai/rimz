@@ -957,6 +957,12 @@ fn override_molt_keeps_launch_reservation_until_swap_replace_returns() {
     assert_eq!(record["seat_id"], replacement.agent_id.as_str());
     assert_eq!(record["labels"], serde_json::json!(["gpu"]));
 
+    let starts_path = env.rimz_home().join("launch-starts/starts.jsonl");
+    assert!(
+        !starts_path.exists(),
+        "launch start record must not exist while swap::replace is waiting to bind"
+    );
+
     let explain = env
         .rimz()
         .args(["agents", "explain", "claude", "--json"])
@@ -1017,5 +1023,164 @@ fn override_molt_keeps_launch_reservation_until_swap_replace_returns() {
     assert!(
         remaining.is_empty(),
         "launch reservation must be released after swap::replace returns: {remaining:?}"
+    );
+    let starts_raw = std::fs::read_to_string(&starts_path)
+        .expect("successful override molt must write launch start record");
+    let starts: Vec<serde_json::Value> = starts_raw
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(starts.len(), 1, "expected 1 start record: {starts_raw}");
+    assert_eq!(starts[0]["seat_id"], replacement.agent_id.as_str());
+    assert_eq!(starts[0]["labels"], serde_json::json!(["gpu"]));
+
+    let fail_env = Env::new();
+    fail_env.install_agent_hooks("claude");
+    fail_env.record(&fail_env.project_root);
+    let fail_mw = fail_env.rimz_home().join("middleware");
+    std::fs::create_dir_all(&fail_mw).unwrap();
+    std::fs::write(
+        fail_mw.join("cap-gpu.js"),
+        "export default (req, _ctx, next) => label(next(req), 'gpu');\n",
+    )
+    .unwrap();
+    std::fs::write(
+        fail_env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['cap-gpu']\n",
+    )
+    .unwrap();
+    crate::common::trust_claude_project(&fail_env, &fail_env.project_root);
+    register_paned_planner(&fail_env, LaunchParams::default(), None);
+    let fail_ws = fail_env.resolve_workspace(&fail_env.project_root);
+    let fail_shim = write_env_dump_shim(&fail_env, "claude");
+    let fail_shell = write_fake_login_shell(&fail_env, "molt-shell", &[]);
+    crate::common::room::seed_live_zellij_room(
+        &fail_env.runtime_paths(),
+        &fail_ws.session_name,
+        serde_json::from_str(&panes).unwrap(),
+    );
+    let failed_molt = crate::common::wait::agent_wait(&fail_env)
+        .args([
+            "--mux",
+            "zellij",
+            "agents",
+            "molt",
+            "continue the work",
+            "--model",
+            "sonnet",
+        ])
+        .env("RIMZ_TEST_SWAP_BIND_WAIT_MS", "50")
+        .env("PATH", path_with_front(&fail_shim))
+        .env("SHELL", &fail_shell)
+        .env("ZELLIJ_PANE_ID", "1")
+        .env("ZELLIJ_SESSION_NAME", &fail_ws.session_name)
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env("RIMZ_TEST_ZELLIJ_LOG", fail_env.home_root.join("mux.log"))
+        .env("RIMZ_TEST_ZELLIJ_LIST_PANES", &panes)
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", fail_ws.session_name),
+        )
+        .bounded_output()
+        .unwrap();
+    assert!(
+        !failed_molt.status.success(),
+        "unbound override molt swap must fail:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&failed_molt.stdout),
+        String::from_utf8_lossy(&failed_molt.stderr),
+    );
+    let fail_remaining: Vec<std::path::PathBuf> =
+        std::fs::read_dir(fail_env.rimz_home().join("launch-reservations"))
+            .map(|entries| entries.filter_map(Result::ok).map(|e| e.path()).collect())
+            .unwrap_or_default();
+    assert!(
+        fail_remaining.is_empty(),
+        "failed override molt must drop reservation: {fail_remaining:?}"
+    );
+    assert!(
+        !fail_env
+            .rimz_home()
+            .join("launch-starts/starts.jsonl")
+            .exists(),
+        "failed override molt swap must not write a launch start record"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn override_molt_returns_receipt_and_warns_when_start_append_fails_after_swap() {
+    let (env, output) = molt_over(
+        &[1],
+        false,
+        LaunchParams::default(),
+        &["--model", "sonnet"],
+        |env| {
+            let mw_dir = env.rimz_home().join("middleware");
+            std::fs::create_dir_all(&mw_dir).unwrap();
+            std::fs::write(
+                mw_dir.join("cap-gpu.js"),
+                "export default (req, _ctx, next) => label(next(req), 'gpu');\n",
+            )
+            .unwrap();
+            std::fs::write(
+                env.rimz_home().join("config.toml"),
+                "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['cap-gpu']\n",
+            )
+            .unwrap();
+            std::fs::write(env.rimz_home().join("launch-starts"), b"blocker").unwrap();
+        },
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let blocked = env.rimz_home().join("launch-starts");
+    assert!(
+        output.status.success(),
+        "override molt must return Ok after swap even when start append fails:\nstdout={stdout}\nstderr={stderr}"
+    );
+    assert!(
+        stdout.contains("molted @planner#root into a fresh session beside this one; this session closes when this turn ends"),
+        "expected molt receipt on stdout:\nstdout={stdout}\nstderr={stderr}"
+    );
+    let expected_prefix = format!(
+        "warning: the replacement's start may be missing from the start record, so windowed limits may undercount it: writing launch start record: cannot access {}:",
+        blocked.display()
+    );
+    assert!(
+        stderr.contains(&expected_prefix),
+        "expected warning naming {} on stderr:\nexpected prefix={expected_prefix}\nstderr={stderr}",
+        blocked.display()
+    );
+    assert!(
+        std::fs::metadata(&blocked).unwrap().is_file(),
+        "blocker file at {} must remain untouched",
+        blocked.display()
+    );
+    assert_eq!(std::fs::read(&blocked).unwrap(), b"blocker");
+    let reservations_dir = env.rimz_home().join("launch-reservations");
+    assert!(
+        reservations_dir.is_dir(),
+        "override molt should have written a launch reservation before swap"
+    );
+    let remaining: Vec<std::path::PathBuf> = std::fs::read_dir(&reservations_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    assert!(
+        remaining.is_empty(),
+        "guard drop must unlink launch reservation after failed commit: {remaining:?}"
+    );
+    let bookings = rimz::store::idle_stop::read(env.store().paths());
+    assert_eq!(
+        bookings.len(),
+        1,
+        "replaced session's close must be booked after swap: {bookings:?}"
+    );
+    let assists = std::fs::read_to_string(env.rimz_home().join("logs/assists.log.jsonl"))
+        .expect("molt assist log must be written");
+    assert!(
+        assists.contains("\"assist\":\"molt\""),
+        "expected molt assist record: {assists}"
     );
 }

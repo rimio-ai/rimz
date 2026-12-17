@@ -1764,6 +1764,10 @@ fn override_molt_reserves_commits_seat_id_and_plain_molt_skips_reservations() {
         reservation_files().is_empty(),
         "aborting override molt before swap must drop reservation"
     );
+    assert!(
+        !crate::disk::paths::launch_starts_path().exists(),
+        "plain and aborted override molt must not write a start record"
+    );
 
     let evaluated = evaluate_override_molt(
         &workspace,
@@ -1828,8 +1832,24 @@ fn override_molt_reserves_commits_seat_id_and_plain_molt_skips_reservations() {
     evaluated
         .launch_reservations
         .expect("labeled override molt guard")
-        .release();
+        .commit()
+        .expect("commit override molt start");
     assert!(reservation_files().is_empty());
+    let starts_raw = std::fs::read_to_string(crate::disk::paths::launch_starts_path())
+        .expect("committed override molt must write launch start record");
+    let started_ids: Vec<String> = starts_raw
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let value: serde_json::Value = serde_json::from_str(line).unwrap();
+            value["seat_id"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(
+        started_ids,
+        vec![reserved_id.as_str().to_owned()],
+        "only the committed override molt seat may appear in starts.jsonl: {starts_raw}"
+    );
     assert_eq!(
         crate::harness::throttle::label_census(None).count("molted"),
         1,

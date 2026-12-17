@@ -29,6 +29,7 @@ pub(super) struct FakeHost {
     pub(super) audit_reads: AtomicUsize,
     on_sleep: Mutex<Option<SleepHook>>,
     on_reservations_dir: Mutex<Option<HostHook>>,
+    on_starts_path: Mutex<Option<HostHook>>,
     on_after_agents: Mutex<Option<HostHook>>,
     on_before_audit: Mutex<Option<HostHook>>,
 }
@@ -58,14 +59,19 @@ impl FakeHost {
             audit_reads: AtomicUsize::new(0),
             on_sleep: Mutex::new(None),
             on_reservations_dir: Mutex::new(None),
+            on_starts_path: Mutex::new(None),
             on_after_agents: Mutex::new(None),
             on_before_audit: Mutex::new(None),
         })
     }
 
     /// The seam as the gate takes it.
-    fn host(self: &Arc<Self>) -> Arc<dyn Host> {
+    pub(super) fn host(self: &Arc<Self>) -> Arc<dyn Host> {
         Arc::clone(self) as Arc<dyn Host>
+    }
+
+    pub(super) fn set_now_ms(&self, now_ms: u64) {
+        self.clock.store(now_ms, Ordering::SeqCst);
     }
 
     /// Run `hook` after every sleep, with the clock already advanced.
@@ -141,6 +147,10 @@ impl FakeHost {
         *self.on_reservations_dir.lock().unwrap() = Some(Box::new(hook));
     }
 
+    pub(super) fn on_starts_path(&self, hook: impl FnOnce(&FakeHost) + Send + 'static) {
+        *self.on_starts_path.lock().unwrap() = Some(Box::new(hook));
+    }
+
     pub(super) fn on_after_agents(&self, hook: impl FnOnce(&FakeHost) + Send + 'static) {
         *self.on_after_agents.lock().unwrap() = Some(Box::new(hook));
     }
@@ -172,6 +182,18 @@ impl Host for FakeHost {
             hook(self);
         }
         self.dir.path().join("launch-reservations")
+    }
+
+    fn launch_starts_path(&self) -> PathBuf {
+        let hook = self.on_starts_path.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook(self);
+        }
+        self.dir.path().join("launch-starts/starts.jsonl")
+    }
+
+    fn launch_starts_lock(&self) -> PathBuf {
+        self.dir.path().join("launch-starts/starts.lock")
     }
 
     fn owner(&self) -> Owner {
@@ -1414,7 +1436,7 @@ fn try_admit_writes_reservations_with_ticket_skips_on_hold_and_drops_on_deadline
     let guard = admitted
         .reservations
         .expect("labeled admit must return reservation guard");
-    guard.release();
+    guard.commit().expect("commit");
     assert!(reservation_files(&fake.launch_reservations_dir()).is_empty());
     assert_eq!(fake.tickets(), 1, "releasing reservation keeps ticket");
     drop(admitted.turn);
@@ -1461,7 +1483,7 @@ fn admit_once_with_skip_still_reserves_and_refuses_foreign_pid_ns() {
     let guard = skipped
         .reservations
         .expect("skip-capacity labeled admit must return reservation guard");
-    guard.release();
+    guard.commit().expect("commit");
     drop(skipped.turn);
     assert!(reservation_files(&fake.launch_reservations_dir()).is_empty());
 
@@ -1516,7 +1538,7 @@ fn concurrent_launch_reservations_racing_lock_keep_each_launchs_own_files() {
         let first = scope.spawn(move || {
             let launch_reservations::ReserveOutcome::Reserved(guard) =
                 launch_reservations::reserve_launch_seats_in(
-                    host_a.as_ref(),
+                    &host_a,
                     std::slice::from_ref(&seat_a),
                     &[],
                     None,
@@ -1530,7 +1552,7 @@ fn concurrent_launch_reservations_racing_lock_keep_each_launchs_own_files() {
                 reservation_files(&dir_a),
                 vec!["race-seat-a.json".to_owned(), "race-seat-b.json".to_owned()]
             );
-            guard.release();
+            guard.commit().expect("commit");
             release_ref.wait();
         });
 
@@ -1539,7 +1561,7 @@ fn concurrent_launch_reservations_racing_lock_keep_each_launchs_own_files() {
         let second = scope.spawn(move || {
             let launch_reservations::ReserveOutcome::Reserved(guard) =
                 launch_reservations::reserve_launch_seats_in(
-                    host_b.as_ref(),
+                    &host_b,
                     std::slice::from_ref(&seat_b),
                     &[],
                     None,
@@ -1554,7 +1576,7 @@ fn concurrent_launch_reservations_racing_lock_keep_each_launchs_own_files() {
                 reservation_files(&dir_b),
                 vec!["race-seat-b.json".to_owned()]
             );
-            guard.release();
+            guard.commit().expect("commit");
         });
 
         first.join().unwrap();
@@ -1675,7 +1697,7 @@ fn concurrent_launches_racing_one_limit_admit_one_and_mark_loser_over_limit() {
         let first = scope.spawn(move || {
             start_a.wait();
             let outcome = launch_reservations::reserve_launch_seats_in(
-                host_a.as_ref(),
+                &host_a,
                 std::slice::from_ref(&seat_a),
                 limits_a,
                 None,
@@ -1694,7 +1716,7 @@ fn concurrent_launches_racing_one_limit_admit_one_and_mark_loser_over_limit() {
         let second = scope.spawn(move || {
             start_b.wait();
             let outcome = launch_reservations::reserve_launch_seats_in(
-                host_b.as_ref(),
+                &host_b,
                 std::slice::from_ref(&seat_b),
                 limits_b,
                 None,
