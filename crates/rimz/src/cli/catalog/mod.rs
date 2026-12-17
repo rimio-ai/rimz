@@ -44,6 +44,7 @@ pub(crate) struct ArgSpec {
     pub(crate) value_name: Option<String>,
     pub(crate) positional_index: Option<usize>,
     pub(crate) required: bool,
+    pub(crate) required_unless: Option<&'static str>,
     pub(crate) multiple: bool,
     pub(crate) takes_value: bool,
     pub(crate) default: Option<String>,
@@ -437,6 +438,7 @@ fn extract_args(cmd: &Command, path: &[&str]) -> Vec<ArgSpec> {
             positional_index,
             required: arg.is_required_set()
                 || single_member_required.contains(arg.get_id().as_str()),
+            required_unless: required_unless_flag(path, arg.get_id().as_str()),
             multiple,
             takes_value: arg_takes_value,
             default,
@@ -455,6 +457,22 @@ fn extract_args(cmd: &Command, path: &[&str]) -> Vec<ArgSpec> {
     positionals.sort_by_key(|spec| spec.positional_index.unwrap_or(usize::MAX));
     positionals.extend(options);
     positionals
+}
+
+const REQUIRED_UNLESS_FLAGS: &[(&[&str], &str, &str)] = &[
+    (&["accounts", "use"], "kind", "--reset"),
+    (&["accounts", "use"], "name", "--reset"),
+    (&["agents", "register"], "kind", "--check"),
+    (&["agents", "wait"], "references", "--filter"),
+    (&["loop", "disable"], "names", "--all"),
+    (&["loop", "enable"], "names", "--all"),
+];
+
+fn required_unless_flag(path: &[&str], arg_id: &str) -> Option<&'static str> {
+    REQUIRED_UNLESS_FLAGS
+        .iter()
+        .find(|&&(leaf, id, _)| leaf == path && id == arg_id)
+        .map(|&(_, _, flag)| flag)
 }
 
 #[allow(clippy::too_many_arguments)]

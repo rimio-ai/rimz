@@ -662,6 +662,7 @@ fn required_args_cover_single_member_groups_and_hidden_alternatives() {
     let root = raw_cli_command();
     let mut multi_member_groups: Vec<(String, String, Vec<String>)> = Vec::new();
     let mut conditional_only: Vec<String> = Vec::new();
+    let mut alternatives: Vec<(String, String, &str, bool)> = Vec::new();
     for item in catalog().entries() {
         let mut cmd = root;
         for segment in &item.path {
@@ -687,6 +688,25 @@ fn required_args_cover_single_member_groups_and_hidden_alternatives() {
                 ));
             }
         }
+        for arg in &item.args {
+            let Some(flag) = arg.required_unless else {
+                continue;
+            };
+            let mut argv = vec![cmd.get_name().to_owned(), flag.to_owned()];
+            if item
+                .args
+                .iter()
+                .any(|alt| alt.long.as_deref() == flag.strip_prefix("--") && alt.takes_value)
+            {
+                argv.push("x".to_owned());
+            }
+            alternatives.push((
+                item.path.join(" "),
+                arg.id.clone(),
+                flag,
+                cmd.clone().try_get_matches_from(&argv).is_ok(),
+            ));
+        }
         if !item.args.iter().any(|arg| arg.required)
             && matches!(
                 cmd.clone().try_get_matches_from([cmd.get_name()]),
@@ -711,6 +731,45 @@ fn required_args_cover_single_member_groups_and_hidden_alternatives() {
             "loop enable",
         ],
         "admitted leaf rejects bare invocation without any single required arg; check hidden alternatives or update PR-C conditional list"
+    );
+    alternatives.sort();
+    let mut alternative_leaves: Vec<String> =
+        alternatives.iter().map(|(path, ..)| path.clone()).collect();
+    alternative_leaves.dedup();
+    assert_eq!(
+        (alternative_leaves, alternatives),
+        (
+            conditional_only,
+            vec![
+                (
+                    "accounts use".to_owned(),
+                    "kind".to_owned(),
+                    "--reset",
+                    true
+                ),
+                (
+                    "accounts use".to_owned(),
+                    "name".to_owned(),
+                    "--reset",
+                    true
+                ),
+                (
+                    "agents register".to_owned(),
+                    "kind".to_owned(),
+                    "--check",
+                    true
+                ),
+                (
+                    "agents wait".to_owned(),
+                    "references".to_owned(),
+                    "--filter",
+                    true
+                ),
+                ("loop disable".to_owned(), "names".to_owned(), "--all", true),
+                ("loop enable".to_owned(), "names".to_owned(), "--all", true),
+            ]
+        ),
+        "every conditionally required arg names the flag that lifts it, and clap accepts the leaf with that flag alone"
     );
 }
 

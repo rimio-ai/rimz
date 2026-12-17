@@ -34870,6 +34870,96 @@ fn commands_command_line_mode_parses_through_clap_handles_aliases_pending_missin
     assert_eq!(state.notice, None);
     assert!(state.selected_command_exec().is_some());
 
+    let mut conditional = Vec::new();
+    for (command, path, bypass) in [
+        ("accounts use claude", ["accounts", "use"], "--reset"),
+        ("agents register", ["agents", "register"], "--check"),
+        ("agents wait", ["agents", "wait"], "--filter state=idle"),
+        ("loop enable", ["loop", "enable"], "--all"),
+        ("loop disable", ["loop", "disable"], "--all"),
+    ] {
+        let entry = crate::cli::catalog::catalog()
+            .lookup(&path)
+            .expect("conditional leaf");
+        let argv: Vec<String> = command.split(' ').map(str::to_owned).collect();
+        let form = super::command_form::build_command_form(entry, &argv, None, 4);
+        let required_row = form
+            .rows
+            .iter()
+            .find(|row| {
+                row.segments
+                    .iter()
+                    .any(|seg| seg.text.starts_with("required"))
+            })
+            .map(|row| {
+                let text: String = row.segments.iter().map(|seg| seg.text.as_str()).collect();
+                format!("{} {text}", row.label)
+            });
+        state.set_query(format!(">{command}"));
+        state.selected = state
+            .entries()
+            .iter()
+            .position(|e| e.label == path.join(" "))
+            .expect("conditional row");
+        let footer = footer_row(&mut state, 100, 30);
+        let fill_hint = footer
+            .split("  ")
+            .find(|part| part.contains("⏎ fill"))
+            .map(|part| part.trim().to_owned());
+        state.set_query(format!(">{command} {bypass}"));
+        conditional.push((
+            command,
+            required_row,
+            fill_hint,
+            state.notice.is_none() && state.selected_command_exec().is_some(),
+        ));
+    }
+    assert_eq!(
+        conditional,
+        vec![
+            (
+                "accounts use claude",
+                Some("name required, or --reset".to_owned()),
+                Some("⏎ fill name".to_owned()),
+                true
+            ),
+            (
+                "agents register",
+                Some("kind required, or --check".to_owned()),
+                Some("⏎ fill kind".to_owned()),
+                true
+            ),
+            (
+                "agents wait",
+                Some("references required, or --filter".to_owned()),
+                Some("⏎ fill references".to_owned()),
+                true
+            ),
+            (
+                "loop enable",
+                Some("name required, or --all".to_owned()),
+                Some("⏎ fill name".to_owned()),
+                true
+            ),
+            (
+                "loop disable",
+                Some("name required, or --all".to_owned()),
+                Some("⏎ fill name".to_owned()),
+                true
+            ),
+        ],
+        "each conditionally required field names its bypass flag, keeps `⏎ fill`, and the bypass alone runs"
+    );
+    state.set_query(">agents register".to_owned());
+    let register_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        register_frame
+            .lines()
+            .any(|line| line.contains("kind    required, or --check")),
+        "details form line names the alternative:\n{register_frame}"
+    );
+
     state.set_query(">sidebar slot 3".to_owned());
     assert_eq!(labels(&state), vec!["sidebar slot"]);
     assert_eq!(
