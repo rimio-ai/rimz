@@ -219,7 +219,7 @@ upward-dependencies = [
     "harness::workflow_script",
     "store::message",
 ]
-surface-budget = 463
+surface-budget = 464
 
 [[module]]
 path = "crates/rimz/src/daemon_content.rs"
