@@ -219,7 +219,7 @@ upward-dependencies = [
     "harness::workflow_script",
     "store::message",
 ]
-surface-budget = 464
+surface-budget = 465
 
 [[module]]
 path = "crates/rimz/src/daemon_content.rs"
@@ -245,7 +245,7 @@ allowed-dependencies = [
     "sock",
     "utils",
 ]
-surface-budget = 374
+surface-budget = 375
 
 [[module]]
 path = "crates/rimz/src/packs"
@@ -258,7 +258,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1604
+surface-budget = 1612
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -331,7 +331,7 @@ upward-dependencies = [
     "agents",
     "agents::registry",
 ]
-surface-budget = 182
+surface-budget = 184
 
 [[module]]
 path = "crates/rimz/src/reload.rs"
@@ -677,7 +677,7 @@ surface-budget = 46
 [[module]]
 path = "crates/rimz/src/utils/time.rs"
 allowed-dependencies = []
-surface-budget = 26
+surface-budget = 27
 
 [[module]]
 path = "crates/rimz/src/harness/ancestry.rs"

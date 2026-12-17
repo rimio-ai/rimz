@@ -232,6 +232,9 @@ impl ConfigEditor {
                 return Ok(unchanged);
             };
             let mut doc = parse_document(file.path(), &existing)?;
+            if matches!(path_segments(&path).as_slice(), ["middleware"]) {
+                reject_parent_of_data_sources(&doc, file.path())?;
+            }
             let Some(previous) = item_at(&doc, &doc_key).and_then(item_to_value) else {
                 return Ok(unchanged);
             };
@@ -778,6 +781,15 @@ fn apply_logical_key(
     value: Value,
     agents_home: &Path,
 ) -> Result<()> {
+    if matches!(path_segments(logical).as_slice(), ["middleware"]) {
+        if value
+            .as_inline_table()
+            .is_some_and(|table| table.contains_key("data"))
+        {
+            return Err(data_source_refusal("middleware.data", path));
+        }
+        reject_parent_of_data_sources(doc, path)?;
+    }
     validate_set_value(logical, &value)?;
     let value_display = value.to_string().trim().to_owned();
     let pre_image = doc.to_string();
@@ -2015,6 +2027,7 @@ fn reject_reserved_set_key(path: &[String], core_path: &Path) -> Result<()> {
                 core_path.display()
             )));
         }
+        ["middleware", "data", ..] => return Err(data_source_refusal(&joined, core_path)),
         ["accounts", "capacity", kind, plan_key, rest @ ..] => {
             super::AccountCapacityOverrides::validate_entry_path(kind, plan_key)
                 .map_err(ConfigEditErr::InvalidKey)?;
@@ -2026,6 +2039,28 @@ fn reject_reserved_set_key(path: &[String], core_path: &Path) -> Result<()> {
     }
     if is_context_meter_subfield(&segments) || is_disallowed_set_container(&segments) {
         return Err(ConfigEditErr::UnknownKey { key: joined });
+    }
+    Ok(())
+}
+
+fn data_source_refusal(key: &str, core_path: &Path) -> ConfigEditErr {
+    ConfigEditErr::InvalidKey(format!(
+        "config key `{key}` belongs to a `[middleware.data.<name>]` data source; edit {}",
+        core_path.display()
+    ))
+}
+
+fn reject_parent_of_data_sources(doc: &DocumentMut, core_path: &Path) -> Result<()> {
+    let declared = doc
+        .get("middleware")
+        .and_then(|middleware| middleware.get("data"))
+        .and_then(Item::as_table_like)
+        .is_some_and(|data| !data.is_empty());
+    if declared {
+        return Err(ConfigEditErr::InvalidKey(format!(
+            "config key `middleware` contains `[middleware.data.<name>]` data sources; set `middleware.launch` or edit {}",
+            core_path.display()
+        )));
     }
     Ok(())
 }
@@ -2091,7 +2126,7 @@ fn clear_account_use(
 }
 
 fn is_unknown_middleware_path(path: &[&str]) -> bool {
-    matches!(path, ["middleware", field, rest @ ..] if *field != "launch" || !rest.is_empty())
+    matches!(path, ["middleware", field, rest @ ..] if !matches!(*field, "launch" | "data") || !rest.is_empty())
 }
 
 fn is_unknown_remote_control_path(path: &[&str]) -> bool {
