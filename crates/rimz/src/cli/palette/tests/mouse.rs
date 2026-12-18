@@ -5353,6 +5353,17 @@ fn room_keymap_decides_which_chords_the_palette_answers() {
         "a consumed chord disarms a pending Ctrl+x"
     );
 
+    let mut upper =
+        agents_fail("[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\nprefix = \"Ctrl+B\"\n");
+    press(&mut upper, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    let (notice, _) = notice_and_footer(&mut upper, 100, 30);
+    assert!(
+        notice.starts_with(" Ctrl+b, then  / Agents"),
+        "a prefix written Ctrl+B is the key a terminal sends as Ctrl+b: {notice:?}"
+    );
+    press(&mut upper, KeyCode::Char('?'), KeyModifiers::NONE);
+    assert_eq!(upper.mode(), Mode::Keys);
+
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = dir.path().join("config.toml");
     let env = BTreeMap::from([(

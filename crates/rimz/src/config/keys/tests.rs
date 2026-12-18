@@ -28,6 +28,7 @@ fn key_grammar_preserves_case_and_terminal_aliases() {
         ("Alt+`", "Alt+`"),
         ("meta+J", "Alt+J"),
         (" control - ? ", "Ctrl+?"),
+        ("Ctrl+B", "Ctrl+b"),
         ("j", "j"),
         ("J", "J"),
         ("Esc", "Esc"),
@@ -47,6 +48,7 @@ fn key_grammar_preserves_case_and_terminal_aliases() {
         assert_eq!(chord.unwrap().to_string(), canonical, "{raw}");
     }
     assert_ne!(KeyChord::parse("Alt+J"), KeyChord::parse("Alt+j"));
+    assert_eq!(KeyChord::parse("Ctrl+G"), KeyChord::parse("Ctrl+g"));
     for raw in [
         "",
         "Super+p",

@@ -93,7 +93,7 @@ impl KeyChord {
         let key = graphic(key)?;
         match modifier {
             Modifier::Alt => Some(Self::Alt(key)),
-            Modifier::Ctrl => Some(Self::Ctrl(key)),
+            Modifier::Ctrl => Some(Self::Ctrl(key.to_ascii_lowercase())),
         }
     }
 

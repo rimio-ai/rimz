@@ -17067,6 +17067,9 @@ fn prompt_editor_advertises_ctrl_x_ctrl_e_wherever_the_room_takes_ctrl_g() {
     const CTRL_G_PREFIX: &str =
         "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\nprefix = \"Ctrl+g\"\n";
     const CTRL_G_BIND: &str = "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n[keys.bind.normal]\n\"Ctrl+g\" = \"pane.zoom\"\n";
+    const UPPER_CTRL_G_PREFIX: &str =
+        "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\nprefix = \"Ctrl+G\"\n";
+    const UPPER_CTRL_G_BIND: &str = "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n[keys.bind.normal]\n\"Ctrl+G\" = \"pane.zoom\"\n";
     let cases = [
         (MuxName::Zellij, NATIVE),
         (MuxName::Tmux, NATIVE),
@@ -17079,6 +17082,8 @@ fn prompt_editor_advertises_ctrl_x_ctrl_e_wherever_the_room_takes_ctrl_g() {
         (MuxName::Tmux, CTRL_G_PREFIX),
         (MuxName::Zellij, CTRL_G_BIND),
         (MuxName::Tmux, CTRL_G_BIND),
+        (MuxName::Tmux, UPPER_CTRL_G_PREFIX),
+        (MuxName::Tmux, UPPER_CTRL_G_BIND),
     ];
     let shown: Vec<String> = cases
         .iter()
@@ -17088,6 +17093,7 @@ fn prompt_editor_advertises_ctrl_x_ctrl_e_wherever_the_room_takes_ctrl_g() {
         shown,
         [
             "^x ^e", "^g", "^g", "^g", "^x ^e", "^x ^e", "^g", "^g", "^x ^e", "^x ^e", "^x ^e",
+            "^x ^e", "^x ^e",
         ]
     );
 }
