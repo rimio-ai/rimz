@@ -3379,6 +3379,20 @@ fn render_picker_row(
                     );
                 }
             }
+            PickerDisplayRow::Unavailable { label, reason } => {
+                let reason_w = UnicodeWidthStr::width(*reason);
+                let show_reason = row_w >= reason_w + 10;
+                let left_w = if show_reason {
+                    row_w.saturating_sub(reason_w + 2)
+                } else {
+                    row_w
+                };
+                put_truncated(buf, new_content_x, y, left_w, label, theme.muted());
+                if show_reason {
+                    let reason_x = right_x.saturating_sub(reason_w as u16);
+                    put_truncated(buf, reason_x, y, reason_w, reason, theme.muted());
+                }
+            }
             PickerDisplayRow::Info(_) => {}
         },
     }

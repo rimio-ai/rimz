@@ -3,20 +3,20 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents  [+ New]  > Commands   ? Keys                                                    rimz-7552
- + brain › open: █                                                                                2
+ + brainstormer › open: █                                                                         4
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  OPEN                                                     │ brainstormer · claude
  ✓ new tab                                       default  │ Talks a fuzzy problem, hunch, or
-▶  new tab, stay here                               --bg  │ direction through with the user,
-   no pane offered: the palette cannot split a pane       │ arguing its own view, until they can
-                                                          │ say what they want and what to do next.
+   new tab, stay here                               --bg  │ direction through with the user,
+▶  new pane beside @coder#probe               --new-pane  │ arguing its own view, until they can
+   new pane, stay here                   --new-pane --bg  │ say what they want and what to do next.
                                                           │ For a question not yet a defined…
                                                           │ ───────────────────────────────────────
                                                           │   model   opus
                                                           │   effort  high
                                                           │   account —
-                                                          │   where   main  current checkout
-                                                          │ › open    new tab, stay here  ← new tab
+                                                          │   where   probe  current checkout
+                                                          │ › open    new pane beside @coder#probe
                                                           │   mode    profile default
                                                           │   fast    profile default
                                                           │   name    generated
@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch brainstormer --bg                        ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k
+ $ rimz agents launch brainstormer -w probe --new-pane         ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k

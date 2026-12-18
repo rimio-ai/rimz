@@ -1289,6 +1289,7 @@ fn launch_command_pins_workspace_marks_palette_origin_and_strips_pane_vars() {
         std::path::Path::new("/bin/rimz"),
         &workspace,
         rimz::ids::MuxName::Tmux,
+        None,
         &args,
     );
     let envs = command
@@ -4184,23 +4185,35 @@ fn new_draft_pending_and_errors_block_enter_with_muted_footer_and_hints() {
         assert!(state.footer_command().1, "{query}");
     }
 
-    for opener in [Some(pane(2)), None] {
-        let mut pane_state = make_state(opener.clone());
-        pane_state.set_query("+brain --new-pane".to_owned());
-        let pane_notice = pane_state.active_notice().expect("new-pane notice");
-        assert_eq!(pane_notice.tone, NoticeTone::Alarm, "{opener:?}");
-        assert_eq!(
-            pane_notice.text,
-            "the palette cannot split a pane; run it in a shell or drop it for a new tab",
-            "{opener:?}"
-        );
-        assert!(pane_state.selected_action().is_none(), "{opener:?}");
-        assert!(!pane_state.footer_command().1, "{opener:?}");
-        assert!(
-            footer_row(&mut pane_state, 100, 30).contains("fix the flag to launch"),
-            "{opener:?}"
-        );
-    }
+    let mut split_state = make_state(Some(pane(2)));
+    split_state.set_query("+brain --new-pane".to_owned());
+    assert!(
+        split_state.active_notice().is_none(),
+        "{:?}",
+        split_state.active_notice()
+    );
+    assert!(split_state.selected_action().is_some());
+    assert!(split_state.footer_command().1);
+
+    let mut pane_state = make_state(None);
+    pane_state.set_query("+brain --new-pane".to_owned());
+    let pane_notice = pane_state.active_notice().expect("new-pane notice");
+    assert_eq!(pane_notice.tone, NoticeTone::Alarm);
+    assert_eq!(
+        pane_notice.text,
+        "no pane to split from here; drop --new-pane for a new tab"
+    );
+    assert!(pane_state.selected_action().is_none());
+    assert!(!pane_state.footer_command().1);
+    assert!(footer_row(&mut pane_state, 100, 30).contains("fix the flag to launch"));
+
+    let mut sidebar_state = opened_from_sidebar(make_state(Some(pane(9))), cards(), pane(9));
+    sidebar_state.set_query("+brain --new-pane".to_owned());
+    assert_eq!(
+        sidebar_state.active_notice().map(|notice| notice.text),
+        Some(pane_notice.text)
+    );
+    assert!(sidebar_state.selected_action().is_none());
 }
 
 #[test]
@@ -5856,7 +5869,7 @@ fn repeat_drops_agent_name_and_named_from_trunk_while_preserving_other_flags() {
 }
 
 #[test]
-fn launch_command_strips_pane_vars_even_for_new_pane() {
+fn launch_command_hands_the_opener_only_to_a_pane_split() {
     let workspace = ResolvedWorkspace {
         workspace_id: rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/project")),
         project_root: PathBuf::from("/project"),
@@ -5867,36 +5880,103 @@ fn launch_command_strips_pane_vars_even_for_new_pane() {
         session_name: "room".to_owned(),
         mux_hint: None,
     };
-    let envs_of = |args: &[&str]| {
+    let pane_vars_of = |mux: rimz::ids::MuxName, opener: Option<&PaneId>, args: &[&str]| {
         let owned: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
         let cmd = launch_command(
             std::path::Path::new("/bin/rimz"),
             &workspace,
-            rimz::ids::MuxName::Tmux,
+            mux,
+            opener,
             &owned,
         );
-        cmd.get_envs()
+        let envs = cmd
+            .get_envs()
             .map(|(k, v)| (k.to_os_string(), v.map(std::ffi::OsStr::to_os_string)))
-            .collect::<std::collections::BTreeMap<_, _>>()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        ["TMUX_PANE", "ZELLIJ_PANE_ID"].map(|key| {
+            envs.get(std::ffi::OsStr::new(key))
+                .cloned()
+                .map(|value| value.map(|value| value.into_string().expect("utf8 pane var")))
+        })
     };
+    let tmux = PaneId::from_parts(rimz::MuxName::Tmux, "%7");
+    let zellij = PaneId::from_parts(rimz::MuxName::Zellij, "terminal_3");
+    let plugin = PaneId::from_parts(rimz::MuxName::Zellij, "plugin_2");
+    let split_opener_in = |mux: rimz::ids::MuxName, opener: &PaneId| {
+        PaletteState::new(Mode::New, Some(opener.clone()), "room")
+            .with_mux(mux)
+            .split_opener()
+            .cloned()
+    };
+    let sidebar = opened_from_sidebar(
+        PaletteState::new(Mode::New, Some(tmux.clone()), "room"),
+        Vec::new(),
+        tmux.clone(),
+    )
+    .split_opener()
+    .cloned();
 
     for args in [
-        &["agents", "launch", "coder"][..],
-        &["agents", "launch", "coder", "--new-tab"],
-        &["agents", "launch", "coder", "--new-pane"],
-        &["agents", "launch", "coder", "--prompt=--new-pane"],
-        &["agents", "launch", "coder", "--", "--new-pane"],
+        &["agents", "launch", "coder", "--new-pane"][..],
+        &["agents", "launch", "coder", "--new-pane", "--bg"],
     ] {
-        let envs = envs_of(args);
+        let tmux_room = rimz::ids::MuxName::Tmux;
+        let zellij_room = rimz::ids::MuxName::Zellij;
         assert_eq!(
-            envs.get(std::ffi::OsStr::new("TMUX_PANE")),
-            Some(&None),
+            pane_vars_of(tmux_room, split_opener_in(tmux_room, &tmux).as_ref(), args),
+            [Some(Some("%7".to_owned())), Some(None)],
             "{args:?}"
         );
         assert_eq!(
-            envs.get(std::ffi::OsStr::new("ZELLIJ_PANE_ID")),
-            Some(&None),
+            pane_vars_of(
+                zellij_room,
+                split_opener_in(zellij_room, &zellij).as_ref(),
+                args
+            ),
+            [Some(None), Some(Some("3".to_owned()))],
             "{args:?}"
+        );
+        for (case, mux, opener) in [
+            (
+                "zellij opener in a tmux room",
+                tmux_room,
+                split_opener_in(tmux_room, &zellij),
+            ),
+            (
+                "tmux opener in a zellij room",
+                zellij_room,
+                split_opener_in(zellij_room, &tmux),
+            ),
+            ("sidebar opener", tmux_room, sidebar.clone()),
+        ] {
+            assert_eq!(
+                pane_vars_of(mux, opener.as_ref(), args),
+                [Some(None), Some(None)],
+                "{case} {args:?}"
+            );
+        }
+    }
+
+    for (opener, args) in [
+        (Some(&tmux), &["agents", "launch", "coder"][..]),
+        (Some(&tmux), &["agents", "launch", "coder", "--new-tab"]),
+        (Some(&tmux), &["agents", "launch", "coder", "--bg"]),
+        (
+            Some(&tmux),
+            &["agents", "launch", "coder", "--prompt=--new-pane"],
+        ),
+        (
+            Some(&tmux),
+            &["agents", "launch", "coder", "--", "--new-pane"],
+        ),
+        (Some(&zellij), &["agents", "resume", "@sess-1", "--bg"]),
+        (None, &["agents", "launch", "coder", "--new-pane"]),
+        (Some(&plugin), &["agents", "launch", "coder", "--new-pane"]),
+    ] {
+        assert_eq!(
+            pane_vars_of(rimz::ids::MuxName::Tmux, opener, args),
+            [Some(None), Some(None)],
+            "{opener:?} {args:?}"
         );
     }
 }
@@ -6066,7 +6146,12 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
         now: Some(fixtures::fixture_now()),
     };
     setup.profiles.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut state = PaletteState::new(Mode::New, opener.clone(), "room").with_launch(setup);
+    let mut state = PaletteState::new(Mode::New, opener, "room").with_launch(setup);
+    state.refresh(picker_test_cards(), true);
+    state
+}
+
+fn picker_test_cards() -> Vec<Candidate> {
     let make_card = |id: &str, pane_num: u32, handle: &str, agent: bool, wt: &str, root: bool| {
         let checkout = if root {
             PathBuf::from("/workspace/main")
@@ -6140,14 +6225,25 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
             plan_ask_id: None,
         }
     };
-    state.refresh(
-        vec![
-            make_card("c2", 2, "@level-kernel", true, "root", true),
-            make_card("c3", 3, "@a-one", true, "engine-dedup", false),
-            make_card("c4", 4, "@a-two", true, "engine-dedup", false),
-            make_card("c5", 5, "@b-one", true, "account-facts", false),
-            make_card("p6", 6, "sh", false, "alpha-clean", false),
-        ],
+    vec![
+        make_card("c2", 2, "@level-kernel", true, "root", true),
+        make_card("c3", 3, "@a-one", true, "engine-dedup", false),
+        make_card("c4", 4, "@a-two", true, "engine-dedup", false),
+        make_card("c5", 5, "@b-one", true, "account-facts", false),
+        make_card("p6", 6, "sh", false, "alpha-clean", false),
+    ]
+}
+
+fn opened_from_sidebar(
+    mut state: PaletteState,
+    cards: Vec<Candidate>,
+    sidebar: PaneId,
+) -> PaletteState {
+    state.refresh_room(
+        RoomRoster {
+            sidebar_panes: vec![sidebar],
+            ..RoomRoster::from_cards(cards)
+        },
         true,
     );
     state
@@ -6447,7 +6543,7 @@ fn rule_6_1_3_picks_write_and_remove_flags_preserving_every_other_byte() {
         full.query
     );
 
-    let mut clear_pane = picker_test_state(opener, FoldedHistory::default());
+    let mut clear_pane = picker_test_state(None, FoldedHistory::default());
     press_text(&mut clear_pane, "brain --new-pane");
     assert!(clear_pane.selected_action().is_none());
     for _ in 0..4 {
@@ -6605,7 +6701,7 @@ fn where_picker_uses_published_snapshot_counts_exact_match_and_worktree_validato
 }
 
 #[test]
-fn name_field_reuses_launcher_validator_and_open_picker_omits_pane_rows() {
+fn name_field_reuses_launcher_validator_and_open_picker_splits_only_with_an_opener() {
     let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
     let mut state = picker_test_state(opener.clone(), FoldedHistory::default());
     type_text(&mut state, "brain");
@@ -6635,8 +6731,31 @@ fn name_field_reuses_launcher_validator_and_open_picker_omits_pane_rows() {
     assert_eq!(state.input_mode, InputMode::Typing);
     assert_eq!(state.query, "+brain -n 'brainstorm neon'");
 
-    for case_opener in [opener, None] {
-        let mut open_state = picker_test_state(case_opener.clone(), FoldedHistory::default());
+    let sidebar_opener = opened_from_sidebar(
+        picker_test_state(Some(pane(1)), FoldedHistory::default()),
+        picker_test_cards(),
+        pane(1),
+    );
+    let other_mux_opener = picker_test_state(
+        Some(PaneId::from_parts(rimz::MuxName::Zellij, "terminal_3")),
+        FoldedHistory::default(),
+    );
+    for (case_opener, mut open_state, pane_rows, count) in [
+        (
+            "opener",
+            picker_test_state(opener, FoldedHistory::default()),
+            true,
+            " 4",
+        ),
+        (
+            "no opener",
+            picker_test_state(None, FoldedHistory::default()),
+            false,
+            " 2",
+        ),
+        ("sidebar opener", sidebar_opener, false, " 2"),
+        ("other mux opener", other_mux_opener, false, " 2"),
+    ] {
         type_text(&mut open_state, "brain");
         for _ in 0..4 {
             open_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -6647,21 +6766,79 @@ fn name_field_reuses_launcher_validator_and_open_picker_omits_pane_rows() {
             16,
             true,
         ));
-        assert!(
-            rendered.contains("no pane offered: the palette cannot split a pane"),
+        assert_eq!(
+            rendered.contains("no pane to split from here"),
+            !pane_rows,
             "{case_opener:?}:\n{rendered}"
         );
-        assert!(
-            !rendered.contains("--new-pane"),
-            "pane rows must not appear ({case_opener:?}):\n{rendered}"
+        assert_eq!(
+            rendered.contains("--new-pane"),
+            pane_rows,
+            "{case_opener:?}:\n{rendered}"
         );
         assert!(
             input_row(&mut open_state, 60, 16)
                 .trim_end()
-                .ends_with(" 2"),
+                .ends_with(count),
             "{case_opener:?}"
         );
     }
+}
+
+#[test]
+fn open_picker_names_the_opener_and_writes_canonical_placement_flags() {
+    let open_picker = |opener: PaneId, query: &str| {
+        let mut state = picker_test_state(Some(opener), FoldedHistory::default());
+        type_text(&mut state, query);
+        for _ in 0..4 {
+            state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        }
+        assert!(
+            input_row(&mut state, 100, 30).contains("› open:"),
+            "{}",
+            input_row(&mut state, 100, 30)
+        );
+        state
+    };
+    for (opener, beside) in [
+        (pane(2), "@level-kernel#root"),
+        (pane(6), "sh#alpha-clean"),
+        (pane(9), "your pane"),
+    ] {
+        let mut state = open_picker(opener.clone(), "brain");
+        let rendered =
+            fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+        let rows: Vec<&str> = rendered.lines().collect();
+        let row_with = |label: &str, flags: &str| {
+            rows.iter().any(|line| {
+                let list = line.split('│').next().unwrap_or_default().trim_end();
+                list.contains(label) && list.ends_with(flags)
+            })
+        };
+        assert!(row_with("new tab ", "default"), "{opener}:\n{rendered}");
+        assert!(
+            row_with("new tab, stay here", "--bg"),
+            "{opener}:\n{rendered}"
+        );
+        assert!(
+            row_with(&format!("new pane beside {beside}"), "--new-pane"),
+            "{opener}:\n{rendered}"
+        );
+        assert!(
+            row_with("new pane, stay here", "--new-pane --bg"),
+            "{opener}:\n{rendered}"
+        );
+    }
+
+    let mut state = open_picker(pane(2), "brain");
+    press_text(&mut state, "beside");
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(state.query, "+brain --new-pane");
+
+    let mut state = open_picker(pane(2), "brain --new-pane --bg");
+    press_text(&mut state, "default");
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(state.query, "+brain");
 }
 
 #[test]
@@ -10320,7 +10497,7 @@ fn score_option_treats_detail_as_prose_rejecting_scattered_matches() {
 }
 
 #[test]
-fn open_picker_filtering_for_pane_renders_info_line_instead_of_empty_message() {
+fn open_picker_filtering_for_pane_keeps_the_muted_row_instead_of_empty_message() {
     let mut state = picker_test_state(None, FoldedHistory::default());
     press_text(&mut state, "brainstormer");
     for _ in 0..4 {
@@ -10334,8 +10511,8 @@ fn open_picker_filtering_for_pane_renders_info_line_instead_of_empty_message() {
     press_text(&mut state, "pane");
     let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
     assert!(
-        rendered.contains("no pane offered: the palette cannot split a pane"),
-        "filtering open picker for 'pane' must show info line:\n{rendered}"
+        rendered.contains("no pane to split from here"),
+        "filtering open picker for 'pane' must keep the muted pane row:\n{rendered}"
     );
     assert!(
         !rendered.contains("no matching option"),
@@ -16140,6 +16317,221 @@ fn work_in_progress_refusal_vs_plain_exit_one_and_actions() {
         }
         other => panic!("expected ResumeLaunch, got {other:?}"),
     }
+}
+
+#[cfg(unix)]
+#[derive(Clone, Default)]
+struct RecordingSplitHost {
+    calls: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    refusal: Option<fn() -> rimz::mux::MuxErr>,
+}
+
+#[cfg(unix)]
+impl SplitHost for RecordingSplitHost {
+    fn clear_way(&self, pane: &PaneId) -> rimz::mux::Result<()> {
+        self.calls.borrow_mut().push(format!("clear {pane}"));
+        self.refusal.map_or(Ok(()), |refusal| Err(refusal()))
+    }
+
+    fn reveal_palette(&self) {
+        self.calls.borrow_mut().push("reveal".to_owned());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn loop_driver_answers_placing_through_the_split_host() {
+    use rimz::launcher::answer_channel::ChildMessage;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let last_launch = tmp.path().join("last-launch.json");
+    let opener = pane(2);
+    let placing = serde_json::to_string(&ChildMessage::Placing {
+        pane: opener.clone(),
+    })
+    .unwrap();
+    let split_reason = "no space for a new pane";
+    let split_error = format!(
+        "{split_reason}\n  multiplexer command failed: /usr/local/bin/tmux split-window #{{pane_id}} ...: {split_reason}"
+    );
+    let split_notice =
+        |cause: &str| format!("launch failed: splitting the agent into a new pane: {cause}");
+    let stale_tmux_opener = "target pane `tmux:%2` is absent\n  could not parse mux output from `tmux`: target pane `tmux:%2` is absent";
+    fn hide_failed() -> rimz::mux::MuxErr {
+        rimz::mux::MuxErr::Command {
+            program: "zellij".to_owned(),
+            args: "--session room action hide-floating-panes --tab-id 42".to_owned(),
+            stderr: "cannot hide the floating panes\n".to_owned(),
+        }
+    }
+    fn opener_gone() -> rimz::mux::MuxErr {
+        rimz::mux::MuxErr::Output {
+            program: "zellij".to_owned(),
+            reason: "target pane `zellij:terminal_3` is absent".to_owned(),
+        }
+    }
+    let refusals: [fn() -> rimz::mux::MuxErr; 2] = [hide_failed, opener_gone];
+    let cases = [
+        (
+            "cleared",
+            None,
+            false,
+            "",
+            "true",
+            vec!["clear tmux:%2"],
+            None,
+        ),
+        (
+            "split failed",
+            None,
+            false,
+            split_error.as_str(),
+            "true",
+            vec!["clear tmux:%2", "reveal"],
+            Some(split_notice(split_reason)),
+        ),
+        (
+            "stale tmux opener",
+            None,
+            false,
+            stale_tmux_opener,
+            "true",
+            vec!["clear tmux:%2", "reveal"],
+            Some(split_notice("target pane `tmux:%2` is absent")),
+        ),
+        (
+            "clearing failed",
+            Some(refusals[0]),
+            false,
+            "",
+            "false",
+            vec!["clear tmux:%2", "reveal"],
+            Some(split_notice("cannot hide the floating panes")),
+        ),
+        (
+            "opener gone on zellij",
+            Some(refusals[1]),
+            false,
+            "",
+            "false",
+            vec!["clear tmux:%2", "reveal"],
+            Some(split_notice("target pane `zellij:terminal_3` is absent")),
+        ),
+        ("declining", None, true, "", "false", Vec::new(), None),
+    ];
+    for (name, refusal, declining, child_split_error, reply, calls, notice) in cases {
+        let reply_file = tmp.path().join(format!("{name}.reply"));
+        let mut cmd = Command::new("/bin/sh");
+        cmd.env("PLACING_JSON", &placing)
+            .env("REPLY_FILE", &reply_file)
+            .env("SPLIT_ERROR", child_split_error)
+            .args([
+                "-c",
+                "fd=$RIMZ_LAUNCH_ANSWERS; \
+                 printf '%s\\n' \"$PLACING_JSON\" >&\"$fd\"; \
+                 IFS= read -r reply <&\"$fd\"; \
+                 printf '%s' \"$reply\" > \"$REPLY_FILE\"; \
+                 case \"$reply\" in \
+                   *true*) [ -z \"$SPLIT_ERROR\" ] && exit 0; cause=$SPLIT_ERROR ;; \
+                   *) cause='the launch host did not clear the way for the split' ;; \
+                 esac; \
+                 printf 'error: splitting the agent into a new pane\\n  %s\\n' \"$cause\" >&2; \
+                 exit 1",
+            ]);
+        let host = RecordingSplitHost {
+            refusal,
+            ..RecordingSplitHost::default()
+        };
+        let mut driver = LoopDriver::new(false, Instant::now());
+        let mut state = picker_test_state(Some(opener.clone()), FoldedHistory::default());
+        type_text(&mut state, "brain --new-pane");
+        let args = state.selected_action().expect("action").args;
+        let summary = state.current_launch_summary().expect("summary");
+        state.begin_launch(summary);
+        let mut running = RunningLaunch::spawn_command(cmd, args)
+            .expect("spawn placing child")
+            .with_split_host(host.clone());
+        if declining {
+            running.mark_declining();
+        }
+        let mut running = Some(running);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while running.is_some() {
+            assert!(Instant::now() < deadline, "{name}: child timed out");
+            driver.poll_launch(&mut running, &last_launch, &mut state);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            std::fs::read_to_string(&reply_file)
+                .unwrap_or_default()
+                .contains(reply),
+            "{name}"
+        );
+        assert_eq!(*host.calls.borrow(), calls, "{name}");
+        if let Some(notice) = notice {
+            assert!(!state.closed, "{name}");
+            assert_eq!(state.query, "+brain --new-pane", "{name}: the form stays");
+            let rendered =
+                fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+            assert!(
+                rendered.lines().any(|line| line.contains(&notice)),
+                "{name}: the cause shows whole at 100 columns:\n{rendered}"
+            );
+            assert_eq!(
+                state.active_notice(),
+                Some(Notice {
+                    tone: NoticeTone::Alarm,
+                    text: notice,
+                }),
+                "{name}"
+            );
+            let detail = &state.launch_failure().expect("launch failure").detail;
+            let leads = refusal.map_or_else(
+                || "error: splitting the agent into a new pane".to_owned(),
+                |refusal| format!("{}\nerror: splitting the agent into a new pane", refusal()),
+            );
+            assert!(detail.starts_with(&leads), "{name}: {detail}");
+        }
+        if name == "cleared" {
+            assert!(state.closed, "{name}");
+        }
+    }
+}
+
+#[test]
+fn repeat_of_a_recorded_new_pane_launch_needs_an_opener() {
+    let recorded: Vec<String> = ["agents", "launch", "brainstormer", "--new-pane"]
+        .map(str::to_owned)
+        .into();
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    let replay = prepare_repeat(&recorded, Path::new("/workspace/main"), None).expect("replay");
+    assert!(start_repeat(&mut state, replay).is_none());
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: "no pane to split from here; drop --new-pane for a new tab".to_owned(),
+        })
+    );
+
+    let mut state = opened_from_sidebar(
+        picker_test_state(Some(pane(1)), FoldedHistory::default()),
+        picker_test_cards(),
+        pane(1),
+    );
+    let replay = prepare_repeat(&recorded, Path::new("/workspace/main"), None).expect("replay");
+    assert!(
+        start_repeat(&mut state, replay).is_none(),
+        "a sidebar pane is no opener"
+    );
+
+    let mut state = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    let replay = prepare_repeat(&recorded, Path::new("/workspace/main"), None).expect("replay");
+    let pending = start_repeat(&mut state, replay).expect("a split with an opener runs");
+    assert!(
+        matches!(&pending.plan, LaunchPlan::Single(args) if args.iter().any(|arg| arg == "--new-pane")),
+        "the repeat keeps its split"
+    );
 }
 
 #[cfg(unix)]
@@ -30098,6 +30490,7 @@ fn reopen_enter_yields_roster_argv_with_bg_no_fallback_and_strips_pane_env() {
         std::path::Path::new("/usr/bin/true"),
         &workspace,
         rimz::ids::MuxName::Tmux,
+        Some(&pane(2)),
         &args,
     );
     let envs: Vec<_> = cmd.get_envs().collect();
@@ -33766,7 +34159,13 @@ fn child_command_and_launch_command_forward_mux_flag() {
             .collect();
         assert_eq!(argv, vec!["--mux", expected, "pane", "focus", "@a"]);
 
-        let lcmd = launch_command(std::path::Path::new("/bin/rimz"), &workspace, mux, &args);
+        let lcmd = launch_command(
+            std::path::Path::new("/bin/rimz"),
+            &workspace,
+            mux,
+            None,
+            &args,
+        );
         let largv: Vec<&str> = lcmd
             .get_args()
             .map(|arg| arg.to_str().expect("utf8 arg"))
@@ -36542,6 +36941,7 @@ fn commands_worktree_picker_computes_room_meta_filters_worktree_backed_and_shows
         RoomRoster {
             cards: vec![landed_card],
             groups: vec![wt_group, ext_group, trunk_lane],
+            sidebar_panes: Vec::new(),
         },
         true,
     );
@@ -36798,6 +37198,7 @@ fn worktree_picker_verdicts_match_list_words_and_preserve_layout_selection_and_s
         RoomRoster {
             cards: holder_cards,
             groups: Vec::new(),
+            sidebar_panes: Vec::new(),
         },
         true,
         closed_test_now(),
@@ -43070,6 +43471,7 @@ fn root_lane_live_card_stays_unqualified_beside_bare_root_closed_row() {
         RoomRoster {
             cards: vec![live_root.clone()],
             groups: vec![root_group.clone()],
+            sidebar_panes: Vec::new(),
         },
         true,
         now,
@@ -43116,6 +43518,7 @@ fn root_lane_live_card_stays_unqualified_beside_bare_root_closed_row() {
         RoomRoster {
             cards: vec![live_probe.clone()],
             groups: vec![root_group],
+            sidebar_panes: Vec::new(),
         },
         true,
         now,
@@ -43415,6 +43818,7 @@ fn worktree_picker_keeps_highlighted_tree_and_shows_holders_and_unknown_across_v
             RoomRoster {
                 cards: vec![coder_beta.clone(), scout_team.clone()],
                 groups: vec![alpha_group.clone()],
+                sidebar_panes: Vec::new(),
             },
             true,
             now,

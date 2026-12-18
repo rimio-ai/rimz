@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands   ? Keys                                                    rimz-7552
+ + brainstormer --new-pane█                                                                       1
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ BEST MATCH                                               │ brainstormer · claude
+▶  brainstormer    claude · opus · high                   │ ───────────────────────────────────────
+                                                          │   model   opus
+                                                          │   effort  high
+                                                          │   account —
+                                                          │   where   probe  current checkout
+                                                          │   open    new pane beside @coder#probe
+                                                          │   mode    profile default
+                                                          │   fast    profile default
+                                                          │   name    generated
+                                                          │   prompt  none
+                                                          │ ───────────────────────────────────────
+                                                          │ LAUNCH FAILED · exit 1
+                                                          │ error: splitting the agent into a new
+                                                          │ pane
+                                                          │ no space for a new pane
+                                                          │ multiplexer command failed:
+                                                          │ /usr/local/bin/tmux split-window
+                                                          │ #{pane_id} ...: no space for a new pane
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+ ✗ launch failed: splitting the agent into a new pane: no space for a new pane
+ $ rimz agents launch brainstormer -w probe --new-pane              ⏎ retry  ⇥ options  esc for j/k

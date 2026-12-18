@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
 
 
 
- ✗ the palette cannot split a pane; run it in a shell or dr…
+ ✗ no pane to split from here; drop --new-pane for a new tab
  $ rimz agents lau…tormer --new-pane  fix the flag to launch

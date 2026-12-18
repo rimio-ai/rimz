@@ -10,18 +10,23 @@ use rimz::agents::definition::{FastSwitch, PermissionMode};
 use rimz::agents::{EffortAuthority, ModelCatalog, ModelEntry, find_definition, find_runtime};
 use rimz::config::tiers::ModelTier;
 use rimz::config::{CombinationFields, CombinationKey, MachineConfig, PaletteConfig};
+use rimz::ids::PaneId;
 use rimz::launch_history::{CombinationStats, LaunchHistoryView};
 use rimz::launcher::answer_channel::{
     AnswerHost, ChildMessage, LaunchAsk, LaunchReceipt, LaunchRefusal, RecvStatus,
 };
+use rimz::launcher::placement::Placement;
+use rimz::mux::MuxBackend;
 use rimz::prompt_history::PromptEntry;
 use rimz::utils::path::normalize_path_lexical;
 use rimz::workspace::ResolvedWorkspace;
 
-use super::model::{ClosedRow, LaunchChildOutcome, extract_failure_notice};
+use super::model::{
+    ClosedRow, LaunchChildOutcome, SplitHostFailure, command_line, extract_failure_notice,
+};
 use super::new_draft::LaunchingSummary;
 use super::{child_command, create_capture_file, read_captured_text};
-use crate::cli::agents_cmd::draft::quote_word;
+use crate::cli::agents_cmd::draft::{DraftParse, LaunchDraft, quote_word};
 
 /// One launchable profile, as `rimz agents profiles` lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -457,6 +462,14 @@ pub(super) fn fast_flag(fast: bool) -> &'static str {
 
 pub(super) fn open_tab_label(bg: bool) -> &'static str {
     if bg { "new tab, stay here" } else { "new tab" }
+}
+
+pub(super) fn open_pane_label(bg: bool, beside: Option<&str>) -> String {
+    match (bg, beside) {
+        (true, _) => "new pane, stay here".to_owned(),
+        (false, Some(target)) => format!("new pane beside {target}"),
+        (false, None) => "new pane".to_owned(),
+    }
 }
 
 pub(super) fn team_open_label(bg: bool) -> &'static str {
@@ -2017,6 +2030,7 @@ enum LaunchSpawner {
         program: PathBuf,
         workspace: ResolvedWorkspace,
         mux: rimz::ids::MuxName,
+        opener: Option<PaneId>,
     },
     #[cfg(test)]
     NoRespawn,
@@ -2031,11 +2045,44 @@ impl LaunchSpawner {
                 program,
                 workspace,
                 mux,
-            } => Ok(launch_command(program, workspace, *mux, args)),
+                opener,
+            } => Ok(launch_command(
+                program,
+                workspace,
+                *mux,
+                opener.as_ref(),
+                args,
+            )),
             #[cfg(test)]
             Self::NoRespawn => Err("single command cannot respawn".to_owned()),
             #[cfg(test)]
             Self::Custom(builder) => Ok(builder(args)),
+        }
+    }
+}
+
+pub(super) trait SplitHost {
+    fn clear_way(&self, pane: &PaneId) -> rimz::mux::Result<()>;
+    fn reveal_palette(&self);
+}
+
+struct MuxSplitHost {
+    backend: Box<dyn MuxBackend>,
+    session: String,
+    own_pane: Option<PaneId>,
+}
+
+impl SplitHost for MuxSplitHost {
+    fn clear_way(&self, pane: &PaneId) -> rimz::mux::Result<()> {
+        self.backend.clear_way_for_split(&self.session, pane)
+    }
+
+    fn reveal_palette(&self) {
+        let Some(pane) = self.own_pane.as_ref() else {
+            return;
+        };
+        if let Err(error) = self.backend.reveal_pane(&self.session, pane) {
+            tracing::warn!(%error, "cannot reveal the palette after a failed split");
         }
     }
 }
@@ -2046,6 +2093,7 @@ struct ActiveChild {
     answer_host: Option<AnswerHost>,
     pending_refusal: Option<LaunchRefusal>,
     pending_receipt: Option<LaunchReceipt>,
+    split: Option<rimz::mux::Result<()>>,
 }
 
 impl ActiveChild {
@@ -2075,10 +2123,11 @@ impl ActiveChild {
             answer_host,
             pending_refusal: None,
             pending_receipt: None,
+            split: None,
         })
     }
 
-    fn drain_channel(&mut self, declining: bool) -> Option<LaunchAsk> {
+    fn drain_channel(&mut self, declining: bool, split_host: &dyn SplitHost) -> Option<LaunchAsk> {
         let host = self.answer_host.as_mut()?;
         loop {
             match host.try_recv() {
@@ -2093,8 +2142,14 @@ impl ActiveChild {
                 RecvStatus::Message(ChildMessage::Receipt(receipt)) => {
                     self.pending_receipt = Some(receipt);
                 }
-                RecvStatus::Message(ChildMessage::Placing { .. }) => {
-                    let _ = host.send_answer(false);
+                RecvStatus::Message(ChildMessage::Placing { pane }) => {
+                    if declining {
+                        let _ = host.send_answer(false);
+                        continue;
+                    }
+                    let cleared = split_host.clear_way(&pane);
+                    let _ = host.send_answer(cleared.is_ok());
+                    self.split = Some(cleared);
                 }
                 RecvStatus::Pending | RecvStatus::Closed => return None,
             }
@@ -2213,6 +2268,7 @@ impl ContinueRun {
 
 pub(super) struct RunningLaunch {
     spawner: LaunchSpawner,
+    split_host: Box<dyn SplitHost>,
     active: Option<ActiveChild>,
     active_args: Vec<String>,
     continue_run: Option<ContinueRun>,
@@ -2226,6 +2282,7 @@ impl RunningLaunch {
         program: &Path,
         workspace: &ResolvedWorkspace,
         mux: rimz::ids::MuxName,
+        opener: Option<&PaneId>,
         plan: LaunchPlan,
         record_last_launch: bool,
     ) -> std::result::Result<Self, LaunchChildOutcome> {
@@ -2233,8 +2290,14 @@ impl RunningLaunch {
             program: program.to_path_buf(),
             workspace: workspace.clone(),
             mux,
+            opener: opener.cloned(),
         };
-        Self::start_plan(spawner, plan, record_last_launch)
+        let split_host = MuxSplitHost {
+            backend: rimz::mux::backend_for(mux),
+            session: workspace.session_name.clone(),
+            own_pane: rimz::mux::own_pane_id(mux),
+        };
+        Self::start_plan(spawner, Box::new(split_host), plan, record_last_launch)
     }
 
     #[cfg(test)]
@@ -2248,6 +2311,7 @@ impl RunningLaunch {
     {
         Self::start_plan(
             LaunchSpawner::Custom(Box::new(builder)),
+            Box::new(test_split_host()),
             plan,
             record_last_launch,
         )
@@ -2255,6 +2319,7 @@ impl RunningLaunch {
 
     fn start_plan(
         mut spawner: LaunchSpawner,
+        split_host: Box<dyn SplitHost>,
         plan: LaunchPlan,
         record_last_launch: bool,
     ) -> std::result::Result<Self, LaunchChildOutcome> {
@@ -2266,6 +2331,7 @@ impl RunningLaunch {
                 let active = ActiveChild::spawn(command).map_err(LaunchChildOutcome::SpawnError)?;
                 Ok(Self {
                     spawner,
+                    split_host,
                     active: Some(active),
                     active_args: args,
                     continue_run: None,
@@ -2300,6 +2366,7 @@ impl RunningLaunch {
                 let completed = plan.prior_outcomes.clone();
                 Ok(Self {
                     spawner,
+                    split_host,
                     active: Some(active),
                     active_args: first_args,
                     continue_run: Some(ContinueRun {
@@ -2333,6 +2400,7 @@ impl RunningLaunch {
         let active = ActiveChild::spawn(command)?;
         Ok(Self {
             spawner: LaunchSpawner::NoRespawn,
+            split_host: Box::new(test_split_host()),
             active: Some(active),
             active_args: args,
             continue_run: None,
@@ -2340,6 +2408,12 @@ impl RunningLaunch {
             declining: false,
             started: Instant::now(),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_split_host(mut self, split_host: impl SplitHost + 'static) -> Self {
+        self.split_host = Box::new(split_host);
+        self
     }
 
     pub(super) fn active_args(&self) -> &[String] {
@@ -2388,7 +2462,7 @@ impl RunningLaunch {
 
     pub(super) fn poll(&mut self) -> Option<LaunchPollEvent> {
         let active = self.active.as_mut()?;
-        if let Some(ask) = active.drain_channel(self.declining) {
+        if let Some(ask) = active.drain_channel(self.declining, self.split_host.as_ref()) {
             return Some(LaunchPollEvent::Ask(ask));
         }
         let status = match active.child.try_wait() {
@@ -2404,7 +2478,7 @@ impl RunningLaunch {
             }
         };
         let mut active = self.active.take()?;
-        let _ = active.drain_channel(self.declining);
+        let _ = active.drain_channel(self.declining, self.split_host.as_ref());
         let exit_stderr = if status.success() {
             String::new()
         } else {
@@ -2416,9 +2490,12 @@ impl RunningLaunch {
             exit_stderr,
             active.pending_refusal.take(),
         );
+        let split = active.split.take();
         drop(active);
         let Some(mut run) = self.continue_run.take() else {
-            return Some(LaunchPollEvent::Exited(child_outcome));
+            return Some(LaunchPollEvent::Exited(
+                self.settle_split(child_outcome, split),
+            ));
         };
         if self.declining || matches!(child_outcome, LaunchChildOutcome::Declined) {
             let declined = ContinueSeatOutcome::from_step(
@@ -2554,6 +2631,7 @@ impl RunningLaunch {
                 Some(LaunchPollEvent::Exited(run.spawn_error(err)))
             }
             LaunchChildOutcome::Declined
+            | LaunchChildOutcome::SplitFailed { .. }
             | LaunchChildOutcome::ContinueClean(_)
             | LaunchChildOutcome::ContinueOutcome(_)
             | LaunchChildOutcome::ContinueRefused { .. } => {
@@ -2561,17 +2639,62 @@ impl RunningLaunch {
             }
         }
     }
+
+    fn settle_split(
+        &self,
+        outcome: LaunchChildOutcome,
+        split: Option<rimz::mux::Result<()>>,
+    ) -> LaunchChildOutcome {
+        let (LaunchChildOutcome::Failed { exit_code, stderr }, Some(split)) = (&outcome, split)
+        else {
+            return outcome;
+        };
+        self.split_host.reveal_palette();
+        LaunchChildOutcome::SplitFailed {
+            exit_code: *exit_code,
+            stderr: stderr.clone(),
+            host_failure: split.err().map(|error| SplitHostFailure {
+                cause: error
+                    .reason()
+                    .and_then(|reason| reason.lines().next())
+                    .map_or_else(|| error.to_string(), str::to_owned),
+                error: error.to_string(),
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+fn test_split_host() -> MuxSplitHost {
+    MuxSplitHost {
+        backend: rimz::mux::backend_for(rimz::ids::MuxName::Tmux),
+        session: String::new(),
+        own_pane: None,
+    }
+}
+
+pub(super) fn splits_pane(args: &[String]) -> bool {
+    matches!(
+        LaunchDraft::parse(&command_line(args)),
+        DraftParse::Ready(draft) if draft.slots().placement == Some(Placement::NewPane)
+    )
 }
 
 pub(super) fn launch_command(
     program: &Path,
     workspace: &ResolvedWorkspace,
     mux: rimz::ids::MuxName,
+    opener: Option<&PaneId>,
     args: &[String],
 ) -> Command {
     let mut command = child_command(program, workspace, mux, args);
     for key in rimz::mux::PANE_ENV_KEYS {
         command.env_remove(key);
+    }
+    if splits_pane(args)
+        && let Some((key, value)) = opener.and_then(rimz::mux::pane_env_pair)
+    {
+        command.env(key, value);
     }
     command.env(rimz::launch_history::PALETTE_LAUNCH_ENV, "1");
     command

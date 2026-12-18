@@ -1157,16 +1157,16 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_new_where_name_invalid,
     },
     PaletteFixture {
-        name: "new.picker-open",
-        sizes: &[FixtureSize::L],
+        name: "new.open-picker-pane",
+        sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: false,
-        build: build_new_picker_open,
+        build: build_new_open_picker_pane,
     },
     PaletteFixture {
-        name: "new.picker-open-no-pane",
+        name: "new.open-picker-no-opener",
         sizes: &[FixtureSize::S],
         isolated_home: false,
-        build: build_new_picker_open_no_pane,
+        build: build_new_open_picker_no_opener,
     },
     PaletteFixture {
         name: "new.picker-mode",
@@ -1293,6 +1293,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: true,
         build: build_new_launch_failed,
+    },
+    PaletteFixture {
+        name: "new.launch-failed-split",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_new_launch_failed_split,
     },
     PaletteFixture {
         name: "new.launch-name-taken",
@@ -6416,19 +6422,46 @@ fn build_new_where_name_invalid() -> PaletteState {
     state
 }
 
-fn build_new_picker_open() -> PaletteState {
-    let mut state = ready_new_with_opener(Some(pane(2)));
-    type_chars(&mut state, "brain");
-    for _ in 0..4 {
-        press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+fn ready_new_beside_probe_coder() -> PaletteState {
+    let mut setup = places8(FoldedHistory::default());
+    if let Some(trees) = setup.trees.as_mut() {
+        trees.push(Tree {
+            name: "probe".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/probe"),
+            branch: "probe".to_owned(),
+        });
     }
-    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    let mut cards = room16();
+    cards.push(agent_card(
+        17,
+        "@coder",
+        "claude",
+        "running",
+        "probe the pane split",
+        "probe",
+        None,
+        false,
+    ));
+    let mut state = PaletteState::new(Mode::New, Some(pane(17)), SESSION).with_launch(setup);
+    state.refresh(cards, true);
     state
 }
 
-fn build_new_picker_open_no_pane() -> PaletteState {
+fn build_new_open_picker_pane() -> PaletteState {
+    let mut state = ready_new_beside_probe_coder();
+    type_chars(&mut state, "brainstormer");
+    for _ in 0..4 {
+        press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    }
+    for _ in 0..2 {
+        press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    }
+    state
+}
+
+fn build_new_open_picker_no_opener() -> PaletteState {
     let mut state = ready_new_with_opener(None);
-    type_chars(&mut state, "brain");
+    type_chars(&mut state, "brainstormer");
     for _ in 0..4 {
         press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     }
@@ -6610,6 +6643,12 @@ error: worktree `stage-file` has work in progress; launch fresh with `rimz agent
   last agent activity: 15m ago
 ";
 
+const EXIT_SPLIT_STDERR: &str = "\
+error: splitting the agent into a new pane
+  no space for a new pane
+  multiplexer command failed: /usr/local/bin/tmux split-window #{pane_id} ...: no space for a new pane
+";
+
 const EXIT_NAME_TAKEN_STDERR: &str = "\
 warning: active session holds agent name `level-kernel`
   pane tmux:%2 in #root
@@ -6647,6 +6686,25 @@ fn build_new_launch_failed() -> PaletteState {
         Some(1),
         EXIT_WIP_STDERR.to_owned(),
     ));
+    state
+}
+
+fn build_new_launch_failed_split() -> PaletteState {
+    let mut state = ready_new_beside_probe_coder();
+    type_chars(&mut state, "brainstormer --new-pane");
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    let summary = state
+        .current_launch_summary()
+        .expect("launch-failed-split fixture summary");
+    state.begin_launch(summary);
+    state.finish_launch(LaunchChildOutcome::SplitFailed {
+        exit_code: Some(1),
+        stderr: EXIT_SPLIT_STDERR.to_owned(),
+        host_failure: None,
+    });
     state
 }
 

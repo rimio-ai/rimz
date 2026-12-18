@@ -12,15 +12,14 @@ use crate::cli::agents_cmd::draft::{Slot, TeamSlot, quote_word, set_flag, set_te
 
 use super::launch::{
     LaunchSetup, Place, PlaceOption, Profile, Team, fast_flag, fold_model_name, mode_display,
-    open_tab_label, place_flag_text, provider_brand_key, resolve_cwd_path,
+    open_pane_label, open_tab_label, place_flag_text, provider_brand_key, resolve_cwd_path,
     resolve_provider_and_fast, root_checkout_name, same_path, split_new_query, strip_launch_prefix,
     switched_provider, team_open_label, worktree_flag_text,
 };
 use super::model::{Candidate, InputMode, Notice, NoticeTone, SelectedNewRow};
 use super::new_draft::{
-    CachedWorktreeClass, DefaultPlace, DraftSummary, LiveTeamLane, OwnedPlace,
-    cached_worktree_class, collect_live_team_lanes, nearest_catalog_model,
-    open_picker_no_pane_info, strip_long_flag_value,
+    CachedWorktreeClass, DefaultPlace, DraftSummary, LiveTeamLane, NO_PANE_TO_SPLIT, OwnedPlace,
+    cached_worktree_class, collect_live_team_lanes, nearest_catalog_model, strip_long_flag_value,
 };
 use super::score::{
     ModelField, OptionField, WhereField, fuzzy_match, score_model, score_option, score_where,
@@ -128,7 +127,7 @@ pub(super) enum PickerChoice {
     WhereCwd(PathBuf),
     WhereNewUnnamed,
     WhereNewNamed(String),
-    Open { bg: bool },
+    Open { pane: bool, bg: bool },
     Mode(Option<PermissionMode>),
     Fast(Option<bool>),
 }
@@ -190,6 +189,10 @@ pub(super) enum PickerDisplayRow {
         right: String,
         right_indices: Vec<usize>,
     },
+    Unavailable {
+        label: &'static str,
+        reason: &'static str,
+    },
     Info(String),
 }
 
@@ -202,7 +205,7 @@ impl PickerDisplayRow {
             | Self::Effort { selectable_idx, .. }
             | Self::Where { selectable_idx, .. }
             | Self::Option { selectable_idx, .. } => Some(*selectable_idx),
-            Self::Header { .. } | Self::Info(_) => None,
+            Self::Header { .. } | Self::Unavailable { .. } | Self::Info(_) => None,
         }
     }
 
@@ -237,6 +240,7 @@ pub(super) struct PickerContext<'a> {
     pub(super) selected_row: &'a SelectedNewRow<'a>,
     pub(super) summary: &'a DraftSummary,
     pub(super) opener_place: &'a PlaceOption,
+    pub(super) opener_split: Option<&'a str>,
     pub(super) cards: &'a [Candidate],
     pub(super) worktree_classes: &'a HashMap<String, CachedWorktreeClass>,
 }
@@ -1649,33 +1653,49 @@ fn build_open_picker(
     selected_in: Option<&PickerChoice>,
 ) -> PickerView {
     let is_team = matches!(ctx.selected_row, SelectedNewRow::Team(_));
-    let items = if is_team {
-        [
-            (
-                PickerChoice::Open { bg: false },
-                team_open_label(false),
-                "default",
-            ),
-            (
-                PickerChoice::Open { bg: true },
-                team_open_label(true),
-                "--bg",
-            ),
-        ]
+    let tab_label = if is_team {
+        team_open_label
     } else {
-        [
-            (
-                PickerChoice::Open { bg: false },
-                open_tab_label(false),
-                "default",
-            ),
-            (
-                PickerChoice::Open { bg: true },
-                open_tab_label(true),
-                "--bg",
-            ),
-        ]
+        open_tab_label
     };
+    let mut items = vec![
+        (
+            PickerChoice::Open {
+                pane: false,
+                bg: false,
+            },
+            tab_label(false).to_owned(),
+            "default",
+        ),
+        (
+            PickerChoice::Open {
+                pane: false,
+                bg: true,
+            },
+            tab_label(true).to_owned(),
+            "--bg",
+        ),
+    ];
+    if !is_team && let Some(opener) = ctx.opener_split {
+        items.extend([
+            (
+                PickerChoice::Open {
+                    pane: true,
+                    bg: false,
+                },
+                open_pane_label(false, Some(opener)),
+                "--new-pane",
+            ),
+            (
+                PickerChoice::Open {
+                    pane: true,
+                    bg: true,
+                },
+                open_pane_label(true, Some(opener)),
+                "--new-pane --bg",
+            ),
+        ]);
+    }
 
     let current_is_pane = ctx.summary.placement == Some(Placement::NewPane);
     let current_bg = ctx.summary.bg;
@@ -1691,7 +1711,7 @@ fn build_open_picker(
     for (choice, label, right) in items {
         let (label_indices, right_indices) = if filter.is_empty() {
             (Vec::new(), Vec::new())
-        } else if let Some(m) = score_option(filter, label, right) {
+        } else if let Some(m) = score_option(filter, &label, right) {
             match m.field {
                 OptionField::Label => (m.matched.indices, Vec::new()),
                 OptionField::Detail => (Vec::new(), m.matched.indices),
@@ -1700,8 +1720,7 @@ fn build_open_picker(
             continue;
         };
         let idx = choices.len();
-        let checked =
-            matches!(&choice, PickerChoice::Open { bg } if !current_is_pane && *bg == current_bg);
+        let checked = matches!(&choice, PickerChoice::Open { pane, bg } if *pane == current_is_pane && *bg == current_bg);
         if checked && checked_index.is_none() {
             checked_index = Some(idx);
         }
@@ -1709,7 +1728,7 @@ fn build_open_picker(
         rows.push(PickerDisplayRow::Option {
             selectable_idx: idx,
             checked,
-            label: label.to_owned(),
+            label,
             label_indices,
             label_warn: false,
             right: right.to_owned(),
@@ -1717,24 +1736,28 @@ fn build_open_picker(
         });
     }
 
-    let has_info_row = if is_team {
-        filter.is_empty()
+    let unavailable_pane = !is_team
+        && ctx.opener_split.is_none()
+        && (filter.is_empty() || score_option(filter, "new pane", NO_PANE_TO_SPLIT).is_some());
+    if unavailable_pane {
+        rows.push(PickerDisplayRow::Unavailable {
+            label: "new pane",
+            reason: NO_PANE_TO_SPLIT,
+        });
+    }
+    let has_info_row = is_team
+        && (filter.is_empty()
             || fuzzy_match(filter, "tab").is_some()
-            || fuzzy_match(filter, "pane").is_some()
-    } else {
-        filter.is_empty() || fuzzy_match(filter, "pane").is_some()
-    };
+            || fuzzy_match(filter, "pane").is_some());
     if has_info_row {
-        let info = if is_team {
-            "a team opens in its own tab".to_owned()
-        } else {
-            open_picker_no_pane_info()
-        };
-        rows.push(PickerDisplayRow::Info(info));
+        rows.push(PickerDisplayRow::Info(
+            "a team opens in its own tab".to_owned(),
+        ));
     }
 
     let selected = resolve_picker_selected(&choices, selected_in);
-    let empty_message = (choices.is_empty() && !has_info_row).then_some("no matching option");
+    let empty_message =
+        (choices.is_empty() && !has_info_row && !unavailable_pane).then_some("no matching option");
 
     PickerView {
         rows,
@@ -2025,10 +2048,9 @@ pub(super) fn apply_choice_to_query(
             let flag = format!("{base} --from-trunk");
             apply_where_choice(&mut raw, &mut notices, ctx, Some(&flag), true, true);
         }
-        PickerChoice::Open { bg } => {
-            let bg_flag = bg.then_some("--bg");
-            raw = set_flag(&raw, Slot::Placement, None);
-            raw = set_flag(&raw, Slot::Background, bg_flag);
+        PickerChoice::Open { pane, bg } => {
+            raw = set_flag(&raw, Slot::Placement, pane.then_some("--new-pane"));
+            raw = set_flag(&raw, Slot::Background, bg.then_some("--bg"));
         }
         PickerChoice::Mode(mode) => {
             let row_mode = row_key.and_then(|k| k.mode());
@@ -2228,7 +2250,7 @@ fn apply_team_choice_to_query(
         PickerChoice::WhereNewUnnamed => {
             apply_team_where_choice(&mut raw, &mut notices, ctx, Some("-w"));
         }
-        PickerChoice::Open { bg } => {
+        PickerChoice::Open { bg, .. } => {
             raw = set_team_flag(&raw, TeamSlot::Background, bg.then_some("--bg"));
         }
         _ => {}
