@@ -34,10 +34,16 @@ pub(super) enum CardPlace {
     },
     OtherCheckout {
         path: PathBuf,
+        display: String,
     },
 }
 
 impl CardPlace {
+    pub(super) fn other_checkout(path: PathBuf) -> Self {
+        let display = rimz::theme::fmt::home_relative_path(&path);
+        Self::OtherCheckout { path, display }
+    }
+
     pub(super) fn is_known(&self) -> bool {
         !matches!(self, Self::Unknown)
     }
@@ -50,7 +56,7 @@ impl CardPlace {
         match self {
             Self::RoomCheckout { path, .. }
             | Self::Worktree { path, .. }
-            | Self::OtherCheckout { path } => Some(path.as_path()),
+            | Self::OtherCheckout { path, .. } => Some(path.as_path()),
             Self::Unknown => None,
         }
     }
@@ -59,7 +65,9 @@ impl CardPlace {
         match self {
             Self::Worktree { name, .. } => format!("{name} · worktree"),
             Self::RoomCheckout { name, .. } => format!("{name} · room checkout"),
-            Self::OtherCheckout { path } => format!("{} · checkout", root_checkout_name(path)),
+            Self::OtherCheckout { path, .. } => {
+                format!("{} · checkout", root_checkout_name(path))
+            }
             Self::Unknown => "checkout not published".to_owned(),
         }
     }
@@ -67,7 +75,7 @@ impl CardPlace {
     pub(super) fn footer_where(&self) -> Option<String> {
         match self {
             Self::Worktree { name, .. } | Self::RoomCheckout { name, .. } => Some(name.clone()),
-            Self::OtherCheckout { path } => Some(root_checkout_name(path)),
+            Self::OtherCheckout { path, .. } => Some(root_checkout_name(path)),
             Self::Unknown => None,
         }
     }
@@ -76,7 +84,7 @@ impl CardPlace {
         match self {
             Self::Worktree { name, .. } => Some(format!("+ -w {}", quote_word(name))),
             Self::RoomCheckout { .. } => Some("+".to_owned()),
-            Self::OtherCheckout { path } => Some(format!(
+            Self::OtherCheckout { path, .. } => Some(format!(
                 "+ --cwd {}",
                 quote_word(&path.display().to_string())
             )),
@@ -449,11 +457,11 @@ fn build_new_here_action(target: &ActionTarget) -> TargetAction {
         CardPlace::RoomCheckout { name, .. } => format!(
             "Opens New with where set to {name}, the room checkout {subject} works in. Nothing launches until you pick a profile and press ⏎."
         ),
-        CardPlace::OtherCheckout { path } if is_rowless => format!(
+        CardPlace::OtherCheckout { path, .. } if is_rowless => format!(
             "Opens New with where set to {}. Nothing launches until you pick a profile and press ⏎.",
             root_checkout_name(path)
         ),
-        CardPlace::OtherCheckout { path } => format!(
+        CardPlace::OtherCheckout { path, .. } => format!(
             "Opens New with where set to {}, the checkout {subject} works in. Nothing launches until you pick a profile and press ⏎.",
             root_checkout_name(path)
         ),
@@ -1322,9 +1330,7 @@ pub(super) fn classify_card_place(
         };
     }
 
-    CardPlace::OtherCheckout {
-        path: checkout.to_path_buf(),
-    }
+    CardPlace::other_checkout(checkout.to_path_buf())
 }
 
 pub(super) fn extract_card_cohort(

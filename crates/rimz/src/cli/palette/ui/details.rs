@@ -523,9 +523,8 @@ fn render_card_actions_details(
                 ];
                 cur.kv_segments(buf, false, Some("where"), &segs, theme);
             }
-            CardPlace::OtherCheckout { path } => {
-                let display = rimz::theme::fmt::home_relative_path(path);
-                cur.kv_single(buf, false, "where", &display, theme.body(), theme);
+            CardPlace::OtherCheckout { display, .. } => {
+                cur.kv_single(buf, false, "where", display, theme.body(), theme);
             }
             CardPlace::Unknown => {
                 cur.kv_single(buf, false, "where", "not published", theme.muted(), theme);
@@ -622,11 +621,8 @@ fn render_card_actions_details(
                         theme.body(),
                         theme,
                     );
-                } else if let Some(path) =
-                    row.agent.worktree_path.as_deref().filter(|s| !s.is_empty())
-                {
-                    let display = rimz::theme::fmt::home_relative_path(std::path::Path::new(path));
-                    cur.kv_single(buf, false, "where", &display, theme.body(), theme);
+                } else if let Some(display) = row.worktree_path_display.as_deref() {
+                    cur.kv_single(buf, false, "where", display, theme.body(), theme);
                 }
             }
             if let Some(parent) = row.agent.parent.as_deref().filter(|s| !s.is_empty()) {
@@ -1202,7 +1198,7 @@ fn render_rowless_group_details(
         CardPlace::Worktree { name, .. } | CardPlace::RoomCheckout { name, .. } => format!(
             "⏎ opens New with where set to {name}. Nothing launches until you pick a profile and press ⏎."
         ),
-        CardPlace::OtherCheckout { path } => format!(
+        CardPlace::OtherCheckout { path, .. } => format!(
             "⏎ opens New with where set to {}. Nothing launches until you pick a profile and press ⏎.",
             root_checkout_name(path)
         ),
@@ -1297,9 +1293,8 @@ fn render_closed_details(
                 theme.body(),
                 theme,
             );
-        } else if let Some(path) = row.agent.worktree_path.as_deref().filter(|s| !s.is_empty()) {
-            let display = rimz::theme::fmt::home_relative_path(std::path::Path::new(path));
-            cur.kv_single(buf, false, "where", &display, theme.body(), theme);
+        } else if let Some(display) = row.worktree_path_display.as_deref() {
+            cur.kv_single(buf, false, "where", display, theme.body(), theme);
         }
     }
 

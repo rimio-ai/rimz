@@ -3490,7 +3490,7 @@ pub(super) fn render_launch_ask(
         label: "THE LAUNCH ASKS",
         warn: true,
     }];
-    push_wrapped_paragraphs(&mut rows, ask.text(), &ask.literal_paths(), prose_w);
+    push_wrapped_paragraphs(&mut rows, ask.text(), ask.literal_paths(), prose_w);
     rows.push(LaunchTakeoverRow::Blank);
     rows.push(LaunchTakeoverRow::Option {
         idx: 0,

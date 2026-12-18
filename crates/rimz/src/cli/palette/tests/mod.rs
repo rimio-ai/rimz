@@ -6989,9 +6989,7 @@ fn repeat_retry_keeps_channel_record_verbatim_from_unmanaged_opener() {
             pr: None,
             group_key: "/tmp/other".to_owned(),
             checkout: Some(PathBuf::from("/tmp/other")),
-            place: CardPlace::OtherCheckout {
-                path: PathBuf::from("/tmp/other"),
-            },
+            place: CardPlace::other_checkout(PathBuf::from("/tmp/other")),
             cohort: None,
             team: None,
             status_head: status_head_from_str(true, "running"),
@@ -18297,7 +18295,7 @@ fn actions_test_card(
         CardPlace::Unknown => None,
         CardPlace::RoomCheckout { path, .. }
         | CardPlace::Worktree { path, .. }
-        | CardPlace::OtherCheckout { path } => Some(path.clone()),
+        | CardPlace::OtherCheckout { path, .. } => Some(path.clone()),
     };
     let team = cohort.as_ref().map(|c| c.team.clone());
     Candidate {
@@ -18480,9 +18478,7 @@ fn actions_new_agent_here_seeds_each_checkout_form_with_cursor_before_seed() {
         2,
         "@ext",
         "other-repo",
-        CardPlace::OtherCheckout {
-            path: PathBuf::from("/tmp/other repo"),
-        },
+        CardPlace::other_checkout(PathBuf::from("/tmp/other repo")),
         None,
     );
     let mut other_state = PaletteState::new(Mode::Cards, None, "rimz-7552").with_launch(s.clone());
@@ -18533,6 +18529,85 @@ fn actions_new_agent_here_seeds_each_checkout_form_with_cursor_before_seed() {
         "seeding New from a room-checkout card while opened in a worktree must launch in room checkout, not opener worktree: {:?}",
         action.args
     );
+}
+
+#[test]
+fn path_details_read_the_filesystem_when_built_not_every_frame() {
+    use rimz::address::closed::ClosedClock;
+    use rimz::launcher::answer_channel::LaunchAsk;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().join("home");
+    let project = home.join("odd`dir`").join("proj");
+    std::fs::create_dir_all(&project).expect("project dir");
+    let link = dir.path().join("proj-link");
+    std::os::unix::fs::symlink(&project, &link).expect("symlink into home");
+    let link_text = link.display().to_string();
+    let env = std::collections::BTreeMap::from([("HOME".to_owned(), home.display().to_string())]);
+
+    rimz::utils::env::with_frame(env, dir.path().to_path_buf(), || {
+        let now = closed_test_now();
+        let mut closed = PaletteState::new(Mode::Cards, None, "rimz-7552");
+        closed.refresh_room_at(RoomRoster::from_cards(Vec::new()), true, now);
+        closed.set_closed_state(ClosedState::Ready(vec![
+            ClosedRowBuilder::new(
+                "sess-ext",
+                "@ext",
+                "claude",
+                ClosedClock::Ended(now - jiff::SignedDuration::from_hours(1)),
+            )
+            .worktree_path(&link_text)
+            .build(),
+        ]));
+        closed.selected = closed
+            .entries()
+            .iter()
+            .position(|entry| closed.closed_entry_row(entry).is_some())
+            .expect("closed row");
+
+        let mut live = PaletteState::new(Mode::Cards, None, "rimz-7552");
+        live.refresh(
+            vec![actions_test_card(
+                "c-ext",
+                2,
+                "@ext",
+                "ext",
+                CardPlace::other_checkout(link.clone()),
+                None,
+            )],
+            true,
+        );
+        live.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        live.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+
+        let mut ask = picker_test_state(None, FoldedHistory::default());
+        type_text(&mut ask, "brain -w old-spike");
+        let args = ask.selected_action().expect("launch action").args;
+        let summary = ask.current_launch_summary().expect("summary");
+        ask.begin_launch(summary);
+        ask.open_launch_ask(
+            LaunchAsk::UnmanagedCheckout {
+                text: rimz::launcher::checkout::unmanaged_checkout_prompt("proj", &link),
+                name: "proj".to_owned(),
+                path: link_text.clone(),
+            },
+            &args,
+        );
+
+        let mut shown = || {
+            [&mut closed, &mut live, &mut ask].map(|state| {
+                fixtures::buffer_text(&render_state_buffer(state, 100, 30))
+                    .contains("~/odd`dir`/proj")
+            })
+        };
+        let built = shown();
+        std::fs::remove_file(&link).expect("remove link");
+        assert_eq!(
+            [built, shown()],
+            [[true; 3]; 2],
+            "closed details, New agent here details and the launch ask keep the home path they were built with"
+        );
+    });
 }
 
 #[test]
@@ -18603,9 +18678,7 @@ fn actions_muted_rows_show_verbatim_notices_and_run_nothing() {
                 30,
                 "@coder",
                 "forge",
-                CardPlace::OtherCheckout {
-                    path: PathBuf::from("/tmp/other"),
-                },
+                CardPlace::other_checkout(PathBuf::from("/tmp/other")),
                 Some(CardCohort {
                     team: "forge".to_owned(),
                     lane: Some("forge".to_owned()),
@@ -21525,10 +21598,7 @@ fn actions_candidates_extracts_places_and_team_cohorts_from_snapshot() {
     );
     assert!(by_id("solo-1").cohort.is_none());
 
-    assert_eq!(
-        by_id("other-1").place,
-        CardPlace::OtherCheckout { path: other }
-    );
+    assert_eq!(by_id("other-1").place, CardPlace::other_checkout(other));
     assert_eq!(by_id("ghost-1").place, CardPlace::Unknown);
 }
 
