@@ -44548,6 +44548,51 @@ fn setting_write_and_revert_on_disk_recompares_against_record_despite_core_memo(
 }
 
 #[test]
+fn keys_tab_draws_the_record_a_finished_reload_rereads_before_the_next_frame() {
+    use ratatui::backend::TestBackend;
+    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+
+    let rimz_km = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n");
+    let tmux_km = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n");
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), false, false);
+    let mut state = keys_tab_with_saved(&tmux_km, fixtures::fixture_now());
+    state.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|s| (s, CurrentValue::Unset))
+            .collect(),
+    );
+    let mut driver = LoopDriver::new(true, Instant::now());
+    let mut loader = AppliedKeysLoader::new();
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let mut draw = |driver: &mut LoopDriver, state: &mut PaletteState| {
+        let (drew, _) = driver.draw_if_dirty(&mut terminal, state, &theme).unwrap();
+        (
+            drew,
+            fixtures::buffer_text(terminal.backend().buffer()).contains("rebind open rooms now"),
+        )
+    };
+
+    let pending = make_test_room_keys_record(&rimz_km, None);
+    driver.load_keys_before_draw(&mut state, &mut loader, move || Some(pending));
+    assert_eq!(draw(&mut driver, &mut state), (true, true));
+
+    state.begin_act(&["reload".to_owned()], "reload".to_owned());
+    state.begin_reload_act();
+    state.finish_act(super::output::ActOutcome::Failed {
+        notice: "1 room needs you · exit 1".to_owned(),
+    });
+    driver.mark_dirty(true);
+    let bound = make_test_room_keys_record(&tmux_km, Some(&tmux_km));
+    driver.load_keys_before_draw(&mut state, &mut loader, move || Some(bound));
+    assert_eq!(
+        draw(&mut driver, &mut state),
+        (true, false),
+        "the frame after a finished reload draws the record it re-read, not the old one"
+    );
+}
+
+#[test]
 fn keys_first_frame_shows_applied_keys_record_while_other_tabs_read_it_in_background() {
     use ratatui::backend::TestBackend;
     use rimz::mux::room_settings::RoomKeysRecord;
