@@ -30,5 +30,5 @@ expression: buffer_text(&buffer)
   1…9      Card 1 to 9                    sidebar slot N  │
   J        Next worktree    sidebar walk next --worktree  │
   K        Previous worktree       sidebar walk prev --… ↓│
- ⚠ this room did not take the new keys · ↻ reload retries
+ ⚠ this room did not take the new keys · ↻ reload retries · rimz doctor
  $ rimz reload                                                                   ⏎ run  esc for j/k

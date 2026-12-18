@@ -39374,12 +39374,12 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
     assert!(rec_stale.entries().iter().any(|e| e.id == "setting:reload"));
     assert_eq!(
         rec_stale.active_notice().map(|n| n.text),
-        Some("this room did not take the new keys · ↻ reload retries".to_owned())
+        Some("this room did not take the new keys · ↻ reload retries · rimz doctor".to_owned())
     );
     rec_stale.set_query("?".to_owned());
     assert_eq!(
         rec_stale.active_notice().map(|n| n.text),
-        Some("this room did not take the new keys · ↻ reload retries".to_owned())
+        Some("this room did not take the new keys · ↻ reload retries · rimz doctor".to_owned())
     );
 
     let mut rec_act = make_record_pending();
@@ -43722,11 +43722,11 @@ fn room_keys_record_states_drive_notice_rows_and_details() {
     let not_taken = |case, tried: Option<&str>| RoomKeysSeen {
         keys_notice: Some((
             NoticeTone::Warn,
-            "this room did not take the new keys · ↻ reload retries".to_owned(),
+            "this room did not take the new keys · ↻ reload retries · rimz doctor".to_owned(),
         )),
         tried: tried.map(str::to_owned),
         commands_notice: Some(
-            "⚠ this room did not take the new keys · ↻ reload retries".to_owned(),
+            "⚠ this room did not take the new keys · ↻ reload retries · rimz doctor".to_owned(),
         ),
         ..pending(case)
     };
@@ -43755,8 +43755,8 @@ fn room_keys_record_states_drive_notice_rows_and_details() {
     let narrow_text = fixtures::buffer_text(&render_state_buffer(&mut narrow, 48, 16));
     let notice = narrow_text.lines().nth(14).unwrap_or_default().trim_end();
     assert!(
-        notice.contains('…') && notice.ends_with(" · ↻ reload retries"),
-        "a shortened not-taken notice keeps its retry tail: {notice:?}\n{narrow_text}"
+        notice.contains('…') && notice.ends_with(" · ↻ reload retries · rimz doctor"),
+        "a shortened not-taken notice keeps its retry and doctor tail: {notice:?}\n{narrow_text}"
     );
 }
 
@@ -43891,7 +43891,7 @@ fn just_sent_turns_not_taken_when_the_window_lapses_without_input() {
         top.active_notice().map(|n| (n.tone, n.text)),
         Some((
             NoticeTone::Warn,
-            "this room did not take the new keys · ↻ reload retries".to_owned()
+            "this room did not take the new keys · ↻ reload retries · rimz doctor".to_owned()
         ))
     );
     assert_eq!(
