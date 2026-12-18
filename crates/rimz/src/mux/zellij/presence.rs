@@ -514,6 +514,17 @@ impl ZellijBackend {
             );
             return;
         };
+        if let Err(err) = super::super::room_settings::promote_zellij_keys(
+            &runtime,
+            &identity.config_hash,
+            unix_now_ms(),
+        ) {
+            tracing::debug!(
+                session = %opts.session_name,
+                error = %err,
+                "promoting applied room keymap failed",
+            );
+        }
         self.retire_accepted_presence_plugin_for(opts, &writer);
     }
 
