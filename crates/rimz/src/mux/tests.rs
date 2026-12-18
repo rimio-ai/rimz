@@ -100,6 +100,31 @@ fn pane_from_env_value_normalizes_per_mux() {
 }
 
 #[test]
+fn pane_env_pair_renders_what_own_pane_id_reads_back() {
+    for (pane, key, value) in [
+        (
+            PaneId::from_parts(MuxName::Zellij, "terminal_3"),
+            "ZELLIJ_PANE_ID",
+            "3",
+        ),
+        (PaneId::from_parts(MuxName::Tmux, "%5"), "TMUX_PANE", "%5"),
+    ] {
+        let pair = pane_env_pair(&pane);
+        assert_eq!(pair, Some((key, value.to_owned())), "{pane}");
+        assert_eq!(pane_from_env_value(pane.mux(), value), pane);
+        let env = std::collections::BTreeMap::from([(key.to_owned(), value.to_owned())]);
+        let read_back = crate::utils::env::with_frame(env, std::path::PathBuf::from("/"), || {
+            own_pane_id(pane.mux())
+        });
+        assert_eq!(read_back, Some(pane));
+    }
+    assert_eq!(
+        pane_env_pair(&PaneId::from_parts(MuxName::Zellij, "plugin_2")),
+        None
+    );
+}
+
+#[test]
 fn pane_backend_mismatch_is_rejected_before_running_mux_command() {
     let pane = PaneId::from_parts(MuxName::Zellij, "terminal_1");
     let err = ensure_pane_backend(&pane, MuxName::Tmux).unwrap_err();

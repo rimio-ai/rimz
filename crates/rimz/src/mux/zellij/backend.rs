@@ -52,6 +52,8 @@ pub(super) struct RawTab {
     viewport_columns: u16,
     #[serde(default)]
     viewport_rows: u16,
+    #[serde(default)]
+    are_floating_panes_visible: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -427,11 +429,7 @@ impl ZellijBackend {
                 Some((tab_id, candidate.tab_name.clone()))
             })
             .map(|(tab_id, name)| (tab_id, name, listed))
-            .ok_or_else(|| {
-                output_error(format!(
-                    "target pane `{pane}` is absent from session `{session_name}`"
-                ))
-            })
+            .ok_or_else(|| output_error(format!("target pane `{pane}` is absent")))
     }
 
     pub(super) fn raw_listed_panes(
@@ -904,13 +902,17 @@ impl ZellijBackend {
     }
 
     pub(super) fn list_tabs(&self, session: &str) -> Result<Vec<RawTab>> {
+        self.list_tabs_within(session, super::super::COMMAND_TIMEOUT)
+    }
+
+    fn list_tabs_within(&self, session: &str, timeout: Duration) -> Result<Vec<RawTab>> {
         let spec = self
             .zellij_action(session)
             .args(["list-tabs", "--json", "--panes"]);
         self.retry_action_reply(
             session,
             spec,
-            super::super::COMMAND_TIMEOUT,
+            timeout,
             false,
             "list-tabs returned no array on every attempt",
             |stdout| {
@@ -2215,6 +2217,67 @@ impl MuxBackend for ZellijBackend {
             .args(["close-tab", "--tab-id", &tab.to_string()])
             .run()
             .map(|_| ())
+    }
+
+    fn clear_way_for_split(&self, session: &str, pane: &PaneId) -> Result<()> {
+        let budget = super::super::COMMAND_TIMEOUT;
+        let deadline = Instant::now() + budget;
+        let (tab_id, _, listed) = self.tab_for_pane_within(session, pane, budget)?;
+        if listed.iter().any(|candidate| {
+            !candidate.is_plugin
+                && candidate.is_floating
+                && ZellijPaneId::terminal_id_of(pane) == Some(candidate.id)
+        }) {
+            return Err(output_error(format!("target pane `{pane}` is floating")));
+        }
+        let tab = tab_id.to_string();
+        let hide = self
+            .zellij_action(session)
+            .args(["hide-floating-panes", "--tab-id", &tab]);
+        let remaining = remaining_budget(deadline, budget, || {
+            (hide.program.clone(), hide.args.join(" "))
+        })?;
+        let output = hide.output_raw_with_timeout(remaining)?;
+        if is_session_not_found(&output.stderr) {
+            return Err(MuxErr::SessionNotFound {
+                session: session.to_owned(),
+            });
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        match output.status.code() {
+            Some(0) => {}
+            Some(2) if stderr.trim().is_empty() => {}
+            _ => return Err(hide.command_error(stderr.into_owned())),
+        }
+        let remaining = remaining_budget(deadline, budget, || {
+            (
+                self.cmd().program,
+                format!("--session {session} action list-tabs --json --panes"),
+            )
+        })?;
+        match self
+            .list_tabs_within(session, remaining)?
+            .iter()
+            .find(|listed| listed.tab_id == tab_id)
+        {
+            Some(listed) if !listed.are_floating_panes_visible => Ok(()),
+            Some(_) => Err(output_error(format!(
+                "floating panes on tab {tab_id} stayed visible after hiding them"
+            ))),
+            None => Err(output_error(format!(
+                "tab {tab_id} is absent from session `{session}`"
+            ))),
+        }
+    }
+
+    fn reveal_pane(&self, session: &str, pane: &PaneId) -> Result<()> {
+        let target = zellij_action_target(pane)?;
+        let spec = self.zellij_action(session).args(["focus-pane-id", &target]);
+        let output = spec.output_raw_with_timeout(super::super::COMMAND_TIMEOUT)?;
+        if focus_pane_revealed(&spec, session, &output)? {
+            return Ok(());
+        }
+        Err(spec.command_error(String::from_utf8_lossy(&output.stderr).into_owned()))
     }
 
     fn close_view_floating_panes(&self, session: &str, anchor: &PaneId) -> Result<Vec<PaneId>> {

@@ -2870,6 +2870,109 @@ exit 0
 }
 
 #[cfg(unix)]
+fn split_clearance_shim(files: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf) {
+    let (temp, shim) = zellij_shim(
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$*" >> "$dir/zellij.log"
+case " $* " in
+  *" action list-panes "*) printf '[{"id":7,"is_plugin":false,"tab_id":42,"tab_position":3},{"id":8,"is_plugin":false,"tab_id":43,"tab_position":4},{"id":9,"is_plugin":false,"is_floating":true,"tab_id":42,"tab_position":3},{"id":7,"is_plugin":true,"is_floating":true,"tab_id":42,"tab_position":3}]\n' ;;
+  *" action hide-floating-panes "*) cat "$dir/stderr" >&2; exit "$(cat "$dir/exit")" ;;
+  *" action list-tabs "*) printf '[{"tab_id":42,"name":"main","are_floating_panes_visible":%s},{"tab_id":43,"name":"other","are_floating_panes_visible":true}]\n' "$(cat "$dir/visible")" ;;
+  *" action focus-pane-id "*) cat "$dir/stderr" >&2; exit "$(cat "$dir/exit")" ;;
+esac
+exit 0
+"#,
+    );
+    for (name, contents) in files {
+        std::fs::write(temp.path().join(name), contents).unwrap();
+    }
+    (temp, shim)
+}
+
+#[cfg(unix)]
+#[test]
+fn clear_way_for_split_hides_the_panes_tab_floats_and_confirms_them_hidden() {
+    let opener = PaneId::from_parts(crate::MuxName::Zellij, "terminal_7");
+    for (case, exit, stderr, visible, cleared) in [
+        ("hid", "0", "", "false", true),
+        ("already hidden", "2", "", "false", true),
+        ("still visible", "0", "", "true", false),
+        ("tab gone", "2", "Tab not found\n", "false", false),
+    ] {
+        let (temp, shim) =
+            split_clearance_shim(&[("exit", exit), ("stderr", stderr), ("visible", visible)]);
+        let result =
+            ZellijBackend::with_program_for_test(&shim).clear_way_for_split("rimz-test", &opener);
+        assert_eq!(result.is_ok(), cleared, "{case}: {result:?}");
+        let log = shim_log(&temp);
+        assert_eq!(
+            command_count(
+                &log,
+                "--session rimz-test action hide-floating-panes --tab-id 42"
+            ),
+            1,
+            "{case}: {log}"
+        );
+        assert_eq!(
+            command_count(&log, "action list-tabs"),
+            usize::from(exit == "0" || stderr.is_empty()),
+            "{case}: {log}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn clear_way_for_split_refuses_an_absent_or_floating_pane_before_hiding_anything() {
+    for (pane, refusal) in [
+        ("terminal_99", "target pane `zellij:terminal_99` is absent"),
+        ("terminal_9", "target pane `zellij:terminal_9` is floating"),
+    ] {
+        let (temp, shim) =
+            split_clearance_shim(&[("exit", "0"), ("stderr", ""), ("visible", "false")]);
+        let err = ZellijBackend::with_program_for_test(&shim)
+            .clear_way_for_split(
+                "rimz-test",
+                &PaneId::from_parts(crate::MuxName::Zellij, pane),
+            )
+            .unwrap_err();
+        assert_eq!(err.reason(), Some(refusal), "{err}");
+        assert_eq!(
+            command_count(&shim_log(&temp), "hide-floating-panes"),
+            0,
+            "{pane} hides nothing"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn reveal_pane_treats_an_already_focused_pane_as_revealed() {
+    let pane = PaneId::from_parts(crate::MuxName::Zellij, "terminal_7");
+    for (case, exit, stderr, revealed) in [
+        ("focused", "0", "", true),
+        (
+            "already focused",
+            "2",
+            "Pane Terminal(7) is already focused\n",
+            true,
+        ),
+        ("pane gone", "2", "Pane not found\n", false),
+        ("failed", "1", "boom\n", false),
+    ] {
+        let (temp, shim) = split_clearance_shim(&[("exit", exit), ("stderr", stderr)]);
+        let result = ZellijBackend::with_program_for_test(&shim).reveal_pane("rimz-test", &pane);
+        assert_eq!(result.is_ok(), revealed, "{case}: {result:?}");
+        assert_eq!(
+            shim_log(&temp).trim(),
+            "--session rimz-test action focus-pane-id terminal_7",
+            "{case}"
+        );
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn split_pane_focus_taking_directional_split_keeps_the_tab_anchor_below_zellij_045() {
     let (temp, shim) = zellij_shim(
