@@ -409,6 +409,7 @@ pub(super) fn closed_search_address<'a>(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ClosedRow {
     pub(super) agent: ClosedAgent,
+    pub(super) worktree_path_display: Option<String>,
     pub(super) session_backed: bool,
     pub(super) config_mute: Option<ClosedMute>,
     pub(super) solo_fallback: Option<rimz::harness::resume::SoloFallbackReason>,
@@ -416,8 +417,14 @@ pub(super) struct ClosedRow {
 
 impl ClosedRow {
     pub(super) fn new(agent: ClosedAgent, session_backed: bool) -> Self {
+        let worktree_path_display = agent
+            .worktree_path
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|path| rimz::theme::fmt::home_relative_path(Path::new(path)));
         Self {
             agent,
+            worktree_path_display,
             session_backed,
             config_mute: None,
             solo_fallback: None,
@@ -2610,6 +2617,7 @@ pub(super) struct LaunchAskState {
     pub(super) footer: FooterCommand,
     pub(super) opened_at: Option<Instant>,
     pub(super) pending_accept_at: Option<Instant>,
+    literal_paths: Vec<String>,
 }
 
 impl LaunchAskState {
@@ -2628,18 +2636,8 @@ impl LaunchAskState {
         }
     }
 
-    pub(super) fn literal_paths(&self) -> Vec<String> {
-        let raw: Vec<&str> = match &self.ask {
-            LaunchAsk::UnmanagedCheckout { path, .. } => vec![path],
-            LaunchAsk::CrossRepo {
-                room_root,
-                git_root,
-                ..
-            } => vec![room_root, git_root],
-        };
-        raw.into_iter()
-            .map(|path| rimz::theme::fmt::home_relative_path(Path::new(path)))
-            .collect()
+    pub(super) fn literal_paths(&self) -> &[String] {
+        &self.literal_paths
     }
 
     pub(super) fn decline_label(&self) -> String {
@@ -5252,6 +5250,18 @@ impl PaletteState {
             effect: Effect::Launch,
         };
         let footer = FooterCommand::from_action(&action, true);
+        let raw_paths: Vec<&str> = match &ask {
+            LaunchAsk::UnmanagedCheckout { path, .. } => vec![path],
+            LaunchAsk::CrossRepo {
+                room_root,
+                git_root,
+                ..
+            } => vec![room_root, git_root],
+        };
+        let literal_paths = raw_paths
+            .into_iter()
+            .map(|path| rimz::theme::fmt::home_relative_path(Path::new(path)))
+            .collect();
         self.takeover = Some(BodyTakeover::LaunchAsk(Box::new(LaunchAskState {
             ask,
             origin,
@@ -5261,6 +5271,7 @@ impl PaletteState {
             footer,
             opened_at,
             pending_accept_at: None,
+            literal_paths,
         })));
     }
 
@@ -6829,7 +6840,9 @@ impl PaletteState {
                 path,
             };
         }
-        if let Some(raw_path) = row.agent.worktree_path.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(raw_path) = row.agent.worktree_path.as_deref().filter(|s| !s.is_empty())
+            && let Some(display) = &row.worktree_path_display
+        {
             let path = Path::new(raw_path);
             if self.is_room_checkout_path(path) {
                 return CardPlace::RoomCheckout {
@@ -6839,6 +6852,7 @@ impl PaletteState {
             }
             return CardPlace::OtherCheckout {
                 path: path.to_path_buf(),
+                display: display.clone(),
             };
         }
         CardPlace::Unknown
@@ -6859,7 +6873,7 @@ impl PaletteState {
                 CardPlace::Worktree { name, .. } | CardPlace::RoomCheckout { name, .. } => {
                     Some(name.clone())
                 }
-                CardPlace::OtherCheckout { path } => Some(root_checkout_name(path)),
+                CardPlace::OtherCheckout { path, .. } => Some(root_checkout_name(path)),
                 CardPlace::Unknown => None,
             });
         let mut matched_lane = None;
