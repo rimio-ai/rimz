@@ -5084,6 +5084,16 @@ fn room_prefix_then_key_switches_tabs_and_lists_the_tab_keys() {
         Mode::Commands,
         "the prefix chord again acts as the prefix table says"
     );
+    press(&mut state, KeyCode::Char('p'), KeyModifiers::ALT);
+    assert_eq!(
+        press(&mut state, KeyCode::Char('n'), KeyModifiers::ALT),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        state.mode(),
+        Mode::New,
+        "a normal-mode chord fills a key the prefix table leaves free"
+    );
 
     let mut tmux = agents_fail(TMUX_KEYMAP);
     assert_eq!(

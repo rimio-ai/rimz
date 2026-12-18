@@ -3342,7 +3342,10 @@ impl PaletteState {
             if chord == Some(KeyChord::Esc) {
                 return Some(true);
             }
-            match chord.and_then(|chord| keys.room_key(KeyMode::Prefix, chord)) {
+            match chord.and_then(|chord| {
+                keys.room_key(KeyMode::Prefix, chord)
+                    .or_else(|| keys.room_key(KeyMode::Normal, chord))
+            }) {
                 Some(RoomKey::Tab(tab)) => {
                     self.switch_tab(tab);
                 }
