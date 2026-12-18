@@ -39572,6 +39572,10 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
         state.ensure_commands_loaded(Timestamp::now());
         state.with_room_keys_record(Some(make_test_room_keys_record(&applied, None)));
         assert!(state.is_pending_reload());
+        assert_eq!(
+            state.settings().value_of("keys.keymap"),
+            &rimz::config::quick::CurrentValue::Set("tmux".to_owned())
+        );
 
         std::fs::write(
             &config_path,
@@ -39588,6 +39592,11 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
         assert!(
             !state.is_pending_reload(),
             "a finished reload re-reads saved keys, so an outside revert clears the warning"
+        );
+        assert_eq!(
+            state.settings().value_of("keys.keymap"),
+            &rimz::config::quick::CurrentValue::Set("rimz".to_owned()),
+            "a finished reload re-reads the quick-settings values with the keys"
         );
         state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
         state.set_query(">".to_owned());
