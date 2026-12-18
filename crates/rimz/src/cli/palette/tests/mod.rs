@@ -39520,6 +39520,146 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
 }
 
 #[test]
+fn finished_reload_keeps_its_failure_notice_and_row_and_skips_the_saved_keys_reread_on_close() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct Seen {
+        case: &'static str,
+        selected: Option<String>,
+        notice: Option<String>,
+        reread_queued: bool,
+        saved_reread: bool,
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    let env = std::collections::BTreeMap::from([(
+        "RIMZ_HOME".to_owned(),
+        dir.path().to_string_lossy().into_owned(),
+    )]);
+    let custom = "[keys.bind.normal]\n\"Alt+u\" = { run = \"rimz reload\" }\n";
+    let saved_toml = format!("[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"tmux\"\n{custom}");
+    let reverted_toml = format!("[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n{custom}");
+    let failed = || super::output::ActOutcome::Failed {
+        notice: "1 room needs you · exit 1".to_owned(),
+    };
+    rimz::utils::env::with_frame(env, dir.path().to_path_buf(), || {
+        std::fs::write(&config_path, &reverted_toml).expect("write the applied config");
+        let applied = rimz::config::MachineConfig::reload_settings_lenient().room_keymap();
+        std::fs::write(&config_path, &saved_toml).expect("write the saved config");
+        let saved = rimz::config::MachineConfig::reload_settings_lenient().room_keymap();
+        let open = || {
+            std::fs::write(&config_path, &saved_toml).expect("write the saved config");
+            let mut state = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+            state.ensure_keys_loaded();
+            state.tick_ages(fixtures::fixture_now());
+            state.with_room_keys_record(Some(make_test_room_keys_record(&applied, None)));
+            assert!(state.is_pending_reload());
+            state
+        };
+        let run_reload = |state: &mut PaletteState, revert: bool, outcome| {
+            state.begin_act(&["reload".to_owned()], "reload".to_owned());
+            state.begin_reload_act();
+            if revert {
+                std::fs::write(&config_path, &reverted_toml).expect("revert the config in a shell");
+            }
+            state.finish_act(outcome);
+        };
+        let seen = |case, state: &mut PaletteState| Seen {
+            case,
+            selected: state.entries().get(state.selected).map(|e| e.id.clone()),
+            notice: state.active_notice().map(|n| n.text),
+            reread_queued: state.take_room_keys_reload_needed(),
+            saved_reread: state.keys_data().room_fingerprint() != saved.fingerprint(),
+        };
+
+        let mut top = open();
+        run_reload(&mut top, true, failed());
+        let first_clean_row = top.entries().first().map(|e| e.id.clone());
+        let top_seen = seen("reload row, saved keys reverted outside", &mut top);
+
+        let mut custom_row = open();
+        let custom_id = custom_row
+            .entries()
+            .iter()
+            .position(|e| e.id.contains(":custom:"))
+            .map(|idx| {
+                custom_row.selected = idx;
+                custom_row.entries()[idx].id.clone()
+            })
+            .expect("custom rimz reload row");
+        run_reload(&mut custom_row, true, failed());
+        let custom_seen = seen(
+            "custom reload row, saved keys reverted outside",
+            &mut custom_row,
+        );
+
+        let mut closing = open();
+        run_reload(&mut closing, true, super::output::ActOutcome::Success);
+        assert!(closing.closed);
+        let closing_seen = seen("success closes", &mut closing);
+
+        assert_eq!(
+            vec![top_seen, custom_seen, closing_seen],
+            vec![
+                Seen {
+                    case: "reload row, saved keys reverted outside",
+                    selected: first_clean_row,
+                    notice: Some("1 room needs you · exit 1".to_owned()),
+                    reread_queued: true,
+                    saved_reread: true,
+                },
+                Seen {
+                    case: "custom reload row, saved keys reverted outside",
+                    selected: Some(custom_id),
+                    notice: Some("1 room needs you · exit 1".to_owned()),
+                    reread_queued: true,
+                    saved_reread: true,
+                },
+                Seen {
+                    case: "success closes",
+                    selected: Some("key:reload".to_owned()),
+                    notice: Some(
+                        "this room still has the old keys: ↻ reload applies these".to_owned()
+                    ),
+                    reread_queued: true,
+                    saved_reread: false,
+                },
+            ]
+        );
+
+        let mut just_sent = open();
+        run_reload(&mut just_sent, false, failed());
+        assert!(just_sent.take_room_keys_reload_needed());
+        let sent_at = fixtures::fixture_now();
+        assert!(just_sent.apply_room_keys_record(
+            Some(stamped_room_keys_record(&applied, &saved, Some(sent_at))),
+            just_sent.now(),
+        ));
+        assert_eq!(just_sent.pending_keys_state(), PendingKeysState::JustSent);
+        assert_eq!(
+            just_sent.active_notice().map(|n| n.text).as_deref(),
+            Some("1 room needs you · exit 1"),
+            "the re-read record keeps the failure notice while the room is taking the keys"
+        );
+        assert!(just_sent.tick_ages(fixture_after(sent_at, 15_500)));
+        assert_eq!(
+            (
+                just_sent
+                    .entries()
+                    .get(just_sent.selected)
+                    .map(|e| e.id.clone()),
+                just_sent.active_notice().map(|n| n.text),
+            ),
+            (
+                Some("key:reload".to_owned()),
+                Some("1 room needs you · exit 1".to_owned())
+            ),
+            "the lapse to not taken keeps the failure notice on the pinned reload row"
+        );
+    });
+}
+
+#[test]
 fn setting_picker_printable_after_esc_returns_to_typing_and_filters() {
     use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
 
