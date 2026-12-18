@@ -707,9 +707,11 @@ fn start_and_reload_record_server_scoped_applied_keys() {
     let initial_cfg: rimz::config::MachineConfig = toml::from_str(initial_toml).unwrap();
     let initial_fp = initial_cfg.room_keymap().fingerprint();
 
+    let before_start = rimz::utils::time::unix_now_ms();
     env.rimz()
         .args(["--mux", "tmux", "start", "--no-attach"])
         .assert_success_within_timeout("start tmux room with rimz keymap");
+    let after_start = rimz::utils::time::unix_now_ms();
 
     let runtime = env.runtime_paths();
     let initial = rimz::mux::room_settings::applied_keys(&runtime, rimz::MuxName::Tmux)
@@ -720,6 +722,17 @@ fn start_and_reload_record_server_scoped_applied_keys() {
     assert_eq!(
         initial.sent_fingerprint.as_deref(),
         Some(initial_fp.as_str())
+    );
+    assert!(
+        initial
+            .sent_at_ms
+            .is_some_and(|at| (before_start..=after_start).contains(&at)),
+        "start stamps sent within the start: {:?} not in {before_start}..={after_start}",
+        initial.sent_at_ms
+    );
+    assert_eq!(
+        initial.state(&initial_fp, after_start),
+        rimz::mux::room_settings::RoomKeysState::Bound
     );
 
     let sibling_dir = tempfile::tempdir().unwrap();
@@ -738,9 +751,11 @@ fn start_and_reload_record_server_scoped_applied_keys() {
     let reloaded_fp = reloaded_cfg.room_keymap().fingerprint();
     assert_ne!(reloaded_fp, initial_fp);
 
+    let before_reload = rimz::utils::time::unix_now_ms();
     env.rimz()
         .args(["reload"])
         .assert_success_within_timeout("reload tmux room after keymap change");
+    let after_reload = rimz::utils::time::unix_now_ms();
 
     let reloaded = rimz::mux::room_settings::applied_keys(&runtime, rimz::MuxName::Tmux)
         .expect("tmux reload updates applied keys");
@@ -750,6 +765,13 @@ fn start_and_reload_record_server_scoped_applied_keys() {
     assert_eq!(
         reloaded.sent_fingerprint.as_deref(),
         Some(reloaded_fp.as_str())
+    );
+    assert!(
+        reloaded
+            .sent_at_ms
+            .is_some_and(|at| (before_reload..=after_reload).contains(&at)),
+        "reload restamps sent: {:?} not in {before_reload}..={after_reload}",
+        reloaded.sent_at_ms
     );
     assert_eq!(
         rimz::mux::room_settings::applied_keys(&sibling_runtime, rimz::MuxName::Tmux),

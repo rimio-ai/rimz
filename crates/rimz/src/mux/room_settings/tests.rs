@@ -406,6 +406,7 @@ fn apply_tmux_keys_round_trips_and_failed_apply_keeps_prior_applied() {
     assert_eq!(recorded.applied.applied_at_ms, 1_000);
     assert_eq!(recorded.applied.label(), "rimz keymap");
     assert_eq!(recorded.sent_fingerprint, Some(rimz_map.fingerprint()));
+    assert_eq!(recorded.sent_at_ms, Some(1_000));
 
     assert_eq!(
         apply_tmux_keys(&runtime, &tmux_map, || Err::<(), _>("bind failed")),
@@ -430,6 +431,193 @@ fn apply_tmux_keys_round_trips_and_failed_apply_keeps_prior_applied() {
     assert_eq!(updated.applied.applied_at_ms, 2_000);
     assert_eq!(updated.applied.label(), "tmux keymap");
     assert_eq!(updated.sent_fingerprint, Some(tmux_map.fingerprint()));
+    assert_eq!(updated.sent_at_ms, Some(2_000));
+}
+
+#[test]
+fn a_retry_of_the_same_keymap_restamps_sent_on_both_muxes() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = runtime_for(temp.path(), "room-a");
+    let keymap = parsed_config("[room]\nstyle = 'rimz'\n").room_keymap();
+    let sent_at = |path: &std::path::Path| {
+        read_keys_file(path)
+            .and_then(|file| file.sent)
+            .and_then(|sent| sent.sent_at_ms)
+    };
+
+    let mut stamps = Vec::new();
+    for at in [1_000, 30_000] {
+        let _clock = crate::utils::time::pin_clock(jiff::Timestamp::from_millisecond(at).unwrap());
+        let failed = apply_tmux_keys(&runtime, &keymap, || Err::<(), _>("bind failed"));
+        record_zellij_keys_sent(&runtime, &keymap, "cfg").unwrap();
+        stamps.push((
+            failed,
+            sent_at(&runtime.tmux_keys_path()),
+            sent_at(&runtime.lane_path("applied-keys.json")),
+        ));
+    }
+    assert_eq!(
+        stamps,
+        [
+            (Err("bind failed"), Some(1_000), Some(1_000)),
+            (Err("bind failed"), Some(30_000), Some(30_000)),
+        ]
+    );
+}
+
+#[test]
+fn zellij_sent_writes_nothing_once_applied_and_sent_match_and_replaces_a_stale_attempt() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = runtime_for(temp.path(), "room-a");
+    let rimz_map = parsed_config("[room]\nstyle = 'rimz'\n").room_keymap();
+    let tmux_map = parsed_config("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n").room_keymap();
+    let path = runtime.lane_path("applied-keys.json");
+    let sent = || read_keys_file(&path).and_then(|file| file.sent);
+
+    record_zellij_keys_sent(&runtime, &rimz_map, "cfg-rimz").unwrap();
+    assert!(promote_zellij_keys(&runtime, "cfg-rimz", 500).unwrap());
+    let held_open = std::fs::File::open(&path).unwrap();
+    let before = held_open.metadata().unwrap();
+    record_zellij_keys_sent(&runtime, &rimz_map, "cfg-rimz").unwrap();
+    let after = std::fs::metadata(&path).unwrap();
+    assert_eq!(
+        (before.dev(), before.ino()),
+        (after.dev(), after.ino()),
+        "a settled room's re-send must not rewrite applied-keys.json"
+    );
+    drop(held_open);
+
+    record_zellij_keys_sent(&runtime, &tmux_map, "cfg-tmux").unwrap();
+    record_zellij_keys_sent(&runtime, &rimz_map, "cfg-rimz").unwrap();
+    let resent = sent().expect("sent present");
+    assert_eq!(
+        (resent.fingerprint, resent.plugin_config.as_deref()),
+        (rimz_map.fingerprint(), Some("cfg-rimz")),
+        "a stale attempt is replaced even while applied matches"
+    );
+}
+
+fn keys_record(applied: &str, sent: Option<(&str, Option<u64>)>) -> RoomKeysRecord {
+    RoomKeysRecord {
+        applied: AppliedKeymap {
+            fingerprint: applied.to_owned(),
+            keymap_name: None,
+            room_style: RoomStyle::Rimz,
+            applied_at_ms: 1,
+        },
+        sent_fingerprint: sent.map(|(fingerprint, _)| fingerprint.to_owned()),
+        sent_at_ms: sent.and_then(|(_, at)| at),
+    }
+}
+
+#[test]
+fn room_keys_state_reads_each_row_of_the_state_table() {
+    use RoomKeysState::{Bound, JustSent, NotTaken, Pending};
+
+    let now = 1_000_000;
+    let cases = [
+        ("bound", keys_record("saved", Some(("other", Some(now))))),
+        ("bound, nothing sent", keys_record("saved", None)),
+        ("pending, never sent", keys_record("old", None)),
+        (
+            "pending, other keys sent",
+            keys_record("old", Some(("other", Some(now)))),
+        ),
+        (
+            "just sent",
+            keys_record("old", Some(("saved", Some(now - 14_999)))),
+        ),
+        (
+            "not taken at the window",
+            keys_record("old", Some(("saved", Some(now - 15_000)))),
+        ),
+        (
+            "not taken long after",
+            keys_record("old", Some(("saved", Some(now - 120_000)))),
+        ),
+        (
+            "not taken, no stamp",
+            keys_record("old", Some(("saved", None))),
+        ),
+        (
+            "a future stamp reads as age 0",
+            keys_record("old", Some(("saved", Some(now + 60_000)))),
+        ),
+    ];
+    let states: Vec<_> = cases
+        .iter()
+        .map(|(case, record)| (*case, record.state("saved", now)))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("bound", Bound),
+            ("bound, nothing sent", Bound),
+            ("pending, never sent", Pending),
+            ("pending, other keys sent", Pending),
+            (
+                "just sent",
+                JustSent {
+                    sent_at_ms: now - 14_999,
+                    lapses_at_ms: now + 1,
+                }
+            ),
+            (
+                "not taken at the window",
+                NotTaken {
+                    sent_at_ms: Some(now - 15_000)
+                }
+            ),
+            (
+                "not taken long after",
+                NotTaken {
+                    sent_at_ms: Some(now - 120_000)
+                }
+            ),
+            ("not taken, no stamp", NotTaken { sent_at_ms: None }),
+            (
+                "a future stamp reads as age 0",
+                JustSent {
+                    sent_at_ms: now + 60_000,
+                    lapses_at_ms: now + 75_000,
+                }
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_record_from_an_older_build_loads_without_a_stamp_and_reads_as_not_taken() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = runtime_for(temp.path(), "room-a");
+    let saved = parsed_config("[room]\nstyle = 'rimz'\n").room_keymap();
+    std::fs::write(
+        runtime.tmux_keys_path(),
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "applied": {
+                "fingerprint": "abcdef012345",
+                "keymap_name": "tmux",
+                "room_style": "rimz",
+                "applied_at_ms": 123
+            },
+            "sent": {
+                "fingerprint": saved.fingerprint(),
+                "keymap_name": "rimz",
+                "room_style": "rimz"
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let record = applied_keys(&runtime, MuxName::Tmux).expect("an unstamped v1 record loads");
+    assert_eq!(record.sent_at_ms, None);
+    assert_eq!(
+        record.state(&saved.fingerprint(), 1_000_000),
+        RoomKeysState::NotTaken { sent_at_ms: None }
+    );
 }
 
 #[test]

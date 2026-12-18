@@ -43499,6 +43499,7 @@ fn make_test_room_keys_record(
             applied_at_ms: 1_700_000_000_000,
         },
         sent_fingerprint: sent.map(rimz::config::keys::RoomKeymap::fingerprint),
+        sent_at_ms: None,
     }
 }
 

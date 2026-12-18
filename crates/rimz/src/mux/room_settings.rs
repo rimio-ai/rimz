@@ -35,12 +35,49 @@ impl AppliedKeymap {
     pub fn label(&self) -> String {
         crate::config::keys::room_keymap_label(self.room_style, self.keymap_name.as_deref())
     }
+
+    fn holds(&self, sent: &SentKeymap) -> bool {
+        self.fingerprint == sent.fingerprint
+            && self.keymap_name == sent.keymap_name
+            && self.room_style == sent.room_style
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomKeysRecord {
     pub applied: AppliedKeymap,
     pub sent_fingerprint: Option<String>,
+    pub sent_at_ms: Option<u64>,
+}
+
+const JUST_SENT_WINDOW_MS: u64 = 15_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomKeysState {
+    Bound,
+    Pending,
+    JustSent { sent_at_ms: u64, lapses_at_ms: u64 },
+    NotTaken { sent_at_ms: Option<u64> },
+}
+
+impl RoomKeysRecord {
+    pub fn state(&self, saved_fingerprint: &str, now_ms: u64) -> RoomKeysState {
+        if self.applied.fingerprint == saved_fingerprint {
+            return RoomKeysState::Bound;
+        }
+        if self.sent_fingerprint.as_deref() != Some(saved_fingerprint) {
+            return RoomKeysState::Pending;
+        }
+        match self.sent_at_ms {
+            Some(sent_at_ms) if now_ms.saturating_sub(sent_at_ms) < JUST_SENT_WINDOW_MS => {
+                RoomKeysState::JustSent {
+                    sent_at_ms,
+                    lapses_at_ms: sent_at_ms.saturating_add(JUST_SENT_WINDOW_MS),
+                }
+            }
+            sent_at_ms => RoomKeysState::NotTaken { sent_at_ms },
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -51,6 +88,8 @@ pub(super) struct SentKeymap {
     pub(super) room_style: RoomStyle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) plugin_config: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sent_at_ms: Option<u64>,
 }
 
 impl SentKeymap {
@@ -60,6 +99,7 @@ impl SentKeymap {
             keymap_name: keymap.keymap_name().map(str::to_owned),
             room_style: keymap.room_style(),
             plugin_config,
+            sent_at_ms: Some(crate::utils::time::unix_now_ms()),
         }
     }
 }
@@ -383,11 +423,11 @@ fn zellij_promotion(
         .sent
         .as_ref()
         .filter(|sent| sent.plugin_config.as_deref() == Some(plugin_config))?;
-    if record.applied.as_ref().is_some_and(|applied| {
-        applied.fingerprint == sent.fingerprint
-            && applied.keymap_name == sent.keymap_name
-            && applied.room_style == sent.room_style
-    }) {
+    if record
+        .applied
+        .as_ref()
+        .is_some_and(|applied| applied.holds(sent))
+    {
         return None;
     }
     Some(AppliedKeymap {
@@ -401,9 +441,13 @@ fn zellij_promotion(
 pub fn applied_keys(runtime: &RuntimePaths, mux: MuxName) -> Option<RoomKeysRecord> {
     let (path, _) = keys_paths(runtime, mux);
     let file = read_keys_file(&path)?;
+    let (sent_fingerprint, sent_at_ms) = file.sent.map_or((None, None), |sent| {
+        (Some(sent.fingerprint), sent.sent_at_ms)
+    });
     Some(RoomKeysRecord {
         applied: file.applied?,
-        sent_fingerprint: file.sent.map(|sent| sent.fingerprint),
+        sent_fingerprint,
+        sent_at_ms,
     })
 }
 
@@ -453,12 +497,23 @@ pub(crate) fn record_zellij_keys_sent(
     keymap: &RoomKeymap,
     plugin_config: &str,
 ) -> Result<(), SettingsWriteErr> {
-    record_keys_sent(
-        runtime,
-        MuxName::Zellij,
-        keymap,
-        Some(plugin_config.to_owned()),
-    )
+    let (path, lock) = keys_paths(runtime, MuxName::Zellij);
+    let _lock = WorkspaceLock::acquire(&lock)?;
+    let next = SentKeymap::from_keymap(keymap, Some(plugin_config.to_owned()));
+    let mut record = read_keys_file(&path).unwrap_or_default();
+    let settled = record.applied.as_ref().is_some_and(|applied| {
+        applied.holds(&next)
+            && record
+                .sent
+                .as_ref()
+                .is_some_and(|sent| applied.holds(sent) && sent.plugin_config == next.plugin_config)
+    });
+    if settled {
+        return Ok(());
+    }
+    record.sent = Some(next);
+    atomic::write_temp_then_rename_cache(&path, &record)?;
+    Ok(())
 }
 
 pub(crate) fn promote_zellij_keys(

@@ -4733,6 +4733,7 @@ fn fixture_room_keys_record(applied: &RoomKeymap) -> RoomKeysRecord {
             applied_at_ms: 1_700_000_000_000,
         },
         sent_fingerprint: None,
+        sent_at_ms: None,
     }
 }
 

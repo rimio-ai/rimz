@@ -1222,6 +1222,11 @@ exit 0
         Some(rimz_identity.config_hash.as_str())
     );
     room_settings::promote_zellij_keys(&runtime, &rimz_identity.config_hash, 2_000).unwrap();
+    assert_keys_file_untouched(&keys_path, || {
+        backend
+            .ensure_presence_plugin_for(&opts)
+            .expect("clean re-ensure succeeds");
+    });
     let before_fail = read_presence_desired(&runtime).expect("desired present before failed pipe");
 
     std::fs::write(temp.path().join("fail-boot"), b"1").unwrap();
@@ -1287,5 +1292,26 @@ exit 0
     assert_eq!(
         current_record.sent_fingerprint,
         Some(opts.keymap.fingerprint())
+    );
+    assert_keys_file_untouched(&keys_path, || {
+        backend
+            .upgrade_presence_plugin(&opts)
+            .expect("clean re-upgrade succeeds");
+    });
+}
+
+#[track_caller]
+fn assert_keys_file_untouched(path: &std::path::Path, run: impl FnOnce()) {
+    use std::os::unix::fs::MetadataExt;
+
+    let held_open = std::fs::File::open(path).unwrap();
+    let before = held_open.metadata().unwrap();
+    run();
+    let after = std::fs::metadata(path).unwrap();
+    assert_eq!(
+        (before.dev(), before.ino(), before.len()),
+        (after.dev(), after.ino(), after.len()),
+        "a room whose applied keys match what it sends must not rewrite {}",
+        path.display()
     );
 }
