@@ -399,21 +399,6 @@ pub(super) fn read_keys_file(path: &std::path::Path) -> Option<KeysRecordFile> {
         .filter(|record| record.version == KEYS_RECORD_VERSION)
 }
 
-fn update_keys_file(
-    runtime: &RuntimePaths,
-    mux: MuxName,
-    change: impl FnOnce(&mut KeysRecordFile) -> bool,
-) -> Result<bool, SettingsWriteErr> {
-    let (path, lock) = keys_paths(runtime, mux);
-    let _lock = WorkspaceLock::acquire(&lock)?;
-    let mut record = read_keys_file(&path).unwrap_or_default();
-    if change(&mut record) {
-        atomic::write_temp_then_rename_cache(&path, &record)?;
-        return Ok(true);
-    }
-    Ok(false)
-}
-
 fn zellij_promotion(
     record: &KeysRecordFile,
     plugin_config: &str,
@@ -451,43 +436,31 @@ pub fn applied_keys(runtime: &RuntimePaths, mux: MuxName) -> Option<RoomKeysReco
     })
 }
 
-fn record_keys_sent(
-    runtime: &RuntimePaths,
-    mux: MuxName,
-    keymap: &RoomKeymap,
-    plugin_config: Option<String>,
-) -> Result<(), SettingsWriteErr> {
-    let next = SentKeymap::from_keymap(keymap, plugin_config);
-    update_keys_file(runtime, mux, |record| {
-        if record.sent.as_ref() == Some(&next) {
-            return false;
-        }
-        record.sent = Some(next);
-        true
-    })
-    .map(|_| ())
-}
-
-pub(super) fn apply_tmux_keys<T, E>(
+pub(super) fn apply_tmux_keys<E>(
     runtime: &RuntimePaths,
     keymap: &RoomKeymap,
-    apply: impl FnOnce() -> Result<T, E>,
-) -> Result<T, E> {
-    if let Err(err) = record_keys_sent(runtime, MuxName::Tmux, keymap, None) {
+    apply: impl FnOnce() -> Result<super::KeymapBind, E>,
+) -> Result<super::KeymapBind, E> {
+    let (path, lock) = keys_paths(runtime, MuxName::Tmux);
+    let Ok(_lock) = WorkspaceLock::acquire(&lock)
+        .inspect_err(|err| tracing::debug!(error = %err, "locking the room keys record failed"))
+    else {
+        return apply();
+    };
+    let mut record = read_keys_file(&path).unwrap_or_default();
+    record.sent = Some(SentKeymap::from_keymap(keymap, None));
+    if let Err(err) = atomic::write_temp_then_rename_cache(&path, &record) {
         tracing::debug!(error = %err, "recording sent room keymap failed");
     }
     let result = apply();
-    if result.is_ok()
-        && let Err(err) = update_keys_file(runtime, MuxName::Tmux, |record| {
-            record.sent = Some(SentKeymap::from_keymap(keymap, None));
-            record.applied = Some(AppliedKeymap::from_keymap(
-                keymap,
-                crate::utils::time::unix_now_ms(),
-            ));
-            true
-        })
-    {
-        tracing::debug!(error = %err, "recording applied room keymap failed");
+    if result.as_ref().is_ok_and(super::KeymapBind::is_complete) {
+        record.applied = Some(AppliedKeymap::from_keymap(
+            keymap,
+            crate::utils::time::unix_now_ms(),
+        ));
+        if let Err(err) = atomic::write_temp_then_rename_cache(&path, &record) {
+            tracing::debug!(error = %err, "recording applied room keymap failed");
+        }
     }
     result
 }

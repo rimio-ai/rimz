@@ -2,10 +2,11 @@ use super::support::*;
 
 fn apply(server: &TmuxServer, config: &str, bin: &Path) {
     let config: rimz::config::MachineConfig = toml::from_str(config).unwrap();
-    server
+    let bind = server
         .backend
         .apply_room_keymap(&config.room_keymap(), bin)
         .unwrap();
+    assert!(bind.is_complete(), "{bind:?}");
 }
 
 fn has_key(keys: &str, key: &str) -> bool {

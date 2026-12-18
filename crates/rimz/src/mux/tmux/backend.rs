@@ -863,7 +863,7 @@ impl MuxBackend for TmuxBackend {
         &self,
         keymap: &crate::config::keys::RoomKeymap,
         rimz_bin: &Path,
-    ) -> Result<()> {
+    ) -> Result<crate::mux::KeymapBind> {
         self.apply_keymap(keymap, rimz_bin)
     }
 

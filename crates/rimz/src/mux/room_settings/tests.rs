@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::MuxStatusBar;
+use crate::mux::KeymapBind;
 use serde_json::json;
 
 #[test]
@@ -380,7 +381,7 @@ fn apply_tmux_keys_round_trips_and_failed_apply_keeps_prior_applied() {
 
     assert_eq!(applied_keys(&runtime, MuxName::Tmux), None);
     let mut saw_sent_before_apply = false;
-    let initial_err = apply_tmux_keys(&runtime, &rimz_map, || -> Result<(), &str> {
+    let initial_err = apply_tmux_keys(&runtime, &rimz_map, || -> Result<KeymapBind, &str> {
         saw_sent_before_apply = read_keys_file(&runtime.tmux_keys_path())
             .and_then(|file| file.sent)
             .is_some_and(|sent| sent.fingerprint == rimz_map.fingerprint())
@@ -395,8 +396,8 @@ fn apply_tmux_keys_round_trips_and_failed_apply_keeps_prior_applied() {
         let _clock =
             crate::utils::time::pin_clock(jiff::Timestamp::from_millisecond(1_000).unwrap());
         assert_eq!(
-            apply_tmux_keys(&runtime, &rimz_map, || Ok::<_, &str>("bound")),
-            Ok("bound")
+            apply_tmux_keys(&runtime, &rimz_map, || Ok::<_, &str>(KeymapBind::default())),
+            Ok(KeymapBind::default())
         );
     }
     let recorded = applied_keys(&runtime, MuxName::Tmux).expect("applied record present");
@@ -409,7 +410,7 @@ fn apply_tmux_keys_round_trips_and_failed_apply_keeps_prior_applied() {
     assert_eq!(recorded.sent_at_ms, Some(1_000));
 
     assert_eq!(
-        apply_tmux_keys(&runtime, &tmux_map, || Err::<(), _>("bind failed")),
+        apply_tmux_keys(&runtime, &tmux_map, || Err::<KeymapBind, _>("bind failed")),
         Err("bind failed")
     );
     let after_failed =
@@ -417,12 +418,32 @@ fn apply_tmux_keys_round_trips_and_failed_apply_keeps_prior_applied() {
     assert_eq!(after_failed.applied, recorded.applied);
     assert_eq!(after_failed.sent_fingerprint, Some(tmux_map.fingerprint()));
 
+    let incomplete = KeymapBind {
+        failed: vec!["Alt+?".to_owned()],
+    };
+    {
+        let _clock =
+            crate::utils::time::pin_clock(jiff::Timestamp::from_millisecond(1_500).unwrap());
+        assert_eq!(
+            apply_tmux_keys(&runtime, &tmux_map, || Ok::<_, &str>(incomplete.clone())),
+            Ok(incomplete)
+        );
+    }
+    let after_incomplete =
+        applied_keys(&runtime, MuxName::Tmux).expect("prior applied survives an incomplete bind");
+    assert_eq!(after_incomplete.applied, recorded.applied);
+    assert_eq!(
+        after_incomplete.sent_fingerprint,
+        Some(tmux_map.fingerprint())
+    );
+    assert_eq!(after_incomplete.sent_at_ms, Some(1_500));
+
     {
         let _clock =
             crate::utils::time::pin_clock(jiff::Timestamp::from_millisecond(2_000).unwrap());
         assert_eq!(
-            apply_tmux_keys(&runtime, &tmux_map, || Ok::<_, &str>(())),
-            Ok(())
+            apply_tmux_keys(&runtime, &tmux_map, || Ok::<_, &str>(KeymapBind::default())),
+            Ok(KeymapBind::default())
         );
     }
     let updated = applied_keys(&runtime, MuxName::Tmux).expect("updated applied record");
@@ -432,6 +453,61 @@ fn apply_tmux_keys_round_trips_and_failed_apply_keeps_prior_applied() {
     assert_eq!(updated.applied.label(), "tmux keymap");
     assert_eq!(updated.sent_fingerprint, Some(tmux_map.fingerprint()));
     assert_eq!(updated.sent_at_ms, Some(2_000));
+}
+
+#[test]
+fn apply_tmux_keys_holds_the_lock_from_sent_through_applied_so_sibling_binds_serialize() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_a = runtime_for(temp.path(), "room-a");
+    let runtime_b = runtime_for(temp.path(), "room-b");
+    let map_a = parsed_config("[room]\nstyle = 'rimz'\n").room_keymap();
+    let map_b = parsed_config("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n").room_keymap();
+
+    let (lock_free_during_bind, sent_during_bind, sibling_saw) = std::thread::scope(|scope| {
+        let mut lock_free = None;
+        let mut sent = None;
+        let mut sibling = None;
+        apply_tmux_keys(&runtime_a, &map_a, || {
+            lock_free = Some(
+                WorkspaceLock::try_acquire(&runtime_a.tmux_keys_lock())
+                    .unwrap()
+                    .is_some(),
+            );
+            sent = read_keys_file(&runtime_a.tmux_keys_path())
+                .and_then(|file| file.sent)
+                .map(|sent| sent.fingerprint);
+            sibling = Some(scope.spawn(|| {
+                let mut seen = None;
+                let bound = apply_tmux_keys(&runtime_b, &map_b, || {
+                    seen = applied_keys(&runtime_b, MuxName::Tmux);
+                    Ok::<_, ()>(KeymapBind::default())
+                });
+                (bound, seen)
+            }));
+            Ok::<_, ()>(KeymapBind::default())
+        })
+        .unwrap();
+        let sibling = sibling.map(|handle| handle.join().unwrap());
+        (lock_free, sent, sibling)
+    });
+
+    assert_eq!(
+        lock_free_during_bind,
+        Some(false),
+        "the tmux keys lock is held while the bind runs"
+    );
+    assert_eq!(sent_during_bind, Some(map_a.fingerprint()));
+    let (bound, seen) = sibling_saw.expect("the sibling bind ran");
+    assert_eq!(bound, Ok(KeymapBind::default()));
+    let seen = seen.expect("the sibling bind starts after the first recorded applied");
+    assert_eq!(
+        (seen.applied.fingerprint, seen.sent_fingerprint),
+        (map_a.fingerprint(), Some(map_b.fingerprint()))
+    );
+    assert_eq!(
+        applied_keys(&runtime_a, MuxName::Tmux).map(|record| record.applied.fingerprint),
+        Some(map_b.fingerprint())
+    );
 }
 
 #[test]
@@ -448,7 +524,7 @@ fn a_retry_of_the_same_keymap_restamps_sent_on_both_muxes() {
     let mut stamps = Vec::new();
     for at in [1_000, 30_000] {
         let _clock = crate::utils::time::pin_clock(jiff::Timestamp::from_millisecond(at).unwrap());
-        let failed = apply_tmux_keys(&runtime, &keymap, || Err::<(), _>("bind failed"));
+        let failed = apply_tmux_keys(&runtime, &keymap, || Err::<KeymapBind, _>("bind failed"));
         record_zellij_keys_sent(&runtime, &keymap, "cfg").unwrap();
         stamps.push((
             failed,
@@ -641,7 +717,7 @@ fn concurrent_apply_tmux_keys_leaves_a_valid_record() {
             scope.spawn(move || {
                 barrier.wait();
                 for _ in 0..8 {
-                    let _ = apply_tmux_keys(runtime, keymap, || Ok::<(), ()>(()));
+                    let _ = apply_tmux_keys(runtime, keymap, || Ok::<_, ()>(KeymapBind::default()));
                 }
             });
         }
@@ -731,7 +807,7 @@ fn applied_keys_tmux_is_server_scoped_and_zellij_is_room_scoped() {
     let rimz_map = parsed_config("[room]\nstyle = 'rimz'\n").room_keymap();
     let native_map = parsed_config("").room_keymap();
 
-    apply_tmux_keys(&room_a1, &rimz_map, || Ok::<(), ()>(())).unwrap();
+    apply_tmux_keys(&room_a1, &rimz_map, || Ok::<_, ()>(KeymapBind::default())).unwrap();
     let seen_by_sibling =
         applied_keys(&room_a2, MuxName::Tmux).expect("sibling workspace shares tmux server record");
     assert_eq!(seen_by_sibling.applied.fingerprint, rimz_map.fingerprint());

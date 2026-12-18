@@ -263,6 +263,17 @@ fn stderr_summary(stderr: &str) -> String {
     summary
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeymapBind {
+    pub failed: Vec<String>,
+}
+
+impl KeymapBind {
+    pub fn is_complete(&self) -> bool {
+        self.failed.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PaneCapture {
     pub pane_id: PaneId,
@@ -989,8 +1000,8 @@ pub trait MuxBackend: Send + Sync {
         &self,
         _keymap: &crate::config::keys::RoomKeymap,
         _rimz_bin: &std::path::Path,
-    ) -> Result<()> {
-        Ok(())
+    ) -> Result<KeymapBind> {
+        Ok(KeymapBind::default())
     }
     fn require_pane_in_session(&self, pane: &PaneId, session: &str) -> Result<()> {
         let held = self
