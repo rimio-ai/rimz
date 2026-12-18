@@ -4387,6 +4387,94 @@ fn write_presence_stamp(env: &Env, mux: Option<MuxName>, session_name: Option<&s
 }
 
 #[test]
+fn doctor_reads_a_live_room_keys_record_against_saved_keys() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let config =
+        |keymap: &str| format!("[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"{keymap}\"\n");
+    std::fs::write(env.rimz_home().join("config.toml"), config("tmux")).unwrap();
+    let keymap = |name: &str| {
+        rimz::config::MachineConfig::parse_text(
+            Path::new("config.toml"),
+            &config(name),
+            Path::new("missing-definitions"),
+        )
+        .unwrap()
+        .room_keymap()
+    };
+    let (saved, bound) = (keymap("tmux"), keymap("rimz"));
+    let sent_at_ms = rimz::utils::time::unix_now_ms() - 120_000;
+    let runtime = env.runtime_paths();
+    let record = runtime
+        .root
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("tmux-keys.json");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(
+        &record,
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "applied": {
+                "fingerprint": bound.fingerprint(),
+                "keymap_name": bound.keymap_name(),
+                "room_style": bound.room_style(),
+                "applied_at_ms": sent_at_ms - 60_000,
+            },
+            "sent": {
+                "fingerprint": saved.fingerprint(),
+                "keymap_name": saved.keymap_name(),
+                "room_style": saved.room_style(),
+                "sent_at_ms": sent_at_ms,
+            },
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        rimz::mux::room_settings::applied_keys(&runtime, MuxName::Tmux).is_some(),
+        "the seeded tmux keys record must be readable"
+    );
+
+    let live = stub_mux_rooms(&env, StubRoomState::Absent, StubRoomState::Live);
+    let report = doctor_with_mux(&env, &live, "--tmux");
+    assert_eq!(
+        report["mux"]["ready"]["room_keys"],
+        json!({
+            "saved": "tmux keymap",
+            "bound": "rimz keymap",
+            "state": "not_taken",
+            "sent_at_ms": sent_at_ms,
+        })
+    );
+    let output = env
+        .rimz()
+        .args(["--tmux", "doctor"])
+        .env("PATH", path_with_only(&[live]))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.lines()
+            .map(str::trim)
+            .any(|line| line.starts_with("room keys")
+                && line.ends_with(
+                    "! saved tmux keymap · bound rimz keymap · tried 2m ago, not taken"
+                )),
+        "{text}"
+    );
+
+    let absent = stub_mux_rooms(&env, StubRoomState::Absent, StubRoomState::Absent);
+    let report = doctor_with_mux(&env, &absent, "--tmux");
+    assert!(
+        report["mux"]["ready"].get("room_keys").is_none(),
+        "a room that is not live shows no keys row: {report}"
+    );
+}
+
+#[test]
 fn doctor_scopes_room_health_and_presence_to_selected_backend() {
     let env = Env::new();
     let stub_dir = stub_mux_rooms(&env, StubRoomState::Live, StubRoomState::Absent);

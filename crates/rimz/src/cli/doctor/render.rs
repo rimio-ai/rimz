@@ -22,8 +22,8 @@ use super::model::{
     LoopTasks, MachineConfigHealth, MachineConfigProblemKind, MessageProblemRow, Messages, Mux,
     MuxBinaryRow, MuxLog, PluginRow, Presence, PresencePluginRow, PresencePluginStatus,
     PresencePluginTelemetry, PresencePlugins, Probe, Protocols, RemoteAgent, RemoteControl, Room,
-    RoomState, SessionHealth, Storage, Terminal, TopologyWriterHealth, Trust, Version, Workspace,
-    ZellijKittyGraphics,
+    RoomKeys, RoomKeysState, RoomState, SessionHealth, Storage, Terminal, TopologyWriterHealth,
+    Trust, Version, Workspace, ZellijKittyGraphics,
 };
 
 /// A section verdict: the glyph and palette tone it renders with.
@@ -1288,6 +1288,9 @@ fn render_mux(w: &mut impl Write, mux: &Probe<Mux>, tally: &mut Tally) -> io::Re
             kv.push("agents.shell", cell(label).fg(palette::body()));
         }
     }
+    if let Some(keys) = &mux.room_keys {
+        kv.push("room keys", room_keys_cell(tally, keys));
+    }
     if let Some(health) = &mux.session_health {
         kv.push("session health", session_health_cell(tally, health));
     }
@@ -1378,6 +1381,44 @@ fn room_cell(tally: &mut Tally, selected: rimz::MuxName, room: &Room) -> Cell {
         verdict(Health::Ok, label)
     } else {
         cell(label).fg(palette::faint())
+    }
+}
+
+fn room_keys_cell(tally: &mut Tally, keys: &RoomKeys) -> Cell {
+    let saved = if keys.saved == keys.bound && !matches!(keys.state, RoomKeysState::Bound) {
+        format!("{} (keys differ)", keys.saved)
+    } else {
+        keys.saved.clone()
+    };
+    let text = format!("saved {saved} · bound {}", keys.bound);
+    match keys.state {
+        RoomKeysState::Bound => verdict(Health::Ok, text),
+        RoomKeysState::Pending => verdict(
+            Health::Info,
+            format!("{text} · rimz reload applies the saved keys"),
+        ),
+        RoomKeysState::JustSent { sent_at_ms } => verdict(
+            Health::Info,
+            format!(
+                "{text} · sent {}",
+                age_ms_short(keys.checked_at_ms, sent_at_ms)
+            ),
+        ),
+        RoomKeysState::NotTaken { sent_at_ms } => {
+            let tried = sent_at_ms.map_or_else(String::new, |sent_at_ms| {
+                format!("tried {}, ", age_ms_short(keys.checked_at_ms, sent_at_ms))
+            });
+            counted_verdict(
+                tally,
+                Severity::Warning,
+                format!("{text} · {tried}not taken"),
+                "run `rimz reload` to retry",
+            )
+        }
+        RoomKeysState::AwaitingClient => verdict(
+            Health::Info,
+            format!("{text} · applies when a client attaches"),
+        ),
     }
 }
 

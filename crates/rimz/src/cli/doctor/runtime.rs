@@ -221,6 +221,7 @@ pub(super) fn collect_mux(
         binaries,
         log,
         room: None,
+        room_keys: None,
         presence_plugins: None,
         zellij_socket: None,
         socket: None,
@@ -296,6 +297,12 @@ pub(super) fn collect_mux(
             report.session_health =
                 Some(collect_session_health(backend.as_ref(), &ws.session_name));
         }
+        if matches!(
+            ownership.selected_state(),
+            rimz::room::session::BackendRoomState::Live
+        ) {
+            report.room_keys = collect_room_keys(ws, mux);
+        }
         report.duplicate_sessions = Some(collect_duplicate_sessions(ws, mux));
         report.presence = Some(collect_presence(ws, mux, &ownership));
         if mux == MuxName::Zellij {
@@ -309,6 +316,39 @@ pub(super) fn collect_mux(
         }
     }
     model::Probe::Ready(report)
+}
+
+fn collect_room_keys(ws: &rimz::ResolvedWorkspace, mux: MuxName) -> Option<model::RoomKeys> {
+    let runtime = RuntimePaths::for_project_root(&ws.project_root).ok()?;
+    let record = rimz::mux::room_settings::applied_keys(&runtime, mux)?;
+    let saved = crate::cli::machine_config().room_keymap();
+    let checked_at_ms = rimz::utils::time::unix_now_ms();
+    let state = room_keys_view(record.state(&saved.fingerprint(), checked_at_ms), || {
+        rimz::mux::room_settings::keys_wait_for_a_client(mux, &ws.session_name)
+    });
+    Some(model::RoomKeys {
+        saved: saved.label(),
+        bound: record.applied.label(),
+        state,
+        checked_at_ms,
+    })
+}
+
+fn room_keys_view(
+    state: rimz::mux::room_settings::RoomKeysState,
+    keys_wait_for_a_client: impl FnOnce() -> bool,
+) -> model::RoomKeysState {
+    use rimz::mux::room_settings::RoomKeysState;
+
+    match state {
+        RoomKeysState::Bound => model::RoomKeysState::Bound,
+        RoomKeysState::Pending => model::RoomKeysState::Pending,
+        RoomKeysState::JustSent { sent_at_ms, .. } => model::RoomKeysState::JustSent { sent_at_ms },
+        RoomKeysState::NotTaken { .. } if keys_wait_for_a_client() => {
+            model::RoomKeysState::AwaitingClient
+        }
+        RoomKeysState::NotTaken { sent_at_ms } => model::RoomKeysState::NotTaken { sent_at_ms },
+    }
 }
 
 fn room_view(session_name: &str, ownership: &rimz::room::session::RoomOwnership) -> model::Room {

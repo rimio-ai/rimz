@@ -1814,3 +1814,43 @@ fn fresh_sidebar_heartbeats_for_doctor_filters_by_freshness_and_workspace() {
     let kept_ids: Vec<_> = kept.iter().map(|hb| &hb.instance_id).collect();
     assert_eq!(kept_ids, vec![&fresh_id], "kept heartbeats: {kept:?}");
 }
+
+#[test]
+fn room_keys_not_taken_waits_for_a_client_only_where_the_room_says_so() {
+    use rimz::mux::room_settings::RoomKeysState;
+
+    let actual = [
+        (
+            RoomKeysState::NotTaken {
+                sent_at_ms: Some(5),
+            },
+            true,
+        ),
+        (RoomKeysState::NotTaken { sent_at_ms: None }, true),
+        (
+            RoomKeysState::NotTaken {
+                sent_at_ms: Some(5),
+            },
+            false,
+        ),
+        (
+            RoomKeysState::JustSent {
+                sent_at_ms: 5,
+                lapses_at_ms: 15_005,
+            },
+            true,
+        ),
+        (RoomKeysState::Bound, true),
+    ]
+    .map(|(state, waits)| format!("{:?}", room_keys_view(state, || waits)));
+    assert_eq!(
+        actual,
+        [
+            "AwaitingClient",
+            "AwaitingClient",
+            "NotTaken { sent_at_ms: Some(5) }",
+            "JustSent { sent_at_ms: 5 }",
+            "Bound",
+        ]
+    );
+}

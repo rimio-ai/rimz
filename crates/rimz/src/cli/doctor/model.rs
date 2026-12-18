@@ -298,6 +298,8 @@ pub(super) struct Mux {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) room: Option<Room>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) room_keys: Option<RoomKeys>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) presence_plugins: Option<Probe<PresencePlugins>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) zellij_socket: Option<ZellijSocket>,
@@ -330,6 +332,31 @@ pub(super) struct Room {
     pub(super) conflict: bool,
     pub(super) zellij: RoomState,
     pub(super) tmux: RoomState,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct RoomKeys {
+    pub(super) saved: String,
+    pub(super) bound: String,
+    #[serde(flatten)]
+    pub(super) state: RoomKeysState,
+    #[serde(skip)]
+    pub(super) checked_at_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(super) enum RoomKeysState {
+    Bound,
+    Pending,
+    JustSent {
+        sent_at_ms: u64,
+    },
+    NotTaken {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sent_at_ms: Option<u64>,
+    },
+    AwaitingClient,
 }
 
 #[derive(Debug, Serialize)]

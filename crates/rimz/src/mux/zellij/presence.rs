@@ -433,6 +433,11 @@ impl ZellijBackend {
         self.ensure_presence_plugin_outcome(opts).map(|_| ())
     }
 
+    pub(in crate::mux) fn defers_presence_until_a_client(&self, session: &str) -> bool {
+        self.unloads_plugins_without_clients()
+            && self.session_has_no_attached_clients(session, super::super::COMMAND_TIMEOUT)
+    }
+
     fn ensure_presence_plugin_outcome(
         &self,
         opts: &super::super::PresencePluginOptions,
@@ -446,9 +451,7 @@ impl ZellijBackend {
             prior.build == presence_plugin_build() && prior.config == identity.config_hash
         });
         self.record_presence_identity(opts, &identity.config_hash);
-        let detached_046 = self.unloads_plugins_without_clients()
-            && self
-                .session_has_no_attached_clients(&opts.session_name, super::super::COMMAND_TIMEOUT);
+        let detached_046 = self.defers_presence_until_a_client(&opts.session_name);
         if already_desired && detached_046 {
             self.seed_presence_permissions(opts);
             return Ok(PresenceEnsure::DeferredDetached);
