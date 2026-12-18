@@ -10605,6 +10605,9 @@ impl PaletteState {
         self.room_keys_reload_needed = true;
         if !self.closed {
             self.keep_selected_row(|state| {
+                if !matches!(state.settings, SettingsState::Unloaded) {
+                    state.settings.reload_from_disk();
+                }
                 state.reload_saved_keys();
                 true
             });
