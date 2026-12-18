@@ -4798,11 +4798,9 @@ impl PaletteState {
             }
             return;
         }
-        if std::mem::take(&mut self.reload_act_in_flight)
-            || finished_path.as_deref() == Some("reload")
-        {
-            self.finish_reload_run(outcome == ActOutcome::Success);
-        }
+        let finished_reload = std::mem::take(&mut self.reload_act_in_flight)
+            || finished_path.as_deref() == Some("reload");
+        let succeeded = outcome == ActOutcome::Success;
         match outcome {
             ActOutcome::Success => {
                 self.closed = true;
@@ -4833,6 +4831,9 @@ impl PaletteState {
                 let entries = self.entries();
                 self.clear_stale_row_notice(&entries);
             }
+        }
+        if finished_reload {
+            self.finish_reload_run(succeeded);
         }
     }
 
@@ -10585,10 +10586,12 @@ impl PaletteState {
             self.in_session_reload_after = None;
         }
         self.room_keys_reload_needed = true;
-        self.reload_saved_keys();
-        let len = self.entries().len();
-        self.selected = self.selected.min(len.saturating_sub(1));
-        self.scroll = self.scroll.min(len.saturating_sub(1));
+        if !self.closed {
+            self.keep_selected_row(|state| {
+                state.reload_saved_keys();
+                true
+            });
+        }
     }
 
     fn reload_saved_keys(&mut self) {
@@ -10642,16 +10645,18 @@ impl PaletteState {
 
     fn update_room_keys(&mut self, change: impl FnOnce(&mut Self)) -> bool {
         let prev_state = self.pending_keys_state();
+        self.keep_selected_row(|state| {
+            change(state);
+            state.pending_keys_state() != prev_state
+        })
+    }
+
+    fn keep_selected_row(&mut self, change: impl FnOnce(&mut Self) -> bool) -> bool {
         let mode = self.mode();
         let prev_selected_id = matches!(mode, Mode::Keys | Mode::Commands)
-            .then(|| {
-                self.entries()
-                    .get(self.selected)
-                    .map(|entry| entry.id.clone())
-            })
+            .then(|| self.selected_entry_id())
             .flatten();
-        change(self);
-        if self.pending_keys_state() == prev_state || !matches!(mode, Mode::Keys | Mode::Commands) {
+        if !change(self) || !matches!(mode, Mode::Keys | Mode::Commands) {
             return false;
         }
         let entries = self.entries();
