@@ -397,6 +397,23 @@ fn pty_a_colliding_tmux_prefix_reaches_rimz_and_is_restored() {
     );
 }
 
+#[test]
+fn a_failed_prefix_restore_keeps_its_marker_for_the_next_reload() {
+    require_tmux!();
+    let server = TmuxServer::new();
+    server.ensure_with_shell("keys");
+    server.output(&["set-option", "-g", "prefix", "None"]);
+    server.output(&["set-option", "-s", "@rimz_prefix", "NotAKey"]);
+    let config: rimz::config::MachineConfig = toml::from_str("").unwrap();
+    let bind = server
+        .backend
+        .apply_room_keymap(&config.room_keymap(), Path::new("/bin/rimz"))
+        .unwrap();
+    assert_eq!(bind.failed, ["set-option -g prefix NotAKey"]);
+    assert_eq!(server.show_option(&["-g"], "prefix"), "None");
+    assert_eq!(server.show_option(&["-s"], "@rimz_prefix"), "NotAKey");
+}
+
 fn poll(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done() {

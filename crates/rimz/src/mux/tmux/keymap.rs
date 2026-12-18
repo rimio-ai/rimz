@@ -26,7 +26,11 @@ impl TmuxBackend {
         let lines = keymap_commands(keymap, rimz_bin, &options);
         let script: Vec<_> = lines
             .iter()
-            .map(|line| vec![line.command.clone()])
+            .map(|line| {
+                std::iter::once(line.command.clone())
+                    .chain(line.then.clone())
+                    .collect()
+            })
             .collect();
         let output = self.run_script(&script)?;
         let mut failed: Vec<String> = Vec::new();
@@ -97,7 +101,17 @@ const COPY_TABLES: [&str; 2] = ["copy-mode", "copy-mode-vi"];
 
 struct KeymapLine {
     command: Vec<String>,
+    then: Option<Vec<String>>,
     name: Option<String>,
+}
+
+impl KeymapLine {
+    fn chained(command: Vec<String>, then: Vec<String>) -> Self {
+        Self {
+            then: Some(then),
+            ..command.into()
+        }
+    }
 }
 
 impl From<Vec<String>> for KeymapLine {
@@ -105,6 +119,7 @@ impl From<Vec<String>> for KeymapLine {
         Self {
             name: Some(command.join(" ")),
             command,
+            then: None,
         }
     }
 }
@@ -138,6 +153,7 @@ fn keymap_commands(
     ] {
         commands.push(KeymapLine {
             command: words(&["unbind-key", "-a", "-T", table(mode)]),
+            then: None,
             name: None,
         });
     }
@@ -151,15 +167,14 @@ fn keymap_commands(
         }
         commands.push(words(&["set-option", "-gw", "mode-keys", "vi"]).into());
     } else if let Some(prior) = prior_mode_keys {
-        commands.push(
+        commands.push(KeymapLine::chained(
             if prior.is_empty() {
                 words(&["set-option", "-gwu", "mode-keys"])
             } else {
                 words(&["set-option", "-gw", "mode-keys", prior])
-            }
-            .into(),
-        );
-        commands.push(words(&["set-option", "-su", "@rimz_mode_keys"]).into());
+            },
+            words(&["set-option", "-su", "@rimz_mode_keys"]),
+        ));
     }
     let rimz = keymap.style.is_some();
     let mut root_keys = Vec::new();
@@ -183,6 +198,7 @@ fn keymap_commands(
                 }
                 commands.push(KeymapLine {
                     command: bind,
+                    then: None,
                     name: Some(chord.clone()),
                 });
                 if mode == KeyMode::Normal {
@@ -192,6 +208,7 @@ fn keymap_commands(
                             copy_bind.extend(body.iter().cloned());
                             commands.push(KeymapLine {
                                 command: copy_bind,
+                                then: None,
                                 name: Some(chord.clone()),
                             });
                         }
@@ -208,17 +225,13 @@ fn keymap_commands(
         commands.push(words(&["set-option", "-su", "@rimz_copy_keys"]).into());
     }
     for (name, marker) in [("prefix", "@rimz_prefix"), ("prefix2", "@rimz_prefix2")] {
-        commands.extend(
-            prefix_option_commands(
-                name,
-                marker,
-                option(options, name),
-                option(options, marker),
-                &root_keys,
-            )
-            .into_iter()
-            .map(KeymapLine::from),
-        );
+        commands.extend(prefix_option_commands(
+            name,
+            marker,
+            option(options, name),
+            option(options, marker),
+            &root_keys,
+        ));
     }
     commands
 }
@@ -229,21 +242,21 @@ fn prefix_option_commands(
     current: Option<&str>,
     recorded: Option<&str>,
     root_keys: &[String],
-) -> Vec<Vec<String>> {
+) -> Vec<KeymapLine> {
     let bound = |key: &str| root_keys.iter().any(|root| root == key);
     if let Some(current) = current.filter(|current| bound(current)) {
         let mut commands = Vec::new();
         if recorded.is_none() {
-            commands.push(words(&["set-option", "-s", marker, current]));
+            commands.push(words(&["set-option", "-s", marker, current]).into());
         }
-        commands.push(words(&["set-option", "-g", name, "None"]));
+        commands.push(words(&["set-option", "-g", name, "None"]).into());
         return commands;
     }
     match recorded {
-        Some(recorded) if !bound(recorded) => vec![
+        Some(recorded) if !bound(recorded) => vec![KeymapLine::chained(
             words(&["set-option", "-g", name, recorded]),
             words(&["set-option", "-su", marker]),
-        ],
+        )],
         _ => Vec::new(),
     }
 }

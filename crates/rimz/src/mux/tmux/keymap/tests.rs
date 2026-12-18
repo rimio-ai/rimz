@@ -26,7 +26,7 @@ fn commands_with(config: &str, options: &[(&str, &str)]) -> Vec<Vec<String>> {
         .collect();
     keymap_commands(&config.room_keymap(), Path::new("/bin/rimz"), &options)
         .into_iter()
-        .map(|line| line.command)
+        .flat_map(|line| std::iter::once(line.command).chain(line.then))
         .collect()
 }
 
@@ -78,6 +78,35 @@ fn a_colliding_tmux_prefix_is_recorded_once_turned_off_and_restored() {
             words(&["set-option", "-s", "@rimz_prefix2", "C-b"]),
             words(&["set-option", "-g", "prefix2", "None"]),
         ]
+    );
+}
+
+#[test]
+fn a_recorded_value_is_unset_only_on_the_line_that_restores_it() {
+    let config: MachineConfig = toml::from_str("").unwrap();
+    let options = [
+        words(&["mode-keys", "vi"]),
+        words(&["@rimz_mode_keys", "emacs"]),
+        words(&["prefix", "None"]),
+        words(&["@rimz_prefix", "C-b"]),
+    ];
+    let chained: Vec<_> = keymap_commands(&config.room_keymap(), Path::new("/bin/rimz"), &options)
+        .into_iter()
+        .filter_map(|line| Some((line.command, line.then?)))
+        .collect();
+    assert_eq!(
+        chained,
+        [
+            (
+                words(&["set-option", "-gw", "mode-keys", "emacs"]),
+                words(&["set-option", "-su", "@rimz_mode_keys"]),
+            ),
+            (
+                words(&["set-option", "-g", "prefix", "C-b"]),
+                words(&["set-option", "-su", "@rimz_prefix"]),
+            ),
+        ],
+        "tmux skips the rest of a script line after a failed command, so a failed restore keeps its marker"
     );
 }
 
@@ -531,7 +560,7 @@ fn native_scrollback_leaves_mode_keys_and_restores_a_recorded_value() {
             .collect();
         keymap_commands(&keymap, Path::new("/bin/rimz"), &options)
             .into_iter()
-            .map(|line| line.command)
+            .flat_map(|line| std::iter::once(line.command).chain(line.then))
             .filter(|cmd| {
                 cmd.iter()
                     .any(|arg| arg.contains("mode-keys") || arg.contains("mode_keys"))
