@@ -1315,3 +1315,53 @@ fn assert_keys_file_untouched(path: &std::path::Path, run: impl FnOnce()) {
         path.display()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn presence_proof_promotes_sent_keys_without_a_wake() {
+    use crate::disk::paths::RuntimePaths;
+    use crate::mux::room_settings;
+    use crate::mux::zellij::pane_topology::{PaneTopologyCache, write_pane_topology_cache};
+
+    let (temp, shim) = failing_roster_shim();
+    let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
+    let opts = presence_opts("rimz-test", "/home/user/.cargo/bin/rimz");
+    let runtime = RuntimePaths::under(opts.workspace_id.clone(), temp.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    room_settings::record_zellij_keys_sent(
+        &runtime,
+        &opts.keymap,
+        &presence_plugin_identity(&opts).config_hash,
+    )
+    .unwrap();
+    write_pane_topology_cache(
+        &runtime,
+        &PaneTopologyCache {
+            session_name: opts.session_name.clone(),
+            produced_at_ms: u64::MAX,
+            writer: Some(current_writer(2, u64::MAX)),
+            focused_pane: None,
+            clients_withheld: false,
+            clients: None,
+            panes: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        room_settings::applied_keys(&runtime, crate::MuxName::Zellij),
+        None
+    );
+
+    {
+        let _clock =
+            crate::utils::time::pin_clock(jiff::Timestamp::from_millisecond(4_000).unwrap());
+        backend.retire_proven_presence_plugin_for(&opts, 0, Duration::ZERO, Duration::ZERO);
+    }
+
+    let record = room_settings::applied_keys(&runtime, crate::MuxName::Zellij)
+        .expect("the proven writer promotes sent without waiting for its wake");
+    assert_eq!(
+        (record.applied.fingerprint, record.applied.applied_at_ms),
+        (opts.keymap.fingerprint(), 4_000)
+    );
+}
