@@ -869,6 +869,18 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_keys_pending_reopened,
     },
     PaletteFixture {
+        name: "keys.pending-just-sent",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_keys_pending_just_sent,
+    },
+    PaletteFixture {
+        name: "keys.pending-not-taken",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_keys_pending_not_taken,
+    },
+    PaletteFixture {
         name: "commands.pending-reopened",
         sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: false,
@@ -5969,6 +5981,30 @@ fn build_keys_pending_reopened() -> PaletteState {
     let (mut state, record) = keys_pending_reopened_before_record();
     state.with_room_keys_record(Some(record));
     state
+}
+
+fn keys_pending_sent(ago: SignedDuration) -> PaletteState {
+    let (mut state, record) = keys_pending_reopened_before_record();
+    let sent_at = fixture_now()
+        .checked_sub(ago)
+        .expect("fixture timestamp arithmetic");
+    state.tick_ages(fixture_now());
+    state.with_room_keys_record(Some(RoomKeysRecord {
+        sent_fingerprint: Some(fixture_tmux_keymap().fingerprint()),
+        sent_at_ms: Some(
+            u64::try_from(sent_at.as_millisecond()).expect("fixture stamp after the epoch"),
+        ),
+        ..record
+    }));
+    state
+}
+
+fn build_keys_pending_just_sent() -> PaletteState {
+    keys_pending_sent(SignedDuration::from_secs(5))
+}
+
+fn build_keys_pending_not_taken() -> PaletteState {
+    keys_pending_sent(SignedDuration::from_mins(2))
 }
 
 fn build_commands_pending_reopened() -> PaletteState {

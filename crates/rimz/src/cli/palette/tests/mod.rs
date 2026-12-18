@@ -39328,10 +39328,10 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
         "Commands >reload exiting 0 must not fabricate record.applied before the re-read lands"
     );
     assert!(
-        rec_output.apply_room_keys_record(Some(make_test_room_keys_record(
-            &saved_tmux,
-            Some(&saved_tmux),
-        ))),
+        rec_output.apply_room_keys_record(
+            Some(make_test_room_keys_record(&saved_tmux, Some(&saved_tmux),)),
+            rec_output.now()
+        ),
         "re-reading a matching record after reload must mark state dirty"
     );
     assert!(
@@ -39363,10 +39363,10 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
     rec_stale.finish_output_view_run();
     assert!(rec_stale.take_room_keys_reload_needed());
     assert!(
-        rec_stale.apply_room_keys_record(Some(make_test_room_keys_record(
-            &applied_rimz,
-            Some(&saved_tmux),
-        ))),
+        rec_stale.apply_room_keys_record(
+            Some(make_test_room_keys_record(&applied_rimz, Some(&saved_tmux),)),
+            rec_stale.now()
+        ),
         "re-reading a still-stale record with sent == saved must mark state dirty"
     );
     rec_stale.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
@@ -39374,12 +39374,12 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
     assert!(rec_stale.entries().iter().any(|e| e.id == "setting:reload"));
     assert_eq!(
         rec_stale.active_notice().map(|n| n.text),
-        Some("reload ran, but this room still has the old keys · rimz doctor".to_owned())
+        Some("this room did not take the new keys · ↻ reload retries".to_owned())
     );
     rec_stale.set_query("?".to_owned());
     assert_eq!(
         rec_stale.active_notice().map(|n| n.text),
-        Some("reload ran, but this room still has the old keys · rimz doctor".to_owned())
+        Some("this room did not take the new keys · ↻ reload retries".to_owned())
     );
 
     let mut rec_act = make_record_pending();
@@ -39390,12 +39390,10 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
         rec_act.take_room_keys_reload_needed(),
         "Act reload exiting 0 must schedule a fresh applied-keys read without fabricating applied"
     );
-    assert!(
-        rec_act.apply_room_keys_record(Some(make_test_room_keys_record(
-            &saved_tmux,
-            Some(&saved_tmux),
-        )))
-    );
+    assert!(rec_act.apply_room_keys_record(
+        Some(make_test_room_keys_record(&saved_tmux, Some(&saved_tmux),)),
+        rec_act.now()
+    ));
     rec_act.set_query("?".to_owned());
     assert!(
         !rec_act.entries().iter().any(|e| e.id == "key:reload"),
@@ -39461,10 +39459,10 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
             state.take_room_keys_reload_needed(),
             "{label}: a finished reload must schedule a fresh applied-keys read"
         );
-        state.apply_room_keys_record(Some(make_test_room_keys_record(
-            &saved_tmux,
-            Some(&saved_tmux),
-        )));
+        state.apply_room_keys_record(
+            Some(make_test_room_keys_record(&saved_tmux, Some(&saved_tmux))),
+            state.now(),
+        );
         assert!(
             !state.is_pending_reload(),
             "{label}: a matching record after a failed reload must clear the warning"
@@ -43520,81 +43518,552 @@ fn render_state_buffer(
     terminal.backend().buffer().clone()
 }
 
+fn stamped_room_keys_record(
+    applied: &rimz::config::keys::RoomKeymap,
+    sent: &rimz::config::keys::RoomKeymap,
+    sent_at: Option<jiff::Timestamp>,
+) -> rimz::mux::room_settings::RoomKeysRecord {
+    rimz::mux::room_settings::RoomKeysRecord {
+        sent_at_ms: sent_at
+            .map(|at| u64::try_from(at.as_millisecond()).expect("fixture stamp after the epoch")),
+        ..make_test_room_keys_record(applied, Some(sent))
+    }
+}
+
+fn keys_tab_with_saved(
+    saved: &rimz::config::keys::RoomKeymap,
+    now: jiff::Timestamp,
+) -> PaletteState {
+    let mut state = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    state.with_keys_data(super::keys::KeysData::new(
+        saved.clone(),
+        rimz::config::keys::sidebar::SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    state.tick_ages(now);
+    state
+}
+
+fn commands_tab_with_saved(
+    saved: &rimz::config::keys::RoomKeymap,
+    now: jiff::Timestamp,
+) -> PaletteState {
+    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|s| (s, CurrentValue::Unset))
+            .collect(),
+    );
+    state.with_command_keymap(saved.clone());
+    state.with_keys_data(super::keys::KeysData::new(
+        saved.clone(),
+        rimz::config::keys::sidebar::SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    state.with_command_history(Vec::new());
+    state.tick_ages(now);
+    state
+}
+
+fn fixture_ago(now: jiff::Timestamp, ms: i64) -> jiff::Timestamp {
+    now.checked_sub(jiff::SignedDuration::from_millis(ms))
+        .expect("fixture timestamp arithmetic")
+}
+
+fn fixture_after(now: jiff::Timestamp, ms: i64) -> jiff::Timestamp {
+    now.checked_add(jiff::SignedDuration::from_millis(ms))
+        .expect("fixture timestamp arithmetic")
+}
+
+fn details_line(text: &str, label: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        line.split('│')
+            .nth(1)
+            .map(str::trim)
+            .filter(|details| details.starts_with(label))
+            .map(str::to_owned)
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RoomKeysSeen {
+    case: &'static str,
+    pending_reload: bool,
+    keys_notice: Option<(NoticeTone, String)>,
+    keys_reload_row: bool,
+    tried: Option<String>,
+    commands_reload_row: bool,
+    commands_notice: Option<String>,
+    commands_chord_faint: bool,
+    commands_key_after_reload: bool,
+    narrow_strip_after_reload: bool,
+}
+
 #[test]
-fn room_keys_record_drives_pending_state_and_failed_reload_notice() {
-    let applied_rimz = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n");
-    let saved_tmux = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n");
+fn room_keys_record_states_drive_notice_rows_and_details() {
+    let rimz_km = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n");
+    let tmux_km = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n");
+    let now = fixtures::fixture_now();
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), true, false);
+    let faint = theme.faint().fg.expect("faint fg");
+    let cases = [
+        (
+            "clean",
+            Some(stamped_room_keys_record(
+                &tmux_km,
+                &tmux_km,
+                Some(fixture_ago(now, 5_000)),
+            )),
+        ),
+        (
+            "pending, never sent",
+            Some(make_test_room_keys_record(&rimz_km, None)),
+        ),
+        (
+            "pending, sent other keys",
+            Some(stamped_room_keys_record(
+                &rimz_km,
+                &rimz_km,
+                Some(fixture_ago(now, 5_000)),
+            )),
+        ),
+        (
+            "just sent",
+            Some(stamped_room_keys_record(
+                &rimz_km,
+                &tmux_km,
+                Some(fixture_ago(now, 5_000)),
+            )),
+        ),
+        (
+            "not taken",
+            Some(stamped_room_keys_record(
+                &rimz_km,
+                &tmux_km,
+                Some(fixture_ago(now, 120_000)),
+            )),
+        ),
+        (
+            "not taken, no stamp",
+            Some(stamped_room_keys_record(&rimz_km, &tmux_km, None)),
+        ),
+        ("old record", None),
+    ];
+    let seen: Vec<RoomKeysSeen> = cases
+        .into_iter()
+        .map(|(case, record)| {
+            let mut keys = keys_tab_with_saved(&tmux_km, now);
+            keys.with_room_keys_record(record.clone());
+            let keys_text = fixtures::buffer_text(&render_state_buffer(&mut keys, 100, 30));
 
-    let mut mismatch = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
-    mismatch.with_keys_data(super::keys::KeysData::new(
-        saved_tmux.clone(),
-        rimz::config::keys::sidebar::SidebarKeymap::default(),
-        Vec::new(),
-    ));
-    mismatch.with_room_keys_record(Some(make_test_room_keys_record(&applied_rimz, None)));
+            let mut cmds = commands_tab_with_saved(&tmux_km, now);
+            cmds.with_room_keys_record(record);
+            let commands_reload_row = cmds.entries().iter().any(|e| e.id == "setting:reload");
+            cmds.set_query(">keys".to_owned());
+            let cmds_buf = render_state_buffer(&mut cmds, 100, 30);
+            let cmds_text = fixtures::buffer_text(&cmds_buf);
+            let chord_at = (2..28u16)
+                .find_map(|y| {
+                    let line: String = (0..58).map(|x| cmds_buf[(x, y)].symbol()).collect();
+                    (line.contains("keys") && line.contains("Ctrl+b ?"))
+                        .then(|| (line.find("Ctrl+b ?").expect("chord x") as u16, y))
+                })
+                .unwrap_or_else(|| panic!("{case}: keys command row with Ctrl+b ?:\n{cmds_text}"));
+            let notice_line = cmds_text.lines().nth(28).unwrap_or_default().trim();
+            let narrow_text = fixtures::buffer_text(&render_state_buffer(&mut cmds, 60, 16));
+
+            RoomKeysSeen {
+                case,
+                pending_reload: keys.is_pending_reload(),
+                keys_notice: keys.active_notice().map(|n| (n.tone, n.text)),
+                keys_reload_row: keys.entries().first().is_some_and(|e| e.id == "key:reload"),
+                tried: details_line(&keys_text, "tried"),
+                commands_reload_row,
+                commands_notice: (!notice_line.starts_with('─')).then(|| notice_line.to_owned()),
+                commands_chord_faint: cmds_buf[chord_at].fg == faint,
+                commands_key_after_reload: cmds_text.contains("Ctrl+b ? after ↻ reload"),
+                narrow_strip_after_reload: narrow_text.contains("after ↻ reload"),
+            }
+        })
+        .collect();
+
+    let pending = |case| RoomKeysSeen {
+        case,
+        pending_reload: true,
+        keys_notice: Some((
+            NoticeTone::Warn,
+            "this room still has the old keys: ↻ reload applies these".to_owned(),
+        )),
+        keys_reload_row: true,
+        tried: None,
+        commands_reload_row: true,
+        commands_notice: Some(
+            "⚠ this room still has the old keys: ↻ reload applies these".to_owned(),
+        ),
+        commands_chord_faint: true,
+        commands_key_after_reload: true,
+        narrow_strip_after_reload: true,
+    };
+    let quiet = |case| RoomKeysSeen {
+        case,
+        pending_reload: false,
+        keys_notice: None,
+        keys_reload_row: false,
+        tried: None,
+        commands_reload_row: false,
+        commands_notice: None,
+        commands_chord_faint: false,
+        commands_key_after_reload: false,
+        narrow_strip_after_reload: false,
+    };
+    let not_taken = |case, tried: Option<&str>| RoomKeysSeen {
+        keys_notice: Some((
+            NoticeTone::Warn,
+            "this room did not take the new keys · ↻ reload retries".to_owned(),
+        )),
+        tried: tried.map(str::to_owned),
+        commands_notice: Some(
+            "⚠ this room did not take the new keys · ↻ reload retries".to_owned(),
+        ),
+        ..pending(case)
+    };
     assert_eq!(
-        mismatch.entries().first().map(|e| e.id.as_str()),
+        seen,
+        vec![
+            quiet("clean"),
+            pending("pending, never sent"),
+            pending("pending, sent other keys"),
+            RoomKeysSeen {
+                keys_notice: Some((
+                    NoticeTone::Muted,
+                    "↻ this room is taking the new keys…".to_owned(),
+                )),
+                commands_notice: Some("↻ this room is taking the new keys…".to_owned()),
+                ..quiet("just sent")
+            },
+            not_taken("not taken", Some("tried   2m ago, not taken")),
+            not_taken("not taken, no stamp", None),
+            quiet("old record"),
+        ]
+    );
+
+    let mut narrow = keys_tab_with_saved(&tmux_km, now);
+    narrow.with_room_keys_record(Some(stamped_room_keys_record(&rimz_km, &tmux_km, None)));
+    let narrow_text = fixtures::buffer_text(&render_state_buffer(&mut narrow, 48, 16));
+    let notice = narrow_text.lines().nth(14).unwrap_or_default().trim_end();
+    assert!(
+        notice.contains('…') && notice.ends_with(" · ↻ reload retries"),
+        "a shortened not-taken notice keeps its retry tail: {notice:?}\n{narrow_text}"
+    );
+}
+
+#[test]
+fn just_sent_record_rereads_every_500_ms_until_applied_or_lapsed() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let rimz_km = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n");
+    let tmux_km = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n");
+    let now = fixtures::fixture_now();
+    let just_sent = stamped_room_keys_record(&rimz_km, &tmux_km, Some(fixture_ago(now, 1_000)));
+    let bound = stamped_room_keys_record(&tmux_km, &tmux_km, Some(fixture_ago(now, 1_000)));
+    let interval = Duration::from_millis(500);
+
+    let run = |bound_from_read: usize| {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let read = || {
+            let reads = Arc::clone(&reads);
+            let (just_sent, bound) = (just_sent.clone(), bound.clone());
+            move || {
+                let n = reads.fetch_add(1, Ordering::SeqCst);
+                Some(if n < bound_from_read {
+                    just_sent
+                } else {
+                    bound
+                })
+            }
+        };
+        let mut state = keys_tab_with_saved(&tmux_km, now);
+        let mut driver = LoopDriver::new(true, Instant::now());
+        let mut loader = AppliedKeysLoader::new();
+        driver.load_applied_keys(&mut state, &mut loader, read());
+        let mut notices = vec![state.active_notice().map(|n| n.text)];
+        let mut at = now;
+        for _ in 0..40 {
+            let Some(wait) = loader.reread_deadline(&state, at) else {
+                break;
+            };
+            assert_eq!(wait, interval, "re-reads wait 500 ms after the last read");
+            state.tick_ages(fixture_after(at, 499));
+            loader.reread_if_due(&state, read);
+            assert!(!loader.is_pending(), "no re-read before 500 ms");
+            at = fixture_after(at, 500);
+            state.tick_ages(at);
+            loader.reread_if_due(&state, read);
+            assert!(
+                loader.is_pending(),
+                "the re-read starts off the UI thread at 500 ms"
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while loader.is_pending() {
+                loader.poll(&mut state);
+                assert!(Instant::now() < deadline, "re-read did not finish in time");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            notices.push(state.active_notice().map(|n| n.text));
+        }
+        (
+            reads.load(Ordering::SeqCst),
+            at.as_millisecond() - now.as_millisecond(),
+            notices,
+        )
+    };
+
+    let taking = Some("↻ this room is taking the new keys…".to_owned());
+    let (reads, waited_ms, notices) = run(4);
+    assert_eq!(reads, 5, "one read at open, then re-reads until applied");
+    assert_eq!(waited_ms, 2_000);
+    assert_eq!(
+        notices,
+        vec![
+            taking.clone(),
+            taking.clone(),
+            taking.clone(),
+            taking.clone(),
+            None
+        ],
+        "a just-sent record re-read as applied goes straight to clean"
+    );
+
+    let (reads, waited_ms, notices) = run(usize::MAX);
+    assert_eq!(
+        reads, 29,
+        "re-reads run until the window lapses, the last one at the lapse"
+    );
+    assert_eq!(waited_ms, 14_000);
+    let (last, before) = notices.split_last().expect("notices");
+    assert!(before.iter().all(|notice| notice == &taking), "{notices:?}");
+    assert!(
+        last.as_deref()
+            .is_some_and(|notice| notice.starts_with("this room did not take the new keys")),
+        "the read at the lapse turns not taken and ends the re-reads: {last:?}"
+    );
+}
+
+#[test]
+fn just_sent_turns_not_taken_when_the_window_lapses_without_input() {
+    let rimz_km = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n");
+    let tmux_km = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n");
+    let now = fixtures::fixture_now();
+    let sent_at = fixture_ago(now, 10_000);
+    let record = stamped_room_keys_record(&rimz_km, &tmux_km, Some(sent_at));
+
+    let mut top = keys_tab_with_saved(&tmux_km, now);
+    top.with_room_keys_record(Some(record.clone()));
+    assert_eq!(
+        top.room_keys_lapse_deadline(now),
+        Some(Duration::from_millis(5_500))
+    );
+    let lapse = fixture_after(sent_at, 15_000);
+    assert!(
+        !top.tick_ages(lapse),
+        "a record read before the lapse holds through one read interval past it"
+    );
+    let before = fixture_after(sent_at, 15_499);
+    assert!(!top.tick_ages(before), "nothing changes inside the hold");
+    assert_eq!(
+        top.room_keys_lapse_deadline(before),
+        Some(Duration::from_millis(1))
+    );
+    assert_eq!(
+        top.active_notice().map(|n| n.text),
+        Some("↻ this room is taking the new keys…".to_owned())
+    );
+    let held = fixture_after(sent_at, 15_500);
+    assert!(
+        top.tick_ages(held),
+        "the hold ends without input when no read lands"
+    );
+    assert_eq!(top.room_keys_lapse_deadline(held), None);
+    assert_eq!(
+        top.active_notice().map(|n| (n.tone, n.text)),
+        Some((
+            NoticeTone::Warn,
+            "this room did not take the new keys · ↻ reload retries".to_owned()
+        ))
+    );
+    assert_eq!(
+        top.entries().get(top.selected).map(|e| e.id.as_str()),
         Some("key:reload"),
-        "record mismatch must pin key:reload first in Keys"
+        "a selection at the top lands on the pinned ↻ reload row"
     );
-    let notice = mismatch
-        .active_notice()
-        .expect("record mismatch must show pending notice");
-    assert_eq!(notice.tone, NoticeTone::Warn);
+    let text = fixtures::buffer_text(&render_state_buffer(&mut top, 100, 30));
     assert_eq!(
-        notice.text,
-        "this room still has the old keys: ↻ reload applies these"
+        details_line(&text, "tried").as_deref(),
+        Some("tried   just now, not taken")
     );
-
-    let mut matched = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
-    matched.with_keys_data(super::keys::KeysData::new(
-        applied_rimz.clone(),
-        rimz::config::keys::sidebar::SidebarKeymap::default(),
-        Vec::new(),
-    ));
-    matched.with_room_keys_record(Some(make_test_room_keys_record(&applied_rimz, None)));
+    assert!(!top.tick_ages(fixture_after(sent_at, 59_999)));
     assert!(
-        !matched.entries().iter().any(|e| e.id == "key:reload"),
-        "matching applied and saved fingerprints must clear key:reload"
+        top.tick_ages(fixture_after(sent_at, 60_000)),
+        "the tried age redraws"
     );
-    assert!(matched.active_notice().is_none());
-
-    let mut missing = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
-    missing.with_keys_data(super::keys::KeysData::new(
-        saved_tmux.clone(),
-        rimz::config::keys::sidebar::SidebarKeymap::default(),
-        Vec::new(),
-    ));
-    missing.with_room_keys_record(None);
-    assert!(
-        !missing.entries().iter().any(|e| e.id == "key:reload"),
-        "missing applied-keys record must not show pending reload on open (R6)"
-    );
-    assert!(missing.active_notice().is_none());
-
-    let mut failed = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
-    failed.with_keys_data(super::keys::KeysData::new(
-        saved_tmux.clone(),
-        rimz::config::keys::sidebar::SidebarKeymap::default(),
-        Vec::new(),
-    ));
-    failed.with_room_keys_record(Some(make_test_room_keys_record(
-        &applied_rimz,
-        Some(&saved_tmux),
-    )));
-    let r5 = failed
-        .active_notice()
-        .expect("sent == saved != applied must show R5 failed-reload notice");
-    assert_eq!(r5.tone, NoticeTone::Warn);
+    let text = fixtures::buffer_text(&render_state_buffer(&mut top, 100, 30));
     assert_eq!(
-        r5.text,
-        "reload ran, but this room still has the old keys · rimz doctor"
+        details_line(&text, "tried").as_deref(),
+        Some("tried   1m ago, not taken")
     );
-    let narrow = render_state_buffer(&mut failed, 60, 16);
-    let narrow_text = fixtures::buffer_text(&narrow);
+
+    let mut moved = keys_tab_with_saved(&tmux_km, now);
+    moved.with_room_keys_record(Some(record));
+    moved.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    moved.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let chosen = moved.entries()[moved.selected].id.clone();
+    assert!(moved.tick_ages(held));
+    assert_eq!(
+        moved.entries().first().map(|e| e.id.as_str()),
+        Some("key:reload")
+    );
+    assert_eq!(
+        moved.entries()[moved.selected].id,
+        chosen,
+        "a moved selection keeps its row when the ↻ reload row appears"
+    );
+}
+
+fn drive_room_keys_loop<R>(
+    state: &mut PaletteState,
+    until: jiff::Timestamp,
+    read: impl Fn(jiff::Timestamp) -> R,
+) -> Vec<(jiff::Timestamp, String)>
+where
+    R: FnOnce() -> Option<rimz::mux::room_settings::RoomKeysRecord> + Send + 'static,
+{
+    let open_at = state.now();
+    let mut driver = LoopDriver::new(true, Instant::now());
+    let mut loader = AppliedKeysLoader::new();
+    driver.load_applied_keys(state, &mut loader, read(open_at));
+    let mut at = open_at;
+    let mut frames = Vec::new();
+    for _ in 0..500 {
+        let landed_by = Instant::now() + Duration::from_secs(5);
+        while loader.is_pending() {
+            loader.poll(state);
+            assert!(
+                Instant::now() < landed_by,
+                "a keys record read did not land"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        state.tick_ages(at);
+        loader.reread_if_due(state, || read(at));
+        frames.push((
+            at,
+            fixtures::buffer_text(&render_state_buffer(state, 100, 30)),
+        ));
+        let wait = if loader.is_pending() {
+            Some(Duration::from_millis(10))
+        } else {
+            [
+                loader.reread_deadline(state, at),
+                state.room_keys_lapse_deadline(at),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+        };
+        let Some(wait) = wait else {
+            return frames;
+        };
+        at = fixture_after(
+            at,
+            i64::try_from(wait.as_millis()).expect("loop waits fit in i64"),
+        );
+        if at > until {
+            return frames;
+        }
+    }
+    panic!("the keys record loop never settled");
+}
+
+#[test]
+fn just_sent_record_shows_not_taken_only_from_a_read_after_the_lapse() {
+    use std::sync::Mutex;
+
+    let rimz_km = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n");
+    let tmux_km = parse_test_room_keymap("[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'tmux'\n");
+    let sent_at = fixtures::fixture_now();
+    let lapse = fixture_after(sent_at, 15_000);
+    let just_sent = |stamp| stamped_room_keys_record(&rimz_km, &tmux_km, Some(stamp));
+    let bound = stamped_room_keys_record(&tmux_km, &tmux_km, Some(sent_at));
+    let not_taken =
+        |text: &str| text.contains("did not take") || text.contains("rebind open rooms now");
+
+    let promoted_at = fixture_after(sent_at, 14_900);
+    let mut state = keys_tab_with_saved(&tmux_km, fixture_after(sent_at, 14_800));
+    let frames = drive_room_keys_loop(&mut state, fixture_after(sent_at, 20_000), |at| {
+        let record = if at >= promoted_at {
+            bound.clone()
+        } else {
+            just_sent(sent_at)
+        };
+        move || Some(record)
+    });
     assert!(
-        narrow_text.contains("· rimz doctor"),
-        "narrow R5 notice must preserve · rimz doctor tail:\n{narrow_text}"
+        frames.iter().all(|(_, text)| !not_taken(text)),
+        "a room that promotes after the last scheduled read and before the lapse never draws not taken: {:?}",
+        frames.iter().map(|(at, _)| at).collect::<Vec<_>>()
+    );
+    assert_eq!(state.pending_keys_state(), PendingKeysState::Clean);
+
+    let restamped_at = fixture_after(sent_at, 10_000);
+    let promoted_at = fixture_after(sent_at, 20_000);
+    let mut state = keys_tab_with_saved(&tmux_km, fixture_after(sent_at, 1_000));
+    let frames = drive_room_keys_loop(&mut state, fixture_after(sent_at, 30_000), |at| {
+        let record = if at >= promoted_at {
+            bound.clone()
+        } else if at >= restamped_at {
+            just_sent(restamped_at)
+        } else {
+            just_sent(sent_at)
+        };
+        move || Some(record)
+    });
+    assert!(
+        frames.iter().all(|(_, text)| !not_taken(text)),
+        "a newer stamp written mid-cycle gets a whole window of reads"
+    );
+    assert_eq!(state.pending_keys_state(), PendingKeysState::Clean);
+
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let mut state = keys_tab_with_saved(&tmux_km, fixture_after(sent_at, 14_800));
+    let frames = drive_room_keys_loop(&mut state, fixture_after(sent_at, 20_000), |at| {
+        reads.lock().expect("reads lock").push(at);
+        let record = just_sent(sent_at);
+        move || Some(record)
+    });
+    let first_not_taken = frames
+        .iter()
+        .find(|(_, text)| text.contains("did not take"))
+        .map(|(at, _)| *at)
+        .expect("an unpromoted record turns not taken with no input");
+    let reads = reads.lock().expect("reads lock").clone();
+    assert!(
+        reads
+            .iter()
+            .any(|read| *read >= lapse && *read <= first_not_taken),
+        "not taken comes from a read that started at or after the lapse: reads {reads:?}, not taken at {first_not_taken}"
+    );
+    assert!(
+        first_not_taken <= fixture_after(lapse, 500),
+        "not taken appears within one read interval of the lapse: {first_not_taken}"
+    );
+    assert!(
+        frames
+            .last()
+            .is_some_and(|(_, text)| text.contains("did not take")),
+        "the loop stops waking once the record reads not taken"
     );
 }
 
@@ -44053,7 +44522,7 @@ fn keys_first_frame_shows_applied_keys_record_while_other_tabs_read_it_in_backgr
     assert!(commands.is_pending_reload());
 
     let mut before_keys = PaletteState::new(Mode::Commands, None, "rimz-7552");
-    assert!(!before_keys.apply_room_keys_record(Some(record.clone())));
+    assert!(!before_keys.apply_room_keys_record(Some(record.clone()), before_keys.now()));
     assert!(
         !before_keys.is_pending_reload(),
         "state must stay clean until keys_data provides saved config"
@@ -44073,7 +44542,7 @@ fn keys_first_frame_shows_applied_keys_record_while_other_tabs_read_it_in_backgr
     ));
     moved.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     let chosen_id = moved.entries()[moved.selected].id.clone();
-    assert!(moved.apply_room_keys_record(Some(record.clone())));
+    assert!(moved.apply_room_keys_record(Some(record.clone()), moved.now()));
     assert_eq!(
         moved.entries()[moved.selected].id,
         chosen_id,
@@ -44088,7 +44557,7 @@ fn keys_first_frame_shows_applied_keys_record_while_other_tabs_read_it_in_backgr
     ));
     returned_to_top.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     returned_to_top.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
-    assert!(returned_to_top.apply_room_keys_record(Some(record)));
+    assert!(returned_to_top.apply_room_keys_record(Some(record), returned_to_top.now()));
     assert_eq!(returned_to_top.selected, 0);
     assert_eq!(
         returned_to_top

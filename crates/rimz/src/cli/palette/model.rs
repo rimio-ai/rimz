@@ -25,7 +25,7 @@ use rimz::config::tiers::ModelTier;
 use rimz::config::{AnimationRole, CombinationKey, MachineConfig};
 use rimz::ids::{AskId, MuxName, PaneId};
 use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
-use rimz::mux::room_settings::RoomKeysRecord;
+use rimz::mux::room_settings::{RoomKeysRecord, RoomKeysState};
 use rimz::store::snapshot::{
     AgentCard, CardDescription, InboxKey, InboxTier, NeedsYou, NeedsYouAsk, PrStack, ProcessCard,
     ProcessState, RowCard, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
@@ -64,8 +64,8 @@ use super::commands::{
     seed_new_query_for_args, target_address_for_history,
 };
 use super::keys::{
-    FAILED_RELOAD_NOTICE, KeyRowData, KeyRowKind, KeysData, PENDING_RELOAD_NOTICE, PrefixHint,
-    RoomKey, build_key_entries, format_resolver_notice,
+    KeyRowData, KeyRowKind, KeysData, NOT_TAKEN_NOTICE, NOT_TAKEN_TAIL, PENDING_RELOAD_NOTICE,
+    PrefixHint, RoomKey, TAKING_KEYS_NOTICE, build_key_entries, format_resolver_notice,
 };
 use super::launch::{
     ContinueFocusTarget, ContinuePlan, ContinueReason, ContinueReport, ContinueRunKind,
@@ -3014,6 +3014,7 @@ pub(super) enum CatalogLoadApply {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PendingKeysState {
     Clean,
+    JustSent,
     InSession {
         after_setting: Option<&'static str>,
     },
@@ -3021,9 +3022,21 @@ pub(super) enum PendingKeysState {
         room_label: String,
         saved_label: String,
         after_setting: &'static str,
-        reload_attempted: bool,
+        attempt: KeysAttempt,
     },
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum KeysAttempt {
+    Unsent,
+    NotTaken { tried_at: Option<Timestamp> },
+}
+
+fn unix_ms(at: Timestamp) -> u64 {
+    u64::try_from(at.as_millisecond()).unwrap_or(0)
+}
+
+const KEYS_RECORD_REREAD_MS: u64 = 500;
 
 #[derive(Clone)]
 pub(super) struct PaletteState {
@@ -3051,6 +3064,7 @@ pub(super) struct PaletteState {
     pending_setting_write: Option<PendingSettingWrite>,
     theme_reload_needed: bool,
     room_keys_record: Option<RoomKeysRecord>,
+    room_keys_read_at: Timestamp,
     room_keys_reload_needed: bool,
     in_session_pending_reload: bool,
     in_session_reload_after: Option<&'static str>,
@@ -3136,6 +3150,7 @@ impl PaletteState {
             pending_setting_write: None,
             theme_reload_needed: false,
             room_keys_record: None,
+            room_keys_read_at: Timestamp::UNIX_EPOCH,
             room_keys_reload_needed: false,
             in_session_pending_reload: false,
             in_session_reload_after: None,
@@ -6625,18 +6640,19 @@ impl PaletteState {
 
     pub(super) fn tick_ages(&mut self, now: Timestamp) -> bool {
         let old_now = self.now;
-        self.now = now;
+        let keys_changed = self.tick_room_keys(now);
         if self.mode() == Mode::Commands {
-            return self.command_target().is_some_and(|target| match target {
-                ActionTarget::Closed { row, .. } => {
-                    format_closed_age(row.agent.closed, old_now)
-                        != format_closed_age(row.agent.closed, now)
-                }
-                ActionTarget::LiveCard { .. } | ActionTarget::RowlessGroup(_) => false,
-            });
+            return keys_changed
+                || self.command_target().is_some_and(|target| match target {
+                    ActionTarget::Closed { row, .. } => {
+                        format_closed_age(row.agent.closed, old_now)
+                            != format_closed_age(row.agent.closed, now)
+                    }
+                    ActionTarget::LiveCard { .. } | ActionTarget::RowlessGroup(_) => false,
+                });
         }
         if self.mode() != Mode::Cards {
-            return false;
+            return keys_changed;
         }
         let cards_changed = self.cards.iter().any(|card| {
             format_row_age(card.age_clock, old_now) != format_row_age(card.age_clock, now)
@@ -10426,20 +10442,41 @@ impl PaletteState {
     #[cfg(test)]
     pub(super) fn with_room_keys_record(&mut self, record: Option<RoomKeysRecord>) {
         self.room_keys_record = record;
+        self.room_keys_read_at = self.now;
         if self.room_keys_record.is_some() {
             self.in_session_pending_reload = false;
         }
+    }
+
+    fn room_keys_as_of_ms(&self, now: Timestamp) -> u64 {
+        let now_ms = unix_ms(now);
+        unix_ms(self.room_keys_read_at)
+            .max(now_ms.saturating_sub(KEYS_RECORD_REREAD_MS))
+            .min(now_ms)
+    }
+
+    fn room_keys_state_at(&self, now: Timestamp) -> Option<RoomKeysState> {
+        let record = self.room_keys_record.as_ref()?;
+        let data = self.keys_data.as_deref()?;
+        Some(record.state(data.room_fingerprint(), self.room_keys_as_of_ms(now)))
     }
 
     pub(super) fn pending_keys_state(&self) -> PendingKeysState {
         if let Some(record) = self.room_keys_record.as_ref()
             && let Some(data) = self.keys_data.as_deref()
         {
+            let attempt =
+                match record.state(data.room_fingerprint(), self.room_keys_as_of_ms(self.now)) {
+                    RoomKeysState::Bound => return PendingKeysState::Clean,
+                    RoomKeysState::JustSent { .. } => return PendingKeysState::JustSent,
+                    RoomKeysState::Pending => KeysAttempt::Unsent,
+                    RoomKeysState::NotTaken { sent_at_ms } => KeysAttempt::NotTaken {
+                        tried_at: sent_at_ms
+                            .and_then(|ms| i64::try_from(ms).ok())
+                            .and_then(|ms| Timestamp::from_millisecond(ms).ok()),
+                    },
+                };
             let saved = &data.room_keymap;
-            let saved_fp = data.room_fingerprint();
-            if record.applied.fingerprint == saved_fp {
-                return PendingKeysState::Clean;
-            }
             let after_setting = self.in_session_reload_after.unwrap_or(
                 if record.applied.room_style != saved.room_style() {
                     "room.style"
@@ -10451,7 +10488,7 @@ impl PaletteState {
                 room_label: record.applied.label(),
                 saved_label: saved.label(),
                 after_setting,
-                reload_attempted: record.sent_fingerprint.as_deref() == Some(saved_fp),
+                attempt,
             };
         }
         if self.in_session_pending_reload {
@@ -10463,35 +10500,68 @@ impl PaletteState {
         }
     }
 
+    pub(super) fn room_keys_reread_in(
+        &self,
+        last_read: Timestamp,
+        now: Timestamp,
+    ) -> Option<Duration> {
+        let Some(RoomKeysState::JustSent { lapses_at_ms, .. }) = self.room_keys_state_at(now)
+        else {
+            return None;
+        };
+        let last_ms = unix_ms(last_read);
+        let mut due_ms = last_ms.saturating_add(KEYS_RECORD_REREAD_MS);
+        if last_ms < lapses_at_ms {
+            due_ms = due_ms.min(lapses_at_ms);
+        }
+        Some(Duration::from_millis(due_ms.saturating_sub(unix_ms(now))))
+    }
+
+    pub(super) fn room_keys_lapse_deadline(&self, now: Timestamp) -> Option<Duration> {
+        let Some(RoomKeysState::JustSent { lapses_at_ms, .. }) = self.room_keys_state_at(now)
+        else {
+            return None;
+        };
+        Some(Duration::from_millis(
+            lapses_at_ms
+                .saturating_add(KEYS_RECORD_REREAD_MS)
+                .saturating_sub(unix_ms(now)),
+        ))
+    }
+
     pub(super) fn is_pending_reload(&self) -> bool {
-        !matches!(self.pending_keys_state(), PendingKeysState::Clean)
+        matches!(
+            self.pending_keys_state(),
+            PendingKeysState::InSession { .. } | PendingKeysState::RecordMismatch { .. }
+        )
     }
 
     fn pending_reload_after_setting(&self) -> Option<&'static str> {
         match self.pending_keys_state() {
-            PendingKeysState::Clean => None,
+            PendingKeysState::Clean | PendingKeysState::JustSent => None,
             PendingKeysState::InSession { after_setting } => after_setting,
             PendingKeysState::RecordMismatch { after_setting, .. } => Some(after_setting),
         }
     }
 
     fn pending_reload_notice(&self) -> Option<Notice> {
-        let text = match self.pending_keys_state() {
+        let (tone, text) = match self.pending_keys_state() {
             PendingKeysState::Clean => return None,
+            PendingKeysState::JustSent => (NoticeTone::Muted, TAKING_KEYS_NOTICE.to_owned()),
             PendingKeysState::RecordMismatch {
-                reload_attempted: true,
+                attempt: KeysAttempt::NotTaken { .. },
                 ..
-            } => FAILED_RELOAD_NOTICE,
+            } => (
+                NoticeTone::Warn,
+                format!("{NOT_TAKEN_NOTICE}{NOT_TAKEN_TAIL}"),
+            ),
             PendingKeysState::InSession { .. }
             | PendingKeysState::RecordMismatch {
-                reload_attempted: false,
+                attempt: KeysAttempt::Unsent,
                 ..
-            } => PENDING_RELOAD_NOTICE,
+            } => (NoticeTone::Warn, PENDING_RELOAD_NOTICE.to_owned()),
         };
-        Some(Notice {
-            tone: NoticeTone::Warn,
-            text: text.to_owned(),
-        })
+        Some(Notice { tone, text })
     }
 
     fn select_reload_row(&mut self) {
@@ -10540,7 +10610,37 @@ impl PaletteState {
         self.keys_data = Some(Arc::new(next));
     }
 
-    pub(super) fn apply_room_keys_record(&mut self, record: Option<RoomKeysRecord>) -> bool {
+    pub(super) fn apply_room_keys_record(
+        &mut self,
+        record: Option<RoomKeysRecord>,
+        read_at: Timestamp,
+    ) -> bool {
+        self.update_room_keys(|state| {
+            state.room_keys_record = record;
+            state.room_keys_read_at = read_at;
+            if state.room_keys_record.is_some() {
+                state.in_session_pending_reload = false;
+            }
+        })
+    }
+
+    fn tick_room_keys(&mut self, now: Timestamp) -> bool {
+        let old_now = self.now;
+        if self.room_keys_state_at(now) != self.room_keys_state_at(old_now) {
+            return self.update_room_keys(|state| state.now = now);
+        }
+        self.now = now;
+        matches!(self.mode(), Mode::Keys | Mode::Commands)
+            && matches!(
+                self.pending_keys_state(),
+                PendingKeysState::RecordMismatch {
+                    attempt: KeysAttempt::NotTaken { tried_at: Some(tried) },
+                    ..
+                } if format_details_ago(tried, old_now) != format_details_ago(tried, now)
+            )
+    }
+
+    fn update_room_keys(&mut self, change: impl FnOnce(&mut Self)) -> bool {
         let prev_state = self.pending_keys_state();
         let mode = self.mode();
         let prev_selected_id = matches!(mode, Mode::Keys | Mode::Commands)
@@ -10550,10 +10650,7 @@ impl PaletteState {
                     .map(|entry| entry.id.clone())
             })
             .flatten();
-        self.room_keys_record = record;
-        if self.room_keys_record.is_some() {
-            self.in_session_pending_reload = false;
-        }
+        change(self);
         if self.pending_keys_state() == prev_state || !matches!(mode, Mode::Keys | Mode::Commands) {
             return false;
         }
