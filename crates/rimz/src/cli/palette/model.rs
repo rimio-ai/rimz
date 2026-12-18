@@ -838,6 +838,7 @@ pub(super) struct RoomGroup {
 pub(super) struct RoomRoster {
     pub(super) cards: Vec<Candidate>,
     pub(super) groups: Vec<RoomGroup>,
+    pub(super) sidebar_panes: Vec<PaneId>,
 }
 
 impl RoomRoster {
@@ -882,7 +883,11 @@ impl RoomRoster {
                 });
             }
         }
-        Self { cards, groups }
+        Self {
+            cards,
+            groups,
+            sidebar_panes: Vec::new(),
+        }
     }
 }
 
@@ -1143,6 +1148,12 @@ pub(super) enum ChildOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SplitHostFailure {
+    pub(super) cause: String,
+    pub(super) error: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum LaunchChildOutcome {
     Success,
     Declined,
@@ -1152,6 +1163,11 @@ pub(super) enum LaunchChildOutcome {
     Failed {
         exit_code: Option<i32>,
         stderr: String,
+    },
+    SplitFailed {
+        exit_code: Option<i32>,
+        stderr: String,
+        host_failure: Option<SplitHostFailure>,
     },
     SpawnError(String),
     ContinueClean(Box<ContinueReport>),
@@ -1584,6 +1600,17 @@ pub(super) fn extract_failure_notice(exit_code: Option<i32>, stderr: &str) -> St
     }
 }
 
+fn first_error_cause(stderr: &str) -> Option<String> {
+    let lines: Vec<&str> = stderr.lines().collect();
+    let idx = lines.iter().rposition(|line| line.starts_with("error:"))?;
+    lines[idx + 1..]
+        .iter()
+        .take_while(|line| line.starts_with("  "))
+        .map(|line| line.trim())
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
 fn reorder_failure_stderr(stderr: &str) -> String {
     let mut error_lines = Vec::new();
     let mut other_lines = Vec::new();
@@ -1827,7 +1854,11 @@ pub(super) fn room_roster_with_root_at(
             });
         }
     }
-    RoomRoster { cards, groups }
+    RoomRoster {
+        cards,
+        groups,
+        sidebar_panes: Vec::new(),
+    }
 }
 
 fn non_empty_trimmed(value: Option<&str>) -> Option<String> {
@@ -3076,6 +3107,7 @@ pub(super) struct PaletteState {
     commands_team_load: Option<(String, TeamSeatLoadState)>,
     cards: Vec<Candidate>,
     groups: Vec<RoomGroup>,
+    sidebar_panes: Vec<PaneId>,
     closed_state: ClosedState,
     opener: Option<PaneId>,
     session: String,
@@ -3162,6 +3194,7 @@ impl PaletteState {
             commands_team_load: None,
             cards: Vec::new(),
             groups: Vec::new(),
+            sidebar_panes: Vec::new(),
             closed_state: ClosedState::NotLoaded,
             opener,
             session: session.to_owned(),
@@ -6074,6 +6107,30 @@ impl PaletteState {
         was_visible != is_visible || prev_frame != next_frame || prev_elapsed != next_elapsed
     }
 
+    fn fail_launch(
+        &mut self,
+        exit_code: Option<i32>,
+        detail: String,
+        summary: String,
+        owner: LaunchFailureOwner,
+    ) {
+        self.takeover = None;
+        let notice_text = format!("launch failed: {summary}");
+        let detail = if detail.is_empty() { summary } else { detail };
+        self.launch_exec = LaunchExecState::Failed(LaunchFailure {
+            exit_code,
+            notice: notice_text,
+            detail,
+            owner: Some(owner),
+        });
+        let entries = self.entries();
+        self.clear_stale_launch_failure(&entries);
+        self.clear_notice();
+        self.history_load_notice = None;
+        self.prompt_history_notice = None;
+        self.closed = false;
+    }
+
     pub(super) fn finish_launch(&mut self, outcome: LaunchChildOutcome) {
         self.finish_launch_at(outcome, Instant::now());
     }
@@ -6136,23 +6193,27 @@ impl PaletteState {
                 self.closed = false;
             }
             LaunchChildOutcome::Failed { exit_code, stderr } => {
-                self.takeover = None;
                 let summary = extract_failure_notice(exit_code, &stderr);
-                let notice_text = format!("launch failed: {summary}");
                 let detail = reorder_failure_stderr(&stderr);
-                let detail = if detail.is_empty() { summary } else { detail };
-                self.launch_exec = LaunchExecState::Failed(LaunchFailure {
-                    exit_code,
-                    notice: notice_text,
-                    detail,
-                    owner: Some(launch_owner),
-                });
-                let entries = self.entries();
-                self.clear_stale_launch_failure(&entries);
-                self.clear_notice();
-                self.history_load_notice = None;
-                self.prompt_history_notice = None;
-                self.closed = false;
+                self.fail_launch(exit_code, detail, summary, launch_owner);
+            }
+            LaunchChildOutcome::SplitFailed {
+                exit_code,
+                stderr,
+                host_failure,
+            } => {
+                let summary = extract_failure_notice(exit_code, &stderr);
+                let detail = reorder_failure_stderr(&stderr);
+                let (cause, detail) = match host_failure {
+                    Some(failure) if detail.is_empty() => (Some(failure.cause), failure.error),
+                    Some(failure) => (Some(failure.cause), format!("{}\n{detail}", failure.error)),
+                    None => (first_error_cause(&stderr), detail),
+                };
+                let summary = match cause {
+                    Some(cause) => format!("{summary}: {cause}"),
+                    None => summary,
+                };
+                self.fail_launch(exit_code, detail, summary, launch_owner);
             }
             LaunchChildOutcome::SpawnError(err) => {
                 self.takeover = None;
@@ -6533,11 +6594,13 @@ impl PaletteState {
             SelectedNewRow::Team(team) => collect_live_team_lanes(&self.cards, team),
             SelectedNewRow::Recent { .. } | SelectedNewRow::Profile(_) => Vec::new(),
         };
+        let opener_split = self.opener_split_label();
         resolve_new_draft(&ResolveInput {
             setup,
             selected,
             opener_place,
             omit_opener_place,
+            opener_split: opener_split.as_deref(),
             filter,
             rest,
             live_team_lanes: &live_team_lanes,
@@ -7142,11 +7205,13 @@ impl PaletteState {
         let setup = self.launch.ready()?;
         let selected = self.selected_new_row(entries)?;
         let opener_place = self.opener_place_option()?;
+        let opener_split = self.opener_split_label();
         let ctx = PickerContext {
             setup,
             selected_row: &selected,
             summary,
             opener_place: &opener_place,
+            opener_split: opener_split.as_deref(),
             cards: &self.cards,
             worktree_classes: &self.worktree_classes,
         };
@@ -7242,11 +7307,13 @@ impl PaletteState {
         let Some(active) = active else {
             return (Some(base), None);
         };
+        let opener_split = self.opener_split_label();
         let ctx = PickerContext {
             setup,
             selected_row: &selected,
             summary: &base.summary,
             opener_place: &opener_place,
+            opener_split: opener_split.as_deref(),
             cards: &self.cards,
             worktree_classes: &self.worktree_classes,
         };
@@ -12525,6 +12592,22 @@ impl PaletteState {
         self.apply_query_edit(query, prev, QueryEditSource::Typed(prev..prev));
     }
 
+    pub(super) fn split_opener(&self) -> Option<&PaneId> {
+        self.opener
+            .as_ref()
+            .filter(|pane| pane.mux() == self.mux && !self.sidebar_panes.contains(pane))
+    }
+
+    pub(super) fn opener_split_label(&self) -> Option<String> {
+        let opener = self.split_opener()?;
+        Some(
+            self.cards
+                .iter()
+                .find(|card| card.pane.as_ref() == Some(opener))
+                .map_or_else(|| "your pane".to_owned(), |card| card.target.clone()),
+        )
+    }
+
     pub(super) fn current_checkout(&self) -> Option<PathBuf> {
         let opener = self.opener.as_ref()?;
         self.cards
@@ -12823,6 +12906,7 @@ impl PaletteState {
     fn apply_room_update(&mut self, roster: RoomRoster, room_state: RoomState) -> bool {
         if self.cards == roster.cards
             && self.groups == roster.groups
+            && self.sidebar_panes == roster.sidebar_panes
             && self.room_state == room_state
         {
             return false;
@@ -12836,6 +12920,7 @@ impl PaletteState {
             .map(|entry| entry.id.clone());
         let previous = std::mem::replace(&mut self.cards, roster.cards);
         self.groups = roster.groups;
+        self.sidebar_panes = roster.sidebar_panes;
         self.room_state = room_state;
         let selected = selected.map(|id| same_card(&previous, &self.cards, &id).unwrap_or(id));
         let read_error = matches!(self.room_state, RoomState::ReadError(_));

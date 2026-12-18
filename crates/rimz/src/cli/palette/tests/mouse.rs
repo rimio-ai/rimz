@@ -961,6 +961,21 @@ fn loop_driver_commits_hits_only_after_draw_ok_and_resize_clears_hits() {
     assert!(!driver.dirty_from_input, "Resize is not user input");
 }
 
+#[test]
+fn open_picker_muted_pane_row_is_not_pickable() {
+    let mut state = fixture_state("new.open-picker-no-opener");
+    let query = state.query.clone();
+    let buf = fixtures::render_state_buffer(&mut state, 60, 16, true);
+    let (x, y) = find_text_cell(&buf, "no pane to split from here").expect("muted pane row");
+    assert_eq!(state.frame_hits().hit_at(x, y), None);
+    let (lx, ly) = find_text_cell(&buf, "new pane ").expect("muted pane label");
+    assert_eq!(state.frame_hits().hit_at(lx, ly), None);
+    send_left_click(&mut state, lx, ly, Instant::now());
+    assert_eq!(state.query, query);
+    let after = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(after.contains("› open:"), "{after}");
+}
+
 fn fixture_state(name: &str) -> PaletteState {
     (fixtures::FIXTURES
         .iter()

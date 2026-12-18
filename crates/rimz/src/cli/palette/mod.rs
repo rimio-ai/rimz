@@ -63,7 +63,7 @@ use command_form::{CommandCompleterLoader, WorktreeVerdictLoader};
 use commands::{CommandCatalogCache, CommandExec};
 use launch::{
     FoldedHistory, LaunchDataState, LaunchPollEvent, LaunchSetup, PendingLaunch, Place,
-    RunningLaunch, place_flag_text, same_path,
+    RunningLaunch, place_flag_text, same_path, splits_pane,
 };
 use model::{
     Action, CLOSED_WINDOW, CONTINUE_FOCUS_POLL_INTERVAL, CatalogLoadApply, ChildOutcome, ClosedRow,
@@ -968,6 +968,7 @@ fn spawn_launch_in_frame(
         &program,
         &ctx.workspace,
         mux,
+        state.split_opener(),
         pending.plan,
         record_last_launch,
     ) {
@@ -1461,14 +1462,9 @@ fn run_terminal(
         });
         match prepared {
             Some(replay) => {
-                state.set_repeat_query(replay.query, replay.args.clone());
-                running_launch = spawn_launch_in_frame(
-                    ctx,
-                    mux,
-                    &mut state,
-                    PendingLaunch::single(replay.args, replay.summary),
-                    true,
-                );
+                if let Some(pending) = start_repeat(&mut state, replay) {
+                    running_launch = spawn_launch_in_frame(ctx, mux, &mut state, pending, true);
+                }
             }
             None => state.set_repeat_none_notice(),
         }
@@ -2100,11 +2096,11 @@ fn refresh(
     match reader.read_with_config(ctx.store.paths(), MachineConfig::load_settings_lenient()) {
         Ok(snapshot) => {
             let now = Timestamp::now();
-            let changed = state.refresh_room_at(
-                room_roster_with_root_at(&snapshot, Some(&ctx.workspace.project_root), now),
-                true,
-                now,
-            );
+            let roster = RoomRoster {
+                sidebar_panes: published_sidebar_panes(ctx),
+                ..room_roster_with_root_at(&snapshot, Some(&ctx.workspace.project_root), now)
+            };
+            let changed = state.refresh_room_at(roster, true, now);
             (changed, Some(Arc::new(snapshot)))
         }
         Err(error) => (
@@ -2112,6 +2108,22 @@ fn refresh(
             None,
         ),
     }
+}
+
+fn published_sidebar_panes(ctx: &Ctx) -> Vec<PaneId> {
+    rimz::sidebar::cache::read_snapshot_cache(
+        &ctx.runtime().pane_frame_path(),
+        &ctx.workspace.session_name,
+    )
+    .map(|frame| {
+        frame
+            .to_pane_refs()
+            .into_iter()
+            .filter(rimz::pane::PaneRef::is_rimz_sidebar)
+            .map(|pane| pane.pane_id)
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 fn build_launch_data(
@@ -2380,6 +2392,12 @@ struct RepeatLaunch {
     query: String,
     args: Vec<String>,
     summary: LaunchingSummary,
+}
+
+fn start_repeat(state: &mut PaletteState, replay: RepeatLaunch) -> Option<PendingLaunch> {
+    state.set_repeat_query(replay.query, replay.args.clone());
+    (state.split_opener().is_some() || !splits_pane(&replay.args))
+        .then(|| PendingLaunch::single(replay.args, replay.summary))
 }
 
 #[cfg(test)]

@@ -34,8 +34,9 @@ use super::actions::{CardCohort, CardPlace};
 use super::launch::{
     LaunchSetup, Place, PlaceOption, Profile, Team, canonicalize_pin_key, fast_flag,
     fold_model_name, launch_args_for_combination, mode_display, model_label_and_differs,
-    open_tab_label, place_args, place_flag_text, provider_brand_key, resolve_cwd_path,
-    resolve_provider_and_fast, root_checkout_name, same_path, split_new_query, team_open_label,
+    open_pane_label, open_tab_label, place_args, place_flag_text, provider_brand_key,
+    resolve_cwd_path, resolve_provider_and_fast, root_checkout_name, same_path, split_new_query,
+    team_open_label,
 };
 use super::model::{
     Action, Candidate, Effect, FooterCommand, PaletteState, SelectedNewRow, command_line,
@@ -48,15 +49,7 @@ pub(super) const WORKTREE_CLASS_DEBOUNCE: Duration = PreviewTrigger::QueryIdle.d
 pub(super) const WORKTREE_CLASS_MAX_AGE: Duration = PREVIEW_FRESH_MAX_AGE;
 pub(super) const REVALIDATION_TIMEOUT: Duration = Duration::from_secs(3);
 
-pub(super) const CANNOT_SPLIT_PANE_REASON: &str = "the palette cannot split a pane";
-
-pub(super) fn new_pane_unavailable_notice() -> String {
-    format!("{CANNOT_SPLIT_PANE_REASON}; run it in a shell or drop it for a new tab")
-}
-
-pub(super) fn open_picker_no_pane_info() -> String {
-    format!("no pane offered: {CANNOT_SPLIT_PANE_REASON}")
-}
+pub(super) const NO_PANE_TO_SPLIT: &str = "no pane to split from here";
 
 pub(super) type DraftParser = Arc<dyn Fn(&str) -> DraftParse + Send + Sync>;
 
@@ -1697,6 +1690,7 @@ pub(super) struct ResolveInput<'a> {
     pub(super) selected: &'a SelectedNewRow<'a>,
     pub(super) opener_place: &'a PlaceOption,
     pub(super) omit_opener_place: bool,
+    pub(super) opener_split: Option<&'a str>,
     pub(super) filter: &'a str,
     pub(super) rest: &'a str,
     pub(super) live_team_lanes: &'a [LiveTeamLane],
@@ -2879,7 +2873,7 @@ fn project_team_form_and_strip(
         form: NewFormView { rows },
         strip,
         where_strip,
-        open_text,
+        open_text: open_text.to_owned(),
         mode_strip: None,
         also_flag_count,
         launch_summary,
@@ -3808,9 +3802,9 @@ fn validate_blocking(input: &ResolveInput<'_>, fields: &ResolvedFields) -> Optio
         }
     }
 
-    if fields.placement == Some(Placement::NewPane) {
+    if fields.placement == Some(Placement::NewPane) && input.opener_split.is_none() {
         return Some(DraftBlock::Error {
-            notice: new_pane_unavailable_notice(),
+            notice: format!("{NO_PANE_TO_SPLIT}; drop --new-pane for a new tab"),
             hint: "fix the flag to launch",
         });
     }
@@ -3962,7 +3956,7 @@ struct ProjectedForm {
     form: NewFormView,
     strip: String,
     where_strip: String,
-    open_text: &'static str,
+    open_text: String,
     mode_strip: Option<&'static str>,
     also_flag_count: usize,
     launch_summary: LaunchingSummary,
@@ -4744,7 +4738,7 @@ fn apply_preview_fresh(
         projected.summary.effort_status,
         &strip_effort_value,
         projected.where_strip.clone(),
-        projected.open_text,
+        &projected.open_text,
         mode_strip,
         projected.summary.supports_fast,
         projected.also_flag_count,
@@ -4974,16 +4968,9 @@ fn project_form_and_strip(
     );
 
     let (open_text, open_is_default) = match fields.placement {
-        Some(Placement::NewPane) => (
-            if fields.bg {
-                "new pane, stay here"
-            } else {
-                "new pane"
-            },
-            false,
-        ),
+        Some(Placement::NewPane) => (open_pane_label(fields.bg, input.opener_split), false),
         None | Some(Placement::NewTab | Placement::SamePane) => {
-            (open_tab_label(fields.bg), !fields.bg)
+            (open_tab_label(fields.bg).to_owned(), !fields.bg)
         }
     };
     let open_mark = (!open_is_default).then(|| "← new tab".to_owned());
@@ -5092,7 +5079,7 @@ fn project_form_and_strip(
         FormRow {
             field: Some(FormField::Open),
             display: None,
-            segments: vec![FormSegment::body(open_text)],
+            segments: vec![FormSegment::body(open_text.clone())],
             mark: open_mark,
             mark_faint: false,
         },
@@ -5146,7 +5133,7 @@ fn project_form_and_strip(
         effort.status,
         &effort.strip_value,
         where_strip.clone(),
-        open_text,
+        &open_text,
         mode_strip,
         supports_fast,
         also_flag_count,
