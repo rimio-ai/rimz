@@ -901,3 +901,77 @@ fn wip_refusal_reaches_host_before_exit_1_for_existing_only_and_cohort_paths() {
         RecvStatus::Closed
     );
 }
+
+#[test]
+fn new_pane_launch_splits_only_after_the_host_clears_the_way() {
+    let env = team_worktree_launch_env();
+    let shim = crate::common::zellij_trace_shim();
+    let log = env.home_root.join("mux.log");
+    let opener = rimz::ids::PaneId::parse("zellij:terminal_3").unwrap();
+    let new_pane_lines = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("action\tnew-pane"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+
+    for (proceed, split_fails) in [(false, false), (true, false), (true, true)] {
+        let _ = std::fs::remove_file(&log);
+        let mut cmd =
+            palette_launch_command(&env, &["agents", "launch", "worker", "--new-pane"], &shim);
+        cmd.env("ZELLIJ_PANE_ID", "3");
+        if split_fails {
+            cmd.env("RIMZ_TEST_ZELLIJ_FAIL_NEW_PANE", "1");
+        }
+        let (mut child, mut host, mut stderr_file) = spawn_as_palette(cmd);
+        let message = wait_host_recv(&mut host, Duration::from_secs(10));
+        let stderr_so_far = read_stderr(&mut stderr_file);
+        assert_eq!(
+            message,
+            RecvStatus::Message(ChildMessage::Placing {
+                pane: opener.clone()
+            }),
+            "{stderr_so_far}"
+        );
+        assert_child_still_blocked(&mut child);
+        assert!(new_pane_lines().is_empty(), "{:?}", new_pane_lines());
+        host.send_answer(proceed).expect("send placing reply");
+        let status = wait_child_exit(&mut child, Duration::from_secs(10));
+        let stderr = read_stderr(&mut stderr_file);
+        if split_fails {
+            assert!(!status.success(), "{stderr}");
+            let lines: Vec<&str> = stderr.lines().collect();
+            let at = lines
+                .iter()
+                .position(|line| *line == "error: splitting the agent into a new pane")
+                .unwrap_or_else(|| panic!("{stderr}"));
+            assert_eq!(
+                lines.get(at + 1),
+                Some(&"  simulated zellij new-pane failure"),
+                "{stderr}"
+            );
+            assert!(
+                lines.get(at + 2).is_some_and(|line| {
+                    line.starts_with("  multiplexer command failed: ")
+                        && line.ends_with(": simulated zellij new-pane failure")
+                }),
+                "{stderr}"
+            );
+        } else if proceed {
+            assert!(status.success(), "{stderr}");
+            let splits = new_pane_lines();
+            assert_eq!(splits.len(), 1, "{splits:?}");
+            assert!(splits[0].contains("\t--no-focus"), "{splits:?}");
+        } else {
+            assert!(!status.success(), "{stderr}");
+            assert!(
+                stderr.contains("splitting the agent into a new pane"),
+                "{stderr}"
+            );
+            assert!(stderr.contains("did not clear the way"), "{stderr}");
+            assert!(new_pane_lines().is_empty(), "{:?}", new_pane_lines());
+        }
+    }
+}

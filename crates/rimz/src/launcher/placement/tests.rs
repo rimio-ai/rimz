@@ -1420,17 +1420,13 @@ fn a_subagent_zone_is_titled_after_the_launch_lanes_name_and_none_for_trunk() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn same_pane_placement_invokes_on_launched_once_before_exec() {
-    let fixture = RunFixture::new(RunStatus::Pending);
-    let batch = fixture
-        .store
+fn begin_launch(store: &crate::Store, agent_id: &str) -> AgentLaunchBatch {
+    store
         .begin_agent_launch_batch(
             &[crate::store::writer::AgentLaunchRequest {
                 kind: AgentKind::new_unchecked("claude"),
                 login: crate::store::writer::LaunchLogin::RoomDefault,
-                agent_id: AgentSessionId::from("same-pane-test"),
+                agent_id: AgentSessionId::from(agent_id),
                 name: crate::store::writer::AgentLaunchName::Explicit("lead".into()),
                 launch: crate::agents::LaunchParams::default(),
                 run_id: None,
@@ -1443,12 +1439,244 @@ fn same_pane_placement_invokes_on_launched_once_before_exec() {
                 description: None,
             },
         )
+        .unwrap()
+}
+
+struct SplitHost {
+    clearance: crate::launcher::SplitClearance,
+    asked: Vec<PaneId>,
+}
+
+impl SplitHost {
+    fn new(clearance: crate::launcher::SplitClearance) -> Self {
+        Self {
+            clearance,
+            asked: Vec::new(),
+        }
+    }
+}
+
+impl crate::launcher::Interaction for SplitHost {
+    fn cross_repo(&mut self, _: &crate::ResolvedWorkspace) -> Result<bool> {
+        panic!("unexpected cross_repo")
+    }
+
+    fn unmanaged_checkout(&mut self, _: &str, _: &Path) -> Result<bool> {
+        panic!("unexpected unmanaged_checkout")
+    }
+
+    fn notice(&mut self, _: crate::launcher::Notice<'_>) -> Result<()> {
+        Ok(())
+    }
+
+    fn clear_split(&mut self, pane: &PaneId) -> crate::launcher::SplitClearance {
+        self.asked.push(pane.clone());
+        self.clearance
+    }
+}
+
+fn in_tmux_pane<T>(raw: &str, run: impl FnOnce() -> T) -> T {
+    crate::utils::env::with_frame(
+        BTreeMap::from([("TMUX_PANE".to_owned(), raw.to_owned())]),
+        PathBuf::from("/work"),
+        run,
+    )
+}
+
+#[test]
+fn new_pane_split_asks_the_launch_host_and_jumps_only_after_a_hosted_split() {
+    use crate::launcher::SplitClearance::{Cleared, Unhosted};
+
+    let opener = PaneId::from_parts(MuxName::Tmux, "%7");
+    let created = PaneId::from_parts(MuxName::Tmux, "%9");
+    for (clearance, focus, split_created, jump_fails, split_focus, jumped) in [
+        (Unhosted, LaunchFocus::Take, true, false, true, false),
+        (Unhosted, LaunchFocus::Keep, true, false, false, false),
+        (Cleared, LaunchFocus::Take, true, false, false, true),
+        (Cleared, LaunchFocus::Keep, true, false, false, false),
+        (Cleared, LaunchFocus::Take, false, false, false, false),
+        (Cleared, LaunchFocus::Take, true, true, false, true),
+    ] {
+        let case =
+            format!("{clearance:?} {focus:?} created={split_created} jump_fails={jump_fails}");
+        let fixture = RunFixture::new(RunStatus::Pending);
+        let batch = begin_launch(&fixture.store, "new-pane-test");
+        let mut req = request(Placement::NewPane);
+        req.focus = focus;
+        let backend = super::super::test_backend::Backend {
+            split_ok: true,
+            split_created: split_created.then(|| created.clone()),
+            focus_error: std::sync::Mutex::new(jump_fails.then(|| crate::mux::MuxErr::Command {
+                program: "fake".to_owned(),
+                args: "focus".to_owned(),
+                stderr: "gone".to_owned(),
+            })),
+            ..Default::default()
+        };
+        let mut host = SplitHost::new(clearance);
+        let mut fired = 0usize;
+        in_tmux_pane("%7", || {
+            execute(&backend, &fixture.store, &batch, req, &mut host, |_| {
+                fired += 1
+            })
+        })
+        .unwrap_or_else(|err| panic!("{case}: {err:#}"));
+
+        assert_eq!(host.asked, vec![opener.clone()], "{case}");
+        assert_eq!(fired, 1, "{case}");
+        let splits = backend.splits.lock().unwrap();
+        assert_eq!(splits.len(), 1, "{case}");
+        let expected_target = match clearance {
+            Cleared => SplitTarget::SessionPane {
+                session_name: "room".to_owned(),
+                pane_id: opener.clone(),
+            },
+            _ => SplitTarget::Pane(opener.clone()),
+        };
+        assert_eq!(splits[0].target, expected_target, "{case}");
+        assert_eq!(splits[0].focus, split_focus, "{case}");
+        let expected_jumps = if jumped {
+            vec![(created.clone(), Some("room".to_owned()))]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(*backend.focuses.lock().unwrap(), expected_jumps, "{case}");
+    }
+}
+
+#[test]
+fn refused_split_issues_no_split_and_fails_the_batch_under_the_new_pane_context() {
+    let fixture = RunFixture::new(RunStatus::Pending);
+    let batch = begin_launch(&fixture.store, "refused-split-test");
+    let mut req = request(Placement::NewPane);
+    req.focus = LaunchFocus::Take;
+    let backend = super::super::test_backend::Backend {
+        split_ok: true,
+        ..Default::default()
+    };
+    let mut host = SplitHost::new(crate::launcher::SplitClearance::Refused);
+    let mut fired = 0usize;
+    let err = in_tmux_pane("%7", || {
+        execute(&backend, &fixture.store, &batch, req, &mut host, |_| {
+            fired += 1
+        })
+    })
+    .unwrap_err();
+
+    assert_eq!(err.to_string(), "pane context");
+    assert!(
+        format!("{err:#}").contains("did not clear the way"),
+        "{err:#}"
+    );
+    assert_eq!(host.asked, vec![PaneId::from_parts(MuxName::Tmux, "%7")]);
+    assert_eq!(fired, 0);
+    assert!(backend.splits.lock().unwrap().is_empty());
+    assert!(backend.focuses.lock().unwrap().is_empty());
+    let events = fixture.store.read_events().unwrap();
+    let Some(crate::store::event::EventKind::AgentLaunch(last)) =
+        events.last().map(|event| event.kind())
+    else {
+        panic!("agent launch event")
+    };
+    assert_eq!(last.state, crate::store::event::AgentLaunchState::Failed);
+}
+
+#[test]
+fn hosted_split_failure_leads_with_the_multiplexer_reason() {
+    use crate::launcher::SplitClearance::{Cleared, Unhosted};
+
+    let command_err = |stderr: &str| crate::mux::MuxErr::Command {
+        program: "/usr/bin/tmux".to_owned(),
+        args: "split-window -P -F #{pane_id} -t %7".to_owned(),
+        stderr: stderr.to_owned(),
+    };
+    let absent = || crate::mux::MuxErr::Output {
+        program: "tmux".to_owned(),
+        reason: "target pane `tmux:%7` is absent".to_owned(),
+    };
+    for (clearance, error, lead) in [
+        (
+            Cleared,
+            command_err("no space for a new pane\n"),
+            Some("no space for a new pane"),
+        ),
+        (Cleared, command_err(" \n"), None),
+        (Cleared, absent(), Some("target pane `tmux:%7` is absent")),
+        (Unhosted, command_err("no space for a new pane\n"), None),
+    ] {
+        let case = format!("{clearance:?} {error}");
+        let expected: Vec<String> = std::iter::once("pane context")
+            .chain(lead)
+            .map(str::to_owned)
+            .chain([error.to_string()])
+            .collect();
+        let fixture = RunFixture::new(RunStatus::Pending);
+        let batch = begin_launch(&fixture.store, "split-failure-test");
+        let backend = super::super::test_backend::Backend {
+            split_error: std::sync::Mutex::new(Some(error)),
+            ..Default::default()
+        };
+        let mut host = SplitHost::new(clearance);
+        let err = in_tmux_pane("%7", || {
+            execute(
+                &backend,
+                &fixture.store,
+                &batch,
+                request(Placement::NewPane),
+                &mut host,
+                |_| {},
+            )
+        })
+        .unwrap_err();
+
+        let chain: Vec<String> = err.chain().map(ToString::to_string).collect();
+        assert_eq!(chain, expected, "{case}");
+    }
+}
+
+#[test]
+fn ambient_splits_and_tabs_never_ask_the_launch_host() {
+    for placement in [Placement::NewPane, Placement::NewTab] {
+        let fixture = RunFixture::new(RunStatus::Pending);
+        let batch = begin_launch(&fixture.store, "unasked-test");
+        let backend = super::super::test_backend::Backend {
+            split_ok: true,
+            ..Default::default()
+        };
+        let mut host = SplitHost::new(crate::launcher::SplitClearance::Refused);
+        crate::utils::env::with_frame(BTreeMap::new(), PathBuf::from("/work"), || {
+            execute(
+                &backend,
+                &fixture.store,
+                &batch,
+                request(placement),
+                &mut host,
+                |_| {},
+            )
+        })
         .unwrap();
+        assert!(host.asked.is_empty(), "{placement:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn same_pane_placement_invokes_on_launched_once_before_exec() {
+    let fixture = RunFixture::new(RunStatus::Pending);
+    let batch = begin_launch(&fixture.store, "same-pane-test");
     let mut req = request(Placement::SamePane);
     req.panes.columns[0].panes[0].argv = vec!["/nonexistent/rimz-same-pane-test".to_owned()];
     let backend = super::super::test_backend::Backend::default();
     let mut fired = 0usize;
-    let err = execute(&backend, &fixture.store, &batch, req, || fired += 1).unwrap_err();
+    let err = execute(
+        &backend,
+        &fixture.store,
+        &batch,
+        req,
+        &mut crate::launcher::Unattended,
+        |_| fired += 1,
+    )
+    .unwrap_err();
     assert_eq!(err.to_string(), "same context");
     assert_eq!(
         fired, 1,

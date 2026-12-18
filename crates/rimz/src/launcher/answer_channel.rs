@@ -11,7 +11,8 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 use super::worktree_entry::EntryRefusal;
-use super::{Interaction, Notice};
+use super::{Interaction, Notice, SplitClearance};
+use crate::ids::PaneId;
 
 pub const LAUNCH_ANSWERS_ENV: &str = crate::child_process::LAUNCH_ANSWERS_ENV;
 
@@ -85,6 +86,10 @@ pub enum ChildMessage {
     Ask(LaunchAsk),
     Refused(LaunchRefusal),
     Receipt(LaunchReceipt),
+    Placing {
+        #[serde(rename = "placing")]
+        pane: PaneId,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,9 +309,13 @@ impl AnswerChannel {
     }
 
     pub fn ask(&mut self, question: &LaunchAsk) -> bool {
+        self.request(question)
+    }
+
+    fn request(&mut self, message: &impl Serialize) -> bool {
         #[cfg(unix)]
         {
-            let Ok(mut bytes) = serde_json::to_vec(question) else {
+            let Ok(mut bytes) = serde_json::to_vec(message) else {
                 return false;
             };
             bytes.push(b'\n');
@@ -320,7 +329,7 @@ impl AnswerChannel {
         }
         #[cfg(not(unix))]
         {
-            let _ = question;
+            let _ = message;
             false
         }
     }
@@ -444,6 +453,15 @@ impl<N: Interaction> Interaction for ChannelInteraction<N> {
 
     fn notice(&mut self, notice: Notice<'_>) -> anyhow::Result<()> {
         self.notices.notice(notice)
+    }
+
+    fn clear_split(&mut self, pane: &PaneId) -> SplitClearance {
+        let placing = ChildMessage::Placing { pane: pane.clone() };
+        if self.channel.request(&placing) {
+            SplitClearance::Cleared
+        } else {
+            SplitClearance::Refused
+        }
     }
 }
 
