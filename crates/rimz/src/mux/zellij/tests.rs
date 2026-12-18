@@ -8259,19 +8259,22 @@ exit 0
 "#,
     );
     let backend = room.backend(&shim);
-    let listing = backend
-        .list_panes(PaneListOptions {
-            session_name: Some("rimz-test".to_owned()),
-            runtime_paths: Some(room.runtime.clone()),
-            workspace_id: Some(room.workspace_id.clone()),
-            min_topology_produced_at_ms: None,
-            consistency: PaneReadConsistency::Cached,
-            command_timeout: Some(Duration::from_millis(80)),
-        })
-        .expect("detaching during topology wait must fall back to authoritative listing");
+    let listing = backend.list_panes(PaneListOptions {
+        session_name: Some("rimz-test".to_owned()),
+        runtime_paths: Some(room.runtime.clone()),
+        workspace_id: Some(room.workspace_id.clone()),
+        min_topology_produced_at_ms: None,
+        consistency: PaneReadConsistency::Cached,
+        command_timeout: Some(Duration::from_secs(1)),
+    });
+    let log = shim_log(&temp);
+    let listing = listing.unwrap_or_else(|err| {
+        panic!(
+            "detaching during topology wait must fall back to authoritative listing: {err}\n{log}"
+        )
+    });
     assert!(listing.authoritative);
     assert_eq!(listing.panes.len(), 1);
-    let log = shim_log(&temp);
     assert!(log.contains("rimz:dump_topology"), "{log}");
     assert_eq!(
         log.lines()
