@@ -238,6 +238,7 @@ The closing block starts with `! K need you`. Each `! SESSION: problem` (or `! m
 | `hook drainer still on the old build` | `rimz reload once its agents are idle` |
 | `new build not recorded: ERROR` | `rimz doctor --root PATH` |
 | `tmux room options not applied: ERROR` | `rimz reload` |
+| `keys: N did not apply (KEYS)`, naming the first three failed bindings by chord (by mode and key, such as `resize h`, in a mode no chord enters, or a line that is not a bind by its tmux command) and counting the rest as `+N more`, and `keys: bind failed: ERROR`, both from the room's own tmux keymap bind | `rimz reload retries` |
 | `presence plugin not upgraded: ERROR` | `rimz doctor --root PATH` (check plugin availability before retrying reload) |
 | `sidebar could not be repaired`, `repair waits for an attached client` | `rimz attach --root PATH`, then `rimz reload --repair` |
 | `dashboard or daemons tab could not be reopened` | `rimz reload --repair` |

@@ -15,7 +15,8 @@ use super::GlobalFlags;
 use crate::cli::render::{self, palette, prose::StyledFragment, status};
 use rimz::mux::room_settings::{AppliesWhen, PendingSetting, PendingSettings};
 use rimz::reload::{
-    MachineProblem, ReloadReport, RoomProblem, RoomReload, RoomState, reload_user_sidebars,
+    KeysFailure, MachineProblem, ReloadReport, RoomProblem, RoomReload, RoomState,
+    reload_user_sidebars,
 };
 
 #[derive(Debug, Args)]
@@ -503,6 +504,8 @@ fn pending_value(setting: &PendingSetting) -> String {
     }
 }
 
+const UNBOUND_KEYS_SHOWN: usize = 3;
+
 fn room_problem(problem: &RoomProblem, room: &RoomReload) -> Result<(String, String)> {
     let (phrase, fix) = match problem {
         RoomProblem::SidebarProtocol => (
@@ -532,6 +535,29 @@ fn room_problem(problem: &RoomProblem, room: &RoomReload) -> Result<(String, Str
         RoomProblem::Options(error) => (
             format!("tmux room options not applied: {error}"),
             "rimz reload".into(),
+        ),
+        RoomProblem::Keys(KeysFailure::Unbound(keys)) => {
+            let mut names = keys
+                .iter()
+                .take(UNBOUND_KEYS_SHOWN)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if let Some(more) = keys
+                .len()
+                .checked_sub(UNBOUND_KEYS_SHOWN)
+                .filter(|n| *n > 0)
+            {
+                names.push_str(&format!(", +{more} more"));
+            }
+            (
+                format!("keys: {} did not apply ({names})", keys.len()),
+                "rimz reload retries".into(),
+            )
+        }
+        RoomProblem::Keys(KeysFailure::Error(error)) => (
+            format!("keys: bind failed: {error}"),
+            "rimz reload retries".into(),
         ),
         RoomProblem::Plugin(error) => (
             format!("presence plugin not upgraded: {error}"),
