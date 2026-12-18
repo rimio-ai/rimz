@@ -2597,17 +2597,11 @@ pub(super) fn render_strip(
         }
         return;
     }
-    let Some(text) = strip_text(state, view, theme) else {
+    let max_w = usize::from(area.width.saturating_sub(1));
+    let Some(text) = strip_text(state, view, theme, max_w) else {
         return;
     };
-    put_truncated(
-        buf,
-        area.x + 1,
-        area.y,
-        usize::from(area.width.saturating_sub(1)),
-        &text,
-        theme.muted(),
-    );
+    put_truncated(buf, area.x + 1, area.y, max_w, &text, theme.muted());
     hits.strip = Some(StripHit {
         rect: area,
         opens_tab: text.starts_with('⇥'),
@@ -2728,7 +2722,12 @@ fn card_strip_text(
     parts.join(" · ")
 }
 
-fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) -> Option<String> {
+fn strip_text(
+    state: &PaletteState,
+    view: &FrameView<'_>,
+    theme: &PaletteTheme,
+    max_w: usize,
+) -> Option<String> {
     if let Some(sp) = view.setting_picker {
         if sp.setting.key == "theme.scheme"
             && let Some(selected) = sp.selected_row()
@@ -2792,24 +2791,38 @@ fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) 
             let run = view
                 .command_parsed
                 .map_or(row.run, |parsed| parsed.effective_run);
-            let pending_chord = (state.is_pending_reload() && row.entry.is_some())
+            let pending_qualifier = (state.is_pending_reload() && row.entry.is_some())
                 .then_some(row.chord.primary.as_deref())
-                .flatten();
+                .flatten()
+                .map(|primary| format!("{primary} after ↻ reload"));
             let after_pending_chord = |then: &str| -> String {
-                match pending_chord {
-                    Some(primary) => format!("{primary} after ↻ reload · {then}"),
+                match &pending_qualifier {
+                    Some(qualifier) => format!("{qualifier} · {then}"),
                     None => then.to_owned(),
                 }
+            };
+            let with_lead = |lead: &str, then: &str| -> String {
+                let Some(qualifier) = &pending_qualifier else {
+                    return format!("{lead} · {then}");
+                };
+                let budget = max_w.saturating_sub(UnicodeWidthStr::width(
+                    format!(" · {qualifier} · …").as_str(),
+                ));
+                let lead = if budget >= 2 {
+                    crate::cli::render::clip_to_width(lead, budget)
+                } else if lead.starts_with('⇥') {
+                    "⇥".to_owned()
+                } else {
+                    return after_pending_chord(then);
+                };
+                format!("{lead} · {}", after_pending_chord(then))
             };
             if row.command_line_mode
                 && let Some(summary) = view
                     .command_form
                     .and_then(|form| form.strip_summary.as_deref())
             {
-                return Some(format!(
-                    "⇥ {summary} · {}",
-                    after_pending_chord(run_kind_strip_then(run))
-                ));
+                return Some(with_lead(&format!("⇥ {summary}"), run_kind_strip_then(run)));
             }
             if let CommandRowKind::Target {
                 action_kind,
@@ -2826,7 +2839,7 @@ fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) 
                         Some(first) => format!("{}{}", first.to_lowercase(), chars.as_str()),
                         None => String::new(),
                     };
-                    return Some(format!("{target_handle} · {lowered}"));
+                    return Some(with_lead(target_handle, &lowered));
                 }
                 if *action_kind == TargetActionKind::Reopen {
                     if let Some(clause) = state
@@ -2850,15 +2863,15 @@ fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) 
                     }
                 }
                 if *action_kind == TargetActionKind::Compact {
-                    return Some(format!(
-                        "{target_handle} · {}",
-                        after_pending_chord("compacts at its next turn boundary")
+                    return Some(with_lead(
+                        target_handle,
+                        "compacts at its next turn boundary",
                     ));
                 }
                 if *action_kind == TargetActionKind::Stop && *resumable {
-                    return Some(format!(
-                        "{target_handle} · {}",
-                        after_pending_chord("closes pane & children; stays resumable")
+                    return Some(with_lead(
+                        target_handle,
+                        "closes pane & children; stays resumable",
                     ));
                 }
                 if entry.continue_launch.is_some() {
@@ -2866,10 +2879,7 @@ fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) 
                         "{target_handle} · resumes closed seats in background tabs"
                     ));
                 }
-                return Some(format!(
-                    "{target_handle} · {}",
-                    after_pending_chord(run_kind_strip_then(run))
-                ));
+                return Some(with_lead(target_handle, run_kind_strip_then(run)));
             }
             let mut text = after_pending_chord(run_kind_strip_then(run));
             if let Some(hist) = &row.history_use {
