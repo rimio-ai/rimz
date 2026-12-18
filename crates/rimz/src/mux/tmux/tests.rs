@@ -992,6 +992,65 @@ esac
 
 #[cfg(unix)]
 #[test]
+fn split_refuses_an_explicit_target_tmux_cannot_find_and_issues_no_split() {
+    use crate::mux::MuxBackend as _;
+    let pane = || crate::PaneId::from_parts(MuxName::Tmux, "%9");
+    let cases = [
+        (
+            crate::mux::SplitTarget::Pane(pane()),
+            Some("target pane `tmux:%9` is absent"),
+        ),
+        (
+            crate::mux::SplitTarget::SessionPane {
+                session_name: "room".into(),
+                pane_id: pane(),
+            },
+            Some("target pane `tmux:%9` is absent"),
+        ),
+        (
+            crate::mux::SplitTarget::Session("room".into()),
+            Some("target session `room` is absent"),
+        ),
+        (crate::mux::SplitTarget::Ambient, None),
+    ];
+    for (target, refusal) in cases {
+        let (temp, shim) = crate::mux::zellij::tests::support::zellij_shim(
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$*" >> "$dir/zellij.log"
+case "$4" in
+  display-message) printf '|\n' ;;
+  split-window) printf '%%8\n' ;;
+esac
+"#,
+        );
+        let mut backend = TmuxBackend::with_socket(temp.path().join("server"));
+        backend.program = Some(shim);
+        let label = format!("{target:?}");
+        let result = backend.split_pane(crate::mux::SplitPaneOptions {
+            target,
+            ..Default::default()
+        });
+        let log = crate::mux::zellij::tests::support::shim_log(&temp);
+        match refusal {
+            Some(reason) => {
+                assert_eq!(
+                    result.as_ref().map_err(crate::mux::MuxErr::reason),
+                    Err(Some(reason)),
+                    "{label}: {result:?}"
+                );
+                assert!(!log.contains("split-window"), "{label}: {log}");
+            }
+            None => {
+                assert!(result.is_ok(), "{label}: {result:?}");
+                assert!(log.contains("split-window"), "{label}: {log}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn companion_append_geometry_timeout_is_before_spawn() {
     let (temp, result) =
         companion_append_with_shim(r#"if [ "$4" = list-panes ]; then exec sleep 3; fi"#);

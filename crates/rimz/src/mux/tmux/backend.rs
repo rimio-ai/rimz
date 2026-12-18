@@ -210,6 +210,20 @@ impl TmuxBackend {
             .trim()
             .split_once('|')
             .unwrap_or((snapshot.trim(), ""));
+        if target.is_empty() {
+            let named = match &opts.target {
+                SplitTarget::Ambient => None,
+                SplitTarget::Pane(pane) | SplitTarget::SessionPane { pane_id: pane, .. } => {
+                    Some(format!("pane `{pane}`"))
+                }
+                SplitTarget::Session(session) => Some(format!("session `{session}`")),
+            };
+            if let Some(named) = named {
+                return Err(CompanionAppendErr::BeforeSpawn(output_error(format!(
+                    "target {named} is absent"
+                ))));
+            }
+        }
         let mut stack = if !mark.is_empty() {
             Some(mark.to_owned())
         } else {

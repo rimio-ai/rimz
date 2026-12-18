@@ -92,6 +92,52 @@ fn split_pane_injects_env_vars() {
 }
 
 #[test]
+fn split_against_a_closed_pane_refuses_and_adds_no_pane() {
+    require_tmux!();
+    let server = TmuxServer::new();
+    server.ensure_with_shell("stale");
+    server.ensure_with_shell("bystander");
+    let closed = server.stdout(&[
+        "split-window",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-t",
+        "stale",
+        "sleep",
+        "60",
+    ]);
+    server.tmux(&["kill-pane", "-t", &closed]);
+    let closed = PaneId::from_parts(MuxName::Tmux, closed);
+    let all_panes = || server.stdout(&["list-panes", "-a", "-F", "#{session_name} #{pane_id}"]);
+    let before = all_panes();
+
+    let err = server
+        .backend
+        .split_pane(SplitPaneOptions {
+            target: SplitTarget::SessionPane {
+                session_name: "stale".to_owned(),
+                pane_id: closed.clone(),
+            },
+            placement: SplitPlacement::Directional(rimz::mux::SplitDirection::Right),
+            ..Default::default()
+        })
+        .expect_err("a split against a closed pane refuses");
+
+    assert_eq!(
+        err.reason(),
+        Some(format!("target pane `{closed}` is absent").as_str()),
+        "{err}"
+    );
+    assert_eq!(
+        all_panes(),
+        before,
+        "the refused split adds no pane anywhere"
+    );
+}
+
+#[test]
 fn floating_panes_are_classified_and_closed_with_their_view() {
     require_tmux!();
     let server = TmuxServer::new();
