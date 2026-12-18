@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use super::SplitClearance;
 use crate::config::LaunchPlacement;
 use crate::harness::ancestry::LaunchFocus;
 use crate::ids::{AgentKind, MuxName, PaneId};
 use crate::mux::{
-    LayoutPanes, MuxBackend, PaneCmd, SidebarPaneOptions, SplitPaneOptions, SplitPlacement,
+    LayoutPanes, MuxBackend, MuxErr, PaneCmd, SidebarPaneOptions, SplitPaneOptions, SplitPlacement,
     SplitTarget, TabOptions, own_pane_id,
 };
 use crate::store::writer::AgentLaunchBatch;
@@ -166,7 +167,8 @@ pub fn execute(
     store: &crate::Store,
     batch: &AgentLaunchBatch,
     request: PlacementRequest,
-    mut on_launched: impl FnMut(),
+    interaction: &mut dyn super::Interaction,
+    mut on_launched: impl FnMut(&mut dyn super::Interaction),
 ) -> Result<()> {
     if request.placement == Placement::SamePane
         && let Some(anchor) = own_pane_id(request.mux)
@@ -190,14 +192,15 @@ pub fn execute(
         Placement::SamePane => errors.same_pane,
     };
     let in_place = request.placement == Placement::SamePane;
+    let session = request.sidebar.session_name.clone();
     let result = prepare(request).and_then(|prepared| match prepared {
         PreparedPlacement::NewTab(options) => backend.open_tab(&options).map_err(Into::into),
         PreparedPlacement::NewPane(options) => {
-            backend.split_pane(options).map(|_| ()).map_err(Into::into)
+            split_new_pane(backend, &mut *interaction, &session, options)
         }
         PreparedPlacement::SamePane { argv, env, cwd } => {
             // A successful exec never returns, so the launch counts as placed here.
-            on_launched();
+            on_launched(&mut *interaction);
             Err(exec_wrapper_in_place(&argv, env, &cwd))
         }
     });
@@ -206,9 +209,60 @@ pub fn execute(
         return Err(err).context(context);
     }
     if !in_place {
-        on_launched();
+        on_launched(interaction);
     }
     Ok(())
+}
+
+fn split_new_pane(
+    backend: &dyn MuxBackend,
+    interaction: &mut dyn super::Interaction,
+    session: &str,
+    options: SplitPaneOptions,
+) -> Result<()> {
+    let clearance = match &options.target {
+        SplitTarget::Pane(pane) => interaction.clear_split(pane),
+        _ => SplitClearance::Unhosted,
+    };
+    match clearance {
+        SplitClearance::Unhosted => backend.split_pane(options).map(|_| ()).map_err(Into::into),
+        SplitClearance::Refused => bail!("the launch host did not clear the way for the split"),
+        SplitClearance::Cleared => {
+            let takes_focus = options.focus;
+            let target = match options.target {
+                SplitTarget::Pane(pane_id) => SplitTarget::SessionPane {
+                    session_name: session.to_owned(),
+                    pane_id,
+                },
+                other => other,
+            };
+            let created = backend
+                .split_pane(SplitPaneOptions {
+                    target,
+                    focus: false,
+                    ..options
+                })
+                .map_err(lead_with_mux_reason)?;
+            if takes_focus
+                && let Some(created) = created
+                && let Err(err) = backend.focus_pane(&created, Some(session))
+            {
+                tracing::debug!(
+                    pane = %created,
+                    error = &err as &dyn std::error::Error,
+                    "could not move the client to the hosted split",
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+fn lead_with_mux_reason(err: MuxErr) -> anyhow::Error {
+    match err.reason().map(str::to_owned) {
+        Some(reason) => anyhow::Error::from(err).context(reason),
+        None => err.into(),
+    }
 }
 
 fn prepare(request: PlacementRequest) -> Result<PreparedPlacement> {
@@ -400,7 +454,14 @@ pub(super) fn execute_run(
             } else {
                 Placement::NewTab
             };
-            execute(backend, store, batch, request, || {})?;
+            execute(
+                backend,
+                store,
+                batch,
+                request,
+                &mut super::Unattended,
+                |_| {},
+            )?;
         }
     }
     if subagent {

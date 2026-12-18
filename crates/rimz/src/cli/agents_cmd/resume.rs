@@ -777,7 +777,8 @@ fn resume_selected(
                 same_pane: "resuming the agent in the current pane",
             },
         },
-        || {
+        &mut crate::cli::launch_interaction::CliInteraction,
+        |_| {
             record_tier_fallback();
             let _ = writeln!(std::io::stdout().lock(), "{receipt}");
             interaction.send_receipt(&channel_receipt);

@@ -280,7 +280,8 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
                 same_pane: "running the agent fork in the current pane",
             },
         },
-        || {
+        &mut crate::cli::launch_interaction::CliInteraction,
+        |_| {
             if rerouted {
                 rimz::harness::assist_log::record_tier_fallbacks(launch_batch.identities());
             }

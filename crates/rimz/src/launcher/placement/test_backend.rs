@@ -10,6 +10,7 @@ pub(super) struct Backend {
     pub(super) tabs: Mutex<Vec<m::TabOptions>>,
     pub(super) listed: Option<Vec<PaneRef>>,
     pub(super) split_ok: bool,
+    pub(super) split_created: Option<PaneId>,
     pub(super) split_error: Mutex<Option<m::MuxErr>>,
     pub(super) splits: Mutex<Vec<m::SplitPaneOptions>>,
     pub(super) tab_error: Mutex<Option<m::MuxErr>>,
@@ -17,6 +18,8 @@ pub(super) struct Backend {
     pub(super) append_outcomes:
         Mutex<std::collections::VecDeque<Result<m::CompanionPaneAppend, m::CompanionAppendErr>>>,
     pub(super) captures: Mutex<Vec<(Option<u16>, bool)>>,
+    pub(super) focuses: Mutex<Vec<(PaneId, Option<String>)>>,
+    pub(super) focus_error: Mutex<Option<m::MuxErr>>,
     pub(super) on_open: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
@@ -54,7 +57,7 @@ impl m::MuxBackend for Backend {
             if let Some(on_open) = &self.on_open {
                 on_open();
             }
-            return Ok(None);
+            return Ok(self.split_created.clone());
         }
         Err(self
             .split_error
@@ -124,8 +127,12 @@ impl m::MuxBackend for Backend {
             .pop_front()
             .expect("scripted append")
     }
-    fn focus_pane(&self, _pane: &PaneId, _session: Option<&str>) -> m::Result<()> {
-        panic!("unexpected focus_pane")
+    fn focus_pane(&self, pane: &PaneId, session: Option<&str>) -> m::Result<()> {
+        self.focuses
+            .lock()
+            .unwrap()
+            .push((pane.clone(), session.map(str::to_owned)));
+        self.focus_error.lock().unwrap().take().map_or(Ok(()), Err)
     }
     fn toggle_fullscreen(&self, _pane: &PaneId, _session: Option<&str>) -> m::Result<()> {
         panic!("unexpected toggle_fullscreen")

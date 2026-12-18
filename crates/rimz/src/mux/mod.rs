@@ -210,6 +210,17 @@ pub enum MuxErr {
 
 pub type Result<T> = std::result::Result<T, MuxErr>;
 
+impl MuxErr {
+    pub fn reason(&self) -> Option<&str> {
+        let reason = match self {
+            Self::Command { stderr, .. } => stderr,
+            Self::Output { reason, .. } => reason,
+            _ => return None,
+        };
+        Some(reason.trim()).filter(|reason| !reason.is_empty())
+    }
+}
+
 fn args_summary(args: &str) -> String {
     let mut tokens = args.split_whitespace();
     let total = tokens.clone().count();

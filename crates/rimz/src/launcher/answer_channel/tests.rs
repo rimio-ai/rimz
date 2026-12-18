@@ -115,6 +115,70 @@ fn pair_round_trips_receipts() {
 }
 
 #[test]
+fn placing_round_trips_on_the_wire_and_stays_distinct_from_other_messages() {
+    let pane = crate::ids::PaneId::parse("zellij:terminal_3").unwrap();
+    let placing = ChildMessage::Placing { pane: pane.clone() };
+    let line = serde_json::to_string(&placing).unwrap();
+    assert_eq!(line, r#"{"placing":"zellij:terminal_3"}"#);
+    assert_eq!(
+        serde_json::from_str::<ChildMessage>(&line).unwrap(),
+        placing
+    );
+    assert!(serde_json::from_str::<LaunchAsk>(&line).is_err());
+    assert!(serde_json::from_str::<LaunchRefusal>(&line).is_err());
+    assert!(serde_json::from_str::<LaunchReceipt>(&line).is_err());
+
+    let others = [
+        ChildMessage::Ask(LaunchAsk::UnmanagedCheckout {
+            text: "enter?".to_owned(),
+            name: "review".to_owned(),
+            path: "/tmp/review".to_owned(),
+        }),
+        ChildMessage::Refused(LaunchRefusal::WorkInProgress {
+            name: "spike".to_owned(),
+            facts: vec!["1 uncommitted file; not landed".to_owned()],
+            existing: Vec::new(),
+            resume: None,
+        }),
+        ChildMessage::Receipt(LaunchReceipt::AlreadyLive { agent_id: None }),
+    ];
+    for message in others {
+        let line = serde_json::to_string(&message).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ChildMessage>(&line).unwrap(),
+            message
+        );
+    }
+}
+
+#[test]
+fn channel_interaction_clear_split_sends_placing_and_follows_the_reply() {
+    let pane = crate::ids::PaneId::parse("tmux:%4").unwrap();
+    let (mut host, channel) = pair().unwrap();
+    let mut interaction = ChannelInteraction::new(channel, RecordedNotices(Vec::new()));
+    let asked = pane.clone();
+    let worker = std::thread::spawn(move || {
+        let cleared = interaction.clear_split(&asked);
+        let refused = interaction.clear_split(&asked);
+        (cleared, refused, interaction.notices.0)
+    });
+    assert_eq!(
+        wait_recv(&mut host),
+        RecvStatus::Message(ChildMessage::Placing { pane: pane.clone() })
+    );
+    host.send_answer(true).unwrap();
+    assert_eq!(
+        wait_recv(&mut host),
+        RecvStatus::Message(ChildMessage::Placing { pane })
+    );
+    host.send_answer(false).unwrap();
+    let (cleared, refused, notices) = worker.join().unwrap();
+    assert_eq!(cleared, SplitClearance::Cleared);
+    assert_eq!(refused, SplitClearance::Refused);
+    assert!(notices.is_empty());
+}
+
+#[test]
 fn host_try_recv_yields_buffered_lines_before_closed_and_handles_partial_writes() {
     let mut command = Command::new("true");
     let pending = AnswerHost::attach(&mut command).unwrap();
@@ -181,14 +245,20 @@ fn ask_returns_false_on_eof_host_drop_and_garbage_reply() {
         path: "/tmp/review".to_owned(),
     };
 
+    let pane = crate::ids::PaneId::parse("zellij:terminal_3").unwrap();
+
     let (host, mut channel) = pair().unwrap();
     drop(host);
     assert!(!channel.ask(&ask));
+    let (host, channel) = pair().unwrap();
+    drop(host);
+    let mut interaction = ChannelInteraction::new(channel, RecordedNotices(Vec::new()));
+    assert_eq!(interaction.clear_split(&pane), SplitClearance::Refused);
 
-    for reply in [None, Some("not-json\n"), Some("{}\n")] {
+    let replying = |reply: Option<&'static str>| {
         let (mut peer, child) = UnixStream::pair().unwrap();
         let raw = child.into_raw_fd().to_string();
-        let mut channel = AnswerChannel::adopt_from_raw(Some(&raw))
+        let channel = AnswerChannel::adopt_from_raw(Some(&raw))
             .expect("connected unix stream socketpair must adopt");
         let peer_thread = std::thread::spawn(move || {
             let mut buf = [0u8; 512];
@@ -204,7 +274,26 @@ fn ask_returns_false_on_eof_host_drop_and_garbage_reply() {
                 }
             }
         });
+        (channel, peer_thread)
+    };
+    for reply in [None, Some("not-json\n"), Some("{}\n")] {
+        let (mut channel, peer_thread) = replying(reply);
         assert!(!channel.ask(&ask));
+        peer_thread.join().unwrap();
+    }
+    for reply in [
+        None,
+        Some("{\"answer\":false}\n"),
+        Some("not-json\n"),
+        Some("{}\n"),
+    ] {
+        let (channel, peer_thread) = replying(reply);
+        let mut interaction = ChannelInteraction::new(channel, RecordedNotices(Vec::new()));
+        assert_eq!(
+            interaction.clear_split(&pane),
+            SplitClearance::Refused,
+            "{reply:?}"
+        );
         peer_thread.join().unwrap();
     }
 }

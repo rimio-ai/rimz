@@ -2093,6 +2093,9 @@ impl ActiveChild {
                 RecvStatus::Message(ChildMessage::Receipt(receipt)) => {
                     self.pending_receipt = Some(receipt);
                 }
+                RecvStatus::Message(ChildMessage::Placing { .. }) => {
+                    let _ = host.send_answer(false);
+                }
                 RecvStatus::Pending | RecvStatus::Closed => return None,
             }
         }

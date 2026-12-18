@@ -627,7 +627,7 @@ fn open_fresh(
     let is_retry = leader
         .as_ref()
         .is_some_and(|leader| leader.retry_of.is_some());
-    let record_opened = || {
+    let mut record_opened = || {
         crate::harness::assist_log::record_tier_fallbacks(batch.identities());
         if !is_retry {
             crate::harness::assist_log::record_middleware_changes(batch.identities());
@@ -647,7 +647,9 @@ fn open_fresh(
             record_opened,
         )
     } else {
-        placement::execute(backend, store, &batch, placement, record_opened)
+        placement::execute(backend, store, &batch, placement, interaction, |_| {
+            record_opened()
+        })
     };
     opened.inspect_err(|error| {
         fail_peer();

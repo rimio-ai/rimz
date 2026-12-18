@@ -416,10 +416,21 @@ fn fallback_shell_path(path: &Path, home: Option<&Path>) -> String {
     shell_command([path.to_string_lossy().as_ref()])
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitClearance {
+    Unhosted,
+    Cleared,
+    Refused,
+}
+
 pub trait Interaction {
     fn cross_repo(&mut self, workspace: &crate::ResolvedWorkspace) -> anyhow::Result<bool>;
     fn unmanaged_checkout(&mut self, name: &str, cwd: &std::path::Path) -> anyhow::Result<bool>;
     fn notice(&mut self, notice: Notice<'_>) -> anyhow::Result<()>;
+    fn clear_split(&mut self, pane: &crate::ids::PaneId) -> SplitClearance {
+        let _ = pane;
+        SplitClearance::Unhosted
+    }
 }
 
 /// Unattended launch refusal that needs a person to confirm in a terminal.
@@ -2810,7 +2821,8 @@ fn launch_resume_layout(
             focus,
             errors: LAUNCH_PLACEMENT_ERRORS,
         },
-        || {
+        interaction,
+        |interaction| {
             if let Err(err) = crate::harness::rebirth::settle_refilled_seats(
                 store,
                 &workspace.session_name,

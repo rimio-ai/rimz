@@ -112,6 +112,13 @@ impl Interaction for LaunchInteraction {
         }
     }
 
+    fn clear_split(&mut self, pane: &rimz::ids::PaneId) -> launcher::SplitClearance {
+        match &mut self.inner {
+            LaunchInteractionInner::Terminal(inner) => inner.clear_split(pane),
+            LaunchInteractionInner::Channel(inner) => inner.clear_split(pane),
+        }
+    }
+
     fn notice(&mut self, notice: Notice<'_>) -> Result<()> {
         let receipt = match &notice {
             Notice::ResumeReceipt {
