@@ -1,7 +1,7 @@
 use super::*;
 use rimz::ids::MuxName;
 use rimz::mux::room_settings::{AppliesWhen, PendingSetting, PendingSettings};
-use rimz::reload::{MachineReload, ReloadOutcome, RoomReload};
+use rimz::reload::{KeysFailure, MachineReload, ReloadOutcome, RoomReload};
 use serde_json::json;
 
 fn room(name: &str, path: &str) -> RoomReload {
@@ -14,6 +14,7 @@ fn room(name: &str, path: &str) -> RoomReload {
         current_sidebars: 2,
         record_error: None,
         options_error: None,
+        keys_failure: None,
         plugin_error: None,
         claude_restarts: false,
         pending: PendingSettings::Tracked(vec![]),
@@ -223,6 +224,37 @@ room_case!(
     "tmux room options not applied: refused",
     "rimz reload",
     |r| r.options_error = Some("refused".into())
+);
+room_case!(
+    unbound_keys_name_each_chord_and_retry,
+    "keys: 2 did not apply (Alt+?, Ctrl+b N)",
+    "rimz reload retries",
+    |r| r.keys_failure = Some(KeysFailure::Unbound(vec![
+        "Alt+?".into(),
+        "Ctrl+b N".into()
+    ]))
+);
+room_case!(
+    many_unbound_keys_name_the_first_three_and_count_the_rest,
+    "keys: 5 did not apply (Alt+j, Alt+k, set-option -g prefix None, +2 more)",
+    "rimz reload retries",
+    |r| r.keys_failure = Some(KeysFailure::Unbound(
+        [
+            "Alt+j",
+            "Alt+k",
+            "set-option -g prefix None",
+            "Alt+n",
+            "Alt+p X"
+        ]
+        .map(String::from)
+        .to_vec()
+    ))
+);
+room_case!(
+    failed_keys_bind_names_the_error_and_retry,
+    "keys: bind failed: no server running",
+    "rimz reload retries",
+    |r| r.keys_failure = Some(KeysFailure::Error("no server running".into()))
 );
 room_case!(
     plugin_failure_names_doctor,

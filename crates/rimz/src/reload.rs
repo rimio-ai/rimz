@@ -47,7 +47,9 @@ use crate::wakeup::heartbeat::{
 use crate::workspace::{self, KnownWorkspace, record};
 
 mod report;
-pub use report::{MachineProblem, MachineReload, ReloadReport, RoomProblem, RoomReload, RoomState};
+pub use report::{
+    KeysFailure, MachineProblem, MachineReload, ReloadReport, RoomProblem, RoomReload, RoomState,
+};
 
 /// Immutable executable generation shared by every long-lived process in a room.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -659,6 +661,7 @@ fn room_result(target: &LiveTarget) -> RoomReload {
         current_sidebars: 0,
         record_error: None,
         options_error: None,
+        keys_failure: None,
         plugin_error: None,
         claude_restarts: false,
         pending: crate::mux::room_settings::PendingSettings::Tracked(Vec::new()),
@@ -791,11 +794,11 @@ fn upgrade_live(
             staged.path.clone()
         }
     };
-    if *mux == MuxName::Tmux
-        && let Err(err) =
+    if *mux == MuxName::Tmux {
+        room.record_keys(
             crate::mux::register_room_keys(backend.as_ref(), runtime, machine_config, &room_bin)
-    {
-        tracing::debug!(error = %err, "registering room keymap failed");
+                .map_err(|err| err.to_string()),
+        );
     }
     let before_signal = session_heartbeats(runtime, *mux, &ws.session_name);
 

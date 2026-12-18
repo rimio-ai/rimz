@@ -620,13 +620,17 @@ impl RoomContext {
     }
 
     fn register_room_keys(&self) {
-        if let Err(err) = crate::mux::register_room_keys(
+        match crate::mux::register_room_keys(
             self.backend.as_ref(),
             &self.runtime,
             &self.machine_config,
             &crate::proc::rimz_exe(),
         ) {
-            tracing::debug!(error = %err, "registering room keymap failed");
+            Ok(bind) if !bind.is_complete() => {
+                tracing::debug!(failed = ?bind.failed, "room keymap bound incompletely");
+            }
+            Ok(_) => {}
+            Err(err) => tracing::debug!(error = %err, "registering room keymap failed"),
         }
     }
 

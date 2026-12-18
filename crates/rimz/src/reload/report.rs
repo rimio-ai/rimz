@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::ids::MuxName;
+use crate::mux::KeymapBind;
 use crate::mux::room_settings::PendingSettings;
 
 use super::ReloadOutcome;
@@ -43,6 +44,7 @@ pub struct RoomReload {
     pub record_error: Option<String>,
     /// Failure returned while applying tmux room options.
     pub options_error: Option<String>,
+    pub keys_failure: Option<KeysFailure>,
     /// Failure returned while converging the Zellij presence plugin.
     pub plugin_error: Option<String>,
     /// An enabled Claude host was live before a different build was recorded.
@@ -76,6 +78,7 @@ pub enum RoomProblem {
     Drainer,
     Record(String),
     Options(String),
+    Keys(KeysFailure),
     Plugin(String),
     RepairFailed,
     RepairDeferred,
@@ -83,6 +86,12 @@ pub enum RoomProblem {
     RepairBusy,
     DaemonReopen,
     PresenceSilent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeysFailure {
+    Unbound(Vec<String>),
+    Error(String),
 }
 
 /// A machine-wide reload problem requiring user action.
@@ -132,6 +141,14 @@ impl RoomReload {
         let silent = heartbeats.is_empty();
         self.outcome.sidebar_foreign_protocol = usize::from(silent && foreign_protocol);
         self.outcome.sidebar_silent = usize::from(silent && !foreign_protocol);
+    }
+
+    pub(super) fn record_keys(&mut self, bind: Result<KeymapBind, String>) {
+        self.keys_failure = match bind {
+            Ok(bind) if bind.is_complete() => None,
+            Ok(bind) => Some(KeysFailure::Unbound(bind.failed)),
+            Err(error) => Some(KeysFailure::Error(error)),
+        };
     }
 
     pub(super) fn record_repair(
@@ -195,6 +212,9 @@ impl RoomReload {
         }
         if let Some(error) = &self.options_error {
             problems.push(RoomProblem::Options(error.clone()));
+        }
+        if let Some(failure) = &self.keys_failure {
+            problems.push(RoomProblem::Keys(failure.clone()));
         }
         if let Some(error) = &self.plugin_error {
             problems.push(RoomProblem::Plugin(error.clone()));
@@ -384,11 +404,50 @@ mod tests {
             current_sidebars: 1,
             record_error: None,
             options_error: None,
+            keys_failure: None,
             plugin_error: None,
             claude_restarts: false,
             pending: PendingSettings::Tracked(vec![]),
             repair: None,
         }
+    }
+
+    #[test]
+    fn a_tmux_keys_bind_that_did_not_complete_needs_you() {
+        let unbound = || vec!["Alt+?".to_owned(), "Ctrl+b N".to_owned()];
+        let actual = [
+            Ok(KeymapBind::default()),
+            Ok(KeymapBind { failed: unbound() }),
+            Err("no server running".to_owned()),
+        ]
+        .map(|bind| {
+            let mut room = room();
+            room.record_upgrade(&Default::default(), &[heartbeat("new", 1)], "new", false);
+            room.record_keys(bind);
+            let report = ReloadReport {
+                rooms: vec![room.clone()],
+                ..Default::default()
+            };
+            (room.problems(), room.state(), report.needs_attention())
+        });
+        assert_eq!(
+            actual,
+            [
+                (vec![], RoomState::Healthy, 0),
+                (
+                    vec![RoomProblem::Keys(KeysFailure::Unbound(unbound()))],
+                    RoomState::NeedsYou,
+                    1
+                ),
+                (
+                    vec![RoomProblem::Keys(KeysFailure::Error(
+                        "no server running".to_owned()
+                    ))],
+                    RoomState::NeedsYou,
+                    1
+                ),
+            ]
+        );
     }
 
     #[test]

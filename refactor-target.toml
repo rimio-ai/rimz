@@ -335,7 +335,7 @@ surface-budget = 184
 
 [[module]]
 path = "crates/rimz/src/reload.rs"
-surface-budget = 29
+surface-budget = 30
 
 [[module]]
 path = "crates/rimz/src/remote"
