@@ -471,6 +471,17 @@ fn pane_env_key(mux: MuxName) -> &'static str {
     }
 }
 
+pub fn pane_env_pair(pane: &PaneId) -> Option<(&'static str, String)> {
+    let value = match pane.mux() {
+        MuxName::Zellij => crate::mux::zellij::pane_topology::ZellijPaneId::try_from(pane)
+            .ok()?
+            .terminal_id()?
+            .to_string(),
+        MuxName::Tmux => pane.raw().to_owned(),
+    };
+    Some((pane_env_key(pane.mux()), value))
+}
+
 fn pane_id_from_env(
     mux: MuxName,
     mut lookup: impl FnMut(&str) -> Option<String>,
@@ -1098,6 +1109,14 @@ pub trait MuxBackend: Send + Sync {
     fn close_view_floating_panes(&self, session: &str, anchor: &PaneId) -> Result<Vec<PaneId>> {
         let _ = (session, anchor);
         Ok(Vec::new())
+    }
+    fn clear_way_for_split(&self, session: &str, pane: &PaneId) -> Result<()> {
+        let _ = (session, pane);
+        Ok(())
+    }
+    fn reveal_pane(&self, session: &str, pane: &PaneId) -> Result<()> {
+        let _ = (session, pane);
+        Ok(())
     }
     fn ensure_presence_plugin(&self, _opts: &PresencePluginOptions) -> Result<()> {
         Ok(())
