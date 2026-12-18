@@ -44460,6 +44460,100 @@ fn pending_keys_details_and_commands_q2_narrow_strip() {
         target.starts_with(" @") && target.contains(" · Alt+x after ↻ reload · "),
         "a target row reads @<target> · <chord> after ↻ reload · <then>: {target:?}"
     );
+
+    let long = "@release-captain-for-the-quarterly-migration";
+    let mut stop_cards = vec![
+        actions_test_card("card-long", 7, long, "root", CardPlace::Unknown, None),
+        actions_test_card(
+            "card-warn",
+            8,
+            "@warm-camp",
+            "root",
+            CardPlace::Unknown,
+            None,
+        ),
+    ];
+    stop_cards[1].resumable = false;
+    let stop_km = parse_test_room_keymap(&format!(
+        "[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n[keys.bind.normal]\n'Alt+x' = {{ run = 'rimz agents stop {long}#root' }}\n'Alt+w' = {{ run = 'rimz agents stop @warm-camp#root' }}\n"
+    ));
+    let stop_strip = |opener: u32| -> String {
+        let mut state = PaletteState::new(Mode::Commands, Some(pane(opener)), "rimz-7552");
+        state.refresh(stop_cards.clone(), true);
+        state.with_settings(
+            QUICK_SETTINGS
+                .iter()
+                .map(|s| (s, CurrentValue::Unset))
+                .collect(),
+        );
+        state.with_command_keymap(stop_km.clone());
+        state.with_keys_data(super::keys::KeysData::new(
+            stop_km.clone(),
+            rimz::config::keys::sidebar::SidebarKeymap::default(),
+            Vec::new(),
+        ));
+        state.with_command_history(Vec::new());
+        state.with_room_keys_record(Some(make_test_room_keys_record(&rimz_km, None)));
+        state.selected = state
+            .entries()
+            .iter()
+            .position(|entry| entry.label == "agents stop")
+            .expect("agents stop row");
+        narrow_strip(&mut state)
+    };
+    assert_eq!(
+        [stop_strip(7), stop_strip(8)],
+        [
+            " @release-captain-for-the-quarte… · Alt+x after ↻ reload · …".to_owned(),
+            " @warm-camp · Alt+w after ↻ reload · no saved conversation:…".to_owned(),
+        ],
+        "a long handle shortens before the qualifier does, and a warned target row keeps it"
+    );
+
+    let long_km = parse_test_room_keymap(
+        "[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n[keys.bind.normal]\n'Alt+J' = 'none'\n[keys.bind.prefix]\n'Alt+n' = 'worktree.next'\n'Alt+x' = { run = 'rimz agents stop @warm-camp#root' }\n",
+    );
+    let long_chord_strip = |typed: &str, width: u16| -> String {
+        let mut state = PaletteState::new(Mode::Commands, Some(pane(8)), "rimz-7552");
+        state.refresh(stop_cards.clone(), true);
+        state.with_settings(
+            QUICK_SETTINGS
+                .iter()
+                .map(|s| (s, CurrentValue::Unset))
+                .collect(),
+        );
+        state.with_command_keymap(long_km.clone());
+        state.with_keys_data(super::keys::KeysData::new(
+            long_km.clone(),
+            rimz::config::keys::sidebar::SidebarKeymap::default(),
+            Vec::new(),
+        ));
+        state.with_command_history(Vec::new());
+        state.with_room_keys_record(Some(make_test_room_keys_record(&rimz_km, None)));
+        for ch in typed.chars() {
+            state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+        }
+        let buffer = render_state_buffer(&mut state, width, 16);
+        (0..width)
+            .map(|x| buffer[(x, 14)].symbol())
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    };
+    for width in 32..=37 {
+        let typed = long_chord_strip("sidebar walk next --worktree", width);
+        assert!(
+            typed.starts_with(" ⇥") && typed.contains(" after ↻ reload"),
+            "at {width} columns a typed form keeps its ⇥ and the qualifier: {typed:?}"
+        );
+        let target = long_chord_strip("agents stop", width);
+        assert!(
+            !target.starts_with(" ·")
+                && !target.starts_with(" …")
+                && target.contains(" after ↻ reload"),
+            "at {width} columns a target row too narrow for its handle drops it whole: {target:?}"
+        );
+    }
 }
 
 #[test]
