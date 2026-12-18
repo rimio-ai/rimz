@@ -25,7 +25,7 @@ use super::command_form::{
     ParsedCommandLine,
 };
 use super::commands::{CommandRowKind, destructive_verb};
-use super::keys::{FAILED_RELOAD_TAIL, KeyRowKind, PrefixHint, RESOLVER_MORE_TAIL};
+use super::keys::{KeyRowKind, NOT_TAKEN_TAIL, PrefixHint, RESOLVER_MORE_TAIL};
 use super::launch::ContinueSeatOutcome;
 use super::model::{
     Entry, InputMode, LaunchAskState, ListMessage, NewRowRef, NoticeTone, PaletteState,
@@ -588,8 +588,8 @@ pub(super) fn render(
             NoticeFit::ShortFallback(short)
         } else if notice.tone == NoticeTone::Warn && notice.text.ends_with(PREVIEW_FAILED_TAIL) {
             NoticeFit::KeepTail(PREVIEW_FAILED_TAIL)
-        } else if notice.tone == NoticeTone::Warn && notice.text.ends_with(FAILED_RELOAD_TAIL) {
-            NoticeFit::KeepTail(FAILED_RELOAD_TAIL)
+        } else if notice.tone == NoticeTone::Warn && notice.text.ends_with(NOT_TAKEN_TAIL) {
+            NoticeFit::KeepTail(NOT_TAKEN_TAIL)
         } else if notice.tone == NoticeTone::Warn
             && let Some(pos) = notice
                 .text

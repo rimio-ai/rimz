@@ -29,9 +29,9 @@ use crate::cli::palette::launch::{
     ContinuePlan, ContinueSeatOutcome, PendingLaunch, SeatOutcomeKind, root_checkout_name,
 };
 use crate::cli::palette::model::{
-    Candidate, ClosedMute, ClosedRow, ContinueOutcomeState, Entry, LaunchFailure, PaletteState,
-    PendingKeysState, RoomGroup, RowAgeClock, RowStatusHead, SelectedNewRow, format_closed_age,
-    format_closed_details_ago, format_details_ago, format_row_age,
+    Candidate, ClosedMute, ClosedRow, ContinueOutcomeState, Entry, KeysAttempt, LaunchFailure,
+    PaletteState, PendingKeysState, RoomGroup, RowAgeClock, RowStatusHead, SelectedNewRow,
+    format_closed_age, format_closed_details_ago, format_details_ago, format_row_age,
 };
 use crate::cli::palette::mouse::{FormRowHit, FormRowTarget, FrameHits, StripHit};
 use crate::cli::palette::new_draft::{
@@ -1549,7 +1549,7 @@ fn render_setting_details(
 fn render_reload_details(
     buf: &mut Buffer,
     cur: &mut PaneCursor,
-    pending: &PendingKeysState,
+    state: &PaletteState,
     theme: &PaletteTheme,
 ) {
     cur.title(buf, "reload", None, theme);
@@ -1563,16 +1563,24 @@ fn render_reload_details(
     if let PendingKeysState::RecordMismatch {
         room_label,
         saved_label,
+        attempt,
         ..
-    } = pending
+    } = state.pending_keys_state()
     {
-        cur.kv_wrapped(buf, false, "room", room_label, theme.body(), theme);
+        cur.kv_wrapped(buf, false, "room", &room_label, theme.body(), theme);
         let saved_display = if room_label == saved_label {
             format!("{saved_label} (keys differ)")
         } else {
-            saved_label.clone()
+            saved_label
         };
         cur.kv_wrapped(buf, false, "saved", &saved_display, theme.body(), theme);
+        if let KeysAttempt::NotTaken {
+            tried_at: Some(tried_at),
+        } = attempt
+        {
+            let tried = format!("{}, not taken", format_details_ago(tried_at, state.now()));
+            cur.kv_wrapped(buf, false, "tried", &tried, theme.body(), theme);
+        }
     }
     cur.kv_wrapped(
         buf,
@@ -1598,7 +1606,7 @@ fn render_keys_details(
         return;
     };
     if matches!(row.kind, KeyRowKind::ReloadRow) {
-        render_reload_details(buf, cur, &state.pending_keys_state(), theme);
+        render_reload_details(buf, cur, state, theme);
         return;
     }
     if matches!(row.kind, KeyRowKind::NativeRoomStyle) {
@@ -1791,7 +1799,7 @@ fn render_command_details(
         return;
     }
     if matches!(row.kind, CommandRowKind::Reload) {
-        render_reload_details(buf, cur, &state.pending_keys_state(), theme);
+        render_reload_details(buf, cur, state, theme);
         return;
     }
 

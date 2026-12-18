@@ -24,9 +24,9 @@ use crate::cli::catalog::{
 
 pub(super) const PENDING_RELOAD_NOTICE: &str =
     "this room still has the old keys: ↻ reload applies these";
-pub(super) const FAILED_RELOAD_TAIL: &str = " · rimz doctor";
-pub(super) const FAILED_RELOAD_NOTICE: &str =
-    "reload ran, but this room still has the old keys · rimz doctor";
+pub(super) const TAKING_KEYS_NOTICE: &str = "↻ this room is taking the new keys…";
+pub(super) const NOT_TAKEN_TAIL: &str = " · ↻ reload retries";
+pub(super) const NOT_TAKEN_NOTICE: &str = "this room did not take the new keys";
 pub(super) const RESOLVER_MORE_TAIL: &str = " more: rimz keys";
 
 const TMUX_PREFIX_REPLACES: &[(&str, &str)] =

@@ -278,8 +278,13 @@ impl ClosedLoader {
 
 enum AppliedKeysLoader {
     Idle,
-    Pending(mpsc::Receiver<Option<RoomKeysRecord>>),
-    Done,
+    Pending {
+        rx: mpsc::Receiver<Option<RoomKeysRecord>>,
+        read_at: Timestamp,
+    },
+    Done {
+        read_at: Timestamp,
+    },
 }
 
 impl AppliedKeysLoader {
@@ -288,22 +293,32 @@ impl AppliedKeysLoader {
     }
 
     fn is_pending(&self) -> bool {
-        matches!(self, Self::Pending(_))
+        matches!(self, Self::Pending { .. })
     }
 
-    fn start_with(&mut self, work: impl FnOnce() -> Option<RoomKeysRecord> + Send + 'static) {
-        if !matches!(self, Self::Idle) {
-            return;
+    fn start_with(
+        &mut self,
+        state: &PaletteState,
+        work: impl FnOnce() -> Option<RoomKeysRecord> + Send + 'static,
+    ) {
+        if matches!(self, Self::Idle) {
+            *self = Self::spawn(work, state.now());
         }
+    }
+
+    fn spawn(
+        work: impl FnOnce() -> Option<RoomKeysRecord> + Send + 'static,
+        read_at: Timestamp,
+    ) -> Self {
         let (tx, rx) = mpsc::sync_channel(1);
-        *self = match std::thread::Builder::new()
+        match std::thread::Builder::new()
             .name("palette-applied-keys".into())
             .spawn(move || {
                 let _ = tx.send(work());
             }) {
-            Ok(_) => Self::Pending(rx),
-            Err(_) => Self::Done,
-        };
+            Ok(_) => Self::Pending { rx, read_at },
+            Err(_) => Self::Done { read_at },
+        }
     }
 
     fn read_now(
@@ -314,25 +329,42 @@ impl AppliedKeysLoader {
         if !matches!(self, Self::Idle) {
             return false;
         }
-        *self = Self::Done;
-        state.apply_room_keys_record(read())
+        let read_at = state.now();
+        *self = Self::Done { read_at };
+        state.apply_room_keys_record(read(), read_at)
+    }
+
+    fn reread_if_due<R>(&mut self, state: &PaletteState, read: impl FnOnce() -> R)
+    where
+        R: FnOnce() -> Option<RoomKeysRecord> + Send + 'static,
+    {
+        let Self::Done { read_at } = *self else {
+            return;
+        };
+        if state.room_keys_reread_in(read_at, state.now()) == Some(Duration::ZERO) {
+            *self = Self::spawn(read(), state.now());
+        }
+    }
+
+    fn reread_deadline(&self, state: &PaletteState, now: Timestamp) -> Option<Duration> {
+        let Self::Done { read_at } = *self else {
+            return None;
+        };
+        state.room_keys_reread_in(read_at, now)
     }
 
     fn poll(&mut self, state: &mut PaletteState) -> bool {
-        let Self::Pending(rx) = self else {
+        let Self::Pending { rx, read_at } = self else {
             return false;
         };
-        match rx.try_recv() {
-            Ok(record) => {
-                *self = Self::Done;
-                state.apply_room_keys_record(record)
-            }
-            Err(TryRecvError::Empty) => false,
-            Err(TryRecvError::Disconnected) => {
-                *self = Self::Done;
-                false
-            }
-        }
+        let read_at = *read_at;
+        let record = match rx.try_recv() {
+            Ok(record) => Some(record),
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => None,
+        };
+        *self = Self::Done { read_at };
+        record.is_some_and(|record| state.apply_room_keys_record(record, read_at))
     }
 }
 
@@ -1191,7 +1223,7 @@ impl LoopDriver {
         if state.mode() == Mode::Keys {
             self.mark_dirty(loader.read_now(state, read));
         } else if self.first_frame_drawn {
-            loader.start_with(read);
+            loader.start_with(state, read);
         }
     }
 
@@ -1549,6 +1581,7 @@ fn run_terminal(
         }
         driver.mark_dirty(state.tick_preview_resolving(now));
         driver.mark_dirty(state.tick_ages(Timestamp::now()));
+        applied_keys_loader.reread_if_due(&state, read_applied_keys);
         match state.tick_revalidation(now) {
             RevalidationTick::Idle | RevalidationTick::Waiting => {}
             RevalidationTick::Redraw => driver.mark_dirty(true),
@@ -1696,6 +1729,12 @@ fn run_terminal(
             timeout = timeout.min(wait);
         }
         if let Some(wait) = state.continue_focus_deadline(poll_now) {
+            timeout = timeout.min(wait);
+        }
+        if let Some(wait) = applied_keys_loader.reread_deadline(&state, Timestamp::now()) {
+            timeout = timeout.min(wait);
+        }
+        if let Some(wait) = state.room_keys_lapse_deadline(Timestamp::now()) {
             timeout = timeout.min(wait);
         }
         if !state.is_launching() {
