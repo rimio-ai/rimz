@@ -1214,6 +1214,21 @@ impl LoopDriver {
         }
     }
 
+    fn load_keys_before_draw(
+        &mut self,
+        state: &mut PaletteState,
+        loader: &mut AppliedKeysLoader,
+        read: impl FnOnce() -> Option<RoomKeysRecord> + Send + 'static,
+    ) {
+        if state.take_room_keys_reload_needed() {
+            *loader = AppliedKeysLoader::new();
+        }
+        if state.mode() == Mode::Keys {
+            self.mark_dirty(state.ensure_keys_loaded());
+            self.load_applied_keys(state, loader, read);
+        }
+    }
+
     fn load_applied_keys(
         &mut self,
         state: &mut PaletteState,
@@ -1520,19 +1535,13 @@ fn run_terminal(
         if state.mode() == Mode::Commands {
             driver.mark_dirty(state.ensure_commands_loaded(Timestamp::now()));
         }
-        if state.mode() == Mode::Keys {
-            driver.mark_dirty(state.ensure_keys_loaded());
-            driver.load_applied_keys(&mut state, &mut applied_keys_loader, read_applied_keys());
-        }
+        driver.load_keys_before_draw(&mut state, &mut applied_keys_loader, read_applied_keys());
         if state.take_theme_reload_needed() {
             saved_theme_config = ThemeConfig::load_lenient();
             saved_theme =
                 resolve_palette_theme(&saved_theme_config, no_color, &mut detected_truecolor);
             preview_theme_cache = None;
             driver.mark_dirty(true);
-        }
-        if state.take_room_keys_reload_needed() {
-            applied_keys_loader = AppliedKeysLoader::new();
         }
         if let Some((req_id, completer)) = state.take_pending_command_completer() {
             command_completer_loader.request(req_id, completer);
