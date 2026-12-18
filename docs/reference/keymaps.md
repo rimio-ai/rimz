@@ -19,7 +19,7 @@ The in-pane `[keys.sidebar]` keys are separate and stay the same under every key
 
 ## Keys
 
-A key is one ASCII graphic character or one of `Left`, `Right`, `Up`, `Down`, optionally modified with one `Alt+` or `Ctrl+` (`meta`/`m` and `control`/`c` are aliases, and `-` may replace `+`), or a bare `Esc` or `Enter`. Case matters. Arrows display as written (`Alt+Left`).
+A key is one ASCII graphic character or one of `Left`, `Right`, `Up`, `Down`, optionally modified with one `Alt+` or `Ctrl+` (`meta`/`m` and `control`/`c` are aliases, and `-` may replace `+`), or a bare `Esc` or `Enter`. Case matters, except under `Ctrl`, where `Ctrl+B` means `Ctrl+b` since a terminal sends both as one byte. Arrows display as written (`Alt+Left`).
 
 - Every normal-mode key needs a modifier, so a bare `Left` in `[keys.bind.normal]` is refused.
 - The prefix is `Alt` or `Ctrl` plus one ASCII graphic character. An arrow prefix is refused.
