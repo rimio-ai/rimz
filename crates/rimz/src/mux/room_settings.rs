@@ -465,6 +465,11 @@ pub(super) fn apply_tmux_keys<E>(
     result
 }
 
+pub fn keys_wait_for_a_client(mux: MuxName, session: &str) -> bool {
+    mux == MuxName::Zellij
+        && super::zellij::ZellijBackend::default().defers_presence_until_a_client(session)
+}
+
 pub(crate) fn record_zellij_keys_sent(
     runtime: &RuntimePaths,
     keymap: &RoomKeymap,

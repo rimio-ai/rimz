@@ -130,6 +130,155 @@ fn room_skipped_settings_keep_the_setting_and_warning_visible() {
 }
 
 #[test]
+fn room_keys_row_reads_the_record_against_saved_keys_and_counts_only_not_taken() {
+    use crate::cli::doctor::model::{RoomKeys, RoomKeysState};
+
+    let now_ms = 1_800_000_000_000;
+    let keys = |saved: &str, bound: &str, state| RoomKeys {
+        saved: saved.to_owned(),
+        bound: bound.to_owned(),
+        state,
+        checked_at_ms: now_ms,
+    };
+    let actual = [
+        keys("tmux keymap", "tmux keymap", RoomKeysState::Bound),
+        keys("tmux keymap", "rimz keymap", RoomKeysState::Pending),
+        keys(
+            "tmux keymap",
+            "rimz keymap",
+            RoomKeysState::JustSent {
+                sent_at_ms: now_ms - 4_000,
+            },
+        ),
+        keys(
+            "tmux keymap",
+            "rimz keymap",
+            RoomKeysState::NotTaken {
+                sent_at_ms: Some(now_ms - 120_000),
+            },
+        ),
+        keys(
+            "tmux keymap",
+            "rimz keymap",
+            RoomKeysState::NotTaken { sent_at_ms: None },
+        ),
+        keys("tmux keymap", "tmux keymap", RoomKeysState::Pending),
+        keys("tmux keymap", "rimz keymap", RoomKeysState::AwaitingClient),
+    ]
+    .map(|keys| {
+        let mut tally = Tally::default();
+        let row = strip(|w| {
+            let mut kv = KeyVals::new();
+            kv.push("room keys", room_keys_cell(&mut tally, &keys));
+            kv.render(w)
+        });
+        let fixes: Vec<_> = tally
+            .warns
+            .iter()
+            .map(|finding| finding.fix.clone())
+            .collect();
+        (row.trim_end().to_owned(), fixes, tally.alarms.len())
+    });
+    let fix = "run `rimz reload` to retry".to_owned();
+    assert_eq!(
+        actual,
+        [
+            (
+                "room keys: ✓ saved tmux keymap · bound tmux keymap".to_owned(),
+                vec![],
+                0
+            ),
+            (
+                "room keys: ▸ saved tmux keymap · bound rimz keymap · rimz reload applies the saved keys"
+                    .to_owned(),
+                vec![],
+                0
+            ),
+            (
+                "room keys: ▸ saved tmux keymap · bound rimz keymap · sent 4s ago".to_owned(),
+                vec![],
+                0
+            ),
+            (
+                "room keys: ! saved tmux keymap · bound rimz keymap · tried 2m ago, not taken"
+                    .to_owned(),
+                vec![fix.clone()],
+                0
+            ),
+            (
+                "room keys: ! saved tmux keymap · bound rimz keymap · not taken".to_owned(),
+                vec![fix],
+                0
+            ),
+            (
+                "room keys: ▸ saved tmux keymap (keys differ) · bound tmux keymap · rimz reload applies the saved keys"
+                    .to_owned(),
+                vec![],
+                0
+            ),
+            (
+                "room keys: ▸ saved tmux keymap · bound rimz keymap · applies when a client attaches"
+                    .to_owned(),
+                vec![],
+                0
+            ),
+        ]
+    );
+}
+
+#[test]
+fn mux_section_shows_room_keys_after_the_room_row() {
+    use crate::cli::doctor::model::{RoomKeys, RoomKeysState};
+
+    let mut mux = mux_fixture();
+    mux.room = Some(Room {
+        skipped: Vec::new(),
+        agent_shell: None,
+        session_name: "rimz-test".to_owned(),
+        selected_state: RoomState::Live,
+        live_on: vec![MuxName::Tmux],
+        conflict: false,
+        zellij: RoomState::Absent,
+        tmux: RoomState::Live,
+    });
+    let checked_at_ms = 1_800_000_000_000;
+    mux.room_keys = Some(RoomKeys {
+        saved: "tmux keymap".to_owned(),
+        bound: "rimz keymap".to_owned(),
+        state: RoomKeysState::NotTaken {
+            sent_at_ms: Some(checked_at_ms - 120_000),
+        },
+        checked_at_ms,
+    });
+    let out = strip(|w| {
+        let mut tally = Tally::default();
+        render_mux(w, &Probe::Ready(mux), &mut tally)?;
+        render_tally(w, &tally)
+    });
+    let rows: Vec<_> = out
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| line.starts_with("room") || line.starts_with("socket"))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "socket: /run/user/1001/rimz/tmux/server",
+            "room: ✓ live",
+            "room keys: ! saved tmux keymap · bound rimz keymap · tried 2m ago, not taken",
+        ],
+        "{out}"
+    );
+    assert!(
+        out.contains("! 1 warning in MULTIPLEXER")
+            && out.contains(
+                "! MULTIPLEXER: saved tmux keymap · bound rimz keymap · tried 2m ago, not taken"
+            ),
+        "{out}"
+    );
+}
+
+#[test]
 fn room_agent_shell_lookup_is_informational_for_saved_and_per_launch_paths() {
     let actual = [
         (Some("/saved/bash"), true, None),
@@ -892,6 +1041,7 @@ fn mux_fixture() -> Mux {
             hint: "server logging off (start tmux with `-v` to enable)".to_owned(),
         },
         room: None,
+        room_keys: None,
         presence_plugins: None,
         zellij_socket: None,
         socket: Some("/run/user/1001/rimz/tmux/server".to_owned()),
