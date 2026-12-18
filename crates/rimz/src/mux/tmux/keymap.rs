@@ -1,15 +1,16 @@
 use std::path::Path;
 
+use crate::config::keys::registry::{display_chord_path, mode_entry_path};
 use crate::config::keys::{
     KeyAction, KeyActionName, KeyChord, KeyDirection, KeyMode, KeyPaletteMode, KeyScrollback,
     KeySplitDirection, RoomKeymap,
 };
 
 use super::{TmuxBackend, join_commands, quote_word};
-use crate::mux::Result;
+use crate::mux::{KeymapBind, Result};
 
 impl TmuxBackend {
-    pub(super) fn apply_keymap(&self, keymap: &RoomKeymap, rimz_bin: &Path) -> Result<()> {
+    pub(super) fn apply_keymap(&self, keymap: &RoomKeymap, rimz_bin: &Path) -> Result<KeymapBind> {
         let output = self
             .batch_spec(&[
                 words(&["show-options", "-s"]),
@@ -22,8 +23,22 @@ impl TmuxBackend {
             .lines()
             .filter_map(shlex::split)
             .collect();
-        self.run_script(&keymap_commands(keymap, rimz_bin, &options))?;
-        Ok(())
+        let lines = keymap_commands(keymap, rimz_bin, &options);
+        let script: Vec<_> = lines
+            .iter()
+            .map(|line| vec![line.command.clone()])
+            .collect();
+        let output = self.run_script(&script)?;
+        let mut failed: Vec<String> = Vec::new();
+        for (line, ran) in lines.into_iter().zip(&output.lines) {
+            if !ran.completed
+                && let Some(name) = line.name
+                && !failed.contains(&name)
+            {
+                failed.push(name);
+            }
+        }
+        Ok(KeymapBind { failed })
     }
 }
 
@@ -80,11 +95,25 @@ fn arrow_key(direction: KeyDirection) -> &'static str {
 
 const COPY_TABLES: [&str; 2] = ["copy-mode", "copy-mode-vi"];
 
+struct KeymapLine {
+    command: Vec<String>,
+    name: Option<String>,
+}
+
+impl From<Vec<String>> for KeymapLine {
+    fn from(command: Vec<String>) -> Self {
+        Self {
+            name: Some(command.join(" ")),
+            command,
+        }
+    }
+}
+
 fn keymap_commands(
     keymap: &RoomKeymap,
     rimz_bin: &Path,
     options: &[Vec<String>],
-) -> Vec<Vec<Vec<String>>> {
+) -> Vec<KeymapLine> {
     let prior_mode_keys = option(options, "@rimz_mode_keys");
     let prior_copy_keys = option(options, "@rimz_copy_keys");
     let global_mode_keys = option(options, "mode-keys").unwrap_or_default();
@@ -93,11 +122,11 @@ fn keymap_commands(
         .unwrap_or_default()
         .split_whitespace()
     {
-        commands.push(words(&["unbind-key", "-T", "root", key]));
+        commands.push(words(&["unbind-key", "-T", "root", key]).into());
     }
     for key in prior_copy_keys.unwrap_or_default().split_whitespace() {
         for copy_table in COPY_TABLES {
-            commands.push(words(&["unbind-key", "-T", copy_table, key]));
+            commands.push(words(&["unbind-key", "-T", copy_table, key]).into());
         }
     }
     for mode in [
@@ -107,7 +136,10 @@ fn keymap_commands(
         KeyMode::Resize,
         KeyMode::Move,
     ] {
-        commands.push(words(&["unbind-key", "-a", "-T", table(mode)]));
+        commands.push(KeymapLine {
+            command: words(&["unbind-key", "-a", "-T", table(mode)]),
+            name: None,
+        });
     }
     let prefix = keymap.style.map(|style| style.prefix);
     if keymap
@@ -115,26 +147,29 @@ fn keymap_commands(
         .is_some_and(|style| style.scrollback == KeyScrollback::Vi)
     {
         if prior_mode_keys.is_none() {
-            commands.push(words(&[
-                "set-option",
-                "-s",
-                "@rimz_mode_keys",
-                global_mode_keys,
-            ]));
+            commands.push(words(&["set-option", "-s", "@rimz_mode_keys", global_mode_keys]).into());
         }
-        commands.push(words(&["set-option", "-gw", "mode-keys", "vi"]));
+        commands.push(words(&["set-option", "-gw", "mode-keys", "vi"]).into());
     } else if let Some(prior) = prior_mode_keys {
-        commands.push(if prior.is_empty() {
-            words(&["set-option", "-gwu", "mode-keys"])
-        } else {
-            words(&["set-option", "-gw", "mode-keys", prior])
-        });
-        commands.push(words(&["set-option", "-su", "@rimz_mode_keys"]));
+        commands.push(
+            if prior.is_empty() {
+                words(&["set-option", "-gwu", "mode-keys"])
+            } else {
+                words(&["set-option", "-gw", "mode-keys", prior])
+            }
+            .into(),
+        );
+        commands.push(words(&["set-option", "-su", "@rimz_mode_keys"]).into());
     }
     let rimz = keymap.style.is_some();
     let mut root_keys = Vec::new();
     for (&mode, bindings) in &keymap.modes {
+        let entry = mode_entry_path(keymap, mode);
         for (&key, action) in bindings {
+            let chord = match &entry {
+                Some(entry) => display_chord_path(&[entry.as_slice(), &[key]].concat()),
+                None => format!("{mode} {}", display_chord_path(&[key])),
+            };
             let body = action_command(action, rimz_bin, prefix);
             for key in keys(key) {
                 let mut bind = words(&["bind-key", "-T", table(mode), &key]);
@@ -146,13 +181,19 @@ fn keymap_commands(
                 {
                     bind.extend(words(&[";", "switch-client", "-T", table(mode)]));
                 }
-                commands.push(bind);
+                commands.push(KeymapLine {
+                    command: bind,
+                    name: Some(chord.clone()),
+                });
                 if mode == KeyMode::Normal {
                     if rimz {
                         for copy_table in COPY_TABLES {
                             let mut copy_bind = words(&["bind-key", "-T", copy_table, &key]);
                             copy_bind.extend(body.iter().cloned());
-                            commands.push(copy_bind);
+                            commands.push(KeymapLine {
+                                command: copy_bind,
+                                name: Some(chord.clone()),
+                            });
                         }
                     }
                     root_keys.push(key);
@@ -160,32 +201,26 @@ fn keymap_commands(
             }
         }
     }
-    commands.push(words(&[
-        "set-option",
-        "-s",
-        "@rimz_keys",
-        &root_keys.join(" "),
-    ]));
+    commands.push(words(&["set-option", "-s", "@rimz_keys", &root_keys.join(" ")]).into());
     if rimz {
-        commands.push(words(&[
-            "set-option",
-            "-s",
-            "@rimz_copy_keys",
-            &root_keys.join(" "),
-        ]));
+        commands.push(words(&["set-option", "-s", "@rimz_copy_keys", &root_keys.join(" ")]).into());
     } else if prior_copy_keys.is_some() {
-        commands.push(words(&["set-option", "-su", "@rimz_copy_keys"]));
+        commands.push(words(&["set-option", "-su", "@rimz_copy_keys"]).into());
     }
     for (name, marker) in [("prefix", "@rimz_prefix"), ("prefix2", "@rimz_prefix2")] {
-        commands.extend(prefix_option_commands(
-            name,
-            marker,
-            option(options, name),
-            option(options, marker),
-            &root_keys,
-        ));
+        commands.extend(
+            prefix_option_commands(
+                name,
+                marker,
+                option(options, name),
+                option(options, marker),
+                &root_keys,
+            )
+            .into_iter()
+            .map(KeymapLine::from),
+        );
     }
-    commands.into_iter().map(|command| vec![command]).collect()
+    commands
 }
 
 fn prefix_option_commands(

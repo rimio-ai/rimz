@@ -620,12 +620,14 @@ impl RoomContext {
     }
 
     fn register_room_keys(&self) {
-        crate::mux::register_room_keys(
+        if let Err(err) = crate::mux::register_room_keys(
             self.backend.as_ref(),
             &self.runtime,
             &self.machine_config,
             &crate::proc::rimz_exe(),
-        );
+        ) {
+            tracing::debug!(error = %err, "registering room keymap failed");
+        }
     }
 
     /// Assemble the room's managed background views (`dashboard`, plus `rimzd`

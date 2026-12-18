@@ -791,8 +791,11 @@ fn upgrade_live(
             staged.path.clone()
         }
     };
-    if *mux == MuxName::Tmux {
-        crate::mux::register_room_keys(backend.as_ref(), runtime, machine_config, &room_bin);
+    if *mux == MuxName::Tmux
+        && let Err(err) =
+            crate::mux::register_room_keys(backend.as_ref(), runtime, machine_config, &room_bin)
+    {
+        tracing::debug!(error = %err, "registering room keymap failed");
     }
     let before_signal = session_heartbeats(runtime, *mux, &ws.session_name);
 

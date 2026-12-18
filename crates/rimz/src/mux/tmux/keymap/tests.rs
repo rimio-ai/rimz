@@ -26,7 +26,7 @@ fn commands_with(config: &str, options: &[(&str, &str)]) -> Vec<Vec<String>> {
         .collect();
     keymap_commands(&config.room_keymap(), Path::new("/bin/rimz"), &options)
         .into_iter()
-        .flatten()
+        .map(|line| line.command)
         .collect()
 }
 
@@ -444,6 +444,82 @@ fn send_prefix_focus_next_and_arrow_keys_compile() {
 }
 
 #[test]
+fn keymap_lines_name_binds_by_chord_and_tolerate_only_absent_rimz_tables() {
+    let config: MachineConfig =
+        toml::from_str("[room]\nstyle='rimz'\n[keys]\nprefix='Ctrl+b'\n").unwrap();
+    let options = [words(&["@rimz_keys", "M-x"]), words(&["prefix", "C-b"])];
+    let lines = keymap_commands(&config.room_keymap(), Path::new("/bin/rimz"), &options);
+    let names = |command: &[&str]| -> Vec<Option<String>> {
+        lines
+            .iter()
+            .filter(|line| line.command.starts_with(&words(command)))
+            .map(|line| line.name.clone())
+            .collect()
+    };
+    let name = |text: &str| vec![Some(text.to_owned())];
+    let cases = [
+        ["unbind-key", "-a", "-T", "rimz-prefix"].as_slice(),
+        &["unbind-key", "-T", "root", "M-x"],
+        &["bind-key", "-T", "root", "M-j"],
+        &["bind-key", "-T", "copy-mode-vi", "M-j"],
+        &["bind-key", "-T", "root", "M-S-J"],
+        &["bind-key", "-T", "rimz-prefix", "S-X"],
+        &["bind-key", "-T", "rimz-resize", "h"],
+        &["set-option", "-g", "prefix"],
+    ];
+    assert_eq!(
+        cases.map(names),
+        [
+            vec![None],
+            name("unbind-key -T root M-x"),
+            name("Alt+j"),
+            name("Alt+j"),
+            name("Alt+J"),
+            name("Ctrl+b X"),
+            name("Ctrl+b r h"),
+            name("set-option -g prefix None"),
+        ]
+    );
+    let tolerated: Vec<_> = lines
+        .iter()
+        .filter(|line| line.name.is_none())
+        .map(|line| line.command.join(" "))
+        .collect();
+    assert_eq!(
+        tolerated,
+        [
+            "rimz-prefix",
+            "rimz-pane",
+            "rimz-tab",
+            "rimz-resize",
+            "rimz-move"
+        ]
+        .map(|table| format!("unbind-key -a -T {table}"))
+    );
+
+    let unentered: MachineConfig = toml::from_str(
+        "[room]\nstyle='rimz'\n[keys]\nkeymap='rimz'\n[keys.bind.prefix]\nr='none'\n",
+    )
+    .unwrap();
+    let lines = keymap_commands(&unentered.room_keymap(), Path::new("/bin/rimz"), &options);
+    let names = |table: &str| -> Vec<Option<String>> {
+        lines
+            .iter()
+            .filter(|line| {
+                line.command
+                    .starts_with(&words(&["bind-key", "-T", table, "h"]))
+            })
+            .map(|line| line.name.clone())
+            .collect()
+    };
+    assert_eq!(
+        [names("rimz-resize"), names("rimz-move")],
+        [name("resize h"), name("move h")],
+        "a mode no chord enters names its binds by mode, so two modes failing on one key count twice"
+    );
+}
+
+#[test]
 fn native_scrollback_leaves_mode_keys_and_restores_a_recorded_value() {
     let config: MachineConfig = toml::from_str("[room]\nstyle='rimz'").unwrap();
     let mut keymap = config.room_keymap();
@@ -455,7 +531,7 @@ fn native_scrollback_leaves_mode_keys_and_restores_a_recorded_value() {
             .collect();
         keymap_commands(&keymap, Path::new("/bin/rimz"), &options)
             .into_iter()
-            .flatten()
+            .map(|line| line.command)
             .filter(|cmd| {
                 cmd.iter()
                     .any(|arg| arg.contains("mode-keys") || arg.contains("mode_keys"))
