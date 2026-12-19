@@ -33,8 +33,9 @@ pub use birth::{
 };
 pub use recovery::ParkedRecoveryOutcome;
 pub use standing::{
-    AccountStanding, AgentStateCounts, AwakeAgent, AwakeAgentState, Deciding, LoginLiveAgents,
-    Scope, Scopes, live_agents_by_login, live_agents_on_machine_default, other_live_agents_on,
+    AccountAgents, AccountStanding, AgentStateCounts, AwakeAgent, AwakeAgentState, Deciding,
+    LoginLiveAgents, Scope, Scopes, live_agents_by_login, live_agents_on_machine_default,
+    other_live_agents_on,
 };
 pub use views::FixedView;
 

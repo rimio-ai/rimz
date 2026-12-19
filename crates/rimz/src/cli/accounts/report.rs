@@ -28,9 +28,7 @@ use rimz::agents::{LoginCatalog, ProviderLogin, RoomLoginSet};
 use rimz::config::{AccountHistory, AutoRedeemConfig, MachineConfig, RedeemLevel, SpendOrder};
 use rimz::harness::spend_ladder::{SpendFacts, SpendStep};
 use rimz::ids::{AgentKind, LoginKey, LoginName};
-use rimz::room::{
-    AccountStanding, AgentStateCounts, AwakeAgent, Deciding, LoginLiveAgents, Scope, Scopes,
-};
+use rimz::room::{AccountAgents, AccountStanding, Deciding, LoginLiveAgents, Scope, Scopes};
 #[cfg(test)]
 use rimz::sidebar::enrich::accounts::build_report;
 use rimz::sidebar::enrich::accounts::{
@@ -505,14 +503,8 @@ struct AccountRow {
     /// A launch from here uses this account for its kind.
     active: bool,
     default_for: Scopes,
-    /// Live agents on this account across every live room; `None` when the
-    /// rooms could not be inventoried.
-    agents: Option<usize>,
-    /// `agents` split by state; `None` exactly when `agents` is.
-    agent_states: Option<AgentStateCounts>,
-    /// Non-hibernated live agents on this account, newest activity first;
-    /// `None` exactly when `agents` is.
-    awake_agents: Option<Vec<AwakeAgent>>,
+    #[serde(flatten)]
+    live: AccountAgents,
     /// Effective automatic-redemption policy for this row's provider kind, or
     /// `None` when automatic redemption does not serve the kind.
     auto_redeem: Option<AutoRedeemPolicyView>,
@@ -750,17 +742,7 @@ fn account_rows(
             start_command: None,
             active: standing.active(kind).as_ref() == Some(name),
             default_for: standing.scopes(kind, name),
-            agents: agents.map(|agents| agents.get(&key).map_or(0, |live| live.counts.total())),
-            agent_states: agents.map(|agents| {
-                agents
-                    .get(&key)
-                    .map_or(AgentStateCounts::default(), |live| live.counts)
-            }),
-            awake_agents: agents.map(|agents| {
-                agents
-                    .get(&key)
-                    .map_or_else(Vec::new, |live| live.awake.clone())
-            }),
+            live: AccountAgents::of(agents, &key),
             auto_redeem: AutoRedeemPolicyView::for_kind(&config.harness.auto_redeem, kind),
             windows: Vec::new(),
             window_readings: ProjectedWindows::default(),
@@ -1019,7 +1001,7 @@ fn write_other_providers(
                 missing_reading(row, now, time_zone).unwrap_or_default(),
             ));
         }
-        cells.push(match row.agents {
+        cells.push(match row.live.agents {
             None => unknown_cell(),
             Some(0) => cell("-").dash(),
             Some(count) => cell(count.to_string()),
@@ -1285,7 +1267,7 @@ fn write_comparison(
                 credits_cell(report.reset_credits.as_ref(), now)
             });
         }
-        cells.push(match report.agents {
+        cells.push(match report.live.agents {
             None => unknown_cell(),
             Some(0) => cell("-").dash(),
             Some(count) => cell(count.to_string()),
@@ -1522,6 +1504,7 @@ fn write_pretty(
         rows.push(
             "agents",
             report
+                .live
                 .agents
                 .map_or_else(unknown_cell, |count| cell(count.to_string())),
         );

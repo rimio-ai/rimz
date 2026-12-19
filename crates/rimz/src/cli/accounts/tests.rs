@@ -2,6 +2,7 @@ use super::super::*;
 use super::*;
 use clap::Parser;
 use rimz::agents::SpendWindow;
+use rimz::room::AgentStateCounts;
 
 #[path = "report_tests.rs"]
 mod reports;
