@@ -247,24 +247,36 @@ pub struct LoginLiveAgents {
     pub awake: Vec<AwakeAgent>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct AccountAgents {
+    pub agents: Option<usize>,
+    pub agent_states: Option<AgentStateCounts>,
+    pub awake_agents: Option<Vec<AwakeAgent>>,
+}
+
+impl AccountAgents {
+    pub fn of(inventory: Option<&BTreeMap<LoginKey, LoginLiveAgents>>, account: &LoginKey) -> Self {
+        let Some(inventory) = inventory else {
+            return Self::default();
+        };
+        let live = inventory.get(account).cloned().unwrap_or_default();
+        Self {
+            agents: Some(live.counts.total()),
+            agent_states: Some(live.counts),
+            awake_agents: Some(live.awake),
+        }
+    }
+}
+
 /// Agents per account whose provider can be writing, across every live room,
 /// each room read without creating its store, split by state and awake-agent
 /// inventory: for every account, `counts.total()` is the number
 /// [`other_live_agents_on`] answers with nothing launching.
 pub fn live_agents_by_login() -> Result<BTreeMap<LoginKey, LoginLiveAgents>, super::LiveRoomErr> {
-    let now = jiff::Timestamp::now();
-    let mut by_login = BTreeMap::new();
-    for (paths, agents) in live_room_agents(None)? {
-        count_live_logins(
-            &mut by_login,
-            &paths.workspace_id,
-            &agents,
-            &crate::store::hibernate::read_cached(&paths),
-            now,
-        );
-    }
-    sort_awake_agents(&mut by_login);
-    Ok(by_login)
+    Ok(agents_by_login(
+        &live_room_agents(None)?,
+        jiff::Timestamp::now(),
+    ))
 }
 
 /// Running agents on an account in rooms that follow its machine default.
@@ -323,12 +335,38 @@ fn live_room_agents(
         }
         // An unreadable live room could hold any account: do not undercount it.
         let runtime = RuntimePaths::for_workspace(room.workspace_id).map_err(|_| unreadable())?;
-        let snapshot = Store::open_existing(paths.clone(), runtime)
-            .and_then(|store| store.snapshot_cached().ok())
-            .ok_or_else(unreadable)?;
-        rooms.push((paths, std::sync::Arc::unwrap_or_clone(snapshot.agents)));
+        let agents = room_agents(&paths, runtime).ok_or_else(unreadable)?;
+        rooms.push((paths, agents));
     }
     Ok(rooms)
+}
+
+fn room_agents(
+    paths: &StatePaths,
+    runtime: RuntimePaths,
+) -> Option<Vec<crate::agents::AgentState>> {
+    let snapshot = Store::open_existing(paths.clone(), runtime)?
+        .snapshot_cached()
+        .ok()?;
+    Some(std::sync::Arc::unwrap_or_clone(snapshot.agents))
+}
+
+fn agents_by_login(
+    rooms: &[(StatePaths, Vec<crate::agents::AgentState>)],
+    now: jiff::Timestamp,
+) -> BTreeMap<LoginKey, LoginLiveAgents> {
+    let mut by_login = BTreeMap::new();
+    for (paths, agents) in rooms {
+        count_live_logins(
+            &mut by_login,
+            &paths.workspace_id,
+            agents,
+            &crate::store::hibernate::read_cached(paths),
+            now,
+        );
+    }
+    sort_awake_agents(&mut by_login);
+    by_login
 }
 
 fn count_live_logins(

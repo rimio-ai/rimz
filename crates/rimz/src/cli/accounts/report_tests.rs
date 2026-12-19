@@ -5,6 +5,7 @@ use rimz::agents::account::ProviderRecord;
 use rimz::agents::{AgentAccount, ResetGrant, SpendTally, SpendWindow};
 use rimz::config::MachineConfig;
 use rimz::ids::LoginName;
+use rimz::room::AgentStateCounts;
 use rimz::store::snapshot::{RemoteControlBadge, SidebarProviderPanel};
 
 #[test]
@@ -125,9 +126,7 @@ fn merged(reports: &[ProviderReport], now: Timestamp) -> Vec<AccountRow> {
             entitlement: report.entitlement,
             active: false,
             default_for: Scopes::default(),
-            agents: None,
-            agent_states: None,
-            awake_agents: None,
+            live: AccountAgents::default(),
             auto_redeem: None,
             windows: report
                 .windows
@@ -1241,7 +1240,7 @@ fn overview_separates_readings_healthy_logins_and_unchecked_providers() {
     other_panel.spending = Some(std::sync::Arc::new(week(1.25)));
     let mut other = group("opencode", vec![("default", other_panel)]);
     other[0].sub_provider = Some("openai".to_owned());
-    other[0].agents = Some(2);
+    other[0].live.agents = Some(2);
     reports.extend(other);
     for kind in [
         "grok",
