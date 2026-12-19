@@ -34,8 +34,8 @@ pub use birth::{
 pub use recovery::ParkedRecoveryOutcome;
 pub use standing::{
     AccountAgents, AccountStanding, AgentStateCounts, AwakeAgent, AwakeAgentState, Deciding,
-    LoginLiveAgents, Scope, Scopes, live_agents_by_login, live_agents_on_machine_default,
-    other_live_agents_on,
+    LoginLiveAgents, Scope, Scopes, known_agents_by_login, live_agents_by_login,
+    live_agents_on_machine_default, other_live_agents_on,
 };
 pub use views::FixedView;
 
@@ -54,6 +54,13 @@ pub enum LiveRoomErr {
     RoomAgents {
         session_name: String,
         project_root: PathBuf,
+    },
+    #[error("reading the agents of room `{session_name}` at {}: {source}", project_root.display())]
+    KnownRoomAgents {
+        session_name: String,
+        project_root: PathBuf,
+        #[source]
+        source: Box<crate::store::StoreErr>,
     },
     #[error(transparent)]
     Mux(#[from] MuxErr),

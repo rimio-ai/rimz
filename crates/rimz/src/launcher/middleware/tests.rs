@@ -1364,6 +1364,36 @@ fn install_claude_home(root: &Path, dir_name: &str) -> PathBuf {
 fn ctx_accounts_exposes_declared_cached_rows_frozen_memoized_and_traced() {
     use std::sync::atomic::Ordering::Relaxed;
 
+    struct InventoryHost {
+        inventory: Option<BTreeMap<crate::ids::LoginKey, crate::room::LoginLiveAgents>>,
+        reads: Rc<RefCell<Vec<jiff::Timestamp>>>,
+    }
+
+    impl MachineHost for InventoryHost {
+        fn pressure(
+            &self,
+            _resource: crate::proc::pressure::Resource,
+        ) -> Option<crate::proc::pressure::Pressure> {
+            None
+        }
+
+        fn memory_available_bytes(&self) -> Option<u64> {
+            None
+        }
+
+        fn disk_free_bytes(&self, _checkout: &Path) -> Option<u64> {
+            None
+        }
+
+        fn account_agents(
+            &self,
+            now: jiff::Timestamp,
+        ) -> Option<BTreeMap<crate::ids::LoginKey, crate::room::LoginLiveAgents>> {
+            self.reads.borrow_mut().push(now);
+            self.inventory.clone()
+        }
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let project_root = dir.path().join("repo");
     let mw_dir = dir.path().join("mw");
@@ -1488,6 +1518,31 @@ claude = "missing"
     crate::disk::atomic::write_temp_then_rename_cache(&runtime.shared_credits_path(), &credits)
         .unwrap();
 
+    let inventory = BTreeMap::from([(
+        work_key.clone(),
+        crate::room::LoginLiveAgents {
+            counts: crate::room::AgentStateCounts {
+                running: 1,
+                waiting: 0,
+                idle: 0,
+                hibernated: 2,
+            },
+            awake: vec![crate::room::AwakeAgent {
+                id: "coder-1".into(),
+                name: Some("coder".to_owned()),
+                workspace_id: crate::ids::WorkspaceId::parse("ws_000000000000000000000001")
+                    .unwrap(),
+                state: crate::room::AwakeAgentState::Running,
+                last_activity: now - jiff::SignedDuration::from_mins(1),
+            }],
+        },
+    )]);
+    let inventory_reads = Rc::new(RefCell::new(Vec::new()));
+    let inventory_host = |inventory| InventoryHost {
+        inventory,
+        reads: Rc::clone(&inventory_reads),
+    };
+
     let day_cutoff_secs = now
         .to_zoned_datetime(machine.time_zone())
         .start_of_day()
@@ -1545,9 +1600,10 @@ claude = "missing"
             const work = first.find(row => row.account === "claude@work");
             if (!work || !Object.isFrozen(work)) throw new Error("missing frozen claude@work");
             const expectedKeys = [
-                "account", "capacity", "day_budget", "extra_credits", "kind", "login",
-                "month_budget", "plan", "plan_key", "plan_label", "reset_credits",
-                "spend_step", "status", "window_readings", "windows"
+                "account", "agent_states", "agents", "awake_agents", "capacity", "day_budget",
+                "extra_credits", "kind", "login", "month_budget", "plan", "plan_key",
+                "plan_label", "reset_credits", "spend_step", "status", "window_readings",
+                "windows"
             ];
             const gotKeys = Object.keys(work).sort();
             if (JSON.stringify(gotKeys) !== JSON.stringify(expectedKeys)) {
@@ -1575,10 +1631,27 @@ claude = "missing"
             if (!work.day_budget || work.day_budget.cap_usd !== 25 || work.day_budget.spend_usd !== 4.5 || work.month_budget !== null) {
                 throw new Error("unexpected budgets: " + JSON.stringify(work));
             }
+            const states = work.agent_states;
+            if (work.agents !== 3 || states.running !== 1 || states.waiting !== 0
+                || states.idle !== 0 || states.hibernated !== 2) {
+                throw new Error("unexpected agent counts: " + JSON.stringify(work));
+            }
+            const awake = work.awake_agents;
+            if (awake.length !== 1 || awake[0].id !== "coder-1" || awake[0].name !== "coder"
+                || awake[0].workspace_id !== "ws_000000000000000000000001"
+                || awake[0].state !== "running" || awake[0].last_activity !== "2033-05-18T03:32:20Z") {
+                throw new Error("unexpected awake_agents: " + JSON.stringify(awake));
+            }
             const noHome = first.find(row => row.account === "claude@no_home");
             const noHooks = first.find(row => row.account === "claude@no_hooks");
             if (!noHome || noHome.status !== "home_missing") {
                 throw new Error("expected home_missing for claude@no_home: " + JSON.stringify(noHome));
+            }
+            const idle = noHome.agent_states;
+            if (noHome.agents !== 0 || idle.running !== 0 || idle.waiting !== 0 || idle.idle !== 0
+                || idle.hibernated !== 0 || !Array.isArray(noHome.awake_agents)
+                || noHome.awake_agents.length !== 0) {
+                throw new Error("an account outside the inventory reads zero: " + JSON.stringify(noHome));
             }
             if (!noHooks || noHooks.status !== "hooks_missing") {
                 throw new Error("expected hooks_missing for claude@no_hooks: " + JSON.stringify(noHooks));
@@ -1619,17 +1692,21 @@ claude = "missing"
         project_root.clone(),
         now,
         Rc::new(RefCell::new(AttemptFactMemo::default())),
-    );
+    )
+    .with_machine_host(inventory_host(Some(inventory.clone())));
     let untouched = untouched_chain.evaluate(&base, &json!({}), &mut untouched_reader, ok_plan);
     assert!(matches!(untouched.outcome.unwrap(), EvalOutcome::Plan(_)));
     assert!(untouched.trace.facts.is_empty());
+    assert!(inventory_reads.borrow().is_empty());
 
     let chain = Chain::load(&mw_dir, &["accounts".to_owned()]).unwrap();
     let attempt1_memo = Rc::new(RefCell::new(AttemptFactMemo::default()));
     let mut seat0_reader =
-        LaunchFactReader::new(scope, project_root.clone(), now, Rc::clone(&attempt1_memo));
+        LaunchFactReader::new(scope, project_root.clone(), now, Rc::clone(&attempt1_memo))
+            .with_machine_host(inventory_host(Some(inventory.clone())));
     let seat0 = chain.evaluate(&base, &json!({}), &mut seat0_reader, ok_plan);
     assert!(matches!(seat0.outcome.unwrap(), EvalOutcome::Plan(_)));
+    assert_eq!(*inventory_reads.borrow(), vec![now]);
     assert_eq!(
         seat0.trace.facts,
         vec![FactKey::Property("accounts".to_owned())]
@@ -1675,13 +1752,15 @@ claude = "missing"
         project_root.join("other-checkout"),
         now,
         Rc::clone(&attempt1_memo),
-    );
+    )
+    .with_machine_host(inventory_host(Some(inventory)));
     let seat1 = chain.evaluate(&base, &json!({}), &mut seat1_reader, ok_plan);
     assert!(matches!(seat1.outcome.unwrap(), EvalOutcome::Plan(_)));
     assert_eq!(
         seat1.trace.logs[0].message, "logged_in:70",
         "seat 1 in same attempt must reuse memoized ctx.accounts"
     );
+    assert_eq!(*inventory_reads.borrow(), vec![now]);
 
     std::fs::write(
         mw_dir.join("accounts_retry.js"),
@@ -1689,6 +1768,7 @@ claude = "missing"
         export default function (req, ctx, next) {
             const work = ctx.accounts.find(row => row.account === "claude@work");
             log(String(work.window_readings["5h"].remaining_percentage));
+            log(JSON.stringify(["agents", "agent_states", "awake_agents"].map(key => key in work && work[key] === null)));
             return next(req);
         }
         "#,
@@ -1700,10 +1780,13 @@ claude = "missing"
         project_root,
         now,
         Rc::new(RefCell::new(AttemptFactMemo::default())),
-    );
+    )
+    .with_machine_host(inventory_host(None));
     let retry = retry_chain.evaluate(&base, &json!({}), &mut retry_reader, ok_plan);
     assert!(matches!(retry.outcome.unwrap(), EvalOutcome::Plan(_)));
     assert_eq!(retry.trace.logs[0].message, "20");
+    assert_eq!(retry.trace.logs[1].message, "[true,true,true]");
+    assert_eq!(*inventory_reads.borrow(), vec![now, now]);
     assert_eq!(
         crate::testkit::WORK_COUNTERS
             .machine_config_loads
@@ -2487,6 +2570,9 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
                     const work = ctx.accounts.find(row => row.account === "claude@work");
                     if (!work || work.status !== "ready" || work.window_readings["5h"].remaining_percentage !== 75) {
                         throw new Error("unexpected ctx.accounts: " + JSON.stringify(work));
+                    }
+                    if (typeof work.agents !== "number" || work.agent_states === null || !Array.isArray(work.awake_agents)) {
+                        throw new Error("ctx.accounts agent inventory unread: " + JSON.stringify(work));
                     }
                     if (ctx.agents.length !== 1 || ctx.agents[0].name !== "calm-lynx"
                         || ctx.agents[0].id !== "sess-sandbox-agent"
