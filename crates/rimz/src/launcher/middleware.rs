@@ -404,6 +404,12 @@ trait MachineHost {
     fn launch_starts(&self) -> crate::harness::throttle::LaunchStarts {
         crate::harness::throttle::LaunchStarts::default()
     }
+    fn account_agents(
+        &self,
+        _now: jiff::Timestamp,
+    ) -> Option<BTreeMap<crate::ids::LoginKey, crate::room::LoginLiveAgents>> {
+        None
+    }
 }
 
 struct SystemMachineHost;
@@ -440,6 +446,17 @@ impl MachineHost for SystemMachineHost {
 
     fn launch_starts(&self) -> crate::harness::throttle::LaunchStarts {
         crate::harness::throttle::launch_starts()
+    }
+
+    fn account_agents(
+        &self,
+        now: jiff::Timestamp,
+    ) -> Option<BTreeMap<crate::ids::LoginKey, crate::room::LoginLiveAgents>> {
+        crate::room::known_agents_by_login(now)
+            .inspect_err(|err| {
+                tracing::warn!("leaving the agent fields of ctx.accounts null: {err}");
+            })
+            .ok()
     }
 }
 
@@ -615,12 +632,26 @@ impl<'a> LaunchFactReader<'a> {
     }
 
     fn read_accounts(&self) -> std::result::Result<Value, String> {
-        let rows = crate::sidebar::enrich::accounts::read_cached_account_rows(
+        let inventory = self.machine_host.account_agents(self.now);
+        crate::sidebar::enrich::accounts::read_cached_account_rows(
             self.scope.runtime,
             self.scope.machine,
             self.now,
-        );
-        serde_json::to_value(&rows).map_err(|err| format!("serializing `ctx.accounts`: {err}"))
+        )
+        .iter()
+        .map(|row| {
+            let mut value = serde_json::to_value(row)?;
+            let account = serde_json::from_value(value["account"].clone())?;
+            let agents =
+                serde_json::to_value(crate::room::AccountAgents::of(inventory.as_ref(), &account))?;
+            if let (Value::Object(fields), Value::Object(agents)) = (&mut value, agents) {
+                fields.extend(agents);
+            }
+            Ok(value)
+        })
+        .collect::<serde_json::Result<Vec<_>>>()
+        .map(Value::Array)
+        .map_err(|err| format!("serializing `ctx.accounts`: {err}"))
     }
 
     fn read_agents(&self) -> std::result::Result<Value, String> {

@@ -335,20 +335,60 @@ fn live_room_agents(
         }
         // An unreadable live room could hold any account: do not undercount it.
         let runtime = RuntimePaths::for_workspace(room.workspace_id).map_err(|_| unreadable())?;
-        let agents = room_agents(&paths, runtime).ok_or_else(unreadable)?;
+        let agents = room_agents(&paths, runtime)
+            .ok()
+            .flatten()
+            .ok_or_else(unreadable)?;
         rooms.push((paths, agents));
     }
     Ok(rooms)
 }
 
+pub fn known_agents_by_login(
+    now: jiff::Timestamp,
+) -> Result<BTreeMap<LoginKey, LoginLiveAgents>, super::LiveRoomErr> {
+    known_agents_by_login_under(
+        &crate::disk::paths::rimz_home(),
+        &crate::disk::paths::runtime_home(),
+        now,
+    )
+}
+
+fn known_agents_by_login_under(
+    home: &Path,
+    runtime_home: &Path,
+    now: jiff::Timestamp,
+) -> Result<BTreeMap<LoginKey, LoginLiveAgents>, super::LiveRoomErr> {
+    let known = crate::workspace::known_workspaces_read_only_under(
+        &crate::disk::paths::workspaces_dir_under(home),
+    )
+    .map_err(|source| super::LiveRoomErr::WorkspaceRecords { source })?;
+    let mut rooms = Vec::new();
+    for room in known {
+        let paths = StatePaths::under_named(room.workspace_id, room.dir_name, home);
+        let runtime = RuntimePaths::for_state_under(&paths, runtime_home);
+        let agents =
+            room_agents(&paths, runtime).map_err(|source| super::LiveRoomErr::KnownRoomAgents {
+                session_name: room.session_name,
+                project_root: room.project_root,
+                source: Box::new(source),
+            })?;
+        if let Some(agents) = agents {
+            rooms.push((paths, agents));
+        }
+    }
+    Ok(agents_by_login(&rooms, now))
+}
+
 fn room_agents(
     paths: &StatePaths,
     runtime: RuntimePaths,
-) -> Option<Vec<crate::agents::AgentState>> {
-    let snapshot = Store::open_existing(paths.clone(), runtime)?
-        .snapshot_cached()
-        .ok()?;
-    Some(std::sync::Arc::unwrap_or_clone(snapshot.agents))
+) -> Result<Option<Vec<crate::agents::AgentState>>, crate::store::StoreErr> {
+    let Some(store) = Store::open_existing(paths.clone(), runtime) else {
+        return Ok(None);
+    };
+    let snapshot = store.snapshot_cached()?;
+    Ok(Some(std::sync::Arc::unwrap_or_clone(snapshot.agents)))
 }
 
 fn agents_by_login(

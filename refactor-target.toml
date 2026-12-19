@@ -380,7 +380,7 @@ upward-dependencies = [
     "sidebar",
     "sidebar::body_filter",
 ]
-surface-budget = 75
+surface-budget = 76
 
 [[module]]
 path = "crates/rimz/src/sidebar"

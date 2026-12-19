@@ -579,3 +579,92 @@ fn awake_agents_match_non_hibernated_counts_sorted_newest_first() {
         ]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn known_rooms_fold_into_account_agents_and_an_unreadable_room_fails_the_walk() {
+    let home = tempfile::tempdir().unwrap();
+    let runtime_home = home.path().join("run");
+    let room = |dir: &str| {
+        let repo = home.path().join(dir);
+        std::fs::create_dir_all(&repo).unwrap();
+        let workspace = crate::workspace::WorkspaceResolver::resolve(&repo, None).unwrap();
+        let paths = StatePaths::under(workspace.workspace_id.clone(), home.path()).unwrap();
+        std::fs::create_dir_all(&paths.root).unwrap();
+        crate::workspace::record::write(
+            &paths,
+            &crate::workspace::record::WorkspaceRecord::from_resolved(&workspace),
+        )
+        .unwrap();
+        let runtime = RuntimePaths::for_state_under(&paths, &runtime_home);
+        let store = Store::open(paths.clone(), runtime).unwrap();
+        (workspace, paths, store)
+    };
+    let register = |store: &Store, id: &str| {
+        let mut observation = crate::agents::AgentLifecycleObservation::new(
+            Some(id.into()),
+            crate::agents::LifecycleSignal::Registered,
+        );
+        observation.launch.login = Some(name("team"));
+        observation.pane_id = Some(crate::ids::PaneId::from_parts(crate::MuxName::Tmux, "%1"));
+        store
+            .append_event(&crate::store::event::EventEnvelope::agent_lifecycle(
+                store.paths().workspace_id.clone(),
+                "rimz-test",
+                "claude",
+                "SessionStart",
+                &observation,
+            ))
+            .unwrap();
+    };
+    let now = jiff::Timestamp::now();
+
+    let (_, busy, busy_store) = room("busy");
+    register(&busy_store, "awake");
+    register(&busy_store, "frozen");
+    crate::store::hibernate::record(
+        &busy,
+        crate::store::hibernate::Entry {
+            kind: kind("claude"),
+            agent_id: "frozen".into(),
+            ..serde_json::from_value(serde_json::json!({
+                "kind": "claude", "agent_id": "x", "pane_id": "tmux:%1", "scope": "/s",
+                "provider_pid": 1, "frozen_at": "1970-01-01T00:00:00Z", "reclaimed_bytes": 0
+            }))
+            .unwrap()
+        },
+    )
+    .unwrap();
+    let by_login = known_agents_by_login_under(home.path(), &runtime_home, now).unwrap();
+    let team = &by_login[&LoginKey::new(kind("claude"), name("team"))];
+    assert_eq!(
+        team.counts,
+        AgentStateCounts {
+            running: 0,
+            waiting: 0,
+            idle: 1,
+            hibernated: 1,
+        },
+        "{by_login:#?}"
+    );
+    assert_eq!(
+        team.awake
+            .iter()
+            .map(|agent| (agent.id.as_str(), &agent.workspace_id, agent.state))
+            .collect::<Vec<_>>(),
+        vec![("awake", &busy.workspace_id, AwakeAgentState::Idle)]
+    );
+
+    let (broken, broken_paths, _broken_store) = room("broken");
+    let _ = std::fs::remove_file(&broken_paths.events_log);
+    std::fs::create_dir_all(&broken_paths.events_log).unwrap();
+    let error = known_agents_by_login_under(home.path(), &runtime_home, now).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            crate::room::LiveRoomErr::KnownRoomAgents { session_name, project_root, .. }
+                if *session_name == broken.session_name && *project_root == broken.project_root
+        ),
+        "{error}"
+    );
+}
