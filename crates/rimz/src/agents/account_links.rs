@@ -758,7 +758,7 @@ fn reconcile_mounted_login(
         }
         for file in login_files.iter().filter(|file| file.required) {
             let slot = named_home.join(file.name);
-            super::provider_file::create_empty_if_absent(&slot, 0o600)
+            super::provider_file::create_empty_if_absent(&slot)
                 .map_err(|error| io_err(&slot, error))?;
         }
         Ok(())

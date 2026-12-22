@@ -491,7 +491,7 @@ fn prepare_exec_in(
                     .filter(|file| file.required)
                 {
                     let dest = target.join(file.name);
-                    crate::agents::create_empty_provider_file(&dest, 0o600)
+                    crate::agents::create_empty_provider_file(&dest)
                         .map_err(|source| sandbox::SandboxErr::Io { path: dest, source })?;
                 }
             }

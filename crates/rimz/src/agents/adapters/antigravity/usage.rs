@@ -375,11 +375,11 @@ pub(super) fn prepare_login_probe_command(
         return Ok(command(binary, login_home));
     }
     if !target_exists {
-        crate::agents::create_empty_provider_file(&target_token, 0o600)
+        crate::agents::create_empty_provider_file(&target_token)
             .map_err(|_| AccountProbeError::SourceUnavailable)?;
     }
     if account_len.is_none() {
-        crate::agents::create_empty_provider_file(&account_token, 0o600)
+        crate::agents::create_empty_provider_file(&account_token)
             .map_err(|_| AccountProbeError::SourceUnavailable)?;
     }
     let binds = super::AntigravityAdapter.mounted_login_binds(account, target);

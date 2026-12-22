@@ -53,12 +53,14 @@ pub(super) fn remove_file(path: &Path) -> atomic::Result<()> {
     }
 }
 
-/// Ensure `path` exists as a regular file, creating an empty file at `mode`
+/// Ensure `path` exists as a regular file, creating an empty `0600` file
 /// (and its parent directories) only when absent. Leaves an existing regular
 /// file untouched (never overwriting one created concurrently) and refuses any
 /// non-regular entry (symlink, directory, etc.).
-pub(crate) fn create_empty_if_absent(path: &Path, mode: u32) -> std::io::Result<()> {
+pub(crate) fn create_empty_if_absent(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
+
+    const MODE: u32 = 0o600;
 
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -68,7 +70,7 @@ pub(crate) fn create_empty_if_absent(path: &Path, mode: u32) -> std::io::Result<
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(mode)
+        .mode(MODE)
         .open(path)
     {
         Ok(_) => Ok(()),
@@ -303,7 +305,7 @@ mod tests {
     fn create_empty_if_absent_creates_0600_preserves_existing_and_refuses_non_regular() {
         let dir = tempfile::tempdir().unwrap();
         let nested = dir.path().join("missing-parent/antigravity-oauth-token");
-        create_empty_if_absent(&nested, 0o600).unwrap();
+        create_empty_if_absent(&nested).unwrap();
         let meta = fs::symlink_metadata(&nested).unwrap();
         assert!(meta.is_file());
         assert_eq!(meta.len(), 0);
@@ -312,7 +314,7 @@ mod tests {
         // Existing regular file keeps its bytes and mode (never overwritten).
         fs::write(&nested, b"keep-me").unwrap();
         fs::set_permissions(&nested, fs::Permissions::from_mode(0o640)).unwrap();
-        create_empty_if_absent(&nested, 0o600).unwrap();
+        create_empty_if_absent(&nested).unwrap();
         assert_eq!(fs::read(&nested).unwrap(), b"keep-me");
         assert_eq!(
             fs::symlink_metadata(&nested).unwrap().permissions().mode() & 0o777,
@@ -322,19 +324,19 @@ mod tests {
         // Symlink to an existing regular file is refused.
         let sym_existing = dir.path().join("sym-existing");
         symlink(&nested, &sym_existing).unwrap();
-        let err = create_empty_if_absent(&sym_existing, 0o600).unwrap_err();
+        let err = create_empty_if_absent(&sym_existing).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err}");
 
         // Dangling symlink is refused.
         let sym_dangling = dir.path().join("sym-dangling");
         symlink(dir.path().join("does-not-exist"), &sym_dangling).unwrap();
-        let err = create_empty_if_absent(&sym_dangling, 0o600).unwrap_err();
+        let err = create_empty_if_absent(&sym_dangling).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err}");
 
         // Directory is refused.
         let as_dir = dir.path().join("as-dir");
         fs::create_dir(&as_dir).unwrap();
-        let err = create_empty_if_absent(&as_dir, 0o600).unwrap_err();
+        let err = create_empty_if_absent(&as_dir).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err}");
     }
 }
