@@ -2500,6 +2500,7 @@ pub(crate) fn finalize_agent_cell(
     let fresh_harness = (!is_resume).then_some(options.harness).flatten();
     let models = options.models;
     if let Some(adapter) = adapter {
+        adopt_undeclared_model(cell, adapter, fresh_harness, models, warnings)?;
         let model = cell.launch.model.clone();
         if matches!(cell.tuning.effort, Some(TuningSource::BuiltIn)) {
             cell.launch.effort = models
@@ -2519,27 +2520,9 @@ pub(crate) fn finalize_agent_cell(
         if rendered_effort || overridden.contains(&crate::agents::PresetField::Effort) {
             settle_effort_arg(cell, adapter)?;
         }
-        reconcile_preset_args(cell, adapter, &overridden, fresh_harness, models, warnings)?;
+        reconcile_preset_args(cell, adapter, &overridden, warnings)?;
     }
     warnings.extend(LaunchFinalizeWarning::take_cell_notices(cell, &profile));
-    if let Some(adapter) = adapter
-        && cell.launch.model.is_none()
-        && let Some(default) = adapter.default_launch_model(&crate::agents::ambient_env())
-    {
-        if let Some(harness) = fresh_harness {
-            crate::config::HarnessRefusal::check_model(harness, &default, models)?;
-        }
-        cell.args.extend(
-            adapter
-                .spec()
-                .render_preset(&crate::agents::LaunchPreset {
-                    model: Some(default.clone()),
-                    ..Default::default()
-                })
-                .map_err(unsupported_preset_error)?,
-        );
-        cell.launch.model = Some(default);
-    }
     if let Some(adapter) = adapter {
         let default = match options.permission_mode {
             Some(PermissionModeChoice::Default(mode)) => Some(mode),
@@ -2731,6 +2714,52 @@ pub(super) fn apply_preset_args(
     Ok(())
 }
 
+fn adopt_undeclared_model(
+    cell: &mut AgentCell,
+    adapter: &crate::agents::AgentDefinition,
+    fresh_harness: Option<crate::agents::Runtime>,
+    models: &crate::config::models::ModelsConfig,
+    warnings: &mut Vec<LaunchFinalizeWarning>,
+) -> std::result::Result<(), LaunchFinalizeError> {
+    if cell.launch.model.is_some() {
+        return Ok(());
+    }
+    let launch = &adapter.spec().launch;
+    let mut occurrences = launch
+        .preset_arg_matcher(crate::agents::PresetField::Model)
+        .map(|matcher| matcher.occurrences(&cell.args))
+        .unwrap_or_default();
+    let passed = occurrences.pop().map(|winner| winner.value);
+    let rendered = passed.is_some();
+    let Some(model) =
+        passed.or_else(|| adapter.default_launch_model(&crate::agents::ambient_env()))
+    else {
+        return Ok(());
+    };
+    if let Some(harness) = fresh_harness {
+        crate::config::HarnessRefusal::check_model(harness, &model, models)?;
+    }
+    if !rendered {
+        let preset = crate::agents::PresetField::Model.launch_preset(model.clone());
+        let args = adapter
+            .spec()
+            .render_preset(&preset)
+            .map_err(unsupported_preset_error)?;
+        cell.args.extend(args);
+    }
+    let label = cell.launch.profile.as_deref().unwrap_or(&cell.kind);
+    for occurrence in occurrences.iter().filter(|earlier| earlier.value != model) {
+        warnings.push(LaunchFinalizeWarning::LaterModelWins {
+            profile: label.to_owned(),
+            setting: occurrence.written(&cell.args),
+            model: model.clone(),
+        });
+    }
+    remove_occurrences(&mut cell.args, &occurrences);
+    cell.launch.model = Some(model);
+    Ok(())
+}
+
 /// Reconcile declared launch fields against the args a profile carries. Fields
 /// in `overridden` were named on this command line: the CLI value replaces the
 /// profile's arg silently, since the override is the user's stated intent.
@@ -2738,8 +2767,6 @@ fn reconcile_preset_args(
     cell: &mut AgentCell,
     adapter: &crate::agents::AgentDefinition,
     overridden: &[crate::agents::PresetField],
-    fresh_harness: Option<crate::agents::Runtime>,
-    models: &crate::config::models::ModelsConfig,
     warnings: &mut Vec<LaunchFinalizeWarning>,
 ) -> std::result::Result<(), LaunchFinalizeError> {
     use crate::agents::PresetField;
@@ -2762,24 +2789,6 @@ fn reconcile_preset_args(
         };
         let occurrences = matcher.occurrences(&cell.args);
         let Some(declared_value) = value else {
-            if field == PresetField::Model
-                && let Some(winner) = occurrences.last()
-            {
-                if let Some(harness) = fresh_harness {
-                    crate::config::HarnessRefusal::check_model(harness, &winner.value, models)?;
-                }
-                for occurrence in &occurrences[..occurrences.len() - 1] {
-                    if occurrence.value != winner.value {
-                        warnings.push(LaunchFinalizeWarning::LaterModelWins {
-                            profile: label.clone(),
-                            setting: occurrence.written(&cell.args),
-                            model: winner.value.clone(),
-                        });
-                    }
-                }
-                cell.launch.model = Some(winner.value.clone());
-                remove_occurrences(&mut cell.args, &occurrences[..occurrences.len() - 1]);
-            }
             continue;
         };
         if occurrences.len() <= 1 {
