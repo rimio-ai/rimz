@@ -783,12 +783,12 @@ fn window_qualifiers_and_verbatim_brackets_are_preserved() {
     ] {
         let parsed = ParsedModel::parse(raw);
         assert_eq!(parsed.render(Some("Claude")).full(), "Opus 5.5", "{raw}");
-        assert_eq!(parsed.window(), Some("1M"), "{raw}");
+        assert_eq!(parsed.window.as_deref(), Some("1M"), "{raw}");
     }
     let astra = ParsedModel::parse("gpt-6-astra[200k]");
     assert_eq!(astra.render(Some("GPT")).full(), "Astra 6");
     assert_eq!(astra.render(None).full(), "GPT Astra 6");
-    assert_eq!(astra.window(), Some("200k"));
+    assert_eq!(astra.window.as_deref(), Some("200k"));
 
     for raw in [
         "Sonnet 3.5 (New)",
@@ -799,7 +799,7 @@ fn window_qualifiers_and_verbatim_brackets_are_preserved() {
     ] {
         let parsed = ParsedModel::parse(raw);
         assert_eq!(parsed.render(None).full(), raw);
-        assert_eq!(parsed.window(), None);
+        assert_eq!(parsed.window.as_deref(), None);
     }
     assert_eq!(window_short(1_000_000), "1M");
     assert_eq!(window_short(1_050_000), "1M");
