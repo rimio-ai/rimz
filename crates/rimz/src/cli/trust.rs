@@ -224,14 +224,14 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
                         succeeded = false;
                     }
                 }
-                folder_trust::preview(&selected, "rimz trust grant")?;
+                folder_trust::preview(&selected)?;
                 succeeded &= folder_trust::grant(&selected, "trust", "rimz trust grant")?;
             } else if io::stdin().is_terminal() {
                 let undecided: Vec<_> = rows
                     .iter()
                     .filter(|row| matches!(row.trust, FolderTrust::Undecided(_)))
                     .collect();
-                let kinds = folder_trust::preview(&undecided, "rimz trust grant")?;
+                let kinds = folder_trust::preview(&undecided)?;
                 if !kinds.is_empty()
                     && super::confirm_with_default(
                         &format!("Also trust this folder for {}?", kinds.join(", ")),
@@ -389,7 +389,7 @@ fn grant_empty_dir(kinds: Option<&[String]>, json: bool) -> Result<()> {
             }
         })
         .collect();
-    folder_trust::preview_empty_dir(&selected, "rimz trust grant --empty-dir")?;
+    folder_trust::preview_empty_dir(&selected)?;
     succeeded &= folder_trust::grant_empty_dir(&selected, "trust", "rimz trust grant --empty-dir")?;
     succeeded &= kinds.is_empty() || !selected.iter().any(|entry| entry.exact_key);
     let rows = collect_empty_dir()?;
@@ -1030,7 +1030,7 @@ fn print_agent_report(rows: &[rimz::agents::FolderTrustRow]) -> Result<()> {
     let mut out = render::out();
     writeln!(out, "  agents:")?;
     for row in rows {
-        print_folder_trust_row(&mut out, row, |gap| gap.fix(row.kind, "rimz trust grant"))?;
+        print_folder_trust_row(&mut out, row, |gap| gap.fix(row.kind))?;
     }
     Ok(())
 }

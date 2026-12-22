@@ -52,7 +52,7 @@ pub(super) enum State {
 
 impl From<&FolderTrustRow> for Row {
     fn from(row: &FolderTrustRow) -> Self {
-        Self::with_fix(row, |gap| gap.fix(row.kind, "rimz trust grant"))
+        Self::with_fix(row, |gap| gap.fix(row.kind))
     }
 }
 
@@ -98,14 +98,13 @@ fn unique_grants<'a>(rows: &[&'a FolderTrustRow]) -> Vec<&'a FolderTrustRow> {
 
 pub(super) fn preview_empty_dir(
     rows: &[&rimz::agents::empty_dir::AccountRow],
-    subject: &str,
 ) -> Result<Vec<String>> {
     let grantable: Vec<_> = rows
         .iter()
         .filter(|entry| !entry.exact_key)
         .map(|entry| &entry.row)
         .collect();
-    preview(&grantable, subject)
+    preview(&grantable)
 }
 
 pub(super) fn grant_empty_dir(
@@ -132,7 +131,7 @@ pub(super) fn grant_empty_dir(
     grant(&grantable, prefix, subject)
 }
 
-pub(super) fn preview(rows: &[&FolderTrustRow], subject: &str) -> Result<Vec<String>> {
+pub(super) fn preview(rows: &[&FolderTrustRow]) -> Result<Vec<String>> {
     let mut out = render::err();
     let mut grantable = Vec::new();
     for row in unique_grants(rows) {
@@ -155,7 +154,7 @@ pub(super) fn preview(rows: &[&FolderTrustRow], subject: &str) -> Result<Vec<Str
                 )?;
                 grantable.push(row.kind.to_owned());
             }
-            Err(_) => writeln!(out, "  {}", gap.fix(row.kind, subject))?,
+            Err(_) => writeln!(out, "  {}", gap.fix(row.kind))?,
         }
     }
     Ok(grantable)
@@ -225,11 +224,7 @@ mod tests {
         let json = serde_json::to_value(super::Row::from(&row)).unwrap();
         assert_eq!(json["state"], "restricted");
         assert_eq!(json["key"], "/repo");
-        assert!(
-            super::preview(&[&row], "rimz trust grant")
-                .unwrap()
-                .is_empty()
-        );
+        assert!(super::preview(&[&row]).unwrap().is_empty());
         assert!(!super::grant(&[&row], "trust", "rimz trust grant").unwrap());
     }
 
@@ -268,11 +263,7 @@ mod tests {
                 && !fix.contains("rimz trust grant --empty-dir"),
             "{fix}"
         );
-        assert!(
-            super::preview_empty_dir(&[&entry], "rimz trust grant --empty-dir")
-                .unwrap()
-                .is_empty()
-        );
+        assert!(super::preview_empty_dir(&[&entry]).unwrap().is_empty());
         assert!(
             super::grant_empty_dir(&[&entry], "trust", "rimz trust grant --empty-dir").unwrap()
         );

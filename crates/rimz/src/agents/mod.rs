@@ -1472,15 +1472,11 @@ pub fn preflight_launch_dir(
                 account: None,
                 dir: cwd.to_path_buf(),
                 key: (canonical(&gap.key) != canonical(cwd)).then(|| gap.key.clone()),
-                fix: if crate::disk::paths::is_under_root(
+                fix: gap.launch_fix(
+                    adapter.spec().kind,
                     cwd,
-                    &crate::disk::paths::empty_dir_root(),
-                ) && adapter.folder_trust_covers_children()
-                {
-                    gap.empty_dir_fix(adapter.spec().kind)
-                } else {
-                    gap.fix(adapter.spec().kind, "rimz trust grant")
-                },
+                    adapter.folder_trust_covers_children(),
+                ),
             })
         }
         Some(FolderTrust::Restricted { key }) => Err(LaunchDirRefusal::Restricted {
