@@ -510,17 +510,8 @@ impl AgentContextRecord {
             changed |=
                 merge_observed_tokens(&mut self.context.tokens, tokens, observed_at, fallback_at);
         }
-        if let Some(cost) = context.cost
-            && let Some(total_cost_usd) = cost.total_cost_usd
-        {
-            let prior_total_cost = self
-                .context
-                .cost
-                .as_ref()
-                .and_then(|cost| cost.total_cost_usd);
-            if prior_total_cost.is_none_or(|prior| total_cost_usd >= prior) {
-                changed |= merge_observed_cost(&mut self.context.cost, cost, total_cost_usd);
-            }
+        if let Some(cost) = context.cost {
+            changed |= merge_observed_cost(&mut self.context.cost, cost);
         }
         if changed {
             self.context.source = kind.to_owned();
@@ -593,15 +584,16 @@ fn merge_observed_tokens(
     *target != before
 }
 
-fn merge_observed_cost(
-    prior: &mut Option<AgentCost>,
-    incoming: AgentCost,
-    total_cost_usd: f64,
-) -> bool {
-    let target = prior.get_or_insert_with(AgentCost::default);
-    let before = target.clone();
-    target.total_cost_usd = Some(total_cost_usd);
-    target.coverage = incoming.coverage;
+fn merge_observed_cost(prior: &mut Option<AgentCost>, incoming: AgentCost) -> bool {
+    let before = prior.clone().unwrap_or_default();
+    let mut target = before.clone();
+    if let Some(total) = incoming.total_cost_usd {
+        if !before.total_cost_usd.is_none_or(|stored| total >= stored) {
+            return false;
+        }
+        target.total_cost_usd = Some(total);
+        target.coverage = incoming.coverage;
+    }
     if incoming.total_duration_ms.is_some() {
         target.total_duration_ms = incoming.total_duration_ms;
     }
@@ -614,5 +606,9 @@ fn merge_observed_cost(
     if incoming.total_lines_removed.is_some() {
         target.total_lines_removed = incoming.total_lines_removed;
     }
-    *target != before
+    if target == before {
+        return false;
+    }
+    *prior = Some(target);
+    true
 }
