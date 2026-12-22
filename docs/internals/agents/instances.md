@@ -29,7 +29,7 @@ A wired instance with no bound session and no known tracking gap renders as an i
 
 `crates/rimz/src/store/snapshot/panes/lazy.rs::unbound_agent_row` decides what an unbound pane of a known kind shows, in this order:
 
-1. A tracking gap produces a [process row](../sidebar/sidebar.md#process-rows) that carries the reason and fix. The gap is either a hook reason (`HooksMissing` or `HooksBlocked`) or an integration-declared command-line mode the adapter does not follow. `crates/rimz/src/agents/mod.rs::not_tracked_hooks` derives hook reasons only for kinds with a wired hook install and no local-session discovery.
+1. A tracking gap produces a [process row](../sidebar/sidebar.md#process-rows) that carries the reason and fix. The gap is either a hook reason (`HooksMissing` or `HooksBlocked`) or an integration-declared command-line mode the adapter does not follow. Which kinds get a hook reason is [adapter.md](./adapter.md#the-traits).
 2. Otherwise, a wired kind gets the idle row.
 3. Otherwise, the pane stays an ordinary process row.
 
