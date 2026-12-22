@@ -19,10 +19,7 @@ pub(crate) fn expand_tilde(raw: &str) -> PathBuf {
 }
 
 pub(super) fn bytes_contains(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.len() > haystack.len() {
-        return false;
-    }
-    haystack.windows(needle.len()).any(|w| w == needle)
+    needle.is_empty() || haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 pub(super) fn deserialize_optional_object_lossy<'de, D, T>(
@@ -460,6 +457,17 @@ mod tests {
             let whole = read_transcript_tail_with_budget(&path, budget).unwrap();
             assert_eq!(whole.text, content);
             assert!(whole.whole_file);
+        }
+    }
+
+    #[test]
+    fn bytes_contains_holds_an_empty_needle_like_str_contains() {
+        for (haystack, needle) in [("", ""), ("abc", ""), ("abc", "bc"), ("abc", "cb")] {
+            assert_eq!(
+                bytes_contains(haystack.as_bytes(), needle.as_bytes()),
+                haystack.contains(needle),
+                "{haystack:?} {needle:?}"
+            );
         }
     }
 
