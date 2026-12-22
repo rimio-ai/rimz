@@ -239,7 +239,8 @@ pub(super) struct CodexTokens {
 
 /// Map a `~/.codex/auth.json` payload onto a probe outcome by login shape: a
 /// non-empty `OPENAI_API_KEY` is an unmetered API-key login (the dashboard's `∞`
-/// bar), and a `tokens` block is a metered ChatGPT subscription login. The plan
+/// bar) unless `auth_mode` selects ChatGPT, and a `tokens` block is a metered
+/// ChatGPT subscription login. The plan
 /// tier and budget windows ride the live app-server context, so an idle login
 /// carries no plan label here. `LoggedOut` when neither login is present, or the
 /// file is unparseable — a corrupt auth file is rewritten on the next login, and
@@ -248,10 +249,15 @@ fn parse_codex_auth(auth_json: &[u8]) -> AccountProbe {
     let Ok(auth) = serde_json::from_slice::<CodexAuth>(auth_json) else {
         return AccountProbe::LoggedOut;
     };
-    if auth
-        .openai_api_key
-        .as_deref()
-        .is_some_and(|key| !key.is_empty())
+    let chatgpt_selected = matches!(
+        auth.auth_mode.as_deref(),
+        Some("chatgpt" | "chatgptAuthTokens")
+    );
+    if !chatgpt_selected
+        && auth
+            .openai_api_key
+            .as_deref()
+            .is_some_and(|key| !key.is_empty())
     {
         return AccountProbe::Found(AgentAccount {
             metered: Some(false),
@@ -342,6 +348,18 @@ mod tests {
         let account = found(parse_codex_auth(json), "mixed API-key and ChatGPT login");
         assert_eq!(account.account_id, None);
         assert_eq!(account.metered, Some(false));
+
+        for (mode, metered, account_id) in [
+            ("chatgpt", true, Some("acc_1")),
+            ("chatgptAuthTokens", true, Some("acc_1")),
+            ("apikey", false, None),
+        ] {
+            let mut auth: serde_json::Value = serde_json::from_slice(json).unwrap();
+            auth["auth_mode"] = mode.into();
+            let account = found(parse_codex_auth(auth.to_string().as_bytes()), mode);
+            assert_eq!(account.metered, Some(metered), "{mode}");
+            assert_eq!(account.account_id.as_deref(), account_id, "{mode}");
+        }
 
         let json = br#"{
             "OPENAI_API_KEY": null,

@@ -459,7 +459,7 @@ The account probe reads `$CODEX_HOME/auth.json` first, so a readable file decide
 | missing | fall back to `codex login status`, for credentials in the OS keyring |
 | unreadable | `Unavailable` |
 | unparsable, or no credential | `LoggedOut` |
-| `OPENAI_API_KEY` | logged in, unmetered |
+| `OPENAI_API_KEY`, unless `auth_mode` is `chatgpt` or `chatgptAuthTokens` | logged in, unmetered |
 | `tokens.access_token` | logged in, metered, with the trimmed `tokens.account_id` |
 
 `codex login status` runs the binary `RIMZ_CODEX_BIN` resolves, the same one the app-server uses, and `parse_login_status` reads its lines:
