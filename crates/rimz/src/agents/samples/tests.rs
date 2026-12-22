@@ -773,6 +773,10 @@ fn claude_2_1_345_subagent_stop_may_name_an_unwritten_agent_transcript() {
     ]);
     parse_value(&doc).expect("an agent transcript no step stages validates");
 
+    let mut dotted = doc.clone();
+    dotted["steps"][0]["channel"]["path"] = json!(format!("./{session}.jsonl"));
+    parse_value(&dotted).expect("a leading `./` names the same staged file");
+
     for suffix in ["", "../x.jsonl"] {
         let mut escaping = doc.clone();
         escaping["steps"][1]["channel"]["payload"]["agent_transcript_path"] =
