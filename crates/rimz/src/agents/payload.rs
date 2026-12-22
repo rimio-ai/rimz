@@ -78,7 +78,7 @@ pub(super) fn stop_payload_errored(payload: &Value) -> bool {
         .get("is_error")
         .and_then(Value::as_bool)
         .unwrap_or(false)
-        || payload.get("error").is_some_and(|v| !v.is_null())
+        || value_is_error(payload.get("error"))
         || matches!(
             payload.get("status").and_then(Value::as_str),
             Some("error" | "failed" | "failure")
@@ -87,6 +87,17 @@ pub(super) fn stop_payload_errored(payload: &Value) -> bool {
             payload.get("subtype").and_then(Value::as_str),
             Some("error" | "error_during_execution" | "error_max_turns")
         )
+}
+
+pub(super) fn value_is_error(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::String(value)) => !value.trim().is_empty(),
+        Some(Value::Bool(false)) => false,
+        Some(Value::Array(values)) => !values.is_empty(),
+        Some(Value::Object(values)) => !values.is_empty(),
+        Some(_) => true,
+    }
 }
 
 pub(super) const CONTROL_TAG_PREFIXES: &[&str] = &[
@@ -302,6 +313,26 @@ mod tests {
             Some(brief.to_owned())
         );
         assert_eq!(peel_rimz_blocks(&submitted), brief);
+    }
+
+    #[test]
+    fn an_empty_error_field_leaves_a_stop_clean() {
+        for (error, errored) in [
+            (serde_json::json!(null), false),
+            (serde_json::json!(false), false),
+            (serde_json::json!(" "), false),
+            (serde_json::json!({}), false),
+            (serde_json::json!([]), false),
+            (serde_json::json!(true), true),
+            (serde_json::json!("overloaded"), true),
+            (serde_json::json!({"type": "api_error"}), true),
+        ] {
+            assert_eq!(
+                stop_payload_errored(&serde_json::json!({ "error": error })),
+                errored,
+                "{error}"
+            );
+        }
     }
 
     #[test]
