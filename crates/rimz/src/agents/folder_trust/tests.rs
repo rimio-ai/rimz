@@ -121,7 +121,7 @@ fn codex_preview_preserves_config_and_uses_main_root() {
     );
     assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
     assert!(
-        gap.fix("codex", "rimz trust grant")
+        gap.fix("codex")
             .contains("rimz trust grant --harness codex")
     );
 }

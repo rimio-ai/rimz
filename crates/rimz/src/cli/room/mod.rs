@@ -1025,13 +1025,13 @@ fn prompt_folder_trust(
                     "rimz: {} has no trust decision for `{}`; {}",
                     row.kind,
                     gap.key.display(),
-                    gap.fix(row.kind, "rimz trust grant")
+                    gap.fix(row.kind)
                 )?;
             }
         }
         return Ok(());
     }
-    let kinds = crate::cli::folder_trust::preview(&rows, "rimz trust grant")?;
+    let kinds = crate::cli::folder_trust::preview(&rows)?;
     if !asks {
         rimz::trust::dismiss_folder_trust_prompt(&workspace.project_root, &declined_kinds)?;
         return Ok(());

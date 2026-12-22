@@ -121,14 +121,7 @@ pub fn preflight(
         Some(FolderTrust::Undecided(gap)) => {
             let covers_children = crate::agents::find_definition(kind)
                 .is_none_or(|adapter| adapter.folder_trust_covers_children());
-            let fix =
-                if crate::disk::paths::is_under_root(cwd, &crate::disk::paths::empty_dir_root())
-                    && covers_children
-                {
-                    gap.empty_dir_fix(kind)
-                } else {
-                    gap.fix(kind, "rimz trust grant")
-                };
+            let fix = gap.launch_fix(kind, cwd, covers_children);
             if matches!(unattended, Some(Unattended::Agent)) {
                 anyhow::bail!(
                     "agent-started launch refused: {kind} has no trust decision for `{}`; the pane would stop at its folder-trust prompt with nobody watching; ask the user to {}; {AGENT_RELAUNCH}",
