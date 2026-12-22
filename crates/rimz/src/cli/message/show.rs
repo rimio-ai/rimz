@@ -701,7 +701,9 @@ fn fifo_detail(check: &deliver::DeliveryCheck) -> (bool, String) {
 }
 
 fn gate_detail(check: &deliver::DeliveryCheck) -> (bool, String) {
-    let detail = if check.gate.open && check.gate.provider_start_pending {
+    let detail = if check.gate.open && check.gate.next_wake_at.is_some() {
+        "hibernating, and its last wake was refused".to_owned()
+    } else if check.gate.open && check.gate.provider_start_pending {
         "waiting for the resumed provider to start or the provider-start hold to end".to_owned()
     } else if check.gate.resume_recovered == Some(false) {
         "waiting for provider recovery".to_owned()
@@ -880,6 +882,10 @@ pub(super) fn render_verdict(
         deliver::DeliveryVerdict::ProviderStarting => {
             format!("waiting: {target} is resuming; delivers once its provider starts or the provider-start hold ends")
         }
+        deliver::DeliveryVerdict::WakeRefused { next_at } => format!(
+            "waiting: {target} is hibernating and its last wake was refused; tries again {}",
+            time_until_with_absolute(*next_at, now)
+        ),
         deliver::DeliveryVerdict::AskWaiting => {
             format!("waiting: {target} is waiting on input in its pane")
         }
@@ -912,6 +918,9 @@ pub(super) fn delivery_action_hint(
         | deliver::DeliveryVerdict::ProviderStarting
         | deliver::DeliveryVerdict::ResumeUnrecovered => {
             Some(format!("force now: rimz message steer {message_id}"))
+        }
+        deliver::DeliveryVerdict::WakeRefused { .. } => {
+            Some(format!("see why: rimz agents show {target}"))
         }
         deliver::DeliveryVerdict::AskWaiting => Some(format!(
             "see it: rimz asks show {target}      answer it: rimz answer {target} <choice>"
@@ -1215,6 +1224,22 @@ mod tests {
     }
 
     #[test]
+    fn refused_wake_verdict_names_the_next_try_and_offers_no_steer() {
+        let verdict = deliver::DeliveryVerdict::WakeRefused {
+            next_at: "1970-01-01T00:02:00Z".parse().unwrap(),
+        };
+        let id = MessageId::parse("msg_0000000000000001").unwrap();
+        assert_eq!(
+            render_verdict(&verdict, "@otter", None, Timestamp::UNIX_EPOCH, false),
+            "waiting: @otter is hibernating and its last wake was refused; tries again in 2m (1970-01-01T00:02:00Z)"
+        );
+        assert_eq!(
+            delivery_action_hint(&verdict, &id, "@otter").as_deref(),
+            Some("see why: rimz agents show @otter")
+        );
+    }
+
+    #[test]
     fn delivery_checks_report_recent_attempt_and_after_blocker() {
         let message_id = MessageId::parse("msg_0000000000000001").unwrap();
         let mut check = deliver::DeliveryCheck {
@@ -1246,6 +1271,7 @@ mod tests {
                 compacting: false,
                 open: true,
                 resume_recovered: None,
+                next_wake_at: None,
             },
             hold: None,
             ask: deliver::AskCheck {

@@ -130,7 +130,8 @@ pub(super) fn attempt_now_report(
         }
         Ok(DeliveryReport::Refused(
             deliver::DeliveryVerdict::TypingHeld { .. }
-            | deliver::DeliveryVerdict::ProviderStarting,
+            | deliver::DeliveryVerdict::ProviderStarting
+            | deliver::DeliveryVerdict::WakeRefused { .. },
         )) if on_miss == DeliveryFailureDisposition::Retry => None,
         Ok(DeliveryReport::Refused(verdict)) => Some(verdict.reason()),
         Ok(

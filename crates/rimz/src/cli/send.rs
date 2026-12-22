@@ -241,6 +241,11 @@ pub(crate) fn render_dispatch_outcome(
                 Some(ParkReason::ProviderStarting) => format!(
                     "queued for {named} ({message_id}) — {named} is resuming; delivers once its provider starts or the provider-start hold ends; send now: rimz message steer {message_id}"
                 ),
+                Some(ParkReason::WakeRefused { next_at }) => format!(
+                    "queued for {named} ({message_id}) — {named} is hibernating and its last wake was refused; tries again {} ({})\n  see why: rimz agents show {label}",
+                    super::render::rel_until(*next_at, jiff::Timestamp::now()),
+                    next_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+                ),
                 Some(ParkReason::Resuming {
                     register_by,
                     start: ResumeStart::Reported,
@@ -701,6 +706,27 @@ mod tests {
             Some(
                 "queued for @coder (msg_89abcdef) — @coder is resuming; delivers once its provider starts or the provider-start hold ends; send now: rimz message steer msg_89abcdef"
             )
+        );
+    }
+
+    #[test]
+    fn a_receipt_for_a_refused_agent_says_when_it_is_tried_again() {
+        let next_at = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(119);
+        let line = render_dispatch_outcome(
+            DeliveryKind::Boundary,
+            &DispatchOutcome::Queued {
+                label: "@coder".to_owned(),
+                name: None,
+                message_id: rimz::ids::MessageId::parse("msg_0123456789abcdef").unwrap(),
+                reason: Some(ParkReason::WakeRefused { next_at }),
+            },
+        )
+        .unwrap();
+        assert!(
+            line.starts_with(
+                "queued for @coder (msg_89abcdef) — @coder is hibernating and its last wake was refused; tries again in "
+            ) && line.ends_with("\n  see why: rimz agents show @coder"),
+            "{line}"
         );
     }
 

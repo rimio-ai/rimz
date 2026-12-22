@@ -156,6 +156,9 @@ pub enum ParkReason {
     /// The provider refuses the receiver's model, or a refusal awaits its usage read.
     ModelHeld(crate::agents::ModelHold),
     ProviderStarting,
+    WakeRefused {
+        next_at: Timestamp,
+    },
     Resuming {
         register_by: Timestamp,
         attempt: ResumeAttempt,
@@ -189,6 +192,14 @@ impl ParkReason {
             deliver::DeliveryVerdict::NotHosted { blocker } => Self::NotHosted { blocker },
             _ => Self::NoPane,
         }
+    }
+
+    fn provider_wait(agent: &AgentState, now: Timestamp) -> Self {
+        agent
+            .wake_refused_until(now)
+            .map_or(Self::ProviderStarting, |next_at| Self::WakeRefused {
+                next_at,
+            })
     }
 }
 
@@ -1532,13 +1543,13 @@ fn dispatch_decision(
                 reason: Some(ParkReason::NoPane),
             };
         }
-        if target
+        if let Some(agent) = target
             .bound(snapshot)
             .or(target.agent.as_ref())
-            .is_some_and(|agent| super::provider_start_pending(agent, mode.kind, false, now))
+            .filter(|agent| super::provider_start_pending(agent, mode.kind, false, now))
         {
             return DispatchDecision::Parked {
-                reason: Some(ParkReason::ProviderStarting),
+                reason: Some(ParkReason::provider_wait(agent, now)),
             };
         }
         return DispatchDecision::Live;
@@ -1602,7 +1613,7 @@ fn dispatch_decision(
         }
         if super::provider_start_pending(agent, DeliveryKind::Boundary, false, now) {
             return DispatchDecision::Parked {
-                reason: Some(ParkReason::ProviderStarting),
+                reason: Some(ParkReason::provider_wait(agent, now)),
             };
         }
     }

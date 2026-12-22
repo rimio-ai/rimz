@@ -218,6 +218,10 @@ fn park_detail(label: &str, reason: &ParkReason, message_id: &crate::ids::Messag
                 "{label} is resuming; it delivers once its provider starts or the provider-start hold ends"
             )
         }
+        ParkReason::WakeRefused { next_at } => format!(
+            "{label} is hibernating and its last wake was refused; it is tried again after {}",
+            crate::utils::time::format_local_timestamp(*next_at)
+        ),
         ParkReason::Resuming { register_by, .. } => format!(
             "{label} is resuming; it delivers once it is up, and fails if it is not by {}",
             crate::utils::time::format_local_timestamp(*register_by)
