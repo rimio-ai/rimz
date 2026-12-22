@@ -221,6 +221,7 @@ fn hidden_timeout_helper_settles_only_an_overdue_run() {
             workspace_id: env.workspace_id.clone(),
             run_id: run.run_id.clone(),
             interrupted_at: None,
+            turn_started_at: None,
         };
         let output = env
             .rimz()
@@ -294,6 +295,7 @@ fn hidden_timeout_helper_opens_an_interrupt_hold_and_cancels_it_once_expired() {
         workspace_id: env.workspace_id.clone(),
         run_id: record.run_id.clone(),
         interrupted_at: Some(marker),
+        turn_started_at: None,
     };
     run_timeout_helper(&env, &request);
     let held = rimz::harness::run::load(store.paths(), &record.run_id).unwrap();
@@ -322,6 +324,147 @@ fn hidden_timeout_helper_opens_an_interrupt_hold_and_cancels_it_once_expired() {
 }
 
 #[test]
+fn hidden_timeout_helper_closes_hold_for_recorded_turn_start_before_judging_expiry_or_stop() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let store = env.store();
+    let now = Timestamp::now();
+
+    let mut held = create_running_named_run(&env, &store, "lost-prompt-child");
+    held.kind = AgentKind::new_unchecked("claude");
+    held.subagent = true;
+    held.agent_id = Some(AgentSessionId::from("lost-prompt-child"));
+    held.deadline_at = Some(now + Duration::from_secs(1800));
+    held.interrupted_at = Some(now - Duration::from_secs(30));
+    rimz::harness::run::create(store.paths(), &held).unwrap();
+
+    let lost_prompt_at = now - Duration::from_secs(10);
+    run_timeout_helper(
+        &env,
+        &rimz::harness::run_timeout::RunTimeoutRequest {
+            workspace_id: env.workspace_id.clone(),
+            run_id: held.run_id.clone(),
+            interrupted_at: None,
+            turn_started_at: Some(lost_prompt_at),
+        },
+    );
+    let closed = rimz::harness::run::load(store.paths(), &held.run_id).unwrap();
+    assert_eq!(closed.status, RunStatus::Running);
+    assert_eq!(closed.interrupted_at, None);
+    assert_eq!(closed.turn_opened_at, Some(lost_prompt_at));
+
+    run_timeout_helper(
+        &env,
+        &rimz::harness::run_timeout::RunTimeoutRequest {
+            workspace_id: env.workspace_id.clone(),
+            run_id: held.run_id.clone(),
+            interrupted_at: Some(now - Duration::from_secs(20)),
+            turn_started_at: None,
+        },
+    );
+    assert_eq!(
+        rimz::harness::run::load(store.paths(), &held.run_id)
+            .unwrap()
+            .interrupted_at,
+        None,
+        "a marker older than the stamped turn start opens no hold"
+    );
+
+    let stop = rimz::agents::AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("lost-prompt-child")),
+        rimz::agents::LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    let settled = rimz::harness::run::record_lifecycle(
+        store.paths(),
+        &held.run_id,
+        "claude",
+        &stop,
+        Some("finished answer".to_owned()),
+        || None,
+    )
+    .unwrap()
+    .expect("stop settles the run");
+    assert_eq!(settled.status, RunStatus::Completed);
+    assert_eq!(settled.last_message.as_deref(), Some("finished answer"));
+
+    let mut second_esc = create_running_named_run(&env, &store, "second-esc-child");
+    second_esc.kind = AgentKind::new_unchecked("claude");
+    second_esc.subagent = true;
+    second_esc.agent_id = Some(AgentSessionId::from("second-esc-child"));
+    second_esc.deadline_at = Some(now + Duration::from_secs(1800));
+    second_esc.interrupted_at = Some(now - Duration::from_secs(100));
+    rimz::harness::run::create(store.paths(), &second_esc).unwrap();
+
+    run_timeout_helper(
+        &env,
+        &rimz::harness::run_timeout::RunTimeoutRequest {
+            workspace_id: env.workspace_id.clone(),
+            run_id: second_esc.run_id.clone(),
+            interrupted_at: None,
+            turn_started_at: Some(now - Duration::from_secs(80)),
+        },
+    );
+    let second_marker = now - Duration::from_secs(61);
+    run_timeout_helper(
+        &env,
+        &rimz::harness::run_timeout::RunTimeoutRequest {
+            workspace_id: env.workspace_id.clone(),
+            run_id: second_esc.run_id.clone(),
+            interrupted_at: Some(second_marker),
+            turn_started_at: None,
+        },
+    );
+    assert_eq!(
+        rimz::harness::run::load(store.paths(), &second_esc.run_id)
+            .unwrap()
+            .interrupted_at,
+        Some(second_marker)
+    );
+    run_timeout_helper(
+        &env,
+        &rimz::harness::run_timeout::RunTimeoutRequest {
+            workspace_id: env.workspace_id.clone(),
+            run_id: second_esc.run_id.clone(),
+            interrupted_at: None,
+            turn_started_at: None,
+        },
+    );
+    assert_eq!(
+        rimz::harness::run::load(store.paths(), &second_esc.run_id)
+            .unwrap()
+            .status,
+        RunStatus::Canceled
+    );
+
+    let mut stop_vs_expired = create_running_named_run(&env, &store, "stop-vs-expired");
+    stop_vs_expired.kind = AgentKind::new_unchecked("kimi");
+    stop_vs_expired.subagent = true;
+    stop_vs_expired.deadline_at = Some(now - Duration::from_secs(1));
+    stop_vs_expired.grace = Some(Duration::from_secs(180));
+    stop_vs_expired.interrupted_at = Some(now - Duration::from_secs(70));
+    rimz::harness::run::create(store.paths(), &stop_vs_expired).unwrap();
+    let newer_request = now - Duration::from_secs(30);
+    run_timeout_helper(
+        &env,
+        &rimz::harness::run_timeout::RunTimeoutRequest {
+            workspace_id: env.workspace_id.clone(),
+            run_id: stop_vs_expired.run_id.clone(),
+            interrupted_at: None,
+            turn_started_at: Some(newer_request),
+        },
+    );
+    let after_stop = rimz::harness::run::load(store.paths(), &stop_vs_expired.run_id).unwrap();
+    assert_eq!(after_stop.status, RunStatus::Running);
+    assert_eq!(after_stop.interrupted_at, None);
+    assert_eq!(after_stop.turn_opened_at, Some(newer_request));
+    assert_eq!(after_stop.deadline_notice_at, stop_vs_expired.deadline_at);
+}
+
+#[test]
 fn hidden_deadline_helper_claims_pane_stop_once_without_timing_out() {
     let env = Env::new();
     env.record(&env.project_root);
@@ -336,6 +479,7 @@ fn hidden_deadline_helper_claims_pane_stop_once_without_timing_out() {
         workspace_id: env.workspace_id.clone(),
         run_id: record.run_id.clone(),
         interrupted_at: None,
+        turn_started_at: None,
     };
     for _ in 0..2 {
         let output = env
@@ -387,6 +531,7 @@ fn hidden_timeout_helper_harvests_last_assistant_and_preserves_existing_response
             workspace_id: env.workspace_id.clone(),
             run_id: record.run_id.clone(),
             interrupted_at: None,
+            turn_started_at: None,
         };
         for _ in 0..2 {
             let output = env
@@ -494,6 +639,7 @@ fn hidden_timeout_helper_signals_pre_hook_provider_without_killing_wrapper() {
         workspace_id: env.workspace_id.clone(),
         run_id: run.run_id.clone(),
         interrupted_at: None,
+        turn_started_at: None,
     };
     let output = env
         .rimz()

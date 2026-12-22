@@ -1870,6 +1870,7 @@ fn held_deadline_stop(kind: &str) -> (Fixture, rimz::store::run::RunRecord, Mess
         workspace_id: env.workspace_id.clone(),
         run_id: run.run_id.clone(),
         interrupted_at: None,
+        turn_started_at: None,
     };
     run_success(
         fixture

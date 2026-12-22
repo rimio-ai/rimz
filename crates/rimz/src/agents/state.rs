@@ -2338,7 +2338,7 @@ impl AgentState {
             .then_some(rest)
     }
 
-    fn recorded_main_request_at(&self) -> Option<Timestamp> {
+    pub(crate) fn recorded_main_request_at(&self) -> Option<Timestamp> {
         let recorded = self.context.as_ref()?.recorded_request_at?;
         (!self.ping_turn && self.pinged_at.is_none_or(|closed| recorded > closed))
             .then_some(recorded)
