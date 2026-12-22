@@ -894,11 +894,19 @@ fn accepts_valid_sample_and_resolves_clock_and_provider_home() {
     );
     assert_eq!(restored, *payload);
 
-    let mut invalid_retired_ordinal = valid_sample_json();
-    invalid_retired_ordinal["steps"] = json!([
-        { "kind": "checkpoint", "retired_ask_ordinal": 0 }
-    ]);
-    assert!(parse_value(&invalid_retired_ordinal).is_err());
+    for (ordinal, event) in [
+        (0, json!("retired_other")),
+        (1, json!(null)),
+        (1, json!("none")),
+        (1, json!("kept_other")),
+    ] {
+        let mut invalid = valid_sample_json();
+        invalid["steps"] = json!([
+            { "kind": "checkpoint", "retired_ask_ordinal": ordinal, "open_ask_event": event }
+        ]);
+        let err = parse_value(&invalid).expect_err("a retired ordinal needs a retired ask");
+        assert!(err.contains("`retired_ask_ordinal`"), "{event}: {err}");
+    }
 
     let Step::Checkpoint(checkpoint) = &sample.steps[3] else {
         panic!("expected checkpoint step");
