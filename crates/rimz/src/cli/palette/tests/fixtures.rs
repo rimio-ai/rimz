@@ -1163,6 +1163,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_new_open_picker_pane,
     },
     PaletteFixture {
+        name: "new.picked-before-profile",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_new_picked_before_profile,
+    },
+    PaletteFixture {
         name: "new.open-picker-no-opener",
         sizes: &[FixtureSize::S],
         isolated_home: false,
@@ -6456,6 +6462,21 @@ fn build_new_open_picker_pane() -> PaletteState {
     for _ in 0..2 {
         press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     }
+    state
+}
+
+fn build_new_picked_before_profile() -> PaletteState {
+    let mut state = ready_new_beside_probe_coder();
+    for _ in 0..3 {
+        press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    }
+    for _ in 0..4 {
+        press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    }
+    for _ in 0..2 {
+        press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    }
+    press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
     state
 }
 
