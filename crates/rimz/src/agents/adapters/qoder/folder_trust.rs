@@ -19,17 +19,15 @@ pub(super) fn folder_trust(cwd: &Path, env: &BTreeMap<String, String>) -> Folder
             });
         }
     };
-    let parsed = crate::agents::locate::read_optional_file("qoder", &path)
-        .map_err(|err| err.to_string())
-        .and_then(|original| {
-            let value: Value =
-                crate::agents::jsonc::from_slice(original.as_deref().unwrap_or("{}").as_bytes())
-                    .map_err(|err| err.to_string())?;
-            if !value.is_object() {
-                return Err("expected a JSON object".into());
-            }
-            Ok((original, value))
-        });
+    let parsed = crate::agents::folder_trust::read_trust_file(&path).and_then(|original| {
+        let value: Value =
+            crate::agents::jsonc::from_slice(original.as_deref().unwrap_or("{}").as_bytes())
+                .map_err(|err| err.to_string())?;
+        if !value.is_object() {
+            return Err("expected a JSON object".into());
+        }
+        Ok((original, value))
+    });
     let grant = match parsed {
         Ok((_, value)) if trusts(&value, &key) => return FolderTrust::Decided,
         Ok((original, _)) => preview(original, &key),

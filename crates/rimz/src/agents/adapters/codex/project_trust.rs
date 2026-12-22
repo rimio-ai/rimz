@@ -31,8 +31,7 @@ enum TrustLevel {
 
 pub(super) fn trust_gap_at(config: &Path, cwd: &Path, repo_root: Option<&Path>) -> FolderTrust {
     let parsed = (|| {
-        let original = crate::agents::locate::read_optional_file("codex", config)
-            .map_err(|err| err.to_string())?;
+        let original = crate::agents::folder_trust::read_trust_file(config)?;
         let text = original.as_deref().unwrap_or("");
         let trust = toml::from_str::<ProjectTrustConfig>(text).map_err(|err| err.to_string())?;
         let document = text

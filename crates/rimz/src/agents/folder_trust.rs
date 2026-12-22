@@ -3,6 +3,14 @@ use std::path::{Path, PathBuf};
 use super::login::RoomLoginSet;
 use crate::ids::LoginName;
 
+pub(super) fn read_trust_file(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum FolderTrust {
     Decided,

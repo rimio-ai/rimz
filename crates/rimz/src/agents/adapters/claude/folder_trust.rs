@@ -32,17 +32,14 @@ pub(super) fn folder_trust(
             grant: Err("Claude never persists trust for the home directory; start Claude in a subdirectory".into()),
         });
     }
-    let original = crate::agents::locate::read_optional_file("claude", &path);
-    let parsed = original
-        .map_err(|err| err.to_string())
-        .and_then(|original| {
-            let value = serde_json::from_str::<Value>(original.as_deref().unwrap_or("{}"))
-                .map_err(|err| err.to_string())?;
-            if !value.is_object() {
-                return Err("expected a JSON object".into());
-            }
-            Ok((original, value))
-        });
+    let parsed = crate::agents::folder_trust::read_trust_file(&path).and_then(|original| {
+        let value = serde_json::from_str::<Value>(original.as_deref().unwrap_or("{}"))
+            .map_err(|err| err.to_string())?;
+        if !value.is_object() {
+            return Err("expected a JSON object".into());
+        }
+        Ok((original, value))
+    });
     let (original, value) = match parsed {
         Ok(parsed) => parsed,
         Err(err) => {

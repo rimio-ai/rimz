@@ -192,8 +192,7 @@ fn strip_one_trailing_slash(raw: &str) -> &str {
 
 fn trust_gap_at(trust_path: &Path, key: PathBuf) -> FolderTrust {
     let parsed = (|| {
-        let original = crate::agents::locate::read_optional_file("grok", trust_path)
-            .map_err(|err| err.to_string())?;
+        let original = crate::agents::folder_trust::read_trust_file(trust_path)?;
         let text = original.as_deref().unwrap_or("");
         let trust = toml::from_str::<TrustedFoldersFile>(text).map_err(|err| err.to_string())?;
         let document = text
