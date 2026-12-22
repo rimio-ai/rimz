@@ -13,37 +13,40 @@ use super::{AgentTurnError, ProviderCapacity};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaneSessionDemand {
     /// Absolute, lexically normalized workspace carried by every result.
-    pub workspace: PathBuf,
+    pub(crate) workspace: PathBuf,
     /// Every admitted live pane in this workspace that may host the kind.
-    pub panes: Vec<PaneSessionNeed>,
-    pub recorded: Vec<NamedSession>,
+    pub(crate) panes: Vec<PaneSessionNeed>,
+    pub(crate) recorded: Vec<NamedSession>,
 }
 
 /// Named identities and the unsettled discovery window for one live pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PaneSessionNeed {
+pub(crate) struct PaneSessionNeed {
     /// Its stamped root and newest non-provisional launch of this kind.
     /// Finding either settles the pane, including a launched child.
-    pub own: Vec<NamedSession>,
+    pub(crate) own: Vec<NamedSession>,
     /// Further stamped roots and the pane's command-line resume identity.
-    pub named: Vec<NamedSession>,
+    pub(crate) named: Vec<NamedSession>,
     /// Process start, else launch registration; absent for a resume pane or
     /// a pane with neither clock. Used only while no own session was found.
-    pub fresh_since: Option<Timestamp>,
+    pub(crate) fresh_since: Option<Timestamp>,
 }
 
 /// A session id with an untrusted, hook-reported transcript path hint.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NamedSession {
-    pub id: AgentSessionId,
+pub(crate) struct NamedSession {
+    pub(crate) id: AgentSessionId,
     /// The adapter validates this hint against its account home and id.
-    pub transcript_path: Option<PathBuf>,
+    pub(crate) transcript_path: Option<PathBuf>,
 }
 
 impl PaneSessionDemand {
     /// Earliest clock of panes with no found own session; `None` when every
     /// pane is settled or has no clock.
-    pub fn fresh_window(&self, found: impl Fn(&AgentSessionId) -> bool) -> Option<Timestamp> {
+    pub(crate) fn fresh_window(
+        &self,
+        found: impl Fn(&AgentSessionId) -> bool,
+    ) -> Option<Timestamp> {
         self.panes
             .iter()
             .filter(|pane| !pane.own.iter().any(|session| found(&session.id)))
@@ -62,8 +65,8 @@ pub enum LocalSessionLookup {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DaemonSessionEvidence {
-    pub pids: BTreeSet<u32>,
-    pub loaded_session_ids: Option<BTreeSet<String>>,
+    pub(crate) pids: BTreeSet<u32>,
+    pub(crate) loaded_session_ids: Option<BTreeSet<String>>,
 }
 
 pub(crate) fn daemon_session_evidence(

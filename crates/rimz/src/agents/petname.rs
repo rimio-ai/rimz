@@ -88,7 +88,7 @@ pub(crate) fn mint_for_session(agent_id: &AgentSessionId, taken: impl Fn(&str) -
 pub(crate) const WAIT_NAME_PREFIXES: [&str; 3] = ["shell-", "watch-", "wait-"];
 
 /// Accept one durable agent handle at every allocation, fold, and hook boundary.
-pub fn valid_agent_name(name: &str) -> bool {
+pub(crate) fn valid_agent_name(name: &str) -> bool {
     basic_valid_name(name)
         && !WAIT_NAME_PREFIXES
             .iter()

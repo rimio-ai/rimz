@@ -141,7 +141,7 @@ impl ParkDemotion {
     /// Whether live `agent`'s displayed limit marker landed on a model the provider refused and
     /// the agent has since moved off it: the card rests as if the marker were gone. An ended row
     /// keeps its reading, since a session that ended mid-turn is raw failed too.
-    pub fn left_model(&self, agent: &AgentState, now: Timestamp) -> bool {
+    pub(crate) fn left_model(&self, agent: &AgentState, now: Timestamp) -> bool {
         if agent.ended_at.is_some() {
             return false;
         }
@@ -167,7 +167,7 @@ impl ParkDemotion {
     /// a limit marker on its current model under ten minutes old (`CONFIRM_WINDOW`) that no
     /// usage read has seen the account since. A login with no usage windows can never confirm,
     /// and no read confirms a marker naming its refill, so neither marker holds anything.
-    pub fn held(
+    pub(crate) fn held(
         &self,
         agent: &AgentState,
         status: AgentStatus,
@@ -223,7 +223,7 @@ impl ParkDemotion {
     }
 
     /// Whether retries are exhausted or a limit reset without a spent window left.
-    pub fn is_spent(&self, agent: &AgentState, class: TurnErrorClass) -> bool {
+    pub(crate) fn is_spent(&self, agent: &AgentState, class: TurnErrorClass) -> bool {
         let resume_exhausted = self
             .exhausted_resumes
             .contains(&(agent.kind.clone(), agent.agent_id.clone()));
