@@ -112,14 +112,14 @@ pub enum CompactRequest {
     /// Compact with no caller-written guidance.
     ///
     /// RimZ's automatic seat brief rides only when the recipe's guidance placement is
-    /// [`CompactGuidance::Trailing`], and is dropped silently on [`CompactGuidance::Bare`].
+    /// `CompactGuidance::Trailing`, and is dropped silently on `CompactGuidance::Bare`.
     /// Plans [`ActionPlan::Available`] whenever the agent has a compact recipe, so it is also how
     /// callers read the recipe's facts.
     Plain,
     /// Compact steered by guidance the caller wrote explicitly (`rimz agents compact @x "..."`).
     ///
     /// Plans [`ActionPlan::Unsupported`] unless the recipe's guidance placement is
-    /// [`CompactGuidance::Trailing`].
+    /// `CompactGuidance::Trailing`.
     Guided,
 }
 
@@ -141,7 +141,7 @@ pub enum CompactContinuation {
     SeparatePrompt,
     /// Folded onto the command line (`<token> <continue>`), because text after the token becomes
     /// the agent's next prompt after compaction. Such a recipe always uses
-    /// [`CompactGuidance::Bare`].
+    /// `CompactGuidance::Bare`.
     InlineNextPrompt,
 }
 

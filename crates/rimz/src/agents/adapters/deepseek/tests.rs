@@ -4826,9 +4826,10 @@ fn hook_session_start_maps_origin_for_fresh_resume_and_forked() {
 
 #[test]
 fn deepseek_compact_command_is_bare_unsteered_and_not_rimz_auto_compacted() {
+    use crate::agents::registry::soft_compact_skip;
     use crate::agents::{
         ActionPlan, CompactContinuation, CompactGuidance, CompactMidTurn, CompactRequest,
-        SoftCompactSkip, auto_compact_enforcer, find_definition, reminder_skip, soft_compact_skip,
+        SoftCompactSkip, auto_compact_enforcer, find_definition, reminder_skip,
     };
 
     let def = find_definition("deepseek").expect("deepseek builtin");

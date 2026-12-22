@@ -39,7 +39,8 @@ fn minimal_adapter() -> &'static PluginAdapter {
 
 #[test]
 fn soft_compact_participation_follows_the_plugin_manifest() {
-    use crate::agents::{AgentDefinition, SoftCompactSkip, soft_compact_skip};
+    use crate::agents::registry::soft_compact_skip;
+    use crate::agents::{AgentDefinition, SoftCompactSkip};
 
     let adapter = adapter();
     for (emits, command, expected) in [
@@ -824,7 +825,8 @@ fn peer_can_report_pins_plugin_fixtures() {
 
 #[test]
 fn soft_compact_skip_pins_full_minimal_end_only_and_context_capability_fixtures() {
-    use crate::agents::{AgentDefinition, SoftCompactSkip, soft_compact_skip};
+    use crate::agents::registry::soft_compact_skip;
+    use crate::agents::{AgentDefinition, SoftCompactSkip};
 
     let full = adapter();
     let minimal = minimal_adapter();

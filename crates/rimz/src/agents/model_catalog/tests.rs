@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
+use super::ModelEffort;
 use crate::agents::{
-    DisplayTierSource, EffortAuthority, ModelCatalog, ModelEffort, ProviderLogin, find_runtime,
+    DisplayTierSource, EffortAuthority, ModelCatalog, ProviderLogin, find_runtime,
 };
 use crate::config::tiers::{ModelTier, TierConfig, TierProvenance};
 use crate::config::{MachineConfig, Profile};

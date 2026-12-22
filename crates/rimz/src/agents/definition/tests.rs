@@ -373,7 +373,8 @@ fn plan_capacities_resolve_exact_raw_tiers_to_keys_and_units() {
 
 #[test]
 fn resolve_plan_capacity_applies_active_override_and_expires_in_configured_timezone() {
-    use crate::agents::{PlanCapacitySource, ResolvedPlanCapacity, resolve_plan_capacity};
+    use super::ResolvedPlanCapacity;
+    use crate::agents::{PlanCapacitySource, resolve_plan_capacity};
 
     let accounts: crate::config::AccountsConfig = toml::from_str(
         r#"
