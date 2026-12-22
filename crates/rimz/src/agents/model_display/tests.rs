@@ -203,6 +203,7 @@ fn parse_and_render_cover_design_examples_and_traps() {
         ("gpt-7-sol-mini", Some("GPT"), None, "Sol 7 Mini"),
         ("gpt-7-sol-mini", None, Some("GPT"), "GPT Sol 7 Mini"),
         ("Sol 6.1", None, None, "Sol 6.1"),
+        ("Sol 7 Sol", None, None, "Sol 7 Sol"),
         ("Opus 4.8", Some("Claude"), None, "Opus 4.8"),
         ("Opus 4.8", None, None, "Opus 4.8"),
         ("gpt-7-sol-sol", Some("GPT"), None, "Sol 7 Sol"),
