@@ -1,6 +1,11 @@
 {
 	"normalized_prefix": {
 		"gpt-5": {"cache_write": 1.0},
+		"gpt-5-1": {"cache_write": 1.0},
+		"gpt-5-2": {"cache_write": 1.0},
+		"gpt-5-3": {"cache_write": 1.0},
+		"gpt-5-4": {"cache_write": 1.0},
+		"gpt-5-5": {"cache_write": 1.0},
 		"qwen3-coder-plus": {"cache_read": 0.2},
 		"qwen3-coder-flash": {"cache_read": 0.2}
 	}
