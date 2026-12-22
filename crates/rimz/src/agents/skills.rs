@@ -97,27 +97,6 @@ impl ProjectTier {
         })
     }
 
-    pub(crate) fn searched_roots(
-        &self,
-        provider_root: Option<&Path>,
-        chain: Option<&SkillChain>,
-        scoped: bool,
-    ) -> Vec<PathBuf> {
-        let mut roots = Vec::new();
-        for root in provider_root
-            .map(Path::to_owned)
-            .into_iter()
-            .chain(self.folder(scoped))
-            .chain(scoped.then(|| self.native_folder()).flatten())
-            .chain(chain.into_iter().flat_map(SkillChain::roots))
-        {
-            if !roots.contains(&root) {
-                roots.push(root);
-            }
-        }
-        roots
-    }
-
     fn holds_unread(&self, name: &SkillName) -> bool {
         self.reads != crate::agents::ProjectSkills::Native
             && self.root().join(name.as_str()).join("SKILL.md").exists()
@@ -481,6 +460,32 @@ pub(crate) fn launch_inventory(
         inventory.skills.extend(own);
     }
     Ok(inventory)
+}
+
+pub(crate) fn searched_roots(
+    provider_root: Option<&Path>,
+    project: Option<&ProjectTier>,
+    chain: Option<&SkillChain>,
+    scoped: bool,
+) -> Vec<PathBuf> {
+    let project_roots = project.into_iter().flat_map(|project| {
+        project
+            .folder(scoped)
+            .into_iter()
+            .chain(scoped.then(|| project.native_folder()).flatten())
+    });
+    let mut roots = Vec::new();
+    for root in provider_root
+        .map(Path::to_owned)
+        .into_iter()
+        .chain(project_roots)
+        .chain(chain.into_iter().flat_map(SkillChain::roots))
+    {
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    roots
 }
 
 fn project_folder(
@@ -934,7 +939,7 @@ impl HostSkills {
             };
             return Err(SkillErr::UnknownSkill {
                 name: name.clone(),
-                roots: project.searched_roots(root, chain, false),
+                roots: searched_roots(root, Some(project), chain, false),
             }
             .into());
         }
