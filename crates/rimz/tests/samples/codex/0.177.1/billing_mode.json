@@ -1,0 +1,86 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "billing_mode",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#authjson, #events, #rollout-records); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/login/src/auth/storage.rs::AuthDotJson, codex-rs/login/src/auth/manager.rs::login_with_api_key (API-key auth.json writes auth_mode apikey and OPENAI_API_KEY, omitting tokens and last_refresh), codex-rs/login/src/device_code_auth.rs::complete_device_code_login, codex-rs/login/src/server.rs::persist_tokens_async, and codex-rs/login/src/token_data.rs::TokenData (device-code ChatGPT login passes api_key None unconditionally, writing auth_mode chatgpt, OPENAI_API_KEY null, tokens, and last_refresh; browser login in codex-rs/login/src/server.rs passes obtain_api_key(...).await.ok()), codex-rs/hooks/src/schema.rs::UserPromptSubmitCommandInput, codex-rs/core/src/session/turn.rs::{run_turn, run_hooks_and_record_input_entries}, codex-rs/protocol/src/protocol.rs::{SessionMeta, EventMsg::TurnStarted, TurnContextItem}, codex-rs/rollout/src/rollout_file_name.rs::RolloutFileName, and codex-rs/models-manager/models.json (gpt-6.2-sol, effective 95% window 475000). API key, OAuth tokens, and account ids are placeholders; cross-checked API-key auth.json field set against a login-free 0.177.1 recording. Initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, the initial session_file step also contained turn_context ahead of UserPromptSubmit, and auth.json held full AuthDotJson fields (auth_mode, OPENAI_API_KEY, tokens, last_refresh).",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "33c080495f23a693",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000029.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000029",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000029",
+          "turn_id": "turn-0033",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000029.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Check billing mode."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "file",
+        "root": "provider_home",
+        "path": "auth.json",
+        "content": "{\"OPENAI_API_KEY\":\"t\"}"
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 1000,
+      "account_metered": false
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "file",
+        "root": "provider_home",
+        "path": "auth.json",
+        "content": "{\"tokens\":{\"access_token\":\"t\",\"account_id\":\"acct-sample-0001\"}}"
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 3000,
+      "account_metered": true
+    }
+  ]
+}

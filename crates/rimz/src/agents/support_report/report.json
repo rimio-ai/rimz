@@ -3785,19 +3785,19 @@
           "applicable": 43
         },
         "live_figures": {
-          "supplied": 9,
+          "supplied": 11,
           "applicable": 15
         },
         "history": {
-          "supplied": 6,
+          "supplied": 12,
           "applicable": 14
         },
         "account": {
-          "supplied": 1,
+          "supplied": 11,
           "applicable": 14
         },
         "asks": {
-          "supplied": 8,
+          "supplied": 10,
           "applicable": 29
         },
         "subagents": {
@@ -3982,6 +3982,16 @@
           "version": "0.177.1",
           "scenarios": [
             {
+              "scenario": "account_status",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "billing_mode",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "context_fill",
               "provenance": "source-derived",
               "unmet": []
@@ -3992,7 +4002,17 @@
               "unmet": []
             },
             {
+              "scenario": "credential_switch",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "denial_vs_interrupt",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "extra_credits",
               "provenance": "source-derived",
               "unmet": []
             },
@@ -4032,6 +4052,16 @@
               "unmet": []
             },
             {
+              "scenario": "other_rate_window",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "outside_rimz_spend",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "overload_pause",
               "provenance": "source-derived",
               "unmet": []
@@ -4062,6 +4092,16 @@
               "unmet": []
             },
             {
+              "scenario": "signed_out",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "spend_project_origin",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "tool_loop",
               "provenance": "source-derived",
               "unmet": []
@@ -4088,6 +4128,16 @@
             },
             {
               "scenario": "turn_starts",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "untrusted_folder",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "untrusted_hooks",
               "provenance": "source-derived",
               "unmet": []
             },
@@ -4321,7 +4371,9 @@
               "provenance": "source-derived"
             },
             "live_figures.latest_cache_write": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "source-derived"
             },
             "live_figures.session_token_totals": {
               "state": "observed",
@@ -4343,7 +4395,9 @@
               "state": "untested"
             },
             "live_figures.live_session_cost": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "source-derived"
             },
             "live_figures.default_window_fill": {
               "state": "unsupported",
@@ -4365,10 +4419,14 @@
               "provenance": "source-derived"
             },
             "history.stats_outside_rimz": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "outside_rimz_spend",
+              "provenance": "source-derived"
             },
             "history.spend_project_origin": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "spend_project_origin",
+              "provenance": "source-derived"
             },
             "history.historical_input_output": {
               "state": "observed",
@@ -4381,13 +4439,19 @@
               "provenance": "source-derived"
             },
             "history.historical_cache_writes": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "source-derived"
             },
             "history.model_spend_dollars": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "source-derived"
             },
             "history.fast_mode_pricing": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "fast_mode_toggle",
+              "provenance": "source-derived"
             },
             "history.spend_dedup": {
               "state": "untested"
@@ -4401,46 +4465,68 @@
               "provenance": "source-derived"
             },
             "history.model_tokens_per_sec": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "source-derived"
             },
             "account.provider_login_id": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "source-derived"
             },
             "account.subscription_plan": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "source-derived"
             },
             "account.billing_mode": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "billing_mode",
+              "provenance": "source-derived"
             },
             "account.signed_out_status": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "signed_out",
+              "provenance": "source-derived"
             },
             "account.five_hour_window": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "source-derived"
             },
             "account.weekly_window": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "source-derived"
             },
             "account.other_duration_windows": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "other_rate_window",
+              "provenance": "source-derived"
             },
             "account.model_sub_limit": {
               "state": "untested"
             },
             "account.extra_credits": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "extra_credits",
+              "provenance": "source-derived"
             },
             "account.gateway_spend_limit": {
               "state": "untested"
             },
             "account.weekly_allowance_size": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "source-derived"
             },
             "account.lapsed_subscription": {
               "state": "untested"
             },
             "account.credential_change_isolation": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "credential_switch",
+              "provenance": "source-derived"
             },
             "asks.waiting_clears": {
               "state": "untested"
@@ -4516,10 +4602,14 @@
               "state": "untested"
             },
             "asks.untrusted_folder_guidance": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "untrusted_folder",
+              "provenance": "source-derived"
             },
             "asks.hook_trust_consent": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "untrusted_hooks",
+              "provenance": "source-derived"
             },
             "asks.detail_free_question_waits": {
               "state": "untested"

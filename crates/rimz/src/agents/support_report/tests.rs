@@ -14752,8 +14752,8 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
         },
         expected_occupancy: ExpectedOccupancy::Tokens(45_000),
         expected_split: Some(ExpectedCallSplit {
-            fresh_input: 27_000,
-            cache_write: 0,
+            fresh_input: 23_000,
+            cache_write: 4_000,
             cache_read: 18_000,
             output: 2_500,
         }),

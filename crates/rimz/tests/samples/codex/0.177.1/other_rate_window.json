@@ -1,0 +1,46 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "other_rate_window",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#authjson, #chatgpt-usage-endpoints); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/login/src/auth/storage.rs::AuthDotJson, codex-rs/login/src/token_data.rs::TokenData, codex-rs/login/src/device_code_auth.rs::complete_device_code_login, codex-rs/login/src/server.rs::persist_tokens_async, codex-rs/backend-client/src/client/rate_limit_resets.rs::Client::rate_limit_status_url (GET https://chatgpt.com/backend-api/wham/usage), codex-rs/codex-backend-openapi-models/src/models/rate_limit_status_payload.rs::{RateLimitStatusPayload, PlanType::Plus}, codex-rs/codex-backend-openapi-models/src/models/rate_limit_status_details.rs::RateLimitStatusDetails, codex-rs/codex-backend-openapi-models/src/models/rate_limit_window_snapshot.rs::RateLimitWindowSnapshot (limit_window_seconds 86400 maps to a 1440-minute daily window), and codex-rs/backend-client/src/client.rs::map_rate_limit_window (converts arbitrary limit_window_seconds to window_minutes). Account ids and OAuth tokens are placeholders. Before minimization by `cargo xtask sample-trim`, auth.json held full AuthDotJson fields and the usage body held RateLimitStatusDetails allowed/limit_reached and RateLimitWindowSnapshot reset_after_seconds.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "2957be94882ad735",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "root": "provider_home",
+        "path": "auth.json",
+        "content": "{\"tokens\":{\"access_token\":\"t\",\"account_id\":\"acct-sample-0001\"}}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "http",
+          "url": "https://chatgpt.com/backend-api/wham/usage",
+          "status": 200,
+          "body": "{\"plan_type\":\"plus\",\"rate_limit\":{\"primary_window\":{\"used_percent\":35,\"limit_window_seconds\":86400,\"reset_at\":1797076800}}}"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 1000,
+      "account_windows": [
+        {
+          "duration_mins": 1440,
+          "used_percentage": 35,
+          "resets_at_offset_ms": 86400000
+        }
+      ]
+    }
+  ]
+}

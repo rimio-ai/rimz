@@ -1,0 +1,31 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "untrusted_hooks",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#trust-state); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/lib.rs::hook_key, codex-rs/hooks/src/engine/discovery.rs::hook_trust_status (requires matching [hooks.state] trusted_hash entries per installed hook slot and skips untrusted hooks), codex-rs/tui/src/startup_hooks_review.rs::run_startup_hooks_review_app (presents the \"Trust all and continue\" consent option in the startup hooks review dialog, not /hooks), and crates/rimz/src/agents/adapters/codex/install.rs::install_candidate (writes the [[hooks.<Event>]] entries into config.toml). Cross-checked installed config.toml hook definitions without [hooks.state] against a login-free 0.177.1 recording. Before minimization by `cargo xtask sample-trim`, each hook entry also carried matcher, timeout = 2, and type = \"command\".",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "c7d41189c3ab6c81",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "root": "provider_home",
+        "path": "config.toml",
+        "content": "[[hooks.Interrupt]]\n[[hooks.Interrupt.hooks]]\ncommand = \"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex\"\n[[hooks.PermissionRequest]]\n[[hooks.PermissionRequest.hooks]]\ncommand = \"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex\"\n[[hooks.PostCompact]]\n[[hooks.PostCompact.hooks]]\ncommand = \"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex\"\n[[hooks.PostToolUse]]\n[[hooks.PostToolUse.hooks]]\ncommand = \"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex\"\n[[hooks.PreCompact]]\n[[hooks.PreCompact.hooks]]\ncommand = \"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex\"\n[[hooks.PreToolUse]]\n[[hooks.PreToolUse.hooks]]\ncommand = \"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex\"\n[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ncommand = \"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex\"\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ncommand = \"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex\"\n[[hooks.SubagentStart]]\n[[hooks.SubagentStart.hooks]]\ncommand = \"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex\"\n[[hooks.SubagentStop]]\n[[hooks.SubagentStop.hooks]]\ncommand = \"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex\"\n[[hooks.UserPromptSubmit]]\n[[hooks.UserPromptSubmit.hooks]]\ncommand = \"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex\""
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "hook_trust": {
+        "state": "hooks_untrusted",
+        "hooks": "SessionStart, UserPromptSubmit, SubagentStart, SubagentStop, Stop, PermissionRequest, PreToolUse, PostToolUse, PreCompact, PostCompact",
+        "fix": "run /hooks inside codex and trust the RimZ hooks",
+        "choice": "choose \"Trust all and continue\""
+      }
+    }
+  ]
+}

@@ -1,0 +1,63 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "extra_credits",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#authjson, #chatgpt-usage-endpoints); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/login/src/auth/storage.rs::AuthDotJson, codex-rs/login/src/token_data.rs::TokenData, codex-rs/login/src/device_code_auth.rs::complete_device_code_login, codex-rs/login/src/server.rs::persist_tokens_async, codex-rs/backend-client/src/client/rate_limit_resets.rs::Client::rate_limit_status_url (GET https://chatgpt.com/backend-api/wham/usage), codex-rs/codex-backend-openapi-models/src/models/rate_limit_status_payload.rs::{RateLimitStatusPayload, PlanType::Plus}, codex-rs/codex-backend-openapi-models/src/models/rate_limit_status_details.rs::RateLimitStatusDetails, and codex-rs/codex-backend-openapi-models/src/models/credit_status_details.rs::CreditStatusDetails (has_credits, unlimited, optional string balance). Account ids and OAuth tokens are placeholders; 625 credits converts at 25 credits per USD to 25000000 micro-USD, followed by an unlimited credits update. Before minimization by `cargo xtask sample-trim`, auth.json held full AuthDotJson fields and each usage body held rate_limit plus CreditStatusDetails has_credits, unlimited, and balance.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "8bc78086e5240649",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "root": "provider_home",
+        "path": "auth.json",
+        "content": "{\"tokens\":{\"access_token\":\"t\",\"account_id\":\"acct-sample-0001\"}}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "http",
+          "url": "https://chatgpt.com/backend-api/wham/usage",
+          "status": 200,
+          "body": "{\"plan_type\":\"plus\",\"credits\":{\"balance\":\"625\"}}"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 1000,
+      "account_extra_credits": {
+        "kind": "known",
+        "remaining_usd_micros": 25000000
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1500,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "http",
+          "url": "https://chatgpt.com/backend-api/wham/usage",
+          "status": 200,
+          "body": "{\"credits\":{\"unlimited\":true}}"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 2000,
+      "account_extra_credits": {
+        "kind": "unlimited"
+      }
+    }
+  ]
+}
