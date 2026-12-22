@@ -70,11 +70,10 @@ impl TranscriptCursor {
         };
         let path_ref = Path::new(path);
         let session_key = session_id.map(crate::ids::AgentSessionId::as_str);
+        let current = adapter.transcript_position(path_ref, session_id);
         if self.path.as_deref() != Some(path) || self.session_id.as_deref() != session_key {
             self.position = if self.skip_existing_on_first_path {
-                adapter
-                    .transcript_position(path_ref, session_id)
-                    .unwrap_or(TranscriptPosition::START)
+                current.unwrap_or(TranscriptPosition::START)
             } else {
                 TranscriptPosition::START
             };
@@ -82,10 +81,10 @@ impl TranscriptCursor {
             self.session_id = session_key.map(ToOwned::to_owned);
             self.skip_existing_on_first_path = false;
         }
-        if adapter
-            .transcript_position(path_ref, session_id)
-            .is_some_and(|current| current < self.position)
-        {
+        if current == Some(self.position) {
+            return Vec::new();
+        }
+        if current.is_some_and(|current| current < self.position) {
             self.position = TranscriptPosition::START;
         }
         let Some(page) =

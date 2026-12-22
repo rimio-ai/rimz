@@ -1715,7 +1715,18 @@ fn transcript_position_and_assistant_pages_stay_stable_across_appends_and_torn_t
 
     // Attach cursor at frame 1 so existing assistant text is skipped.
     let mut cursor = TranscriptCursor::new(false);
+    let opens = super::log::test_file_opens();
     assert!(cursor.messages(Some(&path_str), Some(&sid), def).is_empty());
+    let attach_opens = super::log::test_file_opens() - opens;
+    assert!(cursor.messages(Some(&path_str), Some(&sid), def).is_empty());
+    assert_eq!(
+        [
+            attach_opens,
+            super::log::test_file_opens() - opens - attach_opens
+        ],
+        [1, 1],
+        "an attach or an idle poll decodes the log once"
+    );
 
     // Append frame 2: exact assistant replies after pos1 appear once.
     let mut bytes = Vec::new();
