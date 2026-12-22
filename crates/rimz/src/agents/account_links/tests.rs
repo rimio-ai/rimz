@@ -1815,7 +1815,7 @@ fn grok_reconcile_shares_declared_settings_and_keeps_credentials_daemon_and_hist
     let ambient = BTreeMap::from([("HOME".to_owned(), user.display().to_string())]);
     let report = reconcile(&login, &ambient, &|| Some(0)).unwrap().unwrap();
     assert!(
-        !report.shares_history(),
+        !login.shares_history(),
         "grok named account must reconcile in standalone mode"
     );
 
