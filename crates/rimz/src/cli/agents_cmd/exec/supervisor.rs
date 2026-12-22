@@ -2013,6 +2013,67 @@ pub(super) enum HoldExit {
 }
 
 #[cfg(unix)]
+fn build_hold_log_entry(
+    last_entry: Option<&rimz::store::hibernate::Entry>,
+    pane: &rimz::ids::PaneId,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+) -> rimz::store::hibernate::Entry {
+    match last_entry {
+        Some(entry) => entry.clone(),
+        None => rimz::store::hibernate::Entry {
+            kind: kind.clone(),
+            agent_id: agent_id.clone(),
+            pane_id: pane.clone(),
+            since: jiff::Timestamp::now(),
+            reclaimed_bytes: 0,
+            wake_error: None,
+            stage: rimz::store::hibernate::Stage::Hibernating,
+            wrapper_pid: Some(std::process::id()),
+            wrapper_start: None,
+        },
+    }
+}
+
+#[cfg(unix)]
+fn finish_hold_wake(
+    paths: &rimz::StatePaths,
+    runtime: &rimz::RuntimePaths,
+    pane: &rimz::ids::PaneId,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    last_entry: Option<&rimz::store::hibernate::Entry>,
+    input_bytes: Option<usize>,
+) -> HoldExit {
+    use rimz::harness::hibernate::WakeCause;
+
+    let entry = build_hold_log_entry(last_entry, pane, kind, agent_id);
+    let by_key = input_bytes.is_some();
+    let cause = if by_key {
+        WakeCause::Key
+    } else {
+        WakeCause::MissingRecord
+    };
+    rimz::harness::hibernate::record_hold_wake(paths, runtime, &entry, cause, input_bytes);
+    if by_key {
+        rimz::harness::hibernate::clear_pane_closing(paths, pane);
+    }
+    let pid = std::process::id();
+    rimz::harness::hibernate::record_wake_pending(
+        runtime,
+        pane,
+        kind,
+        agent_id,
+        Some(pid),
+        rimz::proc::process_start_token(pid),
+    );
+    if by_key {
+        let _ = rimz::store::hibernate::withdraw(paths, kind, agent_id);
+    }
+    HoldExit::Resume
+}
+
+#[cfg(unix)]
 #[expect(
     clippy::too_many_arguments,
     reason = "hold_loop_with injects state, runtime, pane, session identity, socket, tty, signal pipes, poll interval, and redraw hook for tests"
@@ -2034,7 +2095,14 @@ pub(super) fn hold_loop_with(
     use std::os::fd::AsFd as _;
 
     let _tty_guard = tty.map(RawTtyGuard::enter).transpose()?;
-    let timeout = PollTimeout::try_from(poll_interval).unwrap_or(PollTimeout::MAX);
+    let mut last_entry =
+        rimz::store::hibernate::read_with_legacy(paths).and_then(|(entries, _)| {
+            entries.into_iter().find(|entry| {
+                &entry.kind == kind && &entry.agent_id == agent_id && &entry.pane_id == pane
+            })
+        });
+    let mut classifier = super::hold_input::HoldInputClassifier::new();
+    let mut next_poll = Instant::now() + poll_interval;
 
     loop {
         let mut fds = Vec::with_capacity(4);
@@ -2050,6 +2118,14 @@ pub(super) fn hold_loop_with(
             fds.push(PollFd::new(winch_fd, PollFlags::POLLIN));
             idx
         });
+
+        let now = Instant::now();
+        let deadline = match classifier.deadline() {
+            Some(hold_at) => hold_at.min(next_poll),
+            None => next_poll,
+        };
+        let timeout = PollTimeout::try_from(deadline.saturating_duration_since(now))
+            .unwrap_or(PollTimeout::MAX);
 
         match poll(&mut fds, timeout) {
             Ok(_) => {}
@@ -2070,20 +2146,31 @@ pub(super) fn hold_loop_with(
             if revents.contains(PollFlags::POLLHUP) && !revents.contains(PollFlags::POLLIN) {
                 return Ok(HoldExit::Close);
             }
-            let mut got_bytes = false;
+            let mut saw_bytes = false;
+            let mut wake_bytes: Option<usize> = None;
             let mut buf = [0u8; 256];
             loop {
                 match nix::unistd::read(tty_fd, &mut buf) {
                     Ok(0) => {
-                        if !got_bytes {
+                        if !saw_bytes {
                             return Ok(HoldExit::Close);
                         }
                         break;
                     }
-                    Ok(_) => {
-                        got_bytes = true;
+                    Ok(n) => {
+                        saw_bytes = true;
+                        match &mut wake_bytes {
+                            Some(total) => *total += n,
+                            None => {
+                                if let super::hold_input::InputDecision::Wake(count) =
+                                    classifier.feed(&buf[..n], Instant::now())
+                                {
+                                    wake_bytes = Some(count);
+                                }
+                            }
+                        }
                         let mut more = [PollFd::new(tty_fd, PollFlags::POLLIN)];
-                        if !matches!(poll(&mut more, PollTimeout::ZERO), Ok(n) if n > 0) {
+                        if !matches!(poll(&mut more, PollTimeout::ZERO), Ok(m) if m > 0) {
                             break;
                         }
                     }
@@ -2091,28 +2178,42 @@ pub(super) fn hold_loop_with(
                     Err(_) => break,
                 }
             }
-            if got_bytes {
-                rimz::harness::hibernate::clear_pane_closing(paths, pane);
-                let pid = std::process::id();
-                rimz::harness::hibernate::record_wake_pending(
+            if let Some(input_bytes) = wake_bytes {
+                return Ok(finish_hold_wake(
+                    paths,
                     runtime,
                     pane,
                     kind,
                     agent_id,
-                    Some(pid),
-                    rimz::proc::process_start_token(pid),
-                );
-                let _ = rimz::store::hibernate::withdraw(paths, kind, agent_id);
-                return Ok(HoldExit::Resume);
+                    last_entry.as_ref(),
+                    Some(input_bytes),
+                ));
             }
         }
 
+        if let super::hold_input::InputDecision::Wake(input_bytes) =
+            classifier.poll_timeout(Instant::now())
+        {
+            return Ok(finish_hold_wake(
+                paths,
+                runtime,
+                pane,
+                kind,
+                agent_id,
+                last_entry.as_ref(),
+                Some(input_bytes),
+            ));
+        }
+
+        let mut nudged = false;
         if fds[1]
             .revents()
             .is_some_and(|flags| flags.contains(PollFlags::POLLIN))
         {
             let mut buf = [0u8; 64];
-            while control_sock.recv(&mut buf).is_ok() {}
+            while control_sock.recv(&mut buf).is_ok() {
+                nudged = true;
+            }
         }
 
         let mut resized = false;
@@ -2127,22 +2228,59 @@ pub(super) fn hold_loop_with(
             }
         }
 
-        let (entries, has_legacy) = rimz::store::hibernate::read_with_legacy(paths);
+        let now = Instant::now();
+        let poll_due = now >= next_poll;
+        if poll_due {
+            next_poll = now + poll_interval;
+        }
+        if !nudged && !poll_due {
+            if resized {
+                on_tick(true);
+            }
+            continue;
+        }
+
+        let Some((entries, has_legacy)) = rimz::store::hibernate::read_with_legacy(paths) else {
+            if !nudged {
+                on_tick(resized);
+                continue;
+            }
+            return Ok(finish_hold_wake(
+                paths,
+                runtime,
+                pane,
+                kind,
+                agent_id,
+                last_entry.as_ref(),
+                None,
+            ));
+        };
         let own = entries.into_iter().find(|entry| {
             &entry.kind == kind && &entry.agent_id == agent_id && &entry.pane_id == pane
         });
-        if own
-            .as_ref()
-            .is_some_and(|entry| entry.stage() == rimz::store::hibernate::Stage::Hibernating)
-            || rimz::harness::hibernate::is_pane_marked_closing(paths, pane)
+        if let Some(entry) =
+            own.filter(|entry| entry.stage() == rimz::store::hibernate::Stage::Hibernating)
         {
+            last_entry = Some(entry);
+            on_tick(resized);
+            continue;
+        }
+        if rimz::harness::hibernate::is_pane_marked_closing(paths, pane) {
             on_tick(resized);
             continue;
         }
         if has_legacy {
             let _ = rimz::store::hibernate::withdraw(paths, kind, agent_id);
         }
-        return Ok(HoldExit::Resume);
+        return Ok(finish_hold_wake(
+            paths,
+            runtime,
+            pane,
+            kind,
+            agent_id,
+            last_entry.as_ref(),
+            None,
+        ));
     }
 }
 

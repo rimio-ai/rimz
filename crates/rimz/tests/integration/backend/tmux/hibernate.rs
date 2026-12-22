@@ -651,7 +651,12 @@ fn manual_hibernate_stops_provider_keeps_wrapper_and_resumes_on_wake() {
 
         // Wake via synchronous wake_pane and verify exact-ID Resume at the same wrapper PID.
         let before_starts = start_count(&fx.starts_log);
-        let woken = rimz::harness::hibernate::wake_pane(&store, &fx.agent_pane).unwrap();
+        let woken = rimz::harness::hibernate::wake_pane(
+            &store,
+            &fx.agent_pane,
+            rimz::harness::hibernate::WakeCause::Command,
+        )
+        .unwrap();
         assert_eq!(
             woken,
             rimz::harness::hibernate::Woken::Resuming {
@@ -874,7 +879,12 @@ fn failed_resume_returns_to_hold_with_wake_error_and_retries_next_wake() {
 
     // First wake triggers a resume that exits 1 before registering.
     assert!(matches!(
-        rimz::harness::hibernate::wake_pane(&store, &fx.agent_pane).unwrap(),
+        rimz::harness::hibernate::wake_pane(
+            &store,
+            &fx.agent_pane,
+            rimz::harness::hibernate::WakeCause::Command,
+        )
+        .unwrap(),
         rimz::harness::hibernate::Woken::Resuming { .. }
     ));
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -913,7 +923,12 @@ fn failed_resume_returns_to_hold_with_wake_error_and_retries_next_wake() {
     // Second wake retries and succeeds.
     let before = start_count(&fx.starts_log);
     assert!(matches!(
-        rimz::harness::hibernate::wake_pane(&store, &fx.agent_pane).unwrap(),
+        rimz::harness::hibernate::wake_pane(
+            &store,
+            &fx.agent_pane,
+            rimz::harness::hibernate::WakeCause::Command,
+        )
+        .unwrap(),
         rimz::harness::hibernate::Woken::Resuming { .. }
     ));
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -1932,7 +1947,12 @@ fn hibernating_rest_screen_waking_block_and_single_error_block() {
         std::fs::write(&fx.fail_once_file, "1").unwrap();
         let before_starts = start_count(&fx.starts_log);
         assert!(matches!(
-            rimz::harness::hibernate::wake_pane(&store, &fx.agent_pane).unwrap(),
+            rimz::harness::hibernate::wake_pane(
+                &store,
+                &fx.agent_pane,
+                rimz::harness::hibernate::WakeCause::Command,
+            )
+            .unwrap(),
             rimz::harness::hibernate::Woken::Resuming { .. }
         ));
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -1978,7 +1998,12 @@ fn hibernating_rest_screen_waking_block_and_single_error_block() {
     // screen, and preserves the old provider output in scrollback history.
     let before_starts = start_count(&fx.starts_log);
     assert!(matches!(
-        rimz::harness::hibernate::wake_pane(&store, &fx.agent_pane).unwrap(),
+        rimz::harness::hibernate::wake_pane(
+            &store,
+            &fx.agent_pane,
+            rimz::harness::hibernate::WakeCause::Command,
+        )
+        .unwrap(),
         rimz::harness::hibernate::Woken::Resuming { .. }
     ));
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -2093,7 +2118,12 @@ fn restart_while_provisional_then_hibernate_and_wake_resumes_provider() {
 
     let before_wake = start_count(&fx.starts_log);
     assert_eq!(
-        rimz::harness::hibernate::wake_pane(&store, &entry.pane_id).unwrap(),
+        rimz::harness::hibernate::wake_pane(
+            &store,
+            &entry.pane_id,
+            rimz::harness::hibernate::WakeCause::Command,
+        )
+        .unwrap(),
         rimz::harness::hibernate::Woken::Resuming {
             kind: AgentKind::new_unchecked("claude"),
             agent_id: fx.session_id.clone().into(),

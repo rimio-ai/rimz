@@ -52,7 +52,7 @@ fn helper_wake_records_focus_latency_and_withdraws_hibernating_entry() {
         &runtime,
         &entry.pane_id,
         std::time::Duration::ZERO,
-        WakeTrigger::Helper {
+        WakeTrigger::Focus {
             requested_at_ms: Some(requested),
             ready: &mut || true,
         },
@@ -70,7 +70,7 @@ fn helper_wake_records_focus_latency_and_withdraws_hibernating_entry() {
     assert!(sock.recv(&mut buf).is_ok());
     let log = std::fs::read_to_string(paths.audit_path("hibernate.log.jsonl")).unwrap();
     let record: serde_json::Value = serde_json::from_str(&log).unwrap();
-    assert_eq!(record["trigger"], "helper");
+    assert_eq!(record["trigger"], "focus");
     assert_eq!(record["dwell"], "elapsed");
     assert!(record["focus_to_wake_ms"].as_u64().unwrap() >= 100);
     assert!(hibernate::read(&paths).is_empty());
@@ -128,6 +128,7 @@ fn wake_records_diagnostic_and_is_idempotent_after_pending_clears() {
             &paths,
             &runtime,
             &entry.pane_id,
+            WakeCause::Command,
             std::time::Duration::from_secs(1),
         )
         .unwrap(),
@@ -145,6 +146,7 @@ fn wake_records_diagnostic_and_is_idempotent_after_pending_clears() {
             &paths,
             &runtime,
             &entry.pane_id,
+            WakeCause::Command,
             std::time::Duration::from_secs(1),
         )
         .unwrap(),
@@ -158,7 +160,7 @@ fn wake_records_diagnostic_and_is_idempotent_after_pending_clears() {
     );
     let record: serde_json::Value = serde_json::from_str(&log).unwrap();
     assert_eq!(record["event"], "wake");
-    assert_eq!(record["trigger"], "sync");
+    assert_eq!(record["trigger"], "command");
     assert_eq!(record["workspace_id"], paths.workspace_id.as_str());
     assert_eq!(record["pane_id"], entry.pane_id.to_string());
     assert_eq!(record["kind"], entry.kind.as_str());
@@ -217,7 +219,7 @@ fn dwell_case(focused: impl Fn(u64) -> Option<bool>, expected: Option<u64>, abor
         assert!(hibernate::read(&paths).is_empty());
         let record: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&audit).unwrap()).unwrap();
-        assert_eq!(record["trigger"], "helper");
+        assert_eq!(record["trigger"], "focus");
         assert_eq!(record["dwell"], "elapsed");
         assert!(matches!(
             read_wake_stamp(&runtime, Some(&entry.pane_id)),
@@ -355,8 +357,14 @@ fn wake_pane_on_hibernating_entry_withdraws_nudges_and_returns_resuming() {
     let entry = hibernating_entry("hibernating-1", &pane);
     hibernate::record(&paths, entry.clone()).unwrap();
 
-    let woken =
-        wake_pane_with_timeout(&paths, &runtime, &pane, std::time::Duration::from_secs(1)).unwrap();
+    let woken = wake_pane_with_timeout(
+        &paths,
+        &runtime,
+        &pane,
+        WakeCause::Command,
+        std::time::Duration::from_secs(1),
+    )
+    .unwrap();
     assert_eq!(
         woken,
         Woken::Resuming {
@@ -432,7 +440,14 @@ fn lock_timeout_wake_does_not_withdraw_stopping_entry() {
     let _lock =
         crate::disk::lock::WorkspaceLock::acquire(&paths.lock_path("hibernate.lock")).unwrap();
 
-    let woken = wake_pane_with_timeout(&paths, &runtime, &pane, std::time::Duration::ZERO).unwrap();
+    let woken = wake_pane_with_timeout(
+        &paths,
+        &runtime,
+        &pane,
+        WakeCause::Command,
+        std::time::Duration::ZERO,
+    )
+    .unwrap();
     assert_eq!(
         woken,
         Woken::Resuming {
@@ -484,10 +499,16 @@ fn wake_close_and_reconcile_release_legacy_entries_an_older_binary_stripped() {
     let sock = bind_control_socket(&runtime, &pane);
     let other_sock = bind_control_socket(&runtime, &other);
     write_merge_base_record(&paths, &[("stripped-a", &pane), ("stripped-b", &other)]);
-    assert!(hibernate::read_with_legacy(&paths).1);
+    assert!(hibernate::read_with_legacy(&paths).is_some_and(|(_, has_legacy)| has_legacy));
 
-    let woken =
-        wake_pane_with_timeout(&paths, &runtime, &pane, std::time::Duration::from_secs(1)).unwrap();
+    let woken = wake_pane_with_timeout(
+        &paths,
+        &runtime,
+        &pane,
+        WakeCause::Command,
+        std::time::Duration::from_secs(1),
+    )
+    .unwrap();
     assert_eq!(
         woken,
         Woken::Resuming {
@@ -504,7 +525,7 @@ fn wake_close_and_reconcile_release_legacy_entries_an_older_binary_stripped() {
         other_sock.recv(&mut buf).is_ok(),
         "one-time release drops and nudges all stripped legacy entries"
     );
-    assert!(!hibernate::read_with_legacy(&paths).1);
+    assert!(!hibernate::read_with_legacy(&paths).is_some_and(|(_, has_legacy)| has_legacy));
     assert!(hibernate::read(&paths).is_empty());
 
     write_merge_base_record(&paths, &[("stripped-c", &pane)]);
@@ -512,7 +533,7 @@ fn wake_close_and_reconcile_release_legacy_entries_an_older_binary_stripped() {
         withdraw_pane_for_close_in(&paths, &pane).unwrap(),
         PaneWithdrawal::NotHibernating
     );
-    assert!(!hibernate::read_with_legacy(&paths).1);
+    assert!(!hibernate::read_with_legacy(&paths).is_some_and(|(_, has_legacy)| has_legacy));
     assert_eq!(
         sock.recv(&mut buf).unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock,
@@ -522,7 +543,7 @@ fn wake_close_and_reconcile_release_legacy_entries_an_older_binary_stripped() {
     clear_pane_closing(&paths, &pane);
     write_merge_base_record(&paths, &[("stripped-d", &other)]);
     reconcile_at(&paths).unwrap();
-    assert!(!hibernate::read_with_legacy(&paths).1);
+    assert!(!hibernate::read_with_legacy(&paths).is_some_and(|(_, has_legacy)| has_legacy));
     assert!(hibernate::read(&paths).is_empty());
 }
 
@@ -568,9 +589,14 @@ fn lock_timeout_wake_resumes_only_the_target_panes_hibernating_entry_and_records
     let lock_path = paths.lock_path("hibernate.lock");
     let _lock = crate::disk::lock::WorkspaceLock::acquire(&lock_path).unwrap();
 
-    let woken =
-        wake_pane_with_timeout(&paths, &runtime, &target.pane_id, std::time::Duration::ZERO)
-            .unwrap();
+    let woken = wake_pane_with_timeout(
+        &paths,
+        &runtime,
+        &target.pane_id,
+        WakeCause::Command,
+        std::time::Duration::ZERO,
+    )
+    .unwrap();
     assert_eq!(
         woken,
         Woken::Resuming {
@@ -653,8 +679,14 @@ fn wake_pane_on_hibernating_records_pending_marker_and_second_wake_keeps_resumin
     hibernate::record(&paths, entry.clone()).unwrap();
 
     assert_eq!(
-        wake_pane_with_timeout(&paths, &runtime, &pane, std::time::Duration::from_secs(1),)
-            .unwrap(),
+        wake_pane_with_timeout(
+            &paths,
+            &runtime,
+            &pane,
+            WakeCause::Command,
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap(),
         Woken::Resuming {
             kind: entry.kind.clone(),
             agent_id: entry.agent_id.clone(),
@@ -667,8 +699,14 @@ fn wake_pane_on_hibernating_records_pending_marker_and_second_wake_keeps_resumin
     assert_eq!(pending.stamped_at, None);
 
     assert_eq!(
-        wake_pane_with_timeout(&paths, &runtime, &pane, std::time::Duration::from_secs(1),)
-            .unwrap(),
+        wake_pane_with_timeout(
+            &paths,
+            &runtime,
+            &pane,
+            WakeCause::Command,
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap(),
         Woken::Resuming {
             kind: entry.kind,
             agent_id: entry.agent_id,
@@ -747,8 +785,14 @@ fn wake_pane_returns_resuming_for_stopping_entry_without_withdrawing() {
     };
     hibernate::record(&paths, entering.clone()).unwrap();
 
-    let woken =
-        wake_pane_with_timeout(&paths, &runtime, &pane, std::time::Duration::from_secs(5)).unwrap();
+    let woken = wake_pane_with_timeout(
+        &paths,
+        &runtime,
+        &pane,
+        WakeCause::Command,
+        std::time::Duration::from_secs(5),
+    )
+    .unwrap();
     assert_eq!(
         woken,
         Woken::Resuming {
@@ -762,4 +806,71 @@ fn wake_pane_returns_resuming_for_stopping_entry_without_withdrawing() {
         [entering],
         "wake_pane must not withdraw a Stopping entry"
     );
+}
+
+#[test]
+fn message_wake_records_message_trigger() {
+    let (_dir, paths, runtime, _sock, entry) = fixture();
+    assert_eq!(
+        wake_pane_with_timeout(
+            &paths,
+            &runtime,
+            &entry.pane_id,
+            WakeCause::Message,
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap(),
+        Woken::Resuming {
+            kind: entry.kind,
+            agent_id: entry.agent_id,
+        }
+    );
+    let log = std::fs::read_to_string(paths.audit_path("hibernate.log.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 1);
+    let record: serde_json::Value = serde_json::from_str(log.trim()).unwrap();
+    assert_eq!(record["trigger"], "message");
+    assert!(record.get("input_bytes").is_none());
+}
+
+#[test]
+fn an_unreadable_record_wakes_a_hold_by_nudge_and_leaves_a_running_pane_alone() {
+    let (_dir, paths, runtime, sock, entry) = fixture();
+    std::fs::write(&paths.hibernation, b"not json").unwrap();
+    let wake = || {
+        wake_pane_with_timeout(
+            &paths,
+            &runtime,
+            &entry.pane_id,
+            WakeCause::Message,
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap()
+    };
+    assert_eq!(wake(), Woken::NotHibernating);
+    assert_eq!(sock.recv(&mut [0u8; 8]).unwrap(), 1);
+    assert!(sock.recv(&mut [0u8; 8]).is_err());
+
+    sock.set_nonblocking(false).unwrap();
+    let woken = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            sock.recv(&mut [0u8; 8]).unwrap();
+            record_wake_pending(
+                &runtime,
+                &entry.pane_id,
+                &entry.kind,
+                &entry.agent_id,
+                entry.wrapper_pid,
+                entry.wrapper_start.clone(),
+            );
+        });
+        wake()
+    });
+    assert_eq!(
+        woken,
+        Woken::Resuming {
+            kind: entry.kind.clone(),
+            agent_id: entry.agent_id.clone(),
+        }
+    );
+    assert_eq!(std::fs::read(&paths.hibernation).unwrap(), b"not json");
 }

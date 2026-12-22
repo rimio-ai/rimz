@@ -1675,8 +1675,12 @@ fn wake_before_claim(
     if let Some(wait) = hosting_wait(workspace, store, target, bound) {
         return Ok(Some(wait));
     }
-    match crate::harness::hibernate::wake_pane(store, &target.pane_id)
-        .map_err(send::SendErr::from)?
+    match crate::harness::hibernate::wake_pane(
+        store,
+        &target.pane_id,
+        crate::harness::hibernate::WakeCause::Message,
+    )
+    .map_err(send::SendErr::from)?
     {
         crate::harness::hibernate::Woken::Resuming { .. } => {
             Ok(Some(DeliveryVerdict::ProviderStarting))

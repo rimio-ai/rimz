@@ -338,7 +338,8 @@ fn withdraw_hibernating_session(
     kind: &crate::ids::AgentKind,
     session: &crate::ids::AgentSessionId,
 ) {
-    let (entries, has_legacy) = crate::store::hibernate::read_with_legacy(paths);
+    let (entries, has_legacy) =
+        crate::store::hibernate::read_with_legacy(paths).unwrap_or_default();
     if has_legacy && let Err(error) = crate::harness::hibernate::release_frozen(paths) {
         tracing::warn!(%error, "retire: releasing legacy hibernation entries");
     }

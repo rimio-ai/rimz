@@ -1222,9 +1222,12 @@ pub(super) fn find_straggler_pane_in(
     else {
         return Ok(None);
     };
-    let _ = rimz::harness::hibernate::wake_pane(store, &pane_id).map_err(|err| {
-        anyhow::anyhow!("agent {}: {err}; nothing was focused", agent_name(agent))
-    })?;
+    let _ = rimz::harness::hibernate::wake_pane(
+        store,
+        &pane_id,
+        rimz::harness::hibernate::WakeCause::Command,
+    )
+    .map_err(|err| anyhow::anyhow!("agent {}: {err}; nothing was focused", agent_name(agent)))?;
     let mut reread = match read_hosting(workspace, store, Some(read.mux())) {
         Ok(read) => read,
         Err(mut err) => {

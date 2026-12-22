@@ -189,7 +189,11 @@ pub(super) fn send_batch_to_live_pane(
     batch: &[MessageRecord],
     send: &mut LiveSend,
 ) -> Result<Receipt> {
-    match crate::harness::hibernate::wake_pane(store, &target.pane_id)? {
+    match crate::harness::hibernate::wake_pane(
+        store,
+        &target.pane_id,
+        crate::harness::hibernate::WakeCause::Message,
+    )? {
         crate::harness::hibernate::Woken::NotHibernating => {}
         crate::harness::hibernate::Woken::Resuming { .. } => {
             return Ok(Receipt::Deferred(Deferral::ProviderStarting));

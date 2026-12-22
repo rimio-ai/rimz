@@ -1297,8 +1297,12 @@ fn wake_parked_pane(
     mode: &PreparedMode,
     outcome: &mut DispatchOutcome,
 ) -> Result<()> {
-    match crate::harness::hibernate::wake_pane(state.store, pane_id)
-        .map_err(|err| deliver::DeliverErr::from(send::SendErr::from(err)))?
+    match crate::harness::hibernate::wake_pane(
+        state.store,
+        pane_id,
+        crate::harness::hibernate::WakeCause::Message,
+    )
+    .map_err(|err| deliver::DeliverErr::from(send::SendErr::from(err)))?
     {
         crate::harness::hibernate::Woken::Resuming { .. } => {}
         crate::harness::hibernate::Woken::NotHibernating => {
