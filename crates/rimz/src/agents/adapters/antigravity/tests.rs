@@ -1519,6 +1519,25 @@ fn a_legacy_marked_statusline_moves_its_original_into_the_record() {
 }
 
 #[test]
+fn uninstall_removes_a_symlinked_statusline_records_target_and_keeps_the_link() {
+    let home = AgyHome::new();
+    let managed = home.integration();
+    let target = home._dir.path().join("record.json");
+    std::fs::create_dir_all(home.paths.state.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &home.paths.state).unwrap();
+    std::fs::write(
+        &home.paths.settings,
+        json!({"statusLine": {"type": "command", "command": "my-line"}}).to_string(),
+    )
+    .unwrap();
+    managed.install(&env(), Default::default()).unwrap();
+    assert!(target.is_file());
+    managed.uninstall(&env()).unwrap();
+    assert!(!target.exists());
+    assert!(home.paths.state.is_symlink());
+}
+
+#[test]
 fn a_complete_plugin_beside_a_surviving_global_handler_is_not_installed() {
     let home = AgyHome::new();
     let managed = home.integration();

@@ -276,11 +276,8 @@ impl OwnedStatusLine {
     }
 
     pub(super) fn remove_state(&self, path: &Path) -> Result<()> {
-        std::fs::remove_file(path).map_err(|source| AgentErr::InstallIo {
-            agent: self.agent,
-            path: path.to_path_buf(),
-            source,
-        })
+        provider_file::remove_file(path)?;
+        Ok(())
     }
 }
 

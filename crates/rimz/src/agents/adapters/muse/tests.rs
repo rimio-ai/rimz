@@ -329,6 +329,22 @@ fn install_refuses_invalid_schema_foreign_owner_and_old_or_unknown_version() {
 }
 
 #[test]
+fn uninstall_removes_a_symlinked_hooks_files_target_and_keeps_the_link() {
+    muse();
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (link, target) = (home.join("rimz-hooks.json"), home.join("shared.json"));
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let version = Some(crate::agents::version::CliVersion::new(1, 4, 9));
+    super::install::install_at(home, version).unwrap();
+    assert!(target.is_file());
+    assert!(super::install::uninstall_at(home).unwrap().files[0].existed);
+    assert!(!target.exists());
+    assert!(link.is_symlink());
+    assert!(!super::install::uninstall_at(home).unwrap().files[0].existed);
+}
+
+#[test]
 fn uninstall_does_not_remove_another_managed_source() {
     muse();
     let dir = tempfile::tempdir().unwrap();

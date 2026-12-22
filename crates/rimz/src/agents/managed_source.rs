@@ -245,11 +245,7 @@ impl ManagedSource {
         let existed = original.is_some();
         let mut removed_events = Vec::new();
         if original.as_deref().is_some_and(file_is_rimz_managed) {
-            std::fs::remove_file(path).map_err(|source| AgentErr::InstallIo {
-                agent: self.agent,
-                path: path.to_path_buf(),
-                source,
-            })?;
+            provider_file::remove_file(path)?;
             removed_events = self.installed_event_names();
         }
         Ok(HookUninstallReport {
@@ -376,4 +372,24 @@ pub(super) fn file_is_rimz_managed(content: &str) -> bool {
         .lines()
         .next()
         .is_some_and(|line| line.contains(RIMZ_MANAGED_MARKER))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uninstall_removes_the_file_install_wrote_through_a_link_and_keeps_the_link() {
+        let source = ManagedSource::new("test", "// _rimz_managed\n", &[], "plugin", |_| {
+            unreachable!("the test names the path")
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (link, target) = (dir.path().join("plugin.ts"), dir.path().join("shared.ts"));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        source.install_into(&link).unwrap();
+        assert!(target.is_file());
+        assert!(source.uninstall_from(&link).unwrap().files[0].existed);
+        assert!(!target.exists());
+        assert!(link.is_symlink());
+    }
 }

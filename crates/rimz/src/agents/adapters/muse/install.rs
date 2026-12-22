@@ -13,7 +13,7 @@ use crate::agents::settings_json::{self, PendingWrite};
 use crate::agents::version::{CliVersion, probe_cli_version_with};
 use crate::agents::{
     AgentErr, HookInstallFilePreview, HookInstallFileReport, HookInstallPreview, HookInstallReport,
-    HookUninstallReport, ManagedIntegration, Result, read_optional_file,
+    HookUninstallReport, ManagedIntegration, Result, provider_file, read_optional_file,
 };
 
 const AGENT: &str = "muse";
@@ -323,17 +323,8 @@ pub(super) fn uninstall_at(home: &Path) -> Result<HookUninstallReport> {
         settings.remove("managed_hooks_env_vars");
         settings_json::write_json(AGENT, &path, &settings)?;
     }
-    let hooks_existed = match std::fs::remove_file(&hooks_path) {
-        Ok(()) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(source) => {
-            return Err(AgentErr::InstallIo {
-                agent: AGENT,
-                path: hooks_path,
-                source,
-            });
-        }
-    };
+    let hooks_existed = hooks_path.exists();
+    provider_file::remove_file(&hooks_path)?;
     Ok(HookUninstallReport {
         agent: AGENT,
         files: vec![

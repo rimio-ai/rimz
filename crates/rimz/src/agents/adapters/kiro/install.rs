@@ -12,7 +12,7 @@ use crate::agents::managed_source::RIMZ_MANAGED_MARKER;
 use crate::agents::version::{CliVersion, probe_cli_version};
 use crate::agents::{
     AgentErr, HookInstallFilePreview, HookInstallPreview, HookInstallReport, HookUninstallReport,
-    ManagedIntegration, Result, read_optional_file,
+    ManagedIntegration, Result, provider_file, read_optional_file,
 };
 
 const AGENT: &str = "kiro";
@@ -128,11 +128,7 @@ pub(super) fn install_at(path: &Path, version: Option<CliVersion>) -> Result<Hoo
     refuse_old_cli(version)?;
     let legacy = legacy_owned(path)?;
     if legacy {
-        std::fs::remove_file(path).map_err(|source| AgentErr::InstallIo {
-            agent: AGENT,
-            path: path.to_path_buf(),
-            source,
-        })?;
+        provider_file::remove_file(path)?;
     }
     let mut report = KIRO_MANAGED_SOURCE.install_into(path)?;
     report.files[0].existed |= legacy;
@@ -162,11 +158,7 @@ pub(super) fn uninstall_from(path: &Path) -> Result<HookUninstallReport> {
     if !legacy_owned(path)? {
         return KIRO_MANAGED_SOURCE.uninstall_from(path);
     }
-    std::fs::remove_file(path).map_err(|source| AgentErr::InstallIo {
-        agent: AGENT,
-        path: path.to_path_buf(),
-        source,
-    })?;
+    provider_file::remove_file(path)?;
     Ok(HookUninstallReport {
         agent: AGENT,
         files: vec![crate::agents::HookInstallFileReport {
