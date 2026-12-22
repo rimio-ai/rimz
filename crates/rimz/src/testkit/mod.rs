@@ -88,27 +88,37 @@ pub struct WorkCounters {
 pub static WORK_COUNTERS: std::sync::LazyLock<WorkCounters> =
     std::sync::LazyLock::new(WorkCounters::default);
 
+const RENDEZVOUS_HOLD_SECS: &str = "RIMZ_TEST_RENDEZVOUS_HOLD_SECS";
+
 pub fn rendezvous(env: &str) {
     let Some(path) = crate::utils::env::var_os(env) else {
         return;
     };
-    rendezvous_at(path);
+    rendezvous_at(path, crate::utils::env::var_os(RENDEZVOUS_HOLD_SECS));
 }
 
 pub fn process_rendezvous(env: &str) {
     let Some(path) = crate::utils::env::process::var_os(env) else {
         return;
     };
-    rendezvous_at(path);
+    rendezvous_at(
+        path,
+        crate::utils::env::process::var_os(RENDEZVOUS_HOLD_SECS),
+    );
 }
 
-fn rendezvous_at(path: std::ffi::OsString) {
+fn rendezvous_at(path: std::ffi::OsString, hold_secs: Option<std::ffi::OsString>) {
     use std::io::Read as _;
     use std::os::unix::net::UnixStream;
 
+    let hold_secs = hold_secs.map_or(10, |secs| {
+        secs.to_str()
+            .and_then(|secs| secs.parse().ok())
+            .expect("test rendezvous hold in whole seconds")
+    });
     let mut stream = UnixStream::connect(path).expect("test rendezvous socket");
     stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .set_read_timeout(Some(std::time::Duration::from_secs(hold_secs)))
         .expect("test rendezvous deadline");
     stream
         .read_exact(&mut [0])
