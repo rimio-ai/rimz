@@ -848,7 +848,7 @@ reason = "DeepSeek reports model context windows directly without an adapter fal
 
 [[skip]]
 slug = "account_status"
-reason = "DeepSeek uses prepaid wallet accounts without metered subscription quota windows"
+reason = "DeepSeek uses prepaid wallet accounts without metered subscription quota windows, and RimZ does not read the DeepSeek profile endpoint for account.provider_login_id"
 
 [[skip]]
 slug = "billing_mode"
@@ -876,7 +876,7 @@ reason = "DeepSeek uses prepaid wallets rather than subscriptions"
 
 [[skip]]
 slug = "credential_switch"
-reason = "requires two distinct real accounts switched under one login home"
+reason = "DeepSeek platform accounts expose no subscription quota windows to isolate across credential switches"
 
 [[skip]]
 slug = "network_permission"
