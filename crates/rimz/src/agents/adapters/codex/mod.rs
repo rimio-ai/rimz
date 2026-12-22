@@ -396,7 +396,7 @@ const CODEX_COVERAGE: CoverageAnnotations = CoverageAnnotations {
         via: "PermissionRequest",
     },
     plan_approval: ConcernCoverage::Wired {
-        via: "Stop + resting rollout Plan item",
+        via: "Stop + same-turn rollout Plan item",
     },
     user_question: ConcernCoverage::Wired {
         via: "PreToolUse:request_user_input + PostToolUse:request_user_input_async",
@@ -878,7 +878,6 @@ impl crate::agents::capabilities::CoreCapability for CodexAdapter {
                     "\n",
                     r##"{"timestamp":"2026-07-13T10:00:02Z","type":"event_msg","payload":{"type":"agent_message","message":"Codex says:"}}"##,
                     "\n",
-                    r##"{"timestamp":"2026-07-13T10:00:03Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-plan","last_agent_message":"Codex says:"}}"##,
                 ),
                 expected_kind: AskKind::PlanApproval,
             }),
@@ -1002,12 +1001,15 @@ impl crate::agents::capabilities::HookCapability for CodexAdapter {
             _ => None,
         });
         let child_id = hook.distinct_child_id();
-        let transcript = codex_transcript_observation(
-            payload,
-            child_id,
-            matches!(hook, CodexHook::Stop(_) | CodexHook::SubagentStop(_)),
-            login_env,
-        );
+        let turn_id = optional_payload_string(payload, &["turn_id"]);
+        let need = match (&hook, turn_id.as_deref()) {
+            (CodexHook::Stop(_), Some(turn_id)) => TranscriptScanNeed::StoppedTurn(turn_id),
+            (CodexHook::Stop(_) | CodexHook::SubagentStop(_), _) => {
+                TranscriptScanNeed::UsageAndOutcome
+            }
+            _ => TranscriptScanNeed::UsageOnly,
+        };
+        let transcript = codex_transcript_observation(payload, child_id, need, login_env);
         let questions = match &hook {
             CodexHook::PreToolUse(parsed) => parsed
                 .tool_name
@@ -2501,7 +2503,7 @@ struct CodexTranscriptObservation {
 fn codex_transcript_observation(
     payload: &Value,
     child_id: Option<&str>,
-    detect_turn_death: bool,
+    need: TranscriptScanNeed<'_>,
     login_env: &BTreeMap<String, String>,
 ) -> CodexTranscriptObservation {
     let (path, validated_header) = match child_id {
@@ -2515,11 +2517,6 @@ fn codex_transcript_observation(
         (header.session_id.as_deref() == Some(child_id)).then_some(header)
     });
     let tail = path.as_deref().and_then(read_transcript_tail);
-    let need = if detect_turn_death {
-        TranscriptScanNeed::UsageAndOutcome
-    } else {
-        TranscriptScanNeed::UsageOnly
-    };
     let (usage, outcome, turn_error) = tail
         .as_deref()
         .map(|tail| scan_transcript_tail(tail, need).into_parts())
