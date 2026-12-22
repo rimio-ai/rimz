@@ -624,9 +624,9 @@ fn hook_install_capabilities_pin_every_builtin_and_plugins() {
 
 #[test]
 fn action_report_follows_plugin_manifest_capabilities() {
-    use crate::agents::{
-        ActionFamily, ActionSupport, ActionVariant, AgentDefinition, UnsupportedReason,
-        action_report,
+    use crate::agents::AgentDefinition;
+    use crate::agents::action_report::{
+        ActionFamily, ActionSupport, ActionVariant, UnsupportedReason, action_report,
     };
 
     let expected_report = |available: &[ActionVariant]| -> Vec<(ActionVariant, ActionSupport)> {

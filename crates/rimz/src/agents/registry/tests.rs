@@ -260,7 +260,7 @@ fn auto_compact_enforcer_requires_verified_interrupt_plan() {
 
 #[test]
 fn action_report_marks_a_none_deliver_member_adapter_unsupported() {
-    use crate::agents::{
+    use crate::agents::action_report::{
         ActionFamily, ActionSupport, ActionVariant, UnsupportedReason, action_report,
     };
 
