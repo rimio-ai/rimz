@@ -548,7 +548,8 @@ fn strip_date_suffix(raw: &str) -> (&str, bool) {
             && tail[0..2].iter().all(u8::is_ascii_digit)
             && matches!((tail[0] - b'0') * 10 + (tail[1] - b'0'), 1..=12)
             && (tail[2] == b'-' || tail[2].is_ascii_whitespace())
-            && tail[3..7].iter().all(u8::is_ascii_digit);
+            && tail[3..5] == *b"20"
+            && tail[5..7].iter().all(u8::is_ascii_digit);
         if is_month_year {
             let base = trimmed[..split].trim_end();
             if !base.is_empty() {

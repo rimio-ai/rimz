@@ -152,6 +152,13 @@ fn parse_and_render_cover_design_examples_and_traps() {
         ("deepseek-v3-0324", None, Some("DeepSeek"), "DeepSeek V3"),
         ("gpt-4-0613", Some("GPT"), Some("GPT"), "GPT 4"),
         ("gpt-4-240613", Some("GPT"), Some("GPT"), "GPT 4"),
+        ("gpt-10-0613", Some("GPT"), Some("GPT"), "GPT 10"),
+        (
+            "mistral-large-12-2411",
+            None,
+            Some("Mistral"),
+            "Mistral 12 Large",
+        ),
         ("grok-4.20-0309", None, Some("Grok"), "Grok 4.20"),
         ("mistral-large-2411", None, Some("Mistral"), "Mistral Large"),
         ("mistral-small-2503", None, Some("Mistral"), "Mistral Small"),
