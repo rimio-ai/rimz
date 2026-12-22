@@ -176,7 +176,7 @@ Tab and window names are the exception to configured glyphs. `crates/rimz/src/si
 
 ## Provider identity
 
-`resolve_provider_identity(kind, styles)` resolves display name, ASCII emblem lines, emblem tints (`crates/rimz/src/agents/emblems.rs::EmblemTint` `start` and `len` are Unicode scalar `char` offsets into the row, not byte or display-cell offsets), and `BrandColor` from the registered agent definition (`agents::spec_by_kind`) and `crates/rimz/src/agents/emblems.rs::emblem_for`. Non-empty `[theme.providers.<kind>]` fields then win field by field:
+`resolve_provider_identity(kind, styles)` starts from the registered definition's name and brand color and from `crates/rimz/src/agents/emblems.rs::emblem_for`, where a definition's own emblem (a process plugin's) wins over the curated catalog and carries no tints. Non-empty `[theme.providers.<kind>]` fields then win field by field:
 
 - `product_name` replaces the name.
 - `color` replaces the brand and leaves the art and its tints intact.

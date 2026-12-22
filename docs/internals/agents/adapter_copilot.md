@@ -101,7 +101,7 @@ Preview builds both candidates and shows both diffs before either file is writte
 
 Readiness (`installed`) requires the marked hook file and the canonical statusline command together. Either artifact alone counts as a partial install (`managed_artifacts_present`), which repair and uninstall still see. `outdated_files` lists a marked hook file whose bytes differ from the embedded source and settings whose managed statusline differs from the install candidate. User formatting and unrelated settings do not count. `rimz start` and `rimz setup` offer a refresh. Declining keeps the old commands, including any that deny on error.
 
-Read-only probes, readiness and the wrapped-command read included, parse `settings.json` as JSONC. Install and uninstall parse it strictly and refuse a file with comments or trailing commas, so they never discard them.
+Readiness, partial-artifact detection, and the wrapped-command read parse `settings.json` as JSONC. The upgrade probe (`crates/rimz/src/agents/adapters/copilot/install.rs::outdated_files_at`), preview, install, and uninstall parse it strictly, so a file with comments or trailing commas never reads as outdated and is refused rather than losing its comments.
 
 The marker is an unknown top-level key, so the hook file works only while Copilot tolerates unknown keys. If a release rejects them, the marker moves into the first hook entry's `env` overlay, as the comment above `HOOK_SOURCE` records.
 

@@ -60,7 +60,7 @@ Every probe, claim, cache entry, and panel on this page belongs to a login (`Log
 | Set | Members | Read for |
 | --- | --- | --- |
 | current | the room default per kind (`RoomLoginSet::current_keys`) | one dashboard panel each |
-| in use | the room defaults plus the stamps of live root agents (`RoomLoginSet::keys_in_use`) | fusion, account usage, credits, and auto-redeem, dashboard or not |
+| in use | the room defaults plus the stamps of live agents, provider-native subagents excluded (`RoomLoginSet::keys_in_use`) | fusion, account usage, credits, and auto-redeem, dashboard or not |
 | idle | every login of a served provider (Codex, Claude) the machine catalog declares that is not in use | auto-redeem's [expiry rescue](#auto-redeem) alone |
 
 After an account switch, the old login keeps its caches while its agents run, and it has no panel. Spend and the account budget are keyed by the login's history pool (`LoginCatalog::pool`), so `default` and every shared account of a kind share one figure.
@@ -142,7 +142,7 @@ Each panel field has one source:
 | `balance` | currency-tagged `Vec<WalletBalance>` from `credits.json` under the same scope-match and 24-hour display TTL as `extra_credits`, cleared on a metered lapse, absent on undecided panels, and projected on unmetered panels only when `SidebarProviderPanel::reads_unmetered_usage` holds |
 | `redeem_forecast` | [`project_redeem_forecasts`](../../../crates/rimz/src/harness/auto_redeem.rs) over the cached capacity, credits and burn rate, and the room's live agents, on each kind-wide panel carrying `reset_credits`; never on alternates or scoped (Pi, OpenCode) credentials ([Auto-redeem](#auto-redeem)) |
 | `spending` | the [`SpendTally`](./spending.md#what-reads-the-totals) of the login's history pool (`by_login`, keyed by pool) from `provider-spending.json`, so `default` and every shared login of a kind show one figure. `rimz accounts` falls back to the same entry when a login has no panel. Its table prints the default pool once in the heading and standalone pools in the spend column. Its JSON carries explicit pool identity and separates local-day spend from the headline. |
-| brand art and color | `AgentSpec` color and name, the embedded emblem catalog, and `[theme.providers.<kind>]` overrides. An unknown kind gets neutral grey ([theme.md](../../guide/theme.md#provider-styling)). The pixel logo is not a panel field: the renderer resolves it from the kind and the theme ([provider logos](../../guide/theme.md#provider-logos)) |
+| brand art and color | `AgentSpec` color, name, and own emblem when it has one, else the embedded emblem catalog, and `[theme.providers.<kind>]` overrides. An unknown kind gets neutral grey ([theme.md](../../guide/theme.md#provider-styling)). The pixel logo is not a panel field: the renderer resolves it from the kind and the theme ([provider logos](../../guide/theme.md#provider-logos)) |
 
 A color override keeps the catalog's tint runs, while an `ascii_art` override paints its art in the single brand color.
 
