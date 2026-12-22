@@ -126,24 +126,19 @@ fn commit_pair_with(
     second_original: Option<&[u8]>,
     mut write: impl FnMut(&Path, &[u8]) -> atomic::Result<()>,
 ) -> Result<()> {
-    let first_written = if let Some(candidate) = first.candidate {
-        write(first.path, candidate)?;
-        true
-    } else {
-        false
-    };
-    if let Some(candidate) = second.candidate
-        && let Err(error) = write(second.path, candidate)
-    {
-        let second_rollback = restore(second.path, second_original, &mut write);
-        let first_rollback = first_written.then(|| restore(first.path, first_original, &mut write));
-        let first_rollback_error = match first_rollback {
-            Some(Err(error)) => Some(error),
-            Some(Ok(())) | None => None,
+    let mut attempted = Vec::new();
+    for (pending, original) in [(first, first_original), (second, second_original)] {
+        let Some(candidate) = pending.candidate else {
+            continue;
         };
-        let rollback_errors = [second_rollback.err(), first_rollback_error]
-            .into_iter()
-            .flatten()
+        attempted.push((pending.path, original));
+        let Err(error) = write(pending.path, candidate) else {
+            continue;
+        };
+        let rollback_errors = attempted
+            .iter()
+            .rev()
+            .filter_map(|(path, original)| restore(path, *original, &mut write).err())
             .map(|error| error.to_string())
             .collect::<Vec<_>>();
         return if rollback_errors.is_empty() {
@@ -153,7 +148,7 @@ fn commit_pair_with(
                 agent,
                 reason: format!(
                     "writing {} failed ({error}); rollback also failed ({})",
-                    second.path.display(),
+                    pending.path.display(),
                     rollback_errors.join("; "),
                 ),
             })
@@ -167,7 +162,13 @@ fn restore(
     original: Option<&[u8]>,
     write: &mut impl FnMut(&Path, &[u8]) -> atomic::Result<()>,
 ) -> atomic::Result<()> {
-    if let Some(original) = original {
+    let untouched = match std::fs::read(path) {
+        Ok(current) => original == Some(current.as_slice()),
+        Err(error) => original.is_none() && error.kind() == std::io::ErrorKind::NotFound,
+    };
+    if untouched {
+        Ok(())
+    } else if let Some(original) = original {
         write(path, original)
     } else {
         provider_file::remove_file(path)
@@ -234,6 +235,98 @@ mod transaction_tests {
         assert!(error.to_string().contains("injected second-write failure"));
         assert_eq!(std::fs::read(first_path).unwrap(), original);
         assert!(!second_path.exists());
+    }
+
+    #[test]
+    fn a_first_write_that_fails_after_publishing_is_rolled_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let first_path = dir.path().join("hooks.json");
+        let second_path = dir.path().join("settings.json");
+        let original = b"{  \"user\": true }\n";
+        std::fs::write(&first_path, original).unwrap();
+        let mut writes = 0;
+        let error = commit_pair_with(
+            "antigravity",
+            PendingWrite::required(&first_path, "first candidate"),
+            PendingWrite::required(&second_path, "second candidate"),
+            Some(original),
+            None,
+            |path, bytes| {
+                writes += 1;
+                provider_file::write_bytes(path, bytes)?;
+                if writes == 1 {
+                    return Err(atomic::AtomicErr::Io {
+                        path: path.to_path_buf(),
+                        source: std::io::Error::other("injected sync failure"),
+                    });
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("injected sync failure"), "{error}");
+        assert_eq!(std::fs::read(first_path).unwrap(), original);
+        assert!(!second_path.exists());
+    }
+
+    #[test]
+    fn a_published_first_file_that_cannot_be_read_back_is_still_removed() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let first_path = dir.path().join("hooks.json");
+        commit_pair_with(
+            "antigravity",
+            PendingWrite::required(&first_path, "first candidate"),
+            PendingWrite::optional(&dir.path().join("settings.json"), None),
+            None,
+            None,
+            |path, bytes| {
+                provider_file::write_bytes(path, bytes)?;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+                Err(atomic::AtomicErr::Io {
+                    path: path.to_path_buf(),
+                    source: std::io::Error::other("injected sync failure"),
+                })
+            },
+        )
+        .unwrap_err();
+        assert!(!first_path.exists());
+    }
+
+    #[test]
+    fn a_second_file_that_never_changed_needs_no_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let first_path = dir.path().join("hooks.json");
+        let second_path = dir.path().join("settings.json");
+        std::fs::write(&first_path, b"first").unwrap();
+        std::fs::write(&second_path, b"second").unwrap();
+        let error = commit_pair_with(
+            "antigravity",
+            PendingWrite::required(&first_path, "first candidate"),
+            PendingWrite::required(&second_path, "second candidate"),
+            Some(b"first"),
+            Some(b"second"),
+            |path, bytes| {
+                if path == second_path {
+                    return Err(atomic::AtomicErr::Io {
+                        path: path.to_path_buf(),
+                        source: std::io::Error::other("unwritable directory"),
+                    });
+                }
+                provider_file::write_bytes(path, bytes)
+            },
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(
+            error.contains("unwritable directory") && !error.contains("rollback also failed"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(first_path).unwrap(), b"first");
     }
 
     #[test]
