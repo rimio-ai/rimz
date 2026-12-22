@@ -1300,13 +1300,11 @@ fn palette_terminal_handoff_runs_command_and_returns_preserving_state() {
     );
 
     terminal.write(b" ");
-    let returned = wait_screen("returned to palette", &|screen| {
-        screen.contains("[> Commands]") && screen.contains("> notes add handoff handoff-check")
+    wait_screen("returned to palette", &|screen| {
+        screen.contains("[> Commands]")
+            && screen.contains("> notes add handoff handoff-check")
+            && screen.contains("$ rimz notes add handoff handoff-check")
     });
-    assert!(
-        returned.contains("$ rimz notes add handoff handoff-check"),
-        "returned palette must preserve selection and footer command:\n{returned}"
-    );
 
     terminal.write(b"\x03");
     assert!(child.wait().unwrap().success());
