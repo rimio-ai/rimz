@@ -660,7 +660,7 @@ fn add(
             writeln!(out, "  {line}")?;
         }
         let home = render::home_relative(&shared.default_home().display().to_string());
-        if shared.shares_history() {
+        if login.shares_history() {
             writeln!(out, "  shares sessions, history, and settings with {home}")?;
         } else if !adapter.mounted_login_files().is_empty() {
             writeln!(

@@ -28,7 +28,7 @@ use crate::ids::{AgentKind, LoginKey};
 use crate::utils::path::normalize_path_lexical;
 
 /// Where a conflicting entry of the account home is kept, inside that home.
-pub(crate) const ASIDE_DIR: &str = ".rimz-aside";
+pub(super) const ASIDE_DIR: &str = ".rimz-aside";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ShareErr {
@@ -149,7 +149,6 @@ pub struct ShareReport {
     account: LoginKey,
     account_home: PathBuf,
     default_home: PathBuf,
-    shared: bool,
     linked: Vec<String>,
     current: Vec<String>,
     /// Entries only the account had, now in the provider's own home.
@@ -239,14 +238,9 @@ impl ShareReport {
         &self.default_home
     }
 
-    /// Whether sessions and history share that home as well as settings.
-    pub fn shares_history(&self) -> bool {
-        self.shared
-    }
-
     /// The full report for account setup and failures: every removed link at an
     /// unshared name, every entry set aside, and every entry left in the account home.
-    pub fn warnings(&self) -> Vec<String> {
+    fn warnings(&self) -> Vec<String> {
         let repaired = self.repaired.iter().map(|slot| {
             format!(
                 "{} account: removed the link {} into {}; that name is per-account and no longer shared",
@@ -583,7 +577,6 @@ fn reconcile_homes(
         homes.account.clone(),
         named_home.clone(),
         default_home.clone(),
-        homes.shared,
     );
     let applied = apply(
         adapter,
@@ -599,17 +592,11 @@ fn reconcile_homes(
 }
 
 impl ShareReport {
-    fn empty(
-        account: LoginKey,
-        account_home: PathBuf,
-        default_home: PathBuf,
-        shared: bool,
-    ) -> Self {
+    fn empty(account: LoginKey, account_home: PathBuf, default_home: PathBuf) -> Self {
         Self {
             account,
             account_home,
             default_home,
-            shared,
             linked: Vec::new(),
             current: Vec::new(),
             moved: Vec::new(),
@@ -743,7 +730,6 @@ fn reconcile_mounted_login(
         homes.account.clone(),
         named_home.to_path_buf(),
         default_home.to_path_buf(),
-        true,
     );
     let applied = (|| {
         let mut aside_dir = None;
