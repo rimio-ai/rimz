@@ -29,14 +29,13 @@ pub enum AnswerStep {
 }
 
 /// Static pane action inside a constant menu-decision recipe.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(super) enum StaticAnswerStep {
     Text(&'static str),
     Key(NamedKey),
 }
 
 /// Static option metadata displayed for an adapter's offered menu decision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct DecisionOption {
     pub(super) label: &'static str,
     pub(super) description: Option<&'static str>,
@@ -46,7 +45,6 @@ pub(super) struct DecisionOption {
 /// One semantic menu decision an adapter offers from the shell, pairing the
 /// presented option with its constant key recipe and the actions kept in the
 /// native pane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct DecisionOffer<D: Copy + 'static> {
     pub(super) decision: D,
     pub(super) option: DecisionOption,
@@ -104,7 +102,7 @@ impl<'a> OptionRef<'a> {
 }
 
 /// Why a candidate question answer could not be bound to its open ask.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum QuestionAnswerErr {
     #[error("question list cannot be empty")]
     NoQuestions,
@@ -129,7 +127,7 @@ pub enum QuestionAnswerErr {
 /// Enforces option ownership, non-blank text, at least one pick or text, no
 /// duplicate picks (preserving caller order), and at most one pick when the
 /// question is single-select.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct QuestionAnswer<'a> {
     question: &'a AskQuestion,
     picks: Vec<OptionRef<'a>>,
@@ -228,7 +226,7 @@ impl<'a> QuestionAnswers<'a> {
 
 /// Typed answer request crossing the adapter boundary, one variant per
 /// shell-answerable [`AskKind`] (excluding pane-only [`AskKind::DiffReview`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub enum AnswerRequest<'a> {
     Permission(PermissionDecision),
     PlanApproval(PlanDecision),
@@ -236,7 +234,7 @@ pub enum AnswerRequest<'a> {
 }
 
 /// Typed failure when planning an [`AnswerRequest`] for an adapter.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AnswerErr {
     /// The adapter offers no shell answer for this ask kind or decision.
     #[error("{kind} does not support answering {} asks", ask_kind.short_label())]
@@ -254,7 +252,7 @@ pub(super) type QuestionPlanner = fn(QuestionAnswers<'_>) -> Result<Vec<AnswerSt
 
 /// Per-kind shell answer capability declared by an adapter. `None` marks a
 /// kind as unsupported.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct AnswerActions {
     pub(super) permission: Option<&'static DecisionOffer<PermissionDecision>>,
     pub(super) plan_approval: Option<&'static DecisionOffer<PlanDecision>>,
