@@ -122,6 +122,7 @@ impl From<&rimz::agents::login::LoginErr> for super::model::AccountProblem {
                 text.clone(),
                 format!("run `rimz accounts use --global {kind} default`"),
             ),
+            LoginErr::Config(error) => return error.into(),
         };
         Self { text, summary, fix }
     }

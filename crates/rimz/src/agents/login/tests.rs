@@ -665,6 +665,29 @@ fn a_declared_tilde_expands_from_the_callers_home() {
 }
 
 #[test]
+fn a_kind_with_a_broken_declaration_answers_every_selection_with_that_error() {
+    let (catalog, errors) = LoginCatalog::room_view(&accounts(
+        "[claude.bad]\nhome = \"relative\"\n[codex.work]\n",
+    ));
+    let broken = errors[&kind("claude")].to_string();
+    for account in ["default", "bad", "work"] {
+        let (claude, account) = (kind("claude"), name(account));
+        assert_eq!(
+            catalog.select(&claude, &account).unwrap_err().to_string(),
+            broken
+        );
+        assert_eq!(
+            catalog
+                .select_machine(&claude, &account)
+                .unwrap_err()
+                .to_string(),
+            broken
+        );
+    }
+    assert!(catalog.select(&kind("codex"), &name("work")).is_ok());
+}
+
+#[test]
 fn room_selection_names_one_login_per_kind() {
     let config = accounts("[claude.work]\nhome = \"/srv/work\"");
     let selection: RoomAccounts = RoomLogins::from([(kind("claude"), name("work"))]).into();

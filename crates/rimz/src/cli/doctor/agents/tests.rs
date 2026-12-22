@@ -725,6 +725,28 @@ fn account_rows_mark_machine_defaults_and_report_dangling_selections() {
 }
 
 #[test]
+fn account_rows_blame_a_broken_declaration_for_the_account_it_hides() {
+    let config: rimz::config::AccountsConfig =
+        toml::from_str("[claude.bad]\nhome = \"relative\"\n[use]\nclaude = \"work\"\n").unwrap();
+    let (catalog, errors) = rimz::agents::LoginCatalog::room_view(&config);
+    let claude = rimz::ids::AgentKind::new_unchecked("claude");
+    let rows = account_rows(
+        &catalog,
+        None,
+        &std::collections::BTreeMap::new(),
+        &config.use_accounts,
+    );
+    let rows = serde_json::to_value(rows).unwrap();
+    let work = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "work")
+        .expect("selected account");
+    assert_eq!(work["problem"], errors[&claude].to_string());
+}
+
+#[test]
 fn account_rows_flag_an_exported_home_outside_the_room_born_on_it() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("rimio");
