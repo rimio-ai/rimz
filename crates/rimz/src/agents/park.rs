@@ -1,5 +1,3 @@
-//! Shared projection of provider parks that can no longer resume.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
@@ -8,8 +6,6 @@ use super::model_refusal::{CONFIRM_WINDOW, parsed_model_key};
 use super::{AgentState, AgentStatus, AgentTurnError, ProviderCapacity, TurnErrorClass};
 use crate::ids::{AgentKind, AgentSessionId, LoginKey};
 
-/// Durable retry and provider-window evidence demoting a paused card to failed, and the
-/// login's model refusals that turn a resting card failed and hold RimZ's typing.
 #[derive(Default)]
 pub struct ParkDemotion {
     exhausted_resumes: BTreeSet<(AgentKind, AgentSessionId)>,
@@ -17,34 +13,24 @@ pub struct ParkDemotion {
     capacities: BTreeMap<LoginKey, ProviderCapacity>,
 }
 
-/// Why RimZ types no message into an agent.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "hold", rename_all = "snake_case")]
 pub enum ModelHold {
-    /// The provider refuses the agent's current model on its account.
     Refused {
-        /// The model's display name.
         model: String,
         login: LoginKey,
-        /// The provider's own sentence.
         #[serde(skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },
-    /// The provider refused the agent's last request on its current model and account, and no
-    /// record stands for it: a success on that model has since cleared the record, or a usage
-    /// read has confirmed the refusal before the record lands. The agent itself waits for its
-    /// own next turn.
     RefusedLast {
-        /// The model's display name.
         model: String,
         login: LoginKey,
-        /// The sentence of the marker that raised the refusal.
         #[serde(skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },
-    /// The provider refused the agent's last request and no usage read has seen the account
-    /// since; the hold lapses at `until` without one.
-    Unconfirmed { until: Timestamp },
+    Unconfirmed {
+        until: Timestamp,
+    },
 }
 
 impl std::fmt::Display for ModelHold {
@@ -90,7 +76,6 @@ impl std::fmt::Display for ModelHold {
 }
 
 impl ParkDemotion {
-    /// Summarize exhausted retries and spent/reset windows at one projection time.
     pub fn new(
         provider_capacities: &BTreeMap<LoginKey, ProviderCapacity>,
         exhausted_resumes: BTreeSet<(AgentKind, AgentSessionId)>,
@@ -103,15 +88,6 @@ impl ParkDemotion {
         }
     }
 
-    /// The label to show when the provider refuses `agent`, resting at its effective `status`
-    /// (idle, success, sleeping, or a provider pause that is no budget park): a record stands
-    /// for its login and current model (the record's label), or its newest input is a limit
-    /// marker on that model that is confirmed (the marker's): no later than the record's
-    /// refusal, standing or cleared, so the refused agent stays failed until its own next turn,
-    /// or confirmed by the login's usage read now (`ProviderCapacity::confirms_refusal`, never
-    /// for a marker naming its refill or from a window renewed after the marker), the read the
-    /// next heavy pass turns into the record, so the agent is refused from that read rather
-    /// than from the record's write.
     pub fn refused<'a>(
         &'a self,
         agent: &'a AgentState,
@@ -138,9 +114,6 @@ impl ParkDemotion {
         (marker_on(marker, model) && confirmed).then_some(marker.label.as_deref())
     }
 
-    /// Whether live `agent`'s displayed limit marker landed on a model the provider refused and
-    /// the agent has since moved off it: the card rests as if the marker were gone. An ended row
-    /// keeps its reading, since a session that ended mid-turn is raw failed too.
     pub(crate) fn left_model(&self, agent: &AgentState, now: Timestamp) -> bool {
         if agent.ended_at.is_some() {
             return false;
@@ -161,12 +134,6 @@ impl ParkDemotion {
                 .is_some_and(|record| marker.at <= record.refused_at)
     }
 
-    /// Why RimZ may type nothing into `agent` at its effective `status`: it is
-    /// [refused](Self::refused) (on a standing record, or on a confirmed marker whose record a
-    /// success has since cleared or the next heavy pass has yet to write), or its newest input is
-    /// a limit marker on its current model under ten minutes old (`CONFIRM_WINDOW`) that no
-    /// usage read has seen the account since. A login with no usage windows can never confirm,
-    /// and no read confirms a marker naming its refill, so neither marker holds anything.
     pub(crate) fn held(
         &self,
         agent: &AgentState,
@@ -222,7 +189,6 @@ impl ParkDemotion {
             .then_some(ModelHold::Unconfirmed { until })
     }
 
-    /// Whether retries are exhausted or a limit reset without a spent window left.
     pub(crate) fn is_spent(&self, agent: &AgentState, class: TurnErrorClass) -> bool {
         let resume_exhausted = self
             .exhausted_resumes
@@ -239,8 +205,6 @@ impl ParkDemotion {
     }
 }
 
-/// Whether `marker` landed on `model`: its stamp, else the agent's current model, shares the
-/// key.
 fn marker_on(marker: &AgentTurnError, model: &str) -> bool {
     marker
         .model

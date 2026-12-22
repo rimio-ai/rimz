@@ -1,10 +1,9 @@
-//! Agent pane display titles and the short labels used by tabs.
-
 use super::{AgentState, Automation, LaunchParams};
 use crate::ids::{AgentKind, AgentSessionId};
 use crate::pane::{PaneTitle, PaneTitleOrigin};
 
-/// Borrowed identity of a stored or about-to-launch agent seat.
+const MAX_PARENT_LINKS: u8 = 4;
+
 pub struct Seat<'a> {
     kind: &'a AgentKind,
     profile: Option<&'a str>,
@@ -50,15 +49,10 @@ impl<'a> From<&'a AgentState> for Seat<'a> {
     }
 }
 
-/// The profile, else the provider kind, without instance or ancestry context.
 pub fn short_label<'a>(profile: Option<&'a str>, kind: &'a AgentKind) -> &'a str {
     profile.map_or_else(|| kind.as_str(), crate::config::display_profile_name)
 }
 
-/// The handle shown on an agent's sidebar card and its unloaded rest screen:
-/// role, else an explicit `--name`, else the display profile name. Returns
-/// `None` when none is set (a minted petname never stands in for a handle), so
-/// surfaces fall back to the provider kind.
 pub fn card_handle(
     role: Option<&str>,
     name: Option<&str>,
@@ -70,9 +64,8 @@ pub fn card_handle(
         .or_else(|| profile.map(|value| crate::config::display_profile_name(value).to_owned()))
 }
 
-/// Compose a pane's identity, following at most four parent links.
 pub fn title(seat: Seat<'_>, agents: &[AgentState]) -> PaneTitle {
-    title_with_parents(seat, agents, 4)
+    title_with_parents(seat, agents, MAX_PARENT_LINKS)
 }
 
 fn title_with_parents(seat: Seat<'_>, agents: &[AgentState], remaining: u8) -> PaneTitle {

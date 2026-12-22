@@ -1,10 +1,3 @@
-//! Provider-neutral materialization of an agent's current actionable ask.
-//!
-//! [`AgentState::actionable_asks`] supplies current identities and summaries. Structured
-//! questions and the agent's ask-time message join from RimZ transcript state
-//! only by exact ask ID; adapter-owned safe options supply the fallback shape.
-//! Raised questions materialize directly from their attached attention record.
-
 use jiff::Timestamp;
 
 use crate::agents::{AgentErr, AgentState, AskDelivery, AskKind, OpenAsk, definition_by_kind};

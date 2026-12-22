@@ -1,20 +1,3 @@
-//! Models a provider refuses on one account with no reset coming.
-//!
-//! A refusal record is keyed by login and model and lives in the machine-wide
-//! `model_refusals.v1.json` provider cache beside the rate-limit windows. The
-//! room host's heavy pass writes it (`sidebar::refresh`) once a usage read
-//! confirms a limit marker ([`super::ProviderCapacity::confirms_refusal`]: the
-//! account unspent in the window the marker ran in, for a marker naming no
-//! refill), raises it on any limit marker while it stands, and raises its
-//! success stamp on the first clean turn on that model and account after it.
-//! [`super::ProviderCapacity`] loads a login's records, so every capacity
-//! reader (pings, compaction, launch routing, restart, auto-continue) vetoes
-//! the model while its record stands.
-//!
-//! Every stamp only rises, so writers that each read, raise, and write under
-//! the file's lock end equal in either order. A missing or unreadable file
-//! reads as no records, and entries are never deleted.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -24,34 +7,24 @@ use serde::{Deserialize, Serialize};
 use super::{AgentState, AgentStatus, AgentTurnError, ProviderCapacity};
 use crate::ids::LoginKey;
 
-/// How long after a limit marker a usage read may first see the account and still confirm the
-/// refusal; a read past it may postdate a reset that explains the marker. A read inside it whose
-/// window renewed after the marker postdates such a reset too, and confirms nothing
-/// ([`ProviderCapacity::confirms_refusal`]).
 pub(super) const CONFIRM_WINDOW: jiff::SignedDuration = jiff::SignedDuration::from_mins(10);
 
-/// One model's refusal on one login.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ModelRefusal {
-    /// The newest limit marker the refusal was recorded or raised from.
     pub(crate) refused_at: Timestamp,
-    /// The start of the newest clean turn on this model and login after a refusal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) succeeded_at: Option<Timestamp>,
-    /// The provider's own sentence, from the marker that last raised `refused_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) label: Option<String>,
 }
 
 impl ModelRefusal {
-    /// Whether no clean turn has started since the newest refusal.
     pub(crate) fn stands(&self) -> bool {
         self.succeeded_at
             .is_none_or(|succeeded| self.refused_at >= succeeded)
     }
 }
 
-/// Every recorded refusal, by login and then by `model_key`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ModelRefusals {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -67,13 +40,6 @@ impl ModelRefusals {
         self.logins.get(login).cloned().unwrap_or_default()
     }
 
-    /// Raise the records `agents` give evidence for at `now`, and return whether any rose:
-    /// a refusal for each agent whose newest input is a limit marker on a model its login's
-    /// record already refuses, or whose `capacities` reading confirms it
-    /// ([`ProviderCapacity::confirms_refusal`]); then a success for each row, ended or live,
-    /// whose latest request opened after its model's refusal and closed clean. Only live rows
-    /// raise a refusal. Provider-native subagent rows give neither: their status and turn stamps
-    /// derive from the parent's transcript, whose own row is the evidence.
     pub(crate) fn observe(
         &mut self,
         agents: &[AgentState],
@@ -121,11 +87,6 @@ impl ModelRefusals {
         raised
     }
 
-    /// Raise `login`'s refusal of `model_key` to `at` with the provider's
-    /// `label`. Returns whether anything changed: an `at` no later than the
-    /// stored one writes nothing. Matches an existing record sharing the same
-    /// parsed matching key so two spellings (`claude 4.8 opus`, `opus 4.8`)
-    /// stay one record.
     pub(super) fn raise_refused(
         &mut self,
         login: &LoginKey,
@@ -168,10 +129,6 @@ impl ModelRefusals {
         true
     }
 
-    /// Raise the success stamp of `login`'s refusals of `model_key`, and of
-    /// its family's version-less key (a record a bare alias raised), to
-    /// `started`, a clean turn's start after the refusal. Returns whether
-    /// anything changed.
     pub(super) fn raise_succeeded(
         &mut self,
         login: &LoginKey,
@@ -202,12 +159,6 @@ impl ModelRefusals {
     }
 }
 
-/// When `agent`'s latest request opened, if that request closed clean: the row reads raw
-/// Success, or raw Running parked on background work (what a clean Stop with background work
-/// pending folds to), with its turn end at or after the open. The open is the later of
-/// `turn_started_at` and `last_prompt_at`, since a prompt into a row already parked opens no turn
-/// and moves `last_prompt_at` alone, while a provider with no prompt hook opens its turn on a tool
-/// and stamps `turn_started_at` alone.
 fn clean_request_opened_at(agent: &AgentState) -> Option<Timestamp> {
     let clean = match agent.status {
         AgentStatus::Success => true,
@@ -218,26 +169,17 @@ fn clean_request_opened_at(agent: &AgentState) -> Option<Timestamp> {
     (clean && agent.turn_ended_at? >= opened).then_some(opened)
 }
 
-/// The parsed `(name, version)` matching key for a model or launch alias.
 pub(super) fn parsed_model_key(model: &str) -> Option<super::model_display::ModelMatchKey> {
     super::model_display::ParsedModel::parse(super::account::launch_model_id(model.trim()))
         .match_key()
 }
 
-/// The key a refusal is recorded under: a launch alias resolved to its model
-/// id, then the lowercased `series version family` (or family/verbatim name
-/// when unseriesed) from [`super::model_display::ParsedModel::refusal_key`],
-/// which re-parses to the same matching key.
 pub(super) fn model_key(model: &str) -> String {
     super::model_display::ParsedModel::parse(super::account::launch_model_id(model.trim()))
         .refusal_key()
 }
 
 impl AgentState {
-    /// The limit marker that is this agent's newest input at `now`: the displayed turn error
-    /// when it is a limit, or, on a row at rest (raw idle, success or sleeping), a limit marker
-    /// at or after the row's last ping open and after its last activity, as a refused keep-warm
-    /// ping leaves it.
     pub(super) fn newest_limit_marker(&self, now: Timestamp) -> Option<&AgentTurnError> {
         if let Some((class, marker)) = self.displayed_turn_error(now) {
             return class.is_limit().then_some(marker);
@@ -253,5 +195,82 @@ impl AgentState {
             .ping_opened_at
             .is_some_and(|opened| marker.at >= opened);
         (marker.class.is_limit() && after_ping && marker.at > self.last_activity).then_some(marker)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::{AgentContext, RateLimitWindow, TurnErrorClass};
+    use crate::ids::{AgentKind, AgentSessionId};
+
+    fn ts(secs: i64) -> Timestamp {
+        Timestamp::from_second(secs).unwrap()
+    }
+
+    #[test]
+    fn observe_skips_provider_native_subagent_rows_for_refusal_and_success() {
+        let login = LoginKey::default_for(AgentKind::new_unchecked("claude"));
+        let model = "claude-fable-5-2";
+        let capacities = BTreeMap::from([(
+            login.clone(),
+            ProviderCapacity::from_windows(vec![RateLimitWindow {
+                used_percentage: Some(10),
+                duration_mins: Some(300),
+                observed_at: Some(ts(150)),
+                ..Default::default()
+            }]),
+        )]);
+
+        let mut refused = crate::testkit::agent_state("claude", "row-refused", ts(50));
+        refused.status = AgentStatus::Success;
+        refused.model = Some(model.to_owned());
+        refused.ping_opened_at = Some(ts(100));
+        refused.context = Some(AgentContext {
+            model_id: Some(model.to_owned()),
+            turn_error: Some(AgentTurnError {
+                model: Some(model.to_owned()),
+                ended_turn: false,
+                class: TurnErrorClass::PausedRateLimit,
+                at: ts(120),
+                label: Some("model unavailable".to_owned()),
+                refill_at: None,
+            }),
+            ..AgentContext::new("claude", ts(120))
+        });
+
+        let mut subagent_refused = refused.clone();
+        subagent_refused.parent_agent_id = Some(AgentSessionId::from("parent"));
+        subagent_refused.launch_depth = None;
+        assert!(subagent_refused.is_provider_subagent());
+
+        let mut refusals = ModelRefusals::default();
+        assert!(!refusals.observe(&[subagent_refused], &capacities, ts(160)));
+        assert!(refusals.login(&login).is_empty());
+
+        assert!(refusals.observe(&[refused], &capacities, ts(160)));
+        let recorded = refusals.login(&login);
+        let entry = recorded.get(&model_key(model)).expect("root refusal");
+        assert!(entry.stands());
+
+        let mut clean = crate::testkit::agent_state("claude", "row-clean", ts(210));
+        clean.status = AgentStatus::Success;
+        clean.model = Some(model.to_owned());
+        clean.turn_started_at = Some(ts(200));
+        clean.turn_ended_at = Some(ts(210));
+
+        let mut subagent_clean = clean.clone();
+        subagent_clean.parent_agent_id = Some(AgentSessionId::from("parent"));
+        subagent_clean.launch_depth = None;
+        assert!(subagent_clean.is_provider_subagent());
+
+        assert!(!refusals.observe(&[subagent_clean], &capacities, ts(220)));
+        assert!(
+            refusals.login(&login)[&model_key(model)].stands(),
+            "provider-native subagent must not clear a standing refusal"
+        );
+
+        assert!(refusals.observe(&[clean], &capacities, ts(220)));
+        assert!(!refusals.login(&login)[&model_key(model)].stands());
     }
 }
