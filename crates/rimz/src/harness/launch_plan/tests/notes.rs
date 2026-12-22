@@ -67,7 +67,6 @@ fn a_team_seat_gets_its_checkout_team_run_on_host_and_in_the_sandbox() {
             agents: Ok(&audit),
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
-            hibernate: false,
             recorded_system_prompt_digest: None,
             host_mnt_ns: None,
             host_relay: None,

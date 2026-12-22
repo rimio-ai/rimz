@@ -648,7 +648,6 @@ fn a_subagent_is_told_its_result_file_in_its_launchers_unit_as_it_sees_it() {
                 agents: Ok(&agents),
                 ambient_env: &std::collections::BTreeMap::new(),
                 agent_shell: None,
-                hibernate: false,
                 recorded_system_prompt_digest: None,
                 host_mnt_ns: None,
                 host_relay: None,

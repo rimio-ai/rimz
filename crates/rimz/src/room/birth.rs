@@ -277,9 +277,6 @@ impl RoomContext {
             }
         }
         clear_birth_publications(&self.runtime, pre_existed)?;
-        let hibernation = crate::harness::hibernate::admit(&self.machine_config.agents.hibernate)
-            .map_err(crate::blocker::Blocker::from)?;
-        self.publish_hibernation_admission(&hibernation)?;
 
         let judgment = (!supervised || !pre_existed)
             .then(|| {
@@ -287,7 +284,6 @@ impl RoomContext {
                     &self.machine_config,
                     &self.workspace,
                     self.backend.name(),
-                    &hibernation,
                     pre_existed,
                     (!pre_existed).then(|| self.birth_agent_shell()).flatten(),
                 )
@@ -377,6 +373,15 @@ impl RoomContext {
                         &self.workspace.workspace_id,
                         &self.workspace.session_name,
                     );
+                } else if let Ok(paths) =
+                    StatePaths::for_workspace(self.workspace.workspace_id.clone())
+                    && let Err(error) = crate::harness::hibernate::release_frozen(&paths)
+                {
+                    tracing::warn!(
+                        workspace = %self.workspace.workspace_id,
+                        %error,
+                        "releasing legacy hibernation entries failed",
+                    );
                 }
                 None
             }
@@ -432,7 +437,6 @@ impl RoomContext {
         } else {
             Vec::new()
         };
-        self.publish_hibernation_admission(&hibernation)?;
         self.load_presence();
         // Health recovery can rebirth the session; only its own heartbeat
         // proves the final sidebar's supervisor has taken the room hold. The
@@ -459,14 +463,6 @@ impl RoomContext {
             reset,
             skipped,
         })
-    }
-
-    fn publish_hibernation_admission(
-        &self,
-        admission: &crate::harness::hibernate::Admission,
-    ) -> Result<()> {
-        admission.publish(&self.runtime)?;
-        Ok(())
     }
 
     fn launch_background_views(

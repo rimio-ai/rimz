@@ -222,7 +222,6 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
     hibernated.hibernation = Some(Hibernation {
         frozen_at: due,
         reclaimed_bytes: 0,
-        step: 0,
         wake_error: None,
         unloaded_at: Some(due),
     });

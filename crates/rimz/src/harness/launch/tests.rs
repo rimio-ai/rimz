@@ -201,7 +201,6 @@ fn muse_managed_hook_passthrough_covers_host_and_sandbox_launch_environment() {
                 agents: Ok(&crate::store::runtime::AuditRows::default()),
                 ambient_env: &inherited,
                 agent_shell: None,
-                hibernate: false,
                 recorded_system_prompt_digest: None,
                 host_mnt_ns: None,
                 host_relay: None,
@@ -4649,16 +4648,11 @@ fn provider_args_reach_the_provider_under_every_wrapping() {
             .all(|(_, stdout)| stdout.ends_with("--|-x\nline two|")),
         "{printed:?}"
     );
-    let workspace = crate::ids::WorkspaceId::from_project_root(Path::new("/repo"));
-    process.argv = crate::harness::hibernate::scope_argv(
-        &workspace,
-        "codex",
-        &crate::sandbox::bwrap_argv(
-            Path::new("/usr/bin/bwrap"),
-            &crate::sandbox::MountPlan { mounts: Vec::new() },
-            Path::new("/repo"),
-            &process.argv,
-        ),
+    process.argv = crate::sandbox::bwrap_argv(
+        Path::new("/usr/bin/bwrap"),
+        &crate::sandbox::MountPlan { mounts: Vec::new() },
+        Path::new("/repo"),
+        &process.argv,
     );
     assert!(
         process

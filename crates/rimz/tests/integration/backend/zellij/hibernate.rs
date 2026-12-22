@@ -75,7 +75,7 @@ fn manual_hibernate_finds_the_wrapper_by_the_plugins_root_pid() {
     let runtime = rimz::RuntimePaths::for_state_under(&state_paths, xdg);
 
     for (unload, session) in [
-        (false, "zellij-hibernate-swap"),
+        (false, "zellij-hibernate-default"),
         (true, "zellij-hibernate-unload"),
     ] {
         let agent_id = AgentSessionId::from(session);
@@ -176,39 +176,30 @@ fn manual_hibernate_finds_the_wrapper_by_the_plugins_root_pid() {
             .find(|entry| entry.agent_id == agent_id)
             .unwrap_or_else(|| panic!("{session}: no hibernation entry: {entries:?}"));
         assert_eq!(entry.pane_id, pane_id);
-        if unload {
-            assert_eq!(
-                rimz::proc::process_liveness(provider_pid, None),
-                rimz::proc::ProcessLiveness::Dead,
-                "{session}: the unload must stop the provider"
-            );
-            let deadline = Instant::now() + SPAWN_TIMEOUT;
-            let rest_screen = loop {
-                if let Ok(capture) = backend.capture_pane(&pane_id, room.name(), Some(40), false)
-                    && capture.raw_text.contains("is hibernating")
-                {
-                    break capture.raw_text;
-                }
-                assert!(
-                    Instant::now() <= deadline,
-                    "{session}: unloaded Zellij pane never rendered the rest screen"
-                );
-                std::thread::sleep(Duration::from_millis(50));
-            };
+        assert_eq!(
+            rimz::proc::process_liveness(provider_pid, None),
+            rimz::proc::ProcessLiveness::Dead,
+            "{session}: hibernation must stop the provider"
+        );
+        let deadline = Instant::now() + SPAWN_TIMEOUT;
+        let rest_screen = loop {
+            if let Ok(capture) = backend.capture_pane(&pane_id, room.name(), Some(40), false)
+                && capture.raw_text.contains("is hibernating")
+            {
+                break capture.raw_text;
+            }
             assert!(
-                rest_screen.contains("claude is hibernating")
-                    && rest_screen.contains("claude session saved")
-                    && rest_screen.contains("Focus this pane or press any key to wake it."),
-                "{session}: unexpected Zellij rest screen:\n{rest_screen}"
+                Instant::now() <= deadline,
+                "{session}: unloaded Zellij pane never rendered the rest screen"
             );
-        } else if stdout.contains("(swap") {
-            // A frozen scope outlives the room, so thaw it before the room goes.
-            let thawed = rimz::harness::hibernate::thaw_pane_at(&state_paths, &pane_id);
-            assert!(
-                matches!(thawed, Ok(rimz::harness::hibernate::Thawed::Thawed { .. })),
-                "{session}: {thawed:?}"
-            );
-        }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(
+            rest_screen.contains("claude is hibernating")
+                && rest_screen.contains("claude session saved")
+                && rest_screen.contains("Focus this pane or press any key to wake it."),
+            "{session}: unexpected Zellij rest screen:\n{rest_screen}"
+        );
     }
 }
 

@@ -689,9 +689,9 @@ fn close_surplus_panes_with(
     mut close: impl FnMut(&PaneId) -> bool,
 ) -> bool {
     let mut converged = true;
-    let entries = crate::store::hibernate::read(paths);
+    let (entries, has_legacy) = crate::store::hibernate::read_with_legacy(paths);
     for pane in pane_ids {
-        if entries.iter().any(|entry| &entry.pane_id == pane) && !wake(pane) {
+        if (has_legacy || entries.iter().any(|entry| &entry.pane_id == pane)) && !wake(pane) {
             converged = false;
             continue;
         }

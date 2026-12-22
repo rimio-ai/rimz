@@ -346,120 +346,66 @@ fn room_agent_shell_lookup_is_informational_for_saved_and_per_launch_paths() {
 }
 
 #[test]
-fn hibernate_reports_active_or_skipped() {
-    for skipped in [None, Some("swap is absent".to_owned())] {
-        let report = rimz::harness::hibernate::PreflightReport {
-            enabled: true,
-            skipped: skipped.clone(),
-            unload_after: "6h".into(),
-            unload_active: false,
-            unload_skipped: Some("off".into()),
-            checks: Vec::new(),
-        };
-        let text = strip(|w| render_hibernate(w, &report, &mut Tally::default()));
-        assert!(text.contains("active"), "{text}");
-        assert!(
-            text.contains(
-                &skipped.map_or_else(|| "yes".into(), |reason| format!("skipped: {reason}"))
-            ),
-            "{text}"
-        );
-    }
-    let report = rimz::harness::hibernate::PreflightReport {
+fn hibernate_reports_active_off_disabled_and_invalid_after() {
+    let active = rimz::harness::hibernate::PreflightReport {
         enabled: true,
-        skipped: Some("swap is absent; add a swapfile".into()),
-        unload_after: "6h".into(),
-        unload_active: true,
-        unload_skipped: None,
-        checks: vec![rimz::harness::hibernate::Check {
-            name: "swap",
-            summary: None,
-            fix: None,
-            status: rimz::harness::hibernate::CheckStatus::Warning,
-            detail: "swap is absent; add a swapfile".into(),
-        }],
+        after: "6h".into(),
+        active: true,
+        skipped: None,
     };
     let mut tally = Tally::default();
-    let body = strip(|w| render_hibernate(w, &report, &mut tally));
-    assert!(body.contains("swap is absent; add a swapfile"), "{body}");
-    let closing = strip(|w| render_tally(w, &tally));
+    let text = strip(|w| render_hibernate(w, &active, &mut tally));
+    assert!(text.contains("enabled") && text.contains("true"), "{text}");
     assert!(
-        closing.contains("fix: repair the reported hibernation configuration"),
-        "{closing}"
-    );
-}
-
-#[test]
-fn hibernate_reports_unload_setting_beside_swap_capability() {
-    let both = rimz::harness::hibernate::PreflightReport {
-        enabled: true,
-        skipped: None,
-        unload_after: "6h".into(),
-        unload_active: true,
-        unload_skipped: None,
-        checks: Vec::new(),
-    };
-    let text = strip(|w| render_hibernate(w, &both, &mut Tally::default()));
-    assert!(text.contains("active") && text.contains("yes"), "{text}");
-    assert!(
-        text.contains("unload") && text.contains("after 6h"),
+        text.contains("active") && text.contains("yes (after 6h)"),
         "{text}"
     );
-    let json = serde_json::to_value(&both).unwrap();
-    assert_eq!(json["unload_after"], "6h");
-    assert_eq!(json["unload_active"], true);
-    assert!(json.get("unload_skipped").is_none());
+    assert!(tally.alarms.is_empty() && tally.warns.is_empty());
+    let json = serde_json::to_value(&active).unwrap();
+    assert_eq!(json["after"], "6h");
+    assert_eq!(json["active"], true);
+    assert!(json.get("skipped").is_none());
 
-    let swap_only = rimz::harness::hibernate::PreflightReport {
+    let off = rimz::harness::hibernate::PreflightReport {
         enabled: true,
-        skipped: None,
-        unload_after: "off".into(),
-        unload_active: false,
-        unload_skipped: Some("off".into()),
-        checks: Vec::new(),
-    };
-    let text = strip(|w| render_hibernate(w, &swap_only, &mut Tally::default()));
-    assert!(text.contains("yes (swap only)"), "{text}");
-    assert!(text.contains("unload") && text.contains("off"), "{text}");
-
-    let unload_only = rimz::harness::hibernate::PreflightReport {
-        enabled: true,
-        skipped: Some("Linux cgroup freezing is unavailable".into()),
-        unload_after: "6h".into(),
-        unload_active: true,
-        unload_skipped: None,
-        checks: Vec::new(),
-    };
-    let text = strip(|w| render_hibernate(w, &unload_only, &mut Tally::default()));
-    assert!(
-        text.contains("unload only (swap skipped: Linux cgroup freezing is unavailable)"),
-        "{text}"
-    );
-    assert!(text.contains("after 6h"), "{text}");
-
-    let bad_unload = rimz::harness::hibernate::PreflightReport {
-        enabled: true,
-        skipped: None,
-        unload_after: "31d".into(),
-        unload_active: false,
-        unload_skipped: Some("invalid agents.hibernate.unload_after `31d`".into()),
-        checks: vec![rimz::harness::hibernate::Check {
-            name: "unload_after",
-            status: rimz::harness::hibernate::CheckStatus::Error,
-            detail: "invalid agents.hibernate.unload_after `31d`".into(),
-            summary: None,
-            fix: None,
-        }],
+        after: "off".into(),
+        active: false,
+        skipped: Some("off".into()),
     };
     let mut tally = Tally::default();
-    let text = strip(|w| render_hibernate(w, &bad_unload, &mut tally));
-    assert!(text.contains("yes (swap only)"), "{text}");
-    assert!(text.contains("skipped: invalid unload_after"), "{text}");
+    let text = strip(|w| render_hibernate(w, &off, &mut tally));
+    assert!(text.contains("active") && text.contains("off"), "{text}");
+    assert!(tally.alarms.is_empty() && tally.warns.is_empty());
+
+    let disabled = rimz::harness::hibernate::PreflightReport {
+        enabled: false,
+        after: "6h".into(),
+        active: false,
+        skipped: Some("disabled".into()),
+    };
+    let mut tally = Tally::default();
+    let text = strip(|w| render_hibernate(w, &disabled, &mut tally));
     assert!(
-        text.contains("invalid agents.hibernate.unload_after `31d`"),
+        text.contains("active") && text.contains("disabled"),
+        "{text}"
+    );
+    assert!(tally.alarms.is_empty() && tally.warns.is_empty());
+
+    let bad = rimz::harness::hibernate::PreflightReport {
+        enabled: true,
+        after: "31d".into(),
+        active: false,
+        skipped: Some("invalid agents.hibernate.after `31d`".into()),
+    };
+    let mut tally = Tally::default();
+    let text = strip(|w| render_hibernate(w, &bad, &mut tally));
+    assert!(
+        text.contains("invalid agents.hibernate.after `31d`"),
         "{text}"
     );
     assert_eq!(tally.alarms.len(), 1);
+    let closing = strip(|w| render_tally(w, &tally));
+    assert!(closing.contains("agents.hibernate.after"), "{closing}");
 }
 
 fn terminal_fixture() -> Terminal {
@@ -1160,11 +1106,9 @@ fn report_fixture() -> DoctorReport {
         audit: false,
         hibernate: rimz::harness::hibernate::PreflightReport {
             enabled: false,
+            after: "6h".into(),
+            active: false,
             skipped: Some("disabled".into()),
-            unload_after: "6h".into(),
-            unload_active: false,
-            unload_skipped: Some("disabled".into()),
-            checks: Vec::new(),
         },
         folder_trust: None,
         empty_dir: super::super::model::EmptyDir {
@@ -4128,29 +4072,6 @@ fn outdated_presence_build_counts_with_a_reload_fix() {
 }
 
 #[test]
-fn hibernate_uses_the_producers_structured_fix() {
-    let report = rimz::harness::hibernate::PreflightReport {
-        enabled: true,
-        skipped: Some("cgroup.freeze is absent; enable delegation".into()),
-        unload_after: "6h".into(),
-        unload_active: true,
-        unload_skipped: None,
-        checks: vec![rimz::harness::hibernate::Check {
-            name: "cgroup.freeze",
-            status: rimz::harness::hibernate::CheckStatus::Warning,
-            detail: "cgroup.freeze is absent; enable delegation".into(),
-            summary: Some("cgroup.freeze is absent".into()),
-            fix: Some("enable delegation"),
-        }],
-    };
-    let mut tally = Tally::default();
-    let body = strip(|w| render_hibernate(w, &report, &mut tally));
-    assert!(!body.contains("enable delegation"), "{body}");
-    let closing = strip(|w| render_tally(w, &tally));
-    assert!(closing.contains("fix: enable delegation"), "{closing}");
-}
-
-#[test]
 fn topology_conflict_retains_its_uncounted_remedy() {
     let writer = TopologyWriterHealth {
         recorded_bin: None,
@@ -4315,17 +4236,9 @@ fn semicolons_in_probe_errors_are_not_remedies() {
     assert!(!closing.contains("fix: retry budget was 3"), "{closing}");
     let report = rimz::harness::hibernate::PreflightReport {
         enabled: true,
+        after: "6h".into(),
+        active: false,
         skipped: Some(error.into()),
-        unload_after: "6h".into(),
-        unload_active: false,
-        unload_skipped: Some("off".into()),
-        checks: vec![rimz::harness::hibernate::Check {
-            name: "swap",
-            status: rimz::harness::hibernate::CheckStatus::Warning,
-            detail: error.into(),
-            summary: None,
-            fix: None,
-        }],
     };
     let mut tally = Tally::default();
     let body = strip(|w| render_hibernate(w, &report, &mut tally));

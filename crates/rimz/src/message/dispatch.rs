@@ -1282,7 +1282,7 @@ fn is_per_target_err(err: &DispatchErr) -> bool {
             | send::SendErr::Unsupported { .. } => true,
             send::SendErr::Hibernate(err) => matches!(
                 err,
-                crate::harness::hibernate::HibernateErr::Cgroup(_)
+                crate::harness::hibernate::HibernateErr::ReleaseFrozen(_)
                     | crate::harness::hibernate::HibernateErr::UnloadTimeout
             ),
             send::SendErr::Store(_) => false,
@@ -1301,8 +1301,7 @@ fn wake_parked_pane(
         .map_err(|err| deliver::DeliverErr::from(send::SendErr::from(err)))?
     {
         crate::harness::hibernate::Woken::Resuming { .. } => {}
-        crate::harness::hibernate::Woken::NotHibernating
-        | crate::harness::hibernate::Woken::Thawed { .. } => {
+        crate::harness::hibernate::Woken::NotHibernating => {
             if let DispatchOutcome::Queued {
                 label,
                 name,

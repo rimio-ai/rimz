@@ -148,12 +148,11 @@ fn retire_or_release(
     root: &Path,
     kind: &crate::ids::AgentKind,
     session: &crate::ids::AgentSessionId,
-    cgroup_root: &Path,
 ) -> Result<usize, RetireFailure> {
     if retire {
-        return retire_session_in(paths, runtime, root, kind, session, cgroup_root);
+        return retire_session_in(paths, runtime, root, kind, session);
     }
-    release_replaced_session_in(paths, runtime, kind, session, false, cgroup_root)
+    release_replaced_session_in(paths, runtime, kind, session, false)
         .map(|()| 0)
         .map_err(|message| RetireFailure {
             message,
@@ -188,7 +187,6 @@ fn raised_attention_survives_only_a_resumed_release() {
             dir.path(),
             &crate::ids::AgentKind::new_unchecked("claude"),
             &"stopping".into(),
-            Path::new("/sys/fs/cgroup"),
         )
         .unwrap();
         let record = crate::store::raised::read(&paths);
@@ -289,30 +287,21 @@ fn a_legacy_wait_row_is_retired_with_a_record_and_the_rest_loads() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
-fn retiring_hibernating_session_thaws_and_withdraws() {
+fn retiring_hibernating_session_withdraws_entry_and_marks_closing() {
     for retire in [true, false] {
         let (dir, paths, runtime) = idle_stop_fixture();
-        let uid = nix::unistd::Uid::current().as_raw();
-        let scope = dir.path().join(format!(
-            "user.slice/user-{uid}.slice/user@{uid}.service/app.slice/rimz-agent-test.scope"
-        ));
-        std::fs::create_dir_all(&scope).unwrap();
-        std::fs::write(scope.join("cgroup.freeze"), "1").unwrap();
         let entry = crate::store::hibernate::Entry {
             kind: crate::ids::AgentKind::new_unchecked("claude"),
             agent_id: "stopping".into(),
             pane_id: "tmux:%3".parse().unwrap(),
-            scope: scope.clone(),
-            provider_pid: 10,
+            scope: std::path::PathBuf::new(),
+            provider_pid: 0,
             frozen_at: Timestamp::UNIX_EPOCH,
-            anon_at_freeze: 0,
-            step: 0,
             wake_error: None,
             reclaimed_bytes: 100,
-            stage: crate::store::hibernate::Stage::Swap,
-            unloaded_at: None,
-            wrapper_pid: None,
+            stage: crate::store::hibernate::Stage::Unloaded,
+            unloaded_at: Some(Timestamp::UNIX_EPOCH),
+            wrapper_pid: Some(std::process::id()),
             wrapper_start: None,
         };
         crate::store::hibernate::record(&paths, entry.clone()).unwrap();
@@ -323,14 +312,12 @@ fn retiring_hibernating_session_thaws_and_withdraws() {
             dir.path(),
             &entry.kind,
             &entry.agent_id,
-            dir.path(),
         )
         .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(scope.join("cgroup.freeze")).unwrap(),
-            "0",
-            "retirement thaws before forgetting the entry"
-        );
+        assert!(crate::harness::hibernate::is_pane_marked_closing(
+            &paths,
+            &entry.pane_id
+        ));
         assert!(crate::store::hibernate::read(&paths).is_empty());
     }
 }
@@ -348,7 +335,6 @@ fn retiring_or_releasing_a_session_removes_its_idle_stop_request() {
             dir.path(),
             &crate::ids::AgentKind::new_unchecked("claude"),
             &"stopping".into(),
-            Path::new("/sys/fs/cgroup"),
         )
         .expect("retire");
         assert_eq!(dropped, 0, "a request is not a wait row");

@@ -323,53 +323,25 @@ fn render_hibernate(
     report: &rimz::harness::hibernate::PreflightReport,
     tally: &mut Tally,
 ) -> io::Result<()> {
-    use rimz::harness::hibernate::CheckStatus;
     section(w, tally, "HIBERNATE")?;
     let mut kv = KeyVals::new().indent(2);
     kv.push("enabled", cell(report.enabled.to_string()));
-    let swap_summary = report.skipped.as_ref().map(|reason| {
-        report
-            .checks
-            .iter()
-            .find(|check| check.name != "unload_after" && !matches!(check.status, CheckStatus::Ok))
-            .and_then(|check| check.summary.as_deref())
-            .unwrap_or(reason)
-    });
-    let active = match (swap_summary, report.unload_active) {
-        (None, true) => "yes".into(),
-        (None, false) => "yes (swap only)".into(),
-        (Some(summary), true) => format!("unload only (swap skipped: {summary})"),
-        (Some(summary), false) => format!("skipped: {summary}"),
-    };
-    kv.push("active", cell(active));
-    let has_unload_error = report
-        .checks
-        .iter()
-        .any(|check| check.name == "unload_after" && matches!(check.status, CheckStatus::Error));
-    let unload = if report.unload_active {
-        format!("after {}", report.unload_after.trim())
-    } else if report.unload_skipped.as_deref() == Some("off") {
-        "off".into()
-    } else if has_unload_error {
-        "skipped: invalid unload_after".into()
-    } else if let Some(reason) = &report.unload_skipped {
-        format!("skipped: {reason}")
+    let active = if report.active {
+        verdict(Health::Ok, format!("yes (after {})", report.after.trim()))
     } else {
-        "skipped".into()
+        match report.skipped.as_deref() {
+            Some("off") => cell("off"),
+            Some("disabled") => cell("disabled"),
+            Some(reason) => counted_verdict(
+                tally,
+                Severity::Problem,
+                reason,
+                "set `agents.hibernate.after` to `off` or a duration from `0s` to `30d`",
+            ),
+            None => cell("skipped"),
+        }
     };
-    kv.push("unload", cell(unload));
-    for check in &report.checks {
-        let fix = check
-            .fix
-            .unwrap_or("repair the reported hibernation configuration or missing prerequisite");
-        let text = check.summary.as_deref().unwrap_or(&check.detail);
-        let value = match check.status {
-            CheckStatus::Ok => verdict(Health::Ok, text),
-            CheckStatus::Warning => counted_verdict(tally, Severity::Warning, text, fix),
-            CheckStatus::Error => counted_verdict(tally, Severity::Problem, text, fix),
-        };
-        kv.push(check.name, value);
-    }
+    kv.push("active", active);
     kv.render(w)
 }
 

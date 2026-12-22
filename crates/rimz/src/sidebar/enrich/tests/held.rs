@@ -12,7 +12,6 @@ fn held_sidecars_keep_values_without_stats_until_the_boundary_or_thaw() {
     agents[0].hibernation = Some(crate::agents::state::Hibernation {
         frozen_at: at,
         reclaimed_bytes: 0,
-        step: 0,
         wake_error: None,
         unloaded_at: None,
     });

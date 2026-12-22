@@ -3278,8 +3278,6 @@ fn unload_entry_fences_provider_end_and_owner_restamp_observations() {
                 provider_pid: 0,
                 frozen_at: jiff::Timestamp::UNIX_EPOCH,
                 reclaimed_bytes: 0,
-                anon_at_freeze: 0,
-                step: 0,
                 wake_error: None,
                 stage,
                 unloaded_at: (stage == crate::store::hibernate::Stage::Unloaded)

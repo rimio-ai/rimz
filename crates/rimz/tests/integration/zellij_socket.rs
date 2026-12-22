@@ -120,13 +120,6 @@ fn terminal_stuck_room_resets_without_second_prompt() {
                 !output.contains("error: "),
                 "reset fixture must recover: {output}"
             );
-            assert!(
-                env.runtime_paths()
-                    .root
-                    .join("live/hibernate/admission.json")
-                    .exists(),
-                "successful reset must republish admission: {output}"
-            );
         }
     }
 }

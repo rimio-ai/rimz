@@ -3227,8 +3227,6 @@ fn record_unloaded_entry(
             scope: PathBuf::new(),
             provider_pid: 0,
             frozen_at: request.frozen_at.unwrap_or(now),
-            anon_at_freeze: 0,
-            step: 0,
             wake_error: request.wake_error.clone(),
             reclaimed_bytes: request.reclaimed_bytes,
             stage: rimz::store::hibernate::Stage::Unloaded,

@@ -176,7 +176,6 @@ fn frozen_fleet_keeps_its_real_status_bucket() {
     );
     sleeper.hibernation = Some(crate::agents::state::Hibernation {
         frozen_at: fixed_now(),
-        step: 0,
         reclaimed_bytes: 300,
         wake_error: None,
         unloaded_at: None,

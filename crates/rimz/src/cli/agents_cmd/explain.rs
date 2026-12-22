@@ -303,8 +303,6 @@ fn explain(
         agents: audit_rows.as_ref().map_err(String::as_str),
         ambient_env: &ambient_env,
         agent_shell: machine.agents.shell.as_deref(),
-        hibernate: machine.agents.hibernate.enabled()
-            && rimz::harness::hibernate::Admission::read(&runtime).available,
         host_mnt_ns: None,
         host_relay: None,
     })?;

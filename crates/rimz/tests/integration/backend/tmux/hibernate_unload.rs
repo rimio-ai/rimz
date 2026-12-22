@@ -999,33 +999,41 @@ fn manual_hibernate_refuses_busy_owed_focused_and_unresumable_agents() {
         "refusal must name busy hold: {stderr}"
     );
 
-    // 2. Unresumable (no completed turn) refuses.
     let Some(no_turn) = spawn_unload_fixture(ShimOptions {
         complete_turn: false,
         ..Default::default()
     }) else {
         return;
     };
+    let transcript = no_turn.env.home_root.join("unload-transcript.jsonl");
+    let saved = std::fs::read(&transcript).expect("read fixture transcript");
+    std::fs::remove_file(&transcript).expect("remove fixture transcript");
     let out = no_turn
         .rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &no_turn.handle,
-            "--unload",
-        ])
+        .args(["--mux", "tmux", "agents", "hibernate", &no_turn.handle])
         .bounded_output()
-        .expect("refuse no-turn agent");
+        .expect("refuse missing-transcript agent");
     assert!(
         !out.status.success(),
-        "agent with no completed turn must be refused"
+        "agent with missing saved conversation must be refused"
     );
     let stderr = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
     assert!(
-        stderr.contains("turn"),
-        "refusal must name no-completed-turn hold: {stderr}"
+        stderr.contains("resume")
+            || stderr.contains("conversation")
+            || stderr.contains("transcript"),
+        "refusal must name resume preflight: {stderr}"
+    );
+    std::fs::write(&transcript, &saved).expect("restore fixture transcript");
+    let out = no_turn
+        .rimz()
+        .args(["--mux", "tmux", "agents", "hibernate", &no_turn.handle])
+        .bounded_output()
+        .expect("hibernate no-turn agent with saved transcript");
+    assert!(
+        out.status.success(),
+        "agent without completed turn but with saved conversation must hibernate: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
 
     // 3. Focused pane, owed message, and disabled config all refuse on an otherwise eligible agent.

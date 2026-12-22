@@ -511,7 +511,6 @@ impl RebirthPlan {
         }
         if let Err(error) = crate::harness::hibernate::reconcile_keeping_unloaded_at(
             &self.paths,
-            &self.paths.workspace_id,
             &recovered_unloaded,
         ) {
             tracing::warn!(workspace = %self.paths.workspace_id, %error, "rebirth hibernation reconcile skipped");
@@ -1711,7 +1710,7 @@ fn record_boundary_at(
     session_name: &str,
 ) {
     crate::harness::hibernate::clear_dead_unload_wake_pending(&runtime);
-    if let Err(error) = crate::harness::hibernate::reconcile_at(&paths, workspace_id) {
+    if let Err(error) = crate::harness::hibernate::reconcile_at(&paths) {
         tracing::warn!(workspace = %workspace_id, %error, "rebirth hibernation reconcile skipped");
     }
     let Some(store) = Store::open_existing(paths.clone(), runtime) else {

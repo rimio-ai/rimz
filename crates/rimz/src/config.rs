@@ -69,8 +69,8 @@ pub use accounts::{
 use agents::{AgentsConfig, AutoApproveDelayLoadErr, SubagentProfilesConfig, split_repo_profile};
 pub use agents::{
     CommandsConfig, DONE_STAGE, FlipCompact, HibernateConfig, HibernateScheduleErr, Isolation,
-    LaunchPlacement, Profile, ProfilesConfig, PromptSource, RoleBinding, Schedule, SubagentsConfig,
-    Team, TeamSignalBinding, TeamsConfig, display_profile_name, public_profile_name,
+    LaunchPlacement, Profile, ProfilesConfig, PromptSource, RoleBinding, SubagentsConfig, Team,
+    TeamSignalBinding, TeamsConfig, display_profile_name, public_profile_name,
     split_embedded_profile, workflow_claims_profile,
 };
 pub(crate) use agents::{
@@ -543,6 +543,15 @@ fn retired_key_fix(key: &str, in_named_file: bool) -> Option<String> {
         return Some(
             "trunk resolves per repository from `origin/HEAD`, then `main`, then `master`; \
              set a repository's default branch with `git remote set-head origin <branch>`"
+                .to_owned(),
+        );
+    }
+    if matches!(
+        key,
+        "agents.hibernate.deep_after" | "agents.hibernate.unload_after"
+    ) {
+        return Some(
+            "hibernation uses the single `agents.hibernate.after` timer; set `after` under `[agents.hibernate]`"
                 .to_owned(),
         );
     }

@@ -45,7 +45,6 @@ pub struct LaunchPlanInputs<'a> {
     /// The machine's `[agents] shell`, read from machine config directly since
     /// `effective` is absent when the effective config fails to load.
     pub agent_shell: Option<&'a Path>,
-    pub hibernate: bool,
     pub recorded_system_prompt_digest: Option<&'a str>,
     /// The host wrapper's mount-namespace id (`RIMZ_HOST_MNT_NS`); absent for `explain`.
     pub host_mnt_ns: Option<&'a str>,
@@ -551,8 +550,6 @@ fn prepare_exec_in(
             agents: agents.as_ref().map_err(String::as_str),
             ambient_env,
             agent_shell: machine.agents.shell.as_deref(),
-            hibernate: machine.agents.hibernate.enabled()
-                && super::hibernate::Admission::read(&runtime).available,
             host_mnt_ns,
             host_relay,
         })?;
@@ -1477,16 +1474,6 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
     } else {
         None
     };
-    if cfg!(target_os = "linux")
-        && inputs.hibernate
-        && let AgentProcessStage::Ready(process) = &mut stage
-    {
-        process.argv = super::hibernate::scope_argv(
-            &inputs.state.workspace_id,
-            request.kind.as_str(),
-            &process.argv,
-        );
-    }
     let rimz_reach = reminders.capability_lines(&request);
     Ok(LaunchPlan {
         system_prompt_digest,
@@ -1838,7 +1825,6 @@ pub mod testkit {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })

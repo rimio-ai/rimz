@@ -641,13 +641,7 @@ impl ProviderChild {
         use nix::sys::signal::{Signal, kill};
         use nix::unistd::Pid;
 
-        let pid = self.pid();
-        if let Some(scope) = rimz::proc::cgroup::scope_of(pid)
-            && let Err(error) = rimz::proc::cgroup::thaw(&scope)
-        {
-            tracing::warn!(pid, %error, "could not thaw supervised child before SIGTERM");
-        }
-        let _ = kill(Pid::from_raw(pid as i32), Signal::SIGTERM);
+        let _ = kill(Pid::from_raw(self.pid() as i32), Signal::SIGTERM);
     }
 
     #[cfg(unix)]
@@ -2162,11 +2156,10 @@ pub(super) fn hold_loop_with(
             }
         }
 
-        let own = rimz::store::hibernate::read(paths)
-            .into_iter()
-            .find(|entry| {
-                &entry.kind == kind && &entry.agent_id == agent_id && &entry.pane_id == pane
-            });
+        let (entries, has_legacy) = rimz::store::hibernate::read_with_legacy(paths);
+        let own = entries.into_iter().find(|entry| {
+            &entry.kind == kind && &entry.agent_id == agent_id && &entry.pane_id == pane
+        });
         if own
             .as_ref()
             .is_some_and(|entry| entry.stage() == rimz::store::hibernate::Stage::Unloaded)
@@ -2175,7 +2168,7 @@ pub(super) fn hold_loop_with(
             on_tick(resized);
             continue;
         }
-        if own.is_some_and(|entry| entry.is_stripped_unload()) {
+        if has_legacy {
             let _ = rimz::store::hibernate::withdraw(paths, kind, agent_id);
         }
         return Ok(HoldExit::Resume);

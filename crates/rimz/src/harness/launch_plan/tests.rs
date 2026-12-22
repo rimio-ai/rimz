@@ -40,7 +40,6 @@ fn long_cache_env(
         agents: Ok(&crate::store::runtime::AuditRows::default()),
         ambient_env: ambient,
         agent_shell: None,
-        hibernate: false,
         recorded_system_prompt_digest: None,
         host_mnt_ns: None,
         host_relay: None,
@@ -438,7 +437,6 @@ fn compile_isolated_request(
         agents: Ok(&crate::store::runtime::AuditRows::default()),
         ambient_env: &BTreeMap::new(),
         agent_shell,
-        hibernate: false,
         recorded_system_prompt_digest: baseline,
         host_mnt_ns: None,
         host_relay: None,
@@ -489,7 +487,6 @@ fn named_launches_share_rewritten_skill_copies() {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient,
             agent_shell: None,
-            hibernate: false,
             recorded_system_prompt_digest: None,
             host_mnt_ns: None,
             host_relay: None,
@@ -547,7 +544,6 @@ fn project_skill_plan(
         agents: Ok(&crate::store::runtime::AuditRows::default()),
         ambient_env: &ambient,
         agent_shell: None,
-        hibernate: false,
         recorded_system_prompt_digest: None,
         host_mnt_ns: None,
         host_relay: None,
@@ -838,7 +834,6 @@ fn scoped_empty_directory_does_not_inherit_ancestor_git_protection() {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
-            hibernate: false,
             recorded_system_prompt_digest: None,
             host_mnt_ns: None,
             host_relay: None,
@@ -887,7 +882,6 @@ fn unreadable_checkout_metadata_refuses_only_scoped_launches() {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
-            hibernate: false,
             recorded_system_prompt_digest: None,
             host_mnt_ns: None,
             host_relay: None,
@@ -1118,147 +1112,6 @@ fn request(kind: &str, action: ExecAction) -> ExecRequest {
     }
 }
 
-#[test]
-#[cfg(target_os = "linux")]
-fn hibernation_scopes_ready_providers_outside_bwrap() {
-    let project = tempfile::tempdir().unwrap();
-    let id = crate::WorkspaceId::from_project_root(project.path());
-    let runtime = RuntimePaths::under(id.clone(), project.path()).unwrap();
-    let state = StatePaths::under(id, project.path()).unwrap();
-    let machine = crate::config::MachineConfig::default();
-    let request = request("claude", action_with_args("launch", vec![]));
-    for isolation in [Isolation::Host, Isolation::Scoped] {
-        let bwrap = isolation.is_scoped().then_some(Path::new("/usr/bin/bwrap"));
-        for enabled in [false, true] {
-            let plan = compile(LaunchPlanInputs {
-                recorded_system_prompt_digest: None,
-                request: &request,
-                cwd: project.path(),
-                project_root: project.path(),
-                rimz_bin: Path::new("/bin/rimz"),
-                runtime: &runtime,
-                state: &state,
-                effective: None,
-                machine: &machine,
-                accounts: &machine.accounts,
-                isolation,
-                bwrap,
-                agents: Ok(&crate::store::runtime::AuditRows::default()),
-                ambient_env: &BTreeMap::new(),
-                agent_shell: None,
-                hibernate: enabled,
-                host_mnt_ns: None,
-                host_relay: None,
-            })
-            .unwrap();
-            let argv = &plan.process().argv;
-            assert_eq!(argv[0] == "systemd-run", enabled);
-            if enabled {
-                assert!(
-                    argv[8]
-                        .starts_with(&super::super::hibernate::scope_prefix(&state.workspace_id))
-                );
-                if let Some(bwrap) = bwrap {
-                    assert_eq!(argv[12], bwrap.to_str().unwrap());
-                }
-            }
-        }
-    }
-}
-
-#[test]
-#[cfg(target_os = "linux")]
-fn hibernation_leaves_qwen_reentry_outside_the_final_provider_scope() {
-    let project = tempfile::tempdir().unwrap();
-    let home = project.path().join("qwen-work");
-    std::fs::create_dir(&home).unwrap();
-    std::fs::write(home.join("settings.json"), r#"{
-        "security":{"auth":{"selectedType":"openai"}},
-        "model":{"name":"qwen3-coder-plus"},
-        "modelProviders":{"openai":[{"id":"qwen3-coder-plus","baseUrl":"https://coding-intl.dashscope.aliyuncs.com/v1","envKey":"BAILIAN_CODING_PLAN_API_KEY"}]},
-        "env":{"BAILIAN_CODING_PLAN_API_KEY":"test-credential"}
-    }"#).unwrap();
-    if std::env::var_os("RIMZ_TEST_QWEN_HIBERNATION").is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "harness::launch_plan::tests::hibernation_leaves_qwen_reentry_outside_the_final_provider_scope", "--nocapture"])
-            .env("RIMZ_TEST_QWEN_HIBERNATION", "1")
-            .env("QWEN_HOME", &home)
-            .env_remove("RIMZ_QWEN_SETTINGS")
-            .output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
-    }
-    let machine = crate::config::MachineConfig::default();
-    let state = StatePaths::under(
-        crate::WorkspaceId::from_project_root(project.path()),
-        project.path(),
-    )
-    .unwrap();
-    let runtime = RuntimePaths::under(state.workspace_id.clone(), project.path()).unwrap();
-    let env = BTreeMap::from([("QWEN_HOME".into(), home.display().to_string())]);
-    let binding = crate::agents::find_definition("qwen")
-        .unwrap()
-        .resolve_managed_launch(
-            project.path(),
-            &env,
-            Some("qwen3-coder-plus"),
-            &["qwen".into()],
-        )
-        .binding()
-        .unwrap()
-        .clone();
-    let mut request = request("qwen", action_with_args("launch", vec![]));
-    request.identity.params.model = Some("qwen3-coder-plus".into());
-    for enabled in [false, true] {
-        for finalized in [false, true] {
-            request.provider_account = if finalized {
-                ProviderAccountState::Finalized {
-                    binding: binding.clone(),
-                }
-            } else {
-                ProviderAccountState::Pending {
-                    binding: binding.clone(),
-                }
-            };
-            let plan = compile(LaunchPlanInputs {
-                recorded_system_prompt_digest: None,
-                request: &request,
-                cwd: project.path(),
-                project_root: project.path(),
-                rimz_bin: Path::new("/bin/rimz"),
-                runtime: &runtime,
-                state: &state,
-                effective: None,
-                machine: &machine,
-                accounts: &machine.accounts,
-                isolation: Isolation::Host,
-                bwrap: None,
-                agents: Ok(&crate::store::runtime::AuditRows::default()),
-                ambient_env: &env,
-                agent_shell: None,
-                hibernate: enabled,
-                host_mnt_ns: None,
-                host_relay: None,
-            })
-            .unwrap();
-            match plan.stage {
-                AgentProcessStage::LoginShellReentry { argv, .. } => {
-                    assert!(!finalized);
-                    assert!(!argv.iter().any(|arg| arg == "systemd-run"));
-                }
-                AgentProcessStage::Ready(process) => {
-                    assert!(finalized);
-                    assert_eq!(process.argv[0] == "systemd-run", enabled);
-                }
-            }
-        }
-    }
-}
-
 fn action_with_args(action: &str, args: Vec<String>) -> ExecAction {
     match action {
         "launch" => ExecAction::Launch {
@@ -1463,7 +1316,6 @@ fn model_alias_resolution_at_the_process_boundary() {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient,
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -1625,7 +1477,6 @@ fn team_archive_grant_follows_a_childs_checkout_and_rejects_foreign_runs() {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
-            hibernate: false,
             recorded_system_prompt_digest: None,
             host_mnt_ns: None,
             host_relay: None,
@@ -1761,7 +1612,6 @@ fn routine_permissions_cover_actions_children_and_isolations() {
                         agents: Ok(&crate::store::runtime::AuditRows::default()),
                         ambient_env: &ambient,
                         agent_shell: None,
-                        hibernate: false,
                         host_mnt_ns: None,
                         host_relay: None,
                     })
@@ -1870,7 +1720,6 @@ fn sandbox_settings_artifact_is_written_only_on_apply() {
         agents: Ok(&crate::store::runtime::AuditRows::default()),
         ambient_env: &BTreeMap::new(),
         agent_shell: None,
-        hibernate: false,
         host_mnt_ns: None,
         host_relay: None,
     })
@@ -1973,7 +1822,6 @@ fn antigravity_carries_one_settings_sandbox_and_added_dir_flags_on_every_launch(
                         agents: Ok(&crate::store::runtime::AuditRows::default()),
                         ambient_env: &ambient,
                         agent_shell: None,
-                        hibernate: false,
                         host_mnt_ns: None,
                         host_relay: None,
                     })
@@ -2094,7 +1942,6 @@ fn antigravity_pins_queue_mode_and_ask_mode_in_the_one_settings_document() {
                     agents: Ok(&crate::store::runtime::AuditRows::default()),
                     ambient_env: &ambient,
                     agent_shell: None,
-                    hibernate: false,
                     host_mnt_ns: None,
                     host_relay: None,
                 })
@@ -2197,7 +2044,6 @@ fn antigravity_bridges_a_trusted_primarys_worktree_into_the_one_settings_documen
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient,
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -2337,7 +2183,6 @@ fn antigravity_grants_room_roots_note_store_and_saved_allows_on_every_launch() {
                                     agents: Ok(&crate::store::runtime::AuditRows::default()),
                                     ambient_env: &ambient,
                                     agent_shell: None,
-                                    hibernate: false,
                                     host_mnt_ns: None,
                                     host_relay: None,
                                 })
@@ -2446,7 +2291,6 @@ fn antigravity_grants_room_roots_note_store_and_saved_allows_on_every_launch() {
         agents: Ok(&crate::store::runtime::AuditRows::default()),
         ambient_env: &ambient,
         agent_shell: None,
-        hibernate: false,
         host_mnt_ns: None,
         host_relay: None,
     })
@@ -2497,7 +2341,6 @@ fn antigravity_grants_room_roots_note_store_and_saved_allows_on_every_launch() {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient,
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -2631,7 +2474,6 @@ fn antigravity_grants_common_git_dir_read_rule_across_launch_resume_restart_and_
                     agents: Ok(&crate::store::runtime::AuditRows::default()),
                     ambient_env: &ambient,
                     agent_shell: None,
-                    hibernate: false,
                     host_mnt_ns: None,
                     host_relay: None,
                 })
@@ -2702,7 +2544,6 @@ fn antigravity_grants_common_git_dir_read_rule_across_launch_resume_restart_and_
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient,
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -2919,7 +2760,6 @@ fn antigravity_grants_common_git_dir_read_rule_for_every_checkout_shape_and_skip
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient,
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -3053,7 +2893,6 @@ fn antigravity_empty_directory_launch_adds_no_git_read_rule_under_enclosing_repo
                 agents: Ok(&crate::store::runtime::AuditRows::default()),
                 ambient_env: &ambient,
                 agent_shell: None,
-                hibernate: false,
                 host_mnt_ns: None,
                 host_relay: None,
             })
@@ -3109,7 +2948,6 @@ fn allowed_tools_warn_on_unsupported_kind_without_changing_argv() {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient,
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -3187,7 +3025,6 @@ fn host_settings_are_private_artifacts_written_only_on_apply() {
         agents: Ok(&crate::store::runtime::AuditRows::default()),
         ambient_env: &BTreeMap::new(),
         agent_shell: None,
-        hibernate: false,
         host_mnt_ns: None,
         host_relay: None,
     })
@@ -3434,7 +3271,6 @@ fn malformed_opencode_delegation_config_surfaces_as_a_launch_warning() {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient_env,
             agent_shell: None,
-            hibernate: false,
             recorded_system_prompt_digest: None,
             host_mnt_ns: None,
             host_relay: None,
@@ -3482,7 +3318,6 @@ fn malformed_opencode_cli_config_warns_on_every_launch_after_delegation_config()
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient_env,
             agent_shell: None,
-            hibernate: false,
             recorded_system_prompt_digest: None,
             host_mnt_ns: None,
             host_relay: None,
@@ -3827,7 +3662,6 @@ fn opencode_file_prompt_reaches_launch_and_resume_as_an_artifact_without_prompt_
                 agents: Ok(&crate::store::runtime::AuditRows::default()),
                 ambient_env: &ambient_env,
                 agent_shell: None,
-                hibernate: false,
                 recorded_system_prompt_digest: Some("previous"),
                 host_mnt_ns: None,
                 host_relay: None,
@@ -3918,7 +3752,6 @@ fn prompt_environment_reaches_qwen_without_entering_argv() {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -4045,7 +3878,6 @@ fn minimax_composed_prompt_rides_inline_beside_the_reminder_without_an_artifact(
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -4158,7 +3990,6 @@ fn env_reminder_compile_resolves_worktree_from_launch_cwd() {
                 agents: Ok(&crate::store::runtime::AuditRows::default()),
                 ambient_env: &BTreeMap::new(),
                 agent_shell: None,
-                hibernate: false,
                 host_mnt_ns: None,
                 host_relay: None,
             })
@@ -4212,7 +4043,6 @@ fn env_reminder_compile_uses_launch_cwd_and_effective_switch_for_children_too() 
                     agents: Ok(&crate::store::runtime::AuditRows::default()),
                     ambient_env: &BTreeMap::new(),
                     agent_shell: None,
-                    hibernate: false,
                     host_mnt_ns: None,
                     host_relay: None,
                 })
@@ -4303,7 +4133,6 @@ fn runtime_env_compile_stamps_the_switch_and_moves_the_listing_out_of_the_remind
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient,
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -4397,7 +4226,6 @@ fn the_stamped_account_sets_the_provider_home_after_the_room_switches() {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -4444,7 +4272,6 @@ fn the_default_account_leaves_the_provider_home_to_the_provider() {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -4493,7 +4320,6 @@ fn default_launch_unsets_only_an_exported_declared_home() {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient,
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -4564,7 +4390,6 @@ fn default_launch_keeps_a_trusted_project_home_over_an_exported_declared_one() {
         agents: Ok(&crate::store::runtime::AuditRows::default()),
         ambient_env: &ambient,
         agent_shell: None,
-        hibernate: false,
         host_mnt_ns: None,
         host_relay: None,
     })
@@ -4610,7 +4435,6 @@ fn a_stamped_account_the_config_no_longer_declares_fails_the_launch() {
         agents: Ok(&crate::store::runtime::AuditRows::default()),
         ambient_env: &BTreeMap::new(),
         agent_shell: None,
-        hibernate: false,
         host_mnt_ns: None,
         host_relay: None,
     });
@@ -4672,7 +4496,6 @@ fn the_scoped_view_binds_and_pins_the_stamped_account_home() {
                 project.path().display().to_string(),
             )]),
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -4709,7 +4532,6 @@ fn the_scoped_view_binds_and_pins_the_stamped_account_home() {
             ),
         ]),
         agent_shell: None,
-        hibernate: false,
         host_mnt_ns: None,
         host_relay: None,
     })
@@ -4801,7 +4623,6 @@ fn a_launch_saves_the_user_tmpdir_it_replaces() {
             machine: &machine,
             accounts: &machine.accounts,
             agent_shell: None,
-            hibernate: false,
             isolation: Isolation::Host,
             bwrap: None,
             agents: Ok(&crate::store::runtime::AuditRows::default()),
@@ -4878,7 +4699,6 @@ fn a_provider_temp_root_follows_tmpdir() {
             machine: &machine,
             accounts: &machine.accounts,
             agent_shell: None,
-            hibernate: false,
             isolation: Isolation::Host,
             bwrap: None,
             agents: Ok(&crate::store::runtime::AuditRows::default()),
@@ -4968,7 +4788,6 @@ fn a_launched_child_shares_its_parent_unit_across_restart() {
             machine: &machine,
             accounts: &machine.accounts,
             agent_shell: None,
-            hibernate: false,
             isolation: Isolation::Host,
             bwrap: None,
             agents,
@@ -5188,7 +5007,6 @@ fn a_shared_codex_account_points_its_databases_at_the_default_home_without_touch
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient,
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -5471,47 +5289,6 @@ fn pi_session_restore_does_not_seed_the_requested_model_as_running() {
                 "{action} override={override_model}: inherited model must be cleared"
             );
         }
-    }
-}
-
-#[test]
-fn exec_scope_requires_cached_admission_even_when_explicitly_enabled() {
-    let mut machine = crate::config::MachineConfig::default();
-    machine.agents.hibernate.enabled = Some(true);
-    let request = host_request("claude", action_with_args("launch", Vec::new()));
-    let root = tempfile::tempdir().unwrap();
-    let state = StatePaths::for_project_root(root.path()).unwrap();
-    let runtime = RuntimePaths::for_state(&state).unwrap();
-    for available in [false, true] {
-        if available {
-            crate::disk::atomic::write_temp_then_rename_cache(
-                &runtime.live_path("hibernate").join("admission.json"),
-                &super::super::hibernate::Admission {
-                    available,
-                    reason: None,
-                    unload_available: false,
-                    unload_reason: None,
-                },
-            )
-            .unwrap();
-        }
-        let prepared = prepare_exec(
-            envelope(&request, None),
-            root.path(),
-            root.path(),
-            Path::new("/bin/rimz"),
-            &machine,
-            None,
-            &|| Ok(Vec::new()),
-            &|| Ok(crate::store::runtime::AuditRows::default()),
-            |_, _| Ok(None),
-            None,
-        );
-        let (plan, _) = prepared.outcome.unwrap();
-        assert_eq!(
-            plan.process().argv[0] == "systemd-run",
-            available && cfg!(target_os = "linux")
-        );
     }
 }
 
@@ -5907,7 +5684,6 @@ fn compile_with_ambient(
         agents: Ok(&crate::store::runtime::AuditRows::default()),
         ambient_env: ambient,
         agent_shell: None,
-        hibernate: false,
         recorded_system_prompt_digest: None,
         host_mnt_ns: None,
         host_relay: None,
@@ -6348,7 +6124,6 @@ fn unchanged_profile_reads_model_reminder_directly_and_changed_kind_uses_recorde
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -6499,7 +6274,6 @@ fn antigravity_shared_launch_binds_login_files_while_standalone_binds_the_direct
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient,
             agent_shell: None,
-            hibernate: false,
             recorded_system_prompt_digest: None,
             host_mnt_ns: None,
             host_relay: None,
@@ -6914,7 +6688,6 @@ fn prepare_exec_reconciles_shared_antigravity_and_refuses_placeholder_failure() 
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient,
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         }) {
@@ -7064,7 +6837,6 @@ fn named_grok_launch_unsets_grok_auth_path_while_default_keeps_it() {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient,
             agent_shell: None,
-            hibernate: false,
             recorded_system_prompt_digest: None,
             host_mnt_ns: None,
             host_relay: None,
@@ -7105,7 +6877,6 @@ fn named_grok_launch_unsets_grok_auth_path_while_default_keeps_it() {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient,
             agent_shell: None,
-            hibernate: false,
             recorded_system_prompt_digest: None,
             host_mnt_ns: None,
             host_relay: None,
@@ -7151,7 +6922,6 @@ fn workflow_launches_unset_rimz_workflow_shared() {
         machine: &machine,
         accounts: &machine.accounts,
         agent_shell: None,
-        hibernate: false,
         isolation: Isolation::Host,
         bwrap: None,
         agents: Ok(&crate::store::runtime::AuditRows::default()),
@@ -7233,7 +7003,6 @@ fn definition_env_follows_final_kind_and_settles_skills() {
             machine: &machine,
             accounts: &machine.accounts,
             agent_shell: None,
-            hibernate: false,
             isolation: Isolation::Host,
             bwrap: None,
             agents: Ok(&crate::store::runtime::AuditRows::default()),
@@ -7342,7 +7111,6 @@ fn definition_env_marker_lifecycle_and_nested_launch_unsets() {
             machine: &machine,
             accounts: &machine.accounts,
             agent_shell: None,
-            hibernate: false,
             isolation: Isolation::Host,
             bwrap: None,
             agents: Ok(&crate::store::runtime::AuditRows::default()),
@@ -7562,7 +7330,6 @@ fn degraded_relaunch_applies_final_kind_base_env_only_not_profile_env() {
         machine: &machine,
         accounts: &machine.accounts,
         agent_shell: None,
-        hibernate: false,
         isolation: Isolation::Host,
         bwrap: None,
         agents: Ok(&crate::store::runtime::AuditRows::default()),
@@ -7616,7 +7383,6 @@ fn compile_respects_machine_allow_routine_rimz_when_effective_is_none() {
                 machine,
                 accounts: &machine.accounts,
                 agent_shell: None,
-                hibernate: false,
                 isolation: Isolation::Host,
                 bwrap: None,
                 agents: Ok(&crate::store::runtime::AuditRows::default()),

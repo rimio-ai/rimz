@@ -6,9 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use rimz::harness::hibernate::{
-    self, EnteredStage, HibernateBatchRequest, HibernateOutcome, HibernateTarget, RequestedStage,
-};
+use rimz::harness::hibernate::{self, HibernateBatchRequest, HibernateOutcome, HibernateTarget};
 use rimz::sidebar::produce::hosting::{Hosting, read_hosting};
 
 use super::GlobalFlags;
@@ -44,9 +42,7 @@ pub(super) fn wake(request: hibernate::WakeHelperRequest) -> Result<()> {
     )
     .context("waking hibernating agent")?
     {
-        hibernate::Woken::NotHibernating
-        | hibernate::Woken::Thawed { .. }
-        | hibernate::Woken::Resuming { .. } => {}
+        hibernate::Woken::NotHibernating | hibernate::Woken::Resuming { .. } => {}
     }
     Ok(())
 }
@@ -103,11 +99,7 @@ pub(super) fn dispatch(args: HibernateArgs, globals: &GlobalFlags) -> Result<()>
         &ctx.workspace.project_root,
         &config,
     );
-    let stage = if args.unload {
-        RequestedStage::Unload
-    } else {
-        RequestedStage::Auto
-    };
+    let _ = args.unload;
     let target = HibernateTarget {
         agent: &agent,
         pane_id: &pane_id,
@@ -117,7 +109,7 @@ pub(super) fn dispatch(args: HibernateArgs, globals: &GlobalFlags) -> Result<()>
         label: &handle,
         replay_refusal: refusal.as_deref(),
     };
-    let outcome = hibernate::hibernate_agent(&ctx.store, &target, &config, stage, false, || {
+    let outcome = hibernate::hibernate_agent(&ctx.store, &target, &config, false, || {
         let _ =
             rimz::hook_drain::drain_through(&ctx.store, 0, None, std::time::Duration::from_secs(5));
         let fresh = ctx.store.runtime_projection(rimz::RuntimeScope::Audit)?;
@@ -126,7 +118,6 @@ pub(super) fn dispatch(args: HibernateArgs, globals: &GlobalFlags) -> Result<()>
         else {
             return Ok(None);
         };
-        // A pane whose root process changed no longer hosts the wrapper the check read.
         if root_pid_now() != Some(root_pid) {
             return Ok(None);
         }
@@ -141,15 +132,7 @@ pub(super) fn dispatch(args: HibernateArgs, globals: &GlobalFlags) -> Result<()>
     .with_context(|| format!("hibernating {handle}"))?;
 
     match outcome {
-        HibernateOutcome::Entered(EnteredStage::Swap { reclaimed_bytes }) => {
-            writeln!(
-                render::out(),
-                "{handle}: hibernated (swap, {} reclaimed)",
-                render::fmt_bytes(reclaimed_bytes)
-            )?;
-            Ok(())
-        }
-        HibernateOutcome::Entered(EnteredStage::Unloaded { reclaimed_bytes }) => {
+        HibernateOutcome::Entered { reclaimed_bytes } => {
             writeln!(
                 render::out(),
                 "{handle}: hibernated (unloaded, {} reclaimed)",
@@ -222,6 +205,11 @@ pub(super) fn run(request_file: PathBuf) -> Result<()> {
     let batch = HibernateBatchRequest::take_file(&request_file)
         .context("reading hibernation batch request")?;
     if batch.mux().is_none() {
+        if let Ok(paths) = rimz::StatePaths::for_workspace(batch.workspace_id.clone())
+            && let Err(error) = hibernate::release_frozen_if_legacy(&paths)
+        {
+            tracing::warn!(%error, "releasing legacy hibernation entries");
+        }
         return Ok(());
     }
     let config = Arc::new(rimz::config::MachineConfig::load_lenient());

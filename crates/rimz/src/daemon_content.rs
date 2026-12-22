@@ -184,17 +184,6 @@ fn stop_child_tree(
         .into_iter()
         .map(|start| (child.pid, start))
         .collect();
-    if signal == signal_hook::consts::signal::SIGTERM
-        && child.process.try_wait()?.is_none()
-        && child
-            .start
-            .as_deref()
-            .is_none_or(|start| remembered_process_is_live(child.pid, start))
-        && let Some(scope) = crate::proc::cgroup::scope_of(child.pid)
-        && let Err(error) = crate::proc::cgroup::thaw(&scope)
-    {
-        tracing::warn!(pid = child.pid, %error, "could not thaw daemon child before SIGTERM");
-    }
     if child.start.is_none() && child.process.try_wait()?.is_none() {
         remember_children(child.pid, &mut tree);
     }

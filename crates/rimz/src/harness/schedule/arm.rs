@@ -263,14 +263,7 @@ pub fn retire_session(
         .map_err(RetireFailure::before_removal)?;
     let runtime = crate::disk::paths::RuntimePaths::for_project_root(project_root)
         .map_err(RetireFailure::before_removal)?;
-    retire_session_in(
-        &paths,
-        &runtime,
-        project_root,
-        kind,
-        session,
-        Path::new("/sys/fs/cgroup"),
-    )
+    retire_session_in(&paths, &runtime, project_root, kind, session)
 }
 
 /// Release what belonged to a session a swap replaced, leaving its agent's
@@ -288,14 +281,7 @@ pub fn release_replaced_session(
         .map_err(|err| err.to_string())?;
     let runtime = crate::disk::paths::RuntimePaths::for_project_root(project_root)
         .map_err(|err| err.to_string())?;
-    release_replaced_session_in(
-        &paths,
-        &runtime,
-        kind,
-        session,
-        conversation_over,
-        Path::new("/sys/fs/cgroup"),
-    )
+    release_replaced_session_in(&paths, &runtime, kind, session, conversation_over)
 }
 
 fn release_replaced_session_in(
@@ -304,9 +290,8 @@ fn release_replaced_session_in(
     kind: &crate::ids::AgentKind,
     session: &crate::ids::AgentSessionId,
     conversation_over: bool,
-    cgroup_root: &Path,
 ) -> Result<(), String> {
-    thaw_session(paths, kind, session, cgroup_root);
+    thaw_session(paths, kind, session);
     release_session(paths, runtime, kind, session, conversation_over)
 }
 
@@ -316,9 +301,8 @@ fn retire_session_in(
     project_root: &Path,
     kind: &crate::ids::AgentKind,
     session: &crate::ids::AgentSessionId,
-    cgroup_root: &Path,
 ) -> Result<usize, RetireFailure> {
-    thaw_session(paths, kind, session, cgroup_root);
+    thaw_session(paths, kind, session);
     let retired = super::instances::retire_session(paths, kind, session)
         .map_err(RetireFailure::before_removal)?;
     let mut dropped = 0;
@@ -349,20 +333,20 @@ fn retire_session_in(
     Ok(dropped)
 }
 
-/// Thaw every hibernation record of one session; a failure only warns.
 fn thaw_session(
     paths: &crate::disk::paths::StatePaths,
     kind: &crate::ids::AgentKind,
     session: &crate::ids::AgentSessionId,
-    cgroup_root: &Path,
 ) {
-    for entry in crate::store::hibernate::read(paths)
+    let (entries, has_legacy) = crate::store::hibernate::read_with_legacy(paths);
+    if has_legacy && let Err(error) = crate::harness::hibernate::release_frozen(paths) {
+        tracing::warn!(%error, "retire: releasing legacy hibernation entries");
+    }
+    for entry in entries
         .into_iter()
         .filter(|entry| &entry.kind == kind && &entry.agent_id == session)
     {
-        if let Err(error) =
-            crate::harness::hibernate::thaw_pane_in(paths, &entry.pane_id, cgroup_root)
-        {
+        if let Err(error) = crate::harness::hibernate::thaw_pane_in(paths, &entry.pane_id) {
             tracing::warn!(%error, "retire: thawing hibernating session");
         }
     }
@@ -541,26 +525,12 @@ fn retire_ended_sessions_in(
         // A replaced session's end leaves its agent's waits armed; only what
         // belonged to the session itself goes.
         if !agent_ended {
-            if let Err(message) = release_replaced_session_in(
-                paths,
-                runtime,
-                kind,
-                session,
-                true,
-                Path::new("/sys/fs/cgroup"),
-            ) {
+            if let Err(message) = release_replaced_session_in(paths, runtime, kind, session, true) {
                 failures.push(message);
             }
             continue;
         }
-        match retire_session_in(
-            paths,
-            runtime,
-            project_root,
-            kind,
-            session,
-            Path::new("/sys/fs/cgroup"),
-        ) {
+        match retire_session_in(paths, runtime, project_root, kind, session) {
             Ok(count) => dropped += count,
             Err(err) => {
                 dropped += err.dropped;

@@ -991,19 +991,8 @@ fn matching_hibernate_error(
     logical: &[String],
 ) -> Option<String> {
     match path_segments(logical).as_slice() {
-        ["agents", "hibernate"] => hibernate
-            .swap_schedule()
-            .and_then(|_| hibernate.unload_after())
-            .err()
-            .map(|err| err.to_string()),
-        ["agents", "hibernate", "after"] => {
-            super::HibernateConfig::parse_swap_duration("deep_after", &hibernate.deep_after)
-                .ok()?;
-            hibernate.swap_schedule().err().map(|err| err.to_string())
-        }
-        ["agents", "hibernate", "deep_after"] => {
-            super::HibernateConfig::parse_swap_duration("after", &hibernate.after).ok()?;
-            hibernate.swap_schedule().err().map(|err| err.to_string())
+        ["agents", "hibernate"] | ["agents", "hibernate", "after"] => {
+            hibernate.after().err().map(|err| err.to_string())
         }
         _ => None,
     }
@@ -2457,11 +2446,7 @@ fn is_string_set_key(path: &[&str]) -> bool {
         | ["remote", "paste_max"]
         | ["throttle", "min-memory" | "min-disk"]
         | ["agents", "subagents", "timeout" | "grace" | "linger"]
-        | [
-            "agents",
-            "hibernate",
-            "after" | "deep_after" | "unload_after",
-        ]
+        | ["agents", "hibernate", "after"]
         | ["agents", "startup-relaunch-wait" | "auto-approve-delay"]
         | ["theme"]
         | ["theme", "scheme" | "glyphs"]
@@ -2593,26 +2578,11 @@ fn validate_set_value(path: &[String], value: &Value) -> Result<()> {
                 invalid_value!("{} {err}; use a duration such as 30m or 5m", path.join("."));
             }
         }
-        ["agents", "hibernate", key @ ("after" | "deep_after")] => {
-            let field = if *key == "after" {
-                "after"
-            } else {
-                "deep_after"
-            };
+        ["agents", "hibernate", "after"] => {
             let Some(raw) = value.as_str() else {
-                invalid_value!("agents.hibernate.{field} must be a duration string");
+                invalid_value!("agents.hibernate.after must be \"off\" or a duration string");
             };
-            if let Err(err) = super::HibernateConfig::parse_swap_duration(field, raw) {
-                invalid_value!("{err}");
-            }
-        }
-        ["agents", "hibernate", "unload_after"] => {
-            let Some(raw) = value.as_str() else {
-                invalid_value!(
-                    "agents.hibernate.unload_after must be \"off\" or a duration string"
-                );
-            };
-            if let Err(err) = super::HibernateConfig::parse_unload_after(raw) {
+            if let Err(err) = super::HibernateConfig::parse_after(raw) {
                 invalid_value!("{err}");
             }
         }

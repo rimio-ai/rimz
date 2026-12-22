@@ -775,7 +775,7 @@ fn birth_managed_room(
     let was_live = preflight_health.is_some();
     let rebirth = if was_live {
         let paths = rimz::StatePaths::for_workspace(context.workspace_id().clone())?;
-        rimz::harness::hibernate::reconcile_at(&paths, context.workspace_id())?;
+        rimz::harness::hibernate::reconcile_at(&paths)?;
         tracing::debug!(workspace = %context.workspace_id(), "rebirth: session already live, inspection skipped");
         NormalRebirth::Live
     } else {

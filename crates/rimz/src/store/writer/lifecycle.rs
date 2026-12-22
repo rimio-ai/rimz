@@ -228,9 +228,7 @@ impl Store {
                     crate::store::hibernate::read_cached(txn.paths)
                         .iter()
                         .any(|entry| {
-                            entry.kind == intent.agent_kind
-                                && &entry.agent_id == agent_id
-                                && entry.stage().is_unload()
+                            entry.kind == intent.agent_kind && &entry.agent_id == agent_id
                         })
                 },
                 || {

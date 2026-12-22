@@ -266,7 +266,6 @@ fn words_are_launch_chrome<'a>(words: impl IntoIterator<Item = &'a str>) -> bool
             | "idle-stop"
             | "hibernate"
             | "wake"
-            | "wake-refault"
             | "cache-keepalive"
             | "auto-redeem"
             | "budget-park"
