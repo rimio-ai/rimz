@@ -758,7 +758,7 @@ The same report identifies top-level `plan_type` on `GET https://chatgpt.com/bac
 | Key | Meaning |
 | --- | --- |
 | `auth_mode` | Active `AuthMode`: `apikey`, `chatgpt`, `chatgptAuthTokens`, `agentIdentity`, `personalAccessToken`, `bedrockApiKey`, or `bedrockAccessKeys`. `headers` also deserializes, but Codex refuses it as stored auth (`CodexAuth::from_auth_dot_json`, `login/src/auth/manager.rs`). |
-| `OPENAI_API_KEY` | API-key login when non-empty. |
+| `OPENAI_API_KEY` | API key. A stored `auth_mode` decides the login before this key does (`AuthDotJson::resolved_mode`, `login/src/auth/manager.rs`): a browser ChatGPT login writes `auth_mode: chatgpt` and can store an exchanged key beside `tokens` (`persist_tokens_async`, [`login/src/server.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/login/src/server.rs)). |
 | `tokens.access_token` | ChatGPT OAuth access token. The bearer token for the usage endpoints below. |
 | `tokens.account_id` | ChatGPT account id, sent as the `ChatGPT-Account-Id` header. `tokens` also carries optional `oauth_provenance` (`{ issuer, client_id }`) and `login_owner_id`. |
 | `last_refresh` | Timestamp of the last OAuth refresh. |
