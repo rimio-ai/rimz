@@ -28,15 +28,14 @@ Keep each `AGENTS.md` to rules every turn under its directory needs (root [AGENT
 - State current behaviour; keep change-relative words ("unchanged", "now", "no longer") out of docs.
 - Run `cargo xtask docs-links` after Markdown changes (`cargo xtask lint` skips Markdown).
 - When moving, renaming, or deleting a page or heading, grep the repo for old links or anchors, including [CHANGELOG.md](../CHANGELOG.md) for moved or deleted pages.
-- List a new page in its tree's index ([Documentation map](#documentation-map); `contributing/` pages are indexed there), and update linking-page summaries when a page gains a new kind of content.
+- List a new page in its tree's index ([Documentation map](#documentation-map) indexes `contributing/`), and update linking-page summaries when a page gains a new kind of content.
 - Edit `AGENTS.md` (never its `CLAUDE.md` symlink), and add a `CLAUDE.md` symlink beside every new `AGENTS.md`.
 
 ## Sentences about the code
 
 - Read the code yourself before writing a sentence (a subagent's summary is not grounded), and check the whole paragraph against code before editing any part of it.
-- Verify every code claim across all sources it covers: full boolean expressions, callers to CLI `run` and callees via `rimz lsp`, quantified sets (`every`, `only`, `most`) member by member, and negative claims (never happens, writes nothing, cannot fail) against every return (`?` included) of the deciding function.
-- When a sentence says when an outcome holds ("X when Y", "no Y, so no X"), name every `match` arm and fallback (`or_else`, `chain`) that reaches it, or the condition they share.
-- Check documented flags against clap; verify command claims on their named setup by running them or reading every refusal from CLI `run`; keep `sh` blocks copy-runnable and run written or rewritten procedures end to end on their setup.
+- Verify every code claim across all sources it covers: callers to CLI `run` and callees via `rimz lsp`; quantified sets (`every`, `only`, `most`) member by member; negative claims (never happens, writes nothing, cannot fail) against every return (`?` included) of the deciding function; and outcome conditions ("X when Y", "no Y, so no X") across full boolean expressions, `match` arms, and fallbacks (`or_else`, `chain`), stating every path to the outcome or the condition they share.
+- Check flags against clap; verify command claims on their named setup by running them or reading every refusal from CLI `run`; keep `sh` blocks copy-runnable and run written or rewritten procedures end to end on their setup.
 - Capture `console` blocks verbatim per [Console blocks](./contributing/probes.md#console-blocks); never invent or hand-edit them.
 
 ## Sweeps
@@ -44,7 +43,7 @@ Keep each `AGENTS.md` to rules every turn under its directory needs (root [AGENT
 - Grep prose paraphrases, not only exact identifiers or error text: verbs for a changed or removed mechanism, old keys sharing the outcome, and commands an old refusal or fix named.
 - When a command changes, grep it across its surface page and reference page, including known-gaps and limits lists.
 - When a set gains or loses a member, grep two existing members in both orders (`A.*B` and `B.*A`), the old count beside the set's noun, and a member as a table cell.
-- Run `rg` with `--no-ignore-dot -g '!examples/**'` on tree-wide sweeps (add `--hidden` or `.github` for workflows), and pipe through `cut -c1-200` to clip one-line paragraphs when grepping docs for locations rather than full sentences.
+- On tree-wide sweeps, run `rg --no-ignore-dot -g '!examples/**'` (add `--hidden` or `.github` for workflows), and pipe through `cut -c1-200` when grepping docs for locations.
 
 ## Documentation map
 
