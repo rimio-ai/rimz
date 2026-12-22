@@ -1808,6 +1808,15 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                         "step {index}: checkpoint `retired_ask_ordinal` must be >= 1"
                     )));
                 }
+                if checkpoint.retired_ask_ordinal.is_some()
+                    && !checkpoint
+                        .open_ask_event
+                        .is_some_and(CheckpointOpenAskEvent::is_retired)
+                {
+                    return Err(SampleErr::Invalid(format!(
+                        "step {index}: checkpoint `retired_ask_ordinal` needs a retired `open_ask_event`"
+                    )));
+                }
                 if let Some(listed) = &checkpoint.listed_asks {
                     for ask in listed {
                         if let CheckpointAskOwner::Child { child_id } = &ask.owner
