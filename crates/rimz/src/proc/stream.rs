@@ -200,7 +200,8 @@ impl StreamOutput<'_> {
         self.guard.ring.lines.as_slices()
     }
 
-    pub fn is_running(&self) -> bool {
+    #[cfg(test)]
+    fn is_running(&self) -> bool {
         self.outcome().is_none()
     }
 

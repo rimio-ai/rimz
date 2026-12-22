@@ -4275,8 +4275,8 @@ fn running_states_ignore_all_clicks_right_clicks_and_breadcrumbs() {
         view.status = super::super::output::OutputStatus::Running {
             elapsed: Duration::from_secs(4),
             frame: 2,
-            canceling: true,
         };
+        view.canceling = true;
     }
     assert_running_state_ignores_mouse_clicks(
         "synthetic:output-canceling@100x30",
@@ -4513,8 +4513,8 @@ fn tab_select_event_is_dropped_while_running_or_asking() {
         view.status = super::super::output::OutputStatus::Running {
             elapsed: Duration::from_secs(4),
             frame: 2,
-            canceling: true,
         };
+        view.canceling = true;
     }
     assert_dropped("output-canceling", canceling_output, Mode::Cards);
 
@@ -4907,13 +4907,16 @@ fn tab_select_queued_while_busy_is_discarded_when_busy_ends() {
         fixture_state("output.running"),
         Mode::Cards,
         &|state| {
+            use std::os::unix::process::ExitStatusExt as _;
             if let Some(view) = state.output_view_mut() {
                 view.status = super::super::output::OutputStatus::Exited {
                     code: Some(0),
                     elapsed: Duration::from_secs(1),
                 };
             }
-            state.finish_output_view_run();
+            state.finish_output_view_run(rimz::proc::stream::EndKind::Exited(
+                std::process::ExitStatus::from_raw(0),
+            ));
         },
     );
 
@@ -5396,7 +5399,12 @@ fn room_keymap_decides_which_chords_the_palette_answers() {
                 code: Some(1),
                 elapsed: Duration::from_millis(50),
             };
-        state.finish_output_view_run();
+        {
+            use std::os::unix::process::ExitStatusExt as _;
+            state.finish_output_view_run(rimz::proc::stream::EndKind::Exited(
+                std::process::ExitStatus::from_raw(1 << 8),
+            ));
+        }
         press(&mut state, KeyCode::Esc, KeyModifiers::NONE);
         press(&mut state, KeyCode::Char('o'), KeyModifiers::ALT);
         assert_eq!(

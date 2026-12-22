@@ -1313,8 +1313,11 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         let out_running =
             render_fixture_buffer(fixture("output.running"), FixtureSize::S, no_color);
         let out_failed = render_fixture_buffer(fixture("output.failed"), FixtureSize::S, no_color);
-        let out_canceled =
-            render_fixture_buffer(fixture("output.canceled"), FixtureSize::S, no_color);
+        let out_canceled = render_fixture_buffer(
+            fixture("commands.output-canceled"),
+            FixtureSize::S,
+            no_color,
+        );
         let out_start_failed =
             render_fixture_buffer(fixture("output.start-failed"), FixtureSize::S, no_color);
         let out_empty = render_fixture_buffer(fixture("output.empty"), FixtureSize::S, no_color);
@@ -1367,8 +1370,8 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             let fail_x = find_substring_x(&out_failed, 1, "✗ exit 1");
             assert_eq!(out_failed[(fail_x, 1)].fg, alarm);
 
-            let cancel_x = find_substring_x(&out_canceled, 1, "■ canceled");
-            assert_eq!(out_canceled[(cancel_x, 1)].fg, warn);
+            let cancel_x = find_substring_x(&out_canceled, 14, "canceled agents logs");
+            assert_eq!(out_canceled[(cancel_x, 14)].fg, muted);
 
             let start_fail_x = find_substring_x(&out_start_failed, 1, "✗ could not start");
             assert_eq!(out_start_failed[(start_fail_x, 1)].fg, alarm);
