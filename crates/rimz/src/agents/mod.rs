@@ -21,7 +21,7 @@ pub mod capabilities;
 #[cfg(test)]
 mod conformance;
 pub mod context;
-pub mod credits;
+pub(crate) mod credits;
 pub mod definition;
 mod delegated_account;
 mod emblems;
@@ -1270,7 +1270,7 @@ pub struct RemoteControlStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TurnLifecycleNeed {
+pub(crate) enum TurnLifecycleNeed {
     None,
     Required,
 }
@@ -1340,7 +1340,7 @@ pub(crate) fn not_tracked_hooks(
 /// Kinds without a wired hook install wire hooks outside RimZ, so their
 /// declared turn-lifecycle readiness is the contract and managed-install
 /// checks are skipped.
-pub fn preflight_hooks(
+pub(crate) fn preflight_hooks(
     adapter: &AgentDefinition,
     login_env: &BTreeMap<String, String>,
     lifecycle: TurnLifecycleNeed,
