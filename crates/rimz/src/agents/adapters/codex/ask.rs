@@ -127,10 +127,7 @@ pub(super) fn question_detail(tool_name: &str, tool_input: &Value) -> Option<Vec
     if tool_name != REQUEST_USER_INPUT_TOOL {
         return None;
     }
-    super::super::question::questions_with_header_fallback(
-        tool_input,
-        super::super::question::PreviewPolicy::None,
-    )
+    super::super::question::questions_with_header_fallback(tool_input)
 }
 
 pub(super) fn plan_question(plan: &str) -> Option<Vec<AskQuestion>> {
@@ -166,10 +163,7 @@ pub(super) fn answer_detail(
     if tool_name != REQUEST_USER_INPUT_TOOL {
         return None;
     }
-    let input = super::super::question::decode_with_header_fallback(
-        tool_input,
-        super::super::question::PreviewPolicy::None,
-    )?;
+    let input = super::super::question::decode_with_header_fallback(tool_input)?;
     let mut response: CodexQuestionResponse = serde_json::from_str(tool_response.as_str()?).ok()?;
     let mut answers = Vec::new();
     for question in input {

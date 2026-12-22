@@ -578,9 +578,7 @@ impl HookOutput {
     }
 
     pub(super) fn set_plan_body(&mut self, body: Option<String>) {
-        let normalized = body
-            .as_deref()
-            .and_then(super::question::normalize_plan_body);
+        let normalized = body.as_deref().and_then(super::non_empty_trimmed);
         self.replace_fact(
             |fact| matches!(fact, CanonicalHookFact::PlanBody(_)),
             normalized.map(CanonicalHookFact::PlanBody),

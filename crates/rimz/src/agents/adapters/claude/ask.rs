@@ -64,7 +64,7 @@ pub(super) fn plan_body(tool_name: &str, tool_input: &Value) -> Option<String> {
     if tool_name != "ExitPlanMode" {
         return None;
     }
-    super::super::question::normalize_plan_body(tool_input.get("plan")?.as_str()?)
+    non_empty_trimmed(tool_input.get("plan")?.as_str()?)
 }
 
 pub(super) fn answer_detail(tool_name: &str, tool_response: &Value) -> Option<Vec<AskAnswer>> {
@@ -148,13 +148,13 @@ fn answers_map_detail(tool_response: &Value) -> Option<Vec<AskAnswer>> {
 
     let mut answers = parsed.answers;
     let mut entries = Vec::new();
-    let normalized = super::super::question::decode(
+    let normalized = super::super::question::questions(
         &serde_json::json!({"questions": parsed.questions}),
-        super::super::question::PreviewPolicy::AnyValue,
+        super::super::question::PreviewPolicy::None,
     )
     .unwrap_or_default();
     for question in normalized {
-        let question_text = question.question.question;
+        let question_text = question.question;
         if let Some(value) = answers.remove(&question_text)
             && let Some(answer) = answer_entry(Some(question_text), &value, &parsed.annotations)
         {
