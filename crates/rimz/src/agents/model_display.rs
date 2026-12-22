@@ -6,7 +6,7 @@ use std::borrow::Cow;
 /// A parsed model name split into its series, family words, version, and
 /// optional context-window qualifier.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ParsedModel {
+pub(crate) struct ParsedModel {
     series: Option<String>,
     family: Vec<String>,
     version: Option<String>,
@@ -21,7 +21,7 @@ pub struct ParsedModel {
 /// parsed; empty under a shown series with neither), then the child words in
 /// id order.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RenderedModel {
+pub(crate) struct RenderedModel {
     pub(crate) series: Option<String>,
     core: String,
     pub(crate) children: Vec<String>,
@@ -39,12 +39,11 @@ impl RenderedModel {
         launch_model: Option<&str>,
     ) -> Option<Self> {
         model_label_source(display_name, context_id, launch_model)
-            .filter(|model| !model.is_empty())
             .map(|raw| Self::for_kind(raw, kind))
     }
 
     /// Every shown word joined with single spaces.
-    pub fn full(&self) -> String {
+    pub(crate) fn full(&self) -> String {
         let name = self.name(self.children.len());
         match self.series.as_deref() {
             Some(series) if name.is_empty() => series.to_owned(),
@@ -66,8 +65,8 @@ impl RenderedModel {
 /// Canonical `(name, version)` pair used by quota and refusal matching.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ModelMatchKey {
-    pub name: String,
-    pub version: Option<String>,
+    name: String,
+    version: Option<String>,
 }
 
 impl ModelMatchKey {
@@ -109,7 +108,7 @@ impl ParsedModel {
     /// 6- or 8-digit word) after the version extends the version, while an
     /// 8-digit date inside a version leaves it, so a refusal key written as
     /// `claude 4.5.20250929 sonnet v1:0` reads as its id does.
-    pub fn parse(raw: &str) -> Self {
+    pub(crate) fn parse(raw: &str) -> Self {
         let trimmed = raw.trim();
         let (without_window, mut window) = strip_window_qualifier(trimmed);
         let without_effort = strip_effort_suffix(without_window);
@@ -206,9 +205,7 @@ impl ParsedModel {
             };
         }
 
-        let (series, mut version, mut version_open) = if first_rest.is_empty() {
-            (title_word(first), None, false)
-        } else if is_numeric_version(first_rest) {
+        let (series, mut version, mut version_open) = if is_numeric_version(first_rest) {
             (
                 title_word(&first[..lead]),
                 Some(first_rest.to_owned()),
@@ -259,7 +256,7 @@ impl ParsedModel {
     /// version, the core stays empty and every later word is a child. The series
     /// hides only when it matches `home_series` case-insensitively and a line
     /// name leads; every other series shows, or the version would lead.
-    pub fn render(&self, home_series: Option<&str>) -> RenderedModel {
+    fn render(&self, home_series: Option<&str>) -> RenderedModel {
         let Some(series) = self.series.as_deref() else {
             if let Some(verbatim) = self.verbatim.as_deref() {
                 return RenderedModel {
@@ -310,10 +307,6 @@ impl ParsedModel {
             core,
             children,
         }
-    }
-
-    pub fn window(&self) -> Option<&str> {
-        self.window.as_deref()
     }
 
     pub(crate) fn display_with_window(&self, kind: Option<&str>) -> String {
@@ -427,7 +420,7 @@ pub fn display_model(id: &str) -> String {
 /// `display_name` holds a digit (for example an `auto` selector beside
 /// `GPT-5.6 Sol` or `GPT-4o Mini`), falling back to `display_name` when no id
 /// is present.
-pub fn model_label_source<'a>(
+pub(crate) fn model_label_source<'a>(
     display_name: Option<&'a str>,
     context_id: Option<&'a str>,
     launch_model: Option<&'a str>,
@@ -455,10 +448,7 @@ pub fn model_label_source<'a>(
 pub(super) fn strip_factory_custom_selector(id: &str) -> Option<&str> {
     let selector = id.trim().strip_prefix("custom:")?;
     let (display_slug, index) = selector.rsplit_once('-')?;
-    if display_slug.is_empty()
-        || index.is_empty()
-        || !index.bytes().all(|byte| byte.is_ascii_digit())
-    {
+    if display_slug.is_empty() || !is_all_digits(index) {
         return None;
     }
     Some(display_slug)
@@ -494,7 +484,7 @@ fn strip_window_qualifier(raw: &str) -> (&str, Option<String>) {
         Some(b'm' | b'M') => (&magnitude[..magnitude.len() - 1], 1_000_000),
         _ => return (trimmed, None),
     };
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+    if !is_all_digits(digits) {
         return (trimmed, None);
     }
     let window = digits
@@ -765,29 +755,14 @@ fn prefixed_version(word: &str) -> Option<String> {
     is_numeric_version(rest).then(|| format!("{}{rest}", (first as char).to_ascii_uppercase()))
 }
 
-fn canonical_series_word(word: &str) -> Option<&'static str> {
-    super::registry::BUILTINS.iter().find_map(|definition| {
-        definition
-            .spec()
-            .launch
-            .definitions
-            .home_series
-            .filter(|home| home.eq_ignore_ascii_case(word))
-    })
-}
-
 /// Title-case one segment: declared series names keep their canonical casing,
 /// numeric tokens pass through, and every other word capitalizes its first
 /// character.
 fn title_word(word: &str) -> String {
-    if let Some(series) = canonical_series_word(word) {
-        return series.to_owned();
-    }
-    if word
-        .bytes()
-        .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    if let Some(series) =
+        home_series_spec(word).and_then(|spec| spec.launch.definitions.home_series)
     {
-        return word.to_owned();
+        return series.to_owned();
     }
     let mut chars = word.chars();
     match chars.next() {
