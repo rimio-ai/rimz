@@ -163,6 +163,14 @@ fn default_config_assigns_tiers_sources_and_group_order() {
                 ModelSource::Builtin,
             ),
             (
+                "helium",
+                Some("antigravity"),
+                Some(ModelTier::Junior),
+                Some(DisplayTierSource::BuiltinDisplay),
+                None,
+                ModelSource::Builtin,
+            ),
+            (
                 "hydrogen",
                 Some("antigravity"),
                 Some(ModelTier::Junior),
@@ -361,19 +369,22 @@ junior = ["unowned-model", "sol", "sonnet"]
     let catalog = ModelCatalog::build(&config, &paths, no_login);
 
     // Antigravity: authoritative, cut at each model's max_effort, default high, max_runs_as.
-    let neon = catalog.entry_for("neon").unwrap();
-    assert_eq!(
-        neon.effort,
-        ModelEffort {
-            status: EffortAuthority::Authoritative,
-            levels: ["low", "medium", "high", "xhigh"]
-                .map(str::to_owned)
-                .to_vec(),
-            default: Some("high".to_owned()),
-            max_runs_as: Some("xhigh".to_owned()),
-            unlisted_levels_pass_through: false,
-        }
-    );
+    for name in ["helium", "neon"] {
+        let entry = catalog.entry_for(name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(
+            entry.effort,
+            ModelEffort {
+                status: EffortAuthority::Authoritative,
+                levels: ["low", "medium", "high", "xhigh"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                default: Some("high".to_owned()),
+                max_runs_as: Some("xhigh".to_owned()),
+                unlisted_levels_pass_through: false,
+            },
+            "{name}"
+        );
+    }
     let carbon = catalog.entry_for("carbon").unwrap();
     assert_eq!(
         carbon.effort,

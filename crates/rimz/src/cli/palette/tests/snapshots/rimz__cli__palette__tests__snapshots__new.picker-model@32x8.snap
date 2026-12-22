@@ -3,7 +3,7 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   A [+ New] >  ?      rimz-7552
- + brain --… › model: █      18
+ + brain --… › model: █      19
    opus      profile    claude ↑
    opus[1m]             claude
    astra               → codex

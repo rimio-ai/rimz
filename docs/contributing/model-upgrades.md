@@ -14,20 +14,20 @@ An existing family's new release needs no RimZ change. The exec wrapper resolves
 
 1. Add an entry in `DEFINITIONS.models` for a new family name, or update an existing family's offline fallback deliberately. Set `display_tier` when the family is outside `TierConfig::default()` (as `terra` sets `Some(ModelTier::Junior)`), or leave it `None` when a default `[tiers]` row carries it. A new family name is also a line name: declare it as [Line names](#line-names-for-every-provider) describes.
 2. Confirm the new model accepts `xhigh`, the Codex kind's default effort (`DEFINITIONS.effort`). If it does not, set `effort` on the entry. A seat whose effort the model rejects fails at every launch, so this is the step that breaks users when missed. The levels a Codex model accepts are its `supported_reasoning_levels` in the per-account `$CODEX_HOME/models_cache.json`, or `supportedReasoningEfforts` in the app-server [`model/list`](../externals/agent-adapter/codex-reference.md) response; the upstream `ReasoningEffort` enum is wider than any single model, so it cannot confirm a level.
-3. Update the alias rows in `model_catalog_and_defaults` in [`agents/tools.rs`](../../crates/rimz/src/agents/tools.rs).
+3. Update the alias rows in `model_catalog_and_defaults` in [`agents/tools/tests.rs`](../../crates/rimz/src/agents/tools/tests.rs).
 4. Update the alias sentence under [Chains and defaults](../reference/definitions.md#chains-and-defaults), the one home for the alias list.
 
 Run `cargo xtask test 'agents::tools'`, `cargo xtask test 'agents::model_catalog'`, `cargo xtask test 'harness::spec'`, and `cargo xtask test 'config::definitions'`, then `cargo xtask docs-links`.
 
 Definitions and tier cells retain the requested alias. With a durable launch record, resume, restart, and fork resolve that requested model through the same pins, catalog, and passthrough path as a fresh launch, ignoring observed `/model` switches. Only legacy sessions without a launch record replay the last observed model for an alias posture, and not when the resume names `--model` or `--tier`; without an observed model they warn and resolve afresh. Full model ids pass through unchanged. Machine [model alias pins](../guide/configuration.md#model-aliases) override catalog resolution. Pi and OpenCode instead restore their native session's model on plain resume or restart, and Pi also does so on fork: without an explicit model override, RimZ emits no model flag and bypasses alias resolution.
 
-## Antigravity: hydrogen, neon, carbon, argon, flash, Orchestrator
+## Antigravity: helium, hydrogen, neon, carbon, argon, flash, Orchestrator
 
 agy knows no short names, so RimZ launches each from the `MODELS` table in [`adapters/antigravity/mod.rs`](../../crates/rimz/src/agents/adapters/antigravity/mod.rs). Any `gemini-` ID already runs on Antigravity by its prefix, as written and with no built-in effort.
 
 1. Add an entry for a new short name, or move an existing one to a new base ID deliberately: the short name, the base ID (never an effort-suffixed one), `max_effort` (the highest level the model takes, where `max` launches), and its built-in `display_tier` (Orchestrator entries leave `display_tier: None`, keeping them untiered). A new short name that names a line, never a tier word such as `flash`, is also declared as [Line names](#line-names-for-every-provider) describes.
 2. Confirm the model takes `high`, the default effort every `gemini` entry carries. A model that refuses `--effort` (the Orchestrator IDs) is an `orchestrator` entry instead: its ID as its name, no effort, and `takes_effort: false`, so no launch sends one. A seat whose effort the model refuses fails at every launch. The levels a model takes are found by running `agy --model <id> --effort <level>` in a probe home ([probes](./probes.md)).
-3. Update the Antigravity rows in `model_catalog_and_defaults` in [`agents/tools.rs`](../../crates/rimz/src/agents/tools.rs) and the roster sentence under [Chains and defaults](../reference/definitions.md#chains-and-defaults).
+3. Update the Antigravity rows in `model_catalog_and_defaults` in [`agents/tools/tests.rs`](../../crates/rimz/src/agents/tools/tests.rs) and the roster sentence under [Chains and defaults](../reference/definitions.md#chains-and-defaults).
 
 ## Pi: fast-capable models
 
