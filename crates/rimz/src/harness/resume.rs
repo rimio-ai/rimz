@@ -4334,6 +4334,8 @@ fn restore_resume_cell(
         .map_err(|err| error(err.to_string()))?;
         posture.model = tiered.launch.model;
         posture.effort = tiered.launch.effort;
+        posture.tuning.model = tiered.tuning.model;
+        posture.tuning.model_switched = tiered.tuning.model_switched;
         posture.tuning.effort = tiered.tuning.effort;
         posture.tier = tiered.launch.tier;
         if let Some(adapter) = find_definition(kind.as_str()) {

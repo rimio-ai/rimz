@@ -2328,6 +2328,43 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
         .map(|binding| binding.role.as_str())
         .or_else(|| req.name.map(crate::config::public_profile_name))
         .unwrap_or_default();
+    let selection = req.selection;
+    let target_kind = if req.role.is_some() {
+        crate::config::HarnessTargetKind::TeamRole
+    } else if l.root.is_none_or(|root| root.kind_base) {
+        crate::config::HarnessTargetKind::BareHarness
+    } else if req.subagent_scope {
+        crate::config::HarnessTargetKind::SubagentProfile
+    } else {
+        crate::config::HarnessTargetKind::Profile
+    };
+    let team_role_name = req.role.map(|binding| match req.team {
+        Some(team) => format!("{team}.{}", binding.role),
+        None => binding.role.clone(),
+    });
+    let display_name = req.name.map(crate::config::public_profile_name);
+    let target_name = team_role_name.as_deref().or(display_name);
+    let base_model = (!l.kind.is_empty())
+        .then(|| {
+            l.root
+                .filter(|profile| profile.kind_base)
+                .or_else(|| kind_base_for(&l.kind, req.own, req.fallback))
+                .or_else(|| l.def.and_then(|def| def.built_in_base(&l.kind)))
+                .or_else(|| built_in_base_for(&l.kind, &req))
+                .and_then(|base| base.model.as_deref())
+        })
+        .flatten();
+    let launch = crate::config::engine::Launch {
+        l: l.side(),
+        target_kind,
+        target_name,
+        base_model,
+        harness: selection.harness_flag(),
+        role: req.role.and_then(|binding| binding.model.as_deref()),
+        model: selection.model_flag(),
+        tier: selection.tier_flag(),
+        parent: selection.parent_engine(),
+    };
     let (kind, variant, built) = if let Some(target) = req.target_kind {
         let target_rt = crate::agents::find_runtime(target);
         let kind: &str = target_rt.map_or(target, |rt| rt.kind());
@@ -2385,15 +2422,12 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
             } else {
                 Some(TuningSource::Recorded)
             };
-            let model_switched = (req.selection.tier_flag().is_some()
-                || req.selection.model_flag().is_some())
-                && (engine.kind != session || engine.model.named() != resume.recorded.flatten());
             chain.engine = Some(EngineSelection {
                 model: engine.model.named().map(str::to_owned),
                 tier: engine.tier,
                 tier_passes: engine.tier_passes,
                 model_source,
-                model_switched,
+                model_switched: false,
             });
         }
         (engine.kind, engine.variant, built)
@@ -2409,47 +2443,10 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
         })?;
         (natural.to_owned(), l.variant, built)
     } else {
-        let selection = req.selection;
         let tiers = if selection.tier_flag().is_some() {
             selection.tiers()
         } else {
             def.map_or_else(|| selection.tiers(), |def| def.tiers())
-        };
-        let target_kind = if req.role.is_some() {
-            crate::config::HarnessTargetKind::TeamRole
-        } else if l.root.is_none_or(|root| root.kind_base) {
-            crate::config::HarnessTargetKind::BareHarness
-        } else if req.subagent_scope {
-            crate::config::HarnessTargetKind::SubagentProfile
-        } else {
-            crate::config::HarnessTargetKind::Profile
-        };
-        let team_role_name = req.role.map(|binding| match req.team {
-            Some(team) => format!("{team}.{}", binding.role),
-            None => binding.role.clone(),
-        });
-        let display_name = req.name.map(crate::config::public_profile_name);
-        let target_name = team_role_name.as_deref().or(display_name);
-        let base_model = (!l.kind.is_empty())
-            .then(|| {
-                l.root
-                    .filter(|profile| profile.kind_base)
-                    .or_else(|| kind_base_for(&l.kind, req.own, req.fallback))
-                    .or_else(|| l.def.and_then(|def| def.built_in_base(&l.kind)))
-                    .or_else(|| built_in_base_for(&l.kind, &req))
-                    .and_then(|base| base.model.as_deref())
-            })
-            .flatten();
-        let launch = crate::config::engine::Launch {
-            l: l.side(),
-            target_kind,
-            target_name,
-            base_model,
-            harness: selection.harness_flag(),
-            role: req.role.and_then(|binding| binding.model.as_deref()),
-            model: selection.model_flag(),
-            tier: selection.tier_flag(),
-            parent: selection.parent_engine(),
         };
         let mut tried = String::new();
         let mut build = |kind: &str, variant, model: Option<&str>| {
@@ -2490,48 +2487,43 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
             } else {
                 None
             };
-            let model_switched =
-                if selection.tier_flag().is_some() || selection.model_flag().is_some() {
-                    let own_selection = selection.clone().harness(None).model(None).tier(None);
-                    let own_req = ChainRequest {
-                        selection: &own_selection,
-                        ..req
-                    };
-                    let own_tiers = def.map_or_else(|| own_selection.tiers(), |def| def.tiers());
-                    let own_launch = crate::config::engine::Launch {
-                        harness: None,
-                        model: None,
-                        tier: None,
-                        ..launch
-                    };
-                    let mut own_build = |kind: &str, variant, model: Option<&str>| {
-                        build_launched(&l, &own_req, kind, variant, model).map(|_| ())
-                    };
-                    let own_engine = crate::config::engine::launch(
-                        &own_launch,
-                        own_tiers,
-                        &mut crate::config::engine::Probe {
-                            build: &mut own_build,
-                            unavailable: &mut |kind, model| own_selection.unavailable(kind, model),
-                        },
-                    )
-                    .ok();
-                    own_engine.as_ref().is_none_or(|(own, ())| {
-                        own.kind != engine.kind || own.model.named().or(base_model) != Some(model)
-                    })
-                } else {
-                    false
-                };
             chain.engine = Some(EngineSelection {
                 model: Some(model.to_owned()),
                 tier: engine.tier.clone(),
                 tier_passes: engine.tier_passes,
                 model_source,
-                model_switched,
+                model_switched: false,
             });
         }
         (engine.kind, engine.variant, built)
     };
+    if let Some(engine) = &mut chain.engine
+        && (selection.tier_flag().is_some() || selection.model_flag().is_some())
+    {
+        let own_selection = selection.without_flags();
+        let own_req = ChainRequest {
+            selection: &own_selection,
+            ..req
+        };
+        let own_engine = crate::config::engine::launch(
+            &crate::config::engine::Launch {
+                harness: None,
+                model: None,
+                tier: None,
+                ..launch
+            },
+            def.map_or_else(|| own_selection.tiers(), |def| def.tiers()),
+            &mut crate::config::engine::Probe {
+                build: &mut |kind, variant, model| {
+                    build_launched(&l, &own_req, kind, variant, model).map(|_| ())
+                },
+                unavailable: &mut |kind, model| own_selection.unavailable(kind, model),
+            },
+        );
+        engine.model_switched = own_engine.ok().is_none_or(|(own, ())| {
+            own.kind != kind || own.model.named().or(base_model) != engine.model.as_deref()
+        });
+    }
     chain.layers = built.layers;
     chain.names = built.names;
     chain.variant = if req.selection.harness_flag().is_some() {

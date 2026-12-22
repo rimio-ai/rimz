@@ -4063,6 +4063,115 @@ fn restore_resume_cell_settles_effort_with_the_users_model_entries() {
 }
 
 #[test]
+fn restore_resume_cell_lowers_effort_when_a_flag_leaves_the_definitions_model() {
+    let claude = AgentKind::new_unchecked("claude");
+    let mut profiles: ProfilesConfig = serde_json::from_value(serde_json::json!({
+        "worker": {"agent": "claude", "model": "opus", "effort": "xhigh"}
+    }))
+    .unwrap();
+    profiles.0.get_mut("worker").unwrap().kind_defaults = true;
+    let home = std::path::Path::new("/rimz-home");
+    let machine = crate::config::MachineConfig::parse_text(
+        &home.join("config.toml"),
+        "[tiers]\njunior = [\"nova\"]\n[models.claude]\nopus = { max-effort = \"high\" }\nnova = { id = \"claude-nova-6\", max-effort = \"low\" }\n",
+        home,
+    )
+    .unwrap();
+    let base_selection = crate::config::Selection::new(&machine.tiers);
+    let on_nova = crate::agents::LaunchRecord {
+        model: Some("nova".into()),
+        effort: Some("low".into()),
+        ..Default::default()
+    };
+    let junior = Some(crate::config::tiers::ModelTier::Junior);
+    for (record, model, tier, effort, expected, lowered) in [
+        (None, Some("nova"), None, None, ("nova", "low"), true),
+        (None, None, junior, None, ("nova", "low"), true),
+        (
+            None,
+            Some("nova"),
+            None,
+            Some("xhigh"),
+            ("nova", "xhigh"),
+            false,
+        ),
+        (
+            Some(&on_nova),
+            Some("nova"),
+            None,
+            None,
+            ("nova", "low"),
+            true,
+        ),
+        (Some(&on_nova), None, junior, None, ("nova", "low"), true),
+        (
+            Some(&on_nova),
+            Some("opus"),
+            None,
+            None,
+            ("opus", "xhigh"),
+            false,
+        ),
+    ] {
+        let label = format!(
+            "on nova {}: {model:?} {tier:?} {effort:?}",
+            record.is_some()
+        );
+        let request = PostureRequest {
+            record,
+            profile: Some("worker"),
+            kind: &claude,
+            stamped_mode: None,
+            stamped_tier: None,
+            stamped_middleware: None,
+            stamped_labels: None,
+        };
+        let posture = resolve_posture_under(request, &profiles, None, &base_selection);
+        let mut cell = posture
+            .launch
+            .clone()
+            .into_cell(claude.clone(), Some("worker".into()));
+        let selection = base_selection.clone().model(model).tier(tier);
+        let warnings = restore_resume_cell(
+            &mut cell,
+            request,
+            &profiles,
+            None,
+            &ResumeOverrides {
+                permission_mode: None,
+                preset: crate::agents::LaunchPreset {
+                    model: model.map(str::to_owned),
+                    effort: effort.map(str::to_owned),
+                    ..Default::default()
+                },
+                selection: selection.clone(),
+                team: None,
+            },
+            &selection,
+            Some(&posture),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            (cell.launch.model.as_deref(), cell.launch.effort.as_deref()),
+            (Some(expected.0), Some(expected.1)),
+            "{label}"
+        );
+        assert_eq!(
+            warnings.iter().any(|warning| matches!(
+                warning,
+                crate::harness::plan::LaunchFinalizeWarning::SkippedField {
+                    field: crate::agents::definition::SkippedPresetField::EffortLowered { .. },
+                    ..
+                }
+            )),
+            lowered,
+            "{label}: warnings={warnings:?}"
+        );
+    }
+}
+
+#[test]
 fn middleware_stamp_replays_unchanged_across_plain_degraded_and_overridden_resumes() {
     let claude = AgentKind::new_unchecked("claude");
     let profiles: ProfilesConfig = serde_json::from_value(serde_json::json!({
