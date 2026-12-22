@@ -23,7 +23,11 @@ pub(super) fn write_bytes_with_create_mode(
 }
 
 pub(super) fn write_cache_bytes(path: &Path, bytes: &[u8]) -> atomic::Result<()> {
-    atomic::write_cache_bytes_atomically(&resolve_write_path(path)?, bytes)
+    let (target, existing_mode) = resolve_write_target(path)?;
+    match existing_mode {
+        Some(mode) => atomic::write_cache_bytes_atomically_mode(&target, bytes, mode),
+        None => atomic::write_cache_bytes_atomically(&target, bytes),
+    }
 }
 
 pub(super) fn remove_file(path: &Path) -> atomic::Result<()> {

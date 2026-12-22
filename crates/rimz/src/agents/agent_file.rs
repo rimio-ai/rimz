@@ -246,6 +246,7 @@ mod tests {
 
     #[test]
     fn publish_migrates_young_siblings_preserving_mtime() {
+        use std::os::unix::fs::PermissionsExt as _;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         static REWRITE_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -295,6 +296,7 @@ mod tests {
         let foreign_text = "---\nname: mine\nlegacy: true\n---\nMine.\n";
 
         std::fs::write(&young, legacy).unwrap();
+        std::fs::set_permissions(&young, std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::write(&body_mentions_marker, legacy_with_body_marker).unwrap();
         std::fs::write(&already_migrated, migrated_text).unwrap();
         std::fs::write(&old, legacy).unwrap();
@@ -331,6 +333,11 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&young).unwrap(),
             "---\nname: rimz-young-000000000000\nlegacy: true\nmigrated: true\n---\nBody.\n"
+        );
+        assert_eq!(
+            std::fs::metadata(&young).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "migration must keep the file's own mode"
         );
         let young_after_mtime = std::fs::metadata(&young).unwrap().modified().unwrap();
         let mtime_drift = young_after_mtime
