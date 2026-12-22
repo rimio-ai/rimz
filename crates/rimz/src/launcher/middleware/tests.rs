@@ -6,7 +6,13 @@ use crate::config::Isolation;
 use crate::config::tiers::ModelTier;
 use crate::harness::spec::Cell;
 use crate::ids::{AgentKind, LoginName, WorkflowRunId};
-use crate::launcher::seat_resolver::SeatReadiness;
+use crate::launcher::seat_resolver::{ResolveFacts, SeatReadiness};
+
+fn no_selection() -> &'static RoomSelection {
+    static SELECTION: std::sync::LazyLock<RoomSelection> =
+        std::sync::LazyLock::new(|| Ok(crate::agents::RoomAccounts::default()));
+    &SELECTION
+}
 
 #[test]
 fn launch_origin_precedence_workflow_over_loop_over_agent_over_typed() {
@@ -369,6 +375,7 @@ fn seat_ctx_builder_populates_seats_and_updates_plans() {
             state: &state,
             workspace: &workspace,
             machine: &machine,
+            room_accounts: no_selection(),
         },
         fact_memo: Rc::new(RefCell::new(AttemptFactMemo::default())),
         context_override: None,
@@ -461,6 +468,7 @@ fn build_launch_ctx_input_skips_launch_paths_on_empty_chain() {
             state: &state,
             workspace: &workspace,
             machine: &machine,
+            room_accounts: no_selection(),
         },
         fact_memo: None,
         now,
@@ -823,6 +831,7 @@ fn ctx_machine_exposes_psi_memory_and_checkout_disk_without_fallback() {
             state: &state,
             workspace: &workspace,
             machine: &machine,
+            room_accounts: no_selection(),
         },
         project_root.clone(),
         now,
@@ -1054,6 +1063,7 @@ fn ctx_reading_reads_every_when_key_enforces_no_git_and_uses_launch_config_and_c
         state: &state,
         workspace: &workspace,
         machine: &machine,
+        room_accounts: no_selection(),
     };
     let base = SeatRequest::for_profile("claude");
     let ok_plan = |_: &SeatRequest| {
@@ -1210,6 +1220,7 @@ fn per_attempt_memo_shares_facts_across_seats_and_next_calls_and_refreshes_on_ne
         state: &state,
         workspace: &workspace,
         machine: &machine,
+        room_accounts: no_selection(),
     };
     let chain = Chain::load(&mw_dir, &["multi".to_owned()]).unwrap();
     let base = SeatRequest::for_profile("claude");
@@ -1600,7 +1611,8 @@ claude = "missing"
             const work = first.find(row => row.account === "claude@work");
             if (!work || !Object.isFrozen(work)) throw new Error("missing frozen claude@work");
             const expectedKeys = [
-                "account", "agent_states", "agents", "awake_agents", "capacity", "day_budget",
+                "account", "active", "active_error", "active_source", "agent_states", "agents",
+                "awake_agents", "capacity", "day_budget",
                 "extra_credits", "kind", "login", "month_budget", "plan", "plan_key",
                 "plan_label", "reset_credits", "spend_step", "status", "window_readings",
                 "windows"
@@ -1608,6 +1620,9 @@ claude = "missing"
             const gotKeys = Object.keys(work).sort();
             if (JSON.stringify(gotKeys) !== JSON.stringify(expectedKeys)) {
                 throw new Error("unexpected keys: " + JSON.stringify(gotKeys));
+            }
+            if (work.active || work.active_source !== null || !work.active_error.includes("missing")) {
+                throw new Error("unexpected selection: " + JSON.stringify(work));
             }
             if (work.kind !== "claude" || work.status !== "ready" || work.login !== "logged_in") {
                 throw new Error("unexpected identity/status: " + JSON.stringify(work));
@@ -1668,11 +1683,13 @@ claude = "missing"
     )
     .unwrap();
 
+    let facts = ResolveFacts::read(&runtime, &state, &project_root, &machine, now);
     let scope = LaunchFactScope {
         runtime: &runtime,
         state: &state,
         workspace: &workspace,
         machine: &machine,
+        room_accounts: &facts.room_accounts,
     };
     let base = SeatRequest::for_profile("claude");
     let ok_plan = |_: &SeatRequest| {
@@ -1796,6 +1813,302 @@ claude = "missing"
     );
 }
 
+struct AccountRoom {
+    dir: tempfile::TempDir,
+    workspace: crate::ResolvedWorkspace,
+    state: crate::StatePaths,
+    runtime: crate::RuntimePaths,
+    machine: MachineConfig,
+}
+
+struct AccountRead {
+    rows: Vec<Value>,
+    plan_account: std::result::Result<String, String>,
+}
+
+impl AccountRoom {
+    fn new(machine_use: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let project_root = std::fs::canonicalize(dir.path()).unwrap().join("repo");
+        std::fs::create_dir_all(project_root.join(".rimz")).unwrap();
+        std::fs::create_dir_all(dir.path().join("mw")).unwrap();
+        std::fs::write(
+            dir.path().join("mw/selection.js"),
+            r#"
+            export default function (req, ctx, next) {
+                for (const { account, active, active_source, active_error } of ctx.accounts) {
+                    log(JSON.stringify({ account, active, active_source, active_error }));
+                }
+                const plan = next(req);
+                log(JSON.stringify(plan.account));
+                return plan;
+            }
+            "#,
+        )
+        .unwrap();
+        let declared: String = ["claude.spare", "claude.work", "codex.team", "grok.lab"]
+            .iter()
+            .map(|account| format!("[{account}]\nhome = {:?}\n", dir.path().join(account)))
+            .collect();
+        let state = crate::StatePaths::for_project_root_under(&project_root, dir.path()).unwrap();
+        state.ensure_dirs().unwrap();
+        Self {
+            workspace: dir_workspace(&project_root),
+            runtime: crate::RuntimePaths::for_state_under(&state, dir.path()),
+            state,
+            machine: MachineConfig {
+                accounts: toml::from_str(&format!("{declared}[use]\n{machine_use}")).unwrap(),
+                ..Default::default()
+            },
+            dir,
+        }
+    }
+
+    fn pin(&self, kind: &str, name: &str) {
+        let mut record = crate::workspace::record::WorkspaceRecord::from_resolved(&self.workspace);
+        record
+            .pins
+            .insert(AgentKind::new_unchecked(kind), name.parse().unwrap());
+        crate::workspace::record::write(&self.state, &record).unwrap();
+    }
+
+    fn select_in_project(&self, kind: &str, name: &str) {
+        std::fs::write(
+            self.workspace.project_root.join(".rimz/config.toml"),
+            format!("[accounts]\n{kind} = {name:?}\n"),
+        )
+        .unwrap();
+    }
+
+    fn launch(&self, kind: &str, parent: Option<&AgentState>) -> AccountRead {
+        use crate::harness::plan::EmbeddedAdmission;
+        use crate::harness::seat::LaunchKnobs;
+        use crate::launcher::seat_resolver::{SeatContext, SupervisedSeatContext, resolve_seat};
+
+        let project_root = &self.workspace.project_root;
+        let now = jiff::Timestamp::from_second(2_000_000_000).unwrap();
+        let chain = Chain::load(&self.dir.path().join("mw"), &["selection".to_owned()]).unwrap();
+        let effective = crate::config::effective::load_with_roots(
+            &self.machine,
+            project_root,
+            &self.dir.path().join("config-home"),
+        )
+        .unwrap();
+        let facts =
+            ResolveFacts::read(&self.runtime, &self.state, project_root, &self.machine, now);
+        let origin =
+            LaunchOriginContext::resolve(Starter::Human, None, None, None, false, parent.is_some());
+        let input = build_launch_ctx_input(
+            &chain,
+            LaunchCtxParams {
+                origin: &origin,
+                caller: parent,
+                paths: LaunchCtxPaths::Settled {
+                    checkout: project_root,
+                    worktree_name: None,
+                },
+                facts: LaunchFactScope {
+                    runtime: &self.runtime,
+                    state: &self.state,
+                    workspace: &self.workspace,
+                    machine: &self.machine,
+                    room_accounts: &facts.room_accounts,
+                },
+                fact_memo: None,
+                now,
+                context_override: None,
+                exclude_launch: None,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let base = SeatRequest::for_profile(kind);
+        let mut builder = SeatCtxBuilder::new(&input, None, std::slice::from_ref(&base)).unwrap();
+        let seat_ctx = builder.seat_ctx(0, None, None, None);
+        let report = evaluate_seat(
+            &chain,
+            kind,
+            &base,
+            &seat_ctx,
+            Some(builder.facts_mut()),
+            |request| {
+                let seat = resolve_seat(
+                    request,
+                    SeatContext::Supervised(SupervisedSeatContext {
+                        prompt: "fix it",
+                        subagent: parent.is_some(),
+                        subagent_profile: false,
+                        background: false,
+                        team_seat_alone: false,
+                        call: None,
+                        knobs: &LaunchKnobs::default(),
+                        caller: parent,
+                        lane: None,
+                        parent_isolation: None,
+                        machine: &self.machine,
+                        effective: &effective,
+                        embedded: EmbeddedAdmission::None,
+                    }),
+                    &facts,
+                )?;
+                Ok(((), build_plan_fields(&seat)))
+            },
+        );
+        let mut logs: Vec<Value> = report
+            .trace
+            .unwrap()
+            .logs
+            .iter()
+            .map(|log| serde_json::from_str(&log.message).unwrap())
+            .collect();
+        AccountRead {
+            plan_account: match report.result {
+                Ok(_) => Ok(logs.pop().unwrap().as_str().unwrap().to_owned()),
+                Err(err) => Err(err.source.to_string()),
+            },
+            rows: logs,
+        }
+    }
+}
+
+impl AccountRead {
+    fn of(&self, kind: &str) -> Vec<&Value> {
+        self.rows
+            .iter()
+            .filter(|row| {
+                let key: crate::ids::LoginKey =
+                    serde_json::from_value(row["account"].clone()).unwrap();
+                key.kind.as_str() == kind
+            })
+            .collect()
+    }
+}
+
+fn selection_row(account: &str, source: Option<&str>, error: Option<&str>) -> Value {
+    json!({
+        "account": account,
+        "active": source.is_some(),
+        "active_source": source,
+        "active_error": error,
+    })
+}
+
+#[test]
+fn ctx_accounts_name_the_room_account_and_the_layer_that_chose_it() {
+    let room = AccountRoom::new("codex = \"default\"\ngrok = \"lab\"\n");
+    room.pin("claude", "work");
+    room.select_in_project("codex", "team");
+    crate::trust::grant(&room.workspace.project_root).unwrap();
+
+    for (kind, name, source) in [
+        ("claude", "work", "pinned"),
+        ("codex", "team", "project"),
+        ("grok", "lab", "machine"),
+        ("pi", "default", "provider"),
+    ] {
+        let read = room.launch(kind, None);
+        assert_eq!(read.plan_account.as_deref(), Ok(name), "{kind}");
+        let active: Vec<&Value> = read
+            .of(kind)
+            .into_iter()
+            .filter(|row| row["active"] != false)
+            .collect();
+        assert_eq!(
+            active,
+            [&selection_row(
+                &format!("{kind}@{name}"),
+                Some(source),
+                None
+            )],
+            "{kind}"
+        );
+        assert_eq!(
+            read.of("claude"),
+            [
+                &selection_row("claude@default", None, None),
+                &selection_row("claude@spare", None, None),
+                &selection_row("claude@work", Some("pinned"), None),
+            ]
+        );
+    }
+}
+
+#[test]
+fn ctx_accounts_tell_a_machine_choice_of_default_from_no_choice() {
+    for (machine_use, source) in [("claude = \"default\"\n", "machine"), ("", "provider")] {
+        let read = AccountRoom::new(machine_use).launch("claude", None);
+        assert_eq!(read.plan_account.as_deref(), Ok("default"), "{source}");
+        assert_eq!(
+            read.of("claude"),
+            [
+                &selection_row("claude@default", Some(source), None),
+                &selection_row("claude@spare", None, None),
+                &selection_row("claude@work", None, None),
+            ]
+        );
+    }
+}
+
+#[test]
+fn ctx_accounts_carry_a_refused_selection_on_every_row_of_its_kind() {
+    let undeclared = AccountRoom::new("");
+    undeclared.pin("claude", "gone");
+    let held = AccountRoom::new("");
+    held.select_in_project("claude", "work");
+    for (room, expected) in [
+        (undeclared, "gone"),
+        (held, "rimz trust grant account:claude"),
+    ] {
+        let read = room.launch("claude", None);
+        let refusal = read.plan_account.as_deref().unwrap_err();
+        assert!(refusal.contains(expected), "{refusal}");
+        assert_eq!(
+            read.of("claude"),
+            [
+                &selection_row("claude@default", None, Some(refusal)),
+                &selection_row("claude@spare", None, Some(refusal)),
+                &selection_row("claude@work", None, Some(refusal)),
+            ]
+        );
+        assert_eq!(
+            read.of("codex"),
+            [
+                &selection_row("codex@default", Some("provider"), None),
+                &selection_row("codex@team", None, None),
+            ]
+        );
+    }
+
+    let unreadable = AccountRoom::new("");
+    std::fs::write(&unreadable.state.workspace_record, "{").unwrap();
+    let read = unreadable.launch("claude", None);
+    let refusal = read.plan_account.as_deref().unwrap_err();
+    assert!(!read.of("claude").is_empty() && !read.of("codex").is_empty());
+    for row in &read.rows {
+        let account = row["account"].as_str().unwrap();
+        assert_eq!(row, &selection_row(account, None, Some(refusal)));
+    }
+}
+
+#[test]
+fn ctx_accounts_keep_the_room_pin_beside_a_subagents_inherited_account() {
+    let room = AccountRoom::new("");
+    room.pin("claude", "work");
+    let mut parent = AgentState::stub("claude", "parent", crate::agents::AgentStatus::Running);
+    parent.login = Some("spare".parse().unwrap());
+
+    let read = room.launch("claude", Some(&parent));
+    assert_eq!(read.plan_account.as_deref(), Ok("spare"));
+    assert_eq!(
+        read.of("claude"),
+        [
+            &selection_row("claude@default", None, None),
+            &selection_row("claude@spare", None, None),
+            &selection_row("claude@work", Some("pinned"), None),
+        ]
+    );
+}
+
 #[test]
 fn ctx_agents_exposes_list_json_rows_without_content_fields() {
     use std::sync::atomic::Ordering::Relaxed;
@@ -1820,6 +2133,7 @@ fn ctx_agents_exposes_list_json_rows_without_content_fields() {
         state: &state,
         workspace: &workspace,
         machine: &machine,
+        room_accounts: no_selection(),
     };
     let base = SeatRequest::for_profile("claude");
     let ok_plan = |_: &SeatRequest| {
@@ -2224,6 +2538,7 @@ fn ctx_agents_returns_null_when_snapshot_is_unreadable() {
         state: &state,
         workspace: &workspace,
         machine: &machine,
+        room_accounts: no_selection(),
     };
     let chain = Chain::load(&mw_dir, &["unreadable_agents".to_owned()]).unwrap();
     let mut reader = LaunchFactReader::new(
@@ -2676,6 +2991,7 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
                             state: &state,
                             workspace: &workspace,
                             machine: &machine,
+                            room_accounts: no_selection(),
                         },
                         fact_memo: None,
                         now,
@@ -2712,6 +3028,7 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
                         state: &state,
                         workspace: &workspace,
                         machine: &machine,
+                        room_accounts: no_selection(),
                     },
                     project_root.join("does-not-exist-yet"),
                     now,
@@ -3467,6 +3784,7 @@ fn launch_fact_reader_reads_data_sources_in_the_sandbox() {
         state: &state,
         workspace: &workspace,
         machine: &machine,
+        room_accounts: no_selection(),
     };
     let key = |name: &str, error: Option<&str>| FactKey::Data {
         name: name.to_owned(),
@@ -3641,6 +3959,7 @@ fn ctx_count_memoizes_census_per_attempt_adds_earlier_seats_and_applies_override
         state: &state,
         workspace: &workspace,
         machine: &machine,
+        room_accounts: no_selection(),
     };
     let origin = LaunchOriginContext::resolve(Starter::Human, None, None, None, false, false);
 
@@ -5097,6 +5416,7 @@ fn middleware_parses_exposed_timestamps_at_nanosecond_precision() {
                     state: &state,
                     workspace: &workspace,
                     machine: &machine,
+                    room_accounts: no_selection(),
                 },
                 fact_memo: None,
                 now: active_override
@@ -5420,6 +5740,7 @@ fn launch_fact_reader_splits_external_and_earlier_seats_for_limit_and_overrides(
         state: &state,
         workspace: &workspace,
         machine: &machine,
+        room_accounts: no_selection(),
     };
 
     let memo = Rc::new(RefCell::new(AttemptFactMemo::default()));
@@ -5596,6 +5917,7 @@ fn launch_fact_reader_memoizes_launch_starts_once_respects_ctx_now_and_adds_earl
         state: &state,
         workspace: &workspace,
         machine: &machine,
+        room_accounts: no_selection(),
     };
 
     let census_reads = Rc::new(AtomicUsize::new(0));

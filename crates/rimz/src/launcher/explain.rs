@@ -114,6 +114,7 @@ pub fn explain_layout_launch(
                 state: request.state,
                 workspace: request.workspace,
                 machine: request.machine,
+                room_accounts: &facts.room_accounts,
             },
             fact_memo: None,
             now: ctx_now,

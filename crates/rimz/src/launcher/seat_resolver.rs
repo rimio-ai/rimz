@@ -19,9 +19,11 @@ use crate::harness::seat::{LaunchKnobs, SeatRequest};
 use crate::harness::spec::{AgentCell, Cell, LayoutSpec};
 use crate::ids::{AgentKind, LaneName, LoginKey, LoginName};
 
+pub(super) type RoomSelection =
+    std::result::Result<crate::agents::RoomAccounts, Arc<crate::agents::RoomLoginErr>>;
+
 pub(super) struct ResolveFacts {
-    room_accounts:
-        std::result::Result<crate::agents::RoomAccounts, Arc<crate::agents::RoomLoginErr>>,
+    pub(super) room_accounts: RoomSelection,
     accounts_cache: std::result::Result<AccountsCache, AccountUnknownReason>,
     pub(super) availability: Arc<LaunchAvailability>,
 }

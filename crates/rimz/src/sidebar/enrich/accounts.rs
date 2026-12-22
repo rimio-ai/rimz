@@ -136,7 +136,7 @@ pub struct ReportContext<'a> {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct CachedAccountRow {
     kind: AgentKind,
-    account: LoginKey,
+    pub(crate) account: LoginKey,
     status: AccountStatus,
     login: Option<ProviderStatus>,
     plan: Option<String>,
