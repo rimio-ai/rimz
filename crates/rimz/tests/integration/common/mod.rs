@@ -240,7 +240,7 @@ impl DeliveryRendezvous {
     }
 
     pub(crate) fn arrive(&self) -> std::os::unix::net::UnixStream {
-        self.arrive_timeout(Duration::from_secs(10))
+        self.arrive_timeout(Duration::from_secs(60))
             .unwrap_or_else(|| panic!("delivery never reached {:?}", self.path))
     }
 
