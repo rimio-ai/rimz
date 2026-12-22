@@ -230,15 +230,17 @@ pub(super) fn parse_payload(payload: &Value) -> PiHookPayload {
     })
 }
 
-/// Whether an `agent_end` payload reports a dead turn: an explicit error or
-/// abort `stopReason`, or any `errorMessage` riding the last assistant
-/// message.
+/// Whether a settled verdict reports a failed turn: an explicit `error`,
+/// `aborted`, or `length` `stopReason`, or any non-empty `errorMessage` riding
+/// the last assistant message.
 pub(super) fn agent_end_errored(parsed: &PiHookPayload) -> bool {
-    matches!(parsed.stop_reason.as_deref(), Some("error" | "aborted"))
-        || parsed
-            .error_message
-            .as_deref()
-            .is_some_and(|message| !message.is_empty())
+    matches!(
+        parsed.stop_reason.as_deref(),
+        Some("error" | "aborted" | "length")
+    ) || parsed
+        .error_message
+        .as_deref()
+        .is_some_and(|message| !message.trim().is_empty())
 }
 
 #[cfg(test)]
@@ -258,6 +260,20 @@ mod tests {
         let clean = parse_payload(&json!({ "stop_reason": "stop" }));
         assert!(!agent_end_errored(&clean));
         assert!(!agent_end_errored(&parse_payload(&json!({}))));
+    }
+
+    #[test]
+    fn pi_1_9_1_length_stop_reason_is_errored() {
+        assert!(agent_end_errored(&parse_payload(
+            &json!({ "stop_reason": "length" })
+        )));
+        assert!(!agent_end_errored(&parse_payload(
+            &json!({ "stop_reason": "toolUse" })
+        )));
+        assert!(!agent_end_errored(&parse_payload(&json!({
+            "stop_reason": "stop",
+            "error_message": "   ",
+        }))));
     }
 
     #[test]

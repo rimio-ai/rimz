@@ -686,3 +686,51 @@ fn pi_1_9_1_settled_turn_error_records_and_classifies_error_message() {
         );
     }
 }
+
+#[test]
+fn pi_1_9_1_settled_length_stop_ends_turn_failed() {
+    let settled = decode(
+        "agent_settled",
+        &json!({
+            "session_id": "sess-1",
+            "stop_reason": "length",
+        }),
+    );
+    assert_eq!(
+        settled.lifecycle().map(|obs| &obs.signal),
+        Some(&LifecycleSignal::TurnEnded {
+            errored: true,
+            parked_on_background: false,
+            turn_id: None,
+        })
+    );
+    assert_eq!(settled.turn_error(), None);
+
+    let interim = decode(
+        "agent_end",
+        &json!({
+            "session_id": "sess-1",
+            "stop_reason": "length",
+        }),
+    );
+    assert!(interim.lifecycle().is_none());
+    assert_eq!(interim.turn_error(), None);
+
+    let blank_error = decode(
+        "agent_settled",
+        &json!({
+            "session_id": "sess-1",
+            "stop_reason": "stop",
+            "error_message": "   ",
+        }),
+    );
+    assert_eq!(
+        blank_error.lifecycle().map(|obs| &obs.signal),
+        Some(&LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        })
+    );
+    assert_eq!(blank_error.turn_error(), None);
+}
