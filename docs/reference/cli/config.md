@@ -60,9 +60,13 @@ $ rimz config path
 
 | Form | Prints |
 | --- | --- |
-| `rimz config get` | The whole effective config as TOML. |
+| `rimz config get` | The whole effective config as TOML, with `[models.<kind>]` rendered as aligned inline tables and trailing comment marks. |
 | `rimz config get <KEY>` | A scalar or array bare on one line; a table as TOML. |
-| `--json` | The same selection as pretty-printed JSON. |
+| `rimz config get models` | Every built-in and added model across every kind that has any, grouped under `[models.<kind>]` headers as aligned inline tables with trailing comment marks (`# yours`, `# yours: <fields>`, `# follows the newest <name>`). |
+| `rimz config get models.<kind>` | That kind's effective model lines without a `[models.<kind>]` header. |
+| `rimz config get models.<kind>.<name>` | One model's effective inline table (built-in or added), with its trailing comment mark if any. |
+| `rimz config get models.<kind>.<name>.<field>` | One effective field (`id`, `tier`, `effort`, `max-effort`) bare on one line, or `config key ... is unset` when absent. |
+| `--json` | The same selection as pretty-printed JSON, with merged model entries and no comment marks. |
 
 ```console
 $ rimz config get sidebar.focus_key
@@ -110,7 +114,7 @@ These keys always take a string: a value that parses as another TOML type is wri
 | --- | --- |
 | `theme.scheme`, and the shorthand `theme` | a bundled theme name or a path to an Alacritty TOML file |
 | `theme.glyphs.set` and the shorthand `theme.glyphs`; `theme.glyphs.<set>.<namespace>.<role>` | a glyph set name or glyph string |
-| `models.<kind>.<alias>` | the concrete model name a fresh launch pins for that alias |
+| `models.<kind>.<name>.id`, `models.<kind>.<name>.tier`, `models.<kind>.<name>.max-effort` | the provider model ID, display-only tier (`intern`, `junior`, `senior`, or `principal`), or effort ceiling for that model; see [models](../../guide/configuration.md#models) |
 | `harness.auto_compact` | `off` or a token count from `100k` through `1M` (unset by default: `272k` on native-enforced and RimZ-enforced kinds); see [auto-compaction ceiling](../../guide/configuration.md#auto-compaction-ceiling) |
 | `harness.smart_compact` | `off`, a token count (`258k`, the default), or a percentage (`70%`); fallback for [the mid-turn compaction reminder and compact-first delivery](../../guide/configuration.md#smart-compaction), overridden per role or profile |
 | `harness.flip_compact` | `off`, a token count (`180k`), or a percentage (`70%`); unset by default; see [hand-off compaction](../../guide/configuration.md#hand-off-compaction) |
@@ -159,6 +163,7 @@ These keys follow the general rule, and `set` checks their format:
 | `gc.tmp_floor_percent` | an integer from `0` to `100`; default `10` |
 | `keys.keymap` | `rimz` (default), `tmux`, `zellij`, or `vim` |
 | `keys.prefix` | a modified chord such as `Alt+p`; a terminal key alias is refused |
+| `models.<kind>.<name>`, `models.<kind>.<name>.effort` | a model entry inline table (`{ id, tier, effort, max-effort }`) or an effort level string or `false` (`true` is refused); see [models](../../guide/configuration.md#models) |
 | `middleware.launch` | an ordered TOML list of non-empty file stems containing no `/`, `\`, or NUL byte and not `.` or `..`; default `[]` |
 
 ### What set refuses
@@ -170,7 +175,7 @@ These keys follow the general rule, and `set` checks their format:
 | A retired `[resume]` redeem key (`resume.auto_redeem`, `resume.auto_redeem_min_gain`, `resume.spend_order`), for `get` and `unset` too | `` config key `KEY` is retired; set `NEW` under `[harness.auto_redeem]`, or under a provider's subtable such as `[harness.auto_redeem.codex]` `` |
 | A retired `[throttle]` check key (`throttle.check`, `throttle.check-timeout`), for `get` and `unset` too | `` config key `KEY` is retired; delete it from ~/.rimz/config.toml; `[middleware] launch` replaces it `` |
 | The retired `lsp.kill-floor-percent` key, for `get` and `unset` too | `` config key `lsp.kill-floor-percent` is retired; the watchdog now stops servers at the reserve (`reserve-percent`, `reserve-min`) `` |
-| A `tiers.display` key whose model name contains a dot, such as `tiers.display.deepseek-v4.1-flash`, for `get` and `unset` too | `` config key `KEY` splits the model name `MODEL` at its dots; write `"MODEL" = "<tier>"` under `[tiers.display]` in ~/.rimz/config.toml instead `` |
+| An unknown field under `models.<kind>.<name>` or a model name containing a dot (such as `models.opencode.deepseek-v4.1-flash.tier` or `models.opencode.deepseek-v4.1-flash`), for `get` and `unset` too | `` unknown config key `KEY`: model fields are `id`, `tier`, `effort`, and `max-effort`; a model name with a dot cannot be set by key, so write it quoted under `[models.<kind>]` in ~/.rimz/config.toml instead `` |
 | `middleware.data` and any key under it, for `unset` too, and a `middleware` table holding `data` | `` config key `KEY` belongs to a `[middleware.data.<name>]` data source; edit <path to config.toml> `` ([data sources](../middleware.md#data-sources)) |
 | `middleware` while `config.toml` declares a `[middleware.data.<name>]` row, for `unset` too | `` config key `middleware` contains `[middleware.data.<name>]` data sources; set `middleware.launch` or edit <path to config.toml> `` |
 | A whole table, such as `theme.display`, `accounts.use`, or `loop.tasks.<name>`, and any key under `keys.bind` | `` unknown config key `KEY` ``. Set one field inside the table, or edit it in the file. |
@@ -214,7 +219,7 @@ $ rimz config unset theme.selection_bg
 unset theme.selection_bg  (was "#2f3b63"; now the scheme default)
 ```
 
-A table key, such as `theme.display.highlight_steps`, clears every key under it, including those in its sub-tables, and keeps each `[table]` header and every comment. A table whose fields only validate together, a `theme.display.context_meter.<band>`, an `lsp.servers.<name>`, or an `accounts.capacity.<kind>.<plan_key>` entry, is removed whole, header included; comments above its header move to the next one. The receipt prints the old and default tables inline. The shorthands `theme` and `theme.glyphs` unset `theme.scheme` and `theme.glyphs.set`.
+A table key, such as `theme.display.highlight_steps`, clears every key under it, including those in its sub-tables, and keeps each `[table]` header and every comment. A whole-entry table, a `theme.display.context_meter.<band>`, an `lsp.servers.<name>`, an `accounts.capacity.<kind>.<plan_key>`, or a `models.<kind>.<name>` entry, is removed whole, header included (unsetting the last remaining field of a `models.<kind>.<name>` entry removes the entry whole too); comments above its header move to the next one. The receipt prints the old and default tables inline. The shorthands `theme` and `theme.glyphs` unset `theme.scheme` and `theme.glyphs.set`.
 
 It runs these steps, and stops without writing at the first one that fails:
 

@@ -828,7 +828,7 @@ junior = ["sol", "sonnet"]
 intern = ["luna", "haiku"]
 ```
 
-List order is preference. A written tier replaces that tier's whole list; `[]` empties it, and unwritten tiers retain their defaults. Entries may name any model. Claude, Codex, and Antigravity skip models with no known native family; Pi and OpenCode can try them, and an unknown model is refused at launch. Each entry may belong to only one tier; an alias, a full model ID, and a trailing `[...]` variant spelling (such as `opus[1m]`, whose native family is inferred from its base) are distinct entries. Aliases resolve at launch through [model alias pins and the account catalog](#model-aliases). Old per-family tables are refused with the replacement list syntax; effort belongs in definitions, not the table.
+List order is preference. A written tier replaces that tier's whole list; `[]` empties it, and unwritten tiers retain their defaults. Entries may name any model, including models you declare under [`[models.<kind>]`](#models) (which own their name for that provider). Claude, Codex, and Antigravity skip models with no known native family; Pi and OpenCode can try them, and an unknown model is refused at launch. Each entry may belong to only one tier; a short name, a full model ID, and a trailing `[...]` variant spelling (such as `opus[1m]`, whose native family is inferred from its base) are distinct entries. Model names resolve at launch through [your model entries and the account catalog](#models). Old per-family tables are refused with the replacement list syntax; effort belongs in definitions or `[models.<kind>]`, not the tier list.
 
 In an agent or subagent Markdown definition, replace `model:` with `tier:`. On Claude or Codex, an optional `harness:` prefers a family rather than pinning it:
 
@@ -846,18 +846,6 @@ Set an absolute `effort:` or omit it for the chosen model's default. Relative ef
 
 Reorder a tier with `rimz config set tiers.junior '["sonnet", "sol"]'`. Inspect the result with `rimz agents profiles` or `rimz agents explain <profile>`; an upward move is marked `fallback` in listings. Override one launch with `--tier senior`, including on a concrete definition, or run an exact model with `--model opus`; the two flags conflict. A concrete CLI model builds a definition under that model's family on demand (including kinds outside the tier table) and refuses if that family cannot build the definition; a conflicting `--harness` refuses too. Pi and OpenCode definitions keep their engine under `--model`; `--harness pi` or `--harness opencode` paired with `--model` or `--tier` also runs the requested model on that engine without switching to its native family. Pair `--harness` with `--model` or `--tier` on a fresh launch to change that engine (fresh `--harness` alone refuses, and harnesses that take no per-launch model such as `droid` and `deepseek` cannot be pinned on a fresh launch); `--tier` picks a model without switching Pi or OpenCode to another engine, and under `--harness` a tier walk stays on the pinned harness. The `[tiers]` table is machine-only (a `[tiers]` table in project `.rimz/config.toml` is ignored with a warning pointing to `~/.rimz/config.toml`), and granted repository Markdown definitions can select `tier:` to route against this machine's table.
 
-### Display-only tier placement
-
-To group a model under a tier for display without adding it to automatic `tier:` routing, set `[tiers.display]` in `~/.rimz/config.toml`:
-
-```toml
-[tiers.display]
-argon = "principal"
-"deepseek-v4.1-flash" = "junior"
-```
-
-Each key is a non-empty model spelling and each value is `intern`, `junior`, `senior`, or `principal`. `rimz config set` refuses an unknown tier name with the key path. A hand-edited unknown tier name, non-string value, or blank key makes `config.toml` unreadable, which [falls back to defaults](#when-a-file-is-broken) with a warning in room entry and the sidebar and refuses launches. Entries in `[tiers.display]` never participate in `tier:` routing, `rimz agents explain`, or fallback walks, and when a model also appears in a `[tiers]` routing row, the routing row's tier wins. Like the rest of `[tiers]`, `[tiers.display]` is per-machine config only, and a `[tiers]` table in project `.rimz/config.toml` is ignored with a warning. For a model key without dots, `rimz config set tiers.display.argon principal` writes the entry and `rimz config unset tiers.display.argon` removes it; edit `~/.rimz/config.toml` directly for a key that contains dots (such as `"deepseek-v4.1-flash" = "junior"`), because `rimz config set` splits keys on `.`. See [the model catalog internals](../internals/agents/adapter.md#the-model-catalog) for how RimZ reads `[tiers.display]` alongside built-in display tiers.
-
 ### Choosing a model tier
 
 | Model tier | Use it for |
@@ -869,24 +857,139 @@ Each key is a non-empty model spelling and each value is `intern`, `junior`, `se
 
 Prefer Claude for people and loose intent, and Codex for literal briefs. Put a reviewer on a different family from the coder whose work it reads. A Claude planner can weigh its design against a Codex designer's proposal before settling the plan.
 
-## Model aliases
+## Models
 
-Like `codex --model`, a provider model ID selects one specific model. RimZ's Codex aliases (`sol`, `astra`, `luna`, and `terra`) instead follow their model family on fresh launches. Antigravity's short names (`helium`, `hydrogen`, `neon`, `carbon`, `argon`, and `flash`) launch their fixed Gemini IDs, such as `gemini-4-hydrogen`; the Orchestrator models have none and launch by ID, such as `gemini-pro-orchestrator-neon`. When you want a stable choice across those launches, or another ID for a short name, pin the alias in your per-machine `~/.rimz/config.toml`:
+With a stock provider CLI, running a newly released model means passing its full provider ID on every launch. In RimZ, declare that model once under `[models.<kind>]` in your per-machine `~/.rimz/config.toml`: one entry gives it a short name, maps it to its provider ID, sets its default effort and effort ceiling, and places it in a display tier, without waiting for a RimZ release. The same tables let you adjust any built-in model.
+
+### Declare a new model
+
+When your provider ships a new model, add one entry under `[models.<kind>]` in `~/.rimz/config.toml`:
 
 ```toml
+[models.antigravity]
+xenon = { id = "gemini-xenon", effort = "high" }
+```
+
+Or write the same entry from the shell:
+
+```console
+$ rimz config set models.antigravity.xenon '{ id = "gemini-xenon", effort = "high" }'
+set models.antigravity.xenon = { id = "gemini-xenon", effort = "high" }  (was unset)
+```
+
+Once `xenon` is declared under `[models.antigravity]`, RimZ treats it like a built-in Antigravity model across three places:
+
+- In a Markdown definition (`~/.rimz/agents/xenon-rev.md`), write `model: xenon` with no `harness:` line. RimZ infers `antigravity` from `[models.antigravity]`, defaults effort to `high`, and passes `--model gemini-xenon` to `agy` at launch.
+
+```yaml
+---
+description: Review a diff with Xenon.
+model: xenon
+---
+
+Check this change for regressions.
+```
+
+- To run an existing definition on Xenon for one launch, pass `--model xenon` (for example `rimz agents reviewer --model xenon`). RimZ rebuilds it onto Antigravity with `xenon`'s provider ID, and with its default effort when neither the definition nor its harness base sets one. A bare `rimz agents antigravity --model xenon` passes the ID and leaves effort to `agy`, as it does for a built-in model.
+- In `[tiers]`, list `xenon` beside built-ins so `tier: junior` definitions try `xenon` on Antigravity first and fall back to `sol` on Codex:
+
+```console
+$ rimz config set tiers.junior '["xenon", "sol"]'
+set tiers.junior = ["xenon", "sol"]  (was ["sol", "sonnet"], the default)
+```
+
+To remove the model later, unset the whole entry:
+
+```console
+$ rimz config unset models.antigravity.xenon
+unset models.antigravity.xenon  (was { id = "gemini-xenon", effort = "high" }; no default)
+```
+
+### Adjust a built-in
+
+To change one property of a built-in model, write only the field you want to override; every field you leave out keeps RimZ's built-in value, except that an `id` naming another model RimZ knows brings that model's default effort and ceiling. For example, place Antigravity's `argon` under `principal` in the palette, or pin Codex's `sol` to a specific release ID:
+
+```toml
+[models.antigravity]
+argon = { tier = "principal" }
+
 [models.codex]
-sol = "gpt-6.1-sol"
+sol = { id = "gpt-6.1-sol" }
 ```
 
-Or write the same setting with:
+Or set each field directly:
 
-```sh
-rimz config set models.codex.sol gpt-6.1-sol
+```console
+$ rimz config set models.antigravity.argon.tier principal
+set models.antigravity.argon.tier = "principal"  (was "senior", the default)
+$ rimz config set models.codex.sol.id gpt-6.1-sol
+set models.codex.sol.id = "gpt-6.1-sol"  (was unset)
 ```
 
-The pin wins over the account's model catalog and is never automatically followed to a newer model. Remove the `sol` entry from `[models.codex]` to follow the family again. A RimZ-recorded launch resolves its requested alias again on restart, resume, or fork, so a changed pin applies. Legacy sessions without a launch record may keep their observed model; use `--model` to override it. Pi and OpenCode instead keep their native session's model on plain resume or restart; Pi also does so on fork.
+Unset a single field to return it to RimZ's default (when that was the only field set on the entry, RimZ removes the entry from `config.toml` too), or unset the model name to clear every override on it:
 
-Each `[models.<kind>]` table maps any alias name to a non-empty provider model ID. The key is the kind's own name: `[models.antigravity]` works, and `[models.agy]` is refused. Other providers work too, for example `[models.claude]` with `opus = "chosen-model-id"`. A custom alias in a Markdown definition needs an explicit `harness:` when RimZ cannot infer the provider from a built-in alias. This table belongs only in machine config; a `[models]` table in project `.rimz/config.toml` is ignored with a warning pointing to `~/.rimz/config.toml`.
+```console
+$ rimz config unset models.codex.sol.id
+unset models.codex.sol.id  (was "gpt-6.1-sol"; no default)
+$ rimz config unset models.antigravity.argon.tier
+unset models.antigravity.argon.tier  (was "principal"; default "senior")
+```
+
+### See every model and copy a line
+
+`rimz config get models` prints every built-in and added model across every kind that has any, formatted as valid `[models.<kind>]` TOML you can copy straight into `~/.rimz/config.toml` and edit. Narrow the listing to one kind (`rimz config get models.antigravity`), one model (`rimz config get models.codex.sol`), or one field (`rimz config get models.codex.sol.tier`), or pass `--json` for the same merged entries without comments.
+
+With `xenon` added and `argon` moved to `principal`:
+
+```console
+$ rimz config get models.antigravity
+helium                        = { id = "gemini-helium", tier = "junior", effort = "high", max-effort = "xhigh" }
+hydrogen                      = { id = "gemini-4-hydrogen", tier = "junior", effort = "high", max-effort = "xhigh" }
+neon                          = { id = "gemini-4-neon", tier = "senior", effort = "high", max-effort = "xhigh" }
+carbon                        = { id = "gemini-4-carbon", tier = "senior", effort = "high", max-effort = "high" }
+argon                         = { id = "gemini-4-argon", tier = "principal", effort = "high", max-effort = "high" }  # yours: tier
+flash                         = { id = "gemini-3.8-flash", tier = "intern", effort = "high", max-effort = "high" }
+gemini-pro-orchestrator-neon  = { effort = false }
+gemini-pro-orchestrator       = { effort = false }
+gemini-pro-orchestrator-argon = { effort = false }
+xenon                         = { id = "gemini-xenon", effort = "high" }  # yours
+```
+
+Inspecting a single Codex built-in before and after pinning its `id`:
+
+```console
+$ rimz config get models.codex.sol
+sol = { tier = "junior", effort = "xhigh" }  # follows the newest sol
+$ rimz config set models.codex.sol.id gpt-6.1-sol
+set models.codex.sol.id = "gpt-6.1-sol"  (was unset)
+$ rimz config get models.codex.sol
+sol = { id = "gpt-6.1-sol", tier = "junior", effort = "xhigh" }  # yours: id
+```
+
+Trailing comments tell you where each line came from: `# yours` marks a model you added, `# yours: <fields>` lists the fields you overrode on a built-in, and `# follows the newest <name>` marks a Codex built-in with no pinned `id`. Pasting any line (comment included) into `~/.rimz/config.toml` under its `[models.<kind>]` header loads cleanly.
+
+### Rules worth knowing
+
+| Field | What it sets | What leaving it out keeps |
+| --- | --- | --- |
+| `id` | Provider model ID passed to the CLI at launch. A trailing `[...]` qualifier on the name carries over (`xenon[1m]`), unless the ID already ends with it. Cannot be a name that has its own `id`, or a built-in short name that stands for an ID (such as `sol` or `argon`). | On a built-in, RimZ's built-in ID (or automatic family tracking for Codex built-ins). On an added model, the entry name itself. |
+| `tier` | Display-only tier group (`intern`, `junior`, `senior`, or `principal`) for the palette and `rimz config get models`. | The `[tiers]` routing tier when listed, else the built-in display tier (for an added model, that of the built-in its `id` names), else untiered. |
+| `effort` | Default reasoning effort when a definition and harness base leave `effort` unset, or `false` when the model takes no effort. A level above the model's built-in ceiling runs at that ceiling. | The default of the built-in `id` names, else of the built-in with this name, then the kind's default effort (capped by the model's ceiling), or none on kinds without a kind-wide default (such as Antigravity outside its built-in roster). |
+| `max-effort` | Highest effort level the model accepts. `effort: max` lowers to this ceiling with a launch warning, and a `--model` or `--tier` switch clamps an inherited profile effort above it (an explicit `--effort` is not clamped). | The ceiling of the model `id` names, else of the built-in with this name, else the kind's own effort levels uncapped. |
+
+Set `effort = false` on a model that rejects `--effort` on an effort-capable kind (as Antigravity's Orchestrator IDs do by default). At launch, any written effort (`max` included) warns and launches without an effort flag. Combining `effort = false` with `max-effort`, or writing an `effort` level above `max-effort` in the same entry, is refused, and setting `max-effort` on a built-in that takes no effort by default, or on a variant of a model set to `effort = false`, requires setting `effort` to a level as well. Under a kind that takes no effort (such as Amp, Kimi, or Droid), an `effort` level or `max-effort` is refused too.
+
+An entry for one `[...]` variant changes only the fields it writes. `"opus[1m]" = { tier = "principal" }` keeps the `id`, `effort`, and `max-effort` that `opus` has, and a variant's `effort` above the `max-effort` it inherits runs at that ceiling.
+
+A launch that names a built-in by its ID (`gemini-4-argon` for `argon`) uses the built-in's entry too, unless that entry's `id` points somewhere else.
+
+`tier` only groups models for display and never adds a model to automatic `tier:` routing, `rimz agents explain`, or fallback walks; `[tiers]` lists control routing. Setting a `tier` under `[models.<kind>]` that disagrees with the `[tiers]` row holding that model's name is refused when config loads.
+
+Codex's built-in names (`astra`, `sol`, `luna`, and `terra`) follow the newest eligible model in that family from your account's catalog on fresh launches whenever `id` is left out. Setting `id` pins that name over the account catalog and stops automatic upgrades until you unset it. A RimZ-recorded launch resolves its requested name again on restart, resume, or fork so a changed `id` applies; legacy sessions without a launch record may keep their observed model (use `--model` to override). Pi and OpenCode instead keep their native session's model on plain resume or restart, and Pi does so on fork too.
+
+Table headers use the kind's own name: `[models.antigravity]` works and `[models.agy]` is refused. `inherit` and the four tier names are refused as model names. Declaring a name under two single-provider kinds, placing a name another single-provider kind owns under a different single-provider kind, or keying a built-in by its fixed ID instead of its short name is refused. A name and its `[...]` variants belong to one provider, so `"zeon[x]"` claims `zeon` for it too. Pi and OpenCode accept any model name: an entry under `[models.pi]` or `[models.opencode]` for a name owned by another provider applies only on that engine without changing the name's native owner, a new name declared under only one of `pi` or `opencode` implies that engine without `harness:`, and a new name declared under both implies neither and requires `harness:` in a definition. For a model name containing dots (such as `"deepseek-v4.1-flash" = { tier = "junior" }` under `[models.opencode]`), edit `~/.rimz/config.toml` directly because `rimz config set` splits keys on `.`.
+
+`[models]` belongs only in per-machine `~/.rimz/config.toml`; a `[models]` table in project `.rimz/config.toml` is ignored with a warning pointing to `~/.rimz/config.toml`. If a later RimZ release ships a built-in with the same name as your entry, the fields you wrote keep winning and any fields you left out pick up the built-in's defaults. Because `[models]` stays on your machine, a shared repository or pack Markdown definition using a personal model name fails to load on machines without that entry when it omits `harness:` (`model '<name>' names no runtime`), or passes the unknown name straight to the provider when it sets `harness:`; use `tier:` or a built-in name in shared definitions.
 
 ## Agent definitions and launch preferences
 
