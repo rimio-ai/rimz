@@ -2025,6 +2025,28 @@ fn account_probe_uses_login_env_database_and_ignores_ambient() {
 }
 
 #[test]
+fn oauth_account_key_hashes_the_refresh_token_under_the_opencode_domain() {
+    let homes = crate::agents::testkit::AccountHomes::new("RIMZ_OPENCODE_DATA_DIR");
+    crate::testkit::opencode::OpenCodeDb::new(&homes.named.join("opencode.db"), false, true)
+        .credential(
+            "pinned",
+            "anthropic",
+            Some(true),
+            (100, 100),
+            r#"{"type":"oauth","access":"a","refresh":"pin-refresh","expires":4102444800000}"#,
+        );
+    let crate::agents::account::AccountProbe::Found(account) =
+        OpencodeAdapter.probe_account(&homes.named_env)
+    else {
+        panic!("one OAuth credential must select an account");
+    };
+    assert_eq!(
+        account.credentials["anthropic"].account_key.as_deref(),
+        Some("07a60686a0a5f56ba403af00cfe779e66397985d0d4455b50fded828166ff763")
+    );
+}
+
+#[test]
 fn usage_probe_uses_login_env_database_and_go_url_override() {
     use crate::agents::AccountUsageProbe;
     use crate::agents::credits::http_replay::{CapturedHttp, enter};

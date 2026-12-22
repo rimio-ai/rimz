@@ -1541,6 +1541,51 @@ fn join_keeps_paired_antigravity_call_rejects_provider_figure_and_withholds_reti
 }
 
 #[test]
+fn attach_context_retires_unpaired_sidecar_call_while_keeping_its_scalar_reading() {
+    use crate::agents::context::reading::{CallSplit, RetiredReading};
+
+    let t = Timestamp::from_second(2_000).unwrap();
+    let retired_call = CallSplit::new(Some(2_000), Some(0), Some(8_000), Some(50)).unwrap();
+    let mut sidecar = AgentContext::new("claude", t);
+    sidecar.tokens = Some(
+        serde_json::from_value(serde_json::json!({
+            "current_context_tokens": 10_000,
+            "current_usage": retired_call.to_current_usage(),
+        }))
+        .unwrap(),
+    );
+
+    let mut agent = AgentState::stub("claude", "c-unpaired-ret", AgentStatus::Idle);
+    agent.retired_reading = RetiredReadings::from_one(RetiredReading {
+        occupancy_tokens: Some(99_000),
+        occupancy_pct: None,
+        call: Some(retired_call.to_current_usage()),
+    });
+    agent.context = Some(sidecar.clone());
+    let (projected_ctx, _) = agent.projected_context_and_usage();
+    let projected_wire = serde_json::to_value(
+        projected_ctx
+            .as_ref()
+            .and_then(|ctx| ctx.tokens.as_ref())
+            .expect("projected sidecar tokens"),
+    )
+    .unwrap();
+    assert_eq!(projected_wire["current_context_tokens"], 10_000);
+    assert_eq!(projected_wire.get("current_usage"), None);
+
+    agent.attach_context(Some(sidecar));
+    let stored = agent
+        .context
+        .as_ref()
+        .and_then(|ctx| ctx.tokens.as_ref())
+        .expect("attached sidecar tokens");
+    assert_eq!(stored.reading_tokens(), Some(10_000));
+    let stored_wire = serde_json::to_value(stored).unwrap();
+    assert_eq!(stored_wire["current_context_tokens"], 10_000);
+    assert_eq!(stored_wire.get("current_usage"), None);
+}
+
+#[test]
 fn activity_description_prefers_rich_context_then_fallbacks() {
     let mut agent = test_agent(AgentStatus::Running, 1_000);
     agent.prompt = Some("latest prompt".to_owned());
