@@ -381,5 +381,48 @@ mod tests {
             .collect();
         unable.sort_unstable();
         assert_eq!(unable, Vec::<&str>::new());
+
+        let start_only_manifest = r#"protocol = 1
+kind = "startonlybot"
+display-name = "Start Only Bot"
+process-names = ["startonlybot"]
+emits = ["session_start", "turn_start"]
+setup-doc = "README.md"
+"#;
+        let end_only_manifest = r#"protocol = 1
+kind = "endonlybot"
+display-name = "End Only Bot"
+process-names = ["endonlybot"]
+emits = ["session_start", "turn_end"]
+setup-doc = "README.md"
+"#;
+        let _plugins = crate::agents::registry::overlay_test_plugins(&[
+            (
+                "testbot",
+                crate::agents::registry::TEST_FULL_PLUGIN_MANIFEST,
+            ),
+            (
+                "minimalbot",
+                crate::agents::registry::TEST_MINIMAL_PLUGIN_MANIFEST,
+            ),
+            ("startonlybot", start_only_manifest),
+            ("endonlybot", end_only_manifest),
+        ]);
+        let plugin_actual: Vec<_> = ["endonlybot", "minimalbot", "startonlybot", "testbot"]
+            .into_iter()
+            .map(|kind| {
+                let definition = crate::agents::find_definition(kind).expect("overlaid plugin");
+                (kind, peer_can_report(definition))
+            })
+            .collect();
+        assert_eq!(
+            plugin_actual,
+            [
+                ("endonlybot", false),
+                ("minimalbot", false),
+                ("startonlybot", false),
+                ("testbot", true),
+            ]
+        );
     }
 }

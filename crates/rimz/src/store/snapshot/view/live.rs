@@ -1070,8 +1070,59 @@ mod tests {
         assert_eq!(non_native, ["antigravity", "hermes", "kiro"]);
         assert!(!kind_owns_native_lifecycle("unregistered-plugin"));
 
-        let _plugins = crate::agents::registry::overlay_standard_test_plugins();
-        assert!(kind_owns_native_lifecycle("testbot"));
-        assert!(!kind_owns_native_lifecycle("minimalbot"));
+        let no_ask_manifest = r#"protocol = 1
+kind = "noaskbot"
+display-name = "No Ask Bot"
+process-names = ["noaskbot"]
+emits = ["session_start", "turn_start", "turn_end"]
+setup-doc = "README.md"
+"#;
+        let no_start_manifest = r#"protocol = 1
+kind = "nostartbot"
+display-name = "No Start Bot"
+process-names = ["nostartbot"]
+emits = ["session_start", "turn_end", "awaiting_input"]
+setup-doc = "README.md"
+"#;
+        let no_end_manifest = r#"protocol = 1
+kind = "noendbot"
+display-name = "No End Bot"
+process-names = ["noendbot"]
+emits = ["session_start", "turn_start", "awaiting_input"]
+setup-doc = "README.md"
+"#;
+        let _plugins = crate::agents::registry::overlay_test_plugins(&[
+            (
+                "testbot",
+                crate::agents::registry::TEST_FULL_PLUGIN_MANIFEST,
+            ),
+            (
+                "minimalbot",
+                crate::agents::registry::TEST_MINIMAL_PLUGIN_MANIFEST,
+            ),
+            ("noaskbot", no_ask_manifest),
+            ("nostartbot", no_start_manifest),
+            ("noendbot", no_end_manifest),
+        ]);
+        let plugin_actual: Vec<_> = [
+            "minimalbot",
+            "noaskbot",
+            "noendbot",
+            "nostartbot",
+            "testbot",
+        ]
+        .into_iter()
+        .map(|kind| (kind, kind_owns_native_lifecycle(kind)))
+        .collect();
+        assert_eq!(
+            plugin_actual,
+            [
+                ("minimalbot", false),
+                ("noaskbot", false),
+                ("noendbot", false),
+                ("nostartbot", false),
+                ("testbot", true),
+            ]
+        );
     }
 }

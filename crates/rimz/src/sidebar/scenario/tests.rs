@@ -632,6 +632,308 @@ fn scenario_cost_reachability_pins_every_builtin_and_plugins() {
     );
 }
 
+#[track_caller]
+fn check_scenario_reachability(kind: &str, clause: &str, expected_error: &str) -> bool {
+    let script = format!("agent @a {kind}\n0s @a {clause}");
+    match Scenario::parse("test", &script) {
+        Ok(_) => true,
+        Err(err) => {
+            assert_eq!(err.to_string(), expected_error, "{kind}: {clause}");
+            false
+        }
+    }
+}
+
+#[test]
+fn scenario_spawns_reachability_pins_every_builtin_and_plugins() {
+    let builtins: Vec<_> = crate::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let mut actual: Vec<_> = builtins
+        .iter()
+        .map(|definition| {
+            let kind = definition.spec().kind;
+            let expected = format!("line 2, column 7: spawns is not reachable for kind {kind}");
+            (
+                kind,
+                check_scenario_reachability(kind, "spawns @child claude", &expected),
+            )
+        })
+        .collect();
+    actual.sort_unstable_by_key(|(kind, _)| *kind);
+    assert_eq!(
+        actual,
+        [
+            ("amp", false),
+            ("antigravity", true),
+            ("claude", true),
+            ("codex", true),
+            ("copilot", true),
+            ("deepseek", true),
+            ("droid", false),
+            ("grok", true),
+            ("hermes", true),
+            ("kimi", true),
+            ("kiro", false),
+            ("minimax", false),
+            ("muse", false),
+            ("omp", false),
+            ("opencode", true),
+            ("pi", true),
+            ("qoder", true),
+            ("qwen", true),
+        ]
+    );
+
+    let cap_only_manifest = r#"protocol = 1
+kind = "subcaponly"
+display-name = "Sub Cap Only"
+process-names = ["subcaponly"]
+emits = ["session_start"]
+setup-doc = "README.md"
+[capabilities]
+subagents = true
+"#;
+    let events_only_manifest = r#"protocol = 1
+kind = "subeventsonly"
+display-name = "Sub Events Only"
+process-names = ["subeventsonly"]
+emits = ["session_start", "subagent_start", "subagent_end"]
+setup-doc = "README.md"
+"#;
+    let start_only_manifest = r#"protocol = 1
+kind = "substartonly"
+display-name = "Sub Start Only"
+process-names = ["substartonly"]
+emits = ["session_start", "subagent_start"]
+setup-doc = "README.md"
+[capabilities]
+subagents = true
+"#;
+    let end_only_manifest = r#"protocol = 1
+kind = "subendonly"
+display-name = "Sub End Only"
+process-names = ["subendonly"]
+emits = ["session_start", "subagent_end"]
+setup-doc = "README.md"
+[capabilities]
+subagents = true
+"#;
+    let _plugins = crate::agents::registry::overlay_test_plugins(&[
+        (
+            "testbot",
+            crate::agents::registry::TEST_FULL_PLUGIN_MANIFEST,
+        ),
+        (
+            "minimalbot",
+            crate::agents::registry::TEST_MINIMAL_PLUGIN_MANIFEST,
+        ),
+        ("subcaponly", cap_only_manifest),
+        ("subeventsonly", events_only_manifest),
+        ("substartonly", start_only_manifest),
+        ("subendonly", end_only_manifest),
+    ]);
+    let plugin_actual: Vec<_> = [
+        "minimalbot",
+        "subcaponly",
+        "subendonly",
+        "subeventsonly",
+        "substartonly",
+        "testbot",
+    ]
+    .into_iter()
+    .map(|kind| {
+        let expected = format!("line 2, column 7: spawns is not reachable for kind {kind}");
+        (
+            kind,
+            check_scenario_reachability(kind, "spawns @child claude", &expected),
+        )
+    })
+    .collect();
+    assert_eq!(
+        plugin_actual,
+        [
+            ("minimalbot", false),
+            ("subcaponly", false),
+            ("subendonly", false),
+            ("subeventsonly", false),
+            ("substartonly", false),
+            ("testbot", true),
+        ]
+    );
+}
+
+#[test]
+fn scenario_asks_reachability_pins_every_builtin_and_plugins() {
+    let builtins: Vec<_> = crate::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let mut actual: Vec<_> = builtins
+        .iter()
+        .map(|definition| {
+            let kind = definition.spec().kind;
+            let expected = format!("line 2, column 7: asks is not reachable for kind {kind}");
+            (
+                kind,
+                check_scenario_reachability(kind, "asks \"ship it?\"", &expected),
+            )
+        })
+        .collect();
+    actual.sort_unstable_by_key(|(kind, _)| *kind);
+    assert_eq!(
+        actual,
+        [
+            ("amp", false),
+            ("antigravity", true),
+            ("claude", true),
+            ("codex", true),
+            ("copilot", true),
+            ("deepseek", true),
+            ("droid", true),
+            ("grok", true),
+            ("hermes", true),
+            ("kimi", true),
+            ("kiro", true),
+            ("minimax", false),
+            ("muse", false),
+            ("omp", true),
+            ("opencode", true),
+            ("pi", true),
+            ("qoder", true),
+            ("qwen", true),
+        ]
+    );
+
+    let cap_only_manifest = r#"protocol = 1
+kind = "askcaponly"
+display-name = "Ask Cap Only"
+process-names = ["askcaponly"]
+emits = ["session_start"]
+setup-doc = "README.md"
+[capabilities]
+native-ask-ui = true
+"#;
+    let event_only_manifest = r#"protocol = 1
+kind = "askeventonly"
+display-name = "Ask Event Only"
+process-names = ["askeventonly"]
+emits = ["session_start", "awaiting_input"]
+setup-doc = "README.md"
+"#;
+    let _plugins = crate::agents::registry::overlay_test_plugins(&[
+        (
+            "testbot",
+            crate::agents::registry::TEST_FULL_PLUGIN_MANIFEST,
+        ),
+        (
+            "minimalbot",
+            crate::agents::registry::TEST_MINIMAL_PLUGIN_MANIFEST,
+        ),
+        ("askcaponly", cap_only_manifest),
+        ("askeventonly", event_only_manifest),
+    ]);
+    let plugin_actual: Vec<_> = ["askcaponly", "askeventonly", "minimalbot", "testbot"]
+        .into_iter()
+        .map(|kind| {
+            let expected = format!("line 2, column 7: asks is not reachable for kind {kind}");
+            (
+                kind,
+                check_scenario_reachability(kind, "asks \"ship it?\"", &expected),
+            )
+        })
+        .collect();
+    assert_eq!(
+        plugin_actual,
+        [
+            ("askcaponly", false),
+            ("askeventonly", false),
+            ("minimalbot", false),
+            ("testbot", true),
+        ]
+    );
+}
+
+#[test]
+fn scenario_model_reachability_pins_every_builtin_and_plugins() {
+    let builtins: Vec<_> = crate::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let mut actual: Vec<_> = builtins
+        .iter()
+        .map(|definition| {
+            let kind = definition.spec().kind;
+            let expected = format!("line 2, column 11: model is not reachable for kind {kind}");
+            (
+                kind,
+                check_scenario_reachability(kind, "set model test-model", &expected),
+            )
+        })
+        .collect();
+    actual.sort_unstable_by_key(|(kind, _)| *kind);
+    assert_eq!(
+        actual,
+        [
+            ("amp", false),
+            ("antigravity", true),
+            ("claude", true),
+            ("codex", true),
+            ("copilot", true),
+            ("deepseek", true),
+            ("droid", true),
+            ("grok", true),
+            ("hermes", true),
+            ("kimi", false),
+            ("kiro", true),
+            ("minimax", true),
+            ("muse", false),
+            ("omp", true),
+            ("opencode", true),
+            ("pi", true),
+            ("qoder", false),
+            ("qwen", true),
+        ]
+    );
+
+    let context_cap_manifest = r#"protocol = 1
+kind = "contextcaponly"
+display-name = "Context Cap Only"
+process-names = ["contextcaponly"]
+emits = ["session_start"]
+setup-doc = "README.md"
+[capabilities]
+context-usage = true
+"#;
+    let _plugins = crate::agents::registry::overlay_test_plugins(&[
+        (
+            "testbot",
+            crate::agents::registry::TEST_FULL_PLUGIN_MANIFEST,
+        ),
+        (
+            "minimalbot",
+            crate::agents::registry::TEST_MINIMAL_PLUGIN_MANIFEST,
+        ),
+        ("contextcaponly", context_cap_manifest),
+    ]);
+    let plugin_actual: Vec<_> = ["contextcaponly", "minimalbot", "testbot"]
+        .into_iter()
+        .map(|kind| {
+            let expected = format!("line 2, column 11: model is not reachable for kind {kind}");
+            (
+                kind,
+                check_scenario_reachability(kind, "set model test-model", &expected),
+            )
+        })
+        .collect();
+    assert_eq!(
+        plugin_actual,
+        [
+            ("contextcaponly", false),
+            ("minimalbot", false),
+            ("testbot", true),
+        ]
+    );
+}
+
 #[test]
 fn set_call_keeps_derived_window_and_provider_divergence_coherent() {
     use crate::agents::context::reading::{CallSplit, ContextFill, ContextReading, ReadingBody};

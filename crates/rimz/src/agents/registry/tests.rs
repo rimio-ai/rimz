@@ -152,6 +152,16 @@ fn auto_compact_enforcer_pins_every_builtin() {
         })
         .collect();
     assert_eq!(actual, expected);
+
+    let _plugins = overlay_standard_test_plugins();
+    let plugin_actual: Vec<_> = ["testbot", "minimalbot"]
+        .into_iter()
+        .map(|kind| {
+            let adapter = find_definition(kind).expect("overlaid test plugin");
+            (kind, auto_compact_enforcer(adapter))
+        })
+        .collect();
+    assert_eq!(plugin_actual, [("testbot", None), ("minimalbot", None)]);
 }
 
 fn pi_with_deliver(deliver: Option<DeliverRecipes>) -> AgentDefinition {
@@ -746,6 +756,102 @@ fn soft_compact_participation_pins_every_builtin_skip_and_reason() {
             ("qoder", "no live context reading".into()),
         ],
         "the mid-turn reminder rides the hook-context reply"
+    );
+
+    let no_compaction_manifest = r#"protocol = 1
+kind = "nocompactbot"
+display-name = "No Compact Bot"
+process-names = ["nocompactbot"]
+emits = ["session_start", "turn_start", "context", "compaction_end"]
+setup-doc = "README.md"
+[launch]
+bin = "nocompactbot"
+compact-command = "/compact"
+"#;
+    let no_context_manifest = r#"protocol = 1
+kind = "nocontextbot"
+display-name = "No Context Bot"
+process-names = ["nocontextbot"]
+emits = ["session_start", "turn_start", "compaction_start", "compaction_end"]
+setup-doc = "README.md"
+[launch]
+bin = "nocontextbot"
+compact-command = "/compact"
+"#;
+    let no_turn_manifest = r#"protocol = 1
+kind = "noturnbot"
+display-name = "No Turn Bot"
+process-names = ["noturnbot"]
+emits = ["session_start", "context", "compaction_start", "compaction_end"]
+setup-doc = "README.md"
+[launch]
+bin = "noturnbot"
+compact-command = "/compact"
+"#;
+    let cap_context_manifest = r#"protocol = 1
+kind = "capcontextbot"
+display-name = "Cap Context Bot"
+process-names = ["capcontextbot"]
+emits = ["session_start", "turn_start", "compaction_start", "compaction_end"]
+setup-doc = "README.md"
+[capabilities]
+context-usage = true
+[launch]
+bin = "capcontextbot"
+compact-command = "/compact"
+"#;
+    let _plugins = overlay_test_plugins(&[
+        ("testbot", TEST_FULL_PLUGIN_MANIFEST),
+        ("minimalbot", TEST_MINIMAL_PLUGIN_MANIFEST),
+        ("nocompactbot", no_compaction_manifest),
+        ("nocontextbot", no_context_manifest),
+        ("noturnbot", no_turn_manifest),
+        ("capcontextbot", cap_context_manifest),
+    ]);
+    let plugin_actual: Vec<_> = [
+        "capcontextbot",
+        "minimalbot",
+        "nocompactbot",
+        "nocontextbot",
+        "noturnbot",
+        "testbot",
+    ]
+    .into_iter()
+    .map(|kind| {
+        let definition = find_definition(kind).expect("overlaid test plugin");
+        (
+            kind,
+            soft_compact_skip(definition).map(|reason| reason.to_string()),
+            reminder_skip(definition).map(|reason| reason.to_string()),
+        )
+    })
+    .collect();
+    assert_eq!(
+        plugin_actual,
+        [
+            ("capcontextbot", None, Some("no hook context".into())),
+            (
+                "minimalbot",
+                Some("no compact command".into()),
+                Some("no compact command".into()),
+            ),
+            (
+                "nocompactbot",
+                Some("no compaction signal".into()),
+                Some("no compaction signal".into()),
+            ),
+            (
+                "nocontextbot",
+                Some("no live context reading".into()),
+                Some("no live context reading".into()),
+            ),
+            (
+                "noturnbot",
+                Some("no turn-start hook".into()),
+                Some("no turn-start hook".into()),
+            ),
+            ("testbot", None, Some("no hook context".into())),
+        ]
     );
 }
 

@@ -773,6 +773,10 @@ fn preflight_hooks_turn_lifecycle_pins_plugin_fixtures() {
     let start_only_plugin =
         build_adapter(start_only_manifest, minimal_plugin.plugin_dir.to_path_buf());
     let start_only = AgentDefinition::new(start_only_plugin);
+    let mut end_only_manifest = minimal_plugin.manifest.clone();
+    end_only_manifest.emits = vec!["session_start".into(), "turn_end".into()];
+    let end_only_plugin = build_adapter(end_only_manifest, minimal_plugin.plugin_dir.to_path_buf());
+    let end_only = AgentDefinition::new(end_only_plugin);
 
     let env = BTreeMap::new();
     let minimal_reason = format!(
@@ -782,6 +786,10 @@ fn preflight_hooks_turn_lifecycle_pins_plugin_fixtures() {
     let start_only_reason = format!(
         "missing turn_end in emits: declare and emit it in {}",
         start_only_plugin.plugin_dir.join("agent.toml").display()
+    );
+    let end_only_reason = format!(
+        "missing turn_start in emits: declare and emit it in {}",
+        end_only_plugin.plugin_dir.join("agent.toml").display()
     );
 
     let check =
@@ -798,6 +806,11 @@ fn preflight_hooks_turn_lifecycle_pins_plugin_fixtures() {
     assert_eq!(
         check(&minimal, TurnLifecycleNeed::Required),
         Err(minimal_reason)
+    );
+    assert_eq!(check(&end_only, TurnLifecycleNeed::None), Ok(()));
+    assert_eq!(
+        check(&end_only, TurnLifecycleNeed::Required),
+        Err(end_only_reason)
     );
     assert_eq!(check(&start_only, TurnLifecycleNeed::None), Ok(()));
     assert_eq!(
