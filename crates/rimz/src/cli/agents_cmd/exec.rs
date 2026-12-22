@@ -397,10 +397,10 @@ fn launch_and_supervise(
     for warning in &plan.warnings {
         warn(warning.to_string());
     }
-    if let Some(links) = &plan.skill_links {
-        for line in links.to_string().lines() {
-            let _ = writeln!(crate::cli::render::err(), "rimz: {line}");
-        }
+    if let Some(links) = &plan.skill_links
+        && let Some(report) = links.shadowed_report(links.shadowed())
+    {
+        let _ = writeln!(crate::cli::render::err(), "rimz: {report}");
     }
     if let Some(sandbox) = &plan.sandbox {
         for skipped in &sandbox.skipped {
@@ -408,10 +408,25 @@ fn launch_and_supervise(
         }
     }
     let skill_links = rimz::harness::launch_plan::apply(&plan)?;
-    if let Some((links, outcome)) = plan.skill_links.as_ref().zip(skill_links)
-        && let Some(report) = links.shadowed_report(&outcome.shadowed)
-    {
-        warn(report);
+    if let Some((links, outcome)) = plan.skill_links.as_ref().zip(skill_links) {
+        let root = links.root().display();
+        if outcome.linked > 0 {
+            let _ = writeln!(
+                crate::cli::render::err(),
+                "rimz: linked {} skill(s) into {root}",
+                outcome.linked
+            );
+        }
+        if !outcome.unlinked_names.is_empty() {
+            let _ = writeln!(
+                crate::cli::render::err(),
+                "rimz: unlinked {} stale skill link(s) from {root}",
+                outcome.unlinked_names.len()
+            );
+        }
+        if let Some(report) = links.shadowed_report(&outcome.shadowed) {
+            warn(report);
+        }
     }
     let entered_worktree = request
         .worktree_path

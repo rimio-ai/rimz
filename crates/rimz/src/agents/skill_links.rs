@@ -77,32 +77,6 @@ impl SkillLinkPlan {
     }
 }
 
-impl std::fmt::Display for SkillLinkPlan {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let linked = self
-            .actions
-            .iter()
-            .filter(|action| matches!(action, SkillLinkAction::Link { .. }))
-            .count();
-        let unlinked = self.actions.len() - linked;
-        let mut lines = Vec::new();
-        if linked > 0 {
-            lines.push(format!(
-                "linked {linked} skill(s) into {}",
-                self.root.display()
-            ));
-        }
-        if unlinked > 0 {
-            lines.push(format!(
-                "unlinked {unlinked} stale skill link(s) from {}",
-                self.root.display()
-            ));
-        }
-        lines.extend(self.shadowed_report(&self.shadowed));
-        write!(f, "{}", lines.join("\n"))
-    }
-}
-
 fn io_err(path: &Path, source: io::Error) -> SkillLinkErr {
     SkillLinkErr::Io {
         path: path.to_owned(),

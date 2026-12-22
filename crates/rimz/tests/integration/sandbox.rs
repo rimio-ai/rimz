@@ -6576,6 +6576,40 @@ fn host_exec_links_library_into_codex_and_claude_account_roots_once() {
 }
 
 #[test]
+fn host_exec_claims_no_skill_link_it_could_not_make() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let skill = env.agents_home().join("skills/shared");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "shared skill").unwrap();
+    let account = env.home_root.join("named-claude");
+    std::fs::create_dir_all(&account).unwrap();
+    std::os::unix::fs::symlink(env.home_root.join("gone/skills"), account.join("skills")).unwrap();
+    let shell = write_fake_login_shell(&env, "host-skills-shell", &[]);
+    let shim_dir = write_env_dump_shim(&env, "claude");
+    let request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    let output = env
+        .rimz()
+        .args(exec_args(&env, &request))
+        .env("CLAUDE_CONFIG_DIR", &account)
+        .env("SHELL", &shell)
+        .env("PATH", path_with_front(&shim_dir))
+        .env(
+            "RIMZ_TEST_AGENT_ENV_DUMP",
+            env.home_root.join("provider-env"),
+        )
+        .bounded_output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("cannot reconcile RimZ skill links"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("skill(s) into"), "{stderr}");
+}
+
+#[test]
 fn host_skill_links_explain_is_read_only_and_reports_shadowed() {
     let env = Env::new();
     let library = env.agents_home().join("skills");
