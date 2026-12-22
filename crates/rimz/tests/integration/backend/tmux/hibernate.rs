@@ -20,7 +20,7 @@ struct HibernateFixture {
     agent_bin: PathBuf,
     provider_pid_file: PathBuf,
     starts_log: PathBuf,
-    fail_once_file: PathBuf,
+    refuse_file: PathBuf,
     skip_start_hook_file: PathBuf,
     inbox_log: PathBuf,
     early_input_log: PathBuf,
@@ -34,6 +34,102 @@ impl HibernateFixture {
         let mut cmd = self.env.rimz();
         cmd.env("PATH", path_with_front(&self.agent_bin));
         cmd
+    }
+
+    fn hibernate(&self) {
+        self.rimz()
+            .args(["--mux", "tmux", "agents", "hibernate", &self.handle])
+            .assert_success_within_timeout("hibernate");
+        wait_until("the rest screen", || {
+            self.screen().contains("otter is hibernating")
+        });
+    }
+
+    fn type_bytes(&self, bytes: &[u8]) {
+        let hex: Vec<String> = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut args = vec!["send-keys", "-t", self.agent_pane.raw(), "-H"];
+        args.extend(hex.iter().map(String::as_str));
+        self.server.tmux(&args);
+    }
+
+    fn screen(&self) -> String {
+        self.server
+            .stdout(&["capture-pane", "-p", "-t", self.agent_pane.raw()])
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn wake_error(&self) -> Option<String> {
+        rimz::store::hibernate::read(self.env.store().paths())
+            .into_iter()
+            .find(|entry| {
+                entry.agent_id.as_str() == self.session_id
+                    && entry.pane_id == self.agent_pane
+                    && entry.stage() == Stage::Hibernating
+                    && entry.wrapper_pid == Some(self.wrapper_pid)
+            })?
+            .wake_error
+    }
+
+    fn assert_stays_asleep(&self, what: &str) {
+        let before = start_count(&self.starts_log);
+        thread::sleep(Duration::from_millis(1500));
+        assert_eq!(
+            start_count(&self.starts_log),
+            before,
+            "{what} woke the agent"
+        );
+        assert!(
+            rimz::store::hibernate::read(self.env.store().paths())
+                .iter()
+                .any(|entry| entry.agent_id.as_str() == self.session_id
+                    && entry.stage() == Stage::Hibernating),
+            "{what} withdrew the entry"
+        );
+    }
+
+    fn key_wakes_for_good(&self) {
+        let before = start_count(&self.starts_log);
+        self.type_bytes(b"x");
+        wait_until("the provider to resume", || {
+            start_count(&self.starts_log) > before
+                && rimz::store::hibernate::read(self.env.store().paths()).is_empty()
+                && self
+                    .server
+                    .display(self.agent_pane.raw(), "#{alternate_on}")
+                    == "0"
+        });
+        let provider = provider_pid(&self.provider_pid_file);
+        thread::sleep(Duration::from_millis(500));
+        assert_ne!(
+            rimz::proc::process_liveness(provider, None),
+            rimz::proc::ProcessLiveness::Dead
+        );
+    }
+
+    fn queue_message(&self) -> rimz::ids::MessageId {
+        let message = rimz::store::message::MessageRecord::new_for_card(
+            self.workspace.workspace_id.clone(),
+            AgentKind::new_unchecked("claude"),
+            self.session_id.clone().into(),
+            Some("otter".to_owned()),
+            "hello after wake".to_owned(),
+            rimz::store::message::DeliveryGate::Done,
+        );
+        self.env
+            .store()
+            .queue_message(&message, &self.workspace.session_name)
+            .unwrap();
+        message.message_id
+    }
+}
+
+fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ready() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(25));
     }
 }
 
@@ -50,7 +146,11 @@ struct ShimOptions {
     read_inbox: bool,
     banner: Option<&'static str>,
     start_provisional: bool,
+    own_binary: bool,
 }
+
+const REFUSAL: &str = "This session is in Code Mode, which isn't available right now: \
+                       couldn't read your organization's settings or policy";
 
 fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
     if which::which("tmux").is_err() || git_missing() {
@@ -111,7 +211,7 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
     std::fs::write(&transcript, "{\"type\":\"assistant\",\"text\":\"ok\"}\n").unwrap();
     let provider_pid_file = env.home_root.join("provider.pid");
     let starts_log = env.home_root.join("provider-starts.log");
-    let fail_once_file = env.home_root.join("fail-once");
+    let refuse_file = env.home_root.join("refuse");
     let skip_start_hook_file = env.home_root.join("skip-start-hook");
     let skipped_start_hook = env.home_root.join("skipped-start-hook");
     let inbox_log = env.home_root.join("provider-inbox.log");
@@ -248,8 +348,7 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
          esac\n\
          printf 'START|%s\\n' \"$(printf '%s ' \"$@\" | tr '\\n' ' ')\" >> \"{}\"\n\
          if [ -f \"{}\" ]; then\n\
-           rm -f \"{}\"\n\
-           printf 'login expired\\n' >&2\n\
+           cat \"{}\" >&2\n\
            exit 1\n\
          fi\n\
          printf '%s' \"$$\" > \"{}\"\n\
@@ -268,8 +367,8 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
          printf ready > \"{}\"\n\
          {main_loop}",
         starts_log.display(),
-        fail_once_file.display(),
-        fail_once_file.display(),
+        refuse_file.display(),
+        refuse_file.display(),
         provider_pid_file.display(),
         skip_start_hook_file.display(),
         skipped_start_hook.display(),
@@ -363,7 +462,15 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
     for (key, value) in opts.wrapper_env {
         command.push(format!("{key}={value}"));
     }
-    command.push(env.rimz_bin().to_string_lossy().into_owned());
+    let wrapper_bin = if opts.own_binary {
+        let own = env.home_root.join("installed/rimz");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        install_binary(&env.rimz_bin(), &own);
+        own
+    } else {
+        env.rimz_bin()
+    };
+    command.push(wrapper_bin.to_string_lossy().into_owned());
     command.extend(exec.into_iter().skip(1));
 
     // Arm the shim's existing skip-start-hook switch before spawn so start #1 stays provisional.
@@ -489,7 +596,7 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
         agent_bin,
         provider_pid_file,
         starts_log,
-        fail_once_file,
+        refuse_file,
         skip_start_hook_file,
         inbox_log,
         early_input_log,
@@ -497,6 +604,12 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
         session_id,
         handle: "@otter".into(),
     })
+}
+
+fn install_binary(from: &Path, to: &Path) {
+    if std::fs::hard_link(from, to).is_err() {
+        std::fs::copy(from, to).unwrap();
+    }
 }
 
 fn provider_pid(path: &Path) -> u32 {
@@ -850,7 +963,7 @@ fn stop_pane_close_and_restart_while_hibernating_start_no_provider() {
 }
 
 #[test]
-fn failed_resume_returns_to_hold_with_wake_error_and_retries_next_wake() {
+fn a_report_never_wakes_and_a_refused_key_wake_loses_nothing() {
     let Some(fx) = spawn_hibernate_fixture(ShimOptions {
         complete_turn: true,
         ..Default::default()
@@ -858,89 +971,139 @@ fn failed_resume_returns_to_hold_with_wake_error_and_retries_next_wake() {
         return;
     };
     let store = fx.env.store();
-    fx.rimz()
-        .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
-        .assert_success_within_timeout("hibernate before failed resume");
+    fx.hibernate();
+    let message = fx.queue_message();
+    std::fs::write(&fx.refuse_file, format!("{REFUSAL}\n")).unwrap();
 
-    // Queue a message while hibernating and arm the one-shot resume failure.
-    let msg = rimz::store::message::MessageRecord::new_for_card(
-        fx.workspace.workspace_id.clone(),
-        AgentKind::new_unchecked("claude"),
-        fx.session_id.clone().into(),
-        Some("otter".to_owned()),
-        "hello after wake".to_owned(),
-        rimz::store::message::DeliveryGate::Done,
-    );
-    let msg_id = msg.message_id.clone();
-    store
-        .queue_message(&msg, &fx.workspace.session_name)
-        .unwrap();
-    std::fs::write(&fx.fail_once_file, "1").unwrap();
+    fx.type_bytes(b"\x1b[?997;1n");
+    fx.assert_stays_asleep("a theme report");
 
-    // First wake triggers a resume that exits 1 before registering.
-    assert!(matches!(
-        rimz::harness::hibernate::wake_pane(
-            &store,
-            &fx.agent_pane,
-            rimz::harness::hibernate::WakeCause::Command,
-        )
-        .unwrap(),
-        rimz::harness::hibernate::Woken::Resuming { .. }
-    ));
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let failed_entry = loop {
-        let entries = rimz::store::hibernate::read(store.paths());
-        if let Some(entry) = entries.into_iter().find(|e| {
-            e.agent_id.as_str() == fx.session_id
-                && e.stage() == Stage::Hibernating
-                && e.wake_error.is_some()
-        }) {
-            break entry;
-        }
+    for attempt in 1..=2 {
+        fx.type_bytes(b"x");
+        let refusal = format!("Claude refused: \"{REFUSAL}\"");
+        wait_until("the refusal", || {
+            start_count(&fx.starts_log) == 1 + attempt
+                && fx.wake_error().as_deref() == Some(refusal.as_str())
+        });
+        wait_until("the words on the pane", || fx.screen().contains(&refusal));
+        let screen = fx.screen();
+        assert!(screen.contains("otter is hibernating"), "{screen}");
+        assert!(screen.contains("Press any key to try again."), "{screen}");
+        let shown = fx
+            .rimz()
+            .args(["--mux", "tmux", "agents", "show", "--json", &fx.handle])
+            .bounded_output()
+            .expect("agents show");
         assert!(
-            Instant::now() < deadline,
-            "failed resume did not return to hibernation hold with wake_error: {}",
-            fx.server
-                .stdout(&["capture-pane", "-p", "-t", fx.agent_pane.raw()])
+            String::from_utf8_lossy(&shown.stdout).contains("Code Mode"),
+            "{shown:?}"
         );
-        thread::sleep(Duration::from_millis(25));
-    };
-    assert!(failed_entry.wake_error.is_some());
-    let row = store
-        .runtime_projection(rimz::RuntimeScope::Audit)
-        .unwrap()
-        .agents
-        .into_iter()
-        .find(|a| a.agent_id.as_str() == fx.session_id)
-        .unwrap();
-    assert_eq!(row.ended_at, None, "failed resume must not end the card");
-    let pending = store.list_pending_messages().unwrap();
-    assert!(
-        pending.iter().any(|m| m.message_id == msg_id),
-        "queued message must stay queued after failed resume"
-    );
-
-    // Second wake retries and succeeds.
-    let before = start_count(&fx.starts_log);
-    assert!(matches!(
-        rimz::harness::hibernate::wake_pane(
-            &store,
-            &fx.agent_pane,
-            rimz::harness::hibernate::WakeCause::Command,
-        )
-        .unwrap(),
-        rimz::harness::hibernate::Woken::Resuming { .. }
-    ));
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while start_count(&fx.starts_log) <= before
-        || !rimz::store::hibernate::read(store.paths()).is_empty()
-    {
+        let row = store
+            .runtime_projection(rimz::RuntimeScope::Audit)
+            .unwrap()
+            .agents
+            .into_iter()
+            .find(|agent| agent.agent_id.as_str() == fx.session_id)
+            .unwrap();
+        assert_eq!(row.ended_at, None);
         assert!(
-            Instant::now() < deadline,
-            "second wake after failed resume did not succeed"
+            store
+                .list_pending_messages()
+                .unwrap()
+                .iter()
+                .any(|pending| pending.message_id == message),
+            "the queued message must survive a refused wake"
         );
-        thread::sleep(Duration::from_millis(25));
     }
+
+    std::fs::remove_file(&fx.refuse_file).unwrap();
+    fx.key_wakes_for_good();
+
+    let log = std::fs::read_to_string(store.paths().audit_path("hibernate.log.jsonl")).unwrap();
+    let wakes: Vec<serde_json::Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|record: &serde_json::Value| record["event"] == "wake")
+        .collect();
+    assert_eq!(wakes.len(), 3, "one record per wake: {log}");
+    assert!(
+        wakes
+            .iter()
+            .all(|wake| wake["trigger"] == "key" && wake["input_bytes"] == 1),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_wake_that_fails_before_the_provider_starts_returns_to_rest_in_its_pane() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
+        complete_turn: true,
+        own_binary: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    fx.hibernate();
+    let message = fx.queue_message();
+    let starts = start_count(&fx.starts_log);
+    let refused = |what: &str, reason: &str| {
+        fx.type_bytes(b"x");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let (error, screen) = (fx.wake_error(), fx.screen());
+            if error.as_ref().is_some_and(|error| error.contains(reason))
+                && screen.contains("Waking failed:")
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{what}: {error:?}\n{screen}");
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(start_count(&fx.starts_log), starts, "{what}");
+        assert!(
+            fx.env
+                .store()
+                .list_pending_messages()
+                .unwrap()
+                .iter()
+                .any(|pending| pending.message_id == message),
+            "{what}"
+        );
+    };
+
+    let transcript = fx.env.home_root.join("hibernate-transcript.jsonl");
+    let saved = std::fs::read(&transcript).unwrap();
+    std::fs::remove_file(&transcript).unwrap();
+    refused("a failed build", "no recorded conversation");
+    if cfg!(target_os = "linux") {
+        thread::sleep(Duration::from_secs(5));
+        let budget_kib = crate::common::WRAPPER_BUDGET_MIB * 1024;
+        crate::common::measure_wrapper_memory(
+            "hold after a failed build",
+            fx.wrapper_pid,
+            budget_kib,
+        )
+        .assert_within(budget_kib);
+    }
+    std::fs::write(&transcript, saved).unwrap();
+
+    let shim = fx.agent_bin.join("claude");
+    let script = std::fs::read(&shim).unwrap();
+    std::fs::write(&shim, "#!/nonexistent/interpreter\n").unwrap();
+    refused(
+        "a wrapper that cannot start its provider",
+        "could not exec provider `claude`",
+    );
+    std::fs::write(&shim, script).unwrap();
+
+    let installed = fx.env.home_root.join("installed/rimz");
+    std::fs::remove_file(&installed).unwrap();
+    std::fs::write(&installed, "not executable").unwrap();
+    refused("a failed exec", "installed/rimz");
+    std::fs::remove_file(&installed).unwrap();
+    install_binary(&fx.env.rimz_bin(), &installed);
+
+    fx.key_wakes_for_good();
 }
 
 #[test]
@@ -1362,7 +1525,7 @@ fn pane_send_to_hibernating_pane_waits_for_readiness_and_refuses_on_failure_or_t
     fx.rimz()
         .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
         .assert_success_within_timeout("hibernate before failure pane send");
-    std::fs::write(&fx.fail_once_file, "1").unwrap();
+    std::fs::write(&fx.refuse_file, "login expired\n").unwrap();
     let failed = fx
         .rimz()
         .args([
@@ -1384,8 +1547,8 @@ fn pane_send_to_hibernating_pane_waits_for_readiness_and_refuses_on_failure_or_t
     );
     let stderr = String::from_utf8_lossy(&failed.stderr);
     assert!(
-        stderr.contains("exited with code 1") || stderr.contains("not ready"),
-        "failure must explain why resumed provider was not ready: {stderr}"
+        stderr.contains("Claude refused: \"login expired\""),
+        "failure must carry the provider's words: {stderr}"
     );
     assert!(
         !std::fs::read_to_string(&fx.inbox_log)
@@ -1395,6 +1558,7 @@ fn pane_send_to_hibernating_pane_waits_for_readiness_and_refuses_on_failure_or_t
     );
 
     // 3. Resume timeout refuses with timeout reason and writes nothing before readiness.
+    std::fs::remove_file(&fx.refuse_file).unwrap();
     std::fs::write(&fx.skip_start_hook_file, "1").unwrap();
     let timed_out = fx
         .rimz()
@@ -1944,7 +2108,7 @@ fn hibernating_rest_screen_waking_block_and_single_error_block() {
     // 2. Two consecutive failed resumes each return to the alternate screen with one replacing
     // error block — errors never stack.
     for attempt in 1..=2 {
-        std::fs::write(&fx.fail_once_file, "1").unwrap();
+        std::fs::write(&fx.refuse_file, "login expired\n").unwrap();
         let before_starts = start_count(&fx.starts_log);
         assert!(matches!(
             rimz::harness::hibernate::wake_pane(
@@ -1968,7 +2132,7 @@ fn hibernating_rest_screen_waking_block_and_single_error_block() {
             let screen = fx
                 .server
                 .stdout(&["capture-pane", "-p", "-t", fx.agent_pane.raw()]);
-            if returned && alt == "1" && screen.contains("Waking failed:") {
+            if returned && alt == "1" && screen.contains("Claude refused:") {
                 break screen;
             }
             assert!(
@@ -1979,7 +2143,9 @@ fn hibernating_rest_screen_waking_block_and_single_error_block() {
             thread::sleep(Duration::from_millis(25));
         };
         assert_eq!(
-            err_screen.matches("Waking failed:").count(),
+            err_screen
+                .matches("Claude refused: \"login expired\"")
+                .count(),
             1,
             "failed wake #{attempt} must show a single replacing error block:\n{err_screen}"
         );
@@ -1993,6 +2159,8 @@ fn hibernating_rest_screen_waking_block_and_single_error_block() {
             "failed wake #{attempt} must not leak legacy stderr lines:\n{err_screen}"
         );
     }
+
+    std::fs::remove_file(&fx.refuse_file).unwrap();
 
     // 3. A successful wake leaves the alternate screen, draws the waking block on the main
     // screen, and preserves the old provider output in scrollback history.

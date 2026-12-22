@@ -309,6 +309,7 @@ rimz agents exec [hidden]
     --root <ROOT>  [action=set takes=1..=1 global]
     --supervise <SUPERVISE>  [action=set takes=1..=1 hidden]
     --tmux  [action=set-true takes=0..=0 global]
+    --wake  [action=set-true takes=0..=0 hidden]
     --worktree-path <WORKTREE_PATH>  [action=set takes=1..=1]
     --zellij  [action=set-true takes=0..=0 global]
 

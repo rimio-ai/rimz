@@ -578,6 +578,7 @@ fn park_errors_before_supervision_fail_the_run_and_end_the_provider() {
             supervise: Some(path),
             hibernate_hold: None,
             control_sock_fd: None,
+            wake: false,
         };
         let globals = GlobalFlags {
             mux: None,

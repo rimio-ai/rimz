@@ -422,10 +422,11 @@ fn layout_tiny_rest(cols: u16, rows: u16, state: &HoldState, theme: &HoldTheme) 
             });
         }
         Some(reason) => {
+            let (prefix, body) = error_prefix_and_body(reason);
             let err_spans = clip_spans(
                 &[
-                    span("! Waking failed:", Style::AlarmBold),
-                    span(format!(" {reason}"), Style::Body),
+                    span(format!("! {prefix}"), Style::AlarmBold),
+                    span(format!(" {body}"), Style::Body),
                 ],
                 max_width,
             );
@@ -720,15 +721,23 @@ fn build_error_block(
     lines
 }
 
+fn error_prefix_and_body(reason: &str) -> (&str, &str) {
+    match reason.split_once(" refused: \"") {
+        Some((actor, _)) => {
+            let (prefix, body) = reason.split_at(actor.len() + " refused:".len());
+            (prefix, body.trim_start())
+        }
+        None => ("Waking failed:", reason),
+    }
+}
+
 fn wrap_error_lines(
     reason: &str,
     max_text_width: usize,
     max_lines: usize,
 ) -> (Vec<BlockLine>, bool) {
-    let err_spans = [
-        span("Waking failed:", Style::AlarmBold),
-        span(reason, Style::Body),
-    ];
+    let (prefix, body) = error_prefix_and_body(reason);
+    let err_spans = [span(prefix, Style::AlarmBold), span(body, Style::Body)];
     let (raw_lines, cut) = wrap_styled_words(&err_spans, max_text_width, Some(max_lines));
     let block_lines = raw_lines
         .into_iter()
@@ -1021,7 +1030,7 @@ fn write_sgr(out: &mut String, style: Style, theme: &HoldTheme) -> bool {
     true
 }
 
-fn sanitize_single_line(text: &str) -> String {
+pub(super) fn sanitize_single_line(text: &str) -> String {
     let collapsed = rimz::theme::fmt::one_line(text);
     rimz::packs::one_line(&collapsed)
 }
