@@ -1,11 +1,3 @@
-//! Provider paid-usage enrichment.
-//!
-//! Rate-limit windows answer "how much included subscription budget is left".
-//! Extra credits answer "how much paid usage beyond those windows is available
-//! or has been spent". The source may be a provider account surface, a local
-//! API-key spend projection, or a future admin API, so the type keeps each
-//! figure optional and lets the renderer state only what is known.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
@@ -19,14 +11,8 @@ use crate::agents::account::{AccountUsageKey, WindowSpan};
 use crate::agents::context::{AgentRateLimits, ProviderAccountScope};
 use crate::ids::LoginKey;
 
-/// How long an extra-credits/account-usage reading stays displayable. Paid
-/// usage is a coarse monthly signal; after a day without a refresh, the
-/// dashboard drops the provider-supplied figures rather than showing stale
-/// balance as current.
 pub(crate) const CREDITS_DISPLAY_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Shared provider extra-credits cache, keyed by login and account scope.
-/// Unversioned: grows only by additive, defaulted fields because older builds rewrite it whole.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub(crate) struct CreditsCache {
     pub refreshed_at_ms: u64,
@@ -40,9 +26,6 @@ pub(crate) struct CreditsCache {
 }
 
 impl CreditsCache {
-    /// A kind-wide key reads `logins` whatever the entry's scope, so a caller
-    /// can find a sub-provider entry an older build wrote there; a sub-provider
-    /// key prefers `scoped`, then a `logins` entry recorded under that scope.
     pub(crate) fn get(&self, key: &AccountUsageKey) -> Option<&ProviderCreditsEntry> {
         if key.scope.is_kind_wide() {
             return self.logins.get(&key.login);
@@ -54,7 +37,6 @@ impl CreditsCache {
         })
     }
 
-    /// `key`'s entry as RimZ reads it current at `now`: displayable, kind-wide and not lapsed.
     pub(crate) fn current(&self, key: &LoginKey, now: Timestamp) -> Option<&ProviderCreditsEntry> {
         self.logins.get(key).filter(|entry| {
             entry_is_displayable(entry, now.as_millisecond().max(0) as u64)
@@ -63,15 +45,12 @@ impl CreditsCache {
         })
     }
 
-    /// Whether usable paid extra usage carries `key` at `now`, by its [`CreditsCache::current`]
-    /// entry. No entry carries nothing.
     pub(crate) fn paid_usage_carries(&self, key: &LoginKey, now: Timestamp) -> bool {
         self.current(key, now)
             .and_then(|entry| entry.extra_credits.as_ref())
             .is_some_and(ExtraCredits::is_usable)
     }
 
-    /// A cache holding one current `key` entry with `extra_credits`, observed at `now`.
     #[cfg(test)]
     pub(crate) fn with_extra_credits(
         key: LoginKey,
@@ -96,9 +75,6 @@ impl CreditsCache {
         }
     }
 
-    /// The entry a write goes to. Sub-provider scopes live only in `scoped`; a
-    /// sub-provider entry an older build left in `logins` moves there first when
-    /// the write is kind-wide or to that entry's own scope.
     pub(crate) fn entry_mut(&mut self, key: &AccountUsageKey) -> &mut ProviderCreditsEntry {
         if self.logins.get(&key.login).is_some_and(|entry| {
             !entry.scope.is_kind_wide() && (key.scope.is_kind_wide() || entry.scope == key.scope)
@@ -130,41 +106,20 @@ pub(crate) struct ProviderCreditsEntry {
     #[serde(default)]
     pub entitlement: Entitlement,
     pub observed_at_ms: u64,
-    /// Last OAuth account-usage attempt. Same-identity app-server/realtime
-    /// writes preserve this stamp, its published hint, its settled-auth
-    /// state, `oauth_floor_at_ms`, and `consecutive_failures`; they never
-    /// advance the OAuth cadence.
     #[serde(default)]
     pub oauth_read_at_ms: u64,
-    /// Completion time of the last direct account-usage attempt for this
-    /// owner. Retained across automatic invalidations and same-owner
-    /// credential rewrites so automatic triggers never probe faster than the
-    /// per-account request floor; cleared only by an explicit forced refresh
-    /// or a switch to a different owner.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub oauth_floor_at_ms: u64,
-    /// Published account hint under which the last direct read was claimed.
-    /// When absent (no published hint, an old cache, or an older build's write),
-    /// freshness compares the current hint with the reading's own identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_read_hint: Option<AccountUsageIdentity>,
-    /// Last OAuth attempt settled as an auth or entitlement rejection: retried on the long TTL
-    /// until the published account hint changes (subject to the automatic request floor unless
-    /// the owner changed).
     #[serde(default)]
     pub auth_settled: bool,
-    /// Consecutive non-auth direct-read failures (`Failed` / `Unsupported`)
-    /// driving retry backoff up to the failure cap. Reset on `Found`, a
-    /// settled auth/entitlement read, or an owner switch.
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub consecutive_failures: u32,
-    /// Credential-source stamp of the reading cached here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credentials_stamp: Option<u64>,
-    /// Stable local OAuth account identifier for the facts cached here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_key: Option<String>,
-    /// Raw provider plan tier from the OAuth usage response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
     pub ok: bool,
@@ -174,7 +129,6 @@ pub(crate) struct ProviderCreditsEntry {
     pub reset_credits: Option<ResetCredits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balance: Option<Vec<WalletBalance>>,
-    /// One cross-workspace direct-query lease. Old cache files omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_query_claim: Option<DirectQueryClaim>,
 }
@@ -183,14 +137,11 @@ pub(crate) struct ProviderCreditsEntry {
 pub(crate) struct DirectQueryClaim {
     pub nonce: Uuid,
     pub claimed_at_ms: u64,
-    /// Raw published account hint, before same-scope identity fallbacks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<AccountUsageIdentity>,
     pub requested_scope: ProviderAccountScope,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credentials_stamp: Option<u64>,
-    /// Cache-derived owner fallback for a probe that could not resolve its
-    /// authoritative account identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preflight_account_key: Option<String>,
 }
@@ -208,8 +159,6 @@ pub(crate) fn entry_is_displayable(entry: &ProviderCreditsEntry, now_ms: u64) ->
         && now_ms.saturating_sub(entry.observed_at_ms) <= CREDITS_DISPLAY_MAX_AGE.as_millis() as u64
 }
 
-/// `true` when direct provider account-usage fetches are disabled for this
-/// process (tests, CI, air-gapped runs).
 pub(crate) fn oauth_usage_offline() -> bool {
     #[cfg(test)]
     if http_replay::is_active() || crate::proc::replay::is_active() {
@@ -218,7 +167,6 @@ pub(crate) fn oauth_usage_offline() -> bool {
     crate::utils::env::flag_enabled("RIMZ_OAUTH_USAGE_OFFLINE")
 }
 
-/// Test-only thread-scoped HTTP capture seam for deterministic sample replay.
 #[cfg(test)]
 pub(crate) mod http_replay {
     use std::cell::RefCell;
@@ -276,15 +224,10 @@ pub(crate) mod http_replay {
     }
 }
 
-/// Why an OAuth usage HTTP probe failed, carried structured (so a status code is
-/// a Sentry facet) without the request URL's path or query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HttpErrKind {
-    /// A response with this non-200 status code.
     Status(u16),
-    /// The request never completed (DNS, connect, TLS, or timeout).
     Transport,
-    /// The response arrived but its body could not be read.
     Body,
 }
 
@@ -323,9 +266,6 @@ impl std::fmt::Debug for OAuthHttpErr {
     }
 }
 
-/// The host authority of `url` — scheme stripped, path/query/fragment and any
-/// `userinfo@` removed — the only part of a request URL safe to attach to an
-/// off-box error. Std-only; never pulls in a URL parser.
 pub(super) fn url_host(url: &str) -> &str {
     let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
     let authority = after_scheme
@@ -337,11 +277,6 @@ pub(super) fn url_host(url: &str) -> &str {
         .map_or(authority, |(_, host)| host)
 }
 
-/// True when `url` targets the provider's official endpoint (exact `https`
-/// origin on the default port) or a loopback host. Integration tests drive the
-/// probes against local stubs, and a loopback listener already implies local
-/// execution; every other origin is refused before a secret-bearing request is
-/// built.
 pub(super) fn trusted_usage_url(url: &str, official_host: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {
         return false;
@@ -364,7 +299,6 @@ const OAUTH_HTTP_MAX_BYTES: u64 = 512 * 1024;
 const OAUTH_HTTP_ATTEMPTS: u32 = 3;
 const OAUTH_HTTP_RETRY_BACKOFF_MS: u64 = 300;
 const OAUTH_HTTP_RETRY_BACKOFF: Duration = Duration::from_millis(OAUTH_HTTP_RETRY_BACKOFF_MS);
-/// Longest valid wall time for one fully retried OAuth request.
 #[cfg(test)]
 pub(crate) const OAUTH_HTTP_MAX_DURATION: Duration = Duration::from_millis(
     OAUTH_HTTP_TIMEOUT_SECS * 1_000 * OAUTH_HTTP_ATTEMPTS as u64
@@ -374,9 +308,6 @@ pub(crate) const OAUTH_HTTP_MAX_DURATION: Duration = Duration::from_millis(
             / 2,
 );
 
-/// Bounded GET for provider OAuth usage endpoints: 5s timeout per attempt, 512
-/// KiB body cap, host-only breadcrumb. Returns the body, or the error kind plus
-/// host authority and bounded error body for the adapter's native classifier.
 pub(super) fn oauth_http_get(
     url: &str,
     headers: &[(&str, String)],
@@ -385,9 +316,6 @@ pub(super) fn oauth_http_get(
     oauth_http_request(url, headers, None, breadcrumb)
 }
 
-/// Bounded JSON POST for fixed provider account-usage endpoints. Secret-bearing
-/// requests refuse redirects and expose only the destination host and status
-/// class to diagnostics; only the adapter may inspect an error body.
 pub(super) fn oauth_http_post_json<T: Serialize>(
     url: &str,
     headers: &[(&str, String)],
@@ -407,7 +335,6 @@ fn log_oauth_breadcrumb(url: &str, breadcrumb: &str) {
     );
 }
 
-/// Bounded GET without retries, for best-effort profile reads on the account cadence.
 pub(super) fn oauth_http_get_once(
     url: &str,
     headers: &[(&str, String)],
@@ -417,7 +344,6 @@ pub(super) fn oauth_http_get_once(
     oauth_http_request_once(url, headers, None)
 }
 
-/// Bounded, non-retrying JSON POST for claims whose idempotency is unverified.
 pub(super) fn oauth_http_post_json_once<T: Serialize>(
     url: &str,
     headers: &[(&str, String)],
@@ -514,9 +440,6 @@ fn http_error(url: &str, kind: HttpErrKind) -> OAuthHttpErr {
     }
 }
 
-/// A provider account-usage reading normalized from a local out-of-band source:
-/// included subscription windows plus optional paid extra/API and reset-credit
-/// balances.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AccountUsageSnapshot {
     pub rate_limits: Option<AgentRateLimits>,
@@ -526,10 +449,6 @@ pub struct AccountUsageSnapshot {
     pub plan: Option<String>,
 }
 
-/// One currency's prepaid provider wallet balance, kept apart from USD
-/// [`ExtraCredits`] so non-USD wallets are never converted or read as paid
-/// extra usage by the spend ladder. Topped-up (`amount`) and granted (`bonus`)
-/// wallets remain separate per currency.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WalletBalance {
     pub currency: String,
@@ -538,18 +457,11 @@ pub struct WalletBalance {
     pub bonus: Option<f64>,
 }
 
-/// Paid usage beyond the subscription windows: Claude extra usage, Codex
-/// credits, or API-key spend against a display ceiling.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "ExtraCreditsWire", into = "ExtraCreditsWire")]
 pub enum ExtraCredits {
-    /// The provider says this account cannot use extra paid usage.
     Disabled,
-    /// The provider reports no cap on paid extra usage.
     Unlimited,
-    /// The source supplied some combination of usage, remaining balance, and
-    /// limit. Missing values stay missing; callers may fill a display-only
-    /// ceiling when a real limit is absent.
     Known {
         used_usd: Option<f64>,
         remaining_usd: Option<f64>,
@@ -557,7 +469,6 @@ pub enum ExtraCredits {
     },
 }
 
-// Older binaries sharing the credits cache must still accept reported unlimited credit.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ExtraCreditsWire {
@@ -620,15 +531,6 @@ impl From<ExtraCredits> for ExtraCreditsWire {
     }
 }
 
-/// Banked rate-limit reset credits from Codex or Claude.
-/// A credit that expires unredeemed is wasted, so the dashboard shows the
-/// available count and colors the marker by the soonest expiry.
-///
-/// `count`, `expiries` (one timestamp per dated credit, sorted) and
-/// `soonest_expiry` are the flat summary every reader schedules from. Claude
-/// also keeps `grants`, one entry per provider grant with its label; Codex
-/// reports no grants. [`ResetCredits::accounted`] reads either shape as one
-/// list that accounts for every credit of `count`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ResetCredits {
     pub count: u32,
@@ -636,49 +538,35 @@ pub struct ResetCredits {
     pub soonest_expiry: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expiries: Vec<Timestamp>,
-    /// A credit cached before this field existed is a Codex credit, the only
-    /// kind RimZ redeemed then, so a missing key reads as `RestartsWindow`.
     #[serde(default = "RedeemEffect::restarts_window")]
     pub effect: RedeemEffect,
-    /// Per-grant detail, ordered by expiry with undated grants last. Empty for
-    /// Codex and for a record an older build rewrote, which drops the key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grants: Vec<ResetGrant>,
 }
 
-/// One provider grant of reset credits, kept as the provider reported it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResetGrant {
     pub count: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expiry: Option<Timestamp>,
-    /// The provider's own label, verbatim; renderers sanitize it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// The provider's window tokens this grant clears, untranslated.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clears: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starts_at: Option<Timestamp>,
-    /// The grant the provider's next redemption claims. A record that predates
-    /// the field selects none, so nothing reads it as claimable.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub selected: bool,
-    /// The account's claim cooldown, kept on the selected grant alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cooldown_until: Option<Timestamp>,
-    /// Whether the provider would accept this grant at the read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub usable_now: bool,
-    /// The provider accepts this grant only while the account is at its limit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub use_requires_limit: bool,
 }
 
-/// Why the provider would refuse a redemption, in the order its own checks
-/// run. The one rule the manual redemption's hold and the sidebar marker read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RedeemRefusal {
     Cooldown(Timestamp),
@@ -687,14 +575,11 @@ pub enum RedeemRefusal {
     Empty,
     NotStarted,
     Expired,
-    /// Not usable now, and usable only while the account is at its limit.
     LimitOnly,
     NotUsable,
 }
 
 impl RedeemRefusal {
-    /// The refusal for redeeming `selected` at `now`, if any; `at_limit` says
-    /// whether the account is at its limit.
     pub(super) fn of(
         cooldown_until: Option<Timestamp>,
         selected: Option<&ResetGrant>,
@@ -728,8 +613,6 @@ impl RedeemRefusal {
 }
 
 impl ResetGrant {
-    /// Whether this grant refills the unscoped window lasting `duration_mins`,
-    /// by the provider's window tokens. A window no token names is not cleared.
     pub fn clears_window(&self, duration_mins: u32) -> bool {
         let token = if duration_mins == WindowSpan::FiveHour.minutes() {
             "five_hour"
@@ -742,14 +625,10 @@ impl ResetGrant {
     }
 }
 
-/// What redeeming a reset credit does to the window's natural reset, as
-/// observed per provider: both refill the window, but only some restart it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RedeemEffect {
-    /// The window restarts a full period from the redemption (Codex).
     RestartsWindow,
-    /// The window's reset stays where it was (Claude).
     KeepsSchedule,
 }
 
@@ -775,8 +654,6 @@ impl ResetCredits {
         }
     }
 
-    /// Builds the flat summary from per-grant detail. A grant with nothing
-    /// left is dropped, as it adds nothing to the count.
     pub(super) fn from_grants(mut grants: Vec<ResetGrant>, effect: RedeemEffect) -> Self {
         grants.retain(|grant| grant.count > 0);
         sort_by_deadline(&mut grants);
@@ -794,9 +671,6 @@ impl ResetCredits {
         }
     }
 
-    /// Every credit of `count` as grants, soonest deadline first and undated
-    /// last: the stored grants, or one unlabelled grant per flat expiry, then
-    /// one undated grant for whatever `count` holds beyond them.
     pub fn accounted(&self) -> Vec<ResetGrant> {
         let mut grants = if self.grants.is_empty() {
             let mut expiries = if self.expiries.is_empty() {
@@ -830,8 +704,6 @@ impl ResetCredits {
         grants
     }
 
-    /// The provider's refusal to redeem now by the cached grants, read as a
-    /// refusal when no grant is selected. `at_limit` as in `RedeemRefusal::of`.
     pub fn refusal(&self, at_limit: bool, now: Timestamp) -> Option<RedeemRefusal> {
         let selected = self.selected_grant();
         RedeemRefusal::of(
@@ -847,7 +719,6 @@ impl ResetCredits {
     }
 }
 
-/// Soonest expiry first, undated last, the provider's order kept among equals.
 fn sort_by_deadline(grants: &mut [ResetGrant]) {
     grants.sort_by_key(|grant| (grant.expiry.is_none(), grant.expiry));
 }
@@ -885,7 +756,6 @@ impl ExtraCredits {
         matches!(self, Self::Disabled)
     }
 
-    /// Whether this extra paid budget is known to be exhausted.
     fn is_exhausted(&self) -> bool {
         match self {
             Self::Unlimited => false,
@@ -903,13 +773,10 @@ impl ExtraCredits {
         }
     }
 
-    /// Whether extra paid usage may be available. Unknown values count as usable
-    /// because no source has proven the budget is exhausted.
     pub(crate) fn is_usable(&self) -> bool {
         !self.is_disabled() && !self.is_exhausted()
     }
 
-    /// Remaining percentage for a draining bar, when enough data is known.
     pub(crate) fn remaining_percentage(&self) -> Option<u8> {
         match self {
             Self::Unlimited => None,
@@ -930,7 +797,6 @@ impl ExtraCredits {
         }
     }
 
-    /// Remaining dollars, direct or derived from `limit - used`, when known.
     pub(crate) fn remaining_usd_left(&self) -> Option<f64> {
         match self {
             Self::Unlimited => None,
@@ -962,20 +828,6 @@ fn clean_usd(value: Option<f64>) -> Option<f64> {
         .map(|value| value.max(0.0))
 }
 
-/// The outcome of an adapter's direct account-usage query, mirroring the
-/// typed discipline of [`AccountProbe`](super::account::AccountProbe) so the
-/// shared refresh driver can key its cache TTL on the arm, not just the value:
-///
-/// - `Found` — a usage reading to merge.
-/// - `NoCredentials` — the probe ran and confidently found nothing to fetch (no OAuth login, an
-///   API-key-only file, an expired token or provider-rejected token, a provider with no quota
-///   surface). A settled state, logged at debug.
-/// - `Failed` — the probe could not complete (unreadable file, parse error, HTTP error). Transient,
-///   logged at warn, retried on the short TTL.
-/// - `NotEntitled` — credentials exist but the provider refuses subscription access. Settled,
-///   independent of login health.
-/// - `Unsupported` — the adapter exposes no direct account-usage probe (the trait default). Nothing
-///   to spawn.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AccountUsageProbe {
     Found {
@@ -988,12 +840,6 @@ pub enum AccountUsageProbe {
     Unsupported,
 }
 
-/// The fault behind an account-usage error. Implemented by each
-/// adapter's account-usage error so [`map_account_usage_probe`] can fold every
-/// adapter's result through one classifier instead of a hand-rolled match per
-/// adapter. The "report" set (HTTP/IO/parse faults) maps to `Failed`; the silent
-/// set (absent/api-key/expired credentials and locally refused configuration)
-/// maps to `NoCredentials`; subscription-access rejection maps to `NotEntitled`.
 pub(super) trait AccountUsageReportable {
     fn fault(&self) -> AccountUsageFault;
 }
@@ -1005,7 +851,6 @@ pub(super) enum AccountUsageFault {
     NotEntitled,
 }
 
-/// A login's subscription access, independent of whether its credentials exist.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Entitlement {
@@ -1016,12 +861,6 @@ pub enum Entitlement {
     },
 }
 
-/// Fold an adapter's `Result<AccountUsageSnapshot, E>` into the shared
-/// [`AccountUsageProbe`], logging once at the right level. The single home for the
-/// debug-vs-warn split, so every adapter's `probe_account_usage` is a one-line
-/// delegation to its account-usage fetcher. Every provider reports the static
-/// `oauth_usage` operation so Sentry groups them together; the provider tag and
-/// error's host authority keep the source visible.
 pub(super) fn map_account_usage_probe<E>(
     result: std::result::Result<AccountUsageSnapshot, E>,
     identity: AccountUsageIdentity,
