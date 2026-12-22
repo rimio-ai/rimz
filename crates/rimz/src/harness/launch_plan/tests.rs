@@ -1342,9 +1342,14 @@ fn antigravity_short_names_launch_their_catalog_id_and_pins_win() {
     .unwrap();
     let login = ProviderLogin::default_for(AgentKind::new_unchecked("antigravity"));
     let default = crate::config::MachineConfig::default();
-    let pinned: crate::config::MachineConfig =
-        toml::from_str("[models.antigravity]\nhydrogen = 'gemini-4-hydrogen-preview'").unwrap();
+    let pinned: crate::config::MachineConfig = toml::from_str(
+        "[models.antigravity]\nhelium = 'gemini-helium-preview'\nhydrogen = 'gemini-4-hydrogen-preview'",
+    )
+    .unwrap();
     for (machine, requested, expected) in [
+        (&default, "helium", "gemini-helium"),
+        (&default, "gemini-helium", "gemini-helium"),
+        (&default, "gemini-helium-xhigh", "gemini-helium-xhigh"),
         (&default, "hydrogen", "gemini-4-hydrogen"),
         (&default, "flash", "gemini-3.8-flash"),
         (&default, "gemini-4-neon", "gemini-4-neon"),
@@ -1355,6 +1360,7 @@ fn antigravity_short_names_launch_their_catalog_id_and_pins_win() {
             "gemini-pro-orchestrator",
         ),
         (&default, "orchestrator", "orchestrator"),
+        (&pinned, "helium", "gemini-helium-preview"),
         (&pinned, "hydrogen", "gemini-4-hydrogen-preview"),
     ] {
         let mut req = request(

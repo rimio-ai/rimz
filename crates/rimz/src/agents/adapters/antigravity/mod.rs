@@ -318,7 +318,7 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
             prefixes: &["gemini-"],
             foreign_prefixes: &[("claude-", "high")],
             home_series: Some("Gemini"),
-            line_names: &["Neon", "Hydrogen", "Argon", "Carbon"],
+            line_names: &["Neon", "Helium", "Hydrogen", "Argon", "Carbon"],
             tools: crate::agents::definition::DefinitionTools::RequiredFile(
                 agent_file::render_definition_tools,
             ),
@@ -380,11 +380,12 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
 /// The Gemini models agy runs, each launched by base id with `--effort`, never by an
 /// effort-suffixed id: agy knows no short name, and refuses a suffixed id beside a differing
 /// `--effort`. Each defaults to `high`, the highest level every model takes, and sets no
-/// kind-wide default, so an uncataloged or suffixed id launches as written. Neon and hydrogen
-/// take low to xhigh; carbon, argon, and flash low to high (agy 1.5.13). The Orchestrator ids
-/// take no effort and no short name: agy 1.5.14 runs Gemini 4 Neon instead when `--effort`
-/// comes with one, so a launch of one never carries it.
+/// kind-wide default, so an uncataloged or suffixed id launches as written. Neon, hydrogen, and
+/// helium (agy 1.6.1) take low to xhigh; carbon, argon, and flash low to high (agy 1.5.13).
+/// The Orchestrator ids take no effort and no short name: agy 1.5.14 runs Gemini 4 Neon
+/// instead when `--effort` comes with one, so a launch of one never carries it.
 const MODELS: &[crate::agents::definition::DefinitionModel] = &[
+    gemini("helium", "gemini-helium", "xhigh", ModelTier::Junior),
     gemini("hydrogen", "gemini-4-hydrogen", "xhigh", ModelTier::Junior),
     gemini("neon", "gemini-4-neon", "xhigh", ModelTier::Senior),
     gemini("carbon", "gemini-4-carbon", "high", ModelTier::Senior),

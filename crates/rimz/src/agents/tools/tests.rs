@@ -393,6 +393,8 @@ fn model_catalog_and_defaults() {
         ("claude-opus-4-6", Some("claude")),
         ("gpt-x", Some("codex")),
         ("custom", None),
+        ("helium", Some("antigravity")),
+        ("gemini-helium", Some("antigravity")),
         ("hydrogen", Some("antigravity")),
         ("flash", Some("antigravity")),
         ("gemini-4-hydrogen", Some("antigravity")),
@@ -444,6 +446,7 @@ fn model_catalog_and_defaults() {
         );
     }
     for (name, id) in [
+        ("helium", "gemini-helium"),
         ("hydrogen", "gemini-4-hydrogen"),
         ("neon", "gemini-4-neon"),
         ("carbon", "gemini-4-carbon"),
@@ -464,7 +467,12 @@ fn model_catalog_and_defaults() {
                 .any(|entry| entry.name == name && entry.id == id)
         );
     }
-    for model in [Some("gemini-4-hydrogen-high"), Some("gemini-x"), None] {
+    for model in [
+        Some("gemini-4-hydrogen-high"),
+        Some("gemini-helium-high"),
+        Some("gemini-x"),
+        None,
+    ] {
         assert_eq!(definition_defaults("antigravity", model).effort, None);
     }
     for model in [Some("grok-4.7"), Some("grok-x"), None] {

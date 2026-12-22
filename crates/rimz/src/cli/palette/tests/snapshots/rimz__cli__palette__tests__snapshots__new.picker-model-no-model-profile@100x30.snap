@@ -3,22 +3,22 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents  [+ New]  > Commands   ? Keys                                                    rimz-7552
- + › model: █                                                                                    19
+ + › model: █                                                                                    20
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- MODEL for antigravity                                    │ antigravity · antigravity
- PRINCIPAL                                                │ Antigravity default session.
-   fable                                        → claude  │ ───────────────────────────────────────
- SENIOR                                                   │ › model   provider default
-   opus                                         → claude  │   effort  provider default
-   opus[1m]                                     → claude  │   account —
-   astra                                         → codex  │   where   main  current checkout
-   neon                                      antigravity  │   open    new tab
-   carbon                                    antigravity  │   mode    profile default
-   argon                                     antigravity  │   fast    not on antigravity
- JUNIOR                                                   │   name    generated
-   sol                                           → codex  │   prompt  none
-   sonnet                                       → claude  │ ───────────────────────────────────────
-   terra                                         → codex  │ uses antigravity's default model
+ PRINCIPAL                                               ↑│ antigravity · antigravity
+   fable                                        → claude  │ Antigravity default session.
+ SENIOR                                                   │ ───────────────────────────────────────
+   opus                                         → claude  │ › model   provider default
+   opus[1m]                                     → claude  │   effort  provider default
+   astra                                         → codex  │   account —
+   neon                                      antigravity  │   where   main  current checkout
+   carbon                                    antigravity  │   open    new tab
+   argon                                     antigravity  │   mode    profile default
+ JUNIOR                                                   │   fast    not on antigravity
+   sol                                           → codex  │   name    generated
+   sonnet                                       → claude  │   prompt  none
+   terra                                         → codex  │ ───────────────────────────────────────
+   helium                                    antigravity  │ uses antigravity's default model
    hydrogen                                  antigravity  │
  INTERN                                                   │
    luna                                          → codex  │
