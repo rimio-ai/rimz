@@ -687,6 +687,28 @@ fn a_variant_routed_ahead_of_its_base_takes_the_bases_provider() {
 }
 
 #[test]
+fn models_pinned_to_each_others_names_all_stay_listed() {
+    let (_dir, paths) = temp_paths();
+    let config: MachineConfig = toml::from_str(
+        r#"
+[models.codex]
+"foo[a]" = { id = "bar" }
+"bar[b]" = { id = "foo" }
+"#,
+    )
+    .unwrap();
+    let catalog = ModelCatalog::build(&config, &paths, no_login);
+    let mut names: Vec<_> = catalog
+        .entries()
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .filter(|name| name.starts_with("foo") || name.starts_with("bar"))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["bar[b]", "foo[a]"]);
+}
+
+#[test]
 fn nested_variants_stay_listed_after_their_base() {
     let (_dir, paths) = temp_paths();
     let config: MachineConfig = toml::from_str(
