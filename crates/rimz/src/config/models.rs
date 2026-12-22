@@ -392,6 +392,12 @@ fn validate_model_entry(
     let kind = spec.kind;
     let launch = spec.launch;
     let allowed = allowed_effort_levels(launch);
+    if name.contains(['"', '\'']) {
+        let unquoted = name.replace(['"', '\''], "");
+        return Err(format!(
+            "models.{kind}.{name}: a model name cannot contain a quote mark; use the key `models.{kind}.{unquoted}`"
+        ));
+    }
     let base_name = strip_variants(name);
     if base_name == super::engine::INHERIT_MODEL || ModelTier::from_model(base_name).is_some() {
         return Err(format!(
