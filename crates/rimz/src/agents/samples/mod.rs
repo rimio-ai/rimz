@@ -1,402 +1,3 @@
-//! Versioned upstream adapter sample corpus and test-only loader.
-//!
-//! Single home for the sample schema, provenance meanings, citation contract, and sanitization
-//! rules. Samples live at `crates/rimz/tests/samples/<adapter>/<version>/<scenario>.json`, outside
-//! the shipped crate package, and are read at runtime from `CARGO_MANIFEST_DIR`.
-//! Replayed into `crates/rimz/src/agents/support_report/report.json` by
-//! `cargo xtask support-report`.
-//!
-//! # Schema
-//!
-//! Each file is a JSON object (`deny_unknown_fields`):
-//!
-//! - `adapter`: canonical built-in kind from [`BUILTINS`] (no aliases or machine plugins), matching
-//!   `<adapter>` in the path.
-//! - `version`: exact tested upstream release as a `semver::Version` (no `v` prefix), matching
-//!   `<version>` in the path.
-//! - `scenario`: scenario slug matching `<scenario>.json`.
-//! - `provenance`: `captured`, `source-derived`, or `synthetic`.
-//! - `citation`: non-empty `docs/externals/agent-adapter/<kind>-reference.md` section plus the
-//!   upstream tag, commit, URL, binary observation, or capture date grounding the payload (and what
-//!   stays unverified at `version` for `synthetic` samples).
-//! - `clock_epoch`: fixed UTC origin (RFC 3339). Inputs fire at `clock_epoch + offset_ms`.
-//! - `workspace`: synthetic absolute workspace path used inside payloads (`cwd`, `workspacePaths`).
-//! - `permission_mode` (optional [`PermissionMode`]): launch permission mode (`auto`,
-//!   `auto-approve`, `ask`, `yolo`, `plan`) staged as capture metadata through the launch event
-//!   constructor when present.
-//! - `trim_stamp` (optional 16-character lowercase hex string): SHA-256 prefix over the canonical
-//!   pretty-printed JSON of the sample without `trim_stamp`, written by `cargo xtask sample-trim`
-//!   once delete-and-replay minimization reaches a fixed point. Every checked-in corpus sample
-//!   carries a matching stamp verified in `cargo xtask gate` (`agents::support_report`).
-//! - `steps`: ordered `input` (`offset_ms: u32`, `channel`) and `checkpoint` entries from a fresh
-//!   agent, with at least one of each and non-decreasing `offset_ms`.
-//!
-//! Channels: `hook` (`event`, `payload`), `statusline` (`payload`), `mod` (`payload`),
-//! `transcript` (`path`, `rows`), `session_file` (`path`, `rows`), `file` (`root` optional —
-//! `provider_home` [default], `home`, or `workspace` — `path`, `content`), `sqlite` (`root`
-//! optional: `provider_home` [default], `home`, or `workspace`; `path`; `tables`:
-//! `{ <name>: { ddl, rows } }`), and `probe_response`
-//! (`response`). `mod` carries one `rimz mod feed` envelope as the mod sends it and replays the
-//! report's listed children only; the session's own readings (`ModReport::context`, the check-in)
-//! are not replayed. `transcript` and `session_file` steps append JSONL `rows`
-//! relative to the staged temporary provider home, creating the file when absent; `file` writes
-//! one whole file relative to the chosen isolated temporary directory, replacing any earlier
-//! content and stamping its modified time to the step's timestamp. `sqlite` builds a fresh SQLite
-//! database at the same isolated destination with `PRAGMA foreign_keys = OFF`, removing any prior
-//! database and its `-wal`/`-shm`/`-journal` sidecars, executing each table's `ddl` verbatim,
-//! inserting `rows` in listed order, and stamping the resulting file's modified time to the step's
-//! timestamp; `tables` may be empty (`{}`) to materialize an empty database file for presence and
-//! mtime checks, while every listed table's `ddl` is still executed and validated. Each `sqlite`
-//! row maps column names (including optional integer `rowid`) to SQLite values: strings to `TEXT`,
-//! signed integers to `INTEGER`, finite floats to `REAL`, `null` to `NULL`, and JSON objects or
-//! arrays to compact JSON `TEXT`; booleans and unsigned integers above `i64::MAX` are rejected, and
-//! [`validate_sample`] builds each `sqlite` step in memory to reject shapes replay cannot
-//! materialize. `file.content` is a UTF-8 JSON string (token-expanded). For an adapter that
-//! declares no `config_home_env_keys` (such as OpenCode), replay sets `HOME` to the staged fake
-//! home in its login environment, so provider state is staged under `root: "home"` (for OpenCode,
-//! `.local/share/opencode/opencode.db`). `probe_response` stages a captured external probe answer
-//! (`transport`: `subprocess` with bare `program`, `args`, `exit_code`, `stdout`, `stderr`, or
-//! `http` with `url`, `status`, `body`) keyed by `(program, args)` or `url`, with later responses
-//! superseding earlier ones. A staged response answers every matching request from its step onward,
-//! so a read that fails after an earlier answer is staged as the failing response; a request with
-//! no staged response fails as the transport does offline. Every root session lands on the one
-//! synthetic pane, where a second session that starts fresh ends an earlier one holding no open
-//! turn; a sample that needs both alive starts the second as a resume.
-//! All JSON string keys and values across channels and checkpoint expectations, `file` content,
-//! and `sqlite` row string cells and nested JSON keys and values expand
-//! [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`), [`HOME_TOKEN`] (`{{home}}`), and
-//! [`WORKSPACE_TOKEN`] (`{{workspace}}`) via [`resolve_sample_tokens`] and
-//! [`resolve_sample_tokens_str`]. `{{workspace}}`
-//! expands to the random staged workspace directory, which is not the literal `workspace` field:
-//! a payload `cwd` compared against discovery, the synthetic pane, or spend scope must stay the
-//! literal `workspace` path. Hook, statusline,
-//! or mod provider-file fields (`transcript_path`, `transcriptPath`,
-//! `agent_transcript_path`) start with [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`); literal
-//! absolute paths without that prefix are rejected, and so is a suffix that is empty or leaves the
-//! provider home. A `transcript_path` or `transcriptPath` must match a `transcript`,
-//! `session_file`, `provider_home` `file`, or `provider_home` `sqlite` step in the same sample. An
-//! `agent_transcript_path` may name a file no step stages, because a provider can name a child
-//! transcript it never writes (Claude Code 2.1.345 does on `SubagentStop`). Pi
-//! `transcript` and `session_file` session header rows write `parentSession` as
-//! `{{provider_home}}/sessions/<file>` so row token expansion resolves it to the staged absolute
-//! path `pi::account::parent_session` reads; [`validate_sample`] rejects any Pi row whose
-//! top-level `parentSession` string is not under `{{provider_home}}/`, rejects Pi `file` and
-//! `sqlite` steps at `root: "provider_home"` under `sessions/` (requiring `session_file` or
-//! `transcript` so `parentSession` validation runs), and rejects literal absolute `parentSession`
-//! paths on every adapter (adapters such as DeepSeek store a session id in `parentSession`).
-//!
-//! Checkpoints express expected displayed card outcomes at optional `offset_ms` (defaulting to
-//! the preceding step's `offset_ms`, or `0`) via at least one optional assertion field:
-//!
-//! - `status` ([`AgentStatus`]): projected `AgentCard::status` on the synthetic pane (`tmux:%1`).
-//! - `context_fill_pct` (`u8`, nonzero): full-window integer gauge
-//!   `AgentCard::context_fill().display_percent()`, whatever the
-//!   [`ContextMeterScale`](crate::config::ContextMeterScale) display setting.
-//! - `card_present` (`bool`): whether the synthetic pane holds a projected `AgentCard`.
-//! - `agent_row_count` (`usize`): count of agent rows across the projected `SidebarSnapshot`.
-//! - `row_id` (`String`, non-empty and non-provisional): `SidebarRow::id` on the synthetic pane.
-//! - `pane_id` (`String`, non-empty): bound `SidebarRow::pane.pane_id` (synthetic pane `tmux:%1`).
-//! - `first_prompt` (`String`, non-empty): `AgentCard::first_prompt`.
-//! - `prompt` (`String`, non-empty): `AgentCard::prompt`.
-//! - `activity_description` (`String`, non-empty): `AgentCard::activity_description()`.
-//! - `turn_error_label` (`String`, non-empty): `AgentCard::turn_error_label`.
-//! - `phase` ([`TurnPhase`]): `AgentCard::phase`.
-//! - `tool_calls` (`BTreeMap<String, u32>`): `AgentCard::tool_calls`.
-//! - `tool_repeat` (`{ tool, count }`, non-empty tool and nonzero count): consecutive repeat
-//!   tracker projected from `AgentCard::tool_repeat`.
-//! - `current_tool` (`{ state: "absent" }` or `{ state: "present", name, target? }`, non-empty
-//!   `name` and non-empty `target` when present): running tool projected from
-//!   `AgentCard::current_tool()`.
-//! - `permission_tool` (`{ state: "absent" }` or `{ state: "present", name, target? }`, non-empty
-//!   `name` and non-empty `target` when present): permission tool projected from
-//!   `AgentCard::permission_tool()`.
-//! - `plan_body` (`{ state: "absent" }` or `{ state: "present", excerpt }`, non-empty bounded
-//!   `excerpt` when present): plan excerpt projected from `AgentCard::plan_excerpt()`.
-//! - `compacting` (`bool`): `AgentCard::compacting`.
-//! - `compaction_count` (`u32`): `AgentCard::compaction_count`.
-//! - `model` (`String`, non-empty): active card model (`AgentContext::model_id` falling back to
-//!   `AgentCard::model`).
-//! - `effort` (`String`, non-empty): active reasoning effort (`AgentContext::effort` falling back
-//!   to `AgentCard::effort`).
-//! - `thinking_enabled` (`bool`): `AgentContext::thinking_enabled`.
-//! - `fast` (`bool`): `AgentCard::fast`.
-//! - `permission_mode` ([`LivePermissionMode`](crate::agents::LivePermissionMode)):
-//!   `AgentCard::live_permission_mode()`.
-//! - `session_end_reason` ([`SessionEndReason`](crate::agents::SessionEndReason)):
-//!   `AgentState::end_reason` of the latest ended root session on the synthetic pane.
-//! - `predecessor_end_reason` ([`SessionEndReason`](crate::agents::SessionEndReason)):
-//!   `AgentCard::predecessor_end_reason()` while `AgentCard::description` renders
-//!   `CardDescription::PredecessorEnded`.
-//! - `request_retry` ([`RequestRetry`](crate::agents::RequestRetry)): `AgentCard::request_retry()`
-//!   while `AgentCard::description` renders `CardDescription::Retrying`.
-//! - `last_activity_offset_ms` (`i64`): `SidebarRow::last_activity - clock_epoch` in milliseconds.
-//! - `registered_at_offset_ms` (`i64`): `AgentCard::registered_at - clock_epoch` in milliseconds.
-//! - `reported_context_window` (`{ size, capacity }`): adapter-reported window size from
-//!   `AgentCard::context.tokens.context_window_size` paired with
-//!   `SidebarRow::context_meter(Compaction).capacity` (never projected from descriptor fallback).
-//! - `compaction_scale` (`{ compact_at, percent, precise_percent_bps?, window_percent,
-//!   window_precise_percent_bps? }`): `SidebarRow::context_meter(Compaction)` paired with
-//!   `SidebarRow::context_meter(Window)`, with basis-point precision (`percent * 100`, rounded).
-//! - `post_compaction_estimate` (`{ compacted_unmeasured, total_tokens, estimated_percent_bps }`):
-//!   `AgentCard::compacted_unmeasured`, `AgentCard::context_fill()` estimate tokens, and
-//!   `SidebarRow::context_meter(Compaction).estimated_percent` in basis points.
-//! - `latest_fresh_input_tokens` (`u64`): `AgentCard::call_split().fresh_input`.
-//! - `latest_output_tokens` (`u64`): `AgentCard::call_split().output`.
-//! - `latest_cache_read_tokens` (`u64`): `AgentCard::call_split().cache_read`.
-//! - `latest_cache_write_tokens` (`u64`): `AgentCard::call_split().cache_write`.
-//! - `session_usage` (`{ input_tokens?, output_tokens?, cache_creation_input_tokens?,
-//!   cache_read_input_tokens?, thinking_tokens? }`): `AgentCard::context.tokens.session_usage`.
-//! - `session_cache_hit_pct` (`u8`, `0..=100`):
-//!   `AgentCard::context.tokens.session_usage.cache_hit_percent()`.
-//! - `session_elapsed` (`{ total_duration_ms, total_api_duration_ms }`): session and API elapsed
-//!   times from `AgentCard::context.cost`.
-//! - `session_lines_changed` (`{ total_lines_added, total_lines_removed }`): cumulative diff line
-//!   totals from `AgentCard::context.cost`.
-//! - `cost_usd_micros` (`u64`): `AgentCard::cost_usd()` scaled to micro-dollars (`usd * 1e6`,
-//!   rounded).
-//! - `default_context_window` (`u64`): descriptor fallback `SidebarRow::context_window()`,
-//!   projected only when neither the sidecar nor lifecycle state reported a window.
-//! - `prompt_cache_clock` (`{ ceiling_secs, last_request_offset_ms? }`): prompt-cache expiry clock
-//!   projected on `AgentCard::cache` via `project_cache_clocks`, with `last_request_at` expressed
-//!   as `last_request_at - clock_epoch` in milliseconds. A display-only assumed clock
-//!   (`CacheClock::assumed`) projects nothing.
-//! - `account_id` (`String`, non-empty): active provider login identifier projected from the folded
-//!   `ProviderRecord::account.account_id`.
-//! - `account_plan` (`{ tier, name?, label }`, non-empty `tier` and `label`): subscription plan
-//!   projected from `SidebarProviderPanel::plan` together with the adapter's formatted plan label.
-//! - `account_metered` (`bool`): `SidebarProviderPanel::metered`, projected only when the folded
-//!   login is signed in, the panel is decided and logged in, and `ProviderAccount::metered`
-//!   explicitly matches.
-//! - `account_login` (`{ status, panel_present, panel_logged_in }`): `ProviderStatus` from the
-//!   folded `ProviderRecord` paired with whether a `SidebarProviderPanel` is present and its
-//!   `logged_in` flag.
-//! - `account_windows` (`[{ duration_mins?, scope?: { id, label }, used_percentage?,
-//!   resets_at_offset_ms? }]`): non-lifted rate-limit windows projected from
-//!   `SidebarProviderPanel::windows`, with reset instants expressed as `resets_at - clock_epoch` in
-//!   milliseconds.
-//! - `account_extra_credits` (`{ kind: "disabled" | "unlimited" | "known", used_usd_micros?,
-//!   remaining_usd_micros?, limit_usd_micros? }`): provider-backed
-//!   `SidebarProviderPanel::extra_credits` for metered logins, scaled to micro-dollars.
-//! - `account_capacity` (`{ key, units, unit }`, non-empty `key` and `unit`): plan weekly allowance
-//!   resolved through `resolve_plan_capacity` for the projected plan.
-//! - `account_entitlement` (`"ok" | "lapsed"`): subscription entitlement projected from
-//!   `SidebarProviderPanel::entitlement`.
-//! - `account_key_ordinal` (`u32`, nonzero): 1-based first-seen ordinal across checkpoints in one
-//!   replay when a panel is projected, read from `SidebarProviderPanel::account_key` (falling back
-//!   to the folded record's `account_key` for non-delegated adapters whose hooks do not stamp
-//!   session keys; never stores raw credential fingerprints).
-//! - `history_effort` (`{ input, output, cache_write, cache_read, display_total, cost_usd_micros?,
-//!   cache_write_usd_micros? }`): transcript effort fold behind `rimz agents show`
-//!   (`slot_effort_breakdown_with_env` over the synthetic pane's session with the replay login env
-//!   and pinned price book), with `cache_write_usd_micros` recording the priced share contributed
-//!   by cache-write tokens.
-//! - `history_transcript_path` (`String`, relative path under the staged provider home or fake
-//!   home): existing transcript file on disk discovered through
-//!   `SpendingCapability::session_transcript` with no prior path, projected relative to the
-//!   temporary provider home first, else the staged fake home.
-//! - `history_messages` (`[{ role, text }]`): readable `TranscriptMessage` turns returned by
-//!   `TranscriptCapability::read_transcript_messages` on the session's recorded non-empty
-//!   `AgentState::transcript_path` (absent when no transcript path was recorded, matching `rimz
-//!   agents history`).
-//! - `history_outside_rimz` (`bool`): true when the replay has no RimZ lifecycle records, no
-//!   context records, and no agent row on the synthetic pane.
-//! - `history_stats` (`{ sessions, input, output, cache_write, cache_read, cache_hit_pct?,
-//!   usd_micros, cache_write_usd_micros?, tool_calls?, tools? }`):
-//!   `SpendingWalkResult::spending.total.year` from `SpendingWalker::walk_local` over files
-//!   discovered from `spending_sources` in UTC (`year` covers 364 UTC days so window contents never
-//!   move with host timezone or UTC midnight), with `cache_write_usd_micros` recording the priced
-//!   share contributed by cache-write tokens.
-//! - `history_workspace_stats` (same shape as `history_stats`):
-//!   `SpendingWalkResult::workspace.year` scoped to `sample.workspace`.
-//! - `history_models` (`BTreeMap<String, { tokens, usd_micros, tokens_per_sec?, tool_calls?, tools?
-//!   }>`): per-model `SpendingWalkResult::models` entries for the UTC `year` window (`tokens` is
-//!   `SpendWindow::display_tokens()`, `usd_micros` is `usd * 1e6` rounded, `tokens_per_sec` is
-//!   `SpendWindow::tokens_per_sec()`, `tool_calls`/`tools` are named tool counts on the model).
-//! - `history_providers` (`BTreeMap<String, { sessions, tokens, usd_micros, tokens_per_sec?,
-//!   tool_calls?, tools? }>`): per-provider `Spending::by_provider` entries for the UTC `year`
-//!   window matching `rimz stats --json` `providers[]`.
-//! - `history_fast_pricing` (`{ fast_entries, standard_entries, fast_usd_micros,
-//!   fast_as_standard_usd_micros, standard_usd_micros }`): counted in-window entries partitioned by
-//!   `CachedEntry::fast`, pairing fast entries' billed dollars with standard-speed pricing of the
-//!   same entries re-walked through the adapter's spend parser with fast multipliers forced to
-//!   `1.0x` (preserving 1-hour cache tiers and provider billing rules).
-//! - `history_spend_dedup` (`{ raw_entries, counted_entries, raw_tokens, counted_tokens }`):
-//!   in-window entries parsed across discovered spending files compared against the post-dedup
-//!   entries counted by `SpendingWalker::walk_local`.
-//! - `history_subagent_spend` (`{ stats_entries, stats_tokens, stats_usd_micros, effort_subagents,
-//!   effort_tokens }`): counted in-window subagent transcript entries from `walk_local` paired with
-//!   `SlotEffortBreakdown::subagents` from the effort fold.
-//! - `open_ask` (`{ state: "absent" }` or `{ state: "present", kind, ordinal }`, `ordinal >= 1`):
-//!   durable `AgentState::open_ask` presence, [`AskKind`], and 1-based replay ordinal on the
-//!   checkpoint pane.
-//! - `open_ask_event` (`"none"`, `"kept_unrelated_tool"`, `"kept_parked_turn_end"`, `"kept_other"`,
-//!   `"retired_error_turn_end"`, `"retired_resume"`, `"retired_subagent_ask_answered"`, or
-//!   `"retired_other"`): what the checkpointed agent's latest kept non-snapshot lifecycle input did
-//!   to its own blocking `open_ask` (left a keyed ask in place on an unrelated tool completion or
-//!   parked turn end, retired it via an errored turn end, a resumed `Registered` event, derived
-//!   `SubagentAskAnswered`, or another clearing edge, or `none` when no blocking ask was kept or
-//!   retired by that input).
-//! - `retired_ask_ordinal` (`u32`, `>= 1`): replay ordinal of the blocking `open_ask` retired by
-//!   the checkpointed agent's latest kept non-snapshot lifecycle input (present only when
-//!   `open_ask_event` is a `retired_*` variant).
-//! - `listed_asks` (`[{ owner?, ordinal, kind, delivery, detail?, context?, questions? }]`, `owner`
-//!   optional `{ scope: "parent" }` [default] or `{ scope: "child", child_id }`, `ordinal >= 1`,
-//!   `detail` optional, omitted when the adapter supplies none and non-empty when present,
-//!   `context` optional non-empty preceding-assistant message from the RimZ transcript join,
-//!   `questions` optional `[{ question, options?: [{ label, description? }], multi_select? }]`
-//!   compared when asserted): actionable asks `rimz asks` lists for the checkpoint pane (parent
-//!   plus its nested native children) from `AgentState::actionable_asks` (filtered by
-//!   `AgentState::attention_ask` for blocking asks) resolved through
-//!   [`read_open_ask_at`](crate::agents::open_ask::read_open_ask_at).
-//! - `ask_detail_present` (`bool`): whether `AgentCard::ask_detail` is `Some`.
-//! - `extra_questions` (`usize`): `AgentCard::extra_questions`.
-//! - `queued_asks` (`[{ ordinal, detail }]`, `ordinal >= 1`, non-empty `detail`): async queued
-//!   questions projected from `AgentCard::queued_asks`.
-//! - `recorded_answers` (`[{ ask_ordinal, answers: [{ question?, chosen?, note? }] }]`,
-//!   `ask_ordinal >= 1`): non-empty answers recorded in the RimZ transcript
-//!   (`TranscriptKind::Answer`) for asks opened in this replay, bounded relative to the checkpoint
-//!   clock.
-//! - `permission_settled` (`bool`): whether the checkpointed agent's current open permission ask is
-//!   answered by a matching `AgentContext::permission_settle` proof
-//!   ([`AgentState::permission_settled`](crate::agents::state::AgentState::permission_settled)).
-//! - `folder_trust` (`{ state: "absent" }`, `{ state: "decided" }`, `{ state: "restricted",
-//!   answer_location }`, or `{ state: "undecided", answer_location }`): folder-trust inspection
-//!   projected from `InstallationCapability::folder_trust` for the staged workspace (`absent` when
-//!   the adapter has no reader or no trust file was staged; `answer_location` normalized back to
-//!   `workspace`).
-//! - `hook_trust` (`{ state: "absent" | "trusted" | "hooks_missing" | "hooks_disabled" }` or `{
-//!   state: "hooks_untrusted", hooks, fix, choice? }`): hook-trust preflight projected from
-//!   [`ProviderLogin::health`](crate::agents::ProviderLogin::health) for adapters with hook-trust
-//!   consent (`absent` when the adapter has no hook-trust consent check).
-//! - `sub_agents` (`[{ id, provider_native, name, description?, model?, effort?, tokens?, status,
-//!   phase?, compacting?, compaction_count?, cost_micro_usd?, last_activity_offset_ms? }]`): nested
-//!   children projected from `AgentCard::sub_agents` (`SidebarSubAgent`), with `tokens` as `{ kind:
-//!   "window" | "total", count }` (`count > 0`), `cost_micro_usd` as integer micro-USD, and
-//!   `last_activity_offset_ms` relative to `clock_epoch`. Core identity and lifecycle fields (`id`,
-//!   `provider_native`, `name`, `status`, `phase`, `compacting`, `compaction_count`) compare exact;
-//!   optional metadata fields compare when asserted.
-//! - `subagent_heading` (`{ count, cost_micro_usd? }`): parent-card delegation heading summary
-//!   projected from `AgentCard::sub_agents` (`count` = `sub_agents.len()`, `cost_micro_usd` =
-//!   summed `SidebarSubAgent::cost_usd` through `sum_optional_cost` in integer micro-USD, exact
-//!   comparison including `None` vs `Some`).
-//! - `subagent_turn_dedup` (`{ raw_tokens, raw_usd_micros, raw_child_tokens, raw_child_usd_micros,
-//!   stats_tokens, stats_usd_micros, stats_child_tokens, stats_child_usd_micros, effort_tokens,
-//!   effort_usd_micros, effort_subagent_tokens?, effort_subagent_usd_micros? }`): within-chain
-//!   deduplicated in-window baseline across the seat's `session_spend_transcripts` (total and
-//!   companion child / sidechain subset) compared against cross-chain deduplicated
-//!   `SpendingWalker::walk_local` (`rimz stats`, scoped to the same files) and
-//!   `slot_effort_breakdown_with_env` (`rimz agents show` effort) totals.
-//! - `child_tool_calls` (`BTreeMap<String, u32>`): named tool call totals summed across current
-//!   provider-native children of the checkpoint pane's root agent (`AgentState::tool_calls`).
-//! - `delegated_wait` (`{ state: "absent" }` or `{ state: "present", child_id, handle, detail? }`):
-//!   `AgentCard::delegated_wait` on the parent card.
-//! - `parent_left_parked` (`bool`): whether the checkpoint pane's parent agent's latest kept
-//!   non-snapshot lifecycle event moved it out of `status: running, phase: parked` once its tracked
-//!   running children, background shells, and background scripts had emptied, either on a
-//!   `<task-notification>` `TurnStarted` or on a non-excluded leaving edge (never set by
-//!   `Registered`, `Ended`, a human `TurnStarted`, `TurnInterrupted`, compaction, `AwaitingInput`,
-//!   or while a child, shell, or script still runs).
-//! - `background_shells` (`[{ label?, started_at_offset_ms }]`): running background commands
-//!   projected from `AgentCard::background_shells`, with display label matching `waits.rs` and
-//!   `started_at_offset_ms` relative to `clock_epoch`.
-//! - `background_shell_removed_by_report` (`bool`): whether a `Finished` or authoritative
-//!   `Snapshot` background-shell report removed an active background shell on the checkpoint pane's
-//!   parent agent (cleared by a later shell start, non-report clear, or `Registered`/`Ended`).
-//! - `shown_scripts` (`[{ label, started_at_offset_ms }]`): long-running scripts projected from
-//!   `AgentCard::shown_scripts` evaluated at the checkpoint instant.
-//! - `yielding_scripts` (`usize`): count of running scripts on `AgentState::background_scripts`
-//!   past `BACKGROUND_SCRIPT_SHOWN_AFTER` that are currently held behind (yielding to) the card's
-//!   open script ask.
-//! - `interrupted_native_children` (`[String]`, non-empty child ids): sorted ids of provider-native
-//!   children of the checkpoint pane's parent agent that were running and then stopped by an
-//!   interrupt cause (an interrupted reconciliation, a child `TurnInterrupted` carrying an
-//!   affirmative interrupt cause, a Grok child cancel stop carrying `user_interrupt`, a DeepSeek
-//!   `subagent_end` carrying `stop_reason: "aborted"`, or a Pi `agent_settled` / `subagent_stopped`
-//!   carrying `stop_reason: "aborted"`).
-//! - `turn_interrupted` (`bool`): whether the checkpoint pane's current started turn was settled by
-//!   `LifecycleSignal::TurnInterrupted` or `TurnSettleOutcome::Interrupted`; Grok counts only
-//!   `reason: user_interrupt`. A later `Registered`, turn start, or non-interrupt event clears it.
-//!
-//! # Replay Pricing
-//!
-//! Sample replay seeds a fresh temporary SQLite price table from
-//! `crates/rimz/tests/support-report/prices.json` (LiteLLM-shaped JSON) before replaying steps so
-//! token-priced figures (`cost_usd_micros`, model window lookups, and transcript spend folds) stay
-//! deterministic across checkouts and never depend on the build-embedded price snapshot or host
-//! cache.
-//!
-//! A row exists in `prices.json` only when a corpus sample or a fixture replay test resolves it,
-//! and its rates and limits match the downloaded price data for that model verbatim. A model the
-//! downloaded price data does not carry stays unpriced and its dollar elements stay untested; a
-//! new capture copies the row its model resolves to and never writes one by hand.
-//!
-//! A corpus sample asserts a field that only a dollar witness reads (`cost_usd_micros`,
-//! `sub_agents[].cost_micro_usd`, `subagent_heading`, `subagent_turn_dedup`, or a `history_models`
-//! row) only when its payload names the model the tokens are priced as. A figure priced on a
-//! parser's fallback model proves no dollar element for that release.
-//!
-//! # Scenarios
-//!
-//! Valid scenario slugs, provider capture recipes, and expected native events live in the typed
-//! [`SCENARIOS`] table (`crates/rimz/src/agents/samples/scenarios.rs`). Each scenario represents
-//! one capture session rather than a single catalog element; which observation elements a scenario
-//! checks is owned solely by [`crate::agents::support_catalog::OBSERVATION_ELEMENTS`] and rendered
-//! on each element's `check` entry in `report.json`. Integrity tests enforce that every check
-//! scenario and every checked-in corpus sample names a slug in [`SCENARIOS`], and every slug in
-//! [`SCENARIOS`] is named by at least one catalog element.
-//!
-//! # Provenance
-//!
-//! Provenance describes the pre-trim capture evidence for a sample. Checked-in payloads are
-//! minimized by `cargo xtask sample-trim`; writer-always fields survive only when replay or the
-//! reader keep table requires them.
-//!
-//! - `captured`: derived from a sanitized dated capture at `version`.
-//! - `source-derived`: constructed from an exact tagged upstream schema or source, a docs page
-//!   pinned to `version`, or a binary observation of `version`, shaped as that release writes it
-//!   before minimization.
-//! - `synthetic`: lacks upstream evidence at `version` for the full shape (including shapes
-//!   grounded only at another version or on an unversioned living docs page).
-//!
-//! # Sanitization
-//!
-//! Run `cargo xtask sample-trim [<adapter>[/<version>]]` to minimize sample payloads to what
-//! replay needs and write each file's `trim_stamp`; never hand-trim payload fields. The replay
-//! trace keeps every non-prose decoded adapter output, checkpoint projection, account identity,
-//! and catalog witness intact, while a per-adapter keep table preserves reader ordering, type,
-//! time, and join keys. Unasserted prose (assistant text, history text, and decoded tool input)
-//! stays out of the trace so minimization can delete it. Strip credentials, emails, real prompts,
-//! host home and scratch paths (`/home/`, `/Users/`, `C:\`, `/tmp/`), and real session ids,
-//! replacing them with deterministic synthetic values while preserving cross-step joins, ordering,
-//! and clock offsets.
-//!
-//! Every input channel carries UTF-8 text or structured JSON rather than raw binary bytes. One
-//! corpus sanitization scan walks every string field of every input step (including `hook.event`,
-//! `transcript.path`, `session_file.path`, `file` paths and content, `sqlite` paths, table names,
-//! `ddl`, row keys, and nested JSON, and `probe_response` fields) plus the concatenation of every
-//! all-string JSON array in structured payloads, transcript/session rows, and nested `sqlite` JSON
-//! (JSON text inside `file.content` and `probe_response` strings is scanned as text rather than
-//! parsed), rejecting:
-//!
-//! - any `@` outside a unified-diff hunk header (`@@ -a,b +c,d @@`);
-//! - host or scratch paths (`/home/`, `/Users/`, `C:\`, `/tmp/`);
-//! - credential token prefixes (`Bearer `, `ghp_`, token-start `sk-`);
-//! - `ls -l` lines whose owner or group is not a sanitized placeholder (`user`, `root`).
-//!
-//! Replace every credential secret field (for example OpenCode `credential` rows' `access` and
-//! `refresh` values) with a deterministic synthetic value, since the scan checks the listed
-//! markers and cannot recognize arbitrary unprefixed secrets.
-//!
-//! `sqlite` steps:
-//!
-//! - A workspace path stored in a SQLite row (such as OpenCode `session_v2.directory`) uses the
-//!   sample's literal `workspace` value (`/workspace/sample` across the corpus) when compared
-//!   against spend scope or pane binding, and uses `{{provider_home}}`, `{{home}}`, or
-//!   `{{workspace}}` when the adapter opens that staged path on disk.
-//!
-//! Pi session headers write `parentSession` as `{{provider_home}}/sessions/<file>` rather than a
-//! host or scratch path (see `# Schema` above).
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::fs;
@@ -418,13 +19,11 @@ mod scenarios;
 
 pub(crate) use scenarios::SCENARIOS;
 
-/// Placeholder replaced with the staged temporary provider home directory during replay.
 pub(crate) const PROVIDER_HOME_TOKEN: &str = "{{provider_home}}";
 pub(crate) const HOME_TOKEN: &str = "{{home}}";
 pub(crate) const WORKSPACE_TOKEN: &str = "{{workspace}}";
 pub(crate) const TRIM_STAMP_LEN: usize = 16;
 
-/// How a sample's native payloads were grounded at [`Sample::version`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Provenance {
@@ -433,7 +32,6 @@ pub(crate) enum Provenance {
     Synthetic,
 }
 
-/// One replayable, version-grounded adapter scenario.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Sample {
@@ -451,14 +49,12 @@ pub(crate) struct Sample {
     pub steps: Vec<Step>,
 }
 
-/// One loaded sample paired with its file path on disk.
 #[derive(Debug)]
 pub(crate) struct LoadedSample {
     pub path: PathBuf,
     pub sample: Sample,
 }
 
-/// An ordered entry in [`Sample::steps`].
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Step {
@@ -466,7 +62,6 @@ pub(crate) enum Step {
     Checkpoint(Box<Checkpoint>),
 }
 
-/// A native input delivered at `clock_epoch + offset_ms`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InputStep {
@@ -496,7 +91,6 @@ pub(crate) struct SqliteTable {
     pub rows: Vec<BTreeMap<String, Value>>,
 }
 
-/// Transport channel and native payload for one [`InputStep`].
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ChannelInput {
@@ -535,7 +129,6 @@ pub(crate) enum ChannelInput {
     },
 }
 
-/// Captured external probe response delivered through [`ChannelInput::ProbeResponse`].
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum CapturedProbe {
@@ -557,7 +150,6 @@ pub(crate) enum CapturedProbe {
     },
 }
 
-/// Expected projected subscription plan and formatted label asserted by a checkpoint.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointAccountPlan {
@@ -567,7 +159,6 @@ pub(crate) struct CheckpointAccountPlan {
     pub label: String,
 }
 
-/// Expected projected rate-limit window scope asserted by a checkpoint.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointAccountWindowScope {
@@ -575,7 +166,6 @@ pub(crate) struct CheckpointAccountWindowScope {
     pub label: String,
 }
 
-/// Expected projected rate-limit window asserted by a checkpoint.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointAccountWindow {
@@ -589,7 +179,6 @@ pub(crate) struct CheckpointAccountWindow {
     pub resets_at_offset_ms: Option<i64>,
 }
 
-/// Expected provider account login status mirrored from `ProviderStatus`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CheckpointAccountStatus {
@@ -598,7 +187,6 @@ pub(crate) enum CheckpointAccountStatus {
     Unavailable,
 }
 
-/// Expected provider login status and panel login flag paired at one checkpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointAccountLogin {
@@ -607,8 +195,6 @@ pub(crate) struct CheckpointAccountLogin {
     pub panel_logged_in: bool,
 }
 
-/// Expected provider-backed extra-credit state projected from
-/// `SidebarProviderPanel::extra_credits`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum CheckpointAccountExtraCredits {
@@ -624,7 +210,6 @@ pub(crate) enum CheckpointAccountExtraCredits {
     },
 }
 
-/// Expected subscription entitlement state projected from `SidebarProviderPanel::entitlement`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CheckpointAccountEntitlement {
@@ -632,7 +217,6 @@ pub(crate) enum CheckpointAccountEntitlement {
     Lapsed,
 }
 
-/// Expected prompt-cache countdown clock projected from `AgentCard::cache`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointPromptCacheClock {
@@ -641,7 +225,6 @@ pub(crate) struct CheckpointPromptCacheClock {
     pub last_request_offset_ms: Option<i64>,
 }
 
-/// Expected resolved plan weekly allowance asserted by a checkpoint.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointAccountCapacity {
@@ -650,7 +233,6 @@ pub(crate) struct CheckpointAccountCapacity {
     pub unit: String,
 }
 
-/// Expected consecutive identical-tool repeat state asserted by a checkpoint.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointToolRepeat {
@@ -658,7 +240,6 @@ pub(crate) struct CheckpointToolRepeat {
     pub count: u32,
 }
 
-/// Expected adapter-reported context window size paired with meter capacity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointReportedContextWindow {
@@ -666,7 +247,6 @@ pub(crate) struct CheckpointReportedContextWindow {
     pub capacity: u64,
 }
 
-/// Expected compaction-scaled context meter reading paired with the full-window reading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointCompactionScale {
@@ -679,7 +259,6 @@ pub(crate) struct CheckpointCompactionScale {
     pub window_precise_percent_bps: Option<u16>,
 }
 
-/// Expected post-compaction estimate state before a post-compaction usage measurement arrives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointPostCompactionEstimate {
@@ -688,7 +267,6 @@ pub(crate) struct CheckpointPostCompactionEstimate {
     pub estimated_percent_bps: u16,
 }
 
-/// Expected cumulative session token totals asserted by a checkpoint.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointSessionUsage {
@@ -705,7 +283,6 @@ pub(crate) struct CheckpointSessionUsage {
 }
 
 impl CheckpointSessionUsage {
-    /// Whether every token counter is absent or zero.
     pub(crate) fn is_zero(&self) -> bool {
         self.input_tokens.unwrap_or(0) == 0
             && self.output_tokens.unwrap_or(0) == 0
@@ -727,7 +304,6 @@ impl From<&AgentSessionUsage> for CheckpointSessionUsage {
     }
 }
 
-/// Expected cumulative session and API elapsed durations in milliseconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointSessionElapsed {
@@ -735,7 +311,6 @@ pub(crate) struct CheckpointSessionElapsed {
     pub total_api_duration_ms: u64,
 }
 
-/// Expected cumulative session lines added and removed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointSessionLinesChanged {
@@ -747,7 +322,6 @@ fn is_zero_u64(value: &u64) -> bool {
     *value == 0
 }
 
-/// Expected transcript effort fold behind `rimz agents show` (`SlotEffortBreakdown::total`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointHistoryEffort {
@@ -762,7 +336,6 @@ pub(crate) struct CheckpointHistoryEffort {
     pub cache_write_usd_micros: u64,
 }
 
-/// One expected readable transcript message from `TranscriptCapability::read_transcript_messages`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointHistoryMessage {
@@ -770,7 +343,6 @@ pub(crate) struct CheckpointHistoryMessage {
     pub text: String,
 }
 
-/// Expected historical spend window projected from `SpendingWalker::walk_local` in UTC (`year`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointHistorySpend {
@@ -791,21 +363,17 @@ pub(crate) struct CheckpointHistorySpend {
 }
 
 impl CheckpointHistorySpend {
-    /// Total tokens across the window (`input`, which folds cache writes, plus `output` and
-    /// `cache_read`, matching `SpendWindow::display_tokens`).
     pub(crate) fn display_tokens(&self) -> u64 {
         self.input
             .saturating_add(self.output)
             .saturating_add(self.cache_read)
     }
 
-    /// Whether the window counted any nonzero tokens or dollars.
     pub(crate) fn has_spend(&self) -> bool {
         self.display_tokens() > 0 || self.usd_micros > 0
     }
 }
 
-/// Expected per-model historical spend entry projected from `SpendingWalkResult::models`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointHistoryModel {
@@ -819,7 +387,6 @@ pub(crate) struct CheckpointHistoryModel {
     pub tools: BTreeMap<String, u64>,
 }
 
-/// Expected per-provider historical spend entry projected from `Spending::by_provider`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointHistoryProvider {
@@ -834,7 +401,6 @@ pub(crate) struct CheckpointHistoryProvider {
     pub tools: BTreeMap<String, u64>,
 }
 
-/// Expected fast-tier vs standard-tier historical pricing split over counted walk entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointHistoryFastPricing {
@@ -845,7 +411,6 @@ pub(crate) struct CheckpointHistoryFastPricing {
     pub standard_usd_micros: u64,
 }
 
-/// Expected raw parsed vs post-dedup counted spend entries across discovered spending files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointHistorySpendDedup {
@@ -855,7 +420,6 @@ pub(crate) struct CheckpointHistorySpendDedup {
     pub counted_tokens: u64,
 }
 
-/// Expected historical subagent spend counted by both `walk_local` and `slot_effort_breakdown`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointHistorySubagentSpend {
@@ -1147,12 +711,9 @@ pub(crate) struct CheckpointShownScript {
     pub started_at_offset_ms: i64,
 }
 
-/// Expected projected card outcome after applying all preceding inputs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Checkpoint {
-    /// Optional replay clock offset for evaluating time-windowed checks; defaults to the
-    /// preceding step's `offset_ms` (or `0`). Not itself an assertion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1328,7 +889,6 @@ pub(crate) struct Checkpoint {
 }
 
 impl Checkpoint {
-    /// Whether this checkpoint asserts at least one projected field (ignoring `offset_ms`).
     pub(crate) fn has_assertion(&self) -> bool {
         *self
             != Self {
@@ -1337,7 +897,6 @@ impl Checkpoint {
             }
     }
 
-    /// Whether this checkpoint asserts any account-panel or account-report field.
     pub(crate) fn has_account_assertion(&self) -> bool {
         self.account_id.is_some()
             || self.account_plan.is_some()
@@ -1350,12 +909,10 @@ impl Checkpoint {
             || self.account_key_ordinal.is_some()
     }
 
-    /// Whether this checkpoint asserts the projected prompt-cache countdown clock.
     pub(crate) fn has_cache_clock_assertion(&self) -> bool {
         self.prompt_cache_clock.is_some()
     }
 
-    /// Whether this checkpoint asserts any historical spend, effort, or transcript field.
     pub(crate) fn has_history_assertion(&self) -> bool {
         self.history_effort.is_some()
             || self.history_transcript_path.is_some()
@@ -1363,8 +920,6 @@ impl Checkpoint {
             || self.has_history_walk_assertion()
     }
 
-    /// Whether this checkpoint asserts a field requiring `SpendingWalker::walk_local` over
-    /// `spending_sources`.
     pub(crate) fn has_history_walk_assertion(&self) -> bool {
         self.history_outside_rimz.is_some()
             || self.history_stats.is_some()
@@ -1378,7 +933,6 @@ impl Checkpoint {
     }
 }
 
-/// Failure loading or validating a scenario sample.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SampleErr {
     #[error("invalid sample: {0}")]
@@ -1388,13 +942,10 @@ pub(crate) enum SampleErr {
 }
 
 impl Sample {
-    /// Timestamp of an input step relative to [`Self::clock_epoch`].
     pub(crate) fn step_timestamp(&self, offset_ms: u32) -> Timestamp {
         self.clock_epoch + SignedDuration::from_millis(i64::from(offset_ms))
     }
 
-    /// Payload of the statusline input step at `offset_ms`, or `None` when no statusline push
-    /// fires there.
     #[cfg(test)]
     pub(crate) fn statusline_at(&self, offset_ms: u32) -> Option<&Value> {
         self.steps.iter().find_map(|step| match step {
@@ -1407,12 +958,10 @@ impl Sample {
     }
 }
 
-/// Root directory holding the checked-in sample corpus.
 pub(crate) fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples")
 }
 
-/// Path to the pinned LiteLLM-shaped price book seeded into every sample replay.
 pub(crate) fn replay_prices_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support-report/prices.json")
 }
@@ -1427,7 +976,6 @@ pub(super) fn newest_by_semver<T>(
     })
 }
 
-/// Parse and validate one sample JSON document.
 pub(crate) fn parse_sample(raw: &str) -> Result<Sample, SampleErr> {
     let sample: Sample =
         serde_json::from_str(raw).map_err(|err| SampleErr::Invalid(err.to_string()))?;
@@ -1435,18 +983,15 @@ pub(crate) fn parse_sample(raw: &str) -> Result<Sample, SampleErr> {
     Ok(sample)
 }
 
-/// Read, parse, and validate one sample JSON file, reporting `path` on failure.
 pub(crate) fn load_sample(path: &Path) -> Result<Sample, SampleErr> {
     let raw = fs::read_to_string(path).map_err(|err| file_err(path, err))?;
     parse_sample(&raw).map_err(|err| file_err(path, err))
 }
 
-/// Load every sample in the checked-in corpus, failing with the file path on an invalid entry.
 pub(crate) fn corpus() -> Result<Vec<LoadedSample>, SampleErr> {
     corpus_from(&corpus_dir())
 }
 
-/// Load every sample under `root` laid out as `<adapter>/<version>/<scenario>.json`.
 pub(crate) fn corpus_from(root: &Path) -> Result<Vec<LoadedSample>, SampleErr> {
     let mut files = Vec::new();
     collect_files(root, &mut files)?;
@@ -1785,7 +1330,6 @@ pub(crate) fn validate_relative_provider_path(relative_path: &str) -> Result<&Pa
     Ok(rel)
 }
 
-/// Payload fields that adapter decoders read as provider-owned file paths.
 const PROVIDER_FILE_PATH_FIELDS: [&str; 3] =
     ["transcript_path", "transcriptPath", MAY_NAME_UNSTAGED_FILE];
 

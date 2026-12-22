@@ -1,26 +1,3 @@
-//! Per-model token pricing — the table that turns token counts into dollars.
-//!
-//! Token-only providers — Claude and Codex — need this: their spend
-//! ([`super::spending`]) can only be totalled by multiplying each turn's tokens
-//! by a price, since current Claude transcripts and every Codex rollout log token
-//! counts rather than a `costUSD`. Pi normally reports `costUSD` directly and
-//! consults the table only for token-bearing records where that value is absent.
-//!
-//! Readers open only the shared table once it is usable. The embedded snapshot
-//! is a fresh-install seed and a read-only fallback until the spending walker
-//! builds the first nonempty table, even offline. Fresh clones without a generated
-//! snapshot embed an empty seed.
-//!
-//! The walker alone refreshes LiteLLM and models.dev under its spending lock,
-//! carrying forward previous rows before applying the projection. Weekly refresh
-//! and an escalating unknown-model chase share a separate small state file.
-//! Failed fetches never rewrite a usable table.
-//!
-//! Exact and boundary-aware prefix lookups are network-free. Books share a
-//! mutexed SQLite connection and per-name result memos across workers, and the
-//! process memo keeps a book until the file's identity changes. Managed rates
-//! layer exact overrides and a lazy transform over the same backing.
-
 mod embedded;
 mod overrides;
 #[doc(hidden)]
@@ -47,8 +24,6 @@ pub(super) fn scoped_model_key(provider: &str, model: &str) -> String {
     format!("{}/{model}", provider.replace('-', "_"))
 }
 
-/// Estimate rebuilding a context through the same cache-write pricing as spending.
-/// Only an observed one-hour write selects that tier, not a configured lifetime.
 pub fn cache_rewarm_cost_usd(
     book: &PriceBook,
     model: &str,
@@ -72,27 +47,17 @@ pub fn cache_rewarm_cost_usd(
     }
 }
 
-/// The token counts one priced request consumed. Providers fill the fields
-/// their wire exposes and leave the rest at zero. `cache_write_1h` carries
-/// Claude's cache tier; `fast` carries Claude and Codex priority turns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TokenSplit {
-    /// Fresh (uncached) input tokens.
     pub input: u64,
-    /// Output tokens, already including reasoning tokens.
     pub output: u64,
-    /// Cache-creation tokens billed at the 5-minute rate.
     pub cache_write: u64,
-    /// Cache-creation tokens billed at the 1-hour rate.
     pub cache_write_1h: u64,
-    /// Cache-read (prompt-cache-hit) input tokens.
     pub cache_read: u64,
-    /// The provider recorded a fast/priority turn.
     pub fast: bool,
 }
 
 impl TokenSplit {
-    /// The uncached case: fresh input and output only.
     pub(super) fn new(input: u64, output: u64) -> Self {
         Self {
             input,
@@ -101,7 +66,6 @@ impl TokenSplit {
         }
     }
 
-    /// Add 5-minute cache-creation and cache-read counts.
     pub(super) fn cached(self, cache_write: u64, cache_read: u64) -> Self {
         Self {
             cache_write,
@@ -110,13 +74,10 @@ impl TokenSplit {
         }
     }
 
-    /// Mark the turn as fast/priority; the selected rates supply its multiplier.
     pub(super) fn fast(self, fast: bool) -> Self {
         Self { fast, ..self }
     }
 
-    /// The request consumed no tokens at all. The tier flags are not counts, so
-    /// a `fast` turn with empty usage is still empty.
     pub(super) fn is_empty(&self) -> bool {
         self.input == 0
             && self.output == 0
@@ -126,42 +87,23 @@ impl TokenSplit {
     }
 }
 
-/// Per-token costs in USD for one model.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Pricing {
-    /// Cost per (uncached) input token.
     pub input: f64,
-    /// Cost per output token (output already includes reasoning tokens).
     pub output: f64,
-    /// Cost per cache-read (prompt-cache-hit) input token.
     pub cache_read: f64,
-    /// Cost per cache-creation input token.
     pub cache_create: f64,
-    /// Optional cost per 1-hour cache-creation token. When absent, Anthropic's
-    /// standard 2x-input rate applies.
     pub cache_create_1h: Option<f64>,
-    /// Whether `cache_read` came from source data rather than the input-rate
-    /// default.
     pub cache_read_explicit: bool,
-    /// Cost per uncached input token above the 200k tier threshold.
     pub input_above_200k: Option<f64>,
-    /// Cost per output token above the 200k tier threshold.
     pub output_above_200k: Option<f64>,
-    /// Cost per 5-minute cache-creation token above the 200k tier threshold.
     pub cache_create_above_200k: Option<f64>,
-    /// Cost per cache-read token above the 200k tier threshold.
     pub cache_read_above_200k: Option<f64>,
-    /// Request input boundary for an all-or-nothing long-context tier.
-    /// `None` keeps LiteLLM's marginal 200k semantics.
     pub long_context_threshold: Option<u64>,
-    /// List-price multiplier when the provider records a fast/priority turn.
     pub fast_multiplier: f64,
-    /// Maximum accepted input/context tokens when the pricing source publishes
-    /// an exact positive integer capacity.
     pub max_input_tokens: Option<u64>,
 }
 
-/// Select list tiers or base rates with a caller-supplied Fast multiplier.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum PricingRates {
     List,
@@ -243,9 +185,6 @@ impl Pricing {
             self.input_above_200k
                 .map(|cost| cost * CACHE_CREATE_1H_INPUT_MULTIPLIER)
         };
-        // Sample replay reprices the same entries at standard speed, or without their cache writes,
-        // to isolate each share. The write counts are zeroed only after the long-context threshold
-        // has seen them.
         #[cfg(test)]
         let fast = fast && !managed_pricing_isolation::is_standard_speed_forced();
         #[cfg(test)]
@@ -287,8 +226,6 @@ impl Pricing {
         cost * multiplier
     }
 
-    /// Price session-cumulative token totals at base rates. A session sum loses
-    /// the per-request boundaries needed to apply long-context tiers exactly.
     pub(super) fn session_cost(
         self,
         input: u64,
@@ -303,13 +240,11 @@ impl Pricing {
     }
 }
 
-/// A resolved model → price table. Clones share the backing and result memos.
 #[derive(Clone)]
 pub struct PriceBook {
     backing: Arc<Backing>,
     layer: Option<Arc<PriceLayer>>,
     identity: Arc<()>,
-    // File replacement retires these per-name memos with the immutable book.
     exact_cache: Arc<Mutex<HashMap<String, Option<Pricing>>>>,
     fuzzy_cache: Arc<Mutex<HashMap<String, Option<Pricing>>>>,
 }
@@ -342,7 +277,6 @@ impl Default for PriceBook {
 }
 
 impl PriceBook {
-    /// Build a book from an arbitrary LiteLLM-shaped document (tests, tooling).
     pub fn from_litellm_json(json: &str) -> Self {
         Self::from_entries(embedded::parse(json))
     }
@@ -393,10 +327,6 @@ impl PriceBook {
         testkit::seed_cache_at(path, include_str!("tests/fixtures/prices.json"));
     }
 
-    /// Resolve the price for `model`: exact match, then longest normalized prefix.
-    /// A change to the order of price lookup candidates must test a name whose
-    /// earlier candidate answers only by fuzzy match while a later one answers
-    /// exactly.
     pub(super) fn price(&self, model: &str) -> Option<Pricing> {
         let key = model.trim();
         if let Some(price) = self.exact_price(key) {
@@ -433,9 +363,6 @@ impl PriceBook {
         result
     }
 
-    /// Resolve only an exact stored model id. Capacity and locally estimated
-    /// spend use this conservative path so a related model cannot lend another
-    /// selector its limits or rates.
     pub(super) fn exact_price(&self, model: &str) -> Option<Pricing> {
         let key = model.trim();
         if let Some(cached) = self
@@ -480,8 +407,6 @@ impl PriceBook {
     }
 }
 
-/// Load the shared book under the spending lock, building a missing table from
-/// a nonempty seed even offline. Weekly refresh and the chase share separate retry state.
 pub(super) fn load_for_spending(
     runtime: &crate::RuntimePaths,
     unknown_models: &BTreeSet<String>,
@@ -584,7 +509,6 @@ pub mod testkit {
         BOOK_LOADS.load(Ordering::Relaxed)
     }
 
-    /// Seed the shared price cache from a LiteLLM-shaped document and return its path.
     #[track_caller]
     pub fn seed_cache(runtime: &crate::RuntimePaths, json: &str) -> PathBuf {
         let path = runtime.shared_pricing_table_path();
@@ -592,13 +516,11 @@ pub mod testkit {
         path
     }
 
-    /// Seed an explicit price-cache path using the upstream projection parser.
     #[track_caller]
     pub(crate) fn seed_cache_at(path: &Path, json: &str) {
         sqlite::build(path, &embedded::parse(json), 0).expect("pricing fixture table");
     }
 
-    /// Forget the process-wide book without changing the cumulative load counter.
     pub fn reset_cached_book() {
         *CACHED_BOOK_MEMO
             .lock()
@@ -610,14 +532,10 @@ pub mod testkit {
     }
 }
 
-/// Open the current read-only shared table, falling back to the fresh-install
-/// snapshot only when the file is unusable. Never refreshes or writes.
 pub fn cached_book(cache_path: &Path) -> Arc<PriceBook> {
     cached_book_with_fingerprint(cache_path).0
 }
 
-/// Load the memoized book and its build id, read through the connection serving
-/// its prices. A snapshot fallback has no fingerprint.
 pub(crate) fn cached_book_with_fingerprint(cache_path: &Path) -> (Arc<PriceBook>, Option<String>) {
     let stamp = cache_stamp(cache_path);
     let mut memo = CACHED_BOOK_MEMO
@@ -655,7 +573,6 @@ fn fetch_projection(
     fetch_litellm: impl FnOnce() -> Option<String>,
     fetch_models_dev: impl FnOnce() -> Option<String>,
 ) -> Option<HashMap<String, Pricing>> {
-    // Both documents or none; a first-source outage skips the second download.
     let litellm = fetch_litellm()?;
     let models_dev = fetch_models_dev()?;
     let (snapshot, _) = source::project_sources(&litellm, Some(&models_dev)).ok()?;
@@ -663,17 +580,11 @@ fn fetch_projection(
     (!models.is_empty()).then_some(models)
 }
 
-// ── Disk cache ──────────────────────────────────────────────────────────────
-
-/// Refetch once a week; on failure, back off an hour before retrying so a
-/// persistent network outage never fetches on every snapshot.
 const REFRESH_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 const RETRY_BACKOFF_SECS: u64 = 60 * 60;
-/// Chase a newly observed unpriced model after 30 minutes, then double up to the
-/// 24-hour cap while the same unknown set persists.
 const UNKNOWN_REFRESH_TTL_SECS: u64 = 30 * 60;
 const UNKNOWN_BACKOFF_CAP_SECS: u64 = 24 * 60 * 60;
-/// Walker-only refresh and unknown-model chase state, separate from price rows.
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct RefreshState {
@@ -763,9 +674,6 @@ fn clear_unknown_chase(cache: &mut RefreshState) {
     cache.unknown_seen.clear();
 }
 
-// ── Fuzzy matching ────────────────────────────────────────────────────────────
-
-/// Normalize a model id for comparison: trimmed, lowercased, `.`/`@` → `-`.
 fn normalize(model: &str) -> String {
     model.trim().to_ascii_lowercase().replace(['.', '@'], "-")
 }
@@ -779,31 +687,25 @@ fn fuzzy_candidates(want: &str) -> impl Iterator<Item = &str> {
         })
 }
 
-/// `true` when `key` is a prefix of `want` ending at a word boundary, excluding a
-/// purely numeric (non-date) suffix that would be a version bump.
 fn prefix_at_boundary(want: &str, key: &str) -> bool {
     if key.is_empty() || !want.starts_with(key) {
         return false;
     }
     let rest = &want[key.len()..];
     let Some(sep) = rest.chars().next() else {
-        return true; // exact match
+        return true;
     };
     if sep.is_alphanumeric() {
-        return false; // key ended mid-token
+        return false;
     }
     let next_segment: &str = rest[sep.len_utf8()..]
         .split(|c: char| !c.is_alphanumeric())
         .next()
         .unwrap_or("");
     let is_numeric = !next_segment.is_empty() && next_segment.bytes().all(|b| b.is_ascii_digit());
-    // An 8-digit date suffix (e.g. `20250514`) is allowed; any other pure-number
-    // segment is a version bump and must not collapse onto the base model.
     !(is_numeric && next_segment.len() != 8)
 }
 
-/// Test-only thread-local isolation for host managed-pricing overlays (for example
-/// `/etc/claude-code/managed-settings.json`), propagated across spending parse worker threads.
 #[cfg(test)]
 pub(in crate::agents) mod managed_pricing_isolation {
     use std::cell::RefCell;

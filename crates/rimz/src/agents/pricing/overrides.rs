@@ -1,20 +1,3 @@
-//! Declared gap-fillers for rates the pricing sources leave unpublished.
-//!
-//! Both tables state a *ratio*, never a price, so upstream stays the only
-//! source of absolute numbers and a rate a provider revises still lands. A row
-//! applies only where the source document is silent about that field, so an
-//! upstream that starts publishing the value silently retires the entry.
-//!
-//! - `fast-multiplier-overrides.json` fills the priority-turn multiplier that LiteLLM's
-//!   `provider_specific_entry.fast` covers for only some models.
-//! - `cache-rate-ratios.json` fills cache rates against the model's uncached input rate. Neither
-//!   source publishes a cache-write rate for GPT-5 through GPT-5.5, where OpenAI bills a cache
-//!   write as plain input (GPT-5.6 onward does carry the 1.25× premium upstream, so no entry covers
-//!   it); neither publishes a cache-read rate for the Qwen 3 coder models, where Alibaba discounts
-//!   a cached token to a fifth of input. Without these the shared ccusage defaults — Anthropic's
-//!   1.25× write and 0.1× read — apply, which over-charges OpenAI cache writes by 25% and halves
-//!   Qwen cached input.
-
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -23,7 +6,6 @@ use serde::Deserialize;
 const FAST_MULTIPLIER_OVERRIDES_JSON: &str = include_str!("fast-multiplier-overrides.json");
 const CACHE_RATE_RATIOS_JSON: &str = include_str!("cache-rate-ratios.json");
 
-/// Ratios against a model's uncached input rate.
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 pub(super) struct CacheRatios {
     #[serde(default)]
@@ -61,6 +43,7 @@ pub(super) fn cache_ratios_for(model: &str) -> CacheRatios {
 }
 
 fn parse<T: Default + for<'de> Deserialize<'de>>(json: &str, name: &str) -> Overrides<T> {
+    // The JSON is compiled in via include_str! and parsed by unit tests.
     serde_json::from_str(json).unwrap_or_else(|err| panic!("parse embedded {name}: {err}"))
 }
 
@@ -109,7 +92,6 @@ mod tests {
         assert_eq!(cache_ratios_for("qwen3-coder-flash").cache_read, Some(0.2));
         assert_eq!(cache_ratios_for("qwen3-coder-plus").cache_write, None);
 
-        // Open-weight coder builds and unrelated families keep the defaults.
         assert_eq!(
             cache_ratios_for("qwen3-coder-30b-a3b-instruct").cache_read,
             None

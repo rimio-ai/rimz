@@ -1,12 +1,3 @@
-//! Upstream pricing fetch and projection.
-//!
-//! LiteLLM and models.dev publish different shapes. This module fetches both,
-//! projects them into the compact LiteLLM-shaped document `super::embedded::parse`
-//! already reads, and owns the bare-provider and alias-prefix allowlists.
-//! Every models.dev provider also contributes scoped rows without bare aliases.
-//! The hidden `rimz pricing-refresh` helper and the runtime refresh use the same
-//! projection, so release snapshots and post-release cache updates cannot drift.
-
 use crate::utils::env;
 use std::collections::BTreeMap;
 use std::fs;
@@ -17,13 +8,8 @@ use serde_json::{Map, Value};
 
 use super::{PriceBook, scoped_model_key};
 
-/// LiteLLM's canonical pricing document (`main`).
 const LITELLM_URL: &str = "https://raw.githubusercontent.com/BerriAI/litellm/refs/heads/main/model_prices_and_context_window.json";
-/// models.dev's aggregate model catalogue.
 const MODELS_DEV_URL: &str = "https://models.dev/api.json";
-/// Per-document budget for the weekly runtime refresh. Generous enough for a
-/// slow link to pull each document (3.4MB and 6.0MB on 2026-11-05), because a
-/// refresh that times out leaves the table untouched for another hour.
 const RUNTIME_TIMEOUT_SECS: u64 = 15;
 const REFRESH_TIMEOUT_SECS: u64 = 30;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -42,7 +28,6 @@ const KEPT_FIELDS: [&str; 10] = [
     "max_input_tokens",
 ];
 
-/// Official models.dev catalogues, in collision precedence order.
 const MODELS_DEV_PROVIDERS: [&str; 8] = [
     "anthropic",
     "openai",
@@ -54,14 +39,6 @@ const MODELS_DEV_PROVIDERS: [&str; 8] = [
     "moonshotai",
 ];
 
-/// Provider-namespaced prefixes whose LiteLLM rows may gain a bare alias.
-///
-/// Exact bare rows are installed before aliases, so they always win, and an
-/// undated alias prefers a direct dated row over a namespaced one — LiteLLM
-/// files Bedrock's Anthropic catalogue under `anthropic.`, and a few of those
-/// rows carry a markup over the direct row. Regional and gateway prefixes do
-/// not begin with one of these complete tokens and therefore remain
-/// addressable only by their full upstream key.
 const OFFICIAL_PREFIXES: [&str; 18] = [
     "anthropic.",
     "anthropic/",
@@ -83,7 +60,6 @@ const OFFICIAL_PREFIXES: [&str; 18] = [
     "moonshot/",
 ];
 
-/// Models whose request-tier rates the source projection must preserve.
 const LONG_CONTEXT_CANARIES: [&str; 11] = [
     "claude-sonnet-4",
     "gpt-5.4",
@@ -127,7 +103,6 @@ pub enum SourceErr {
 
 type Result<T> = std::result::Result<T, SourceErr>;
 
-/// Coverage facts produced by one source projection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefreshReport {
     pub model_count: usize,
@@ -136,10 +111,6 @@ pub struct RefreshReport {
     pub provider_model_counts: BTreeMap<&'static str, usize>,
 }
 
-/// Resolve both upstream documents and project them into one snapshot.
-///
-/// `out` names the destination to write atomically; `None` validates coverage
-/// and leaves the filesystem alone.
 pub fn refresh(out: Option<&Path>) -> Result<RefreshReport> {
     let check = out.is_none();
     let litellm_override = env::var_os("RIMZ_PRICING_JSON_PATH");
@@ -149,9 +120,6 @@ pub fn refresh(out: Option<&Path>) -> Result<RefreshReport> {
     };
     let models_dev = match env::var_os("RIMZ_PRICING_MODELS_DEV_JSON_PATH") {
         Some(path) => Some(read_override("RIMZ_PRICING_MODELS_DEV_JSON_PATH", &path)?),
-        // A LiteLLM-only override projects a partial table on purpose, which
-        // coverage would then report as eight provider renames. Say what is
-        // actually missing instead.
         None if litellm_override.is_some() && check => {
             return Err(SourceErr::Coverage(
                 "RIMZ_PRICING_JSON_PATH is set without RIMZ_PRICING_MODELS_DEV_JSON_PATH; \
@@ -175,18 +143,14 @@ pub fn refresh(out: Option<&Path>) -> Result<RefreshReport> {
     Ok(report)
 }
 
-/// `true` when runtime network fetches are disabled.
 pub(super) fn offline() -> bool {
     crate::utils::env::flag_enabled("RIMZ_PRICING_OFFLINE")
 }
 
-/// Fetch and project LiteLLM for the runtime cache, returning `None` on any
-/// network or shape failure so the spending pass keeps its current book.
 pub(super) fn fetch_litellm() -> Option<String> {
     fetch_runtime("LiteLLM", LITELLM_URL)
 }
 
-/// Fetch models.dev for the runtime projection.
 pub(super) fn fetch_models_dev() -> Option<String> {
     fetch_runtime("models.dev", MODELS_DEV_URL)
 }
@@ -295,8 +259,6 @@ fn compact_litellm(json: &str) -> Result<BTreeMap<String, Value>> {
         let undated = strip_date_suffix(&alias).map(str::to_owned);
         out.entry(alias)
             .or_insert_with(|| Value::Object(fields.clone()));
-        // A direct dated row states the model's own price; the namespaced row
-        // may state a marked-up resale of it, so the direct fields win here.
         if let Some(undated) = undated {
             let fields = direct_undated.get(&undated).unwrap_or(&fields).clone();
             out.entry(undated).or_insert(Value::Object(fields));
@@ -305,9 +267,6 @@ fn compact_litellm(json: &str) -> Result<BTreeMap<String, Value>> {
     Ok(out)
 }
 
-/// Undated bases published directly, keyed to the newest dated row's fields.
-///
-/// Sorted iteration reaches the newest date last, so it takes the entry.
 fn direct_undated_rows(rows: &BTreeMap<String, Value>) -> BTreeMap<String, Map<String, Value>> {
     let mut out = BTreeMap::new();
     for (model, fields) in rows {
@@ -338,8 +297,6 @@ fn compact_litellm_fields(fields: &Map<String, Value>) -> Option<Map<String, Val
         );
     }
 
-    // LiteLLM names OpenAI's request-selected tier after its 272k boundary.
-    // Normalize it into the fields the shared embedded parser already reads.
     for (source, target) in [
         (
             "input_cost_per_token_above_272k_tokens",
@@ -385,13 +342,6 @@ fn compact_provider_specific_entry(fields: &Map<String, Value>) -> Option<Value>
     Some(Value::Object(out))
 }
 
-/// The bare model id an official-prefixed LiteLLM key stands for.
-///
-/// An alias has to keep a version or date token of its own: `claude-v2:1`
-/// spends its only version on the Bedrock revision suffix, and the bare
-/// `claude` it would leave behind is a boundary-prefix of every Claude id, so
-/// it would price the whole family at one 2023 row and hide unknown models
-/// from the chase.
 fn is_namespaced(model: &str) -> bool {
     OFFICIAL_PREFIXES
         .iter()
@@ -705,8 +655,6 @@ mod tests {
     fn undated_alias_takes_the_direct_row_over_the_bedrock_one() {
         let table = compact_litellm(LITELLM_FIXTURE).unwrap();
 
-        // `anthropic.` is Bedrock's namespace and its 3.7 Sonnet row is 20% up
-        // on the direct one, so the undated alias has to read the direct row.
         let alias = fields(&table, "claude-3-7-sonnet");
         assert_eq!(price_field(alias, "input_cost_per_token"), 3e-6);
         assert_eq!(price_field(alias, "output_cost_per_token"), 15e-6);
@@ -716,7 +664,6 @@ mod tests {
             3.75e-6
         );
 
-        // The dated Bedrock id stays reachable at its own price.
         assert_eq!(
             price_field(
                 fields(&table, "claude-3-7-sonnet-20240620"),
@@ -724,6 +671,28 @@ mod tests {
             ),
             3.6e-6
         );
+    }
+
+    #[test]
+    fn undated_alias_takes_the_newest_direct_dated_row() {
+        let litellm = r#"{
+            "claude-sonnet-4-5-20260115": {
+                "input_cost_per_token": 2.5e-6,
+                "output_cost_per_token": 12.5e-6
+            },
+            "claude-sonnet-4-5-20250929": {
+                "input_cost_per_token": 3.0e-6,
+                "output_cost_per_token": 15.0e-6
+            },
+            "anthropic.claude-sonnet-4-5-20250929-v1:0": {
+                "input_cost_per_token": 3.6e-6,
+                "output_cost_per_token": 18.0e-6
+            }
+        }"#;
+        let table = compact_litellm(litellm).unwrap();
+        let alias = fields(&table, "claude-sonnet-4-5");
+        assert_eq!(price_field(alias, "input_cost_per_token"), 2.5e-6);
+        assert_eq!(price_field(alias, "output_cost_per_token"), 12.5e-6);
     }
 
     #[test]
@@ -828,7 +797,6 @@ mod tests {
         let json = serde_json::to_string(&snapshot).unwrap();
         let book = PriceBook::from_litellm_json(&json);
 
-        // Base and cache rates every deleted builtin published, per family.
         for (model, input, output, cache_create, cache_read) in [
             ("gpt-5", 1.25e-6, 10e-6, 1.25e-6, 0.125e-6),
             ("gpt-5.5", 5e-6, 30e-6, 5e-6, 0.5e-6),
@@ -841,8 +809,6 @@ mod tests {
             ("glm-5", 1e-6, 3.2e-6, 0.0, 0.2e-6),
             ("glm-5-turbo", 1.2e-6, 4e-6, 0.0, 0.24e-6),
             ("glm-5.1", 1.4e-6, 4.4e-6, 0.0, 0.26e-6),
-            // Qwen reports no cache writes, so its create rate stays the
-            // ccusage default and only the read rate is ever billed.
             ("qwen3-coder-plus", 1e-6, 5e-6, 1.25e-6, 0.2e-6),
             ("qwen3-coder-flash", 0.3e-6, 1.5e-6, 0.375e-6, 0.06e-6),
             ("moonshot/kimi-k2.5", 0.6e-6, 3e-6, 0.75e-6, 0.1e-6),
@@ -863,9 +829,6 @@ mod tests {
             );
         }
 
-        // The Qwen read rate above comes from a declared ratio, so it has to
-        // count as explicit — an implicit rate bills the cached slice at full
-        // input in the Codex-shaped spend paths.
         assert!(book.price("qwen3-coder-plus").unwrap().cache_read_explicit);
         assert!(book.price("qwen3-coder-flash").unwrap().cache_read_explicit);
 
@@ -885,8 +848,6 @@ mod tests {
         use super::super::TokenSplit;
 
         let (combined, _) = project_sources(LITELLM_FIXTURE, Some(MODELS_DEV_FIXTURE)).unwrap();
-        // Each upstream can supply Astra independently; their capacity fields
-        // differ, but the request prices and tier boundary must agree.
         for (table, capacity) in [
             (compact_litellm(LITELLM_FIXTURE).unwrap(), 922_000),
             (
@@ -912,8 +873,6 @@ mod tests {
                 assert!((actual - expected).abs() < 1e-18);
             }
             assert!(price.cache_read_explicit);
-            // The threshold counts all input slices and switches the whole
-            // request only above 272k, including cached input and output.
             let boundary = TokenSplit::new(270_000, 1_000).cached(1_000, 1_000);
             assert!((price.cost_of(boundary) - 2.7635).abs() < 1e-12);
             let above = TokenSplit::new(270_001, 1_000).cached(1_000, 1_000);

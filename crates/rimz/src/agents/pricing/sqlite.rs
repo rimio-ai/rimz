@@ -1,5 +1,3 @@
-//! Version-one price tables: immutable reads and full, durably published rebuilds.
-
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -121,7 +119,6 @@ fn read_price(row: &Row<'_>) -> rusqlite::Result<Pricing> {
 }
 
 fn unsigned(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<u64>> {
-    // SQLite integers are signed; the codec preserves every bit of Rust's u64.
     let value: Option<i64> = row.get(index)?;
     Ok(value.map(|value| value as u64))
 }

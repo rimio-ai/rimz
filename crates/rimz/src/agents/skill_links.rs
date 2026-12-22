@@ -1,5 +1,3 @@
-//! Read-only reconciliation and explicit application of provider-root skill links.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
@@ -118,7 +116,7 @@ fn absolute(path: &Path) -> Result<PathBuf, SkillLinkErr> {
         .map_err(|source| io_err(path, source))
 }
 
-fn entries(root: &Path) -> Result<BTreeSet<String>, SkillLinkErr> {
+fn utf8_entry_names(root: &Path) -> Result<BTreeSet<String>, SkillLinkErr> {
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
@@ -127,7 +125,6 @@ fn entries(root: &Path) -> Result<BTreeSet<String>, SkillLinkErr> {
     let mut named = BTreeSet::new();
     for entry in entries {
         let entry = entry.map_err(|err| io_err(root, err))?;
-        // A non-UTF-8 name can never match a skill name, so it is never RimZ's.
         if let Ok(name) = entry.file_name().into_string() {
             named.insert(name);
         }
@@ -177,7 +174,6 @@ pub fn plan(
         actions: Vec::new(),
         shadowed: Vec::new(),
     };
-    // Overlapping roots would replace RimZ's own entries with self-links.
     if [&plan.library, &plan.packs]
         .iter()
         .any(|path| plan.root.starts_with(path) || path.starts_with(&plan.root))
@@ -192,7 +188,7 @@ pub fn plan(
             }
         }
     }
-    for name in entries(&plan.root)? {
+    for name in utf8_entry_names(&plan.root)? {
         let target = wanted.remove(&name);
         match owned(&plan, &name)? {
             Some(current) if target.as_ref() != Some(&current) => {
