@@ -1,0 +1,108 @@
+{
+  "adapter": "pi",
+  "version": "1.9.1",
+  "scenario": "billing_mode",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#extensions, #extension-events, #events-the-adapter-wires, #auth-file, #session-jsonl) and docs/externals/agent-adapter/codex-reference.md (#chatgpt-usage-endpoints); verified at earendil-works/pi@v1.9.1 (commit 85d8aa1104042064da11f68c1f77cbd931dbb769): packages/coding-agent/src/core/auth-storage.ts::FileAuthStorageBackend, packages/ai/src/auth/types.ts::{ApiKeyCredential, OAuthCredential, Credential}, packages/ai/src/auth/oauth/openai-codex.ts::credentialsFromToken, packages/ai/catalog/providers/openai-codex.ts (gpt-5.6-sol), @earendil-works/pi-ai@1.9.1 dist/providers/data/openai.json (gpt-5.3-codex 400000 window), packages/coding-agent/src/core/session-manager.ts::{SessionHeader, SessionMessageEntry, getDefaultSessionDirPath}, crates/rimz/src/agents/adapters/pi/extension.ts (session_start handler); and openai/codex@rust-v0.177.1: codex-rs/backend-client/src/client.rs::PathStyle::from_base_url, codex-rs/backend-client/src/client/rate_limit_resets.rs::Client::rate_limit_status_url, codex-rs/codex-backend-openapi-models/src/models/{rate_limit_status_payload.rs::RateLimitStatusPayload, rate_limit_status_details.rs::RateLimitStatusDetails, rate_limit_window_snapshot.rs::RateLimitWindowSnapshot}.",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "091e8c3b7cc7a3b3",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_window": 400000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "gpt-5.3-codex",
+          "model_provider": "openai",
+          "provider": "openai",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000511",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "file",
+        "path": "auth.json",
+        "content": "{\"openai\":{\"type\":\"api_key\"}}"
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 1000,
+      "account_metered": false,
+      "account_login": {
+        "status": "logged_in",
+        "panel_present": true,
+        "panel_logged_in": true
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "file",
+        "path": "auth.json",
+        "content": "{\"openai-codex\":{\"type\":\"oauth\",\"access\":\"t\",\"expires\":4102444800000,\"accountId\":\"acct-pi-codex-1\"}}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2500,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/--workspace-sample--/2026-12-12T00-00-02-000Z_00000000-0000-4000-8000-000000000511.jsonl",
+        "rows": [
+          {
+            "type": "message",
+            "timestamp": "2026-12-12T00:00:02.500Z",
+            "message": {
+              "role": "assistant",
+              "provider": "openai-codex",
+              "model": "gpt-5.6-sol",
+              "content": [
+                {
+                  "type": "text"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3000,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "http",
+          "url": "https://chatgpt.com/backend-api/wham/usage",
+          "status": 200,
+          "body": "{\"rate_limit\":{\"primary_window\":{\"used_percent\":19,\"limit_window_seconds\":18000,\"reset_at\":1797040800}}}"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 5000,
+      "account_metered": true,
+      "account_login": {
+        "status": "logged_in",
+        "panel_present": true,
+        "panel_logged_in": true
+      }
+    }
+  ]
+}

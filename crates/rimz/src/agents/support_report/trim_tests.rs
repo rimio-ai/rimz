@@ -1337,6 +1337,11 @@ const KEEP_RULES: &[KeepRule] = &[
     keep_exact("pi", KeepChannel::Hook, &["cwd"]),
     keep_exact("pi", KeepChannel::Hook, &["total_tokens"]),
     keep_exact("pi", KeepChannel::FileSuffix("auth.json"), &["*", "type"]),
+    keep_exact(
+        "pi",
+        KeepChannel::FileSuffix("auth.json"),
+        &["*", "expires"],
+    ),
 ];
 
 fn seg_matches(pattern: &str, seg: &KeySeg) -> bool {
