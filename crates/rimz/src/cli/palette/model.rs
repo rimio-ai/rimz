@@ -7960,7 +7960,7 @@ impl PaletteState {
             (Some(at), Some(prev)) => at.saturating_duration_since(prev) <= PASTE_BURST_WINDOW,
             _ => false,
         };
-        self.last_key_at = now;
+        self.last_key_at = now.filter(|_| code != KeyCode::Esc);
         if !in_burst {
             self.burst_capture = None;
             self.burst_anchor = None;
