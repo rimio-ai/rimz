@@ -615,6 +615,44 @@ fn replaced_id_stops_selecting_the_alias_that_moved_off_it() {
 }
 
 #[test]
+fn a_bracketed_spelling_of_a_hidden_cached_id_keeps_its_known_efforts() {
+    let (_dir, paths) = temp_paths();
+    let login = ProviderLogin::default_for(AgentKind::new_unchecked("codex")).key();
+    write_codex_cache(
+        &paths,
+        &login,
+        &[("gpt-6-hidden", true, &["low", "high"])],
+        &[],
+    );
+    for (name, entry) in [
+        (
+            "gpt-6-hidden[1m]",
+            "[tiers]\njunior = [\"gpt-6-hidden[1m]\"]",
+        ),
+        (
+            "gpt-6-hidden[1m]",
+            "[models.codex]\n\"gpt-6-hidden[1m]\" = { tier = \"junior\" }",
+        ),
+        (
+            "custom",
+            "[models.codex]\ncustom = { id = \"gpt-6-hidden[1m]\" }",
+        ),
+    ] {
+        let config: MachineConfig = toml::from_str(entry).unwrap();
+        let catalog = ModelCatalog::build(&config, &paths, |kind| {
+            (kind == "codex").then(|| login.clone())
+        });
+        let listed = catalog.entry_for(name).unwrap();
+        assert_eq!(
+            listed.effort.status,
+            EffortAuthority::Authoritative,
+            "{entry}"
+        );
+        assert_eq!(listed.effort.levels, ["low", "high"], "{entry}");
+    }
+}
+
+#[test]
 fn nested_variants_stay_listed_after_their_base() {
     let (_dir, paths) = temp_paths();
     let config: MachineConfig = toml::from_str(
