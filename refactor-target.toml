@@ -96,9 +96,10 @@ surface-budget = 12
 path = "crates/rimz/src/agents"
 upward-dependencies = [
     "address",
-    # agy's folder trust reads a linked worktree's primary checkout from
-    # `worktree::linked_worktree`, which reads `.git` metadata without spawning git: every launch
-    # and preflight caller then agrees on a worktree whatever repository root it passes.
+    # Folder trust reads a linked worktree's primary checkout from `worktree::linked_worktree`,
+    # which reads `.git` metadata without spawning git: agy always, so every launch and preflight
+    # caller agrees on a worktree whatever repository root it passes, and Claude and Codex when the
+    # caller passes no root, so an empty-dir launch and its trust probe agree.
     "worktree",
 ]
 surface-budget = 1595
@@ -119,10 +120,14 @@ surface-budget = 1
 
 [[module]]
 path = "crates/rimz/src/agents/adapters/codex"
+# Folder trust follows a linked worktree to its primary checkout.
+upward-dependencies = ["worktree"]
 surface-budget = 10
 
 [[module]]
 path = "crates/rimz/src/agents/adapters/claude"
+# Folder trust follows a linked worktree to its primary checkout.
+upward-dependencies = ["worktree"]
 surface-budget = 5
 
 [[module]]

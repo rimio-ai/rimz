@@ -224,7 +224,7 @@ An undecided launch directory stops Codex at its trust screen before the first p
 
 - The first saved level wins, checking the launch cwd, the nearest `project_root_markers` ancestor (default `.git`), then the main repository root, each canonicalized before as written. `trusted` is Decided. `untrusted` is Restricted with the matching key. Restricted has no grant preview: Codex shows Folder access on every interactive launch, and RimZ never changes that saved decision.
 - Without a saved level, a folder is Decided when neither the configured markers nor the default `.git` identify a project ancestor. A `.git` directory needs `HEAD`, and a `.git` file counts. Otherwise it is Undecided.
-- The main repository root is the launch directory's own main checkout root, for `--cwd` too, without replacing the room pin. Before creating a worktree, the interactive launch preflight uses the main root that tree will belong to.
+- The main repository root is the launch directory's own main checkout root, for `--cwd` too, without replacing the room pin. When the caller supplies none, as for an empty-directory agent, `CodexAdapter::folder_trust` takes a linked worktree's main checkout from Git metadata (`crates/rimz/src/worktree.rs::linked_worktree`). Before creating a worktree, the interactive launch preflight uses the main root that tree will belong to.
 - Valid TOML with malformed trust values refuses with a repair instruction, even when another key would match. A missing or unreadable file normally fails the hook preflight first, and this check still reports it if the file changes between the two reads.
 
 An Undecided message names both fixes: `rimz trust grant --harness codex`, or answering Codex's folder-trust prompt once at the grant key. A Restricted message says to pick Open restricted in the pane or trust the folder in Codex. What happens next depends on the launcher:
@@ -239,7 +239,7 @@ An Undecided message names both fixes: `rimz trust grant --harness codex`, or an
 
 RimZ reads the one resolved config file, not Codex's merged layer stack. Provider passthrough `--cd`/`-C`, `-c` overrides, and launch-specific environment changes are not modeled.
 
-The preview edits TOML through `toml_edit`, keeping existing comments and order, and sets only `projects.<key>.trust_level` to `trusted`. Its key is the main repository root when one is supplied, otherwise the nearest marker root. Approved previews publish through `crates/rimz/src/agents/folder_trust.rs::grant_folder_trust` ([trust.md](../harness/trust.md#provider-folder-trust)).
+The preview edits TOML through `toml_edit`, keeping existing comments and order, and sets only `projects.<key>.trust_level` to `trusted`. Its key is that main repository root, else the nearest marker root, else the launch cwd. Approved previews publish through `crates/rimz/src/agents/folder_trust.rs::grant_folder_trust` ([trust.md](../harness/trust.md#provider-folder-trust)).
 
 ## Session registration and launch quirks
 

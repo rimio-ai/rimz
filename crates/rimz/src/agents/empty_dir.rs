@@ -217,6 +217,9 @@ fn probe_at(
         .ancestors()
         .find(|path| path.is_dir())
         .and_then(|path| {
+            if let Some(linked) = crate::worktree::linked_worktree(path) {
+                return Some(linked.primary);
+            }
             let output = crate::proc::git_command(path)
                 .args(["rev-parse", "--show-toplevel"])
                 .output()
