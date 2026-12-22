@@ -346,7 +346,7 @@ Window fields are omitted when unknown, except `state`, which is always present:
 
 `spending.today` is spend since local midnight in the configured `timezone`, or `null` when publication was for another local day. `headline` follows the sidebar setting; sibling `window` names `session`, `24h`, or `today`. `week`, `month`, and `year` cover the last 7, 30, and 364 local calendar days, including today. Each holds `usd`, `tokens`, `input`, `output`, `cache_write`, `cache_read`, and `sessions`, plus `tool_calls` and a `tools` name-to-count map when recorded.
 
-`plan_key`, `capacity`, `agent_states`, `awake_agents`, `auto_redeem`, `window_readings`, and `quota_week` appear only in JSON.
+`plan_key`, `capacity`, `active_source`, `active_error`, `agent_states`, `awake_agents`, `auto_redeem`, `window_readings`, and `quota_week` appear only in JSON.
 
 ## `history`
 
