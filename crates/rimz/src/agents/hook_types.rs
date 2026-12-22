@@ -1,9 +1,3 @@
-//! Shared wire types and managed hook catalogs across agent adapters.
-//!
-//! All input enums use `#[serde(other)]` so unknown upstream values never break
-//! parsing. All input structs use `#[serde(default)]` so sparse payloads
-//! (including `{}`) always deserialize cleanly.
-
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
@@ -17,7 +11,6 @@ use super::{
     ClassifiedHook, ContextObservation, LifecycleSignal,
 };
 
-// Shared with managed-hook installers without importing the stateful drainer.
 pub(crate) const HOOK_ENV_NAMES: &[&str] = &[
     "RIMZ_AGENT_PID",
     "RIMZ_HOOK_OWNER_KIND",
@@ -61,12 +54,6 @@ pub(crate) const HOOK_ENV_NAMES: &[&str] = &[
     "CLAUDE_CODE_PROJECT_DIR_NAME",
 ];
 
-/// Extra environment carried by hook frames, beyond the identity keys.
-///
-/// Muse derives `managed_hooks_env_vars` from both lists, so adding a name re-offers every existing
-/// Muse hook install. A name Muse already passes to every hook (its base set in
-/// `docs/externals/agent-adapter/muse-reference.md`, as with `SHELL`) goes in the removals of
-/// Muse's `passthrough_names` instead, and re-offers nothing.
 pub(crate) const HOOK_ENV_EXTRA_NAMES: &[&str] = &[
     "HOME",
     "PATH",
@@ -84,7 +71,6 @@ pub(crate) const HOOK_ENV_EXTRA_NAMES: &[&str] = &[
     crate::config::Isolation::ENV,
     "RIMZ_USER_TMPDIR",
     "RIMZ_TEMP_ROOT_KEYS",
-    // `proc::user_shell` reads both, so hook-woken launches keep the emitter's shell.
     "SHELL",
     "RIMZ_USER_SHELL",
 ];
@@ -128,30 +114,17 @@ pub(crate) const HOOK_DRAINER_ENV_NAMES: &[&str] = &[
     "RIMZ_TEST_HOOK_APPLY_TIMEOUT_MS",
 ];
 
-/// The event name of the frame the statusline feed appends to hook ingress when an adapter
-/// reports its agent at rest (`ContextObservation::provider_at_rest`). No provider's hook
-/// carries it: the adapter of that provider decodes it into
-/// [`HookOutput::reports_provider_rest`], and an adapter or a binary that does not know it reads
-/// an unknown event.
 pub const PROVIDER_REST_EVENT: &str = "RimzProviderRest";
 
 pub const PROVIDER_PERMISSION_ASK_EVENT: &str = "RimzProviderPermissionAsk";
 
-/// What a provider's rest report ([`PROVIDER_REST_EVENT`]) establishes about its
-/// conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ProviderRest {
-    /// The foreground turn is idle with no background tasks or pending
-    /// confirmation, while native subagents may still be running.
     Foreground,
-    /// Nothing remains running: the foreground turn is idle with no background
-    /// tasks, no pending confirmation, and no live native subagents.
     Complete,
 }
 
 impl ProviderRest {
-    /// Whether this report proves no background work remains, so a parked turn
-    /// can finish.
     pub(super) const fn ends_parked_turn(self) -> bool {
         matches!(self, Self::Complete)
     }
@@ -166,7 +139,6 @@ pub struct NativeAnswerContext<'a> {
     pub require_ask_id: bool,
 }
 
-/// Provider-neutral result of decoding one native hook payload.
 #[derive(Debug, PartialEq)]
 pub struct HookOutput {
     event: CanonicalHookEvent,
@@ -183,9 +155,6 @@ struct CanonicalHookEvent {
 
 #[derive(Debug, PartialEq)]
 enum CanonicalHookFact {
-    /// Boxed, like [`Context`](Self::Context): the observation dwarfs every
-    /// other fact, so inlining it would size the whole enum — and every
-    /// `Vec<CanonicalHookFact>` — to its width.
     Lifecycle(Box<AgentLifecycleObservation>),
     Ask {
         questions: Vec<AskQuestion>,
@@ -478,7 +447,6 @@ impl HookOutput {
         }
     }
 
-    /// What this frame reports about the provider resting ([`PROVIDER_REST_EVENT`]), if anything.
     pub(super) fn provider_rest(&self) -> Option<ProviderRest> {
         self.event.facts.iter().find_map(|fact| match fact {
             CanonicalHookFact::ProviderRest(rest) => Some(*rest),
@@ -486,13 +454,10 @@ impl HookOutput {
         })
     }
 
-    /// Whether this frame is the provider's report that its agent rests ([`PROVIDER_REST_EVENT`]).
     pub fn reports_provider_rest(&self) -> bool {
         self.provider_rest().is_some()
     }
 
-    /// Whether the payload alone shows this hook opens a provider-native subagent's first turn,
-    /// though it names no parent: the hook path may then parent the child by its pane.
     pub(crate) fn opens_native_subagent(&self) -> bool {
         self.event
             .facts
@@ -710,7 +675,6 @@ impl HookOutput {
     }
 }
 
-/// Stable routing stamped before provider lifecycle identity is resolved.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HookRouting {
     root_agent_id: Option<AgentSessionId>,
@@ -780,7 +744,6 @@ impl HookRouting {
     }
 }
 
-/// One installed managed hook and its classification policy.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct HookEventSpec {
     pub(super) event: &'static str,
@@ -928,7 +891,6 @@ fn classify_catalog_entry(
     }
 }
 
-/// `source` field on `SessionStart` events, shared by both adapters.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum SessionSource {
@@ -944,15 +906,10 @@ pub(super) enum SessionSource {
 }
 
 impl SessionSource {
-    /// Map a `SessionStart` source to its lifecycle signal when `compact` is
-    /// the provider's only compaction-end signal (or never emitted).
     pub(super) fn session_start_signal(&self) -> LifecycleSignal {
         self.session_start_signal_inner(false)
     }
 
-    /// Map a `SessionStart` source when the provider also emits a dedicated
-    /// `PostCompact` completion hook: `compact` marks `echo: true` so it lowers
-    /// an open head and seeds a continuation row without counting or retiring.
     pub(super) fn session_start_compaction_echo(&self) -> LifecycleSignal {
         self.session_start_signal_inner(true)
     }
@@ -969,7 +926,6 @@ impl SessionSource {
     }
 }
 
-/// `trigger` field on `PreCompact` and `PostCompact` events.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum CompactTrigger {
@@ -990,23 +946,16 @@ impl CompactTrigger {
     }
 }
 
-/// Universal fields present on every hook event from both adapters. Embedded
-/// via `#[serde(flatten)]` in each adapter's per-event common struct.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct HookEventCommon {
     pub session_id: Option<String>,
 }
 
-/// One entry in the `background_tasks` (`backgroundTasks` on Grok) array on a
-/// Claude, Qwen, or Grok `Stop` payload (Claude Code v2.1.145+, Grok Build
-/// 2.0.x). An entry whose `status` is not `completed` or `failed` is
-/// considered in-flight, which keeps the turn alive.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct BackgroundTask {
     pub id: Option<String>,
-    /// `shell`, `subagent`, `monitor`, ...; absent on older builds.
     #[serde(rename = "type")]
     pub kind: Option<String>,
     pub status: Option<String>,
@@ -1021,8 +970,6 @@ impl BackgroundTask {
             .is_none_or(|status| !matches!(status, "completed" | "failed"))
     }
 
-    /// The shell this task is, when it is one. A typeless entry from an older
-    /// build counts as a shell only when it carries a command.
     pub(in crate::agents) fn as_shell(&self, started_at: Timestamp) -> Option<BackgroundShell> {
         let is_shell = match self.kind.as_deref() {
             Some(kind) => kind == "shell",
@@ -1046,7 +993,6 @@ mod tests {
 
     #[test]
     fn hook_payloads_parse_unknown_values_and_sparse_objects() {
-        // Enums fall back to Unknown for unrecognised upstream values.
         let compact: SessionSource = serde_json::from_str(r#""compact""#).unwrap();
         assert_eq!(compact, SessionSource::Compact);
         let fork: SessionSource = serde_json::from_str(r#""fork""#).unwrap();
@@ -1059,7 +1005,6 @@ mod tests {
         assert_eq!(unknown, CompactTrigger::Unknown);
         assert_eq!(CompactTrigger::default(), CompactTrigger::Unknown);
 
-        // Structs deserialize sparse payloads — including unknown fields — cleanly.
         let c: HookEventCommon = serde_json::from_value(json!({})).unwrap();
         assert!(c.session_id.is_none());
         let c: HookEventCommon = serde_json::from_value(json!({
@@ -1230,5 +1175,58 @@ mod tests {
             Some("root")
         );
         assert_eq!(attached.worktree_path(), Some("/fallback"));
+    }
+
+    #[test]
+    fn background_task_as_shell_handles_typed_and_legacy_typeless_entries() {
+        let at = Timestamp::UNIX_EPOCH;
+        let task = |id: Option<&str>, kind: Option<&str>, command: Option<&str>| BackgroundTask {
+            id: id.map(str::to_owned),
+            kind: kind.map(str::to_owned),
+            status: Some("running".to_owned()),
+            description: Some("build".to_owned()),
+            command: command.map(str::to_owned),
+        };
+
+        assert_eq!(
+            task(Some("t1"), Some("shell"), Some("cargo build")).as_shell(at),
+            Some(BackgroundShell {
+                id: "t1".to_owned(),
+                command: Some("cargo build".to_owned()),
+                description: Some("build".to_owned()),
+                started_at: at,
+            })
+        );
+        assert_eq!(
+            task(Some("t2"), Some("shell"), None).as_shell(at),
+            Some(BackgroundShell {
+                id: "t2".to_owned(),
+                command: None,
+                description: Some("build".to_owned()),
+                started_at: at,
+            })
+        );
+        assert_eq!(
+            task(Some("t3"), Some("subagent"), Some("cargo build")).as_shell(at),
+            None
+        );
+        assert_eq!(
+            task(Some("t4"), None, Some("cargo build")).as_shell(at),
+            Some(BackgroundShell {
+                id: "t4".to_owned(),
+                command: Some("cargo build".to_owned()),
+                description: Some("build".to_owned()),
+                started_at: at,
+            })
+        );
+        assert_eq!(task(Some("t5"), None, None).as_shell(at), None);
+        assert_eq!(
+            task(Some(""), Some("shell"), Some("cargo build")).as_shell(at),
+            None
+        );
+        assert_eq!(
+            task(None, Some("shell"), Some("cargo build")).as_shell(at),
+            None
+        );
     }
 }
