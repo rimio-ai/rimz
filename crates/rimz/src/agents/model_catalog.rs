@@ -38,6 +38,7 @@ pub struct ModelEffort {
     pub default: Option<String>,
     pub max_runs_as: Option<String>,
     unlisted_levels_pass_through: bool,
+    accepted_levels: Option<&'static [&'static str]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -619,7 +620,11 @@ fn provider_rank(provider: Option<&str>) -> (u8, &str) {
 
 impl ModelEffort {
     pub fn may_refuse(&self, level: &str) -> bool {
-        self.unlisted_levels_pass_through && !self.levels.iter().any(|entry| entry == level)
+        self.unlisted_levels_pass_through
+            && !self.levels.iter().any(|entry| entry == level)
+            && self
+                .accepted_levels
+                .is_none_or(|accepted| accepted.contains(&level))
     }
 
     fn none() -> Self {
@@ -629,6 +634,7 @@ impl ModelEffort {
             default: None,
             max_runs_as: None,
             unlisted_levels_pass_through: false,
+            accepted_levels: None,
         }
     }
 
@@ -642,6 +648,7 @@ impl ModelEffort {
             default,
             max_runs_as: None,
             unlisted_levels_pass_through: false,
+            accepted_levels: None,
         }
     }
 }
@@ -711,6 +718,7 @@ fn effort_for_model(
                 default,
                 max_runs_as,
                 unlisted_levels_pass_through: slice.len() < values.len(),
+                accepted_levels: Some(values),
             };
         }
         Some(StaticPresetMatcher::Flag(_) | StaticPresetMatcher::ConfigKey { .. }) => {
@@ -742,6 +750,7 @@ fn effort_for_model(
                         default,
                         max_runs_as,
                         unlisted_levels_pass_through: true,
+                        accepted_levels: None,
                     };
                 }
             }
