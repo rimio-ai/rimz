@@ -451,7 +451,7 @@ pub(super) fn automatic_verdict(
         && !facts
             .reset_credits
             .as_ref()
-            .and_then(|credits| credits.grants.iter().find(|grant| grant.selected))
+            .and_then(ResetCredits::selected_grant)
             .is_some_and(|grant| grant.clears_window(WindowSpan::SevenDay.minutes()));
     let level = if rescue_only {
         RedeemLevel::Rescue
@@ -667,7 +667,7 @@ fn marker_forecast(
 fn claimed_facts(facts: &SpendFacts) -> Option<SpendFacts> {
     let mut claimed = facts.clone();
     let credits = claimed.reset_credits.as_mut()?;
-    let expiry = credits.grants.iter().find(|grant| grant.selected)?.expiry;
+    let expiry = credits.selected_grant()?.expiry;
     credits.soonest_expiry = expiry;
     credits.expiries = expiry.into_iter().collect();
     Some(claimed)
@@ -732,7 +732,7 @@ fn provider_accepts(
 /// when it is usable only at the limit, a dry window.
 fn claimable_grant(facts: &SpendFacts, dry: bool, now: Timestamp) -> Option<&ResetGrant> {
     let credits = facts.reset_credits.as_ref()?;
-    let grant = credits.grants.iter().find(|grant| grant.selected)?;
+    let grant = credits.selected_grant()?;
     (credits.refusal(dry, now).is_none() && (dry || !grant.use_requires_limit)).then_some(grant)
 }
 
@@ -1197,11 +1197,7 @@ fn redemption_report(
     before: Option<Vec<RateLimitWindow>>,
 ) -> RedeemReport {
     let soonest_expiry = if claims_selected_grant(kind) {
-        credits
-            .grants
-            .iter()
-            .find(|grant| grant.selected)
-            .and_then(|grant| grant.expiry)
+        credits.selected_grant().and_then(|grant| grant.expiry)
     } else {
         credits.soonest_expiry
     };

@@ -360,7 +360,7 @@ pub(super) fn trusted_usage_url(url: &str, official_host: &str) -> bool {
 }
 
 pub(crate) const OAUTH_HTTP_TIMEOUT_SECS: u64 = 5;
-pub(super) const OAUTH_HTTP_MAX_BYTES: u64 = 512 * 1024;
+const OAUTH_HTTP_MAX_BYTES: u64 = 512 * 1024;
 const OAUTH_HTTP_ATTEMPTS: u32 = 3;
 const OAUTH_HTTP_RETRY_BACKOFF_MS: u64 = 300;
 const OAUTH_HTTP_RETRY_BACKOFF: Duration = Duration::from_millis(OAUTH_HTTP_RETRY_BACKOFF_MS);
@@ -398,18 +398,22 @@ pub(super) fn oauth_http_post_json<T: Serialize>(
     oauth_http_request(url, headers, Some(&body), breadcrumb)
 }
 
-/// Bounded GET without retries, for best-effort profile reads on the account cadence.
-pub(super) fn oauth_http_get_once(
-    url: &str,
-    headers: &[(&str, String)],
-    breadcrumb: &str,
-) -> std::result::Result<String, OAuthHttpErr> {
+fn log_oauth_breadcrumb(url: &str, breadcrumb: &str) {
     tracing::info!(
         target: crate::observability::BREADCRUMB_TARGET,
         host = %url_host(url),
         "{}",
         breadcrumb,
     );
+}
+
+/// Bounded GET without retries, for best-effort profile reads on the account cadence.
+pub(super) fn oauth_http_get_once(
+    url: &str,
+    headers: &[(&str, String)],
+    breadcrumb: &str,
+) -> std::result::Result<String, OAuthHttpErr> {
+    log_oauth_breadcrumb(url, breadcrumb);
     oauth_http_request_once(url, headers, None)
 }
 
@@ -420,12 +424,7 @@ pub(super) fn oauth_http_post_json_once<T: Serialize>(
     body: &T,
     breadcrumb: &str,
 ) -> std::result::Result<String, OAuthHttpErr> {
-    tracing::info!(
-        target: crate::observability::BREADCRUMB_TARGET,
-        host = %url_host(url),
-        "{}",
-        breadcrumb,
-    );
+    log_oauth_breadcrumb(url, breadcrumb);
     let body = serde_json::to_vec(body).map_err(|_| http_error(url, HttpErrKind::Body))?;
     oauth_http_request_once(url, headers, Some(&body))
 }
@@ -436,12 +435,7 @@ fn oauth_http_request(
     body: Option<&[u8]>,
     breadcrumb: &str,
 ) -> std::result::Result<String, OAuthHttpErr> {
-    tracing::info!(
-        target: crate::observability::BREADCRUMB_TARGET,
-        host = %url_host(url),
-        "{}",
-        breadcrumb,
-    );
+    log_oauth_breadcrumb(url, breadcrumb);
 
     let mut result = oauth_http_request_once(url, headers, body);
     #[cfg(test)]
@@ -485,25 +479,17 @@ fn oauth_http_request_once(
     if body.is_some() {
         request = request.header("Content-Type", "application/json");
     }
-    let response = match body {
-        Some(body) => request
-            .body(body)
-            .map_err(|_| http_error(url, HttpErrKind::Transport))
-            .and_then(|request| {
-                agent
-                    .run(request)
-                    .map_err(|_| http_error(url, HttpErrKind::Transport))
-            }),
-        None => request
-            .body(())
-            .map_err(|_| http_error(url, HttpErrKind::Transport))
-            .and_then(|request| {
-                agent
-                    .run(request)
-                    .map_err(|_| http_error(url, HttpErrKind::Transport))
-            }),
-    };
-    let mut response = response?;
+    fn send(
+        agent: &ureq::Agent,
+        request: std::result::Result<ureq::http::Request<impl ureq::AsSendBody>, ureq::http::Error>,
+    ) -> std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        agent.run(request?)
+    }
+    let mut response = match body {
+        Some(body) => send(&agent, request.body(body)),
+        None => send(&agent, request.body(())),
+    }
+    .map_err(|_| http_error(url, HttpErrKind::Transport))?;
     let status = response.status().as_u16();
     let response_body = response
         .body_mut()
@@ -709,7 +695,7 @@ pub enum RedeemRefusal {
 impl RedeemRefusal {
     /// The refusal for redeeming `selected` at `now`, if any; `at_limit` says
     /// whether the account is at its limit.
-    pub fn of(
+    pub(super) fn of(
         cooldown_until: Option<Timestamp>,
         selected: Option<&ResetGrant>,
         at_limit: bool,
@@ -845,7 +831,7 @@ impl ResetCredits {
     }
 
     /// The provider's refusal to redeem now by the cached grants, read as a
-    /// refusal when no grant is selected. `at_limit` as in [`RedeemRefusal::of`].
+    /// refusal when no grant is selected. `at_limit` as in `RedeemRefusal::of`.
     pub fn refusal(&self, at_limit: bool, now: Timestamp) -> Option<RedeemRefusal> {
         let selected = self.selected_grant();
         RedeemRefusal::of(
@@ -856,7 +842,7 @@ impl ResetCredits {
         )
     }
 
-    fn selected_grant(&self) -> Option<&ResetGrant> {
+    pub fn selected_grant(&self) -> Option<&ResetGrant> {
         self.grants.iter().find(|grant| grant.selected)
     }
 }

@@ -325,7 +325,7 @@ fn redeem(
         writeln!(std::io::stderr().lock(), "nothing spent")?;
         return Ok(());
     }
-    let spent_label = selected_grant(&preview.credits).map(grant_label);
+    let spent_label = preview.credits.selected_grant().map(grant_label);
     let request_id = uuid::Uuid::now_v7();
     let read_at_ms = rimz::utils::time::unix_now_ms();
     let redeemed = match preview.consume(&runtime, &key, request_id) {
@@ -419,7 +419,7 @@ fn write_redeem_preview(
         "credits",
         render::cell(format!("{}{expiry}", credits.count)),
     );
-    let selected = selected_grant(credits);
+    let selected = credits.selected_grant();
     if let Some(grant) = selected {
         let expiry = grant.expiry.map_or_else(
             || "expiry unknown".to_owned(),
@@ -530,11 +530,6 @@ fn write_redeem_preview(
         render::cell(format!("{forecast}, if the longest window ran dry now")),
     );
     rows.render(w)
-}
-
-/// The grant the provider's next redemption claims; Codex selects none.
-fn selected_grant(credits: &ResetCredits) -> Option<&ResetGrant> {
-    credits.grants.iter().find(|grant| grant.selected)
 }
 
 fn grant_label(grant: &ResetGrant) -> String {
