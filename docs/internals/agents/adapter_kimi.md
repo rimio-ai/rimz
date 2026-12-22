@@ -156,7 +156,7 @@ Kimi's stock pane does not persist its live `agent.status.updated` ratio, so `wi
 - `context.undo` emits an explicit clear (`AgentTokenUsage::cleared`) so any prior count and split are dropped until the next measured step.
 - `context.apply_compaction` with `tokensAfter` builds an occupancy-only reading of `tokensAfter` tokens with no call split; when `tokensAfter` is absent it emits an explicit clear so any prior count and split are dropped rather than retained.
 
-The window is `max_context_size` from `[models.<alias>.overrides]`, else from `[models.<alias>]`, in `config.toml`, else 262,144 tokens. With no context boundary in the tail, the refresh emits only `context_window_size` with no reading under `LocalTokenPatch::PreserveEstablished`, so an established meter holds its value ([reading rules](./adapter.md#reading-rules)).
+The window is `max_context_size` from `[models.<alias>.overrides]`, else from `[models.<alias>]`, in `config.toml`, else 262,144 tokens.
 
 The card's session preview is the `title` in the session's `state.json`. `wire::session_title` drops Kimi's pre-prompt `New Session` placeholder, so a new session shows no preview until Kimi titles it from the first prompt. A rename replaces the title.
 

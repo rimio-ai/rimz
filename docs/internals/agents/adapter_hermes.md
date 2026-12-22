@@ -153,6 +153,7 @@ Named logins are refused. `HERMES_HOME` is the declared config-home key, so the 
 - The memory `write_approval` prompt emits no human-input bracket, and the reference has not checked the secret, vault, and confirmation panels. Those waits never reach the card.
 - Rotating compression strands the old root. With the non-default `compression.in_place: false`, compression switches `session_id` with no event. A rotation inside a turn leaves the old root holding its open turn while the turn end lands on the new id. No supersession rule links the two ([instances.md](./instances.md#supersession)), and `KeepPrimary` keeps the older open root as the card's owner.
 - A profile `skills` list refuses under scoped isolation and warns on the host, because `--skills` preloads rather than restricts (`HostSkills::Unsupported`). Profile tool rules warn and are dropped (`ToolRules::Unsupported`).
+- Hermes reads project skills only under repository roots listed in its `skills.trusted_project_dirs` allowlist, which starts empty ([reference](../../externals/agent-adapter/hermes-reference.md#project-skills)), so `crates/rimz/src/agents/capabilities.rs::LaunchCapability::project_skills` keeps its default `crates/rimz/src/agents/capabilities.rs::ProjectSkills::Unread`.
 - The process-name match rests on the unverified ordering of Hermes's rename and its first hook ([Launch and resume](#launch-and-resume)).
 
 ## Live check

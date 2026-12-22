@@ -10,7 +10,6 @@ MiniMax Code (`minimax`, alias `mcode`) integrates through native plugin hooks a
 | `crates/rimz/src/agents/adapters/minimax/mod.rs::MiniMaxAdapter` | Data-directory resolution, interactive-command recognition, the system-text channel, and hook decoding. |
 | `crates/rimz/src/agents/adapters/minimax/mod.rs::HOOKS` | The nine installed events, their timeouts, and the conformance corpus. |
 | `crates/rimz/src/agents/adapters/minimax/install.rs::MiniMaxIntegration` | Package install, preview, detection, upgrade, and removal. |
-| `crates/rimz/src/agents/definition.rs::hook_owner_env` | Owner verification and the restored environment for a non-inheriting hook. |
 | `crates/rimz/src/cli/hooks.rs::HooksArgs::restore_owner_env` | The re-exec under the restored environment, reached from `crates/rimz/src/cli/mod.rs::restore_hook_environment` before CLI startup. |
 
 ## Data directory

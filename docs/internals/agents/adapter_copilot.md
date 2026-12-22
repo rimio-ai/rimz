@@ -211,7 +211,7 @@ The account probe reads only the non-secret login identity in `$COPILOT_HOME/con
 
 An environment token alone never claims a login. The probe and the usage request read the RimZ process's own environment and ambient Copilot home, never the login environment (`CopilotAdapter::probe_account` and `probe_account_usage` ignore it).
 
-For a metered login, the shared account-usage refresh sends `GET https://<api-host>/copilot_internal/user` (`crates/rimz/src/agents/adapters/copilot/account_usage.rs::probe_usage`). The shared `crates/rimz/src/agents/credits.rs::oauth_http_get` makes up to three attempts with 5-second timeouts and 300 ms then 600 ms backoff. The credential and host resolve in this order:
+For a metered login, the shared account-usage refresh sends `GET https://<api-host>/copilot_internal/user` (`crates/rimz/src/agents/adapters/copilot/account_usage.rs::probe_usage`). The credential and host resolve in this order:
 
 | Input | Order |
 | --- | --- |
