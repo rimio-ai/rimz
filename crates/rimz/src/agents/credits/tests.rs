@@ -558,6 +558,30 @@ fn unlimited_credits_have_no_finite_balance_or_limit() {
 }
 
 #[test]
+fn a_grant_is_expired_from_its_expiry_instant() {
+    let expiry = "2026-07-06T06:30:00Z".parse::<Timestamp>().unwrap();
+    let credits = ResetCredits::from_grants(
+        vec![ResetGrant {
+            count: 1,
+            selected: true,
+            usable_now: true,
+            expiry: Some(expiry),
+            ..Default::default()
+        }],
+        RedeemEffect::KeepsSchedule,
+    );
+    let second = Duration::from_secs(1);
+    assert_eq!(
+        [expiry - second, expiry, expiry + second].map(|now| credits.refusal(true, now)),
+        [
+            None,
+            Some(RedeemRefusal::Expired),
+            Some(RedeemRefusal::Expired)
+        ]
+    );
+}
+
+#[test]
 fn extra_credits_usable_until_proven_exhausted() {
     assert!(!ExtraCredits::Disabled.is_usable());
     assert!(!ExtraCredits::known(None, Some(0.0), None).is_usable());
