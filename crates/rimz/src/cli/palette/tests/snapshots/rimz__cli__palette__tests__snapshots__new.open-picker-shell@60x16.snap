@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands   ? Keys            rimz-7552
+ + brainstormer › open: █                                 4
+ OPEN
+ ✓ new tab                                         default
+   new tab, stay here                                 --bg
+▶  new pane beside bash                         --new-pane
+   new pane, stay here                     --new-pane --bg
+
+
+
+
+
+
+
+ ⇥ opus · high · probe · [new pane beside bash]
+ $ rimz agents launch brai…ormer -w probe --new-pane  ⏎ pick

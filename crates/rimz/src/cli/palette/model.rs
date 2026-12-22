@@ -12635,7 +12635,16 @@ impl PaletteState {
             self.cards
                 .iter()
                 .find(|card| card.pane.as_ref() == Some(opener))
-                .map_or_else(|| "your pane".to_owned(), |card| card.target.clone()),
+                .map_or_else(
+                    || "your pane".to_owned(),
+                    |card| {
+                        if card.agent {
+                            card.target.clone()
+                        } else {
+                            card.label.clone()
+                        }
+                    },
+                ),
         )
     }
 
