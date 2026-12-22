@@ -35,7 +35,7 @@ use super::lifecycle::AskKind;
 use super::skills::{HostSkills, ToolRules};
 
 /// The nine RimZ-to-agent action families covered by [`action_report`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(PartialEq)]
 pub enum ActionFamily {
     /// Key-driven message, slash-command, and interrupt delivery into the pane.
     Deliver,
@@ -92,7 +92,7 @@ macro_rules! action_variants {
         /// Every action variant evaluated by [`action_report`].
         ///
         /// Each variant names the typed planner or fact that [`action_report`] reads.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum ActionVariant {
             $(
                 $(#[$meta])*
@@ -246,7 +246,7 @@ action_variants! {
 }
 
 /// Whether one [`ActionVariant`] has an implemented transport on an [`AgentDefinition`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ActionSupport {
     /// The adapter has a verified or typed transport for this action variant.
     Available,
@@ -254,15 +254,8 @@ pub enum ActionSupport {
     Unsupported(UnsupportedReason),
 }
 
-impl ActionSupport {
-    /// Whether this entry is [`Self::Available`].
-    pub const fn is_available(self) -> bool {
-        matches!(self, Self::Available)
-    }
-}
-
 /// Why an [`ActionVariant`] is reported as [`ActionSupport::Unsupported`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UnsupportedReason {
     /// RimZ still executes a default key sequence, but it has not been verified against this
     /// agent.

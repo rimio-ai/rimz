@@ -2904,13 +2904,13 @@ fn inherit_model_mapping_per_kind() {
 
 #[test]
 fn action_report_matches_typed_planners_and_facts_for_every_builtin() {
+    use super::action_report::{ActionSupport, ActionVariant, UnsupportedReason, action_report};
     use super::capabilities::AddedDirs;
     use super::definition::{CodeModeSwitch, DefinitionTools, HookContextReply};
     use super::skills::{HostSkills, ToolRules};
     use super::{
-        ActionPlan, ActionSupport, ActionVariant, AnswerErr, AnswerRequest, CompactRequest,
-        DeliverRequest, OptionRef, PermissionDecision, PlanDecision, QuestionAnswer,
-        QuestionAnswers, UnsupportedReason, action_report,
+        ActionPlan, AnswerErr, AnswerRequest, CompactRequest, DeliverRequest, OptionRef,
+        PermissionDecision, PlanDecision, QuestionAnswer, QuestionAnswers,
     };
     use crate::transcript::{AskOption, AskQuestion};
 
@@ -3074,7 +3074,7 @@ fn action_report_matches_typed_planners_and_facts_for_every_builtin() {
                 }
             };
             assert_eq!(
-                planned.is_available(),
+                matches!(planned, ActionSupport::Available),
                 adapter.answer_actions().supports(ask_kind),
                 "{kind} {ask_kind:?}: plan_answer disagrees with AnswerActions::supports"
             );
@@ -3214,7 +3214,9 @@ fn action_report_matches_typed_planners_and_facts_for_every_builtin() {
 fn action_report_pins_variant_ids_reasons_and_checked_spot_values() {
     use std::collections::BTreeSet;
 
-    use super::{ActionFamily, ActionSupport, ActionVariant, UnsupportedReason, action_report};
+    use super::action_report::{
+        ActionFamily, ActionSupport, ActionVariant, UnsupportedReason, action_report,
+    };
 
     assert_eq!(
         ActionFamily::ALL.map(ActionFamily::id),
@@ -3243,10 +3245,6 @@ fn action_report_pins_variant_ids_reasons_and_checked_spot_values() {
             "no_request_path"
         ]
     );
-    assert!(ActionSupport::Available.is_available());
-    assert!(!ActionSupport::Unsupported(UnsupportedReason::UnverifiedFallback).is_available());
-    assert!(!ActionSupport::Unsupported(UnsupportedReason::AdapterUnsupported).is_available());
-    assert!(!ActionSupport::Unsupported(UnsupportedReason::NoRequestPath).is_available());
 
     let expected_ids = [
         "deliver.send_now",
