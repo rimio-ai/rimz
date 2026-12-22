@@ -628,6 +628,43 @@ fn catalog_refuses_reserved_duplicate_relative_and_native_homes() {
 }
 
 #[test]
+fn a_declared_tilde_expands_from_the_callers_home() {
+    let actual = [
+        ("~/.claude-work", Some("/home/u")),
+        ("~", Some("/srv/u")),
+        ("/srv/work", Some("/home/u")),
+        ("~/.claude-work", None),
+    ]
+    .map(|(declared, home)| {
+        LoginCatalog::from_config_under(
+            &accounts(&format!("[claude.work]\nhome = '{declared}'\n")),
+            home.map(Path::new),
+        )
+        .map(|catalog| {
+            catalog
+                .select(&kind("claude"), &name("work"))
+                .unwrap()
+                .home()
+                .unwrap()
+                .to_owned()
+        })
+    });
+    assert_eq!(
+        actual,
+        [
+            Ok(PathBuf::from("/home/u/.claude-work")),
+            Ok(PathBuf::from("/srv/u")),
+            Ok(PathBuf::from("/srv/work")),
+            Err(LoginConfigErr::RelativeHome {
+                kind: kind("claude"),
+                name: name("work"),
+                home: PathBuf::from("~/.claude-work"),
+            }),
+        ]
+    );
+}
+
+#[test]
 fn room_selection_names_one_login_per_kind() {
     let config = accounts("[claude.work]\nhome = \"/srv/work\"");
     let selection: RoomAccounts = RoomLogins::from([(kind("claude"), name("work"))]).into();
