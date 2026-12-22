@@ -3518,6 +3518,10 @@ impl PaletteState {
     fn take_room_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Option<bool> {
         let keys = self.keys_data.clone()?;
         let previous = std::mem::take(&mut self.room_key);
+        if code == KeyCode::Char('c') && modifiers.contains(KeyModifiers::CONTROL) {
+            self.disarm_pending_keys();
+            return None;
+        }
         let chord = super::keys::key_chord(code, modifiers);
         let dropped = self.drops_tab_select();
         if let RoomKeyState::Prefix {
@@ -3527,6 +3531,9 @@ impl PaletteState {
         {
             self.disarm_pending_keys();
             if silent || dropped {
+                if chord == Some(KeyChord::Esc) {
+                    return None;
+                }
                 return Some(false);
             }
             if chord == Some(KeyChord::Esc) {

@@ -5269,17 +5269,45 @@ fn room_prefix_never_answers_the_launch_ask() {
         "a consumed chord after y cancels the timed yes"
     );
     assert!(!state.tick_launch_ask(t0 + Duration::from_secs(2)));
-    press_at(&mut state, KeyCode::Esc, KeyModifiers::NONE, at(600));
+    assert_eq!(
+        press_at(&mut state, KeyCode::Char('n'), KeyModifiers::NONE, at(600)),
+        None
+    );
     assert!(
         state.launch_ask().is_some(),
-        "Esc after the prefix is swallowed, not a decline"
+        "non-Esc key after the dropped prefix is still swallowed"
     );
 
+    assert_eq!(
+        press_at(
+            &mut state,
+            KeyCode::Char('b'),
+            KeyModifiers::CONTROL,
+            at(650)
+        ),
+        None
+    );
+    assert_eq!(
+        press_at(&mut state, KeyCode::Esc, KeyModifiers::NONE, at(700)),
+        Some(KeyOutcome::AnswerLaunch(false)),
+        "Esc after a dropped prefix must still decline the launch ask"
+    );
+    assert!(state.launch_ask().is_none());
+
+    state.open_launch_ask_at(
+        LaunchAsk::UnmanagedCheckout {
+            name: "scratch".to_owned(),
+            path: "/tmp/scratch".to_owned(),
+            text: "Create a worktree for scratch?".to_owned(),
+        },
+        &["agents".to_owned(), "launch".to_owned()],
+        Some(t0),
+    );
     press_at(
         &mut state,
         KeyCode::Char('b'),
         KeyModifiers::CONTROL,
-        at(700),
+        at(750),
     );
     assert!(state.close_takeover(), "the ask ends between the two keys");
     assert_eq!(
@@ -5287,6 +5315,231 @@ fn room_prefix_never_answers_the_launch_ask() {
         None
     );
     assert_eq!((state.mode(), state.query.as_str()), (Mode::Cards, ""));
+
+    state.open_launch_ask_at(
+        LaunchAsk::UnmanagedCheckout {
+            name: "scratch".to_owned(),
+            path: "/tmp/scratch".to_owned(),
+            text: "Create a worktree for scratch?".to_owned(),
+        },
+        &["agents".to_owned(), "launch".to_owned()],
+        Some(t0),
+    );
+    press_at(
+        &mut state,
+        KeyCode::Char('b'),
+        KeyModifiers::CONTROL,
+        at(850),
+    );
+    assert!(state.close_takeover(), "the ask ends before Esc");
+    assert_eq!(
+        press_at(&mut state, KeyCode::Esc, KeyModifiers::NONE, at(900)),
+        Some(KeyOutcome::Close),
+        "Esc after a silent prefix acts as if no prefix had been pressed"
+    );
+}
+
+#[test]
+fn ctrl_c_closes_and_silent_prefix_passes_esc_across_states() {
+    let t0 = Instant::now();
+    let ask = || LaunchAsk::UnmanagedCheckout {
+        name: "scratch".to_owned(),
+        path: "/tmp/scratch".to_owned(),
+        text: "Create a worktree for scratch?".to_owned(),
+    };
+
+    let mut visible = agents_fail(RIMZ_KEYMAP);
+    assert_eq!(
+        press(&mut visible, KeyCode::Char('p'), KeyModifiers::ALT),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(visible.room_prefix_hint().is_some());
+    assert_eq!(
+        press(&mut visible, KeyCode::Esc, KeyModifiers::NONE),
+        Some(KeyOutcome::Continue),
+        "visible prefix is still only canceled by Esc"
+    );
+    assert!(visible.room_prefix_hint().is_none());
+    assert_eq!(
+        press(&mut visible, KeyCode::Char('p'), KeyModifiers::ALT),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        press(&mut visible, KeyCode::Char('c'), KeyModifiers::CONTROL),
+        Some(KeyOutcome::Close),
+        "Ctrl-c after a visible room prefix must close"
+    );
+
+    let mut bound_ctrl_c = agents_fail(
+        "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n[keys.bind.normal]\n\"Ctrl+c\" = \"pane.close\"\n[keys.bind.prefix]\n\"Ctrl+c\" = \"pane.close\"\n",
+    );
+    assert_eq!(
+        press(&mut bound_ctrl_c, KeyCode::Char('c'), KeyModifiers::CONTROL),
+        Some(KeyOutcome::Close),
+        "Ctrl-c closes even if bound in normal mode"
+    );
+    assert_eq!(
+        press(&mut bound_ctrl_c, KeyCode::Char('p'), KeyModifiers::ALT),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        press(&mut bound_ctrl_c, KeyCode::Char('c'), KeyModifiers::CONTROL),
+        Some(KeyOutcome::Close),
+        "Ctrl-c closes even if bound in prefix mode"
+    );
+
+    let mut went_silent = agents_fail(RIMZ_KEYMAP);
+    assert_eq!(
+        press(&mut went_silent, KeyCode::Char('p'), KeyModifiers::ALT),
+        Some(KeyOutcome::Continue)
+    );
+    went_silent.open_launch_ask_at(ask(), &["agents".to_owned(), "launch".to_owned()], Some(t0));
+    assert_eq!(
+        press_at(
+            &mut went_silent,
+            KeyCode::Char('y'),
+            KeyModifiers::NONE,
+            Some(t0 + Duration::from_millis(300))
+        ),
+        None,
+        "prefix that went silent still swallows non-Esc keys"
+    );
+    assert!(went_silent.launch_ask().is_some());
+    assert_eq!(
+        press(&mut went_silent, KeyCode::Char('p'), KeyModifiers::ALT),
+        None
+    );
+    assert_eq!(
+        press(&mut went_silent, KeyCode::Char('c'), KeyModifiers::CONTROL),
+        Some(KeyOutcome::Close),
+        "Ctrl-c after a dropped prefix on a launch ask must close"
+    );
+
+    let mut went_silent_esc = agents_fail(RIMZ_KEYMAP);
+    assert_eq!(
+        press(&mut went_silent_esc, KeyCode::Char('p'), KeyModifiers::ALT),
+        Some(KeyOutcome::Continue)
+    );
+    went_silent_esc.open_launch_ask_at(
+        ask(),
+        &["agents".to_owned(), "launch".to_owned()],
+        Some(t0),
+    );
+    assert_eq!(
+        press(&mut went_silent_esc, KeyCode::Esc, KeyModifiers::NONE),
+        Some(KeyOutcome::AnswerLaunch(false)),
+        "Esc after a prefix that went silent must decline the ask"
+    );
+
+    let mut launching =
+        with_room_keys(PaletteState::new(Mode::New, None, "rimz-7552"), TMUX_KEYMAP);
+    launching.begin_launch(LaunchingSummary {
+        profile: "brainstormer".to_owned(),
+        model: None,
+        place: "main".to_owned(),
+        short_place: "main".to_owned(),
+        verb: super::super::new_draft::LaunchingVerb::Launch,
+        splits_pane: false,
+    });
+    assert_eq!(
+        press(&mut launching, KeyCode::Char('b'), KeyModifiers::CONTROL),
+        None
+    );
+    assert_eq!(
+        press(&mut launching, KeyCode::Char('x'), KeyModifiers::NONE),
+        None
+    );
+    assert_eq!(launching.active_notice(), None);
+    assert_eq!(
+        press(&mut launching, KeyCode::Char('b'), KeyModifiers::CONTROL),
+        None
+    );
+    assert_eq!(
+        press(&mut launching, KeyCode::Esc, KeyModifiers::NONE),
+        Some(KeyOutcome::Continue),
+        "Esc after a dropped prefix while launching must show the launch notice"
+    );
+    assert_eq!(
+        launching.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "still launching; ^c closes and lets it finish".to_owned(),
+        })
+    );
+    assert_eq!(
+        press(&mut launching, KeyCode::Char('b'), KeyModifiers::CONTROL),
+        None
+    );
+    assert_eq!(
+        press(&mut launching, KeyCode::Char('c'), KeyModifiers::CONTROL),
+        Some(KeyOutcome::Close),
+        "Ctrl-c after a dropped prefix while launching must close"
+    );
+
+    let mut running_output = with_room_keys(fixture_state("output.running"), TMUX_KEYMAP);
+    assert_eq!(
+        press(
+            &mut running_output,
+            KeyCode::Char('b'),
+            KeyModifiers::CONTROL
+        ),
+        None
+    );
+    assert_eq!(
+        press(&mut running_output, KeyCode::Char('j'), KeyModifiers::NONE),
+        None
+    );
+    assert_eq!(
+        press(
+            &mut running_output,
+            KeyCode::Char('b'),
+            KeyModifiers::CONTROL
+        ),
+        None
+    );
+    assert_eq!(
+        press(&mut running_output, KeyCode::Esc, KeyModifiers::NONE),
+        Some(KeyOutcome::CancelOutput),
+        "Esc after a dropped prefix on running output must cancel"
+    );
+    assert_eq!(
+        press(
+            &mut running_output,
+            KeyCode::Char('b'),
+            KeyModifiers::CONTROL
+        ),
+        None
+    );
+    assert_eq!(
+        press(
+            &mut running_output,
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL
+        ),
+        Some(KeyOutcome::Close),
+        "Ctrl-c after a dropped prefix on running output must close"
+    );
+
+    let mut small = agents_fail(TMUX_KEYMAP);
+    let _ = small.handle_event(Event::Resize(30, 6), 10, Some(t0));
+    assert_eq!(
+        press(&mut small, KeyCode::Char('b'), KeyModifiers::CONTROL),
+        None
+    );
+    assert_eq!(
+        press(&mut small, KeyCode::Esc, KeyModifiers::NONE),
+        Some(KeyOutcome::Close),
+        "Esc after a dropped prefix below 32x8 must close"
+    );
+    assert_eq!(
+        press(&mut small, KeyCode::Char('b'), KeyModifiers::CONTROL),
+        None
+    );
+    assert_eq!(
+        press(&mut small, KeyCode::Char('c'), KeyModifiers::CONTROL),
+        Some(KeyOutcome::Close),
+        "Ctrl-c after a dropped prefix below 32x8 must close"
+    );
 }
 
 #[test]
