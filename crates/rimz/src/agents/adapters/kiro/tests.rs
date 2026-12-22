@@ -1103,6 +1103,24 @@ fn legacy_owned_hook_file_is_reclaimed_and_removed() {
 }
 
 #[test]
+fn a_symlinked_legacy_hook_file_is_replaced_and_removed_at_its_target() {
+    let legacy = r#"{"version":"v1","hooks":[{"action":{"command":"/old/rimz hooks feed --source kiro --event Stop"}}]}"#;
+    let dir = tempfile::tempdir().unwrap();
+    let (path, target) = (dir.path().join("rimz.json"), dir.path().join("shared.json"));
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+
+    std::fs::write(&target, legacy).unwrap();
+    install::install_at(&path, None).unwrap();
+    assert!(path.is_symlink());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), HOOK_SOURCE);
+
+    std::fs::write(&target, legacy).unwrap();
+    install::uninstall_from(&path).unwrap();
+    assert!(path.is_symlink());
+    assert!(!target.exists());
+}
+
+#[test]
 fn user_hook_file_is_refused_and_preserved() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("hooks/rimz.json");
