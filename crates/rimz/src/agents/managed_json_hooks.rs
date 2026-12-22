@@ -88,25 +88,18 @@ impl ManagedJsonHookSpec {
         env_paths: &[ManagedEnvPath<'_>],
     ) -> Result<HookUninstallReport> {
         let existed = path.exists();
-        if !existed {
-            return Ok(HookUninstallReport {
-                agent: self.agent,
-                files: vec![HookInstallFileReport {
-                    path: path.to_path_buf(),
-                    existed,
-                }],
-                removed_events: Vec::new(),
-            });
-        }
         let mut root = self.read_json(path)?;
-        let removed_events = self.strip_owned(&mut root);
-        for spec in self.status_line.iter().chain(self.retired_status_lines) {
-            managed_statusline::strip(&mut root, spec);
+        let mut removed_events = Vec::new();
+        if self.holds_artifacts(&root, env_paths) {
+            removed_events = self.strip_owned(&mut root);
+            for spec in self.status_line.iter().chain(self.retired_status_lines) {
+                managed_statusline::strip(&mut root, spec);
+            }
+            for entry in env_paths {
+                entry.strip(&mut root);
+            }
+            self.write_json(path, &root)?;
         }
-        for entry in env_paths {
-            entry.strip(&mut root);
-        }
-        self.write_json(path, &root)?;
         Ok(HookUninstallReport {
             agent: self.agent,
             files: vec![HookInstallFileReport {
@@ -145,28 +138,21 @@ impl ManagedJsonHookSpec {
         path: &Path,
         env_paths: &[ManagedEnvPath<'_>],
     ) -> bool {
-        let Ok(root) = self.read_json(path) else {
-            return false;
-        };
-        root.get(HOOKS_KEY)
-            .and_then(Value::as_object)
-            .is_some_and(|hooks| {
-                hooks.values().any(|entries| {
-                    entries.as_array().is_some_and(|entries| {
-                        entries.iter().any(|entry| {
-                            entry
-                                .as_object()
-                                .is_some_and(|entry| self.entry_is_owned(entry))
-                        })
-                    })
-                })
-            })
+        self.read_json(path)
+            .is_ok_and(|root| self.holds_artifacts(&root, env_paths))
+    }
+
+    fn holds_artifacts(&self, root: &Map<String, Value>, env_paths: &[ManagedEnvPath<'_>]) -> bool {
+        self.has_owned(root) || env_paths.iter().any(|entry| entry.is_listed(root))
+    }
+
+    fn has_owned(&self, root: &Map<String, Value>) -> bool {
+        !self.owned_hooks(root).is_empty()
             || self
                 .status_line
                 .iter()
                 .chain(self.retired_status_lines)
-                .any(|spec| managed_statusline::is_managed(&root, spec))
-            || env_paths.iter().any(|entry| entry.is_listed(&root))
+                .any(|spec| managed_statusline::is_managed(root, spec))
     }
 
     pub(super) fn outdated_at(&self, path: &Path, env_paths: &[ManagedEnvPath<'_>]) -> bool {
@@ -526,6 +512,29 @@ mod tests {
             sync,
             status_line: None,
             retired_status_lines: &[],
+        }
+    }
+
+    const MOD_DIR: ManagedEnvPath<'static> = ManagedEnvPath {
+        key: "PLUGIN_DIRS",
+        path: "/rimz/mod",
+        wanted: true,
+    };
+
+    #[test]
+    fn uninstall_leaves_a_file_holding_nothing_of_rimz_byte_identical() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for text in [
+            "\u{feff}{\"theme\":\"dark\",\n\n \"hooks\": {\"Stop\": []}}",
+            "{\"env\":{\"PLUGIN_DIRS\":\"/mine\"}, \"a\":1}",
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let report = spec(SyncEncoding::None)
+                .uninstall_from(&path, &[MOD_DIR])
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            assert!(report.files[0].existed && report.removed_events.is_empty());
         }
     }
 
