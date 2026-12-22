@@ -1,11 +1,3 @@
-//! Provider-neutral agent catalog, domain types, and workflow services.
-//!
-//! [`AgentDefinition`] composes immutable [`AgentSpec`] facts with optional
-//! caller-aligned capabilities. Private provider implementations parse native
-//! inputs and return neutral results; CLI, sidebar, harness, and store callers
-//! resolve definitions without importing provider modules. The registry joins
-//! built-ins with validated process plugins.
-
 pub mod account;
 pub mod account_links;
 #[cfg(test)]
@@ -223,12 +215,6 @@ use transcript_fs::{
 pub mod plugins;
 pub mod skills;
 
-/// Routine `rimz` command prefixes auto-approved for agents in RimZ-driven flows.
-///
-/// Changing this list moves three pins with it: the list in `docs/reference/agent-support.md`,
-/// Claude's settings test, and Codex's rules golden. Before adding a command group rather than one
-/// verb, read its clap enum including hidden verbs and flags (`docs/contributing/agent-adapters.md`
-/// § Launch surface and routine verbs).
 const ROUTINE_RIMZ_PREFIXES: &[&str] = &[
     "rimz message",
     "rimz agents",
@@ -309,14 +295,12 @@ pub enum AgentErr {
 
 pub type Result<T> = std::result::Result<T, AgentErr>;
 
-/// Simulate Codex's Trust all for fixtures, excluding any named catalog events.
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
 pub fn trust_hook_config_for_test(path: &Path, excluded_events: &[&str]) -> Result<()> {
     adapters::codex::trust_hook_config_for_test(path, excluded_events)
 }
 
-/// Machine policy for provider-managed hook installation.
 #[derive(Clone, Copy, Debug)]
 pub struct HookInstallOptions {
     pub allow_routine_rimz: bool,
@@ -330,7 +314,6 @@ impl Default for HookInstallOptions {
     }
 }
 
-/// A provider setting that prevents an explicitly requested capability.
 #[derive(Debug)]
 pub struct SettingsConflict {
     pub path: PathBuf,
@@ -356,17 +339,9 @@ impl std::fmt::Display for SettingsConflict {
 pub struct LaunchPreset {
     pub model: Option<String>,
     pub effort: Option<String>,
-    /// Native auto-compaction window as a canonical decimal token count.
     pub auto_compact: Option<String>,
-    /// Absolute path to a file whose contents replace the agent's base system
-    /// prompt. Resolved and existence-checked by the launcher before render.
     pub system_prompt_file: Option<PathBuf>,
-    /// Absolute paths composed in order into the replacement system prompt.
-    /// A non-empty launch override replaces the profile's complete list.
     pub append_system_prompt_files: Vec<PathBuf>,
-    /// Provider fast mode: `Some(true)` renders the adapter's fast switch and
-    /// `Some(false)` its off switch, each replacing a rendered one; `None`
-    /// leaves argv as it is.
     pub fast: Option<bool>,
 }
 
@@ -411,22 +386,13 @@ impl PresetField {
     }
 }
 
-/// How a launch-preset field reaches the agent's arguments or environment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PresetArgMatcher {
-    /// A single-use named flag: `--model VALUE` or `--model=VALUE`.
     Flag(Vec<String>),
-    /// A single-use named flag whose value is prompt text rather than a path.
     TextFlag(Vec<String>),
-    /// An environment variable whose value is a replacement file path.
     EnvPathVar(String),
-    /// A config member carried in an environment variable, edited by the launch-env hook.
     EnvConfigMember { var: String, member: String },
-    /// A repeatable config override carrying the field as `<flag> <key>=VALUE`.
     ConfigKey { flags: Vec<String>, key: String },
-    /// A provider-owned agent file that carries the prompt, selected by name
-    /// through this flag: `--agent NAME`. No room artifact, argv value, or env
-    /// carries the text itself.
     AgentFile(String),
 }
 
@@ -437,18 +403,12 @@ pub(crate) struct PresetArgOccurrence {
 }
 
 impl PresetArgOccurrence {
-    /// This occurrence as `argv`, the args it was found in, spells it: the flag
-    /// that matched, of the several a matcher may accept, and a `--flag=VALUE`
-    /// kept as one word.
     pub(crate) fn written(&self, argv: &[String]) -> String {
         argv[self.argv_range.clone()].join(" ")
     }
 }
 
 impl PresetArgMatcher {
-    /// Remove every occurrence of this typed setting from provider argv.
-    ///
-    /// Environment-only settings leave argv unchanged.
     pub(crate) fn remove_occurrences(&self, argv: &mut Vec<String>) {
         for occurrence in self.occurrences(argv).iter().rev() {
             argv.drain(occurrence.argv_range.clone());
@@ -483,7 +443,6 @@ impl PresetArgMatcher {
     }
 }
 
-/// A named flag at `index`: `--flag VALUE` or `--flag=VALUE`.
 fn flag_occurrence<'a>(
     flags: &[String],
     argv: &'a [String],
@@ -544,11 +503,6 @@ fn format_unsupported_field(agent: &str, field: &str, reason: Option<&str>) -> S
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentHookClass {
-    /// Non-blocking event that may carry a status/mode/task transition for
-    /// the agent rollup (`SessionStart`, `UserPromptSubmit`, `Stop`, …). Per
-    /// `docs/internals/agents/model.md`, lifecycle is the durable state channel.
-    /// Whether a lifecycle event records anything is decided by
-    /// [`HookOutput::lifecycle`] carrying an observation.
     Lifecycle,
     AwaitingUser,
     Unknown,
@@ -623,12 +577,9 @@ pub struct ContextCostFixture {
     pub payload: Value,
 }
 
-/// One producer of an agent's model fields and effort, driven by the check that the effort
-/// stays out of the model id and display name.
 #[cfg(test)]
 #[derive(Clone, Debug)]
 pub struct ContextModelFixture {
-    /// The effort the producer reports, lowercase.
     pub effort: &'static str,
     pub producer: ContextModelProducer,
 }
@@ -636,20 +587,15 @@ pub struct ContextModelFixture {
 #[cfg(test)]
 #[derive(Clone, Debug)]
 pub enum ContextModelProducer {
-    /// A payload `observe_context` reads.
     Push {
         source: &'static str,
         payload: Value,
     },
-    /// Provider files `local_context_refresh` reads, written under a temporary root. The
-    /// first file is the transcript the refresh is handed, and each `home_env` key names
-    /// the root.
     Local {
         agent_id: &'static str,
         files: Vec<(&'static str, &'static str)>,
         home_env: &'static [&'static str],
     },
-    /// A hook payload whose observation carries the launch model and effort.
     Hook {
         event_name: &'static str,
         payload: Value,
@@ -673,7 +619,6 @@ pub enum SpendFixtureBody {
     OpencodeSqlite { data: &'static str },
 }
 
-/// One adapter-owned fixture set for registry-wide conformance checks.
 #[cfg(test)]
 #[derive(Clone, Debug, Default)]
 pub struct AdapterConformance {
@@ -687,7 +632,6 @@ pub struct AdapterConformance {
 
 #[cfg(test)]
 impl AdapterConformance {
-    /// Deduplicated native event surface represented by the full corpus.
     pub(crate) fn native_event_names(&self) -> Vec<&'static str> {
         let mut events = Vec::new();
         for sample in &self.classification {
@@ -719,26 +663,17 @@ impl ClassificationSample {
     }
 }
 
-/// Result of installing hooks. The CLI uses these fields to render the
-/// per-agent event count and every config file touched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookInstallReport {
     pub agent: &'static str,
-    /// Config files the installer wrote.
     pub files: Vec<HookInstallFileReport>,
-    /// Event names installed (e.g. `SessionStart`, `PermissionRequest`).
     pub installed_events: Vec<String>,
-    /// The RimZ mod folder the install wrote, as in
-    /// [`HookInstallPreview::plugin_dir`], so the receipt names its files as the
-    /// consent did. `None` for agents RimZ ships no mod for.
     pub plugin_dir: Option<PathBuf>,
 }
 
-/// One config file written by a completed hook install or uninstall.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookInstallFileReport {
     pub path: PathBuf,
-    /// True when the file existed before the operation.
     pub existed: bool,
 }
 
@@ -747,37 +682,21 @@ pub struct HookInstallPreview {
     pub agent: &'static str,
     pub files: Vec<HookInstallFilePreview>,
     pub planned_events: Vec<String>,
-    /// How the install changes the agent's statusline, for the one-line consent
-    /// summary that keeps the wrap a visible security surface. The full change
-    /// is also in the matching file artifact's diff. `None` for agents that manage no
-    /// statusline (Codex).
     pub status_line_change: Option<StatusLineChange>,
-    /// The RimZ mod folder the install lists in the provider's plugin-folder
-    /// setting (Claude's `env.CLAUDE_CODE_PLUGIN_DIRS`), named in the consent
-    /// summary because the provider loads its code into every session of the
-    /// account, or the policy that keeps the install from listing it. `None`
-    /// for agents RimZ ships no mod for.
     pub plugin_dir: Option<ModPlan>,
 }
 
-/// What a hook install does with the RimZ mod.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModPlan {
-    /// Writes the folder and lists it in the provider's plugin-folder setting.
     Listed(PathBuf),
-    /// Writes no folder and removes RimZ's own entry from the setting.
     Skipped(ModBlocker),
 }
 
-/// A provider's managed policy that keeps RimZ's mod from loading: the key and
-/// the managed settings file that sets it. The room runs as if the mod were
-/// absent, so this warns and never refuses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModBlocker {
     pub agent: &'static str,
     pub key: &'static str,
     pub file: PathBuf,
-    /// The key also turns off the provider's settings hooks, RimZ's included.
     pub disables_hooks: bool,
 }
 
@@ -809,7 +728,6 @@ impl std::fmt::Display for ModBlocker {
     }
 }
 
-/// One exact config-file change in a hook-install preview.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookInstallFilePreview {
     pub path: PathBuf,
@@ -818,16 +736,10 @@ pub struct HookInstallFilePreview {
     pub existed: bool,
 }
 
-/// What `rimz hooks install` does to the agent's statusline command, surfaced
-/// in the consent gate alongside the hook diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StatusLineChange {
-    /// No prior statusline; install adds RimZ's reader.
     Added,
-    /// Wraps the user's existing statusline command, restored on uninstall.
-    /// `original` is the user's command, shown verbatim in the summary.
     Wrapping { original: String },
-    /// Re-install over an identical RimZ wrap — no change.
     Unchanged,
 }
 
@@ -838,21 +750,13 @@ pub struct HookUninstallReport {
     pub removed_events: Vec<String>,
 }
 
-/// Trigger path for adapter-owned enrichment refreshes.
 #[derive(Clone, Copy, Debug)]
 pub enum RefreshTrigger<'a> {
-    /// Native event name on the hook path.
     Hook(&'a str),
-    /// Local transcript refresh on a producer pass, or an explicit card refresh.
     Tick,
-    /// Filesystem watcher response to transcript growth.
     Watch,
 }
 
-/// Context for `ContextCapability::context_refresh_spawn`: the session and
-/// workspace to refresh, plus the model hint its latest observation resolved.
-/// On [`RefreshTrigger::Tick`] and [`RefreshTrigger::Watch`], callers pass
-/// `server_url: None`.
 pub struct LifecycleRefreshCtx<'a> {
     pub agent_id: &'a str,
     pub workspace_id: &'a crate::ids::WorkspaceId,
@@ -869,8 +773,6 @@ pub struct LifecycleRefreshRequest {
     pub server_url: Option<String>,
 }
 
-/// The detached `rimz agents refresh-context` helper request: the one command
-/// that runs `ContextCapability::refresh_session_context` for any provider.
 fn refresh_context_argv(kind: &str, ctx: &LifecycleRefreshCtx<'_>) -> Vec<String> {
     crate::child_process::agent_helper_argv(
         "refresh-context",
@@ -884,27 +786,16 @@ fn refresh_context_argv(kind: &str, ctx: &LifecycleRefreshCtx<'_>) -> Vec<String
     )
 }
 
-/// Stat gate for a bounded transcript, rollout, or telemetry tail read. Producers persist it
-/// beside the sidecar so a high-frequency hook can stat-gate local enrichment
-/// before reading the tail again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TranscriptStat {
     pub mtime_secs: i64,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub mtime_nanos: u32,
     pub len: u64,
-    /// Provider-owned companion files whose bytes participate in the same local
-    /// context reading. Droid pairs its conversation JSONL with the sibling
-    /// settings snapshot so either an AskUser record or fresh token telemetry
-    /// invalidates one stat gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub companion: Option<TranscriptCompanionStat>,
 }
 
-/// Resumable per-request spend and raw token-split fold over a session's local transcript.
-///
-/// Antigravity and Codex publish `total_usd` as the card's cost, which enters live budgets;
-/// Claude's refresh reads only the token counters.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LocalSpendFold {
     pub cursor: spending::SpendCursor,
@@ -917,18 +808,12 @@ pub struct LocalSpendFold {
     pub cache_write: u64,
     #[serde(default)]
     pub cache_read: u64,
-    /// Last absorbed response group, retained across suffix parses so
-    /// contiguous duplicate rows are skipped or replace their earlier forms.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     last_requests: Vec<FoldedRequest>,
     #[serde(default, skip_serializing_if = "is_false")]
     dedup_window_ready: bool,
-    /// True while the fold contains at least one row whose named model was missing from the
-    /// price book that folded it.
     #[serde(default, skip_serializing_if = "is_false")]
     unpriced: bool,
-    /// Build fingerprint of the price book that last folded an unpriced row; `None` stands for
-    /// the embedded-snapshot fallback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     book_fingerprint: Option<String>,
 }
@@ -953,8 +838,6 @@ enum FoldedRequestGroup {
 }
 
 impl LocalSpendFold {
-    /// Resume a persisted fold when its cursor and duplicate window are valid.
-    /// Folds written before the window existed replay once from byte zero.
     fn resume(prior: Option<&Self>, file_len: u64) -> Self {
         let fold = prior.cloned().unwrap_or_default();
         if fold.cursor.offset > file_len || fold.needs_dedup_replay() {
@@ -1008,20 +891,14 @@ impl LocalSpendFold {
         self.cursor.offset > 0 && !self.dedup_window_ready
     }
 
-    /// Whether this fold holds at least one row priced at $0 because its named model was
-    /// missing from the price book.
     fn has_unpriced(&self) -> bool {
         self.unpriced
     }
 
-    /// Whether this fold must replay from byte zero because it holds unpriced rows and the
-    /// active price book fingerprint changed (`None` is the embedded-snapshot fallback).
     fn needs_reprice(&self, book_fingerprint: Option<&str>) -> bool {
         self.unpriced && self.book_fingerprint.as_deref() != book_fingerprint
     }
 
-    /// Record whether the latest parse left any named model unpriced under `book_fingerprint`.
-    /// Resumed folds stay marked until a full replay prices every row.
     fn record_pricing(&mut self, has_unknown_models: bool, book_fingerprint: Option<&str>) {
         if has_unknown_models {
             self.unpriced = true;
@@ -1103,7 +980,6 @@ impl FoldedRequest {
 }
 
 impl TranscriptStat {
-    /// Read the stat gate of a transcript-like file.
     pub fn from_path(path: &Path) -> Option<Self> {
         let metadata = std::fs::metadata(path).ok()?;
         let modified = metadata.modified().ok()?;
@@ -1116,9 +992,6 @@ impl TranscriptStat {
         })
     }
 
-    /// Newest usable whole-second modification time across every file in this
-    /// logical source. Spending age checks operate in Unix seconds, so times
-    /// before the epoch retain the existing best-effort zero fallback.
     fn newest_mtime_secs(&self) -> u64 {
         let newest = self.companion.map_or(self.mtime_secs, |companion| {
             self.mtime_secs.max(companion.mtime_secs)
@@ -1153,31 +1026,19 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// Context for `ContextCapability::local_context_refresh`: the session to refresh,
-/// its current model hint, and the local-source gate state from the latest
-/// sidecar.
 pub struct LocalContextRefreshCtx<'a> {
-    /// The env the provider home resolves from; the ambient env for the default account.
     pub login_env: &'a BTreeMap<String, String>,
     pub agent_id: &'a str,
     pub model_hint: Option<&'a str>,
-    /// Stored name used to suppress unchanged local title writes.
     pub prior_session_name: Option<&'a str>,
-    /// Stored provider-reported display name from a prior rich-context push.
     pub prior_model_display_name: Option<&'a str>,
-    /// Transcript path carried by the current hook payload, if any.
     pub current_transcript_path: Option<&'a str>,
     pub prior_transcript_path: Option<&'a str>,
     pub prior_transcript_stat: Option<&'a TranscriptStat>,
-    /// Catalog/config inputs already reflected in the sidecar's model limits.
     pub prior_model_context_limits_key: Option<&'a context::record::ModelContextLimitsKey>,
     pub prior_spend_fold: Option<&'a LocalSpendFold>,
-    /// Arrival of the row's settleable permission ask
-    /// (`AgentState::settleable_permission_since`), when the caller knows the row.
     pub open_permission_since: Option<Timestamp>,
     pub prior_permission_settle: Option<context::PermissionSettle>,
-    /// Persistent shared `pricing.v1.sqlite`, for adapters that price token
-    /// counts into card dollars. The spending producer owns writes.
     pub shared_pricing_cache_path: &'a Path,
 }
 
@@ -1187,23 +1048,15 @@ impl LocalContextRefreshCtx<'_> {
     }
 }
 
-/// Display-only context derived from a local transcript, rollout, or telemetry read. The
-/// adapter owns the provider mapping; the CLI owns merging and writing the
-/// sidecar.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LocalContextRefresh {
-    /// Explicit field and token merge policy owned by the adapter.
     pub context: LocalContextPatch,
-    /// Latest local source. `None` means the prior source disappeared.
     pub transcript_path: Option<String>,
     pub transcript_stat: Option<TranscriptStat>,
-    /// Latest model-limits inputs; every local refresh replaces this gate.
     pub model_context_limits_key: Option<context::record::ModelContextLimitsKey>,
-    /// Resumable pricing state is sparse: an absent new fold preserves the old one.
     pub spend_fold: FieldPatch<LocalSpendFold>,
 }
 
-/// Lifecycle fields projected by a provider-owned local session store.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalSessionState {
     pub status: AgentStatus,
@@ -1215,20 +1068,12 @@ pub struct LocalSessionState {
     pub usage: Option<AgentUsageSummary>,
 }
 
-/// The lifecycle authority carried by a local session observation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum LocalSessionProjection {
-    /// The provider store proves identity and activity bounds only. Snapshot
-    /// merge preserves exact durable lifecycle truth and synthesizes idle only
-    /// when no durable session state exists.
     IdentityOnly,
-    /// The provider store validates and folds lifecycle truth itself.
     Lifecycle(Box<LocalSessionState>),
 }
 
-/// Provider-owned local session binding evidence normalized for transient
-/// sidebar projection. Adapters validate native paths and payloads before
-/// constructing this shape; snapshot code never sees provider wire records.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalSessionObservation {
     pub kind: crate::ids::AgentKind,
@@ -1236,35 +1081,20 @@ pub struct LocalSessionObservation {
     pub workspace: PathBuf,
     pub transcript_path: PathBuf,
     pub created_at: Timestamp,
-    /// Adapter-authorized evidence for fresh same-cwd binding. This is
-    /// independent of transcript activity: a provider may establish a safe
-    /// session identity before its first lifecycle record exists.
     pub fresh_binding_at: Option<Timestamp>,
-    /// Timestamp of the first real transcript or lifecycle record.
     pub first_event_at: Option<Timestamp>,
     pub last_activity: Timestamp,
     pub projection: LocalSessionProjection,
-    /// The account whose home the session was discovered in; `None` is the
-    /// provider's own `default` home, as on [`AgentState::login`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<crate::ids::LoginName>,
 }
 
-/// A detached `rimz` helper an adapter requests after a lifecycle event lands
-/// — just the argv. `hook_drain::spawn_refresh_detached`
-/// owns the spawn discipline (fresh, fully-nulled stdio; fire-and-forget), so
-/// adapters stay pure mappers.
 pub struct RefreshSpawn {
-    /// Arguments to the `rimz` binary itself.
     pub args: Vec<String>,
 }
 
-/// Dynamic remote-control state read from the agent's own machine-local
-/// settings and the already-published account cache. Static capability still
-/// lives in [`AgentSpec`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RemoteControlStatus {
-    /// Existing pane sessions auto-enable their own remote-control surface.
     pub pane_auto: bool,
 }
 
@@ -1286,7 +1116,6 @@ pub enum HookPreflightErr {
     HooksDisabled { reason: String, fix: String },
 }
 
-/// Why RimZ can read nothing from a recognized, sessionless agent pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotTrackedReason {
@@ -1295,7 +1124,6 @@ pub enum NotTrackedReason {
     ModeNotFollowed,
 }
 
-/// A known reporting gap and the full action to show after `tip: `.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotTracked {
     pub reason: NotTrackedReason,
@@ -1332,13 +1160,6 @@ pub(crate) fn not_tracked_hooks(
     })
 }
 
-/// Check turn-lifecycle readiness and, for a kind with a wired hook install
-/// ([`AgentSpec::has_wired_hook_install`]), its managed hook disablement,
-/// installation, and trust before a hook-driven operation starts.
-///
-/// Kinds without a wired hook install wire hooks outside RimZ, so their
-/// declared turn-lifecycle readiness is the contract and managed-install
-/// checks are skipped.
 pub(crate) fn preflight_hooks(
     adapter: &AgentDefinition,
     login_env: &BTreeMap<String, String>,
@@ -1374,8 +1195,6 @@ pub(crate) fn preflight_hooks(
     Ok(())
 }
 
-/// Why an unattended run may not start in its working directory. The home
-/// case carries no fix: only the entry knows how its user moves the run.
 #[derive(Debug, thiserror::Error)]
 pub enum LaunchDirRefusal {
     #[error("`{}` is the home directory, where an unattended agent cannot be started", dir.display())]
@@ -1388,10 +1207,8 @@ pub enum LaunchDirRefusal {
     )]
     Undecided {
         kind: &'static str,
-        /// The named account whose decision is missing; `None` for the default account.
         account: Option<crate::ids::LoginName>,
         dir: PathBuf,
-        /// The directory the provider keys its trust on, when it is not `dir`: the fix names it.
         key: Option<PathBuf>,
         fix: String,
     },
@@ -1416,10 +1233,6 @@ fn trust_key_note(kind: &str, key: Option<&Path>) -> String {
     })
 }
 
-/// Check the working directory for supervised panes.
-/// The login's `$HOME` is refused for every kind, ahead of folder trust: no
-/// one answers an unattended run's trust prompt, and Claude never saves trust
-/// there. Added directories may name `$HOME` because the agent does not start there.
 pub fn preflight_launch_dir(
     adapter: &AgentDefinition,
     cwd: &Path,
@@ -1465,14 +1278,10 @@ pub fn preflight_launch_dir(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaunchDirMode {
     Supervised,
-    /// File access only: allow home and undecided trust, but refuse saved-untrusted decisions.
     Added,
-    /// A checkout displaced by empty-dir placement: allow undecided trust, but refuse home
-    /// and saved-untrusted decisions.
     Displaced,
 }
 
-/// Keep an unbound, untracked frontend as a process rather than an idle agent.
 pub(crate) fn is_untracked_frontend(kind: &str, cmdline: &str) -> bool {
     find_definition(kind).is_some_and(|adapter| adapter.is_untracked_frontend(cmdline))
 }
@@ -1490,8 +1299,6 @@ fn turn_lifecycle_gap(
     }
 }
 
-/// One-line fix for an installed-but-untrusted hook set, shared by hook
-/// preflights, the `rimz start` notice, and `rimz doctor`.
 pub fn hook_trust_fix(kind: &str) -> String {
     registry::find_definition(kind).map_or_else(
         || format!("run /hooks inside {kind} and trust the RimZ hooks"),
@@ -1759,7 +1566,6 @@ mod tests {
         assert!(clean_json.get("unpriced").is_none());
         assert!(clean_json.get("book_fingerprint").is_none());
 
-        // Embedded-snapshot fallback (`None`) compares as a value, so `None` -> `Some` triggers.
         let mut fallback = LocalSpendFold::default();
         fallback.record_pricing(true, None);
         assert!(fallback.has_unpriced());
@@ -1769,7 +1575,6 @@ mod tests {
         assert_eq!(fallback_json["unpriced"], serde_json::json!(true));
         assert!(fallback_json.get("book_fingerprint").is_none());
 
-        // A resumed suffix with no new unknown models keeps the earlier unpriced marker.
         let mut seeded = LocalSpendFold::default();
         seeded.record_pricing(true, Some("build-1"));
         seeded.record_pricing(false, Some("build-1"));
@@ -1782,7 +1587,6 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&seeded).unwrap()).unwrap();
         assert_eq!(round_trip, seeded);
 
-        // Persisted folds from older binaries deserialize without the new keys.
         let legacy: LocalSpendFold =
             serde_json::from_str(r#"{"cursor":{"offset":42},"total_usd":1.25}"#).unwrap();
         assert!(!legacy.has_unpriced());
@@ -1801,6 +1605,51 @@ mod tests {
         assert!(stat.mtime_secs >= 0);
         assert!(stat.mtime_nanos < 1_000_000_000);
         assert_eq!(stat.companion, None);
+    }
+
+    #[test]
+    fn transcript_stat_newest_mtime_secs_uses_newer_file_and_clamps_pre_epoch_to_zero() {
+        let primary_only = TranscriptStat {
+            mtime_secs: 120,
+            ..TranscriptStat::default()
+        };
+        assert_eq!(primary_only.newest_mtime_secs(), 120);
+
+        let companion_newer = TranscriptStat {
+            mtime_secs: 120,
+            companion: Some(TranscriptCompanionStat {
+                mtime_secs: 240,
+                ..TranscriptCompanionStat::default()
+            }),
+            ..TranscriptStat::default()
+        };
+        assert_eq!(companion_newer.newest_mtime_secs(), 240);
+
+        let primary_newer = TranscriptStat {
+            mtime_secs: 240,
+            companion: Some(TranscriptCompanionStat {
+                mtime_secs: 120,
+                ..TranscriptCompanionStat::default()
+            }),
+            ..TranscriptStat::default()
+        };
+        assert_eq!(primary_newer.newest_mtime_secs(), 240);
+
+        let pre_epoch = TranscriptStat {
+            mtime_secs: -5,
+            ..TranscriptStat::default()
+        };
+        assert_eq!(pre_epoch.newest_mtime_secs(), 0);
+
+        let both_pre_epoch = TranscriptStat {
+            mtime_secs: -5,
+            companion: Some(TranscriptCompanionStat {
+                mtime_secs: -2,
+                ..TranscriptCompanionStat::default()
+            }),
+            ..TranscriptStat::default()
+        };
+        assert_eq!(both_pre_epoch.newest_mtime_secs(), 0);
     }
 
     #[test]
