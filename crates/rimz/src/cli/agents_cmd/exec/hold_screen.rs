@@ -1,11 +1,9 @@
-//! Alternate-screen rest, waking, and error screens for the unloaded hibernation hold.
-
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use jiff::Timestamp;
 use rimz::config::{GlyphRole, ThemeConfig, ThemeMode};
-use rimz::harness::launch::HoldUnloadedRequest;
+use rimz::harness::launch::HibernateHoldRequest;
 use rimz::ids::PaneId;
 use rimz::theme::{Palette, Tone, resolve_provider_brand, theme_glyphs};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -28,7 +26,7 @@ pub(super) struct HoldTheme {
     pub(super) muted: Tone,
     pub(super) faint: Tone,
     pub(super) alarm: Tone,
-    pub(super) unloaded_glyph: String,
+    pub(super) hibernating_glyph: String,
     pub(super) seam_glyph: String,
 }
 
@@ -62,7 +60,7 @@ impl HoldTheme {
             muted: palette.muted,
             faint: palette.faint,
             alarm: palette.alarm,
-            unloaded_glyph: glyphs(GlyphRole::CardUnloaded),
+            hibernating_glyph: glyphs(GlyphRole::CardUnloaded),
             seam_glyph: glyphs(GlyphRole::Seam),
         }
     }
@@ -72,7 +70,7 @@ impl HoldTheme {
 pub(super) struct HoldState {
     pub(super) handle: String,
     pub(super) kind: String,
-    pub(super) unloaded_age: Option<String>,
+    pub(super) hibernated_age: Option<String>,
     pub(super) reclaimed: Option<String>,
     pub(super) wake_error: Option<String>,
     pub(super) show_address: String,
@@ -80,7 +78,7 @@ pub(super) struct HoldState {
 
 impl HoldState {
     pub(super) fn from_request(
-        request: &HoldUnloadedRequest,
+        request: &HibernateHoldRequest,
         own_pane: &PaneId,
         now: Timestamp,
     ) -> Self {
@@ -92,9 +90,7 @@ impl HoldState {
                 .unwrap_or(request.kind.as_str()),
         );
         let kind = sanitize_single_line(request.kind.as_str());
-        let unloaded_age = request
-            .unloaded_at
-            .map(|ts| rimz::theme::fmt::age_short(ts, now));
+        let hibernated_age = request.since.map(|ts| rimz::theme::fmt::age_short(ts, now));
         let reclaimed = (request.reclaimed_bytes > 0)
             .then(|| rimz::theme::fmt::fmt_bytes(request.reclaimed_bytes));
         let wake_error = request
@@ -102,14 +98,11 @@ impl HoldState {
             .as_deref()
             .map(sanitize_single_line)
             .filter(|value| !value.is_empty());
-        // Always point `rimz agents show` at this pane's id: it is unique,
-        // channel-agnostic, and never shadowed by a team seat sharing the
-        // agent's launch name as a role.
         let show_address = own_pane.to_string();
         Self {
             handle,
             kind,
-            unloaded_age,
+            hibernated_age,
             reclaimed,
             wake_error,
             show_address,
@@ -210,7 +203,7 @@ pub(super) fn layout_rest_screen(
     let max_text_width = max_block_width.saturating_sub(TEXT_COL).max(1);
 
     let headline = build_headline(
-        &theme.unloaded_glyph,
+        &theme.hibernating_glyph,
         &state.handle,
         " is hibernating",
         max_block_width,
@@ -254,7 +247,7 @@ pub(super) fn layout_waking_screen(
     let waking_row = rest.block_row.min(rows.saturating_sub(2));
     let sub_text = format!("resuming its {} session…", state.kind);
     let headline = build_headline(
-        &theme.unloaded_glyph,
+        &theme.hibernating_glyph,
         &state.handle,
         " is waking",
         max_block_width(cols),
@@ -414,8 +407,12 @@ fn layout_tiny_rest(cols: u16, rows: u16, state: &HoldState, theme: &HoldTheme) 
     let mut lines = Vec::new();
     match state.wake_error.as_deref() {
         None => {
-            let mut spans =
-                headline_head(&theme.unloaded_glyph, " ", &state.handle, " hibernating ");
+            let mut spans = headline_head(
+                &theme.hibernating_glyph,
+                " ",
+                &state.handle,
+                " hibernating ",
+            );
             spans.push(span(theme.seam_glyph.as_str(), Style::Faint));
             spans.push(span(" key or focus wakes", Style::Muted));
             lines.push(PositionedLine {
@@ -439,7 +436,8 @@ fn layout_tiny_rest(cols: u16, rows: u16, state: &HoldState, theme: &HoldTheme) 
                     spans: err_spans,
                 });
             } else {
-                let head = headline_head(&theme.unloaded_glyph, " ", &state.handle, " hibernating");
+                let head =
+                    headline_head(&theme.hibernating_glyph, " ", &state.handle, " hibernating");
                 lines.push(PositionedLine {
                     col: 0,
                     row: 0,
@@ -462,14 +460,14 @@ fn layout_tiny_rest(cols: u16, rows: u16, state: &HoldState, theme: &HoldTheme) 
 
 fn layout_tiny_waking(cols: u16, rows: u16, state: &HoldState, theme: &HoldTheme) -> ScreenLayout {
     let max_width = usize::from(cols);
-    let head = headline_head(&theme.unloaded_glyph, " ", &state.handle, " is waking");
+    let head = headline_head(&theme.hibernating_glyph, " ", &state.handle, " is waking");
     let mut lines = vec![PositionedLine {
         col: 0,
         row: 0,
         spans: clip_spans(&head, max_width),
     }];
     if rows >= 2 {
-        let indent = " ".repeat(text_width(&theme.unloaded_glyph) + 1);
+        let indent = " ".repeat(text_width(&theme.hibernating_glyph) + 1);
         let sub = clip_spans(
             &[span(
                 format!("{indent}resuming its {} session…", state.kind),
@@ -534,24 +532,23 @@ fn build_headline(glyph: &str, handle: &str, suffix: &str, max_width: usize) -> 
 
 fn build_details(state: &HoldState, seam: &str, max_text_width: usize) -> BlockLine {
     let base = format!("{} session saved", state.kind);
-    let unloaded = state
-        .unloaded_age
+    let hibernated = state
+        .hibernated_age
         .as_deref()
-        .map(|age| format!("unloaded {age} ago"));
+        .map(|age| format!("hibernated {age} ago"));
     let reclaimed = state
         .reclaimed
         .as_deref()
         .map(|bytes| format!("{bytes} reclaimed"));
 
     let mut segments: Vec<String> = vec![base];
-    if let Some(seg) = unloaded {
+    if let Some(seg) = hibernated {
         segments.push(seg);
     }
     if let Some(seg) = reclaimed {
         segments.push(seg);
     }
 
-    // Narrow panes drop reclaimed first, then unloaded, keeping `<kind> session saved`.
     loop {
         let spans = join_detail_segments(&segments, seam);
         if spans_width(&spans) <= max_text_width || segments.len() == 1 {

@@ -461,14 +461,13 @@ fn resumed_provider_parks_until_registration_or_the_window() {
 }
 
 #[test]
-fn dispatch_decision_holds_every_urgency_for_unloaded_agent() {
-    let mut unloaded = resident("session", "terminal_1");
-    unloaded.status = AgentStatus::Success;
-    unloaded.hibernation = Some(crate::agents::state::Hibernation {
-        frozen_at: now(),
+fn dispatch_decision_holds_every_urgency_for_hibernating_agent() {
+    let mut hibernating = resident("session", "terminal_1");
+    hibernating.status = AgentStatus::Success;
+    hibernating.hibernation = Some(crate::agents::state::Hibernation {
+        since: now(),
         reclaimed_bytes: 4096,
         wake_error: None,
-        unloaded_at: Some(now()),
     });
     let pane = owner_pane("session", None);
     let mut mode = PreparedMode {
@@ -489,10 +488,10 @@ fn dispatch_decision_holds_every_urgency_for_unloaded_agent() {
             reply_wanted: false,
         },
     };
-    let snapshot = snapshot_with_panes(vec![unloaded.clone()], vec![pane.clone()]);
+    let snapshot = snapshot_with_panes(vec![hibernating.clone()], vec![pane.clone()]);
     let target = ResolvedTarget {
-        pane: Some(pane.clone()),
-        agent: Some(unloaded.clone()),
+        pane: Some(pane),
+        agent: Some(hibernating),
     };
     for kind in [
         DeliveryKind::Boundary,
@@ -507,25 +506,10 @@ fn dispatch_decision_holds_every_urgency_for_unloaded_agent() {
                 DispatchDecision::Parked {
                     reason: Some(ParkReason::ProviderStarting),
                 },
-                "unloaded receiver must park {kind:?} (force={force}) at ProviderStarting"
+                "hibernating receiver must park {kind:?} (force={force}) at ProviderStarting"
             );
         }
     }
-
-    // Swap-frozen receiver stays Live so dispatch thaws and delivers without parking.
-    let mut swap = unloaded;
-    swap.hibernation.as_mut().unwrap().unloaded_at = None;
-    let swap_snapshot = snapshot_with_panes(vec![swap.clone()], vec![pane.clone()]);
-    let swap_target = ResolvedTarget {
-        pane: Some(pane),
-        agent: Some(swap),
-    };
-    mode.kind = DeliveryKind::Boundary;
-    mode.draft.force = false;
-    assert_eq!(
-        dispatch_decision(&swap_snapshot, &[], &swap_target, &mode, now()),
-        DispatchDecision::Live
-    );
 }
 
 #[test]
@@ -1280,7 +1264,7 @@ fn is_per_target_err_separates_pane_failures_from_room_wide_errors() {
         HibernateErr::ReleaseFrozen(ReleaseFrozenErr::Io(io_err()))
     ))));
     assert!(is_per_target_err(&send(send::SendErr::Hibernate(
-        HibernateErr::UnloadTimeout
+        HibernateErr::StopTimeout
     ))));
 
     assert!(!is_per_target_err(&DispatchErr::RecipientBecameLive));
@@ -1309,11 +1293,11 @@ fn is_per_target_err_separates_pane_failures_from_room_wide_errors() {
     ))));
 }
 
-fn unloaded_wake_target(id: &str, name: &str, pane: &str) -> ResolvedTarget {
+fn hibernating_wake_target(id: &str, name: &str, pane: &str) -> ResolvedTarget {
     let mut receiver = agent(id, AgentStatus::Idle);
     receiver.kind = AgentKind::new_unchecked("deepseek");
     receiver.name = Some(name.to_owned());
-    receiver.unload_transition = true;
+    receiver.hibernation_transition = true;
     let mut pane_agent = pane_only(pane, "coder");
     pane_agent.kind = AgentKind::new_unchecked("deepseek");
     pane_agent.name = Some(name.to_owned());
@@ -1393,11 +1377,10 @@ fn steer_prepared_mode() -> PreparedMode {
 fn fanout_wake_failure_keeps_queued_outcome_records_warning_and_continues() {
     use crate::harness::hibernate::{HibernateErr, ReleaseFrozenErr};
 
-    // Fan-out across two unloaded targets: first wake hits UnloadTimeout, second succeeds.
     let dir = tempfile::tempdir().unwrap();
     let (workspace, store) = wake_test_store(dir.path());
-    let first = unloaded_wake_target("sess-asleep-a", "asleep-a", "terminal_1");
-    let second = unloaded_wake_target("sess-asleep-b", "asleep-b", "terminal_2");
+    let first = hibernating_wake_target("sess-asleep-a", "asleep-a", "terminal_1");
+    let second = hibernating_wake_target("sess-asleep-b", "asleep-b", "terminal_2");
     let snapshot = snapshot_with_panes(Vec::new(), Vec::new());
     let card_status = CardStatus::from_demotion(crate::agents::ParkDemotion::default());
     let state = DispatchState {
@@ -1417,7 +1400,7 @@ fn fanout_wake_failure_keeps_queued_outcome_records_warning_and_continues() {
     let second_pane = targets[1].pane.as_ref().unwrap().pane_id.clone();
     let expected_label = targets[0].label(&snapshot);
     let expected_err = DispatchErr::Deliver(deliver::DeliverErr::Send(send::SendErr::Hibernate(
-        HibernateErr::UnloadTimeout,
+        HibernateErr::StopTimeout,
     )))
     .to_string();
     let mut missed = Vec::new();
@@ -1434,7 +1417,7 @@ fn fanout_wake_failure_keeps_queued_outcome_records_warning_and_continues() {
             woken.push(pane_id.clone());
             if *pane_id == first_pane {
                 Err(DispatchErr::Deliver(deliver::DeliverErr::Send(
-                    send::SendErr::Hibernate(HibernateErr::UnloadTimeout),
+                    send::SendErr::Hibernate(HibernateErr::StopTimeout),
                 )))
             } else {
                 Ok(())
@@ -1483,10 +1466,9 @@ fn fanout_wake_failure_keeps_queued_outcome_records_warning_and_continues() {
         "both targets must have persisted queued records: {pending:?}"
     );
 
-    // Selection with one target also keeps the queued outcome and records a Cgroup wake warning.
     let sel_dir = tempfile::tempdir().unwrap();
     let (sel_workspace, sel_store) = wake_test_store(sel_dir.path());
-    let selected = [unloaded_wake_target(
+    let selected = [hibernating_wake_target(
         "sess-asleep-sel",
         "asleep-sel",
         "terminal_3",
@@ -1552,12 +1534,12 @@ fn single_target_non_selection_wake_failure_returns_err() {
     let mode = steer_prepared_mode();
 
     for make_err in [
-        || HibernateErr::UnloadTimeout,
+        || HibernateErr::StopTimeout,
         || HibernateErr::ReleaseFrozen(ReleaseFrozenErr::Io(std::io::Error::other("boom"))),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (workspace, store) = wake_test_store(dir.path());
-        let targets = [unloaded_wake_target(
+        let targets = [hibernating_wake_target(
             "sess-single",
             "asleep-one",
             "terminal_1",
@@ -1631,8 +1613,8 @@ fn room_wide_hibernate_error_aborts_fanout_wake() {
     let dir = tempfile::tempdir().unwrap();
     let (workspace, store) = wake_test_store(dir.path());
     let targets = [
-        unloaded_wake_target("sess-wide-a", "wide-a", "terminal_1"),
-        unloaded_wake_target("sess-wide-b", "wide-b", "terminal_2"),
+        hibernating_wake_target("sess-wide-a", "wide-a", "terminal_1"),
+        hibernating_wake_target("sess-wide-b", "wide-b", "terminal_2"),
     ];
     let snapshot = snapshot_with_panes(Vec::new(), Vec::new());
     let card_status = CardStatus::from_demotion(crate::agents::ParkDemotion::default());

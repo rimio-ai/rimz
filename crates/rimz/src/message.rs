@@ -310,7 +310,7 @@ pub fn parse_when_duration(raw: &str) -> Result<u64, String> {
 }
 
 /// Whether delivery of `kind` to `agent` waits for its provider to be ready.
-/// An unloaded, unloading, or resuming agent always waits across every delivery kind until it has
+/// A stopping, hibernating, or resuming agent always waits across every delivery kind until it has
 /// been woken and its resumed provider reports. A record that awaits a resumed provider
 /// (`awaits_resume`: a follow-up carrying `register_by`, or a compaction command that can outrank
 /// one) to a kind whose resume reports its start waits until the provider reports, bounded by any
@@ -323,7 +323,7 @@ fn provider_start_pending(
     awaits_resume: bool,
     now: Timestamp,
 ) -> bool {
-    agent.is_unloaded()
+    agent.is_hibernating()
         || (awaits_resume && agent.resumed_provider_unreported())
         || (kind == DeliveryKind::Boundary
             && agent

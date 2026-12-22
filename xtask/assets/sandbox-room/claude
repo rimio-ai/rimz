@@ -3,7 +3,7 @@ case "$1" in
   --version) echo "9.9.9 (Claude Code)"; exit 0 ;;
   auth) echo '{"loggedIn":true,"authMethod":"api","subscriptionType":"max"}'; exit 0 ;;
 esac
-# Report a resume SessionStart so an unload wake does not wait out the hold limit.
+# Report a resume SessionStart so a hibernation wake does not wait out the hold limit.
 if [ "$1" = "--resume" ] && [ -n "${2:-}" ]; then
   case "$2" in
     -*) ;;

@@ -350,13 +350,10 @@ fn recorded_surplus_pane_is_awake_when_close_runs() {
             kind: crate::ids::AgentKind::new_unchecked("claude"),
             agent_id: "test".into(),
             pane_id: pane.clone(),
-            scope: std::path::PathBuf::new(),
-            provider_pid: 0,
-            frozen_at: jiff::Timestamp::UNIX_EPOCH,
+            since: jiff::Timestamp::UNIX_EPOCH,
             wake_error: None,
             reclaimed_bytes: 0,
-            stage: crate::store::hibernate::Stage::Unloaded,
-            unloaded_at: Some(jiff::Timestamp::UNIX_EPOCH),
+            stage: crate::store::hibernate::Stage::Hibernating,
             wrapper_pid: None,
             wrapper_start: None,
         },
@@ -366,7 +363,7 @@ fn recorded_surplus_pane_is_awake_when_close_runs() {
         &paths,
         std::slice::from_ref(&pane),
         |pane| {
-            crate::harness::hibernate::thaw_pane_in(&paths, pane).unwrap();
+            crate::harness::hibernate::withdraw_pane_for_close_in(&paths, pane).unwrap();
             true
         },
         |_| {

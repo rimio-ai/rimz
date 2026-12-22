@@ -4841,7 +4841,7 @@ fn run_exiting_resume_wrapper(
             ..ExecIdentity::default()
         },
         rimz_capabilities: None,
-        unload_wake: None,
+        hibernate_wake: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
     };

@@ -374,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn held_crosschecks_keep_confirmations_and_probe_immediately_on_thaw() {
+    fn held_crosschecks_keep_confirmations_and_probe_immediately_on_wake() {
         let mut roster = roster_with_pid("held", 123, Timestamp::from_second(10).unwrap());
         roster.rows[0].hibernated = true;
         let mut dead = DeadPidTracker::default();

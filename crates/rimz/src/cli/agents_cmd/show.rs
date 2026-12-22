@@ -620,9 +620,9 @@ pub(super) fn render_activity_section(
         );
     }
     if let Some(hibernation) = &agent.hibernation {
-        let since = hibernation.unloaded_at.unwrap_or(hibernation.frozen_at);
         let mut detail = format!(
-            "unloaded since {since}, {} reclaimed",
+            "hibernating since {}, {} reclaimed",
+            hibernation.since,
             render::fmt_bytes(hibernation.reclaimed_bytes)
         );
         if let Some(error) = &hibernation.wake_error {

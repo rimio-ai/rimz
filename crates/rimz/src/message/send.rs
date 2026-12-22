@@ -879,15 +879,13 @@ fn decide_now(
     if let Some(hold) = card_status.held_now(snapshot, agent, now) {
         return Ok(Decided::Stop(Receipt::Deferred(Deferral::ModelHeld(hold))));
     }
-    // No urgency, forced or unforced, types into an unloaded or resuming pane. `fresh` carries
-    // no hibernation projection, so check the pane's live unload state here under the pane lock.
-    if crate::harness::hibernate::pane_unload_state(
+    if crate::harness::hibernate::pane_hibernate_state(
         store.paths(),
         store.runtime_paths(),
         pane,
         Some(agent),
         now,
-    ) != crate::harness::hibernate::PaneUnloadState::None
+    ) != crate::harness::hibernate::PaneHibernateState::None
     {
         return Ok(Decided::Stop(Receipt::Deferred(Deferral::ProviderStarting)));
     }

@@ -451,8 +451,6 @@ fn attempt_delivery(
             }
             Candidacy::Gone => return Ok(DeliveryReport::Stopped),
         };
-    // Check pane hosting and wake any hibernating pane before claiming so an unhosted,
-    // unloaded, or resuming pane refuses without taking or holding a claim across startup.
     if let Some(wait) = wake_before_claim(workspace, store, candidate.target, candidate.bound)? {
         return Ok(DeliveryReport::Refused(wait));
     }

@@ -639,12 +639,13 @@ fn required_args_cover_single_member_groups_and_hidden_alternatives() {
         hibernate_ref.required,
         "agents hibernate reference must be required"
     );
-    let hibernate_unload = entry(&["agents", "hibernate"])
-        .args
-        .iter()
-        .find(|arg| arg.id == "unload")
-        .expect("agents hibernate --unload");
-    assert!(!hibernate_unload.required);
+    assert!(
+        entry(&["agents", "hibernate"])
+            .args
+            .iter()
+            .all(|arg| arg.id != "unload"),
+        "agents hibernate must no longer expose --unload"
+    );
 
     let accounts_use = entry(&["accounts", "use"]);
     for optional_id in ["kind", "name", "reset"] {

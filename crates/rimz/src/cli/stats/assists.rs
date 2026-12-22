@@ -383,9 +383,10 @@ pub(super) enum AssistEvent {
         agent_id: AgentSessionId,
         label: String,
         idle_secs: u64,
-        frozen: bool,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
-        unloaded: bool,
+        legacy_stage: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        hibernated: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         reclaimed_bytes: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -630,12 +631,12 @@ impl AssistEvent {
             | Self::FlipCompact { delivered, .. } => *delivered,
             Self::IdleStop { stopped, .. } => *stopped,
             Self::Hibernate {
-                frozen,
-                unloaded,
+                legacy_stage,
+                hibernated,
                 reclaimed_bytes,
                 ..
             } => {
-                return match (frozen, unloaded, reclaimed_bytes) {
+                return match (legacy_stage, hibernated, reclaimed_bytes) {
                     (_, true, _) => AssistOutcome::TookEffect,
                     (false, false, None) => AssistOutcome::Held,
                     (true, false, _) | (false, false, Some(_)) => AssistOutcome::Unchanged,
@@ -1168,8 +1169,8 @@ impl AssistEvent {
                 agent_id,
                 label,
                 idle_secs,
-                frozen,
-                unloaded,
+                legacy_stage,
+                hibernated,
                 reclaimed_bytes,
                 hold,
                 error,
@@ -1179,8 +1180,8 @@ impl AssistEvent {
                 agent_id,
                 label,
                 idle_secs,
-                frozen,
-                unloaded,
+                legacy_stage,
+                hibernated,
                 reclaimed_bytes,
                 hold,
                 error,
@@ -1494,8 +1495,8 @@ enum RepeatSubject<'a> {
 enum RepeatKey<'a> {
     Plain,
     Hibernated,
-    Unloaded,
-    Deepened,
+    LegacyHibernate,
+    LegacyReclaim,
     Held,
     /// Whether the run's last ping was capped, and whether the ping was forced.
     Keepalive(bool, bool),
@@ -1585,12 +1586,16 @@ impl AssistEvent {
 
     fn repeat_key(&self) -> Option<(AssistOutcome, RepeatKey<'_>)> {
         let key = match self {
-            Self::Hibernate { unloaded: true, .. } => RepeatKey::Unloaded,
-            Self::Hibernate { frozen: true, .. } => RepeatKey::Hibernated,
+            Self::Hibernate {
+                hibernated: true, ..
+            } => RepeatKey::Hibernated,
+            Self::Hibernate {
+                legacy_stage: true, ..
+            } => RepeatKey::LegacyHibernate,
             Self::Hibernate {
                 reclaimed_bytes: Some(_),
                 ..
-            } => RepeatKey::Deepened,
+            } => RepeatKey::LegacyReclaim,
             Self::Hibernate { .. } => RepeatKey::Held,
             Self::CacheKeepalive { capped, forced, .. } => RepeatKey::Keepalive(*capped, *forced),
             Self::Continue { park, .. } => RepeatKey::Continue(park),
@@ -2393,26 +2398,26 @@ fn row_benefit_line(
         }
         AssistEvent::Hibernate {
             label,
-            frozen,
-            unloaded,
+            legacy_stage,
+            hibernated,
             reclaimed_bytes,
             hold,
             error,
             ..
         } => {
-            if *unloaded {
-                format!(
-                    "{time} {label} unloaded, {} reclaimed",
-                    render::fmt_bytes(reclaimed_bytes.unwrap_or(0))
-                )
-            } else if *frozen {
+            if *hibernated {
                 format!(
                     "{time} {label} hibernated, {} reclaimed",
                     render::fmt_bytes(reclaimed_bytes.unwrap_or(0))
                 )
+            } else if *legacy_stage {
+                format!(
+                    "{time} {label} legacy hibernation, {} reclaimed",
+                    render::fmt_bytes(reclaimed_bytes.unwrap_or(0))
+                )
             } else if let Some(bytes) = reclaimed_bytes {
                 format!(
-                    "{time} {label} hibernation deepened, {} reclaimed",
+                    "{time} {label} legacy hibernation reclaim, {} reclaimed",
                     render::fmt_bytes(*bytes)
                 )
             } else {

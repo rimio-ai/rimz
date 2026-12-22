@@ -1,5 +1,5 @@
-//! End-to-end tmux tests for manual hibernation unload, hook fencing, wake,
-//! close/stop/swap while unloading or unloaded, a lazy kind's raw-send readiness, failed resume
+//! End-to-end tmux tests for manual hibernation, hook fencing, wake,
+//! close/stop/swap while stopping or hibernating, a lazy kind's raw-send readiness, failed resume
 //! recovery, refusals, and memory budget.
 
 #![allow(clippy::print_stdout)]
@@ -10,7 +10,7 @@ use crate::common::path_with_front;
 use rimz::agents::AgentStatus;
 use rimz::store::hibernate::Stage;
 
-struct UnloadFixture {
+struct HibernateFixture {
     env: Env,
     workspace: rimz::ResolvedWorkspace,
     server: TmuxServer,
@@ -29,7 +29,7 @@ struct UnloadFixture {
     handle: String,
 }
 
-impl UnloadFixture {
+impl HibernateFixture {
     fn rimz(&self) -> Command {
         let mut cmd = self.env.rimz();
         cmd.env("PATH", path_with_front(&self.agent_bin));
@@ -52,7 +52,7 @@ struct ShimOptions {
     start_provisional: bool,
 }
 
-fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
+fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
     if which::which("tmux").is_err() || git_missing() {
         return None;
     }
@@ -82,9 +82,9 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
     )
     .unwrap();
     env.rimz()
-        .args(["worktree", "new", "unload-lane"])
-        .assert_success_within_timeout("create unload worktree");
-    let worktree = env.home_root.join("project-worktrees/unload-lane");
+        .args(["worktree", "new", "hibernate-lane"])
+        .assert_success_within_timeout("create hibernate worktree");
+    let worktree = env.home_root.join("project-worktrees/hibernate-lane");
     env.install_agent_hooks(kind_name);
     if kind_name == "codex" {
         crate::common::trust_codex_hooks(&env);
@@ -106,8 +106,8 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
         server.display(&workspace.session_name, "#{pane_id}"),
     );
 
-    let session_id = "native-unload-sess-1".to_owned();
-    let transcript = env.home_root.join("unload-transcript.jsonl");
+    let session_id = "native-hibernate-sess-1".to_owned();
+    let transcript = env.home_root.join("hibernate-transcript.jsonl");
     std::fs::write(&transcript, "{\"type\":\"assistant\",\"text\":\"ok\"}\n").unwrap();
     let provider_pid_file = env.home_root.join("provider.pid");
     let starts_log = env.home_root.join("provider-starts.log");
@@ -307,11 +307,11 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
     env.write_config(&env.project_root, &trust_cfg);
     env.rimz()
         .args(["trust", "grant"])
-        .assert_success_within_timeout("trust unload fixture PATH");
+        .assert_success_within_timeout("trust hibernate fixture PATH");
 
     let request = rimz::harness::launch::ExecRequest {
         result_file: None,
-        unload_wake: None,
+        hibernate_wake: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
         isolation_default: Some(rimz::config::Isolation::Host),
@@ -343,7 +343,7 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
         identity: rimz::harness::launch::ExecIdentity {
             name: Some("otter".into()),
             name_explicit: true,
-            launch_id: Some("launch_unload_1".into()),
+            launch_id: Some("launch_hibernate_1".into()),
             ..Default::default()
         },
         rimz_capabilities: None,
@@ -407,7 +407,7 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
             if snap
                 .agents
                 .iter()
-                .any(|a| a.agent_id.as_str() == "launch_unload_1" && a.launch_bound)
+                .any(|a| a.agent_id.as_str() == "launch_hibernate_1" && a.launch_bound)
             {
                 break;
             }
@@ -479,7 +479,7 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
         thread::sleep(Duration::from_millis(25));
     };
 
-    Some(UnloadFixture {
+    Some(HibernateFixture {
         env,
         workspace,
         server,
@@ -514,9 +514,9 @@ fn start_count(path: &Path) -> usize {
 }
 
 #[test]
-fn manual_hibernate_unload_stops_provider_keeps_wrapper_and_resumes_on_wake() {
+fn manual_hibernate_stops_provider_keeps_wrapper_and_resumes_on_wake() {
     for ignore_sigterm in [false, true] {
-        let Some(fx) = spawn_unload_fixture(ShimOptions {
+        let Some(fx) = spawn_hibernate_fixture(ShimOptions {
             ignore_sigterm,
             complete_turn: true,
             ..Default::default()
@@ -531,49 +531,41 @@ fn manual_hibernate_unload_stops_provider_keeps_wrapper_and_resumes_on_wake() {
 
         let out = fx
             .rimz()
-            .args([
-                "--mux",
-                "tmux",
-                "agents",
-                "hibernate",
-                &fx.handle,
-                "--unload",
-            ])
+            .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
             .bounded_output()
-            .expect("manual hibernate --unload");
+            .expect("manual hibernate");
         assert!(
             out.status.success(),
-            "manual hibernate --unload failed: {}",
+            "manual hibernate failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
-            stdout.to_ascii_lowercase().contains("unloaded"),
-            "command must report unloaded stage: {stdout}"
+            stdout.to_ascii_lowercase().contains("hibernated"),
+            "command must report hibernated: {stdout}"
         );
 
         assert_eq!(
             rimz::proc::process_liveness(initial_provider, None),
             rimz::proc::ProcessLiveness::Dead,
-            "provider must be gone after unload (ignore_sigterm={ignore_sigterm})"
+            "provider must be gone after hibernation (ignore_sigterm={ignore_sigterm})"
         );
         assert_eq!(
             rimz::proc::process_liveness(fx.wrapper_pid, None),
             rimz::proc::ProcessLiveness::Live,
-            "wrapper must remain alive at the same PID while holding the unloaded pane"
+            "wrapper must remain alive at the same PID while holding the hibernating pane"
         );
         assert!(
             list_session_panes(&fx.server, &fx.workspace.session_name)
                 .iter()
                 .any(|p| p.pane_id == fx.agent_pane),
-            "unloaded pane must stay open"
+            "hibernating pane must stay open"
         );
 
         let store = fx.env.store();
         let entries = rimz::store::hibernate::read(store.paths());
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].stage(), Stage::Unloaded);
-        assert!(entries[0].unloaded_at.is_some());
+        assert_eq!(entries[0].stage(), Stage::Hibernating);
         assert_eq!(entries[0].wrapper_pid, Some(fx.wrapper_pid));
 
         let row = store
@@ -583,11 +575,11 @@ fn manual_hibernate_unload_stops_provider_keeps_wrapper_and_resumes_on_wake() {
             .into_iter()
             .find(|a| a.agent_id.as_str() == fx.session_id)
             .unwrap();
-        assert_eq!(row.ended_at, None, "unloaded row must stay unended");
+        assert_eq!(row.ended_at, None, "hibernating row must stay unended");
         assert_eq!(
             row.status,
             AgentStatus::Success,
-            "unloaded row must keep its last resting status"
+            "hibernating row must keep its last resting status"
         );
         assert_eq!(row.name.as_deref(), Some("otter"));
 
@@ -596,7 +588,7 @@ fn manual_hibernate_unload_stops_provider_keeps_wrapper_and_resumes_on_wake() {
             .rimz()
             .args(["--mux", "tmux", "agents", "show", &fx.handle])
             .bounded_output()
-            .expect("agents show while unloaded");
+            .expect("agents show while hibernating");
         assert!(
             show.status.success(),
             "agents show failed: {}",
@@ -604,15 +596,15 @@ fn manual_hibernate_unload_stops_provider_keeps_wrapper_and_resumes_on_wake() {
         );
         let show_text = String::from_utf8_lossy(&show.stdout);
         assert!(
-            show_text.contains("unloaded since"),
-            "agents show must report unloaded stage: {show_text}"
+            show_text.contains("hibernating since"),
+            "agents show must report hibernating state: {show_text}"
         );
 
         let show_json_out = fx
             .rimz()
             .args(["--mux", "tmux", "agents", "show", &fx.handle, "--json"])
             .bounded_output()
-            .expect("agents show --json while unloaded");
+            .expect("agents show --json while hibernating");
         assert!(
             show_json_out.status.success(),
             "agents show --json failed: {}",
@@ -620,12 +612,12 @@ fn manual_hibernate_unload_stops_provider_keeps_wrapper_and_resumes_on_wake() {
         );
         let show_json: serde_json::Value = serde_json::from_slice(&show_json_out.stdout).unwrap();
         assert!(
-            show_json["agent"]["hibernation"]["unloaded_at"].is_string(),
-            "show --json must carry agent.hibernation.unloaded_at: {show_json}"
+            show_json["agent"]["hibernation"]["since"].is_string(),
+            "show --json must carry agent.hibernation.since: {show_json}"
         );
 
         // Publish a live pane frame from the real tmux panes so `agents list` binds the
-        // unloaded pane just as the running sidebar host does.
+        // hibernating pane just as the running sidebar host does.
         let frame = rimz::sidebar::frame::assemble_frame(
             list_session_panes(&fx.server, &fx.workspace.session_name),
             rimz::utils::time::unix_now_ms(),
@@ -639,7 +631,7 @@ fn manual_hibernate_unload_stops_provider_keeps_wrapper_and_resumes_on_wake() {
             .rimz()
             .args(["--mux", "tmux", "agents", "list", "--all", "--json"])
             .bounded_output()
-            .expect("agents list --json while unloaded");
+            .expect("agents list --json while hibernating");
         assert!(
             list.status.success(),
             "agents list --json failed: {}",
@@ -651,10 +643,10 @@ fn manual_hibernate_unload_stops_provider_keeps_wrapper_and_resumes_on_wake() {
             .unwrap()
             .iter()
             .find(|entry| entry["id"] == fx.session_id)
-            .expect("unloaded agent in list --json");
+            .expect("hibernating agent in list --json");
         assert!(
-            card["hibernation"]["unloaded_at"].is_string(),
-            "list --json must carry hibernation.unloaded_at: {card}"
+            card["hibernation"]["since"].is_string(),
+            "list --json must carry hibernation.since: {card}"
         );
 
         // Wake via synchronous wake_pane and verify exact-ID Resume at the same wrapper PID.
@@ -671,7 +663,7 @@ fn manual_hibernate_unload_stops_provider_keeps_wrapper_and_resumes_on_wake() {
         while start_count(&fx.starts_log) <= before_starts {
             assert!(
                 Instant::now() < deadline,
-                "unloaded wrapper did not resume provider after wake: {}",
+                "hibernating wrapper did not resume provider after wake: {}",
                 fx.server
                     .stdout(&["capture-pane", "-p", "-t", fx.agent_pane.raw()])
             );
@@ -693,8 +685,8 @@ fn manual_hibernate_unload_stops_provider_keeps_wrapper_and_resumes_on_wake() {
 }
 
 #[test]
-fn unload_fences_provider_session_end_hook_and_preserves_session_state() {
-    let Some(fx) = spawn_unload_fixture(ShimOptions {
+fn hibernate_fences_provider_session_end_hook_and_preserves_session_state() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
         fire_end_hook_on_term: true,
         complete_turn: true,
         ..Default::default()
@@ -712,15 +704,8 @@ fn unload_fences_provider_session_end_hook_and_preserves_session_state() {
     )
     .unwrap();
     fx.rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &fx.handle,
-            "--unload",
-        ])
-        .assert_success_within_timeout("unload with SessionEnd hook on SIGTERM");
+        .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
+        .assert_success_within_timeout("hibernate with SessionEnd hook on SIGTERM");
 
     fx.env.drain_hooks();
     let row = store
@@ -732,7 +717,7 @@ fn unload_fences_provider_session_end_hook_and_preserves_session_state() {
         .unwrap();
     assert_eq!(
         row.ended_at, None,
-        "provider SessionEnd hook during unload must be fenced"
+        "provider SessionEnd hook during hibernation must be fenced"
     );
     assert_eq!(
         rimz::store::agent_context::read_one(store.runtime_paths(), "claude", &fx.session_id)
@@ -749,37 +734,30 @@ fn unload_fences_provider_session_end_hook_and_preserves_session_state() {
     );
     let entries = rimz::store::hibernate::read(store.paths());
     assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].stage(), Stage::Unloaded);
+    assert_eq!(entries[0].stage(), Stage::Hibernating);
 }
 
 #[test]
-fn stop_pane_close_and_restart_while_unloaded_start_no_provider() {
-    // 1. `rimz agents stop` while unloaded.
-    let Some(fx) = spawn_unload_fixture(ShimOptions {
+fn stop_pane_close_and_restart_while_hibernating_start_no_provider() {
+    // 1. `rimz agents stop` while hibernating.
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
         complete_turn: true,
         ..Default::default()
     }) else {
         return;
     };
     fx.rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &fx.handle,
-            "--unload",
-        ])
-        .assert_success_within_timeout("unload before stop");
+        .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
+        .assert_success_within_timeout("hibernate before stop");
     let before = start_count(&fx.starts_log);
     fx.env
         .rimz()
         .args(["--mux", "tmux", "agents", "stop", &fx.handle])
-        .assert_success_within_timeout("agents stop while unloaded");
+        .assert_success_within_timeout("agents stop while hibernating");
     assert_eq!(
         start_count(&fx.starts_log),
         before,
-        "agents stop while unloaded must not start a provider"
+        "agents stop while hibernating must not start a provider"
     );
     let store = fx.env.store();
     assert!(rimz::store::hibernate::read(store.paths()).is_empty());
@@ -792,23 +770,16 @@ fn stop_pane_close_and_restart_while_unloaded_start_no_provider() {
         .unwrap();
     assert!(row.ended_at.is_some(), "stop must record normal end");
 
-    // 2. Direct pane close in tmux while unloaded.
-    let Some(fx2) = spawn_unload_fixture(ShimOptions {
+    // 2. Direct pane close in tmux while hibernating.
+    let Some(fx2) = spawn_hibernate_fixture(ShimOptions {
         complete_turn: true,
         ..Default::default()
     }) else {
         return;
     };
     fx2.rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &fx2.handle,
-            "--unload",
-        ])
-        .assert_success_within_timeout("unload before pane close");
+        .args(["--mux", "tmux", "agents", "hibernate", &fx2.handle])
+        .assert_success_within_timeout("hibernate before pane close");
     let before2 = start_count(&fx2.starts_log);
     fx2.server
         .backend
@@ -829,37 +800,30 @@ fn stop_pane_close_and_restart_while_unloaded_start_no_provider() {
         }
         assert!(
             Instant::now() < deadline,
-            "pane close while unloaded did not record normal end and withdraw entry"
+            "pane close while hibernating did not record normal end and withdraw entry"
         );
         thread::sleep(Duration::from_millis(25));
     }
     assert_eq!(
         start_count(&fx2.starts_log),
         before2,
-        "closing unloaded pane must not start a provider"
+        "closing hibernating pane must not start a provider"
     );
 
-    // 3. `rimz agents restart` while unloaded replaces the pane without resuming the old one.
-    let Some(fx3) = spawn_unload_fixture(ShimOptions {
+    // 3. `rimz agents restart` while hibernating replaces the pane without resuming the old one.
+    let Some(fx3) = spawn_hibernate_fixture(ShimOptions {
         complete_turn: true,
         ..Default::default()
     }) else {
         return;
     };
     fx3.rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &fx3.handle,
-            "--unload",
-        ])
-        .assert_success_within_timeout("unload before restart");
+        .args(["--mux", "tmux", "agents", "hibernate", &fx3.handle])
+        .assert_success_within_timeout("hibernate before restart");
     let before3 = start_count(&fx3.starts_log);
     fx3.rimz()
         .args(["--mux", "tmux", "agents", "restart", &fx3.handle])
-        .assert_success_within_timeout("agents restart while unloaded");
+        .assert_success_within_timeout("agents restart while hibernating");
     let deadline = Instant::now() + Duration::from_secs(10);
     while start_count(&fx3.starts_log) <= before3 {
         assert!(
@@ -874,7 +838,7 @@ fn stop_pane_close_and_restart_while_unloaded_start_no_provider() {
     assert_eq!(
         new_starts.len(),
         1,
-        "restart while unloaded must start only the replacement provider, not resume the unloaded one: {new_starts:?}"
+        "restart while hibernating must start only the replacement provider, not resume the hibernating one: {new_starts:?}"
     );
     let store3 = fx3.env.store();
     assert!(rimz::store::hibernate::read(store3.paths()).is_empty());
@@ -882,7 +846,7 @@ fn stop_pane_close_and_restart_while_unloaded_start_no_provider() {
 
 #[test]
 fn failed_resume_returns_to_hold_with_wake_error_and_retries_next_wake() {
-    let Some(fx) = spawn_unload_fixture(ShimOptions {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
         complete_turn: true,
         ..Default::default()
     }) else {
@@ -890,17 +854,10 @@ fn failed_resume_returns_to_hold_with_wake_error_and_retries_next_wake() {
     };
     let store = fx.env.store();
     fx.rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &fx.handle,
-            "--unload",
-        ])
-        .assert_success_within_timeout("unload before failed resume");
+        .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
+        .assert_success_within_timeout("hibernate before failed resume");
 
-    // Queue a message while unloaded and arm the one-shot resume failure.
+    // Queue a message while hibernating and arm the one-shot resume failure.
     let msg = rimz::store::message::MessageRecord::new_for_card(
         fx.workspace.workspace_id.clone(),
         AgentKind::new_unchecked("claude"),
@@ -925,14 +882,14 @@ fn failed_resume_returns_to_hold_with_wake_error_and_retries_next_wake() {
         let entries = rimz::store::hibernate::read(store.paths());
         if let Some(entry) = entries.into_iter().find(|e| {
             e.agent_id.as_str() == fx.session_id
-                && e.stage() == Stage::Unloaded
+                && e.stage() == Stage::Hibernating
                 && e.wake_error.is_some()
         }) {
             break entry;
         }
         assert!(
             Instant::now() < deadline,
-            "failed resume did not return to unloaded hold with wake_error: {}",
+            "failed resume did not return to hibernation hold with wake_error: {}",
             fx.server
                 .stdout(&["capture-pane", "-p", "-t", fx.agent_pane.raw()])
         );
@@ -974,7 +931,7 @@ fn failed_resume_returns_to_hold_with_wake_error_and_retries_next_wake() {
 #[test]
 fn manual_hibernate_refuses_busy_owed_focused_and_unresumable_agents() {
     // 1. Busy agent refuses.
-    let Some(busy) = spawn_unload_fixture(ShimOptions {
+    let Some(busy) = spawn_hibernate_fixture(ShimOptions {
         busy_after_start: true,
         ..Default::default()
     }) else {
@@ -982,14 +939,7 @@ fn manual_hibernate_refuses_busy_owed_focused_and_unresumable_agents() {
     };
     let out = busy
         .rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &busy.handle,
-            "--unload",
-        ])
+        .args(["--mux", "tmux", "agents", "hibernate", &busy.handle])
         .bounded_output()
         .expect("refuse busy agent");
     assert!(!out.status.success(), "busy agent must be refused");
@@ -999,13 +949,13 @@ fn manual_hibernate_refuses_busy_owed_focused_and_unresumable_agents() {
         "refusal must name busy hold: {stderr}"
     );
 
-    let Some(no_turn) = spawn_unload_fixture(ShimOptions {
+    let Some(no_turn) = spawn_hibernate_fixture(ShimOptions {
         complete_turn: false,
         ..Default::default()
     }) else {
         return;
     };
-    let transcript = no_turn.env.home_root.join("unload-transcript.jsonl");
+    let transcript = no_turn.env.home_root.join("hibernate-transcript.jsonl");
     let saved = std::fs::read(&transcript).expect("read fixture transcript");
     std::fs::remove_file(&transcript).expect("remove fixture transcript");
     let out = no_turn
@@ -1037,7 +987,7 @@ fn manual_hibernate_refuses_busy_owed_focused_and_unresumable_agents() {
     );
 
     // 3. Focused pane, owed message, and disabled config all refuse on an otherwise eligible agent.
-    let Some(fx) = spawn_unload_fixture(ShimOptions {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
         complete_turn: true,
         ..Default::default()
     }) else {
@@ -1068,14 +1018,7 @@ fn manual_hibernate_refuses_busy_owed_focused_and_unresumable_agents() {
     }
     let out = fx
         .rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &fx.handle,
-            "--unload",
-        ])
+        .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
         .bounded_output()
         .expect("refuse focused agent");
     assert!(!out.status.success(), "focused pane must be refused");
@@ -1120,14 +1063,7 @@ fn manual_hibernate_refuses_busy_owed_focused_and_unresumable_agents() {
         .unwrap();
     let out = fx
         .rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &fx.handle,
-            "--unload",
-        ])
+        .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
         .bounded_output()
         .expect("refuse owed agent");
     assert!(
@@ -1142,12 +1078,12 @@ fn manual_hibernate_refuses_busy_owed_focused_and_unresumable_agents() {
 }
 
 #[test]
-fn unloaded_wrapper_holds_under_4_mib() {
+fn hibernating_wrapper_holds_under_4_mib() {
     if !cfg!(target_os = "linux") {
         crate::common::skip("Linux smaps_rollup not available");
         return;
     }
-    let Some(fx) = spawn_unload_fixture(ShimOptions {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
         complete_turn: true,
         ..Default::default()
     }) else {
@@ -1159,34 +1095,30 @@ fn unloaded_wrapper_holds_under_4_mib() {
         });
     let budget_kib = budget_mib * 1024;
     fx.rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &fx.handle,
-            "--unload",
-        ])
-        .assert_success_within_timeout("unload before memory budget measurement");
+        .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
+        .assert_success_within_timeout("hibernate before memory budget measurement");
     let deadline = Instant::now() + Duration::from_secs(10);
     while !rimz::proc::argv(fx.wrapper_pid)
-        .is_some_and(|argv| argv.iter().any(|arg| arg == "--hold-unloaded"))
+        .is_some_and(|argv| argv.iter().any(|arg| arg == "--hibernate-hold"))
     {
         assert!(
             Instant::now() < deadline,
-            "wrapper did not enter thin --hold-unloaded image"
+            "wrapper did not enter thin --hibernate-hold image"
         );
         thread::sleep(Duration::from_millis(25));
     }
     thread::sleep(Duration::from_secs(5));
-    let memory =
-        crate::common::measure_wrapper_memory("unloaded wrapper hold", fx.wrapper_pid, budget_kib);
+    let memory = crate::common::measure_wrapper_memory(
+        "hibernating wrapper hold",
+        fx.wrapper_pid,
+        budget_kib,
+    );
     memory.assert_within(budget_kib);
 }
 
 #[test]
-fn message_to_unloaded_agent_resumes_and_delivers_once_after_provider_ready() {
-    let Some(fx) = spawn_unload_fixture(ShimOptions {
+fn message_to_hibernating_agent_resumes_and_delivers_once_after_provider_ready() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
         complete_turn: true,
         resume_start_delay_ms: 800,
         read_inbox: true,
@@ -1228,7 +1160,7 @@ fn message_to_unloaded_agent_resumes_and_delivers_once_after_provider_ready() {
             "hello-interrupt",
         ),
     ] {
-        // Wait until the agent is resting before unloading.
+        // Wait until the agent is resting before hibernating.
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             fx.env.drain_hooks();
@@ -1249,20 +1181,13 @@ fn message_to_unloaded_agent_resumes_and_delivers_once_after_provider_ready() {
         }
 
         fx.rimz()
-            .args([
-                "--mux",
-                "tmux",
-                "agents",
-                "hibernate",
-                &fx.handle,
-                "--unload",
-            ])
-            .assert_success_within_timeout(&format!("{case}: unload"));
+            .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
+            .assert_success_within_timeout(&format!("{case}: hibernate"));
         assert!(
             rimz::store::hibernate::read(store.paths())
                 .iter()
-                .any(|e| e.agent_id.as_str() == fx.session_id && e.stage() == Stage::Unloaded),
-            "{case}: agent must be unloaded before sending"
+                .any(|e| e.agent_id.as_str() == fx.session_id && e.stage() == Stage::Hibernating),
+            "{case}: agent must be hibernating before sending"
         );
 
         let before_starts = start_count(&fx.starts_log);
@@ -1270,7 +1195,7 @@ fn message_to_unloaded_agent_resumes_and_delivers_once_after_provider_ready() {
             .rimz()
             .args(&args)
             .bounded_output()
-            .expect("send message to unloaded agent");
+            .expect("send message to hibernating agent");
         assert!(
             out.status.success(),
             "{case}: message command failed: {}",
@@ -1311,7 +1236,7 @@ fn message_to_unloaded_agent_resumes_and_delivers_once_after_provider_ready() {
         );
         assert!(
             start_count(&fx.starts_log) > before_starts,
-            "{case}: message must wake and resume the unloaded provider"
+            "{case}: message must wake and resume the hibernating provider"
         );
         assert_eq!(
             rimz::proc::process_liveness(fx.wrapper_pid, None),
@@ -1334,8 +1259,8 @@ fn message_to_unloaded_agent_resumes_and_delivers_once_after_provider_ready() {
 }
 
 #[test]
-fn pane_send_to_unloaded_pane_waits_for_readiness_and_refuses_on_failure_or_timeout() {
-    let Some(fx) = spawn_unload_fixture(ShimOptions {
+fn pane_send_to_hibernating_pane_waits_for_readiness_and_refuses_on_failure_or_timeout() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
         complete_turn: true,
         resume_start_delay_ms: 800,
         read_inbox: true,
@@ -1364,26 +1289,19 @@ fn pane_send_to_unloaded_pane_waits_for_readiness_and_refuses_on_failure_or_time
             }
             assert!(
                 Instant::now() < deadline,
-                "{case}: agent never returned to resting state before unload"
+                "{case}: agent never returned to resting state before hibernation"
             );
             thread::sleep(Duration::from_millis(25));
         }
 
         fx.rimz()
-            .args([
-                "--mux",
-                "tmux",
-                "agents",
-                "hibernate",
-                &fx.handle,
-                "--unload",
-            ])
-            .assert_success_within_timeout(&format!("{case}: unload"));
+            .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
+            .assert_success_within_timeout(&format!("{case}: hibernate"));
         let out = fx
             .rimz()
             .args(["--mux", "tmux", "pane", "send", &target, "--enter", token])
             .bounded_output()
-            .expect("pane send to unloaded pane");
+            .expect("pane send to hibernating pane");
         assert!(
             out.status.success(),
             "{case}: pane send failed: {}",
@@ -1427,15 +1345,8 @@ fn pane_send_to_unloaded_pane_waits_for_readiness_and_refuses_on_failure_or_time
 
     // 2. Resume failure refuses with the wake error and writes nothing.
     fx.rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &fx.handle,
-            "--unload",
-        ])
-        .assert_success_within_timeout("unload before failure pane send");
+        .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
+        .assert_success_within_timeout("hibernate before failure pane send");
     std::fs::write(&fx.fail_once_file, "1").unwrap();
     let failed = fx
         .rimz()
@@ -1452,7 +1363,7 @@ fn pane_send_to_unloaded_pane_waits_for_readiness_and_refuses_on_failure_or_time
         .expect("pane send on failing resume");
     assert!(
         !failed.status.success(),
-        "pane send must refuse when unloaded resume fails: stdout={} stderr={}",
+        "pane send must refuse when hibernating resume fails: stdout={} stderr={}",
         String::from_utf8_lossy(&failed.stdout),
         String::from_utf8_lossy(&failed.stderr)
     );
@@ -1501,8 +1412,8 @@ fn pane_send_to_unloaded_pane_waits_for_readiness_and_refuses_on_failure_or_time
 }
 
 #[test]
-fn rebirth_holds_unloaded_agent_in_new_pane_and_wakes_on_message() {
-    let Some(fx) = spawn_unload_fixture(ShimOptions {
+fn rebirth_holds_hibernating_agent_in_new_pane_and_wakes_on_message() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
         complete_turn: true,
         read_inbox: true,
         ..Default::default()
@@ -1510,22 +1421,15 @@ fn rebirth_holds_unloaded_agent_in_new_pane_and_wakes_on_message() {
         return;
     };
 
-    // Unload the resting agent in the live tmux room.
+    // Hibernate the resting agent in the live tmux room.
     fx.rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &fx.handle,
-            "--unload",
-        ])
-        .assert_success_within_timeout("manual unload before mux crash");
+        .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
+        .assert_success_within_timeout("manual hibernate before mux crash");
     let state_paths = fx.env.state_path_for(&fx.env.project_root);
     let before_entries = rimz::store::hibernate::read(&state_paths);
     assert_eq!(before_entries.len(), 1);
     let before_entry = before_entries[0].clone();
-    assert_eq!(before_entry.stage(), Stage::Unloaded);
+    assert_eq!(before_entry.stage(), Stage::Hibernating);
     assert_eq!(before_entry.pane_id, fx.agent_pane);
     let starts_before = std::fs::read_to_string(&fx.starts_log)
         .unwrap_or_default()
@@ -1533,7 +1437,7 @@ fn rebirth_holds_unloaded_agent_in_new_pane_and_wakes_on_message() {
         .count();
     assert_eq!(starts_before, 1);
 
-    // Record live roster (as the sidebar does) plus a stale UnloadWakePending marker
+    // Record live roster (as the sidebar does) plus a stale WakePending marker
     // on the old pane so rebirth must clear it.
     let runtime_paths = fx.env.runtime_paths();
     rimz::store::live_roster::publish(
@@ -1544,7 +1448,7 @@ fn rebirth_holds_unloaded_agent_in_new_pane_and_wakes_on_message() {
         )]),
     )
     .expect("publish live roster");
-    rimz::harness::hibernate::record_unload_wake_pending(
+    rimz::harness::hibernate::record_wake_pending(
         &runtime_paths,
         &fx.agent_pane,
         &AgentKind::new_unchecked("claude"),
@@ -1561,20 +1465,20 @@ fn rebirth_holds_unloaded_agent_in_new_pane_and_wakes_on_message() {
     {
         assert!(
             Instant::now() < deadline,
-            "old unloaded wrapper pid {} did not exit after tmux kill-server",
+            "old hibernating wrapper pid {} did not exit after tmux kill-server",
             fx.wrapper_pid
         );
         thread::sleep(Duration::from_millis(25));
     }
 
-    // Non-deliberate mux death must leave the unloaded entry intact and the row unended.
+    // Non-deliberate mux death must leave the hibernating entry intact and the row unended.
     let after_crash_entries = rimz::store::hibernate::read(&state_paths);
     assert_eq!(
         after_crash_entries.len(),
         1,
-        "mux crash must not withdraw the standing unloaded entry: {after_crash_entries:?}"
+        "mux crash must not withdraw the standing hibernating entry: {after_crash_entries:?}"
     );
-    assert_eq!(after_crash_entries[0].stage(), Stage::Unloaded);
+    assert_eq!(after_crash_entries[0].stage(), Stage::Hibernating);
 
     // Rebirth the room unattended (`rimz --mux tmux start --no-attach`).
     let mut start_cmd = fx.rimz();
@@ -1584,14 +1488,14 @@ fn rebirth_holds_unloaded_agent_in_new_pane_and_wakes_on_message() {
         .args(["--mux", "tmux", "start", "--no-attach"]);
     start_cmd.assert_success_within_timeout("rebirth room after mux crash");
 
-    // Wait for the reborn --hold-unloaded wrapper to attach ownership and re-point the entry.
+    // Wait for the reborn --hibernate-hold wrapper to attach ownership and re-point the entry.
     let store = fx.env.store();
     let deadline = Instant::now() + Duration::from_secs(15);
     let reborn_entry = loop {
         let entries = rimz::store::hibernate::read(&state_paths);
         if let Some(entry) = entries.into_iter().find(|e| {
             e.agent_id.as_str() == fx.session_id
-                && e.stage() == Stage::Unloaded
+                && e.stage() == Stage::Hibernating
                 && e.wrapper_pid.is_some_and(|pid| {
                     pid != fx.wrapper_pid
                         && rimz::proc::process_liveness(pid, e.wrapper_start.as_deref())
@@ -1610,7 +1514,7 @@ fn rebirth_holds_unloaded_agent_in_new_pane_and_wakes_on_message() {
         }
         assert!(
             Instant::now() < deadline,
-            "reborn unloaded wrapper never attached and re-pointed entry; entries={:?}",
+            "reborn hibernating wrapper never attached and re-pointed entry; entries={:?}",
             rimz::store::hibernate::read(&state_paths)
         );
         thread::sleep(Duration::from_millis(50));
@@ -1623,17 +1527,16 @@ fn rebirth_holds_unloaded_agent_in_new_pane_and_wakes_on_message() {
         .count();
     assert_eq!(
         starts_after_rebirth, 1,
-        "rebirth must keep the unloaded agent in the hold without starting a provider"
+        "rebirth must keep the hibernating agent in the hold without starting a provider"
     );
-    assert_eq!(reborn_entry.frozen_at, before_entry.frozen_at);
-    assert_eq!(reborn_entry.unloaded_at, before_entry.unloaded_at);
+    assert_eq!(reborn_entry.since, before_entry.since);
     assert_eq!(reborn_entry.reclaimed_bytes, before_entry.reclaimed_bytes);
 
-    // Sending a message wakes the reborn unloaded agent in its new pane and delivers once.
+    // Sending a message wakes the reborn hibernating agent in its new pane and delivers once.
     let token = "rebirth-wake-payload-42";
     fx.rimz()
         .args(["--mux", "tmux", "message", &fx.handle, token])
-        .assert_success_within_timeout("message to reborn unloaded agent");
+        .assert_success_within_timeout("message to reborn hibernating agent");
 
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -1648,7 +1551,7 @@ fn rebirth_holds_unloaded_agent_in_new_pane_and_wakes_on_message() {
         }
         assert!(
             Instant::now() < deadline,
-            "reborn unloaded agent did not wake and receive `{token}`; starts={:?}",
+            "reborn hibernating agent did not wake and receive `{token}`; starts={:?}",
             std::fs::read_to_string(&fx.starts_log).unwrap_or_default()
         );
         thread::sleep(Duration::from_millis(50));
@@ -1661,13 +1564,13 @@ fn rebirth_holds_unloaded_agent_in_new_pane_and_wakes_on_message() {
     );
     assert!(
         rimz::store::hibernate::read(&state_paths).is_empty(),
-        "waking the reborn unloaded agent must withdraw its hibernation entry"
+        "waking the reborn hibernating agent must withdraw its hibernation entry"
     );
 }
 
 #[test]
-fn unload_refuses_pi_launched_with_cli_no_session_flag_and_leaves_provider_running() {
-    let Some(fx) = spawn_unload_fixture(ShimOptions {
+fn hibernate_refuses_pi_launched_with_cli_no_session_flag_and_leaves_provider_running() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
         kind: Some("pi"),
         extra_args: vec!["--no-session".into()],
         complete_turn: true,
@@ -1685,19 +1588,12 @@ fn unload_refuses_pi_launched_with_cli_no_session_flag_and_leaves_provider_runni
 
     let out = fx
         .rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &fx.handle,
-            "--unload",
-        ])
+        .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
         .bounded_output()
-        .expect("unload pi with --no-session");
+        .expect("hibernate pi with --no-session");
     assert!(
         !out.status.success(),
-        "unload must refuse pi launched with --no-session; stdout={}, stderr={}",
+        "hibernation must refuse pi launched with --no-session; stdout={}, stderr={}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
@@ -1709,21 +1605,21 @@ fn unload_refuses_pi_launched_with_cli_no_session_flag_and_leaves_provider_runni
     assert_eq!(
         rimz::proc::process_liveness(provider_pid, provider_start.as_deref()),
         rimz::proc::ProcessLiveness::Live,
-        "refused unload must leave the provider process running"
+        "refused hibernation must leave the provider process running"
     );
     let state_paths = fx.env.state_path_for(&fx.env.project_root);
     assert!(
         rimz::store::hibernate::read(&state_paths).is_empty(),
-        "refused unload must leave no hibernation entry"
+        "refused hibernation must leave no hibernation entry"
     );
 }
 
 #[test]
-fn unload_timeout_during_slow_drain_keeps_fence_and_finishes_unloaded() {
-    let Some(fx) = spawn_unload_fixture(ShimOptions {
+fn hibernate_timeout_during_slow_drain_keeps_fence_and_finishes_hibernating() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
         complete_turn: true,
         fire_end_hook_on_term: true,
-        wrapper_env: vec![("RIMZ_TEST_HIBERNATE_UNLOAD_DRAIN_DELAY_MS", "1500".into())],
+        wrapper_env: vec![("RIMZ_TEST_HIBERNATE_DRAIN_DELAY_MS", "1500".into())],
         ..Default::default()
     }) else {
         return;
@@ -1732,20 +1628,13 @@ fn unload_timeout_during_slow_drain_keeps_fence_and_finishes_unloaded() {
     let wrapper_start = rimz::proc::process_start_token(fx.wrapper_pid);
     let out = fx
         .rimz()
-        .env("RIMZ_TEST_HIBERNATE_UNLOAD_TIMEOUT_MS", "250")
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &fx.handle,
-            "--unload",
-        ])
+        .env("RIMZ_TEST_HIBERNATE_STOP_TIMEOUT_MS", "250")
+        .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
         .bounded_output()
-        .expect("unload with short timeout during slow wrapper drain");
+        .expect("hibernate with short timeout during slow wrapper drain");
     assert!(
         !out.status.success(),
-        "requester must hit timeout when wrapper drain exceeds unload timeout"
+        "requester must hit timeout when wrapper drain exceeds stop timeout"
     );
 
     // While the wrapper is still in its slow drain after the requester's timeout,
@@ -1755,7 +1644,7 @@ fn unload_timeout_during_slow_drain_keeps_fence_and_finishes_unloaded() {
     assert_eq!(
         mid_entries.len(),
         1,
-        "requester timeout must not withdraw Stage::Unloading while wrapper is still finishing: {mid_entries:?}"
+        "requester timeout must not withdraw Stage::Stopping while wrapper is still finishing: {mid_entries:?}"
     );
     let late_end = format!(
         "{{\"hook_event_name\":\"SessionEnd\",\"session_id\":\"{}\",\"cwd\":\"{}\"}}",
@@ -1783,13 +1672,13 @@ fn unload_timeout_during_slow_drain_keeps_fence_and_finishes_unloaded() {
         let entries = rimz::store::hibernate::read(&state_paths);
         if entries
             .iter()
-            .any(|e| e.agent_id.as_str() == fx.session_id && e.stage() == Stage::Unloaded)
+            .any(|e| e.agent_id.as_str() == fx.session_id && e.stage() == Stage::Hibernating)
         {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "wrapper did not finish publishing Stage::Unloaded after slow drain; entries={entries:?}"
+            "wrapper did not finish publishing Stage::Hibernating after slow drain; entries={entries:?}"
         );
         thread::sleep(Duration::from_millis(50));
     }
@@ -1806,40 +1695,33 @@ fn unload_timeout_during_slow_drain_keeps_fence_and_finishes_unloaded() {
         .expect("agent row present");
     assert!(
         row.ended_at.is_none(),
-        "unload timeout must never drop the hook fence and end the row: ended_at={:?}",
+        "hibernation timeout must never drop the hook fence and end the row: ended_at={:?}",
         row.ended_at
     );
     assert_eq!(
         rimz::proc::process_liveness(fx.wrapper_pid, wrapper_start.as_deref()),
         rimz::proc::ProcessLiveness::Live,
-        "wrapper must stay alive in --hold-unloaded at the same PID"
+        "wrapper must stay alive in --hibernate-hold at the same PID"
     );
 }
 
 #[test]
-fn stop_and_restart_while_unloading_leave_no_entry_for_the_closed_wrapper() {
+fn stop_and_restart_while_stopping_leave_no_entry_for_the_closed_wrapper() {
     for verb in ["stop", "restart"] {
-        let Some(fx) = spawn_unload_fixture(ShimOptions {
+        let Some(fx) = spawn_hibernate_fixture(ShimOptions {
             complete_turn: true,
             fire_end_hook_on_term: true,
-            wrapper_env: vec![("RIMZ_TEST_HIBERNATE_UNLOAD_DRAIN_DELAY_MS", "6000".into())],
+            wrapper_env: vec![("RIMZ_TEST_HIBERNATE_DRAIN_DELAY_MS", "6000".into())],
             ..Default::default()
         }) else {
             return;
         };
         let out = fx
             .rimz()
-            .env("RIMZ_TEST_HIBERNATE_UNLOAD_TIMEOUT_MS", "250")
-            .args([
-                "--mux",
-                "tmux",
-                "agents",
-                "hibernate",
-                &fx.handle,
-                "--unload",
-            ])
+            .env("RIMZ_TEST_HIBERNATE_STOP_TIMEOUT_MS", "250")
+            .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
             .bounded_output()
-            .expect("unload with a short timeout during the slow drain");
+            .expect("hibernate with a short timeout during the slow drain");
         assert!(
             !out.status.success(),
             "{verb}: the requester must time out while the wrapper drains"
@@ -1847,17 +1729,15 @@ fn stop_and_restart_while_unloading_leave_no_entry_for_the_closed_wrapper() {
         let state_paths = fx.env.state_path_for(&fx.env.project_root);
         let entries = rimz::store::hibernate::read(&state_paths);
         assert!(
-            entries
-                .iter()
-                .any(|entry| entry.stage() == Stage::Unloading),
-            "{verb}: the unload must still be draining: {entries:?}"
+            entries.iter().any(|entry| entry.stage() == Stage::Stopping),
+            "{verb}: hibernation must still be draining: {entries:?}"
         );
         let before = start_count(&fx.starts_log);
         // The drain knob holds the wrapper past the suite's short stop bound.
         fx.rimz()
             .env("RIMZ_TEST_STOP_OWNER_EXIT_MS", "15000")
             .args(["--mux", "tmux", "agents", verb, &fx.handle])
-            .assert_success_within_timeout(&format!("agents {verb} while unloading"));
+            .assert_success_within_timeout(&format!("agents {verb} while stopping"));
 
         let store = fx.env.store();
         let row = || {
@@ -1887,7 +1767,7 @@ fn stop_and_restart_while_unloading_leave_no_entry_for_the_closed_wrapper() {
             assert_eq!(
                 start_count(&fx.starts_log),
                 before,
-                "stop while unloading must not start a provider"
+                "stop while stopping must not start a provider"
             );
             continue;
         }
@@ -1896,7 +1776,7 @@ fn stop_and_restart_while_unloading_leave_no_entry_for_the_closed_wrapper() {
         assert_eq!(
             start_count(&fx.starts_log),
             before + 1,
-            "restart while unloading must start only the replacement"
+            "restart while stopping must start only the replacement"
         );
         assert!(
             row().ended_at.is_none(),
@@ -1934,8 +1814,8 @@ fn stop_and_restart_while_unloading_leave_no_entry_for_the_closed_wrapper() {
 }
 
 #[test]
-fn raw_send_to_a_lazy_kinds_unloaded_pane_waits_out_its_delivery_window() {
-    let Some(fx) = spawn_unload_fixture(ShimOptions {
+fn raw_send_to_a_lazy_kinds_hibernating_pane_waits_out_its_delivery_window() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
         kind: Some("codex"),
         complete_turn: true,
         read_inbox: true,
@@ -1944,15 +1824,8 @@ fn raw_send_to_a_lazy_kinds_unloaded_pane_waits_out_its_delivery_window() {
         return;
     };
     fx.rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &fx.handle,
-            "--unload",
-        ])
-        .assert_success_within_timeout("unload the codex stand-in");
+        .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
+        .assert_success_within_timeout("hibernate the codex stand-in");
     // The resumed stand-in reports nothing until its first prompt, so it reads ready only once
     // the delivery window has passed since its resume stamp, well after the wake timeout.
     let out = fx
@@ -1969,7 +1842,7 @@ fn raw_send_to_a_lazy_kinds_unloaded_pane_waits_out_its_delivery_window() {
             "lazy-raw-ping",
         ])
         .bounded_output()
-        .expect("pane send to the unloaded codex pane");
+        .expect("pane send to the hibernating codex pane");
     assert!(
         out.status.success(),
         "pane send must wait for the lazy kind's readiness: {}",
@@ -1990,8 +1863,8 @@ fn raw_send_to_a_lazy_kinds_unloaded_pane_waits_out_its_delivery_window() {
 }
 
 #[test]
-fn unloaded_rest_screen_waking_block_and_single_error_block() {
-    let Some(fx) = spawn_unload_fixture(ShimOptions {
+fn hibernating_rest_screen_waking_block_and_single_error_block() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
         complete_turn: true,
         banner: Some("OLD_PROVIDER_FRAME_SENTINEL"),
         ..Default::default()
@@ -2000,7 +1873,7 @@ fn unloaded_rest_screen_waking_block_and_single_error_block() {
     };
     let store = fx.env.store();
 
-    // Verify the provider's frame is on the main screen before unloading.
+    // Verify the provider's frame is on the main screen before hibernating.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let before = fx
@@ -2017,15 +1890,8 @@ fn unloaded_rest_screen_waking_block_and_single_error_block() {
     }
 
     fx.rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &fx.handle,
-            "--unload",
-        ])
-        .assert_success_within_timeout("unload to show rest screen");
+        .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
+        .assert_success_within_timeout("hibernate to show rest screen");
 
     // 1. Alternate screen is active and shows the rest screen with the card handle.
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -2039,7 +1905,7 @@ fn unloaded_rest_screen_waking_block_and_single_error_block() {
         }
         assert!(
             Instant::now() < deadline,
-            "unloaded pane did not enter alternate screen with rest screen (alt={alt:?}):\n{screen}"
+            "hibernating pane did not enter alternate screen with rest screen (alt={alt:?}):\n{screen}"
         );
         thread::sleep(Duration::from_millis(25));
     };
@@ -2075,7 +1941,7 @@ fn unloaded_rest_screen_waking_block_and_single_error_block() {
             let returned = start_count(&fx.starts_log) > before_starts
                 && entries.iter().any(|e| {
                     e.agent_id.as_str() == fx.session_id
-                        && e.stage() == Stage::Unloaded
+                        && e.stage() == Stage::Hibernating
                         && e.wake_error.is_some()
                 });
             let alt = fx.server.display(fx.agent_pane.raw(), "#{alternate_on}");
@@ -2148,8 +2014,8 @@ fn unloaded_rest_screen_waking_block_and_single_error_block() {
 }
 
 #[test]
-fn restart_while_provisional_then_unload_and_wake_resumes_provider() {
-    let Some(fx) = spawn_unload_fixture(ShimOptions {
+fn restart_while_provisional_then_hibernate_and_wake_resumes_provider() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
         complete_turn: true,
         start_provisional: true,
         ..Default::default()
@@ -2213,24 +2079,17 @@ fn restart_while_provisional_then_unload_and_wake_resumes_provider() {
             .audit_rows()
             .unwrap()
             .iter()
-            .any(|a| a.agent_id.as_str() == "launch_unload_1" && a.ended_at.is_some()),
+            .any(|a| a.agent_id.as_str() == "launch_hibernate_1" && a.ended_at.is_some()),
         "initial provisional launch must survive as an ended provisional row"
     );
 
     fx.rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &fx.handle,
-            "--unload",
-        ])
-        .assert_success_within_timeout("unload after provisional restart");
+        .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
+        .assert_success_within_timeout("hibernate after provisional restart");
     let entry = rimz::store::hibernate::read(store.paths())
         .pop()
-        .expect("unloaded entry");
-    assert_eq!(entry.stage(), Stage::Unloaded);
+        .expect("hibernating entry");
+    assert_eq!(entry.stage(), Stage::Hibernating);
 
     let before_wake = start_count(&fx.starts_log);
     assert_eq!(
@@ -2267,7 +2126,7 @@ fn restart_while_provisional_then_unload_and_wake_resumes_provider() {
     );
 
     // Wait for the resumed SessionStart hook to drain, then confirm the woken agent keeps
-    // its completed-turn clock and can be unloaded again without a new prompt.
+    // its completed-turn clock and can be hibernated again without a new prompt.
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         fx.env.drain_hooks();
@@ -2294,13 +2153,6 @@ fn restart_while_provisional_then_unload_and_wake_resumes_provider() {
     }
 
     fx.rimz()
-        .args([
-            "--mux",
-            "tmux",
-            "agents",
-            "hibernate",
-            &fx.handle,
-            "--unload",
-        ])
-        .assert_success_within_timeout("re-unload after wake without a new prompt");
+        .args(["--mux", "tmux", "agents", "hibernate", &fx.handle])
+        .assert_success_within_timeout("re-hibernate after wake without a new prompt");
 }

@@ -74,133 +74,125 @@ fn manual_hibernate_finds_the_wrapper_by_the_plugins_root_pid() {
     let state_paths = env.state_path_for(&env.project_root);
     let runtime = rimz::RuntimePaths::for_state_under(&state_paths, xdg);
 
-    for (unload, session) in [
-        (false, "zellij-hibernate-default"),
-        (true, "zellij-hibernate-unload"),
-    ] {
-        let agent_id = AgentSessionId::from(session);
-        let ready = env.home_root.join(format!("{session}.ready"));
-        let command = zellij_agent_exec_command(
-            &env,
-            xdg,
-            &agent_bin,
-            &ready,
-            rimz::harness::launch::ExecAction::Resume {
-                session_id: session.to_owned(),
-                extra_args: Vec::new(),
+    let session = "zellij-hibernate";
+    let agent_id = AgentSessionId::from(session);
+    let ready = env.home_root.join(format!("{session}.ready"));
+    let command = zellij_agent_exec_command(
+        &env,
+        xdg,
+        &agent_bin,
+        &ready,
+        rimz::harness::launch::ExecAction::Resume {
+            session_id: session.to_owned(),
+            extra_args: Vec::new(),
+        },
+    );
+    let tab_name = format!("#{session}");
+    backend
+        .open_tab(&TabOptions {
+            env: Default::default(),
+            title: tab_name.clone(),
+            panes: LayoutPanes {
+                columns: vec![tiled_column(vec![PaneCmd {
+                    argv: command,
+                    name: None,
+                }])],
+                focused_pane: 0,
             },
-        );
-        let tab_name = format!("#{session}");
-        backend
-            .open_tab(&TabOptions {
-                env: Default::default(),
-                title: tab_name.clone(),
-                panes: LayoutPanes {
-                    columns: vec![tiled_column(vec![PaneCmd {
-                        argv: command,
-                        name: None,
-                    }])],
-                    focused_pane: 0,
-                },
-                focus: false,
-                after: None,
-                sidebar: sidebar.clone(),
-            })
-            .expect("open agent tab");
-        let provider_pid = wait_for_pid(&ready);
-        let work = wait_for_named_work_pane_count(xdg, room.name(), &tab_name, 1);
-        let pane_id = PaneId::from_parts(MuxName::Zellij, format!("terminal_{}", work[0].id));
-        wait_for_root_pid(&runtime, room.name(), work[0].id);
+            focus: false,
+            after: None,
+            sidebar: sidebar.clone(),
+        })
+        .expect("open agent tab");
+    let provider_pid = wait_for_pid(&ready);
+    let work = wait_for_named_work_pane_count(xdg, room.name(), &tab_name, 1);
+    let pane_id = PaneId::from_parts(MuxName::Zellij, format!("terminal_{}", work[0].id));
+    wait_for_root_pid(&runtime, room.name(), work[0].id);
 
-        for event in ["UserPromptSubmit", "Stop"] {
-            let payload = format!(
-                "{{\"hook_event_name\":\"{event}\",\"session_id\":\"{session}\",\"prompt\":\"work\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}",
-                transcript.display(),
-                env.project_root.display()
-            );
-            let mut feed = env.rimz_in_zellij(room.namespace());
-            feed.env("RIMZ_AGENT_PID", provider_pid.to_string())
-                .args(["hooks", "feed", "--source", "claude"])
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-            let _ = env.spawn_payload(feed, &payload).wait();
-        }
-        let deadline = Instant::now() + SPAWN_TIMEOUT;
-        loop {
-            let _ = env
-                .rimz_in_zellij(room.namespace())
-                .args(["hooks", "drain", "--project-root"])
-                .arg(&env.project_root)
-                .arg("--once")
-                .bounded_output();
-            let rested = store
-                .runtime_projection(rimz::RuntimeScope::Audit)
-                .expect("audit projection")
-                .agents
-                .into_iter()
-                .find(|agent| agent.agent_id == agent_id)
-                .is_some_and(|agent| {
-                    agent.turn_ended_at.is_some() && agent.status == AgentStatus::Success
-                });
-            if rested {
-                break;
-            }
-            assert!(
-                Instant::now() <= deadline,
-                "{session}: the agent never completed its turn"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
-
-        let target = pane_id.to_string();
-        let mut args = vec!["--mux", "zellij", "agents", "hibernate", target.as_str()];
-        if unload {
-            args.push("--unload");
-        }
-        let out = env
-            .rimz_in_zellij(room.namespace())
-            .env("PATH", path_with_front(&agent_bin))
-            .args(&args)
-            .bounded_output()
-            .expect("manual hibernate");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success() && stdout.contains("hibernated ("),
-            "{session}: manual hibernate failed: stdout={stdout} stderr={}",
-            String::from_utf8_lossy(&out.stderr)
+    for event in ["UserPromptSubmit", "Stop"] {
+        let payload = format!(
+            "{{\"hook_event_name\":\"{event}\",\"session_id\":\"{session}\",\"prompt\":\"work\",\"transcript_path\":\"{}\",\"cwd\":\"{}\"}}",
+            transcript.display(),
+            env.project_root.display()
         );
-        let entries = rimz::store::hibernate::read(&state_paths);
-        let entry = entries
-            .iter()
-            .find(|entry| entry.agent_id == agent_id)
-            .unwrap_or_else(|| panic!("{session}: no hibernation entry: {entries:?}"));
-        assert_eq!(entry.pane_id, pane_id);
-        assert_eq!(
-            rimz::proc::process_liveness(provider_pid, None),
-            rimz::proc::ProcessLiveness::Dead,
-            "{session}: hibernation must stop the provider"
-        );
-        let deadline = Instant::now() + SPAWN_TIMEOUT;
-        let rest_screen = loop {
-            if let Ok(capture) = backend.capture_pane(&pane_id, room.name(), Some(40), false)
-                && capture.raw_text.contains("is hibernating")
-            {
-                break capture.raw_text;
-            }
-            assert!(
-                Instant::now() <= deadline,
-                "{session}: unloaded Zellij pane never rendered the rest screen"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        assert!(
-            rest_screen.contains("claude is hibernating")
-                && rest_screen.contains("claude session saved")
-                && rest_screen.contains("Focus this pane or press any key to wake it."),
-            "{session}: unexpected Zellij rest screen:\n{rest_screen}"
-        );
+        let mut feed = env.rimz_in_zellij(room.namespace());
+        feed.env("RIMZ_AGENT_PID", provider_pid.to_string())
+            .args(["hooks", "feed", "--source", "claude"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let _ = env.spawn_payload(feed, &payload).wait();
     }
+    let deadline = Instant::now() + SPAWN_TIMEOUT;
+    loop {
+        let _ = env
+            .rimz_in_zellij(room.namespace())
+            .args(["hooks", "drain", "--project-root"])
+            .arg(&env.project_root)
+            .arg("--once")
+            .bounded_output();
+        let rested = store
+            .runtime_projection(rimz::RuntimeScope::Audit)
+            .expect("audit projection")
+            .agents
+            .into_iter()
+            .find(|agent| agent.agent_id == agent_id)
+            .is_some_and(|agent| {
+                agent.turn_ended_at.is_some() && agent.status == AgentStatus::Success
+            });
+        if rested {
+            break;
+        }
+        assert!(
+            Instant::now() <= deadline,
+            "{session}: the agent never completed its turn"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let target = pane_id.to_string();
+    let out = env
+        .rimz_in_zellij(room.namespace())
+        .env("PATH", path_with_front(&agent_bin))
+        .args(["--mux", "zellij", "agents", "hibernate", target.as_str()])
+        .bounded_output()
+        .expect("manual hibernate");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("hibernated ("),
+        "{session}: manual hibernate failed: stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let entries = rimz::store::hibernate::read(&state_paths);
+    let entry = entries
+        .iter()
+        .find(|entry| entry.agent_id == agent_id)
+        .unwrap_or_else(|| panic!("{session}: no hibernation entry: {entries:?}"));
+    assert_eq!(entry.pane_id, pane_id);
+    assert_eq!(
+        rimz::proc::process_liveness(provider_pid, None),
+        rimz::proc::ProcessLiveness::Dead,
+        "{session}: hibernation must stop the provider"
+    );
+    let deadline = Instant::now() + SPAWN_TIMEOUT;
+    let rest_screen = loop {
+        if let Ok(capture) = backend.capture_pane(&pane_id, room.name(), Some(40), false)
+            && capture.raw_text.contains("is hibernating")
+        {
+            break capture.raw_text;
+        }
+        assert!(
+            Instant::now() <= deadline,
+            "{session}: hibernating Zellij pane never rendered the rest screen"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(
+        rest_screen.contains("claude is hibernating")
+            && rest_screen.contains("claude session saved")
+            && rest_screen.contains("Focus this pane or press any key to wake it."),
+        "{session}: unexpected Zellij rest screen:\n{rest_screen}"
+    );
 }
 
 /// The listing learns a Zellij pane's root pid only from the plugin's cache, which publishes it

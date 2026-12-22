@@ -163,7 +163,7 @@ fn cards() -> Vec<Candidate> {
             ask_detail: None,
             extra_asks: 0,
             error_or_pause_reason: None,
-            unloaded: false,
+            hibernating: false,
             model_display: None,
             effort: None,
             fast: false,
@@ -6352,7 +6352,7 @@ fn picker_test_cards() -> Vec<Candidate> {
             ask_detail: None,
             extra_asks: 0,
             error_or_pause_reason: None,
-            unloaded: false,
+            hibernating: false,
             model_display: None,
             effort: None,
             fast: false,
@@ -7261,7 +7261,7 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
             ask_detail: None,
             extra_asks: 0,
             error_or_pause_reason: None,
-            unloaded: false,
+            hibernating: false,
             model_display: None,
             effort: None,
             fast: false,
@@ -7385,7 +7385,7 @@ fn repeat_retry_keeps_channel_record_verbatim_from_unmanaged_opener() {
             ask_detail: None,
             extra_asks: 0,
             error_or_pause_reason: None,
-            unloaded: false,
+            hibernating: false,
             model_display: None,
             effort: None,
             fast: false,
@@ -7526,7 +7526,7 @@ fn repeat_retry_keeps_root_record_when_opener_card_lands_after_prepare_repeat() 
         ask_detail: None,
         extra_asks: 0,
         error_or_pause_reason: None,
-        unloaded: false,
+        hibernating: false,
         model_display: None,
         effort: None,
         fast: false,
@@ -7703,7 +7703,7 @@ fn repeat_pin_drops_on_query_edit_and_row_move_returning_to_normal_resolution() 
                 ask_detail: None,
                 extra_asks: 0,
                 error_or_pause_reason: None,
-                unloaded: false,
+                hibernating: false,
                 model_display: None,
                 effort: None,
                 fast: false,
@@ -8592,7 +8592,7 @@ fn root_lane_cards_and_reserved_root_name_follow_trunk_rename() {
             ask_detail: None,
             extra_asks: 0,
             error_or_pause_reason: None,
-            unloaded: false,
+            hibernating: false,
             model_display: None,
             effort: None,
             fast: false,
@@ -11071,7 +11071,7 @@ fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
         ask_detail: None,
         extra_asks: 0,
         error_or_pause_reason: None,
-        unloaded: false,
+        hibernating: false,
         model_display: None,
         effort: None,
         fast: false,
@@ -12625,7 +12625,7 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
                 ask_detail: None,
                 extra_asks: 0,
                 error_or_pause_reason: None,
-                unloaded: false,
+                hibernating: false,
                 model_display: None,
                 effort: None,
                 fast: false,
@@ -18945,7 +18945,7 @@ fn actions_test_card(
         ask_detail: None,
         extra_asks: 0,
         error_or_pause_reason: None,
-        unloaded: false,
+        hibernating: false,
         model_display: None,
         effort: None,
         fast: false,
@@ -22376,7 +22376,7 @@ fn team_cohort_card(pane_num: u32, team: &str, lane: &str, role: &str) -> Candid
         ask_detail: None,
         extra_asks: 0,
         error_or_pause_reason: None,
-        unloaded: false,
+        hibernating: false,
         model_display: None,
         effort: None,
         fast: false,
@@ -27768,7 +27768,7 @@ fn details_pane_waiting_observed_and_fallback_ages_asks_and_clock_note() {
 }
 
 #[test]
-fn details_pane_error_paused_done_working_compacting_sleeping_idle_unloaded_and_pr_variants() {
+fn details_pane_error_paused_done_working_compacting_sleeping_idle_hibernating_and_pr_variants() {
     use rimz::store::snapshot::{
         PrStack, SidebarWorktreeKind, StackPr, WorktreeCi, WorktreePrQueue, WorktreePrState,
     };
@@ -27852,7 +27852,7 @@ fn details_pane_error_paused_done_working_compacting_sleeping_idle_unloaded_and_
     );
     sleep_row.worktree_branch = Some("main".to_owned());
 
-    let (mut unloaded_row, unloaded_agent) = inbox_agent_row(
+    let (mut hibernating_row, hibernating_agent) = inbox_agent_row(
         "open-river",
         6,
         "claude",
@@ -27860,12 +27860,12 @@ fn details_pane_error_paused_done_working_compacting_sleeping_idle_unloaded_and_
         false,
         inbox_sub_hours(now, 2),
         AgentCard {
-            unloaded: true,
+            hibernating: true,
             description: Some("stage the file split".to_owned()),
             ..Default::default()
         },
     );
-    unloaded_row.worktree_branch = Some("main".to_owned());
+    hibernating_row.worktree_branch = Some("main".to_owned());
 
     let (mut coder_row, mut coder_agent) = inbox_agent_row(
         "coder",
@@ -27930,7 +27930,7 @@ fn details_pane_error_paused_done_working_compacting_sleeping_idle_unloaded_and_
             done_row,
             compact_row,
             sleep_row,
-            unloaded_row,
+            hibernating_row,
         ],
     );
     let mut g_seams = inbox_group(
@@ -27989,7 +27989,7 @@ fn details_pane_error_paused_done_working_compacting_sleeping_idle_unloaded_and_
             done_agent,
             compact_agent,
             sleep_agent,
-            unloaded_agent,
+            hibernating_agent,
             coder_agent,
             stacked_agent,
             merged_agent,
@@ -28047,11 +28047,11 @@ fn details_pane_error_paused_done_working_compacting_sleeping_idle_unloaded_and_
         "sleeping details:\n{sleeping}"
     );
 
-    let unloaded = render_id(&mut state, "open-river");
+    let hibernating = render_id(&mut state, "open-river");
     assert!(
-        unloaded.contains("○ idle 2h · unloaded ❄\u{FE0E}")
-            && unloaded.contains("⏎ wakes it in about a second"),
-        "unloaded details:\n{unloaded}"
+        hibernating.contains("○ idle 2h · hibernating ❄\u{FE0E}")
+            && hibernating.contains("⏎ wakes it in about a second"),
+        "hibernating details:\n{hibernating}"
     );
 
     let coder = render_id(&mut state, "coder");
@@ -28254,7 +28254,7 @@ fn strip_renders_every_card_and_rowless_kind_at_60_columns() {
     let mut snap = inbox_test_snapshot(now);
     let groups = std::sync::Arc::make_mut(&mut snap.worktree_groups);
     let main_rows = std::sync::Arc::make_mut(&mut groups[0].rows);
-    let (mut unloaded_row, unloaded_agent) = inbox_agent_row(
+    let (mut hibernating_row, hibernating_agent) = inbox_agent_row(
         "open-river",
         30,
         "claude",
@@ -28262,14 +28262,14 @@ fn strip_renders_every_card_and_rowless_kind_at_60_columns() {
         false,
         inbox_sub_hours(now, 2),
         AgentCard {
-            unloaded: true,
+            hibernating: true,
             description: Some("stage the file split".to_owned()),
             ..Default::default()
         },
     );
-    unloaded_row.worktree_branch = Some("main".to_owned());
-    main_rows.push(unloaded_row);
-    std::sync::Arc::make_mut(&mut snap.agents).push(unloaded_agent);
+    hibernating_row.worktree_branch = Some("main".to_owned());
+    main_rows.push(hibernating_row);
+    std::sync::Arc::make_mut(&mut snap.agents).push(hibernating_agent);
 
     let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), "rimz-7552");
     state.refresh_room_at(
@@ -28313,8 +28313,8 @@ fn strip_renders_every_card_and_rowless_kind_at_60_columns() {
     );
     assert!(
         strip_for(&mut state, "open-river")
-            .contains("○ idle 2h · unloaded ❄\u{FE0E} · ⏎ wakes it in about a second"),
-        "unloaded strip: {}",
+            .contains("○ idle 2h · hibernating ❄\u{FE0E} · ⏎ wakes it in about a second"),
+        "hibernating strip: {}",
         strip_for(&mut state, "open-river")
     );
     assert!(
@@ -28608,7 +28608,7 @@ fn actions_verb_lists_and_order_per_row_kind_and_compact_gating() {
     nocompact_row.id = "launch_warm-camp".to_owned();
     nocompact_row.lane = solo_row.lane.clone();
 
-    let (mut unloaded_row, mut unloaded_agent) = inbox_agent_row(
+    let (mut hibernating_row, mut hibernating_agent) = inbox_agent_row(
         "open-river",
         12,
         "claude",
@@ -28616,12 +28616,12 @@ fn actions_verb_lists_and_order_per_row_kind_and_compact_gating() {
         false,
         inbox_sub_mins(now, 120),
         AgentCard {
-            unloaded: true,
+            hibernating: true,
             ..Default::default()
         },
     );
-    unloaded_agent.worktree_path = Some(root.display().to_string());
-    unloaded_row.lane = solo_row.lane.clone();
+    hibernating_agent.worktree_path = Some(root.display().to_string());
+    hibernating_row.lane = solo_row.lane.clone();
 
     let proc_pane: rimz::pane::PaneRef = serde_json::from_value(serde_json::json!({
         "pane_id": pane(16),
@@ -28680,7 +28680,7 @@ fn actions_verb_lists_and_order_per_row_kind_and_compact_gating() {
         Some("main"),
         SidebarWorktreeKind::Worktree,
         true,
-        vec![solo_row, nocompact_row, unloaded_row, proc_row],
+        vec![solo_row, nocompact_row, hibernating_row, proc_row],
     );
     let mut g_forge = inbox_group(
         "channel:palette-seams",
@@ -28734,7 +28734,7 @@ fn actions_verb_lists_and_order_per_row_kind_and_compact_gating() {
     let snap = inbox_snapshot(
         root,
         wt_channels_all,
-        vec![solo_agent, nocompact_agent, unloaded_agent, coder_agent],
+        vec![solo_agent, nocompact_agent, hibernating_agent, coder_agent],
         vec![g_main, g_forge, g_rowless, g_rowless_team],
         now,
     );
@@ -28802,20 +28802,20 @@ fn actions_verb_lists_and_order_per_row_kind_and_compact_gating() {
         "non-compactable provider must omit Compact"
     );
 
-    let unloaded = open_actions_for("@open-river");
-    let unloaded_rows: Vec<(String, String)> = unloaded
+    let hibernating = open_actions_for("@open-river");
+    let hibernating_rows: Vec<(String, String)> = hibernating
         .card_actions()
-        .expect("unloaded actions")
+        .expect("hibernating actions")
         .rows()
         .into_iter()
         .map(|row| (row.label, row.right))
         .collect();
     assert_eq!(
-        unloaded_rows[4],
+        hibernating_rows[4],
         ("Compact".to_owned(), String::new()),
         "Compact without published context_pct must have empty right label"
     );
-    assert_eq!(unloaded_rows.len(), 7);
+    assert_eq!(hibernating_rows.len(), 7);
 
     let mut seat = open_actions_for("@coder");
     assert!(seat.apply_team_seat_load(
@@ -29473,7 +29473,7 @@ fn closed_test_live_card(
         ask_detail: None,
         extra_asks: 0,
         error_or_pause_reason: None,
-        unloaded: false,
+        hibernating: false,
         model_display: None,
         effort: None,
         fast: false,

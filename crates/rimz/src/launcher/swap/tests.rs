@@ -516,7 +516,7 @@ fn relaunch_request_replays_loop_sections_without_replaying_supervision() {
         request,
         ExecRequest {
             result_file: None,
-            unload_wake: None,
+            hibernate_wake: None,
             discarded_legacy_agent: None,
             degraded_to_bare: false,
             isolation_default: Some(crate::config::Isolation::Scoped),
@@ -1616,7 +1616,6 @@ fn restart_posture_preserves_stamped_auto_approve_for_claude() {
     let mut agent = crate::testkit::agent_state("claude", "sess-aa", jiff::Timestamp::UNIX_EPOCH);
     agent.mode = Some(AutoApprove);
 
-    // Covers both `rimz agents restart` and hibernation unload wake (`build_unload_resume_exec`).
     let (posture, _warning) =
         restart_posture(&agent, &[], &workspace.project_root, &machine).expect("restart posture");
     assert_eq!(posture.launch.mode, Some(AutoApprove));

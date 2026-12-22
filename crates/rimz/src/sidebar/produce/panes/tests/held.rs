@@ -383,7 +383,7 @@ fn due_held_panes_do_not_reopen_retained_topology() {
 }
 
 #[test]
-fn held_repairs_keep_process_fields_and_fresh_listing_until_due_or_thawed() {
+fn held_repairs_keep_process_fields_and_fresh_listing_until_due_or_woken() {
     let dir = tempfile::tempdir().unwrap();
     let panes = || {
         (1..=4)
@@ -462,7 +462,7 @@ fn held_repairs_keep_process_fields_and_fresh_listing_until_due_or_thawed() {
             vec![1, 2, 3, 4]
         ]
     );
-    assert!(checks.is_empty(), "thaw drops the stamps");
+    assert!(checks.is_empty(), "wake drops the stamps");
 }
 
 /// The process-table walk only finds a pidless pane's pid: a listing that gives every pane
@@ -506,9 +506,7 @@ fn the_pid_walk_runs_only_for_a_pidless_pane() {
 }
 
 #[test]
-fn unloaded_pane_stays_on_hibernated_slow_cadence_when_command_changes_to_rimz() {
-    // An unloaded pane re-execs the wrapper at the same PID, so the foreground command can flip
-    // from `claude` to `rimz` while the mux `pane_pid` and `spawn_command` stay identical.
+fn hibernating_pane_stays_on_hibernated_slow_cadence_when_command_changes_to_rimz() {
     let mut before = pane("terminal_9", Some("claude"), Some("/repo"));
     before.pane_pid = Some(4242);
     before.spawn_command = Some("rimz agents exec --kind claude".to_owned());
@@ -537,6 +535,6 @@ fn unloaded_pane_stays_on_hibernated_slow_cadence_when_command_changes_to_rimz()
     assert_eq!(
         hibernated_panes_for(&next, &tenants, &hibernated),
         HashSet::from([pane_id]),
-        "same wrapper PID and spawn command must keep an unloaded pane on the hibernated slow cadence"
+        "same wrapper PID and spawn command must keep a hibernating pane on the hibernated slow cadence"
     );
 }

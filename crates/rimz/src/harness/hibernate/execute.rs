@@ -18,18 +18,18 @@ pub struct HibernateTarget<'a> {
     pub replay_refusal: Option<&'a str>,
 }
 
-const UNLOAD_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
-const UNLOAD_WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(25);
+const STOP_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+const STOP_WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(25);
 
-fn unload_wait_timeout() -> std::time::Duration {
+fn stop_wait_timeout() -> std::time::Duration {
     #[cfg(any(test, feature = "testkit"))]
-    if let Some(ms) = crate::utils::env::var("RIMZ_TEST_HIBERNATE_UNLOAD_TIMEOUT_MS")
+    if let Some(ms) = crate::utils::env::var("RIMZ_TEST_HIBERNATE_STOP_TIMEOUT_MS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
     {
         return std::time::Duration::from_millis(ms);
     }
-    UNLOAD_WAIT_TIMEOUT
+    STOP_WAIT_TIMEOUT
 }
 
 pub fn hibernate_agent(
@@ -80,10 +80,10 @@ pub fn hibernate_agent(
     } else {
         None
     };
-    hibernate_unload_agent(store, target, config, &policy, clock, &mut recheck)
+    hibernate_stop_agent(store, target, config, &policy, clock, &mut recheck)
 }
 
-fn check_unload_holds(
+fn check_hibernate_holds(
     store: &Store,
     target: &HibernateTarget<'_>,
     agent: &AgentState,
@@ -152,7 +152,7 @@ fn check_unload_holds(
         return Ok(Some(Hold::SupervisedRun));
     }
     if let Some(reason) =
-        unload_resume_preflight(agent, config, target.project_root, target.replay_refusal)
+        hibernate_resume_preflight(agent, config, target.project_root, target.replay_refusal)
     {
         return Ok(Some(Hold::ResumePreflight { reason }));
     }
@@ -308,7 +308,7 @@ fn find_wrapper_and_provider_pid(root_pid: u32) -> (Option<u32>, Option<u32>) {
     (None, None)
 }
 
-fn unload_resume_preflight(
+fn hibernate_resume_preflight(
     agent: &AgentState,
     config: &MachineConfig,
     project_root: &Path,
@@ -342,7 +342,7 @@ fn unload_resume_preflight(
         .map(|error| error.to_string())
 }
 
-fn hibernate_unload_agent(
+fn hibernate_stop_agent(
     store: &Store,
     target: &HibernateTarget<'_>,
     config: &MachineConfig,
@@ -351,7 +351,7 @@ fn hibernate_unload_agent(
     recheck: &mut impl FnMut() -> Result<Option<(AgentState, bool)>, HibernateErr>,
 ) -> Result<HibernateOutcome, HibernateErr> {
     release_frozen::release_frozen_if_legacy(store.paths())?;
-    if let Some(hold) = check_unload_holds(
+    if let Some(hold) = check_hibernate_holds(
         store,
         target,
         target.agent,
@@ -370,7 +370,7 @@ fn hibernate_unload_agent(
     let Some((fresh_agent, fresh_focused)) = recheck()? else {
         return Ok(HibernateOutcome::Refused(Hold::Ended));
     };
-    if let Some(hold) = check_unload_holds(
+    if let Some(hold) = check_hibernate_holds(
         store,
         target,
         &fresh_agent,
@@ -395,23 +395,20 @@ fn hibernate_unload_agent(
         kind: fresh_agent.kind.clone(),
         agent_id: fresh_agent.agent_id.clone(),
         pane_id: target.pane_id.clone(),
-        scope: PathBuf::new(),
-        provider_pid: 0,
-        frozen_at: jiff::Timestamp::now(),
+        since: jiff::Timestamp::now(),
         wake_error: None,
         reclaimed_bytes: 0,
-        stage: Stage::Unloading,
-        unloaded_at: None,
+        stage: Stage::Stopping,
         wrapper_pid,
         wrapper_start,
     };
-    let count_path = unload_count_path(
+    let count_path = pending_assist_path(
         store.runtime_paths(),
         &fresh_agent.kind,
         &fresh_agent.agent_id,
     );
     if clock.is_some() {
-        let count = UnloadCount {
+        let count = PendingHibernateAssist {
             kind: fresh_agent.kind.clone(),
             agent_id: fresh_agent.agent_id.clone(),
             label: target.label.to_owned(),
@@ -422,7 +419,7 @@ fn hibernate_unload_agent(
             prior_reclaimed: 0,
         };
         if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&count_path, &count) {
-            tracing::warn!(%error, "could not record the automatic unload's assist");
+            tracing::warn!(%error, "could not record the automatic hibernation assist");
         }
     } else {
         let _ = std::fs::remove_file(&count_path);
@@ -439,18 +436,18 @@ fn hibernate_unload_agent(
         return Ok(HibernateOutcome::Refused(Hold::WrapperNudgeFailed));
     }
     drop(guard);
-    let deadline = std::time::Instant::now() + unload_wait_timeout();
+    let deadline = std::time::Instant::now() + stop_wait_timeout();
     loop {
         let entry = crate::store::hibernate::read(store.paths())
             .into_iter()
             .find(|entry| entry.kind == fresh_agent.kind && entry.agent_id == fresh_agent.agent_id);
         match entry {
-            Some(entry) if entry.stage() == Stage::Unloaded => {
+            Some(entry) if entry.stage() == Stage::Hibernating => {
                 return Ok(HibernateOutcome::Entered {
                     reclaimed_bytes: entry.reclaimed_bytes,
                 });
             }
-            Some(entry) if entry.stage() == Stage::Unloading => {
+            Some(entry) if entry.stage() == Stage::Stopping => {
                 if let Some(pid) = entry.wrapper_pid
                     && crate::proc::process_liveness(pid, entry.wrapper_start.as_deref())
                         == crate::proc::ProcessLiveness::Dead
@@ -464,7 +461,7 @@ fn hibernate_unload_agent(
                         .any(|e| {
                             e.kind == fresh_agent.kind
                                 && e.agent_id == fresh_agent.agent_id
-                                && e.stage() == Stage::Unloading
+                                && e.stage() == Stage::Stopping
                                 && e.wrapper_pid == Some(pid)
                         })
                     {
@@ -479,9 +476,9 @@ fn hibernate_unload_agent(
                     continue;
                 }
                 if std::time::Instant::now() >= deadline {
-                    return Err(HibernateErr::UnloadTimeout);
+                    return Err(HibernateErr::StopTimeout);
                 }
-                std::thread::sleep(UNLOAD_WAIT_POLL);
+                std::thread::sleep(STOP_WAIT_POLL);
             }
             _ => {
                 return Ok(HibernateOutcome::Refused(Hold::NoWrapper));
@@ -491,7 +488,7 @@ fn hibernate_unload_agent(
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct UnloadCount {
+struct PendingHibernateAssist {
     kind: AgentKind,
     agent_id: AgentSessionId,
     label: String,
@@ -500,7 +497,7 @@ struct UnloadCount {
     prior_reclaimed: u64,
 }
 
-fn unload_count_path(
+fn pending_assist_path(
     runtime: &crate::RuntimePaths,
     kind: &AgentKind,
     agent_id: &AgentSessionId,
@@ -511,14 +508,14 @@ fn unload_count_path(
     ))
 }
 
-pub fn claim_unload_assist(
+pub fn claim_hibernate_assist(
     runtime: &crate::RuntimePaths,
     kind: &AgentKind,
     agent_id: &AgentSessionId,
     reclaimed_bytes: u64,
 ) -> Option<AssistRecord> {
-    let path = unload_count_path(runtime, kind, agent_id);
-    let count: UnloadCount = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+    let path = pending_assist_path(runtime, kind, agent_id);
+    let count: PendingHibernateAssist = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
     std::fs::remove_file(&path).ok()?;
     Some(AssistRecord {
         at: jiff::Timestamp::now(),
@@ -527,8 +524,8 @@ pub fn claim_unload_assist(
             agent_id: count.agent_id,
             label: count.label,
             idle_secs: count.idle_secs,
-            frozen: false,
-            unloaded: true,
+            legacy_stage: false,
+            hibernated: true,
             reclaimed_bytes: Some(reclaimed_bytes.saturating_sub(count.prior_reclaimed)),
             hold: None,
             error: None,
@@ -536,19 +533,19 @@ pub fn claim_unload_assist(
     })
 }
 
-pub fn publish_unloaded_if_unloading(
+pub fn publish_hibernating_if_stopping(
     paths: &crate::StatePaths,
     entry: Entry,
 ) -> Result<bool, HibernateErr> {
     let _lock = crate::disk::lock::WorkspaceLock::acquire(&paths.lock_path("hibernate.lock"))
         .map_err(StoreErr::from)?;
-    let still_unloading = crate::store::hibernate::read(paths).iter().any(|standing| {
+    let still_stopping = crate::store::hibernate::read(paths).iter().any(|standing| {
         standing.kind == entry.kind
             && standing.agent_id == entry.agent_id
             && standing.pane_id == entry.pane_id
-            && standing.stage() == Stage::Unloading
+            && standing.stage() == Stage::Stopping
     });
-    if !still_unloading {
+    if !still_stopping {
         return Ok(false);
     }
     clear_pane_closing(paths, &entry.pane_id);
@@ -936,7 +933,7 @@ fn execute_batch_agent(
             }
         }
         Err(error) => {
-            tracing::debug!(%error, agent_id = %request.agent_id, "hibernation unload failed");
+            tracing::debug!(%error, agent_id = %request.agent_id, "hibernation failed");
             let reason = error.to_string();
             Disposition::Refused {
                 reason: reason.clone(),
@@ -1045,7 +1042,7 @@ fn settle_disposition(
                 &request.agent_id,
             );
             if let Some(record) =
-                claim_unload_assist(runtime, &request.kind, &request.agent_id, reclaimed_bytes)
+                claim_hibernate_assist(runtime, &request.kind, &request.agent_id, reclaimed_bytes)
             {
                 append_assist(record);
             }
@@ -1082,8 +1079,8 @@ fn settle_disposition(
                     agent_id: request.agent_id.clone(),
                     label: label.to_owned(),
                     idle_secs,
-                    frozen: false,
-                    unloaded: false,
+                    legacy_stage: false,
+                    hibernated: false,
                     reclaimed_bytes: None,
                     hold: Some(reason),
                     error,

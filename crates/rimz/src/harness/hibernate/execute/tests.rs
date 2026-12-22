@@ -19,19 +19,19 @@ fn exec_wrapper_argv_names_rimz_by_any_path() {
 }
 
 #[test]
-fn an_automatic_unloads_assist_is_claimed_once() {
+fn an_automatic_hibernations_assist_is_claimed_once() {
     let dir = tempfile::tempdir().unwrap();
     let id = WorkspaceId::from_project_root(dir.path());
     let runtime = crate::RuntimePaths::under(id, dir.path()).unwrap();
     let kind = AgentKind::new_unchecked("claude");
     let agent_id = AgentSessionId::from("sess-1");
     assert!(
-        claim_unload_assist(&runtime, &kind, &agent_id, 500).is_none(),
-        "a manual unload records no claim"
+        claim_hibernate_assist(&runtime, &kind, &agent_id, 500).is_none(),
+        "a manual hibernation records no claim"
     );
     crate::disk::atomic::write_temp_then_rename_cache(
-        &unload_count_path(&runtime, &kind, &agent_id),
-        &UnloadCount {
+        &pending_assist_path(&runtime, &kind, &agent_id),
+        &PendingHibernateAssist {
             kind: kind.clone(),
             agent_id: agent_id.clone(),
             label: "@worker".into(),
@@ -40,18 +40,18 @@ fn an_automatic_unloads_assist_is_claimed_once() {
         },
     )
     .unwrap();
-    let assist = claim_unload_assist(&runtime, &kind, &agent_id, 500).expect("first claim");
+    let assist = claim_hibernate_assist(&runtime, &kind, &agent_id, 500).expect("first claim");
     assert!(matches!(
         assist.assist,
         Assist::Hibernate {
-            unloaded: true,
+            hibernated: true,
             reclaimed_bytes: Some(300),
             ..
         }
     ));
     assert!(
-        claim_unload_assist(&runtime, &kind, &agent_id, 500).is_none(),
-        "the wrapper and the helper never both count one unload"
+        claim_hibernate_assist(&runtime, &kind, &agent_id, 500).is_none(),
+        "the wrapper and the helper never both count one hibernation"
     );
 }
 
@@ -161,22 +161,22 @@ fn assists_for_holds_are_paced_by_changes_in_reason() {
         pane_process_start: None,
         build_id: Some("b1".into()),
     };
-    let unload_nowrapper = || VerdictInput::Structural(id.clone());
-    let unload_reason = Hold::NoWrapper.reason();
+    let hibernate_nowrapper = || VerdictInput::Structural(id.clone());
+    let hibernate_reason = Hold::NoWrapper.reason();
     assert!(record_verdict(
         &runtime,
         &request.kind,
         &request.agent_id,
-        &unload_reason,
-        unload_nowrapper(),
+        &hibernate_reason,
+        hibernate_nowrapper(),
         now,
     ));
     assert!(!record_verdict(
         &runtime,
         &request.kind,
         &request.agent_id,
-        &unload_reason,
-        unload_nowrapper(),
+        &hibernate_reason,
+        hibernate_nowrapper(),
         now,
     ));
     assert!(record_verdict(
@@ -203,8 +203,8 @@ fn assists_for_holds_are_paced_by_changes_in_reason() {
         &runtime,
         &request.kind,
         &request.agent_id,
-        &unload_reason,
-        unload_nowrapper(),
+        &hibernate_reason,
+        hibernate_nowrapper(),
         now,
     ));
 }

@@ -165,7 +165,7 @@ fn unread_banner_counts_two_actionable_teammates_as_one_unit() {
 }
 
 #[test]
-fn frozen_fleet_keeps_its_real_status_bucket() {
+fn hibernating_fleet_keeps_its_real_status_bucket() {
     let mut sleeper = agent(
         "cold",
         "claude",
@@ -175,15 +175,14 @@ fn frozen_fleet_keeps_its_real_status_bucket() {
         Some("finished work"),
     );
     sleeper.hibernation = Some(crate::agents::state::Hibernation {
-        frozen_at: fixed_now(),
+        since: fixed_now(),
         reclaimed_bytes: 300,
         wake_error: None,
-        unloaded_at: None,
     });
     let screen = snapshot_to_screen(&snapshot_with(vec![sleeper]), 50, 20);
     assert!(screen.lines().nth(5).unwrap().contains("✓ 1"), "{screen}");
-    assert!(!screen.contains('❄'), "{screen}");
-    assert_snapshot("frozen_fleet", screen);
+    assert!(!screen.lines().nth(5).unwrap().contains('❄'), "{screen}");
+    assert_snapshot("hibernating_fleet", screen);
 }
 
 fn body_filter_hit(hit: &HitRegion) -> Option<&BodyFilter> {

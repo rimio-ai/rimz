@@ -17,35 +17,87 @@ pub enum HibernateRecordErr {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum Stage {
-    Unloading,
-    Unloaded,
+    #[serde(rename = "unloading")]
+    Stopping,
+    #[serde(rename = "unloaded")]
+    Hibernating,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub kind: AgentKind,
     pub agent_id: AgentSessionId,
     pub pane_id: PaneId,
-    pub scope: PathBuf,
-    pub provider_pid: u32,
-    pub frozen_at: Timestamp,
+    pub since: Timestamp,
     pub reclaimed_bytes: u64,
-    #[serde(default)]
     pub wake_error: Option<String>,
     pub stage: Stage,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unloaded_at: Option<Timestamp>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrapper_pid: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrapper_start: Option<String>,
 }
 
 impl Entry {
     pub fn stage(&self) -> Stage {
         self.stage
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct WireCurrentEntry {
+    kind: AgentKind,
+    agent_id: AgentSessionId,
+    pane_id: PaneId,
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    provider_pid: u32,
+    frozen_at: Timestamp,
+    reclaimed_bytes: u64,
+    #[serde(default)]
+    wake_error: Option<String>,
+    stage: Stage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unloaded_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wrapper_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wrapper_start: Option<String>,
+}
+
+impl From<Entry> for WireCurrentEntry {
+    fn from(entry: Entry) -> Self {
+        let unloaded_at = (entry.stage == Stage::Hibernating).then_some(entry.since);
+        Self {
+            kind: entry.kind,
+            agent_id: entry.agent_id,
+            pane_id: entry.pane_id,
+            scope: String::new(),
+            provider_pid: 0,
+            frozen_at: entry.since,
+            reclaimed_bytes: entry.reclaimed_bytes,
+            wake_error: entry.wake_error,
+            stage: entry.stage,
+            unloaded_at,
+            wrapper_pid: entry.wrapper_pid,
+            wrapper_start: entry.wrapper_start,
+        }
+    }
+}
+
+impl From<WireCurrentEntry> for Entry {
+    fn from(wire: WireCurrentEntry) -> Self {
+        Self {
+            kind: wire.kind,
+            agent_id: wire.agent_id,
+            pane_id: wire.pane_id,
+            since: wire.unloaded_at.unwrap_or(wire.frozen_at),
+            reclaimed_bytes: wire.reclaimed_bytes,
+            wake_error: wire.wake_error,
+            stage: wire.stage,
+            wrapper_pid: wire.wrapper_pid,
+            wrapper_start: wire.wrapper_start,
+        }
     }
 }
 
@@ -84,7 +136,7 @@ impl LegacyEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 enum WireEntry {
-    Current(Entry),
+    Current(WireCurrentEntry),
     Legacy(LegacyEntry),
 }
 
@@ -106,7 +158,7 @@ impl<'de> Deserialize<'de> for CachedRecord {
             .entries
             .into_iter()
             .filter_map(|entry| match entry {
-                WireEntry::Current(entry) => Some(entry),
+                WireEntry::Current(entry) => Some(Entry::from(entry)),
                 WireEntry::Legacy(_) => None,
             })
             .collect();
@@ -134,7 +186,7 @@ pub fn read(paths: &StatePaths) -> Vec<Entry> {
     read_wire(paths)
         .into_iter()
         .filter_map(|entry| match entry {
-            WireEntry::Current(entry) => Some(entry),
+            WireEntry::Current(entry) => Some(Entry::from(entry)),
             WireEntry::Legacy(_) => None,
         })
         .collect()
@@ -145,7 +197,7 @@ pub fn read_with_legacy(paths: &StatePaths) -> (Vec<Entry>, bool) {
     let mut has_legacy = false;
     for entry in read_wire(paths) {
         match entry {
-            WireEntry::Current(entry) => current.push(entry),
+            WireEntry::Current(entry) => current.push(Entry::from(entry)),
             WireEntry::Legacy(_) => has_legacy = true,
         }
     }
@@ -245,7 +297,7 @@ fn update(
         return Ok(false);
     }
     if let Some(entry) = replacement {
-        entries.push(WireEntry::Current(entry));
+        entries.push(WireEntry::Current(entry.into()));
     }
     atomic::write_temp_then_rename(
         &paths.hibernation,
@@ -262,18 +314,61 @@ mod tests {
     use super::*;
     use crate::ids::WorkspaceId;
 
+    const SAMPLE_RECORD_18C9787075: &str = r#"{"version":1,"entries":[{"kind":"claude","agent_id":"stopping-sess","pane_id":"tmux:%1","scope":"","provider_pid":0,"frozen_at":"2026-12-20T09:00:00Z","reclaimed_bytes":0,"anon_at_freeze":0,"step":0,"wake_error":null,"stage":"unloading","wrapper_pid":4321,"wrapper_start":"98765"},{"kind":"codex","agent_id":"sleeping-sess","pane_id":"tmux:%2","scope":"","provider_pid":0,"frozen_at":"2026-12-20T09:00:00Z","reclaimed_bytes":4096,"anon_at_freeze":0,"step":0,"wake_error":"auth expired","stage":"unloaded","unloaded_at":"2026-12-20T09:05:00Z","wrapper_pid":4322,"wrapper_start":"98766"}]}"#;
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Stage18c9787075 {
+        #[default]
+        Swap,
+        Unloading,
+        Unloaded,
+    }
+
+    fn is_swap_18c9787075(stage: &Stage18c9787075) -> bool {
+        *stage == Stage18c9787075::Swap
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct Entry18c9787075 {
+        kind: AgentKind,
+        agent_id: AgentSessionId,
+        pane_id: PaneId,
+        scope: PathBuf,
+        provider_pid: u32,
+        frozen_at: Timestamp,
+        reclaimed_bytes: u64,
+        #[serde(default)]
+        anon_at_freeze: u64,
+        #[serde(default)]
+        step: u32,
+        #[serde(default)]
+        wake_error: Option<String>,
+        #[serde(default, skip_serializing_if = "is_swap_18c9787075")]
+        stage: Stage18c9787075,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unloaded_at: Option<Timestamp>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wrapper_pid: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wrapper_start: Option<String>,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct Record18c9787075 {
+        version: u32,
+        entries: Vec<Entry18c9787075>,
+    }
+
     fn entry(id: &str) -> Entry {
         Entry {
             kind: AgentKind::new_unchecked("claude"),
             agent_id: id.into(),
             pane_id: "tmux:%3".parse().unwrap(),
-            scope: PathBuf::new(),
-            provider_pid: 0,
-            frozen_at: Timestamp::UNIX_EPOCH,
+            since: Timestamp::UNIX_EPOCH,
             wake_error: None,
             reclaimed_bytes: 200,
-            stage: Stage::Unloaded,
-            unloaded_at: Some(Timestamp::UNIX_EPOCH),
+            stage: Stage::Hibernating,
             wrapper_pid: Some(4321),
             wrapper_start: Some("98765".to_owned()),
         }
@@ -327,11 +422,13 @@ mod tests {
             StatePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
         record(&paths, entry("a")).unwrap();
         assert_eq!(read(&paths), [entry("a")]);
-        let bytes = serde_json::to_vec(&serde_json::json!({"version": 2, "entries": [entry("a")]}))
-            .unwrap();
+        let wire_entry = WireCurrentEntry::from(entry("a"));
+        let bytes =
+            serde_json::to_vec(&serde_json::json!({"version": 2, "entries": [&wire_entry]}))
+                .unwrap();
         std::fs::write(&paths.hibernation, bytes).unwrap();
         assert!(read(&paths).is_empty());
-        let mut unknown_stage = serde_json::to_value(entry("a")).unwrap();
+        let mut unknown_stage = serde_json::to_value(&wire_entry).unwrap();
         unknown_stage["stage"] = serde_json::json!("future");
         std::fs::write(
             &paths.hibernation,
@@ -345,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn mixed_v1_record_preserves_legacy_until_dropped_and_keeps_unloaded_readable() {
+    fn mixed_v1_record_preserves_legacy_until_dropped_and_keeps_hibernating_readable() {
         let dir = tempfile::tempdir().unwrap();
         let paths =
             StatePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
@@ -366,18 +463,18 @@ mod tests {
         assert!(read(&paths).is_empty());
         assert!(read_with_legacy(&paths).1);
 
-        let unload_entry = entry("unload-sess");
-        record(&paths, unload_entry.clone()).unwrap();
+        let hibernating_entry = entry("hibernating-sess");
+        record(&paths, hibernating_entry.clone()).unwrap();
         let (entries, has_legacy) = read_with_legacy(&paths);
         assert!(has_legacy);
-        assert_eq!(entries, std::slice::from_ref(&unload_entry));
+        assert_eq!(entries, std::slice::from_ref(&hibernating_entry));
 
         let mut stripped = Vec::new();
         let dropped = drop_legacy_entries(&paths, |p, k, a| stripped.push((p, k, a))).unwrap();
         assert_eq!(dropped, 1);
         assert!(stripped.is_empty());
         assert!(!read_with_legacy(&paths).1);
-        assert_eq!(read(&paths), [unload_entry]);
+        assert_eq!(read(&paths), [hibernating_entry]);
 
         let wire: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&paths.hibernation).unwrap()).unwrap();
@@ -389,5 +486,152 @@ mod tests {
         assert_eq!(wire["entries"][0]["reclaimed_bytes"], 200);
         assert!(wire["entries"][0].get("frozen_at").is_some());
         assert!(wire["entries"][0].get("unloaded_at").is_some());
+    }
+
+    #[test]
+    fn reads_18c9787075_hibernation_record_with_stopping_and_hibernating_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            StatePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
+        let t_stop: Timestamp = "2026-12-20T09:00:00Z".parse().unwrap();
+        let t_hib: Timestamp = "2026-12-20T09:05:00Z".parse().unwrap();
+        let expected_old = Record18c9787075 {
+            version: 1,
+            entries: vec![
+                Entry18c9787075 {
+                    kind: AgentKind::new_unchecked("claude"),
+                    agent_id: "stopping-sess".into(),
+                    pane_id: "tmux:%1".parse().unwrap(),
+                    scope: PathBuf::new(),
+                    provider_pid: 0,
+                    frozen_at: t_stop,
+                    reclaimed_bytes: 0,
+                    anon_at_freeze: 0,
+                    step: 0,
+                    wake_error: None,
+                    stage: Stage18c9787075::Unloading,
+                    unloaded_at: None,
+                    wrapper_pid: Some(4321),
+                    wrapper_start: Some("98765".to_owned()),
+                },
+                Entry18c9787075 {
+                    kind: AgentKind::new_unchecked("codex"),
+                    agent_id: "sleeping-sess".into(),
+                    pane_id: "tmux:%2".parse().unwrap(),
+                    scope: PathBuf::new(),
+                    provider_pid: 0,
+                    frozen_at: t_stop,
+                    reclaimed_bytes: 4096,
+                    anon_at_freeze: 0,
+                    step: 0,
+                    wake_error: Some("auth expired".to_owned()),
+                    stage: Stage18c9787075::Unloaded,
+                    unloaded_at: Some(t_hib),
+                    wrapper_pid: Some(4322),
+                    wrapper_start: Some("98766".to_owned()),
+                },
+            ],
+        };
+        assert_eq!(
+            serde_json::to_string(&expected_old).unwrap(),
+            SAMPLE_RECORD_18C9787075
+        );
+
+        std::fs::create_dir_all(paths.hibernation.parent().unwrap()).unwrap();
+        std::fs::write(&paths.hibernation, SAMPLE_RECORD_18C9787075).unwrap();
+        assert_eq!(
+            read(&paths),
+            vec![
+                Entry {
+                    kind: AgentKind::new_unchecked("claude"),
+                    agent_id: "stopping-sess".into(),
+                    pane_id: "tmux:%1".parse().unwrap(),
+                    since: t_stop,
+                    reclaimed_bytes: 0,
+                    wake_error: None,
+                    stage: Stage::Stopping,
+                    wrapper_pid: Some(4321),
+                    wrapper_start: Some("98765".to_owned()),
+                },
+                Entry {
+                    kind: AgentKind::new_unchecked("codex"),
+                    agent_id: "sleeping-sess".into(),
+                    pane_id: "tmux:%2".parse().unwrap(),
+                    since: t_hib,
+                    reclaimed_bytes: 4096,
+                    wake_error: Some("auth expired".to_owned()),
+                    stage: Stage::Hibernating,
+                    wrapper_pid: Some(4322),
+                    wrapper_start: Some("98766".to_owned()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn written_hibernation_record_decodes_with_18c9787075_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            StatePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
+        let t_stop: Timestamp = "2026-12-20T09:00:00Z".parse().unwrap();
+        let t_hib: Timestamp = "2026-12-20T09:05:00Z".parse().unwrap();
+
+        record(
+            &paths,
+            Entry {
+                kind: AgentKind::new_unchecked("claude"),
+                agent_id: "stopping-sess".into(),
+                pane_id: "tmux:%1".parse().unwrap(),
+                since: t_stop,
+                reclaimed_bytes: 0,
+                wake_error: None,
+                stage: Stage::Stopping,
+                wrapper_pid: Some(4321),
+                wrapper_start: Some("98765".to_owned()),
+            },
+        )
+        .unwrap();
+        record(
+            &paths,
+            Entry {
+                kind: AgentKind::new_unchecked("codex"),
+                agent_id: "sleeping-sess".into(),
+                pane_id: "tmux:%2".parse().unwrap(),
+                since: t_hib,
+                reclaimed_bytes: 4096,
+                wake_error: Some("auth expired".to_owned()),
+                stage: Stage::Hibernating,
+                wrapper_pid: Some(4322),
+                wrapper_start: Some("98766".to_owned()),
+            },
+        )
+        .unwrap();
+
+        let bytes = std::fs::read(&paths.hibernation).unwrap();
+        let decoded: Record18c9787075 = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded.version, 1);
+        assert_eq!(decoded.entries.len(), 2);
+
+        assert_eq!(decoded.entries[0].stage, Stage18c9787075::Unloading);
+        assert_eq!(decoded.entries[0].scope, PathBuf::new());
+        assert_eq!(decoded.entries[0].provider_pid, 0);
+        assert_eq!(decoded.entries[0].frozen_at, t_stop);
+        assert_eq!(decoded.entries[0].unloaded_at, None);
+        assert_eq!(decoded.entries[0].reclaimed_bytes, 0);
+        assert_eq!(decoded.entries[0].wrapper_pid, Some(4321));
+        assert_eq!(decoded.entries[0].wrapper_start.as_deref(), Some("98765"));
+
+        assert_eq!(decoded.entries[1].stage, Stage18c9787075::Unloaded);
+        assert_eq!(decoded.entries[1].scope, PathBuf::new());
+        assert_eq!(decoded.entries[1].provider_pid, 0);
+        assert_eq!(decoded.entries[1].frozen_at, t_hib);
+        assert_eq!(decoded.entries[1].unloaded_at, Some(t_hib));
+        assert_eq!(decoded.entries[1].reclaimed_bytes, 4096);
+        assert_eq!(
+            decoded.entries[1].wake_error.as_deref(),
+            Some("auth expired")
+        );
+        assert_eq!(decoded.entries[1].wrapper_pid, Some(4322));
+        assert_eq!(decoded.entries[1].wrapper_start.as_deref(), Some("98766"));
     }
 }

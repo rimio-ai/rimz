@@ -640,7 +640,7 @@ fn resume_argv(h: &Harness, kind: &str, id: &str, name: &str) -> Vec<String> {
                 ..ExecIdentity::default()
             },
             rimz_capabilities: None,
-            unload_wake: None,
+            hibernate_wake: None,
             discarded_legacy_agent: None,
             degraded_to_bare: false,
         },

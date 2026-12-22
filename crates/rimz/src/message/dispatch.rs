@@ -112,7 +112,7 @@ pub struct DispatchResult {
     /// targets proceeded.
     pub missed: Vec<(String, String)>,
     /// Each recipient whose message was queued in a fan-out or selection, with why waking
-    /// its unloaded pane failed while the other targets proceeded.
+    /// its hibernating pane failed while the other targets proceeded.
     pub wake_warnings: Vec<(String, String)>,
 }
 
@@ -1283,7 +1283,7 @@ fn is_per_target_err(err: &DispatchErr) -> bool {
             send::SendErr::Hibernate(err) => matches!(
                 err,
                 crate::harness::hibernate::HibernateErr::ReleaseFrozen(_)
-                    | crate::harness::hibernate::HibernateErr::UnloadTimeout
+                    | crate::harness::hibernate::HibernateErr::StopTimeout
             ),
             send::SendErr::Store(_) => false,
         },
@@ -1420,7 +1420,7 @@ fn dispatch_targets_with_wake(
                 } else {
                     if bound
                         .or(target.agent.as_ref())
-                        .is_some_and(AgentState::is_unloaded)
+                        .is_some_and(AgentState::is_hibernating)
                     {
                         wake_after_park = Some(pane.pane_id.clone());
                     }

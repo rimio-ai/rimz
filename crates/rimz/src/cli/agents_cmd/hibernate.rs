@@ -22,9 +22,6 @@ pub(super) struct HibernateArgs {
         add = clap_complete::ArgValueCandidates::new(crate::cli::complete::agent_refs)
     )]
     pub(super) reference: Option<String>,
-    /// Stop the provider and hold the pane until the agent wakes.
-    #[arg(long, conflicts_with = "request_file")]
-    pub(super) unload: bool,
     /// Hidden batch request file path spawned by the idle producer.
     #[arg(long, hide = true, value_name = "PATH")]
     pub(super) request_file: Option<PathBuf>,
@@ -99,7 +96,6 @@ pub(super) fn dispatch(args: HibernateArgs, globals: &GlobalFlags) -> Result<()>
         &ctx.workspace.project_root,
         &config,
     );
-    let _ = args.unload;
     let target = HibernateTarget {
         agent: &agent,
         pane_id: &pane_id,
@@ -135,7 +131,7 @@ pub(super) fn dispatch(args: HibernateArgs, globals: &GlobalFlags) -> Result<()>
         HibernateOutcome::Entered { reclaimed_bytes } => {
             writeln!(
                 render::out(),
-                "{handle}: hibernated (unloaded, {} reclaimed)",
+                "{handle}: hibernated ({} reclaimed)",
                 render::fmt_bytes(reclaimed_bytes)
             )?;
             Ok(())
@@ -169,8 +165,6 @@ fn pane_root_pid(
         .pane_pid
 }
 
-/// Why the agent's resume would refuse to replay its recorded launch posture: an unload must
-/// not hold an agent that cannot wake.
 fn replay_refusal(
     agent: &rimz::agents::AgentState,
     peers: &[rimz::agents::AgentState],
@@ -241,7 +235,7 @@ mod tests {
     use crate::cli::{Cli, Subcmd};
 
     #[test]
-    fn hibernate_cli_parses_public_target_unload_flag_and_hidden_helper_request() {
+    fn hibernate_cli_parses_public_target_and_hidden_helper_request_and_rejects_unload() {
         let cli = Cli::try_parse_from(["rimz", "agents", "hibernate", "@otter"]).unwrap();
         let Subcmd::Agents(agents) = cli.subcommand.unwrap() else {
             panic!("expected agents");
@@ -250,20 +244,11 @@ mod tests {
             panic!("expected hibernate");
         };
         assert_eq!(args.reference.as_deref(), Some("@otter"));
-        assert!(!args.unload);
         assert!(args.request_file.is_none());
 
-        let cli =
-            Cli::try_parse_from(["rimz", "agents", "hibernate", "@otter", "--unload"]).unwrap();
-        let Subcmd::Agents(agents) = cli.subcommand.unwrap() else {
-            panic!("expected agents");
-        };
-        let Some(AgentsSubcmd::Hibernate(args)) = agents.command else {
-            panic!("expected hibernate");
-        };
-        assert_eq!(args.reference.as_deref(), Some("@otter"));
-        assert!(args.unload);
-        assert!(args.request_file.is_none());
+        assert!(
+            Cli::try_parse_from(["rimz", "agents", "hibernate", "@otter", "--unload"]).is_err()
+        );
 
         let cli = Cli::try_parse_from([
             "rimz",
@@ -280,7 +265,6 @@ mod tests {
             panic!("expected hibernate");
         };
         assert!(args.reference.is_none());
-        assert!(!args.unload);
         assert_eq!(
             args.request_file.as_deref(),
             Some(std::path::Path::new("/tmp/batch-01.json"))

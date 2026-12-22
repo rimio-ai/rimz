@@ -1018,10 +1018,10 @@ fn card_status_segments(
         segs.push((" · ".to_owned(), theme.muted()));
         segs.push(("unread".to_owned(), theme.body()));
     }
-    if card.unloaded {
+    if card.hibernating {
         segs.push((" · ".to_owned(), theme.muted()));
         segs.push((
-            format!("unloaded {}", theme.glyph(GlyphRole::CardUnloaded)),
+            format!("hibernating {}", theme.glyph(GlyphRole::CardUnloaded)),
             theme.muted(),
         ));
     }
@@ -1489,7 +1489,7 @@ fn render_agent_details(
         cur.rule(buf, theme);
         render_card_kv_fields(buf, cur, card, group, state.now(), None, true, theme);
     }
-    if card.unloaded {
+    if card.hibernating {
         cur.rule(buf, theme);
         cur.wrapped(buf, "⏎ wakes it in about a second", theme.body(), None);
     }
@@ -2704,9 +2704,9 @@ fn card_strip_text(
         head.push(' ');
         head.push_str(&age);
     }
-    if card.unloaded {
+    if card.hibernating {
         return format!(
-            "{head} · unloaded {} · ⏎ wakes it in about a second",
+            "{head} · hibernating {} · ⏎ wakes it in about a second",
             theme.glyph(GlyphRole::CardUnloaded)
         );
     }

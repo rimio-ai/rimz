@@ -281,7 +281,7 @@ fn variants_round_trip_through_the_wire_shape() {
     let hibernated = serde_json::json!({
         "at": "2026-06-02T12:00:00Z", "assist": "hibernate",
         "kind": "claude", "agent_id": "session-1", "label": "@coder",
-        "idle_secs": 600, "frozen": true, "reclaimed_bytes": 200
+        "idle_secs": 600, "hibernated": true, "reclaimed_bytes": 200
     });
     let decoded = serde_json::from_value::<AssistRecord>(hibernated.clone());
     assert!(decoded.is_ok(), "hibernation is an assist: {decoded:?}");

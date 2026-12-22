@@ -3,18 +3,15 @@ use std::os::unix::net::UnixDatagram;
 use super::*;
 use crate::store::hibernate::{self, Entry, Stage};
 
-fn unloaded_entry(agent_id: &str, pane: &PaneId) -> Entry {
+fn hibernating_entry(agent_id: &str, pane: &PaneId) -> Entry {
     Entry {
         kind: AgentKind::new_unchecked("claude"),
         agent_id: agent_id.into(),
         pane_id: pane.clone(),
-        scope: PathBuf::new(),
-        provider_pid: 0,
-        frozen_at: jiff::Timestamp::UNIX_EPOCH,
+        since: jiff::Timestamp::UNIX_EPOCH,
         wake_error: None,
         reclaimed_bytes: 4096,
-        stage: Stage::Unloaded,
-        unloaded_at: Some(jiff::Timestamp::UNIX_EPOCH),
+        stage: Stage::Hibernating,
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
     }
@@ -41,13 +38,13 @@ fn fixture() -> (
     let runtime = crate::RuntimePaths::under(id, &dir.path().join("runtime")).unwrap();
     let pane: PaneId = "tmux:%3".parse().unwrap();
     let sock = bind_control_socket(&runtime, &pane);
-    let entry = unloaded_entry("session", &pane);
+    let entry = hibernating_entry("session", &pane);
     hibernate::record(&paths, entry.clone()).unwrap();
     (dir, paths, runtime, sock, entry)
 }
 
 #[test]
-fn helper_wake_records_focus_latency_and_withdraws_unloaded_entry() {
+fn helper_wake_records_focus_latency_and_withdraws_hibernating_entry() {
     let (_dir, paths, runtime, sock, entry) = fixture();
     let requested = crate::utils::time::unix_now_ms().saturating_sub(100);
     let woken = wake_with(
@@ -75,7 +72,7 @@ fn helper_wake_records_focus_latency_and_withdraws_unloaded_entry() {
     let record: serde_json::Value = serde_json::from_str(&log).unwrap();
     assert_eq!(record["trigger"], "helper");
     assert_eq!(record["dwell"], "elapsed");
-    assert!(record["focus_to_thaw_ms"].as_u64().unwrap() >= 100);
+    assert!(record["focus_to_wake_ms"].as_u64().unwrap() >= 100);
     assert!(hibernate::read(&paths).is_empty());
 }
 
@@ -142,7 +139,7 @@ fn wake_records_diagnostic_and_is_idempotent_after_pending_clears() {
     let mut buf = [0u8; 8];
     assert!(sock.recv(&mut buf).is_ok());
     assert!(hibernate::read(&paths).is_empty());
-    clear_unload_wake_pending(&runtime, &entry.pane_id);
+    clear_wake_pending(&runtime, &entry.pane_id);
     assert_eq!(
         wake_pane_with_timeout(
             &paths,
@@ -166,10 +163,10 @@ fn wake_records_diagnostic_and_is_idempotent_after_pending_clears() {
     assert_eq!(record["pane_id"], entry.pane_id.to_string());
     assert_eq!(record["kind"], entry.kind.as_str());
     assert_eq!(record["agent_id"], entry.agent_id.as_str());
-    assert_eq!(record["frozen_at"], entry.frozen_at.to_string());
+    assert_eq!(record["since"], entry.since.to_string());
     assert_eq!(record["reclaimed_bytes"], entry.reclaimed_bytes);
-    assert!(record["thaw_ms"].is_number());
-    assert!(record["focus_to_thaw_ms"].is_null());
+    assert!(record["wake_ms"].is_number());
+    assert!(record["focus_to_wake_ms"].is_null());
 }
 
 struct TestClock(std::cell::Cell<u64>);
@@ -347,7 +344,7 @@ fn focus_rechecked_after_lock_before_wake() {
 }
 
 #[test]
-fn wake_pane_on_unloaded_entry_withdraws_nudges_and_returns_resuming() {
+fn wake_pane_on_hibernating_entry_withdraws_nudges_and_returns_resuming() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let id = WorkspaceId::from_project_root(dir.path());
     let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
@@ -355,7 +352,7 @@ fn wake_pane_on_unloaded_entry_withdraws_nudges_and_returns_resuming() {
     let pane: PaneId = "tmux:%7".parse().unwrap();
     let sock = bind_control_socket(&runtime, &pane);
 
-    let entry = unloaded_entry("unloaded-1", &pane);
+    let entry = hibernating_entry("hibernating-1", &pane);
     hibernate::record(&paths, entry.clone()).unwrap();
 
     let woken =
@@ -371,12 +368,12 @@ fn wake_pane_on_unloaded_entry_withdraws_nudges_and_returns_resuming() {
     let mut buf = [0u8; 8];
     assert!(
         sock.recv(&mut buf).is_ok(),
-        "waking an unloaded pane must nudge its control socket"
+        "waking a hibernating pane must nudge its control socket"
     );
 }
 
 #[test]
-fn thaw_pane_on_unloaded_entry_withdraws_without_nudging_and_returns_withdrawn() {
+fn withdraw_pane_for_close_on_hibernating_entry_withdraws_without_nudging() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let id = WorkspaceId::from_project_root(dir.path());
     let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
@@ -384,27 +381,27 @@ fn thaw_pane_on_unloaded_entry_withdraws_without_nudging_and_returns_withdrawn()
     let pane: PaneId = "tmux:%8".parse().unwrap();
     let sock = bind_control_socket(&runtime, &pane);
 
-    let entry = unloaded_entry("unloaded-2", &pane);
+    let entry = hibernating_entry("hibernating-2", &pane);
     hibernate::record(&paths, entry.clone()).unwrap();
 
-    let thawed = thaw_pane_in(&paths, &pane).unwrap();
-    assert_eq!(thawed, Thawed::Withdrawn(Box::new(entry)));
+    let withdrawal = withdraw_pane_for_close_in(&paths, &pane).unwrap();
+    assert_eq!(withdrawal, PaneWithdrawal::Withdrawn(Box::new(entry)));
     assert!(hibernate::read(&paths).is_empty());
     let mut buf = [0u8; 8];
     assert_eq!(
         sock.recv(&mut buf).unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock,
-        "thaw_pane on an unloaded entry must not nudge the wrapper to resume"
+        "withdraw_pane_for_close on a hibernating entry must not nudge the wrapper to resume"
     );
 }
 
 #[test]
-fn reconcile_withdraws_dead_wrapper_unloaded_entry_and_keeps_live_wrapper() {
+fn reconcile_withdraws_dead_wrapper_hibernating_entry_and_keeps_live_wrapper() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let id = WorkspaceId::from_project_root(dir.path());
     let paths = crate::StatePaths::under(id, &dir.path().join("state")).unwrap();
 
-    let live = unloaded_entry("live-wrap", &"tmux:%11".parse().unwrap());
+    let live = hibernating_entry("live-wrap", &"tmux:%11".parse().unwrap());
     let dead = Entry {
         agent_id: "dead-wrap".into(),
         pane_id: "tmux:%12".parse().unwrap(),
@@ -421,16 +418,15 @@ fn reconcile_withdraws_dead_wrapper_unloaded_entry_and_keeps_live_wrapper() {
 }
 
 #[test]
-fn lock_timeout_wake_does_not_withdraw_unloading_entry() {
+fn lock_timeout_wake_does_not_withdraw_stopping_entry() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let id = WorkspaceId::from_project_root(dir.path());
     let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
     let runtime = crate::RuntimePaths::under(id, &dir.path().join("rt")).unwrap();
     let pane: PaneId = "tmux:%13".parse().unwrap();
     let entering = Entry {
-        stage: Stage::Unloading,
-        unloaded_at: None,
-        ..unloaded_entry("entering-1", &pane)
+        stage: Stage::Stopping,
+        ..hibernating_entry("entering-1", &pane)
     };
     hibernate::record(&paths, entering.clone()).unwrap();
     let _lock =
@@ -447,7 +443,7 @@ fn lock_timeout_wake_does_not_withdraw_unloading_entry() {
     assert_eq!(
         hibernate::read(&paths),
         [entering],
-        "no path withdraws an entry that is still entering the unloaded stage"
+        "no path withdraws an entry that is still stopping into hibernation"
     );
 }
 
@@ -478,7 +474,7 @@ fn write_merge_base_record(paths: &crate::StatePaths, entries: &[(&str, &PaneId)
 }
 
 #[test]
-fn wake_thaw_and_reconcile_release_an_unload_entry_an_older_binary_stripped() {
+fn wake_close_and_reconcile_release_legacy_entries_an_older_binary_stripped() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let id = WorkspaceId::from_project_root(dir.path());
     let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
@@ -512,7 +508,10 @@ fn wake_thaw_and_reconcile_release_an_unload_entry_an_older_binary_stripped() {
     assert!(hibernate::read(&paths).is_empty());
 
     write_merge_base_record(&paths, &[("stripped-c", &pane)]);
-    assert_eq!(thaw_pane_in(&paths, &pane).unwrap(), Thawed::NotHibernating);
+    assert_eq!(
+        withdraw_pane_for_close_in(&paths, &pane).unwrap(),
+        PaneWithdrawal::NotHibernating
+    );
     assert!(!hibernate::read_with_legacy(&paths).1);
     assert_eq!(
         sock.recv(&mut buf).unwrap_err().kind(),
@@ -532,12 +531,12 @@ fn a_replacements_withdrawal_is_undone_unless_its_bind_confirms_it() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let id = WorkspaceId::from_project_root(dir.path());
     let paths = crate::StatePaths::under(id, &dir.path().join("state")).unwrap();
-    let entry = unloaded_entry("replaced", &"tmux:%34".parse().unwrap());
+    let entry = hibernating_entry("replaced", &"tmux:%34".parse().unwrap());
     let withdraw = || {
-        let thawed = thaw_pane_in(&paths, &entry.pane_id).unwrap();
+        let withdrawal = withdraw_pane_for_close_in(&paths, &entry.pane_id).unwrap();
         assert!(hibernate::read(&paths).is_empty());
         assert!(is_pane_marked_closing(&paths, &entry.pane_id));
-        ClosingWithdrawal::new(&paths, Some(thawed))
+        ClosingWithdrawal::new(&paths, Some(withdrawal))
     };
 
     hibernate::record(&paths, entry.clone()).unwrap();
@@ -555,13 +554,13 @@ fn a_replacements_withdrawal_is_undone_unless_its_bind_confirms_it() {
 }
 
 #[test]
-fn lock_timeout_wake_resumes_only_the_target_panes_unloaded_entry_and_records_diagnostic() {
+fn lock_timeout_wake_resumes_only_the_target_panes_hibernating_entry_and_records_diagnostic() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let id = WorkspaceId::from_project_root(dir.path());
     let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
     let runtime = crate::RuntimePaths::under(id, &dir.path().join("rt")).unwrap();
-    let target = unloaded_entry("target", &"tmux:%32".parse().unwrap());
-    let bystander = unloaded_entry("bystander", &"tmux:%33".parse().unwrap());
+    let target = hibernating_entry("target", &"tmux:%32".parse().unwrap());
+    let bystander = hibernating_entry("bystander", &"tmux:%33".parse().unwrap());
     let target_sock = bind_control_socket(&runtime, &target.pane_id);
     let bystander_sock = bind_control_socket(&runtime, &bystander.pane_id);
     hibernate::record(&paths, target.clone()).unwrap();
@@ -585,7 +584,7 @@ fn lock_timeout_wake_resumes_only_the_target_panes_unloaded_entry_and_records_di
     assert_eq!(
         bystander_sock.recv(&mut buf).unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock,
-        "a lock-timeout wake must not cold-start another pane's unloaded agent"
+        "a lock-timeout wake must not cold-start another pane's hibernating agent"
     );
     let log = std::fs::read_to_string(paths.audit_path("hibernate.log.jsonl")).unwrap();
     let records: Vec<serde_json::Value> = log
@@ -608,32 +607,32 @@ fn lock_timeout_wake_resumes_only_the_target_panes_unloaded_entry_and_records_di
 }
 
 #[test]
-fn ensure_loaded_pane_declines_unloaded_without_waking_and_admits_loaded() {
+fn ensure_loaded_pane_declines_hibernating_without_waking_and_admits_loaded() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let id = WorkspaceId::from_project_root(dir.path());
     let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
     let runtime = crate::RuntimePaths::under(id, &dir.path().join("rt")).unwrap();
     let store = Store::open(paths.clone(), runtime.clone()).unwrap();
-    let unloaded_pane: PaneId = "tmux:%14".parse().unwrap();
+    let hibernating_pane: PaneId = "tmux:%14".parse().unwrap();
     let loaded_pane: PaneId = "tmux:%16".parse().unwrap();
-    let sock = bind_control_socket(&runtime, &unloaded_pane);
+    let sock = bind_control_socket(&runtime, &hibernating_pane);
 
-    let unloaded_entry = unloaded_entry("unloaded-stay", &unloaded_pane);
-    hibernate::record(&paths, unloaded_entry.clone()).unwrap();
+    let entry = hibernating_entry("hibernating-stay", &hibernating_pane);
+    hibernate::record(&paths, entry.clone()).unwrap();
 
     assert!(
-        !ensure_loaded_pane(&store, &unloaded_pane).unwrap(),
-        "ensure_loaded_pane must decline unloaded panes without waking them"
+        !ensure_loaded_pane(&store, &hibernating_pane).unwrap(),
+        "ensure_loaded_pane must decline hibernating panes without waking them"
     );
     assert!(
-        hibernate::read(&paths).contains(&unloaded_entry),
-        "unloaded entry must remain intact"
+        hibernate::read(&paths).contains(&entry),
+        "hibernating entry must remain intact"
     );
     let mut buf = [0u8; 8];
     assert_eq!(
         sock.recv(&mut buf).unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock,
-        "ensure_loaded_pane must not nudge the unloaded wrapper"
+        "ensure_loaded_pane must not nudge the hibernating wrapper"
     );
     assert!(
         ensure_loaded_pane(&store, &loaded_pane).unwrap(),
@@ -642,7 +641,7 @@ fn ensure_loaded_pane_declines_unloaded_without_waking_and_admits_loaded() {
 }
 
 #[test]
-fn wake_pane_on_unloaded_records_pending_marker_and_second_wake_keeps_resuming() {
+fn wake_pane_on_hibernating_records_pending_marker_and_second_wake_keeps_resuming() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let id = WorkspaceId::from_project_root(dir.path());
     let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
@@ -650,7 +649,7 @@ fn wake_pane_on_unloaded_records_pending_marker_and_second_wake_keeps_resuming()
     let pane: PaneId = "tmux:%15".parse().unwrap();
     let _sock = bind_control_socket(&runtime, &pane);
 
-    let entry = unloaded_entry("unloaded-pending", &pane);
+    let entry = hibernating_entry("hibernating-pending", &pane);
     hibernate::record(&paths, entry.clone()).unwrap();
 
     assert_eq!(
@@ -661,8 +660,8 @@ fn wake_pane_on_unloaded_records_pending_marker_and_second_wake_keeps_resuming()
             agent_id: entry.agent_id.clone(),
         }
     );
-    let pending = read_unload_wake_pending(&runtime, &pane)
-        .expect("wake_pane on unloaded entry must record UnloadWakePending before withdrawal");
+    let pending = read_wake_pending(&runtime, &pane)
+        .expect("wake_pane on hibernating entry must record WakePending before withdrawal");
     assert_eq!(pending.kind, entry.kind);
     assert_eq!(pending.agent_id, entry.agent_id);
     assert_eq!(pending.stamped_at, None);
@@ -678,36 +677,35 @@ fn wake_pane_on_unloaded_records_pending_marker_and_second_wake_keeps_resuming()
 }
 
 #[test]
-fn reconcile_keeping_unloaded_shields_only_listed_dead_unloaded_entries() {
+fn reconcile_keeping_hibernating_shields_only_listed_dead_hibernating_entries() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let id = WorkspaceId::from_project_root(dir.path());
     let paths = crate::StatePaths::under(id, &dir.path().join("state")).unwrap();
 
-    let live_unloaded = unloaded_entry("live-unloaded", &"tmux:%20".parse().unwrap());
+    let live_hibernating = hibernating_entry("live-hibernating", &"tmux:%20".parse().unwrap());
     let shielded_dead = Entry {
         agent_id: "shielded-dead".into(),
         pane_id: "tmux:%21".parse().unwrap(),
         wrapper_pid: Some(999_999_999),
         wrapper_start: Some("1".to_owned()),
-        ..live_unloaded.clone()
+        ..live_hibernating.clone()
     };
     let unshielded_dead = Entry {
         agent_id: "unshielded-dead".into(),
         pane_id: "tmux:%22".parse().unwrap(),
         ..shielded_dead.clone()
     };
-    let stranded_unloading = Entry {
-        agent_id: "stranded-unloading".into(),
+    let stranded_stopping = Entry {
+        agent_id: "stranded-stopping".into(),
         pane_id: "tmux:%23".parse().unwrap(),
-        stage: Stage::Unloading,
-        unloaded_at: None,
+        stage: Stage::Stopping,
         ..shielded_dead.clone()
     };
     for entry in [
-        &live_unloaded,
+        &live_hibernating,
         &shielded_dead,
         &unshielded_dead,
-        &stranded_unloading,
+        &stranded_stopping,
     ] {
         hibernate::record(&paths, entry.clone()).unwrap();
     }
@@ -715,38 +713,37 @@ fn reconcile_keeping_unloaded_shields_only_listed_dead_unloaded_entries() {
     let keep = std::collections::BTreeSet::from([
         (shielded_dead.kind.clone(), shielded_dead.agent_id.clone()),
         (
-            stranded_unloading.kind.clone(),
-            stranded_unloading.agent_id.clone(),
+            stranded_stopping.kind.clone(),
+            stranded_stopping.agent_id.clone(),
         ),
     ]);
-    let report = reconcile_keeping_unloaded_at(&paths, &keep).unwrap();
+    let report = reconcile_keeping_hibernating_at(&paths, &keep).unwrap();
     assert_eq!(
         report.withdrawn, 2,
-        "unshielded dead unloaded and stranded unloading must both be withdrawn"
+        "unshielded dead hibernating and stranded stopping must both be withdrawn"
     );
     let remaining = hibernate::read(&paths);
     assert!(
-        remaining.contains(&live_unloaded),
-        "live unloaded wrapper must remain"
+        remaining.contains(&live_hibernating),
+        "live hibernating wrapper must remain"
     );
     assert!(
         remaining.contains(&shielded_dead),
-        "shielded dead unloaded entry must remain for rebirth"
+        "shielded dead hibernating entry must remain for rebirth"
     );
     assert_eq!(remaining.len(), 2);
 }
 
 #[test]
-fn wake_pane_returns_resuming_for_unloading_entry_without_withdrawing() {
+fn wake_pane_returns_resuming_for_stopping_entry_without_withdrawing() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let id = WorkspaceId::from_project_root(dir.path());
     let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
     let runtime = crate::RuntimePaths::under(id, &dir.path().join("rt")).unwrap();
     let pane: PaneId = "tmux:%25".parse().unwrap();
     let entering = Entry {
-        stage: Stage::Unloading,
-        unloaded_at: None,
-        ..unloaded_entry("entering-wake-1", &pane)
+        stage: Stage::Stopping,
+        ..hibernating_entry("entering-wake-1", &pane)
     };
     hibernate::record(&paths, entering.clone()).unwrap();
 
@@ -758,11 +755,11 @@ fn wake_pane_returns_resuming_for_unloading_entry_without_withdrawing() {
             kind: entering.kind.clone(),
             agent_id: entering.agent_id.clone(),
         },
-        "wake_pane must answer Resuming while an entry is still Unloading"
+        "wake_pane must answer Resuming while an entry is still Stopping"
     );
     assert_eq!(
         hibernate::read(&paths),
         [entering],
-        "wake_pane must not withdraw an Unloading entry"
+        "wake_pane must not withdraw a Stopping entry"
     );
 }

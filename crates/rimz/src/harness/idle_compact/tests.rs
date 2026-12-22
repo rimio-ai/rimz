@@ -352,15 +352,6 @@ fn producer_fires_at_each_seats_own_floor_with_its_brief() {
     );
     assert!(requests[0].command.contains("This seat is a team member"));
 
-    let mut frozen = toml_role.clone();
-    frozen.hibernation = Some(crate::agents::state::Hibernation {
-        frozen_at: ts(9_000),
-        reclaimed_bytes: 200,
-        wake_error: None,
-        unloaded_at: None,
-    });
-    assert_eq!(fire(&frozen).len(), 1, "a hibernated seat still compacts");
-
     let mut markdown_role = candidate.clone();
     markdown_role.role = Some("lead".to_owned());
     markdown_role.profile = Some("probe.lead".to_owned());
@@ -391,42 +382,25 @@ fn producer_fires_at_each_seats_own_floor_with_its_brief() {
 }
 
 #[test]
-fn frozen_seats_remain_eligible_for_idle_compaction() {
-    let mut candidate = agent(AgentStatus::Idle, 6_000, 50_000);
-    assert!(due(&candidate));
-    candidate.hibernation = Some(crate::agents::state::Hibernation {
-        frozen_at: ts(9_000),
+fn hibernating_seat_is_skipped_by_idle_compaction() {
+    let mut hibernating = agent(AgentStatus::Idle, 6_000, 50_000);
+    assert!(due(&hibernating));
+    hibernating.hibernation = Some(crate::agents::state::Hibernation {
+        since: ts(9_100),
         reclaimed_bytes: 200,
         wake_error: None,
-        unloaded_at: None,
     });
-    assert!(due(&candidate), "a frozen seat is still due");
-}
-
-#[test]
-fn unloaded_seat_is_skipped_while_swap_frozen_seat_remains_eligible() {
-    let mut swap = agent(AgentStatus::Idle, 6_000, 50_000);
-    swap.hibernation = Some(crate::agents::state::Hibernation {
-        frozen_at: ts(9_000),
-        reclaimed_bytes: 200,
-        wake_error: None,
-        unloaded_at: None,
-    });
-    assert!(due(&swap), "swap-frozen seat stays eligible");
-
-    let mut unloaded = swap.clone();
-    unloaded.hibernation.as_mut().unwrap().unloaded_at = Some(ts(9_100));
     assert!(
-        !due(&unloaded),
-        "idle compaction must skip an unloaded seat without waking it"
+        !due(&hibernating),
+        "idle compaction must skip a hibernating seat without waking it"
     );
 
     let mut harness = HarnessConfig::default();
     harness.idle_compact = crate::config::IdleCompact::Tokens(50_000);
     let policy = SeatPolicy::default();
     assert!(
-        due_compaction(&unloaded, &[], &policy, &harness, ts(NOW), || false).is_none(),
-        "shared helper recheck must also skip an unloaded seat"
+        due_compaction(&hibernating, &[], &policy, &harness, ts(NOW), || false).is_none(),
+        "shared helper recheck must also skip a hibernating seat"
     );
 }
 
@@ -693,13 +667,6 @@ fn a_spent_window_defers_idle_compaction_after_the_hold_lets_go() {
     // A rejected ping left open on the resting row.
     let mut rejected = horizon.clone();
     rejected.ping_turn = true;
-    let mut frozen = horizon.clone();
-    frozen.hibernation = Some(crate::agents::state::Hibernation {
-        frozen_at: ts(9_000),
-        reclaimed_bytes: 200,
-        wake_error: None,
-        unloaded_at: None,
-    });
     let spent = || {
         Some(vec![
             usage_window(40, 90_000, 300, None),
@@ -711,7 +678,6 @@ fn a_spent_window_defers_idle_compaction_after_the_hold_lets_go() {
         ("horizon passed", &horizon, horizon_now, &default),
         ("cap reached", &capped, 3_540, &capped_harness),
         ("rejected ping open", &rejected, horizon_now, &default),
-        ("frozen seat", &frozen, horizon_now, &default),
     ] {
         assert_eq!(
             idle_fires(seat, now, harness, None, None),
@@ -822,13 +788,7 @@ fn the_helpers_recheck_reads_the_window_spent_since_the_producer() {
     let workspace_id = WorkspaceId::from_project_root(dir.path());
     let runtime = RuntimePaths::under(workspace_id, dir.path()).unwrap();
     runtime.ensure_dirs().unwrap();
-    let mut seat = agent(AgentStatus::Idle, 6_000, 80_000);
-    seat.hibernation = Some(crate::agents::state::Hibernation {
-        frozen_at: ts(9_000),
-        reclaimed_bytes: 200,
-        wake_error: None,
-        unloaded_at: None,
-    });
+    let seat = agent(AgentStatus::Idle, 6_000, 80_000);
     let mut harness = HarnessConfig::default();
     harness.idle_compact = crate::config::IdleCompact::Tokens(50_000);
     let policy = SeatPolicy::default();
@@ -859,7 +819,7 @@ fn the_helpers_recheck_reads_the_window_spent_since_the_producer() {
     .unwrap();
     assert!(
         !due(),
-        "a frozen seat at a spent window is not due, so the helper never wakes it"
+        "a seat at a spent window is not due, so the helper skips compaction"
     );
     let credits_path = runtime.shared_credits_path();
     std::fs::write(&credits_path, b"{not json").unwrap();

@@ -11,7 +11,7 @@ pub enum Woken {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Thawed {
+pub enum PaneWithdrawal {
     NotHibernating,
     Withdrawn(Box<crate::store::hibernate::Entry>),
 }
@@ -23,9 +23,9 @@ pub struct ClosingWithdrawal {
 }
 
 impl ClosingWithdrawal {
-    pub(crate) fn new(paths: &crate::StatePaths, thawed: Option<Thawed>) -> Self {
-        let entry = match thawed {
-            Some(Thawed::Withdrawn(entry)) => Some(*entry),
+    pub(crate) fn new(paths: &crate::StatePaths, withdrawal: Option<PaneWithdrawal>) -> Self {
+        let entry = match withdrawal {
+            Some(PaneWithdrawal::Withdrawn(entry)) => Some(*entry),
             _ => None,
         };
         Self {
@@ -46,7 +46,7 @@ impl Drop for ClosingWithdrawal {
         };
         let pane = entry.pane_id.clone();
         if let Err(error) = crate::store::hibernate::record(&self.paths, entry) {
-            tracing::warn!(%error, %pane, "failed to restore an unloaded entry after a failed replacement");
+            tracing::warn!(%error, %pane, "failed to restore a hibernating entry after a failed replacement");
         }
         clear_pane_closing(&self.paths, &pane);
     }
@@ -212,22 +212,28 @@ pub(crate) fn ensure_loaded_pane(store: &Store, pane: &PaneId) -> Result<bool, H
     ))
 }
 
-pub fn thaw_pane(store: &Store, pane: &PaneId) -> Result<Thawed, HibernateErr> {
-    thaw_pane_in(store.paths(), pane)
+pub fn withdraw_pane_for_close(
+    store: &Store,
+    pane: &PaneId,
+) -> Result<PaneWithdrawal, HibernateErr> {
+    withdraw_pane_for_close_in(store.paths(), pane)
 }
 
-pub fn thaw_pane_at(paths: &crate::StatePaths, pane: &PaneId) -> Result<Thawed, HibernateErr> {
-    thaw_pane_in(paths, pane)
-}
-
-pub(crate) fn thaw_pane_in(
+pub fn withdraw_pane_for_close_at(
     paths: &crate::StatePaths,
     pane: &PaneId,
-) -> Result<Thawed, HibernateErr> {
+) -> Result<PaneWithdrawal, HibernateErr> {
+    withdraw_pane_for_close_in(paths, pane)
+}
+
+pub(crate) fn withdraw_pane_for_close_in(
+    paths: &crate::StatePaths,
+    pane: &PaneId,
+) -> Result<PaneWithdrawal, HibernateErr> {
     use crate::store::hibernate::Stage;
 
     if !paths.lock_path("hibernate.lock").exists() && !paths.hibernation.exists() {
-        return Ok(Thawed::NotHibernating);
+        return Ok(PaneWithdrawal::NotHibernating);
     }
     let lock_path = paths.lock_path("hibernate.lock");
     let _guard = match crate::disk::lock::WorkspaceLock::acquire_with_timeout(
@@ -241,7 +247,7 @@ pub(crate) fn thaw_pane_in(
     let (entries, has_legacy) = crate::store::hibernate::read_with_legacy(paths);
     let entries: Vec<_> = entries
         .into_iter()
-        .filter(|entry| &entry.pane_id == pane && entry.stage() == Stage::Unloaded)
+        .filter(|entry| &entry.pane_id == pane && entry.stage() == Stage::Hibernating)
         .collect();
     if has_legacy {
         mark_pane_closing(paths, pane);
@@ -250,14 +256,14 @@ pub(crate) fn thaw_pane_in(
             clear_pane_closing(paths, pane);
         }
     }
-    let mut result = Thawed::NotHibernating;
+    let mut result = PaneWithdrawal::NotHibernating;
     for entry in entries {
         mark_pane_closing(paths, pane);
         if let Ok(runtime) = crate::RuntimePaths::for_workspace(paths.workspace_id.clone()) {
-            clear_unload_wake_pending(&runtime, pane);
+            clear_wake_pending(&runtime, pane);
         }
         crate::store::hibernate::withdraw(paths, &entry.kind, &entry.agent_id)?;
-        result = Thawed::Withdrawn(Box::new(entry));
+        result = PaneWithdrawal::Withdrawn(Box::new(entry));
     }
     Ok(result)
 }
@@ -290,9 +296,7 @@ fn wake_with(
 
     let started = std::time::Instant::now();
     if !paths.lock_path("hibernate.lock").exists() && !paths.hibernation.exists() {
-        if let Some(pending) =
-            active_unload_wake_pending(runtime, pane, None, jiff::Timestamp::now())
-        {
+        if let Some(pending) = active_wake_pending(runtime, pane, None, jiff::Timestamp::now()) {
             return Ok(Woken::Resuming {
                 kind: pending.kind,
                 agent_id: pending.agent_id,
@@ -326,13 +330,13 @@ fn wake_with(
         .into_iter()
         .filter(|entry| &entry.pane_id == pane)
         .collect();
-    if let Some(unloading) = entries
+    if let Some(stopping) = entries
         .iter()
-        .find(|entry| entry.stage() == Stage::Unloading)
+        .find(|entry| entry.stage() == Stage::Stopping)
     {
         return Ok(Woken::Resuming {
-            kind: unloading.kind.clone(),
-            agent_id: unloading.agent_id.clone(),
+            kind: stopping.kind.clone(),
+            agent_id: stopping.agent_id.clone(),
         });
     }
     if mode == WakeMode::CheckLoaded {
@@ -345,9 +349,7 @@ fn wake_with(
         if let Some((kind, agent_id)) = stripped {
             return Ok(Woken::Resuming { kind, agent_id });
         }
-        if let Some(pending) =
-            active_unload_wake_pending(runtime, pane, None, jiff::Timestamp::now())
-        {
+        if let Some(pending) = active_wake_pending(runtime, pane, None, jiff::Timestamp::now()) {
             return Ok(Woken::Resuming {
                 kind: pending.kind,
                 agent_id: pending.agent_id,
@@ -364,9 +366,7 @@ fn wake_with(
         if let Some((kind, agent_id)) = stripped {
             return Ok(Woken::Resuming { kind, agent_id });
         }
-        if let Some(pending) =
-            active_unload_wake_pending(runtime, pane, None, jiff::Timestamp::now())
-        {
+        if let Some(pending) = active_wake_pending(runtime, pane, None, jiff::Timestamp::now()) {
             return Ok(Woken::Resuming {
                 kind: pending.kind,
                 agent_id: pending.agent_id,
@@ -386,16 +386,16 @@ fn wake_with(
     let mut result = Woken::NotHibernating;
     for mut entry in entries {
         clear_pane_closing(paths, pane);
-        let thawed_at = jiff::Timestamp::now();
-        let thaw_ms = started.elapsed().as_millis() as u64;
-        let (trigger_name, focus_to_thaw_ms) = match &trigger {
+        let woken_at = jiff::Timestamp::now();
+        let wake_ms = started.elapsed().as_millis() as u64;
+        let (trigger_name, focus_to_wake_ms) = match &trigger {
             WakeTrigger::Sync => ("sync", None),
             WakeTrigger::Helper {
                 requested_at_ms, ..
             } => (
                 "helper",
                 requested_at_ms.map(|requested| {
-                    (thawed_at.as_millisecond().max(0) as u64).saturating_sub(requested)
+                    (woken_at.as_millisecond().max(0) as u64).saturating_sub(requested)
                 }),
             ),
         };
@@ -404,19 +404,19 @@ fn wake_with(
             paths,
             &entry,
             trigger_name,
-            thaw_ms,
-            focus_to_thaw_ms,
+            wake_ms,
+            focus_to_wake_ms,
             dwelt.then_some("elapsed"),
         );
         if dwelt
             && let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(
                 &wake_stamp_path(runtime, Some(pane)),
-                &WakeStamp::Focus { focus: thawed_at },
+                &WakeStamp::Focus { focus: woken_at },
             )
         {
             tracing::debug!(%error, "failed to record hibernation focus wake stamp");
         }
-        record_unload_wake_pending(
+        record_wake_pending(
             runtime,
             pane,
             &entry.kind,
@@ -426,7 +426,7 @@ fn wake_with(
         );
         crate::store::hibernate::withdraw(paths, &entry.kind, &entry.agent_id)?;
         if let Err(error) = nudge_wrapper_control_socket(runtime, pane, b'w') {
-            tracing::debug!(%error, %pane, "failed to nudge unloaded wrapper on wake");
+            tracing::debug!(%error, %pane, "failed to nudge hibernating wrapper on wake");
         }
         result = Woken::Resuming {
             kind: entry.kind,
@@ -459,14 +459,14 @@ fn wake_workspace_unlocked(
     } else {
         None
     };
-    let thaw_ms = started.elapsed().as_millis() as u64;
+    let wake_ms = started.elapsed().as_millis() as u64;
     let mut result = Woken::NotHibernating;
     let mut withdrawn = 0;
     for mut entry in all_entries {
         if &entry.pane_id != pane {
             continue;
         }
-        if entry.stage() == Stage::Unloading || mode == WakeMode::CheckLoaded {
+        if entry.stage() == Stage::Stopping || mode == WakeMode::CheckLoaded {
             result = Woken::Resuming {
                 kind: entry.kind,
                 agent_id: entry.agent_id,
@@ -474,7 +474,7 @@ fn wake_workspace_unlocked(
             continue;
         }
         clear_pane_closing(paths, &entry.pane_id);
-        record_unload_wake_pending(
+        record_wake_pending(
             runtime,
             &entry.pane_id,
             &entry.kind,
@@ -483,7 +483,7 @@ fn wake_workspace_unlocked(
             entry.wrapper_start.clone(),
         );
         entry.wake_error = None;
-        record_wake(paths, &entry, "lock_timeout", thaw_ms, None, None);
+        record_wake(paths, &entry, "lock_timeout", wake_ms, None, None);
         withdrawn += usize::from(crate::store::hibernate::withdraw(
             paths,
             &entry.kind,
@@ -499,7 +499,7 @@ fn wake_workspace_unlocked(
         if let Some((kind, agent_id)) = stripped {
             result = Woken::Resuming { kind, agent_id };
         } else if let Some(pending) =
-            active_unload_wake_pending(runtime, pane, None, jiff::Timestamp::now())
+            active_wake_pending(runtime, pane, None, jiff::Timestamp::now())
         {
             result = Woken::Resuming {
                 kind: pending.kind,
@@ -512,19 +512,19 @@ fn wake_workspace_unlocked(
 }
 
 pub fn reconcile_at(paths: &crate::StatePaths) -> Result<ReconcileReport, HibernateErr> {
-    reconcile_keeping_unloaded_at(paths, &std::collections::BTreeSet::new())
+    reconcile_keeping_hibernating_at(paths, &std::collections::BTreeSet::new())
 }
 
-pub(in crate::harness) fn reconcile_keeping_unloaded_at(
+pub(in crate::harness) fn reconcile_keeping_hibernating_at(
     paths: &crate::StatePaths,
-    keep_unloaded: &std::collections::BTreeSet<(AgentKind, AgentSessionId)>,
+    keep_hibernating: &std::collections::BTreeSet<(AgentKind, AgentSessionId)>,
 ) -> Result<ReconcileReport, HibernateErr> {
     crate::workspace::record::sync_host_pid_ns_authority(&paths.workspace_record);
     release_frozen::release_frozen(paths)?;
-    reconcile_entries(paths, keep_unloaded)
+    reconcile_entries(paths, keep_hibernating)
 }
 
-pub(in crate::harness) fn withdraw_dead_unloaded_at(
+pub(in crate::harness) fn withdraw_dead_hibernating_at(
     paths: &crate::StatePaths,
     targets: &std::collections::BTreeSet<(AgentKind, AgentSessionId)>,
 ) -> Result<usize, HibernateErr> {
@@ -537,7 +537,7 @@ pub(in crate::harness) fn withdraw_dead_unloaded_at(
         .map_err(StoreErr::from)?;
     let mut withdrawn = 0;
     for entry in crate::store::hibernate::read(paths) {
-        if entry.stage() != Stage::Unloaded
+        if entry.stage() != Stage::Hibernating
             || !targets.contains(&(entry.kind.clone(), entry.agent_id.clone()))
         {
             continue;
@@ -559,7 +559,7 @@ pub(in crate::harness) fn withdraw_dead_unloaded_at(
 
 fn reconcile_entries(
     paths: &crate::StatePaths,
-    keep_unloaded: &std::collections::BTreeSet<(AgentKind, AgentSessionId)>,
+    keep_hibernating: &std::collections::BTreeSet<(AgentKind, AgentSessionId)>,
 ) -> Result<ReconcileReport, HibernateErr> {
     use crate::store::hibernate::Stage;
 
@@ -576,10 +576,10 @@ fn reconcile_entries(
                 != crate::proc::ProcessLiveness::Dead
         });
         let keep = match entry.stage() {
-            Stage::Unloaded => {
-                live || keep_unloaded.contains(&(entry.kind.clone(), entry.agent_id.clone()))
+            Stage::Hibernating => {
+                live || keep_hibernating.contains(&(entry.kind.clone(), entry.agent_id.clone()))
             }
-            Stage::Unloading => live,
+            Stage::Stopping => live,
         };
         if !keep {
             report.withdrawn += usize::from(crate::store::hibernate::withdraw(
@@ -596,8 +596,8 @@ fn record_wake(
     paths: &crate::StatePaths,
     entry: &crate::store::hibernate::Entry,
     trigger: &str,
-    thaw_ms: u64,
-    focus_to_thaw_ms: Option<u64>,
+    wake_ms: u64,
+    focus_to_wake_ms: Option<u64>,
     dwell: Option<&str>,
 ) {
     crate::diag::hibernate::record(
@@ -606,11 +606,11 @@ fn record_wake(
         &entry.kind,
         &entry.agent_id,
         crate::diag::hibernate::WakeEvent {
-            frozen_at: entry.frozen_at,
+            since: entry.since,
             reclaimed_bytes: entry.reclaimed_bytes,
             trigger,
-            thaw_ms,
-            focus_to_thaw_ms,
+            wake_ms,
+            focus_to_wake_ms,
             dwell,
             error: entry.wake_error.as_deref(),
         },

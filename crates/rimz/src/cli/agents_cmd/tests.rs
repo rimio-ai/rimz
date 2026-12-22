@@ -4179,3 +4179,51 @@ fn supervised_entries_build_seat_requests() {
         }
     );
 }
+
+#[test]
+fn exec_cli_accepts_hibernate_hold_and_18c9787075_hold_unloaded_argv() {
+    let sample_18c9787075_argv = [
+        "agents",
+        "exec",
+        "claude",
+        "--hold-unloaded",
+        "/tmp/hold-req.json",
+        "--control-sock-fd",
+        "7",
+    ];
+    let parsed_old = AgentsHarness::try_parse_from(sample_18c9787075_argv).unwrap();
+    let Some(AgentsSubcmd::Exec(exec_old)) = parsed_old.args.command else {
+        panic!("expected Exec subcommand");
+    };
+    assert_eq!(exec_old.kind, "claude");
+    assert_eq!(
+        exec_old.hibernate_hold.as_deref(),
+        Some(Path::new("/tmp/hold-req.json"))
+    );
+    assert_eq!(exec_old.control_sock_fd, Some(7));
+
+    let parsed_new = AgentsHarness::try_parse_from([
+        "agents",
+        "exec",
+        "claude",
+        "--hibernate-hold",
+        "/tmp/hold-req.json",
+        "--control-sock-fd",
+        "9",
+    ])
+    .unwrap();
+    let Some(AgentsSubcmd::Exec(exec_new)) = parsed_new.args.command else {
+        panic!("expected Exec subcommand");
+    };
+    assert_eq!(exec_new.kind, "claude");
+    assert_eq!(
+        exec_new.hibernate_hold.as_deref(),
+        Some(Path::new("/tmp/hold-req.json"))
+    );
+    assert_eq!(exec_new.control_sock_fd, Some(9));
+
+    assert!(
+        AgentsHarness::try_parse_from(["agents", "exec", "claude", "--control-sock-fd", "7"])
+            .is_err()
+    );
+}

@@ -1176,8 +1176,8 @@ struct ExecArgs {
         long,
         hide = true,
         value_name = "PATH",
-        required_unless_present_any = ["request", "hold_unloaded"],
-        conflicts_with_all = ["request", "hold_unloaded"]
+        required_unless_present_any = ["request", "hibernate_hold"],
+        conflicts_with_all = ["request", "hibernate_hold"]
     )]
     request_file: Option<PathBuf>,
     // A wrapper started by a pre-request-file binary must still park under the new one.
@@ -1186,17 +1186,15 @@ struct ExecArgs {
         long,
         hide = true,
         value_name = "JSON",
-        required_unless_present_any = ["request_file", "hold_unloaded"],
-        conflicts_with = "hold_unloaded"
+        required_unless_present_any = ["request_file", "hibernate_hold"],
+        conflicts_with = "hibernate_hold"
     )]
     request: Option<String>,
     #[arg(long, hide = true)]
     supervise: Option<PathBuf>,
-    /// Start the wrapper directly in the providerless unloaded hold for a named session.
-    #[arg(long, hide = true, value_name = "PATH")]
-    hold_unloaded: Option<PathBuf>,
-    /// Inherited control socket fd handed across same-PID exec into `--hold-unloaded`.
-    #[arg(long, hide = true, value_name = "FD", requires = "hold_unloaded")]
+    #[arg(long, alias = "hold-unloaded", hide = true, value_name = "PATH")]
+    hibernate_hold: Option<PathBuf>,
+    #[arg(long, hide = true, value_name = "FD", requires = "hibernate_hold")]
     control_sock_fd: Option<i32>,
 }
 

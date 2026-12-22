@@ -14,16 +14,15 @@ fn cool_color(config: &ThemeConfig, depth: ColorDepth) -> Color {
     }
 }
 
-fn unloaded_hibernation() -> crate::agents::state::Hibernation {
+fn hibernating_state() -> crate::agents::state::Hibernation {
     crate::agents::state::Hibernation {
-        frozen_at: fixed_now() - Duration::from_secs(7_200),
+        since: fixed_now() - Duration::from_secs(7_200),
         reclaimed_bytes: 18 * 1024 * 1024,
         wake_error: None,
-        unloaded_at: Some(fixed_now() - Duration::from_secs(7_200)),
     }
 }
 
-fn perf_agent(unloaded: bool) -> AgentState {
+fn perf_agent(hibernating: bool) -> AgentState {
     let mut state = agent(
         "perf",
         "codex",
@@ -43,20 +42,20 @@ fn perf_agent(unloaded: bool) -> AgentState {
         }),
         ..Default::default()
     });
-    if unloaded {
-        state.hibernation = Some(unloaded_hibernation());
+    if hibernating {
+        state.hibernation = Some(hibernating_state());
     }
     state
 }
 
-fn set_unloaded_flag(snapshot: &mut SidebarSnapshot, unloaded: bool) {
+fn set_hibernating_flag(snapshot: &mut SidebarSnapshot, hibernating: bool) {
     snapshot
         .rows_mut()
         .next()
         .unwrap()
         .as_agent_mut()
         .unwrap()
-        .unloaded = unloaded;
+        .hibernating = hibernating;
 }
 
 fn identity_line_of(
@@ -72,26 +71,26 @@ fn identity_line_of(
 }
 
 #[test]
-fn unloaded_card_mocks_at_56_columns_resting_selected_and_awake() {
+fn hibernating_card_mocks_at_56_columns_resting_selected_and_awake() {
     let awake_snapshot = snapshot_with(vec![perf_agent(false)]);
-    let unloaded_snapshot = snapshot_with(vec![perf_agent(true)]);
+    let hibernating_snapshot = snapshot_with(vec![perf_agent(true)]);
 
-    let mut swap_state = perf_agent(false);
-    swap_state.hibernation = Some(crate::agents::state::Hibernation {
-        unloaded_at: None,
-        ..unloaded_hibernation()
-    });
-    let swap_snapshot = snapshot_with(vec![swap_state]);
+    let mut stopping_state = perf_agent(true);
+    stopping_state.hibernation_transition = true;
+    let stopping_snapshot = snapshot_with(vec![stopping_state]);
 
     let theme = Theme::fixed(false);
     let cool = cool_color(&ThemeConfig::default(), ColorDepth::Indexed);
 
     let awake_line = identity_line_of(&awake_snapshot, &theme, usize::MAX, 56);
-    let swap_line = identity_line_of(&swap_snapshot, &theme, usize::MAX, 56);
-    let resting_line = identity_line_of(&unloaded_snapshot, &theme, usize::MAX, 56);
-    let selected_line = identity_line_of(&unloaded_snapshot, &theme, 0, 56);
+    let stopping_line = identity_line_of(&stopping_snapshot, &theme, usize::MAX, 56);
+    let resting_line = identity_line_of(&hibernating_snapshot, &theme, usize::MAX, 56);
+    let selected_line = identity_line_of(&hibernating_snapshot, &theme, 0, 56);
 
-    assert_eq!(swap_line, awake_line, "swap-frozen card matches awake card");
+    assert_eq!(
+        stopping_line, awake_line,
+        "stopping card matches awake card"
+    );
     assert!(
         !awake_line.to_string().contains(UNICODE_SNOWFLAKE),
         "{awake_line}"
@@ -108,7 +107,7 @@ fn unloaded_card_mocks_at_56_columns_resting_selected_and_awake() {
     );
     assert_eq!(text_width(&resting_line.to_string()), 56);
     assert_eq!(
-        animation_cadence_for_test(&unloaded_snapshot),
+        animation_cadence_for_test(&hibernating_snapshot),
         AnimationCadence::None
     );
 
@@ -116,7 +115,7 @@ fn unloaded_card_mocks_at_56_columns_resting_selected_and_awake() {
         .spans
         .iter()
         .find(|span| span.content.trim() == UNICODE_SNOWFLAKE)
-        .expect("resting unloaded badge span");
+        .expect("resting hibernating badge span");
     assert_eq!(resting_badge.style.fg, Some(cool));
     assert_eq!(resting_badge.style.add_modifier, Modifier::empty());
 
@@ -134,14 +133,14 @@ fn unloaded_card_mocks_at_56_columns_resting_selected_and_awake() {
         .spans
         .iter()
         .find(|span| span.content.trim() == UNICODE_SNOWFLAKE)
-        .expect("selected unloaded badge span");
+        .expect("selected hibernating badge span");
     assert_eq!(selected_badge.style.fg, Some(cool));
     assert_eq!(selected_badge.style.add_modifier, Modifier::empty());
     assert_eq!(selected_badge.style.bg, theme.selection_band());
 }
 
 #[test]
-fn unloaded_unread_done_card_shimmers_handle_while_badge_stays_steady_cool() {
+fn hibernating_unread_done_card_shimmers_handle_while_badge_stays_steady_cool() {
     let mut state = agent(
         "neon",
         "antigravity",
@@ -161,7 +160,7 @@ fn unloaded_unread_done_card_shimmers_handle_while_badge_stays_steady_cool() {
         }),
         ..Default::default()
     });
-    state.hibernation = Some(unloaded_hibernation());
+    state.hibernation = Some(hibernating_state());
 
     let mut snapshot = snapshot_with(vec![state]);
     snapshot.rows_mut().next().unwrap().unread = true;
@@ -215,7 +214,7 @@ fn unloaded_unread_done_card_shimmers_handle_while_badge_stays_steady_cool() {
 }
 
 #[test]
-fn unloaded_badge_kept_at_28_columns_and_drops_before_shortening_handle() {
+fn hibernating_badge_kept_at_28_columns_and_drops_before_shortening_handle() {
     let theme = Theme::fixed(false);
 
     let perf = snapshot_with(vec![perf_agent(true)]);
@@ -229,8 +228,6 @@ fn unloaded_badge_kept_at_28_columns_and_drops_before_shortening_handle() {
     assert!(line_28.trim_end().ends_with("$3.12"), "{line_28}");
     assert_eq!(text_width(&line_28), 28);
 
-    // 15-cell handle + $1.20 (5 cells) + lead/space (2) + gap (1) = 23 content cols (25 pane cols).
-    // With badge (+2 cells) it needs 25 content cols (27 pane cols).
     let mut long_awake = agent(
         "docsmith",
         "claude",
@@ -248,34 +245,33 @@ fn unloaded_badge_kept_at_28_columns_and_drops_before_shortening_handle() {
         ..Default::default()
     });
     let awake_snapshot = snapshot_with(vec![long_awake.clone()]);
-    let mut long_unloaded = long_awake;
-    long_unloaded.hibernation = Some(unloaded_hibernation());
-    let unloaded_snapshot = snapshot_with(vec![long_unloaded]);
+    let mut long_hibernating = long_awake;
+    long_hibernating.hibernation = Some(hibernating_state());
+    let hibernating_snapshot = snapshot_with(vec![long_hibernating]);
 
     for width in [24, 25, 26] {
         let awake_line = identity_line_of(&awake_snapshot, &theme, usize::MAX, width);
-        let unloaded_line = identity_line_of(&unloaded_snapshot, &theme, usize::MAX, width);
+        let hibernating_line = identity_line_of(&hibernating_snapshot, &theme, usize::MAX, width);
         assert_eq!(
-            unloaded_line, awake_line,
-            "badge must drop without shortening handle at width {width}: {unloaded_line}"
+            hibernating_line, awake_line,
+            "badge must drop without shortening handle at width {width}: {hibernating_line}"
         );
         if width >= 25 {
             assert!(
-                unloaded_line.to_string().contains("claude-docsmith"),
-                "full handle intact at width {width}: {unloaded_line}"
+                hibernating_line.to_string().contains("claude-docsmith"),
+                "full handle intact at width {width}: {hibernating_line}"
             );
         }
     }
-    let exact_fit = identity_line_of(&unloaded_snapshot, &theme, usize::MAX, 27).to_string();
+    let exact_fit = identity_line_of(&hibernating_snapshot, &theme, usize::MAX, 27).to_string();
     assert!(
         exact_fit.contains(&format!("○ claude-docsmith {UNICODE_SNOWFLAKE} $1.20")),
         "{exact_fit}"
     );
 
-    // Monotonicity walk down from widest width one column at a time.
     let mut seen_absent = false;
     for width in (24..=70).rev() {
-        let text = identity_line_of(&unloaded_snapshot, &theme, usize::MAX, width).to_string();
+        let text = identity_line_of(&hibernating_snapshot, &theme, usize::MAX, width).to_string();
         assert_eq!(text_width(&text), width);
         let has_badge = text.contains(UNICODE_SNOWFLAKE);
         if seen_absent {
@@ -290,7 +286,7 @@ fn unloaded_badge_kept_at_28_columns_and_drops_before_shortening_handle() {
 }
 
 #[test]
-fn unloaded_badge_keeps_cells_ahead_of_capabilities_and_yields_to_message_marks() {
+fn hibernating_badge_keeps_cells_ahead_of_capabilities_and_yields_to_message_marks() {
     let theme = Theme::fixed(false);
 
     // Capabilities (model, bolt, tier mark, effort, context size) yield before the badge.
@@ -331,8 +327,6 @@ fn unloaded_badge_keeps_cells_ahead_of_capabilities_and_yields_to_message_marks(
     }
     assert!(seen_badge_present);
 
-    // Compact card without description line: message marks live on the identity line
-    // and keep their cells ahead of the unloaded badge, monotonically across L0->L1.
     let mut compact_agent = agent(
         "compact",
         "claude",
@@ -352,7 +346,7 @@ fn unloaded_badge_keeps_cells_ahead_of_capabilities_and_yields_to_message_marks(
         }),
         ..Default::default()
     });
-    compact_agent.hibernation = Some(unloaded_hibernation());
+    compact_agent.hibernation = Some(hibernating_state());
 
     let mut compact = snapshot_with(vec![compact_agent]);
     compact.theme.display.card_density = CardDensityMode::Compact;
@@ -377,7 +371,7 @@ fn unloaded_badge_keeps_cells_ahead_of_capabilities_and_yields_to_message_marks(
         .due_messages = 3;
 
     let mut plain_compact = compact.clone();
-    set_unloaded_flag(&mut plain_compact, false);
+    set_hibernating_flag(&mut plain_compact, false);
 
     // left_base = 20 ("○ a-long-full-handle"), cost = "$1.27" (trailing 6),
     // full_marks = "✎ ↧ 3" (5, +1 gap => min_right = 12).
@@ -419,7 +413,7 @@ fn unloaded_badge_keeps_cells_ahead_of_capabilities_and_yields_to_message_marks(
 }
 
 #[test]
-fn unloaded_badge_closing_stale_densities_nerd_font_override_and_no_color() {
+fn hibernating_badge_closing_stale_densities_nerd_font_override_and_no_color() {
     // 1. Closing card turns the badge muted without moving lines.
     let snapshot = snapshot_with(vec![perf_agent(true)]);
     let theme = Theme::fixed(false);
@@ -603,7 +597,6 @@ fn unloaded_badge_closing_stale_densities_nerd_font_override_and_no_color() {
     }
     assert!(prev.3, "stale badge eventually appears at wide widths");
 
-    // 8. Cockpit make-up buckets and status glyph are untouched for an unloaded agent.
     let screen = snapshot_to_screen(&snapshot, 56, 15);
     assert!(screen.lines().nth(5).unwrap().contains("○ 1"), "{screen}");
     assert!(

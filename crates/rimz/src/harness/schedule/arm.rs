@@ -267,7 +267,7 @@ pub fn retire_session(
 }
 
 /// Release what belonged to a session a swap replaced, leaving its agent's
-/// waits armed: thaw its hibernation and withdraw its pane's idle stop, and,
+/// waits armed: withdraw its hibernation and its pane's idle stop, and,
 /// when `conversation_over` (a fresh restart or molt), retire the
 /// conversation's raised attention. A resumed restart continues the
 /// conversation, so its raised attention stays.
@@ -291,7 +291,7 @@ fn release_replaced_session_in(
     session: &crate::ids::AgentSessionId,
     conversation_over: bool,
 ) -> Result<(), String> {
-    thaw_session(paths, kind, session);
+    withdraw_hibernating_session(paths, kind, session);
     release_session(paths, runtime, kind, session, conversation_over)
 }
 
@@ -302,7 +302,7 @@ fn retire_session_in(
     kind: &crate::ids::AgentKind,
     session: &crate::ids::AgentSessionId,
 ) -> Result<usize, RetireFailure> {
-    thaw_session(paths, kind, session);
+    withdraw_hibernating_session(paths, kind, session);
     let retired = super::instances::retire_session(paths, kind, session)
         .map_err(RetireFailure::before_removal)?;
     let mut dropped = 0;
@@ -333,7 +333,7 @@ fn retire_session_in(
     Ok(dropped)
 }
 
-fn thaw_session(
+fn withdraw_hibernating_session(
     paths: &crate::disk::paths::StatePaths,
     kind: &crate::ids::AgentKind,
     session: &crate::ids::AgentSessionId,
@@ -346,8 +346,10 @@ fn thaw_session(
         .into_iter()
         .filter(|entry| &entry.kind == kind && &entry.agent_id == session)
     {
-        if let Err(error) = crate::harness::hibernate::thaw_pane_in(paths, &entry.pane_id) {
-            tracing::warn!(%error, "retire: thawing hibernating session");
+        if let Err(error) =
+            crate::harness::hibernate::withdraw_pane_for_close_in(paths, &entry.pane_id)
+        {
+            tracing::warn!(%error, "retire: withdrawing hibernating session");
         }
     }
 }

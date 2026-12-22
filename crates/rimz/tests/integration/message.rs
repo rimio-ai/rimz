@@ -84,7 +84,7 @@ fn running_deepseek_launch_delivers_messages_to_its_pane() {
             ..Default::default()
         },
         rimz_capabilities: None,
-        unload_wake: None,
+        hibernate_wake: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
     };
@@ -4890,13 +4890,10 @@ fn fill_prompt_unqueued_failure_exits_one_and_wake_failure_warns_and_exits_zero(
             kind: AgentKind::new_unchecked("claude"),
             agent_id: AgentSessionId::from("coder-hib"),
             pane_id: hib_pane.clone(),
-            scope: std::path::PathBuf::new(),
-            provider_pid: 0,
-            frozen_at: jiff::Timestamp::now(),
+            since: jiff::Timestamp::now(),
             reclaimed_bytes: 0,
             wake_error: None,
-            stage: rimz::store::hibernate::Stage::Unloaded,
-            unloaded_at: Some(jiff::Timestamp::now()),
+            stage: rimz::store::hibernate::Stage::Hibernating,
             wrapper_pid: Some(env.agent_owner_pid()),
             wrapper_start: rimz::proc::process_start_token(env.agent_owner_pid()),
         },
@@ -11367,7 +11364,7 @@ fn assert_parent_follow_up_case(
         reminder_section: None,
         identity: ExecIdentity::default(),
         rimz_capabilities: None,
-        unload_wake: None,
+        hibernate_wake: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
     };

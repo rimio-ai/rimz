@@ -2455,7 +2455,7 @@ fn recovery_and_resume_label_lists_dedupe_in_plan_order() {
             RecoveryMaterializer::BestEffort {
                 store: None,
                 workspace_id: &WORKSPACE,
-                hold_unloaded: None,
+                hibernate_hold: None,
             },
         )
         .expect("materialize flat tabs");

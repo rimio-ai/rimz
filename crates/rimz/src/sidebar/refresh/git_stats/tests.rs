@@ -808,10 +808,9 @@ fn hibernated_paths_require_every_row_sharing_the_place_and_ignore_conditions() 
     let now = Timestamp::now();
     let mut held = root_agent("claude", "held", None);
     held.hibernation = Some(crate::agents::state::Hibernation {
-        frozen_at: now,
+        since: now,
         reclaimed_bytes: 0,
         wake_error: None,
-        unloaded_at: None,
     });
     let mut ended = root_agent("claude", "ended", None);
     ended.ended_at = Some(now);
@@ -848,9 +847,9 @@ fn hibernated_paths_require_every_row_sharing_the_place_and_ignore_conditions() 
             "other={other} is_agent={is_agent} demanded={demanded}"
         );
     }
-    let mut thawed = snapshot.clone();
-    std::sync::Arc::make_mut(&mut thawed.agents)[0].hibernation = None;
-    assert!(hibernated_worktree_paths(&thawed, &BTreeSet::new()).is_empty());
+    let mut woken = snapshot.clone();
+    std::sync::Arc::make_mut(&mut woken.agents)[0].hibernation = None;
+    assert!(hibernated_worktree_paths(&woken, &BTreeSet::new()).is_empty());
     let ended = &mut std::sync::Arc::make_mut(&mut snapshot.agents)[0];
     ended.ended_at = Some(now);
     assert!(
@@ -860,10 +859,10 @@ fn hibernated_paths_require_every_row_sharing_the_place_and_ignore_conditions() 
 }
 
 #[test]
-fn thaw_force_accepts_only_peer_stamps_after_both_baselines() {
+fn wake_force_accepts_only_peer_stamps_after_both_baselines() {
     let path = "/wt".to_owned();
     let needed = [path.clone()];
-    let thawed = BTreeMap::from([(path.clone(), (1_000, 1_000))]);
+    let woken = BTreeMap::from([(path.clone(), (1_000, 1_000))]);
     let none = BTreeSet::new();
     let mut observations = Vec::new();
     for (local, commit) in [
@@ -891,7 +890,7 @@ fn thaw_force_accepts_only_peer_stamps_after_both_baselines() {
                 &none,
                 &BTreeMap::new(),
                 &none,
-                &thawed,
+                &woken,
                 1_001,
             )
             .is_empty(),
@@ -3259,12 +3258,12 @@ fn host_pass_refreshes_a_capped_oldest_first_share_and_one_shot_all() {
 }
 
 #[test]
-fn thawed_paths_are_due_and_priority_beyond_the_host_cap() {
+fn woken_paths_are_due_and_priority_beyond_the_host_cap() {
     let total = 2 * MAX_HOST_PASS_ENTRIES + 3;
     let (root, needed, mut cache) = backlog_fixture(total);
     let (_runtime_dir, runtime) = runtime_for(root.path());
-    let thawed: BTreeSet<_> = needed[MAX_HOST_PASS_ENTRIES..].iter().cloned().collect();
-    for path in &thawed {
+    let woken: BTreeSet<_> = needed[MAX_HOST_PASS_ENTRIES..].iter().cloned().collect();
+    for path in &woken {
         let entry = cache.entries.get_mut(path).unwrap();
         entry.refreshed_at_ms = BACKLOG_NOW_MS - 1;
         entry.commit_refreshed_at_ms = Some(BACKLOG_NOW_MS - 1);
@@ -3272,7 +3271,7 @@ fn thawed_paths_are_due_and_priority_beyond_the_host_cap() {
     atomic::write_temp_then_rename_cache(&runtime.diff_stats_path(), &cache).unwrap();
     let none = BTreeSet::new();
     let mut state = GitRefreshState {
-        hibernated: thawed.clone(),
+        hibernated: woken.clone(),
         ..Default::default()
     };
     let result = refresh_diff_stats(
@@ -3289,21 +3288,21 @@ fn thawed_paths_are_due_and_priority_beyond_the_host_cap() {
     );
     assert_eq!(
         refreshed_paths(&result),
-        thawed.iter().map(String::as_str).collect::<Vec<_>>(),
-        "every thawed path refreshes before the older backlog, even beyond eight"
+        woken.iter().map(String::as_str).collect::<Vec<_>>(),
+        "every woken path refreshes before the older backlog, even beyond eight"
     );
     assert!(state.hibernated.is_empty());
 }
 
 #[test]
-fn host_pass_always_takes_every_due_focused_and_thawed_entry() {
+fn host_pass_always_takes_every_due_focused_and_woken_entry() {
     let total = MAX_HOST_PASS_ENTRIES + 4;
     let (root, needed, cache) = backlog_fixture(total);
     let (_runtime_dir, runtime) = runtime_for(root.path());
     atomic::write_temp_then_rename_cache(&runtime.diff_stats_path(), &cache).unwrap();
     // The two newest entries are the last the age order would reach.
     let focused = BTreeSet::from([needed[total - 1].clone()]);
-    let thawed = BTreeSet::from([needed[total - 2].clone()]);
+    let woken = BTreeSet::from([needed[total - 2].clone()]);
     let hot = hot_paths(needed.clone());
     let pass = refresh_diff_stats(
         &runtime.diff_stats_path(),
@@ -3316,7 +3315,7 @@ fn host_pass_always_takes_every_due_focused_and_thawed_entry() {
         RefreshPass::Host,
         0,
         &mut GitRefreshState {
-            hibernated: thawed,
+            hibernated: woken,
             ..Default::default()
         },
     );
@@ -4692,7 +4691,7 @@ fn timed_out_git_status_publishes_no_verdict_and_reprobes_next_due_pass() {
 }
 
 #[test]
-fn memory_stamps_preserve_oldest_due_ordering_thaw_baseline_and_retirement() {
+fn memory_stamps_preserve_oldest_due_ordering_wake_baseline_and_retirement() {
     let a = "/wt-a".to_owned();
     let b = "/wt-b".to_owned();
     let retired = "/wt-retired".to_owned();
@@ -4757,7 +4756,7 @@ fn memory_stamps_preserve_oldest_due_ordering_thaw_baseline_and_retirement() {
     .collect();
     assert_eq!(ordered, vec![b.clone()]);
 
-    let thawed = BTreeMap::from([(a.clone(), (500, 500))]);
+    let woken = BTreeMap::from([(a.clone(), (500, 500))]);
     assert!(
         !stale_paths(
             &cache,
@@ -4766,11 +4765,11 @@ fn memory_stamps_preserve_oldest_due_ordering_thaw_baseline_and_retirement() {
             &BTreeSet::new(),
             &BTreeMap::new(),
             &BTreeSet::new(),
-            &thawed,
+            &woken,
             501,
         )
         .is_empty(),
-        "thawed root with memory stamp equal to baseline stays due"
+        "woken root with memory stamp equal to baseline stays due"
     );
 
     let pruned = prune_retired(
@@ -4844,8 +4843,8 @@ fn host_pass_spawn_budget_accounts_for_prior_step_spawns_and_keeps_priority_root
     let wt_parent = tempfile::tempdir().unwrap();
     let mut paths = Vec::new();
     for index in 0..4 {
-        let name = format!("thaw-{index}");
-        let branch = format!("thaw-{index}");
+        let name = format!("wake-{index}");
+        let branch = format!("wake-{index}");
         let wt = wt_parent.path().join(&name);
         assert!(repo.git(&[
             "worktree",

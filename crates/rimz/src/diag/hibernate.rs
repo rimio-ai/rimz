@@ -8,11 +8,11 @@ const HIBERNATE_LOG_NAME: &str = "hibernate.log.jsonl";
 #[derive(serde::Serialize)]
 #[serde(tag = "event", rename = "wake")]
 pub(crate) struct WakeEvent<'a> {
-    pub(crate) frozen_at: jiff::Timestamp,
+    pub(crate) since: jiff::Timestamp,
     pub(crate) reclaimed_bytes: u64,
     pub(crate) trigger: &'a str,
-    pub(crate) thaw_ms: u64,
-    pub(crate) focus_to_thaw_ms: Option<u64>,
+    pub(crate) wake_ms: u64,
+    pub(crate) focus_to_wake_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) dwell: Option<&'a str>,
     pub(crate) error: Option<&'a str>,

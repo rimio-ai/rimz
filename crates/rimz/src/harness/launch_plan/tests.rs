@@ -1081,7 +1081,7 @@ fn antigravity_routine_rules() -> Vec<String> {
 fn request(kind: &str, action: ExecAction) -> ExecRequest {
     ExecRequest {
         result_file: None,
-        unload_wake: None,
+        hibernate_wake: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
         isolation_default: None,

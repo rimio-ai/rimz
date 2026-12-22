@@ -525,25 +525,23 @@ fn close_of_a_plain_card_closes_on_the_card_read_alone() {
     );
 }
 
-/// A stop that thawed the card's pane closes on the card's own read without reading again.
+/// A stop that withdrew the card's hibernating pane closes on the card's own read without reading
+/// again.
 #[test]
-fn close_of_a_thawed_card_closes_on_the_card_read_alone() {
+fn close_of_a_hibernating_card_closes_on_the_card_read_alone() {
     let env = Env::new();
     env.record(&env.project_root);
-    seed(&env, "unloaded", |_| {});
+    seed(&env, "hibernating", |_| {});
     rimz::store::hibernate::record(
         env.store().paths(),
         rimz::store::hibernate::Entry {
             kind: AgentKind::new_unchecked("claude"),
-            agent_id: "unloaded".into(),
+            agent_id: "hibernating".into(),
             pane_id: PaneId::from_parts(MuxName::Zellij, "terminal_7"),
-            scope: PathBuf::new(),
-            provider_pid: 0,
-            frozen_at: jiff::Timestamp::now(),
+            since: jiff::Timestamp::now(),
             reclaimed_bytes: 0,
             wake_error: None,
-            stage: rimz::store::hibernate::Stage::Unloaded,
-            unloaded_at: Some(jiff::Timestamp::now()),
+            stage: rimz::store::hibernate::Stage::Hibernating,
             wrapper_pid: None,
             wrapper_start: None,
         },
@@ -553,7 +551,7 @@ fn close_of_a_thawed_card_closes_on_the_card_read_alone() {
     assert_exit(&output, 0);
     assert!(
         rimz::store::hibernate::read(env.store().paths()).is_empty(),
-        "the pane was not thawed"
+        "the hibernating pane entry was not withdrawn"
     );
     assert!(!closes(&env).is_empty());
     assert_eq!(

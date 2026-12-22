@@ -2,7 +2,7 @@ use super::*;
 use std::time::{Duration, Instant};
 
 #[test]
-fn held_sidecars_keep_values_without_stats_until_the_boundary_or_thaw() {
+fn held_sidecars_keep_values_without_stats_until_the_boundary_or_wake() {
     let (_dir, runtime, _) = runtime();
     let at = Timestamp::from_second(100).unwrap();
     let mut agents: Vec<_> = ["held", "live"]
@@ -10,10 +10,9 @@ fn held_sidecars_keep_values_without_stats_until_the_boundary_or_thaw() {
         .map(|id| crate::testkit::agent_state("claude", id, at))
         .collect();
     agents[0].hibernation = Some(crate::agents::state::Hibernation {
-        frozen_at: at,
+        since: at,
         reclaimed_bytes: 0,
         wake_error: None,
-        unloaded_at: None,
     });
     let base = SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), agents, at);
     for id in ["held", "live"] {

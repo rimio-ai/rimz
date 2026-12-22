@@ -686,7 +686,7 @@ fn refresh_diff_stats(
 ) -> Arc<DiffStatsCache> {
     state.retain_needed(needed, now_ms);
     let cache = read_diff_stats_cache(cache_path);
-    let thawed: BTreeMap<_, _> = state
+    let woken: BTreeMap<_, _> = state
         .hibernated
         .difference(hibernated)
         .filter(|path| needed.contains(path))
@@ -705,7 +705,7 @@ fn refresh_diff_stats(
     // never spin-produces what the winner correctly skipped.
     let stale = |cache: &DiffStatsCache, stamps: &HashMap<String, RefreshStamps>| {
         stale_paths(
-            cache, stamps, needed, focused, hot, hibernated, &thawed, now_ms,
+            cache, stamps, needed, focused, hot, hibernated, &woken, now_ms,
         )
     };
 
@@ -724,7 +724,7 @@ fn refresh_diff_stats(
             cache,
             stamps,
             focused,
-            &thawed,
+            &woken,
             entry_limit(pass),
             spawn_budget,
         )
@@ -876,7 +876,7 @@ fn prune_retired(
 /// fact groups are due, in `needed` order.
 #[allow(
     clippy::too_many_arguments,
-    reason = "freshness verdicts combine disk entries, memory stamps, tiers, and thaw baselines"
+    reason = "freshness verdicts combine disk entries, memory stamps, tiers, and wake baselines"
 )]
 fn stale_paths(
     cache: &DiffStatsCache,
@@ -885,7 +885,7 @@ fn stale_paths(
     focused: &BTreeSet<String>,
     hot: &BTreeMap<String, HotWorktree>,
     hibernated: &BTreeSet<String>,
-    thawed: &BTreeMap<String, (u64, u64)>,
+    woken: &BTreeMap<String, (u64, u64)>,
     now_ms: u64,
 ) -> Vec<(String, DueFacts)> {
     needed
@@ -896,9 +896,7 @@ fn stale_paths(
                 return Some((path.clone(), DueFacts::all()));
             };
             let effective = effective_stamps(entry, stamps, path);
-            // A peer must advance both stamps beyond our first read. Equal
-            // millisecond stamps do not prove that it observed the thaw.
-            if thawed.get(path).is_some_and(|(local, commit)| {
+            if woken.get(path).is_some_and(|(local, commit)| {
                 effective.local <= *local || effective.commit.unwrap_or(0) <= *commit
             }) {
                 return Some((path.clone(), DueFacts::all()));
@@ -927,7 +925,7 @@ fn stale_paths(
 }
 
 /// The due entries this pass refreshes, in refresh order: focused paths, then
-/// thawed ones (each in `needed` order), then oldest due first (a missing entry
+/// woken ones (each in `needed` order), then oldest due first (a missing entry
 /// or stamp reads 0), ties in `needed` order. Entry and spawn-estimate limits
 /// keep every priority entry and fill from the rest while both fit.
 fn select_for_pass(
@@ -935,14 +933,13 @@ fn select_for_pass(
     cache: &DiffStatsCache,
     stamps: &HashMap<String, RefreshStamps>,
     focused: &BTreeSet<String>,
-    thawed: &BTreeMap<String, (u64, u64)>,
+    woken: &BTreeMap<String, (u64, u64)>,
     limit: Option<usize>,
     spawn_budget: Option<u64>,
 ) -> Vec<(String, DueFacts)> {
     let (mut priority, mut rest): (Vec<_>, Vec<_>) = due
         .into_iter()
-        .partition(|(path, _)| focused.contains(path) || thawed.contains_key(path));
-    // Stable sorting keeps `needed` order within focused and thawed tiers.
+        .partition(|(path, _)| focused.contains(path) || woken.contains_key(path));
     priority.sort_by_key(|(path, _)| !focused.contains(path));
     rest.sort_by_key(|(path, _)| oldest_due_stamp(cache.entries.get(path.as_str()), stamps, path));
     let mut spent: u64 = priority
@@ -1093,7 +1090,7 @@ const MAX_PARALLEL_GIT: usize = 8;
 
 /// Most due worktrees one host pass refreshes, one wave of the worker pool;
 /// `select_for_pass` also caps non-priority picks by estimated spawns against
-/// `TICK_SPAWN_BUDGET`. Viewed and just-thawed worktrees count against both
+/// `TICK_SPAWN_BUDGET`. Viewed and just-woken worktrees count against both
 /// limits but are always selected, first.
 const MAX_HOST_PASS_ENTRIES: usize = 8;
 
