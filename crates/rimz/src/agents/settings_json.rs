@@ -40,23 +40,16 @@ pub(super) fn parse_json_object(
 /// Reads the object at `path`, after one leading UTF-8 byte order mark; a rewrite through
 /// `render_json` writes none.
 pub(super) fn read_json_object(agent: &'static str, path: &Path) -> Result<Map<String, Value>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => parse_json_object(agent, path, &text),
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
-        Err(source) => Err(AgentErr::InstallIo {
-            agent,
-            path: path.to_path_buf(),
-            source,
-        }),
+    match super::locate::read_optional_file(agent, path)? {
+        Some(text) => parse_json_object(agent, path, &text),
+        None => Ok(Map::new()),
     }
 }
 
 pub(super) fn render_json(agent: &'static str, root: &Map<String, Value>) -> Result<String> {
-    let text = serde_json::to_string_pretty(&Value::Object(root.clone())).map_err(|source| {
-        AgentErr::InstallSerialize {
-            agent,
-            source: Box::new(source),
-        }
+    let text = serde_json::to_string_pretty(root).map_err(|source| AgentErr::InstallSerialize {
+        agent,
+        source: Box::new(source),
     })?;
     Ok(format!("{text}\n"))
 }

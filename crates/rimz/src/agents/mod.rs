@@ -59,7 +59,7 @@ pub mod runtime_control;
 #[cfg(test)]
 pub(crate) mod samples;
 pub mod session;
-pub(crate) mod settings_json;
+mod settings_json;
 pub mod skill_links;
 pub mod spending;
 pub mod state;
