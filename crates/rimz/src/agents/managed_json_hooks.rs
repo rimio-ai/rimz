@@ -159,20 +159,15 @@ impl ManagedJsonHookSpec {
         let Ok(root) = self.read_json(path) else {
             return false;
         };
-        let owned = self.owned_hooks(&root);
-        let has_owned = !owned.is_empty()
-            || self
-                .status_line
+        if !self.has_owned(&root) {
+            return env_paths
                 .iter()
-                .chain(self.retired_status_lines)
-                .any(|spec| managed_statusline::is_managed(&root, spec));
-        if !has_owned {
-            return false;
+                .any(|entry| !entry.wanted && entry.is_listed(&root));
         }
         let Ok((candidate, _)) = self.candidate_from(root.clone(), env_paths) else {
             return false;
         };
-        owned != self.owned_hooks(&candidate)
+        self.owned_hooks(&root) != self.owned_hooks(&candidate)
             || self
                 .status_line
                 .iter()
@@ -535,6 +530,20 @@ mod tests {
                 .unwrap();
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
             assert!(report.files[0].existed && report.removed_events.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_leftover_env_entry_is_outdated_only_while_unwanted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let spec = spec(SyncEncoding::None);
+        std::fs::write(&path, r#"{"env":{"PLUGIN_DIRS":"/mine:/rimz/mod"}}"#).unwrap();
+        for wanted in [false, true] {
+            let entry = ManagedEnvPath { wanted, ..MOD_DIR };
+            assert!(spec.managed_artifacts_at(&path, &[entry]));
+            let entry = ManagedEnvPath { wanted, ..MOD_DIR };
+            assert_eq!(spec.outdated_at(&path, &[entry]), !wanted, "{wanted}");
         }
     }
 
