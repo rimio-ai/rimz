@@ -718,17 +718,16 @@ fn host_skills_merge_settings_once_and_use_directory_names() {
     let odd = root.path().join("odd name");
     std::fs::create_dir(&odd).unwrap();
     std::fs::write(odd.join("SKILL.md"), "skill").unwrap();
-    let (plan, _) = CLAUDE_DESCRIPTOR
-        .host_skills
-        .apply(
-            (Some(&[]), &[], None),
-            Some(root.path()),
-            None,
-            None,
-            (root.path(), root.path()),
-            &mut Vec::new(),
-        )
-        .unwrap();
+    let (plan, _) = crate::agents::skills::HostSkills::apply(
+        crate::agents::find_definition("claude").unwrap(),
+        (Some(&[]), &[], None),
+        Some(root.path()),
+        None,
+        None,
+        (root.path(), root.path()),
+        &mut Vec::new(),
+    )
+    .unwrap();
     let Some(crate::agents::skills::HostSkillPlan::Applied { unlisted, .. }) = plan else {
         panic!("missing host skill plan")
     };

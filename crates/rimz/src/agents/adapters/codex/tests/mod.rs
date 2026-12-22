@@ -145,7 +145,8 @@ fn host_skills_refuse_conflicting_provider_keys() {
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("SKILL.md"), "---\nname: shared-name\n---\n").unwrap();
     }
-    let result = CODEX_DESCRIPTOR.host_skills.apply(
+    let result = crate::agents::skills::HostSkills::apply(
+        crate::agents::find_definition("codex").unwrap(),
         (Some(&["listed".parse().unwrap()]), &[], None),
         Some(root.path()),
         None,

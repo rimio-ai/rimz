@@ -86,15 +86,7 @@ impl ProjectTier {
     }
 
     pub(crate) fn user_only(&self, name: &SkillName, skill: &Path) -> Option<SkillErr> {
-        let marked = is_user_only(skill, self.manual, |path| std::fs::read_to_string(path));
-        matches!(marked, Ok(true)).then(|| SkillErr::UserOnly {
-            name: name.clone(),
-            kind: self.kind.clone(),
-            path: skill.join(match self.manual {
-                crate::agents::ManualSkill::OpenAiPolicy => "agents/openai.yaml",
-                _ => "SKILL.md",
-            }),
-        })
+        user_only(&self.kind, self.manual, name, skill)
     }
 
     fn holds_unread(&self, name: &SkillName) -> bool {
@@ -765,6 +757,23 @@ pub(crate) fn launch_callable(
     }
 }
 
+fn user_only(
+    kind: &str,
+    manual: crate::agents::ManualSkill,
+    name: &SkillName,
+    skill: &Path,
+) -> Option<SkillErr> {
+    let marked = is_user_only(skill, manual, |path| std::fs::read_to_string(path));
+    matches!(marked, Ok(true)).then(|| SkillErr::UserOnly {
+        name: name.clone(),
+        kind: kind.to_owned(),
+        path: skill.join(match manual {
+            crate::agents::ManualSkill::OpenAiPolicy => "agents/openai.yaml",
+            _ => "SKILL.md",
+        }),
+    })
+}
+
 #[derive(Debug)]
 pub(crate) enum SkillMarkerErr {
     Unreadable { path: PathBuf, message: String },
@@ -941,7 +950,7 @@ pub(crate) fn is_model_callable_on_disk(
 
 impl HostSkills {
     pub(crate) fn apply(
-        self,
+        adapter: &crate::agents::AgentDefinition,
         (listed, withheld, grant): (
             Option<&[SkillName]>,
             &[&str],
@@ -953,7 +962,8 @@ impl HostSkills {
         paths: (&Path, &Path),
         args: &mut Vec<String>,
     ) -> Result<(Option<HostSkillPlan>, Option<LaunchSettingsArtifact>), LaunchSettingsErr> {
-        let switch = matches!(self, Self::Switch { .. });
+        let host_skills = adapter.spec().host_skills;
+        let switch = matches!(host_skills, Self::Switch { .. });
         let tier_listed = |name: &str| {
             listed.into_iter().flatten().any(|listed| {
                 listed.as_str() == name
@@ -976,9 +986,15 @@ impl HostSkills {
         };
         for name in listed.into_iter().flatten() {
             if let Some(found) = inventory.skills.get(name.as_str()) {
-                if let Some(refusal) = project
-                    .filter(|_| switch)
-                    .and_then(|project| project.user_only(name, &found.path))
+                let settled = project.is_some() || found.path.parent() == root;
+                if switch
+                    && settled
+                    && let Some(refusal) = user_only(
+                        adapter.spec().kind,
+                        adapter.manual_skill(),
+                        name,
+                        &found.path,
+                    )
                 {
                     return Err(refusal.into());
                 }
@@ -1007,7 +1023,7 @@ impl HostSkills {
             effect,
             key,
             render,
-        } = self
+        } = host_skills
         else {
             return Ok((Some(HostSkillPlan::Unenforced), None));
         };

@@ -1766,7 +1766,8 @@ fn compile_agent_process_in(
         let artifact_dir = runtime.prompt_dir();
         let mut args = action.extra_args().to_vec();
         match project().map_err(Into::into).and_then(|project| {
-            adapter.spec().host_skills.apply(
+            crate::agents::skills::HostSkills::apply(
+                adapter,
                 (listed.as_deref(), &withheld, grant),
                 skill_home.as_deref(),
                 project.as_ref(),
