@@ -3691,7 +3691,7 @@ impl AgentState {
 
     /// Displayed status, phase, label, silence verdict, and rest stamps of a child
     /// nested under a parent card. Both `store::snapshot::view`'s `project_sub_agent`
-    /// and [`Self::child_activity_lift`] call this single rule so the nested line and
+    /// and direct-child activity lift call this single rule so the nested line and
     /// a delegating parent's silence lift never drift.
     pub(crate) fn nested_child_verdict(
         &self,
@@ -3800,28 +3800,6 @@ impl AgentState {
         }
     }
 
-    /// Direct-child activity lift over the rollup, mirroring the sidebar row's
-    /// live-child and child-activity folds for a launched agent that may have no
-    /// row of its own.
-    fn child_activity_lift(
-        &self,
-        agents: &[AgentState],
-        demotion: &super::ParkDemotion,
-        now: Timestamp,
-        stalled_after_secs: u32,
-        no_request_after_secs: u32,
-    ) -> ChildActivityLift {
-        let mut visiting = vec![(&self.kind, &self.agent_id)];
-        self.child_activity_lift_inner(
-            agents,
-            demotion,
-            now,
-            stalled_after_secs,
-            no_request_after_secs,
-            &mut visiting,
-        )
-    }
-
     fn child_activity_lift_inner<'a>(
         &'a self,
         agents: &'a [AgentState],
@@ -3906,7 +3884,7 @@ impl AgentState {
     /// status and displayed errors exclude sleep, pause, and errors. Silence runs from
     /// [`Self::quiet_since`], so an open-turn request record or a hookless wait release restarts
     /// the silence window. A mid-turn launched child also lifts activity from its own unended
-    /// children ([`Self::child_activity_lift`]), and a mid-turn child whose login window is spent
+    /// children, and a mid-turn child whose login window is spent
     /// reads [`ChildSilence::Paused`] rather than stalled.
     pub(crate) fn silent_child_for(
         &self,
@@ -3962,35 +3940,24 @@ impl AgentState {
             return None;
         }
         if cause == ChildStall::MidTurn && self.is_launched_child() {
-            let lift = if visiting.is_empty() {
-                self.child_activity_lift(
-                    agents,
-                    demotion,
-                    now,
-                    stalled_after_secs,
-                    no_request_after_secs,
-                )
+            let key = (&self.kind, &self.agent_id);
+            let pushed = if visiting.contains(&key) {
+                false
             } else {
-                let key = (&self.kind, &self.agent_id);
-                let pushed = if visiting.contains(&key) {
-                    false
-                } else {
-                    visiting.push(key);
-                    true
-                };
-                let lift = self.child_activity_lift_inner(
-                    agents,
-                    demotion,
-                    now,
-                    stalled_after_secs,
-                    no_request_after_secs,
-                    visiting,
-                );
-                if pushed {
-                    visiting.pop();
-                }
-                lift
+                visiting.push(key);
+                true
             };
+            let lift = self.child_activity_lift_inner(
+                agents,
+                demotion,
+                now,
+                stalled_after_secs,
+                no_request_after_secs,
+                visiting,
+            );
+            if pushed {
+                visiting.pop();
+            }
             if lift.has_live_child || lift.has_waiting_child {
                 return None;
             }
@@ -4224,8 +4191,7 @@ pub(crate) fn select_activity_description<'a>(
 }
 
 /// Displayed verdict of a child nested under a parent card, shared between
-/// subagent projection (`project_sub_agent`) and direct-child activity lift
-/// (`AgentState::child_activity_lift`).
+/// subagent projection (`project_sub_agent`) and direct-child activity lift.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NestedChildVerdict {
     pub(crate) status: AgentStatus,
