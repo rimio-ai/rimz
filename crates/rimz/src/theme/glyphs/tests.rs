@@ -2,8 +2,8 @@ use super::*;
 use crate::config::{ThemeGlyphsConfig, ThemeStyle};
 
 #[test]
-fn unloaded_badge_has_configurable_presets() {
-    let role = GlyphRole::from_namespaced("card", "unloaded");
+fn hibernating_badge_has_configurable_presets() {
+    let role = GlyphRole::from_namespaced("card", "hibernating");
     let mut readings = Vec::new();
     for set in ["unicode", "nerd_font"] {
         let mut theme = ThemeConfig {
@@ -12,7 +12,7 @@ fn unloaded_badge_has_configurable_presets() {
         };
         readings.push(role.map(|role| GlyphSet::resolve(&theme).glyph(role).to_owned()));
         theme.glyphs =
-            toml::from_str(&format!("set = '{set}'\n[{set}.card]\nunloaded = 'U'")).unwrap();
+            toml::from_str(&format!("set = '{set}'\n[{set}.card]\nhibernating = 'U'")).unwrap();
         readings.push(role.map(|role| GlyphSet::resolve(&theme).glyph(role).to_owned()));
     }
     assert_eq!(

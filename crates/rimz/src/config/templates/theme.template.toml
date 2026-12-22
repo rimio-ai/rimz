@@ -260,7 +260,7 @@
 ## fast = "ϟ"
 ## message_queued = "↧"
 ## typing = "✎"
-## unloaded = "❄︎"
+## hibernating = "❄︎"
 
 [theme.glyphs.unicode.process]
 ## cpu = "C"
@@ -414,7 +414,7 @@
 ## fast = ""
 ## message_queued = "󱃚"
 ## typing = "󰏫"
-## unloaded = ""
+## hibernating = ""
 
 [theme.glyphs.nerd_font.process]
 ## cpu = ""

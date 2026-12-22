@@ -555,6 +555,13 @@ fn retired_key_fix(key: &str, in_named_file: bool) -> Option<String> {
                 .to_owned(),
         );
     }
+    if let Some(set) = match key {
+        "theme.glyphs.unicode.card.unloaded" => Some("unicode"),
+        "theme.glyphs.nerd_font.card.unloaded" => Some("nerd_font"),
+        _ => None,
+    } {
+        return Some(format!("use `theme.glyphs.{set}.card.hibernating` instead"));
+    }
     if matches!(key, "throttle.check" | "throttle.check-timeout") {
         let target = if in_named_file {
             "this file"

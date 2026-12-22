@@ -171,7 +171,7 @@ fn attach_hibernating_badge_and_marks(
         } else {
             trailing_width
         };
-        let glyph = row_ctx.theme.glyph(GlyphRole::CardUnloaded);
+        let glyph = row_ctx.theme.glyph(GlyphRole::CardHibernating);
         let badge_width = 1 + text_width(glyph);
         if spans_width(left) + badge_width + min_right <= width {
             left.push(Span::raw(" "));
@@ -179,7 +179,7 @@ fn attach_hibernating_badge_and_marks(
                 glyph.to_owned(),
                 row_ctx
                     .theme
-                    .styled(Component::CardUnloaded, Modifier::empty()),
+                    .styled(Component::CardHibernating, Modifier::empty()),
             ));
         } else {
             admits_tail = false;

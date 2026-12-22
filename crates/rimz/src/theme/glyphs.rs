@@ -112,7 +112,7 @@ const GLYPH_CATALOG: &[GlyphCatalogRow] = &[
     glyph!(CardFast, "ϟ", Some("\u{f0e7}")),
     glyph!(CardMessageQueued, "↧", Some("\u{f10da}")),
     glyph!(CardTyping, "✎", Some("\u{f03eb}")),
-    glyph!(CardUnloaded, "❄\u{FE0E}", Some("\u{f2dc}")),
+    glyph!(CardHibernating, "❄\u{FE0E}", Some("\u{f2dc}")),
     glyph!(ProcessCpu, "C", Some("\u{ef8f}")),
     glyph!(ProcessMem, "M", Some("\u{efc5}")),
     glyph!(ProcessIo, "⇅", Some("\u{f09f}")),

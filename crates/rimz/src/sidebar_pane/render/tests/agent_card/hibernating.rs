@@ -518,7 +518,7 @@ fn hibernating_badge_closing_stale_densities_nerd_font_override_and_no_color() {
         .as_agent_mut()
         .unwrap()
         .handle = Some("claude-docsmith".to_owned());
-    wide.theme = toml::from_str("[glyphs.unicode.card]\nunloaded = '++'").unwrap();
+    wide.theme = toml::from_str("[glyphs.unicode.card]\nhibernating = '++'").unwrap();
     let wide_theme = Theme::fixed_for_theme(false, &wide.theme);
     // left_base = 17, cost = "$3.12" (trailing 6), 2-cell badge = " ++" (3): needs 26 content cols
     // (28 pane cols).

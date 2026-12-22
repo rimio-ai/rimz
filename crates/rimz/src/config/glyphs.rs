@@ -146,7 +146,7 @@ glyph_roles! {
         CardFast => "fast",
         CardMessageQueued => "message_queued",
         CardTyping => "typing",
-        CardUnloaded => "unloaded",
+        CardHibernating => "hibernating",
     }
     "process" {
         ProcessCpu => "cpu",
