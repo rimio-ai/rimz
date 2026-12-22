@@ -20,6 +20,11 @@ pub(in crate::agents) fn merge_settings(
         .into_iter()
         .last()
         .map(|item| item.value);
+    let pending = pending.filter(|(path, _, _)| {
+        value
+            .as_deref()
+            .is_some_and(|value| path == Path::new(value))
+    });
     let inline = |value: &str| {
         let value = value.strip_prefix('\u{feff}').unwrap_or(value);
         value.trim_start().starts_with('{')
@@ -29,21 +34,17 @@ pub(in crate::agents) fn merge_settings(
         .filter(|value| !inline(value))
         .map(|value| cwd.join(value))
         .unwrap_or_else(|| PathBuf::from("--settings"));
-    let source_path = pending
-        .filter(|(pending_path, _, _)| *pending_path == path)
-        .map(|(_, _, source)| source)
-        .unwrap_or(&path)
-        .clone();
+    let source_path = pending.map_or(&path, |(_, _, source)| source).clone();
     let invalid = |reason: String| LaunchSettingsErr::Settings {
         path: source_path.clone(),
         reason,
     };
     let private = value
         .as_ref()
-        .is_some_and(|value| private_inline || !inline(value));
+        .is_some_and(|value| private_inline || pending.is_some() || !inline(value));
     let mut settings: serde_json::Value = match (value, pending) {
-        (Some(value), Some((path, settings, _))) if path == Path::new(&value) => settings.clone(),
-        (Some(value), _) => {
+        (_, Some((_, settings, _))) => settings.clone(),
+        (Some(value), None) => {
             let bytes = if inline(&value) {
                 value.into_bytes()
             } else {
@@ -52,7 +53,7 @@ pub(in crate::agents) fn merge_settings(
             crate::agents::jsonc::from_slice(&bytes)
                 .map_err(|error| invalid(format!("invalid JSON: {error}")))?
         }
-        (None, _) => serde_json::json!({}),
+        (None, None) => serde_json::json!({}),
     };
     let object = settings
         .as_object_mut()
@@ -96,4 +97,42 @@ pub(in crate::agents) fn union_settings_array(
         true
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pending_artifact_in_a_relative_directory_keeps_its_source_and_stays_private() {
+        let cwd = tempfile::tempdir().unwrap();
+        let source = cwd.path().join("user.json");
+        std::fs::write(&source, r#"{"model": "opus"}"#).unwrap();
+        for artifact_dir in ["run", "{run}"] {
+            let artifact_dir = Path::new(artifact_dir);
+            let mut args = vec!["--settings".into(), source.display().to_string()];
+            let pending =
+                merge_settings(cwd.path(), artifact_dir, &mut args, None, false, |_| Ok(()))
+                    .unwrap();
+            let (path, settings, named) = merge_settings(
+                cwd.path(),
+                artifact_dir,
+                &mut args,
+                pending.as_ref(),
+                false,
+                |object| {
+                    object.insert("added".into(), true.into());
+                    Ok(())
+                },
+            )
+            .unwrap()
+            .expect("a pending artifact stays private");
+            assert_eq!(named, source, "{artifact_dir:?}");
+            assert_eq!(
+                settings,
+                serde_json::json!({"model": "opus", "added": true})
+            );
+            assert_eq!(args, ["--settings".to_owned(), path.display().to_string()]);
+        }
+    }
 }
