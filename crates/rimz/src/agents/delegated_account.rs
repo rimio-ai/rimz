@@ -447,6 +447,15 @@ fn credential_account_key(
     scope: &ProviderAccountScope,
     credential: &Credential,
 ) -> Option<String> {
+    if *scope == ProviderAccountScope::sub_provider("openai", "oauth")
+        && let Some(account_id) = credential
+            .account_id
+            .as_ref()
+            .or(credential.metadata.account_id.as_ref())
+            .filter(|id| !id.is_empty())
+    {
+        return Some(account_id.clone());
+    }
     let refresh_token = credential
         .refresh
         .as_deref()
@@ -464,17 +473,7 @@ fn credential_account_key(
             .map_or("access-token", |_| "refresh-token"),
         token,
     );
-    if *scope == ProviderAccountScope::sub_provider("openai", "oauth") {
-        Some(
-            credential
-                .account_id
-                .as_ref()
-                .or(credential.metadata.account_id.as_ref())
-                .filter(|id| !id.is_empty())
-                .cloned()
-                .unwrap_or(fallback),
-        )
-    } else if *scope == ProviderAccountScope::sub_provider("opencode", "oauth")
+    if *scope == ProviderAccountScope::sub_provider("opencode", "oauth")
         && let Some(org_id) = credential
             .metadata
             .org_id
