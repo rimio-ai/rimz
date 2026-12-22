@@ -1069,15 +1069,17 @@ impl CodeModeSwitch {
         else {
             return;
         };
-        let last = argv
-            .iter()
-            .rposition(|arg| flags.contains(&arg.as_str()))
-            .filter(|at| at + 1 < argv.len());
-        match last {
+        let is_flag = |arg: &String| flags.contains(&arg.as_str());
+        while argv.last().is_some_and(is_flag) {
+            argv.pop();
+        }
+        match argv.iter().rposition(is_flag) {
             Some(at) => {
                 let list = &mut argv[at + 1];
                 if !list.split(',').any(|entry| entry == tool) {
-                    list.push(',');
+                    if !list.is_empty() {
+                        list.push(',');
+                    }
                     list.push_str(tool);
                 }
             }
