@@ -101,7 +101,7 @@ upward-dependencies = [
     # and preflight caller then agrees on a worktree whatever repository root it passes.
     "worktree",
 ]
-surface-budget = 1655
+surface-budget = 1637
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -2449,3 +2449,28 @@ reason = "Keeps its twin field list beside MachineConfig and MachineConfig::asse
 kind = "item"
 key = "config::animation::AnimationRole"
 reason = "Keeps the explicit role table and per-role fields of ThemeAnimationsConfig (1658451bbb) rather than a macro that would hide a serde wire struct and its items from grep and atlas; ThemeAnimationsConfig::get and AnimationRole::config_key remain compiler-checked exhaustive matches (same rule holds for config::color::PaletteRole::name, 6ef4afd4b3) (pass r1-007)."
+
+[[verdict]]
+kind = "item"
+key = "agents::definition::durable_opt_mode::serialize"
+reason = "Named only inside #[serde(flatten, with = ...)] strings on store::event, agents::observation and agents::state fields, which SCIP cannot trace so inspect flags it vestigial; live, and the module path is part of those strings (pass r1-014)."
+
+[[verdict]]
+kind = "item"
+key = "agents::definition::durable_opt_mode::deserialize"
+reason = "Named only inside #[serde(flatten, with = ...)] strings on store::event, agents::observation and agents::state fields, which SCIP cannot trace so inspect flags it vestigial; live, and the module path is part of those strings (pass r1-014)."
+
+[[verdict]]
+kind = "item"
+key = "agents::definition::durable_permission_mode::serialize"
+reason = "Named only inside #[serde(flatten, with = ...)] strings on a store::run field, which SCIP cannot trace so inspect flags it vestigial; live, and the module path is part of those strings (pass r1-014)."
+
+[[verdict]]
+kind = "item"
+key = "agents::definition::durable_permission_mode::deserialize"
+reason = "Named only inside #[serde(flatten, with = ...)] strings on a store::run field, which SCIP cannot trace so inspect flags it vestigial; live, and the module path is part of those strings (pass r1-014)."
+
+[[verdict]]
+kind = "item"
+key = "agents::context::WindowSource::is_best_effort"
+reason = "Production names it only inside a serde skip_serializing_if attribute string, which SCIP cannot trace so inspect flags it vestigial; live (pass r1-014)."
