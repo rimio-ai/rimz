@@ -68,7 +68,7 @@ impl ManagedIntegration for KiroManagedIntegration {
 }
 
 fn installed_cli_version() -> Option<CliVersion> {
-    probe_cli_version("kiro-cli")?.parse().ok()
+    probe_cli_version("kiro-cli")
 }
 
 pub(super) fn hooks_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {

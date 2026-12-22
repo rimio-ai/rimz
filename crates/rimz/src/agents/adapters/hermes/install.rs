@@ -128,7 +128,7 @@ fn config_path(env: &BTreeMap<String, String>) -> Result<PathBuf> {
 }
 
 fn installed_version() -> Option<CliVersion> {
-    probe_cli_version("hermes")?.parse().ok()
+    probe_cli_version("hermes")
 }
 
 fn preview_at(path: &Path, version: Option<CliVersion>) -> Result<HookInstallPreview> {

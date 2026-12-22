@@ -101,17 +101,17 @@ pub(crate) fn newest_version<'a>(candidates: impl IntoIterator<Item = &'a str>) 
 
 /// Run `<binary> --version` with captured stdio. Any failure is an absent
 /// version, not account truth or a launch precondition on its own.
-pub(super) fn probe_cli_version(binary: impl AsRef<OsStr>) -> Option<String> {
-    probe_cli_version_with(binary, conventional_cli_version)
+pub(super) fn probe_cli_version(binary: impl AsRef<OsStr>) -> Option<CliVersion> {
+    probe_cli_version_with(binary, parse_conventional_cli_version)
 }
 
 /// Run `<binary> --version` and pass its two output streams to the adapter's
 /// parser. Keeping the streams separate lets branded CLIs recognize their own
 /// banner without scanning unrelated release or upgrade prose.
-pub(super) fn probe_cli_version_with(
+pub(super) fn probe_cli_version_with<T>(
     binary: impl AsRef<OsStr>,
-    parse: impl FnOnce(&str, &str) -> Option<String>,
-) -> Option<String> {
+    parse: impl FnOnce(&str, &str) -> Option<T>,
+) -> Option<T> {
     let binary = binary.as_ref();
     // Keyed on the invoked path, not its symlink target: a multicall shim
     // (Volta, mise) dispatches on `argv[0]`, so its links are distinct tools.
@@ -160,25 +160,25 @@ pub(super) fn probe_cli_version_with(
 /// first parseable version token so older Pi releases that used stderr remain
 /// compatible with current releases that use stdout.
 pub(super) fn conventional_cli_version(stdout: &str, stderr: &str) -> Option<String> {
+    parse_conventional_cli_version(stdout, stderr).map(|version| version.to_string())
+}
+
+fn parse_conventional_cli_version(stdout: &str, stderr: &str) -> Option<CliVersion> {
     stdout
         .split_whitespace()
         .chain(stderr.split_whitespace())
         .find_map(|token| token.parse::<CliVersion>().ok())
-        .map(|version| version.to_string())
 }
 
 /// Run `<binary> --version` and parse the first full semver token (including
 /// prerelease tags such as `0.2.2-rc.5`) across both streams.
 pub(super) fn probe_semver_version(binary: impl AsRef<OsStr>) -> Option<semver::Version> {
-    probe_cli_version_with(binary, |stdout, stderr| {
-        parse_semver_version(stdout, stderr).map(|version| version.to_string())
-    })
-    .and_then(|raw| semver::Version::parse(&raw).ok())
+    probe_cli_version_with(binary, parse_semver_version)
 }
 
 /// Pick the first full semver token across stdout and stderr, stripping a
 /// leading `v` prefix when present.
-pub(super) fn parse_semver_version(stdout: &str, stderr: &str) -> Option<semver::Version> {
+fn parse_semver_version(stdout: &str, stderr: &str) -> Option<semver::Version> {
     stdout
         .split_whitespace()
         .chain(stderr.split_whitespace())
@@ -208,7 +208,7 @@ pub fn check_launch_version_floor(
     if adapter.min_version().is_none() {
         return Ok(());
     }
-    let found = probe_cli_version(path).and_then(|version| version.parse().ok());
+    let found = probe_cli_version(path);
     check_launch_version(adapter, path, found)
 }
 
@@ -254,7 +254,7 @@ mod tests {
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         for _ in 0..2 {
-            assert_eq!(probe_cli_version(&binary).as_deref(), Some("1.2.3"));
+            assert_eq!(probe_cli_version(&binary), Some(CliVersion::new(1, 2, 3)));
         }
         assert_eq!(
             probe_cli_version_with(&binary, |stdout, stderr| {
@@ -267,7 +267,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
 
         std::fs::write(&binary, script.replace("1.2.3", "1.2.4") + "\n").unwrap();
-        assert_eq!(probe_cli_version(&binary).as_deref(), Some("1.2.4"));
+        assert_eq!(probe_cli_version(&binary), Some(CliVersion::new(1, 2, 4)));
         assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
     }
 

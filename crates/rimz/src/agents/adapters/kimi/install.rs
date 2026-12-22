@@ -321,7 +321,7 @@ pub(super) fn managed(path: &Path) -> bool {
 }
 
 fn installed_cli_version() -> Option<CliVersion> {
-    probe_cli_version("kimi")?.parse().ok()
+    probe_cli_version("kimi")
 }
 
 fn version_blocker(version: Option<CliVersion>) -> Option<String> {

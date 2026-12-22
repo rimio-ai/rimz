@@ -82,7 +82,7 @@ impl ManagedIntegration for QoderAdapter {
         ManagedIntegration::wiring_input_paths(&SOURCE, spec, env)
     }
     fn install_blocker(&self, _env: &BTreeMap<String, String>) -> Option<String> {
-        let found: CliVersion = probe_cli_version("qodercli")?.parse().ok()?;
+        let found = probe_cli_version("qodercli")?;
         (found < MIN_VERSION).then(|| format!("RimZ's Qoder integration needs qodercli {MIN_VERSION} or later (found {found}); run `qodercli update`"))
     }
 }

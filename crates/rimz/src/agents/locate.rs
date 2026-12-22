@@ -55,7 +55,7 @@ fn first_matching_identity(
 
 fn binary_has_identity(candidate: &Path, identity: &BinIdentity) -> bool {
     version::probe_cli_version_with(candidate, |stdout, stderr| {
-        (identity.verify)(stdout, stderr).then(String::new)
+        (identity.verify)(stdout, stderr).then_some(())
     })
     .is_some()
 }
