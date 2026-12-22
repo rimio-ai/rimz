@@ -1,0 +1,65 @@
+{
+  "adapter": "grok",
+  "version": "2.0.15",
+  "scenario": "signed_out",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/grok-reference.md (#credential-store-authjson-and-precedence); Grok Build 2.0.15 Linux x86_64 unified binary (https://x.ai/cli/unified/agent-host-2.0.15-linux-x86_64, sha256 20ffe0ce67642d8e24092ec0e63d7ae0c3108c8aaf804f929066a63f583cf7cf: cursor::session record serializer 0xf38db20 and auth_mode table 0x1311d090, followed by grok logout handler 0xdf435d0 -> disk step 0xf402e60 -> empty map serializer 0xf41c2c0 -> atomic writer 0xf475aa0 writing {}) paired with captured 2.0.15 SessionStart and cursor::session shapes. Tokens and user ids are placeholders.",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "f27f75e71725b803",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hookEventName": "session_start",
+          "permissionMode": "default",
+          "sessionId": "00000000-0000-4000-8000-000000000016",
+          "source": "new",
+          "timestamp": "2026-12-12T00:00:00.677Z",
+          "workspaceRoot": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 200,
+      "channel": {
+        "type": "file",
+        "path": "auth.json",
+        "content": "{\"cursor::session\":{\"key\":\"t\",\"auth_mode\":\"oidc\",\"create_time\":\"2026-12-01T00:00:00Z\",\"expires_at\":\"2027-01-30T00:00:00Z\",\"user_id\":\"user-sample-1\"}}"
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 1000,
+      "account_login": {
+        "status": "logged_in",
+        "panel_present": true,
+        "panel_logged_in": true
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "file",
+        "path": "auth.json",
+        "content": "{}"
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 3000,
+      "account_login": {
+        "status": "logged_out",
+        "panel_present": true,
+        "panel_logged_in": false
+      }
+    }
+  ]
+}

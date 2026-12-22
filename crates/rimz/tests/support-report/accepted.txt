@@ -398,7 +398,10 @@ deepseek 0.20.2 scenario turn_ends
 deepseek 0.20.2 scenario turn_error
 deepseek 0.20.2 scenario turn_limit
 deepseek 0.20.2 scenario turn_starts
+grok 2.0.15 element account.billing_mode
+grok 2.0.15 element account.credential_change_isolation
 grok 2.0.15 element account.provider_login_id
+grok 2.0.15 element account.signed_out_status
 grok 2.0.15 element account.subscription_plan
 grok 2.0.15 element asks.edit_permission_listed
 grok 2.0.15 element asks.network_permission_listed
@@ -458,10 +461,12 @@ grok 2.0.15 element subagents.parked_parent_settles
 grok 2.0.15 scenario account_status
 grok 2.0.15 scenario ask_answered
 grok 2.0.15 scenario background_shells
+grok 2.0.15 scenario billing_mode
 grok 2.0.15 scenario child_stop_outcome
 grok 2.0.15 scenario clean_exit
 grok 2.0.15 scenario context_fill
 grok 2.0.15 scenario conversation_rewind
+grok 2.0.15 scenario credential_switch
 grok 2.0.15 scenario denial_vs_interrupt
 grok 2.0.15 scenario detail_free_question
 grok 2.0.15 scenario edit_permission
@@ -483,6 +488,7 @@ grok 2.0.15 scenario same_pane_fork
 grok 2.0.15 scenario session_startup
 grok 2.0.15 scenario session_title
 grok 2.0.15 scenario side_question
+grok 2.0.15 scenario signed_out
 grok 2.0.15 scenario spend_project_origin
 grok 2.0.15 scenario tool_progress
 grok 2.0.15 scenario turn_ends
