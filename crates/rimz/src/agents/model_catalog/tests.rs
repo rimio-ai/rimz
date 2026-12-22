@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::agents::{
-    DisplayTierSource, EffortAuthority, ModelCatalog, ModelEffort, ModelSource, ProviderLogin,
-    ShadowedDisplayTier, find_runtime,
+    DisplayTierSource, EffortAuthority, ModelCatalog, ModelEffort, ProviderLogin, find_runtime,
 };
 use crate::config::tiers::{ModelTier, TierConfig, TierProvenance};
 use crate::config::{MachineConfig, Profile};
@@ -81,8 +80,6 @@ fn default_config_assigns_tiers_sources_and_group_order() {
                 e.provider.as_deref(),
                 e.display_tier,
                 e.tier_source,
-                e.routing_tier,
-                e.source,
             )
         })
         .collect();
@@ -95,140 +92,100 @@ fn default_config_assigns_tiers_sources_and_group_order() {
                 Some("claude"),
                 Some(ModelTier::Principal),
                 Some(DisplayTierSource::Routing),
-                Some(ModelTier::Principal),
-                ModelSource::Builtin,
             ),
             (
                 "opus",
                 Some("claude"),
                 Some(ModelTier::Senior),
                 Some(DisplayTierSource::Routing),
-                Some(ModelTier::Senior),
-                ModelSource::Builtin,
             ),
             (
                 "astra",
                 Some("codex"),
                 Some(ModelTier::Senior),
                 Some(DisplayTierSource::Routing),
-                Some(ModelTier::Senior),
-                ModelSource::Builtin,
             ),
             (
                 "neon",
                 Some("antigravity"),
                 Some(ModelTier::Senior),
                 Some(DisplayTierSource::BuiltinDisplay),
-                None,
-                ModelSource::Builtin,
             ),
             (
                 "carbon",
                 Some("antigravity"),
                 Some(ModelTier::Senior),
                 Some(DisplayTierSource::BuiltinDisplay),
-                None,
-                ModelSource::Builtin,
             ),
             (
                 "argon",
                 Some("antigravity"),
                 Some(ModelTier::Senior),
                 Some(DisplayTierSource::BuiltinDisplay),
-                None,
-                ModelSource::Builtin,
             ),
             (
                 "sol",
                 Some("codex"),
                 Some(ModelTier::Junior),
                 Some(DisplayTierSource::Routing),
-                Some(ModelTier::Junior),
-                ModelSource::Builtin,
             ),
             (
                 "sonnet",
                 Some("claude"),
                 Some(ModelTier::Junior),
                 Some(DisplayTierSource::Routing),
-                Some(ModelTier::Junior),
-                ModelSource::Builtin,
             ),
             (
                 "terra",
                 Some("codex"),
                 Some(ModelTier::Junior),
                 Some(DisplayTierSource::BuiltinDisplay),
-                None,
-                ModelSource::Builtin,
             ),
             (
                 "helium",
                 Some("antigravity"),
                 Some(ModelTier::Junior),
                 Some(DisplayTierSource::BuiltinDisplay),
-                None,
-                ModelSource::Builtin,
             ),
             (
                 "hydrogen",
                 Some("antigravity"),
                 Some(ModelTier::Junior),
                 Some(DisplayTierSource::BuiltinDisplay),
-                None,
-                ModelSource::Builtin,
             ),
             (
                 "luna",
                 Some("codex"),
                 Some(ModelTier::Intern),
                 Some(DisplayTierSource::Routing),
-                Some(ModelTier::Intern),
-                ModelSource::Builtin,
             ),
             (
                 "haiku",
                 Some("claude"),
                 Some(ModelTier::Intern),
                 Some(DisplayTierSource::Routing),
-                Some(ModelTier::Intern),
-                ModelSource::Builtin,
             ),
             (
                 "flash",
                 Some("antigravity"),
                 Some(ModelTier::Intern),
                 Some(DisplayTierSource::BuiltinDisplay),
-                None,
-                ModelSource::Builtin,
             ),
             (
                 "gemini-pro-orchestrator-neon",
                 Some("antigravity"),
                 None,
-                None,
-                None,
-                ModelSource::Builtin,
+                None
             ),
-            (
-                "gemini-pro-orchestrator",
-                Some("antigravity"),
-                None,
-                None,
-                None,
-                ModelSource::Builtin,
-            ),
+            ("gemini-pro-orchestrator", Some("antigravity"), None, None),
             (
                 "gemini-pro-orchestrator-argon",
                 Some("antigravity"),
                 None,
-                None,
-                None,
-                ModelSource::Builtin,
+                None
             ),
         ]
     );
-    assert!(catalog.shadowed_display().is_empty());
 }
 
 #[test]
@@ -257,10 +214,8 @@ fn variant_inherits_base_tier_effort_and_sits_right_after_base() {
     assert_eq!(variant.provider.as_deref(), Some("claude"));
     assert_eq!(variant.display_tier, Some(ModelTier::Senior));
     assert_eq!(variant.tier_source, Some(DisplayTierSource::Inherited));
-    assert_eq!(variant.routing_tier, None);
     assert_eq!(variant.effort, opus.effort);
     assert!(variant.fast);
-    assert_eq!(variant.source, ModelSource::Profile);
 }
 
 #[test]
@@ -293,49 +248,33 @@ astra = "intern"
     let neon = catalog.entry_for("neon").unwrap();
     assert_eq!(neon.display_tier, Some(ModelTier::Junior));
     assert_eq!(neon.tier_source, Some(DisplayTierSource::Routing));
-    assert_eq!(neon.routing_tier, Some(ModelTier::Junior));
 
     // `[tiers.display]` overrides a built-in display tier (`argon` -> Principal).
     let argon = catalog.entry_for("argon").unwrap();
     assert_eq!(argon.display_tier, Some(ModelTier::Principal));
     assert_eq!(argon.tier_source, Some(DisplayTierSource::ConfigDisplay));
-    assert_eq!(argon.routing_tier, None);
 
     // `[tiers.display]` places an unowned model (`deepseek-v4.1-flash` -> Junior) and creates a
-    // `TiersConfig` entry when the model appears nowhere else.
+    // listed entry when the model appears nowhere else.
     let deepseek = catalog.entry_for("deepseek-v4.1-flash").unwrap();
     assert_eq!(deepseek.provider.as_deref(), Some("opencode"));
     assert_eq!(deepseek.display_tier, Some(ModelTier::Junior));
     assert_eq!(deepseek.tier_source, Some(DisplayTierSource::ConfigDisplay));
-    assert_eq!(deepseek.routing_tier, None);
-    assert_eq!(deepseek.source, ModelSource::Profile);
 
     let orphan = catalog.entry_for("orphan-display-only").unwrap();
     assert_eq!(orphan.provider, None);
     assert_eq!(orphan.display_tier, Some(ModelTier::Intern));
     assert_eq!(orphan.tier_source, Some(DisplayTierSource::ConfigDisplay));
-    assert_eq!(orphan.routing_tier, None);
-    assert_eq!(orphan.source, ModelSource::TiersConfig);
 
     // Unrouted default-row model keeps its default row as BuiltinDisplay (`opus`).
     let opus = catalog.entry_for("opus").unwrap();
     assert_eq!(opus.display_tier, Some(ModelTier::Senior));
     assert_eq!(opus.tier_source, Some(DisplayTierSource::BuiltinDisplay));
-    assert_eq!(opus.routing_tier, None);
 
-    // Routing tier beats `[tiers.display]` and records a shadowed override (`astra`).
+    // Routing tier beats `[tiers.display]` (`astra`).
     let astra = catalog.entry_for("astra").unwrap();
     assert_eq!(astra.display_tier, Some(ModelTier::Senior));
     assert_eq!(astra.tier_source, Some(DisplayTierSource::Routing));
-    assert_eq!(astra.routing_tier, Some(ModelTier::Senior));
-    assert_eq!(
-        catalog.shadowed_display(),
-        &[ShadowedDisplayTier {
-            model: "astra".to_owned(),
-            display_tier: ModelTier::Intern,
-            routing_tier: ModelTier::Senior,
-        }]
-    );
 }
 
 #[test]
@@ -563,8 +502,8 @@ fn codex_cache_makes_efforts_authoritative_and_lists_uncovered_non_hidden_ids() 
         ["low", "medium", "high", "xhigh", "max", "ultra"].map(str::to_owned)
     );
     assert_eq!(sol.effort.default.as_deref(), Some("xhigh"));
-    // Pinned id joins `sol` aliases and is not duplicated as a provider-catalog entry.
-    assert!(sol.aliases.iter().any(|a| a == "gpt-6.1-sol"));
+    // Pinned id sets `sol`'s id and is not duplicated as a provider-catalog entry.
+    assert_eq!(sol.id.as_deref(), Some("gpt-6.1-sol"));
     assert_eq!(catalog.entry_for("gpt-6.1-sol").unwrap().name, "sol");
     assert_eq!(
         catalog
@@ -600,11 +539,10 @@ fn codex_cache_makes_efforts_authoritative_and_lists_uncovered_non_hidden_ids() 
         ["low", "medium", "high"].map(str::to_owned)
     );
 
-    // Uncovered non-hidden cached id becomes a `ProviderCatalog` entry; hidden id is omitted.
+    // Uncovered non-hidden cached id becomes a listed entry; hidden id is omitted.
     let extra = catalog.entry_for("gpt-6-extra").unwrap();
     assert_eq!(extra.provider.as_deref(), Some("codex"));
     assert_eq!(extra.display_tier, None);
-    assert_eq!(extra.source, ModelSource::ProviderCatalog);
     assert_eq!(extra.effort.status, EffortAuthority::Authoritative);
     assert_eq!(extra.effort.levels, ["low", "high"].map(str::to_owned));
     assert!(catalog.entry_for("gpt-hidden-internal").is_none());
@@ -613,7 +551,7 @@ fn codex_cache_makes_efforts_authoritative_and_lists_uncovered_non_hidden_ids() 
     let from_provider: Vec<_> = catalog
         .entries()
         .iter()
-        .filter(|e| e.source == ModelSource::ProviderCatalog)
+        .filter(|e| e.provider.as_deref() == Some("codex") && e.display_tier.is_none())
         .map(|e| e.name.as_str())
         .collect();
     assert_eq!(from_provider, ["gpt-6-zeta", "gpt-6-extra"]);
@@ -623,8 +561,8 @@ fn codex_cache_makes_efforts_authoritative_and_lists_uncovered_non_hidden_ids() 
     let routed = catalog.entry_for("o3-probe").unwrap();
     assert_eq!(routed.provider.as_deref(), Some("codex"));
     assert_eq!(routed.id.as_deref(), Some("o3-probe"));
-    assert_eq!(routed.routing_tier, Some(ModelTier::Junior));
-    assert_eq!(routed.source, ModelSource::TiersConfig);
+    assert_eq!(routed.display_tier, Some(ModelTier::Junior));
+    assert_eq!(routed.tier_source, Some(DisplayTierSource::Routing));
     assert_eq!(routed.effort.status, EffortAuthority::Authoritative);
     assert_eq!(routed.effort.levels, ["low", "medium"].map(str::to_owned));
 }
@@ -649,29 +587,24 @@ principal = ["gpt-6-sol"]
     let full_id = catalog.entry_for("gpt-6-sol").unwrap();
     assert_eq!(full_id.name, "gpt-6-sol");
     assert_eq!(full_id.provider.as_deref(), Some("codex"));
-    assert_eq!(full_id.routing_tier, Some(ModelTier::Principal));
     assert_eq!(full_id.display_tier, Some(ModelTier::Principal));
-    assert_eq!(full_id.source, ModelSource::TiersConfig);
-    assert_eq!(
-        catalog.entry_for("sol").unwrap().routing_tier,
-        Some(ModelTier::Junior)
-    );
+    assert_eq!(full_id.tier_source, Some(DisplayTierSource::Routing));
+    let sol = catalog.entry_for("sol").unwrap();
+    assert_eq!(sol.display_tier, Some(ModelTier::Junior));
+    assert_eq!(sol.tier_source, Some(DisplayTierSource::Routing));
     for spelling in ["gpt-6-sol", "sol"] {
+        let entry = catalog.entry_for(spelling).unwrap();
         assert_eq!(
-            catalog.entry_for(spelling).unwrap().routing_tier,
+            entry.display_tier,
             config.tiers.tier_for_model("codex", spelling),
             "{spelling}"
         );
+        assert_eq!(
+            entry.tier_source,
+            Some(DisplayTierSource::Routing),
+            "{spelling}"
+        );
     }
-
-    assert_eq!(
-        catalog.shadowed_display(),
-        &[ShadowedDisplayTier {
-            model: "gpt-6-sol".to_owned(),
-            display_tier: ModelTier::Intern,
-            routing_tier: ModelTier::Principal,
-        }]
-    );
 }
 
 #[test]
@@ -700,9 +633,8 @@ fn replaced_id_stops_selecting_the_alias_that_moved_off_it() {
     let offline = ModelCatalog::build(&config, &paths, no_login);
     let sol = offline.entry_for("sol").unwrap();
     assert_eq!(sol.id.as_deref(), Some("gpt-6.1-sol"));
-    assert_eq!(sol.aliases, ["gpt-6.1-sol"]);
+    assert_eq!(offline.entry_for("gpt-6.1-sol").unwrap().name, "sol");
     assert!(offline.entry_for("gpt-6-sol").is_none());
-    assert_eq!(offline.describe("gpt-6-sol").source, ModelSource::Unlisted);
 
     // With the account catalog read, each replaced id is listed as its own release.
     let catalog = ModelCatalog::build(&config, &paths, |kind| {
@@ -714,10 +646,9 @@ fn replaced_id_stops_selecting_the_alias_that_moved_off_it() {
     ] {
         let entry = catalog.entry_for(replaced).unwrap();
         assert_eq!(entry.name, replaced);
-        assert_eq!(entry.source, ModelSource::ProviderCatalog);
         assert_eq!(entry.effort.levels, [efforts]);
         let moved = catalog.entry_for(alias).unwrap();
-        assert!(!moved.aliases.iter().any(|a| a == replaced), "{alias}");
+        assert_ne!(moved.id.as_deref(), Some(replaced), "{alias}");
     }
 }
 
@@ -821,7 +752,7 @@ fn aliases_sources_and_tier_profiles_behave_as_specified() {
         .or_default()
         .insert("my-carbon".to_owned(), "gemini-4-carbon".to_owned());
 
-    // Concrete profile adds a `Profile` entry; a tier-resolved profile must not add one.
+    // Concrete profile adds a listed entry; a tier-resolved profile must not add one.
     config.agents.profiles.0.insert(
         "oc-ds".to_owned(),
         concrete_profile("opencode", "deepseek-v4.1-flash"),
@@ -841,16 +772,14 @@ fn aliases_sources_and_tier_profiles_behave_as_specified() {
 
     let catalog = ModelCatalog::build(&config, &paths, no_login);
 
-    // Built-in id acts as alias and resolves back to the entry.
+    // Built-in id resolves back to the entry.
     let neon = catalog.entry_for("gemini-4-neon").unwrap();
     assert_eq!(neon.name, "neon");
     assert_eq!(neon.id.as_deref(), Some("gemini-4-neon"));
-    assert!(neon.aliases.iter().any(|a| a == "gemini-4-neon"));
 
-    // Pin on existing alias joins its aliases; pin on unknown alias creates `AliasPin`.
+    // Pin on existing alias retargets its id; pin on unknown alias creates an entry.
     assert_eq!(catalog.entry_for("gpt-6.1-sol").unwrap().name, "sol");
     let custom = catalog.entry_for("fast-custom").unwrap();
-    assert_eq!(custom.source, ModelSource::AliasPin);
     assert_eq!(custom.provider.as_deref(), Some("codex"));
     assert_eq!(custom.id.as_deref(), Some("gpt-6-custom"));
     assert_eq!(
@@ -860,7 +789,6 @@ fn aliases_sources_and_tier_profiles_behave_as_specified() {
 
     // ValueFlag alias pin resolves effort ceiling and default from its pinned target id.
     let my_carbon = catalog.entry_for("my-carbon").unwrap();
-    assert_eq!(my_carbon.source, ModelSource::AliasPin);
     assert_eq!(my_carbon.provider.as_deref(), Some("antigravity"));
     assert_eq!(my_carbon.id.as_deref(), Some("gemini-4-carbon"));
     assert_eq!(
@@ -876,7 +804,6 @@ fn aliases_sources_and_tier_profiles_behave_as_specified() {
 
     // Concrete profile entry vs skipped tier-resolved profile.
     let ds = catalog.entry_for("deepseek-v4.1-flash").unwrap();
-    assert_eq!(ds.source, ModelSource::Profile);
     assert_eq!(ds.provider.as_deref(), Some("opencode"));
     assert!(catalog.entry_for("tier-resolved-only").is_none());
 }
@@ -1015,12 +942,9 @@ fn describe_covers_unlisted_spellings_and_unlisted_variants() {
     assert_eq!(variant.provider.as_deref(), Some("claude"));
     assert_eq!(variant.display_tier, Some(ModelTier::Junior));
     assert_eq!(variant.tier_source, Some(DisplayTierSource::Inherited));
-    assert_eq!(variant.routing_tier, None);
-    assert!(variant.aliases.is_empty());
     assert_eq!(variant.effort.status, EffortAuthority::Unchecked);
     assert_eq!(variant.effort.default.as_deref(), Some("xhigh"));
     assert!(variant.fast);
-    assert_eq!(variant.source, ModelSource::Unlisted);
 
     // Unlisted provider-prefixed id infers provider and effort facts with no tier.
     let claude_id = catalog.describe("claude-sonnet-4-6");
@@ -1028,23 +952,17 @@ fn describe_covers_unlisted_spellings_and_unlisted_variants() {
     assert_eq!(claude_id.provider.as_deref(), Some("claude"));
     assert_eq!(claude_id.display_tier, None);
     assert_eq!(claude_id.tier_source, None);
-    assert_eq!(claude_id.routing_tier, None);
-    assert!(claude_id.aliases.is_empty());
     assert_eq!(claude_id.effort.status, EffortAuthority::Unchecked);
     assert_eq!(claude_id.effort.levels, usual());
     assert!(claude_id.fast);
-    assert_eq!(claude_id.source, ModelSource::Unlisted);
 
     let claude_id_variant = catalog.describe("claude-sonnet-4-6[1m]");
     assert_eq!(claude_id_variant.provider.as_deref(), Some("claude"));
-    assert_eq!(claude_id_variant.source, ModelSource::Unlisted);
 
     let gemini_id = catalog.describe("gemini-4-future");
     assert_eq!(gemini_id.id, None);
     assert_eq!(gemini_id.provider.as_deref(), Some("antigravity"));
     assert_eq!(gemini_id.display_tier, None);
-    assert_eq!(gemini_id.routing_tier, None);
-    assert!(gemini_id.aliases.is_empty());
     assert_eq!(gemini_id.effort.status, EffortAuthority::Authoritative);
     assert_eq!(
         gemini_id.effort.levels,
@@ -1053,24 +971,19 @@ fn describe_covers_unlisted_spellings_and_unlisted_variants() {
     assert_eq!(gemini_id.effort.default, None);
     assert_eq!(gemini_id.effort.max_runs_as.as_deref(), Some("xhigh"));
     assert!(!gemini_id.fast);
-    assert_eq!(gemini_id.source, ModelSource::Unlisted);
 
     let grok_id = catalog.describe("grok-4.7");
     assert_eq!(grok_id.id, None);
     assert_eq!(grok_id.provider.as_deref(), Some("grok"));
     assert_eq!(grok_id.display_tier, None);
     assert_eq!(grok_id.tier_source, None);
-    assert_eq!(grok_id.routing_tier, None);
-    assert!(grok_id.aliases.is_empty());
     assert_eq!(grok_id.effort.status, EffortAuthority::Unchecked);
     assert_eq!(grok_id.effort.levels, usual());
     assert_eq!(grok_id.effort.default, None);
     assert!(!grok_id.fast);
-    assert_eq!(grok_id.source, ModelSource::Unlisted);
 
     let grok_variant = catalog.describe("grok-4.7[fast]");
     assert_eq!(grok_variant.provider.as_deref(), Some("grok"));
-    assert_eq!(grok_variant.source, ModelSource::Unlisted);
 
     let grok_tier_config = MachineConfig {
         tiers: toml::from_str::<TierConfig>(r#"senior = ["grok-4.7"]"#).unwrap(),
@@ -1080,21 +993,21 @@ fn describe_covers_unlisted_spellings_and_unlisted_variants() {
     let grok_tier_entry = grok_tier_catalog.entry_for("grok-4.7").unwrap();
     assert_eq!(grok_tier_entry.provider.as_deref(), Some("grok"));
     assert_eq!(grok_tier_entry.id.as_deref(), Some("grok-4.7"));
-    assert_eq!(grok_tier_entry.routing_tier, Some(ModelTier::Senior));
-    assert_eq!(grok_tier_entry.source, ModelSource::TiersConfig);
+    assert_eq!(grok_tier_entry.display_tier, Some(ModelTier::Senior));
+    assert_eq!(
+        grok_tier_entry.tier_source,
+        Some(DisplayTierSource::Routing)
+    );
 
     // Completely unknown spelling has no provider, no tier, unchecked usual list, unsupported fast.
     let unknown = catalog.describe("totally-custom-model");
     assert_eq!(unknown.id, None);
     assert_eq!(unknown.provider, None);
     assert_eq!(unknown.display_tier, None);
-    assert_eq!(unknown.routing_tier, None);
-    assert!(unknown.aliases.is_empty());
     assert_eq!(unknown.effort.status, EffortAuthority::Unchecked);
     assert_eq!(unknown.effort.levels, usual());
     assert_eq!(unknown.effort.default, None);
     assert!(!unknown.fast);
-    assert_eq!(unknown.source, ModelSource::Unlisted);
 
     // Owned, thread-safe value suitable for background worker threads.
     fn assert_send_sync<T: Send + Sync>() {}
@@ -1113,7 +1026,6 @@ fn describe_peels_nested_bracketed_variants() {
     assert_eq!(sonnet.tier_source, Some(DisplayTierSource::Inherited));
     assert_eq!(sonnet.effort.default.as_deref(), Some("xhigh"));
     assert!(sonnet.fast);
-    assert_eq!(sonnet.source, ModelSource::Unlisted);
 
     let carbon = catalog.describe("carbon[1m][fast]");
     assert_eq!(carbon.provider.as_deref(), Some("antigravity"));
@@ -1242,83 +1154,4 @@ fn pass_through_effort_marks_cached_and_capped_models() {
     let pinned = ModelCatalog::effort_for(&pinned_config, None, None, "antigravity", "my-carbon");
     assert_eq!(pinned.levels, ["low", "medium", "high"]);
     assert!(pinned.may_refuse("xhigh"));
-}
-
-#[test]
-fn every_catalog_alias_equals_the_entry_id_and_never_its_name() {
-    let (_dir, paths) = temp_paths();
-    let login = ProviderLogin::default_for(AgentKind::new_unchecked("codex")).key();
-    write_codex_cache(
-        &paths,
-        &login,
-        &[
-            ("gpt-6.1-sol", false, &["low", "high"]),
-            ("gpt-6.2-astra", false, &["medium", "high"]),
-            ("gpt-6-extra", false, &["low", "high"]),
-            ("o3-probe", false, &["low", "medium"]),
-            ("gpt-hidden-internal", true, &["low"]),
-        ],
-        &[("astra", "gpt-6.2-astra")],
-    );
-
-    let mut config = MachineConfig {
-        tiers: toml::from_str::<TierConfig>(
-            r#"
-principal = ["gpt-6-sol"]
-junior = ["o3-probe", "sol", "sonnet"]
-
-[display]
-argon = "principal"
-"orphan-display-only" = "intern"
-astra = "intern"
-"#,
-        )
-        .unwrap(),
-        ..MachineConfig::default()
-    };
-    let codex_pins = config
-        .models
-        .entry(AgentKind::new_unchecked("codex"))
-        .or_default();
-    codex_pins.insert("sol".to_owned(), "gpt-6.1-sol".to_owned());
-    codex_pins.insert("fast-custom".to_owned(), "gpt-6-custom".to_owned());
-    config
-        .models
-        .entry(AgentKind::new_unchecked("antigravity"))
-        .or_default()
-        .insert("my-carbon".to_owned(), "gemini-4-carbon".to_owned());
-    config.agents.profiles.0.insert(
-        "opus-wide".to_owned(),
-        concrete_profile("claude", "opus[1m]"),
-    );
-    config.agents.profiles.0.insert(
-        "oc-ds".to_owned(),
-        concrete_profile("opencode", "deepseek-v4.1-flash"),
-    );
-
-    let catalog = ModelCatalog::build(&config, &paths, |kind| {
-        (kind == "codex").then(|| login.clone())
-    });
-
-    let mut entries_with_aliases = 0;
-    for entry in catalog.entries() {
-        if !entry.aliases.is_empty() {
-            entries_with_aliases += 1;
-        }
-        for alias in &entry.aliases {
-            assert_eq!(
-                entry.id.as_deref(),
-                Some(alias.as_str()),
-                "entry `{}` alias `{alias}` must equal its id `{:?}`",
-                entry.name,
-                entry.id
-            );
-            assert_ne!(
-                alias, &entry.name,
-                "entry `{}` alias must never equal its name",
-                entry.name
-            );
-        }
-    }
-    assert!(entries_with_aliases > 0);
 }

@@ -128,7 +128,6 @@ pub(super) enum WorktreeScopeField {
 pub(super) enum ModelField {
     Name,
     Id,
-    Alias(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -653,25 +652,11 @@ pub(super) fn score_worktree_scope(
 
 pub(super) fn score_model(query: &str, entry: &ModelEntry) -> Option<FieldMatch<ModelField>> {
     let id = entry.id.as_deref().unwrap_or("");
-    let (best_alias_idx, best_alias_text) = best_identity_match(
-        query,
-        entry
-            .aliases
-            .iter()
-            .enumerate()
-            .filter(|(_, alias)| alias.as_str() != id && alias.as_str() != entry.name)
-            .map(|(idx, alias)| (idx, alias.as_str())),
-    );
     score_fields(
         query,
         &[
             (ModelField::Name, FieldKind::Identity, entry.name.as_str()),
             (ModelField::Id, FieldKind::Identity, id),
-            (
-                ModelField::Alias(best_alias_idx),
-                FieldKind::Identity,
-                best_alias_text,
-            ),
         ],
     )
 }
