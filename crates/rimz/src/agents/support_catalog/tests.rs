@@ -197,6 +197,10 @@ fn catalog_integrity_holds() {
                         );
                     }
                 }
+                if !obs.no_surface.is_empty() {
+                    validate_except_list(obs.no_surface)
+                        .unwrap_or_else(|err| panic!("observation `{id}` no_surface: {err}"));
+                }
                 validate_element_classification(&obs, &registered_scenarios)
                     .unwrap_or_else(|err| panic!("{err}"));
                 if let Some(reason) = obs.unsupported_if {
@@ -577,6 +581,7 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
                 "live_figures.latest_output_tokens",
                 "live_figures.latest_cache_read",
                 "live_figures.latest_cache_write",
+                "live_figures.session_token_totals",
             ],
         ),
         (
@@ -584,6 +589,18 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             "no_account_login_surface",
             &["droid", "kiro", "hermes", "qoder", "muse", "minimax"],
             &["account.subscription_plan", "account.signed_out_status"],
+        ),
+        (
+            ObservationUnsupportedReason::NoCompactionObservation,
+            "no_compaction_observation",
+            &["amp", "kiro", "hermes", "muse"],
+            &["state.manual_compact_starts", "state.compaction_finishes"],
+        ),
+        (
+            ObservationUnsupportedReason::NoRealtimeCost,
+            "no_realtime_cost",
+            &["amp", "kiro", "hermes", "qoder", "muse", "minimax"],
+            &["live_figures.live_session_cost"],
         ),
     ];
 
@@ -706,6 +723,8 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
         for reason in [
             ObservationUnsupportedReason::NoQuestionAsk,
             ObservationUnsupportedReason::NoNativeChildLifecycle,
+            ObservationUnsupportedReason::NoCompactionObservation,
+            ObservationUnsupportedReason::NoRealtimeCost,
         ] {
             assert_eq!(
                 reason.applies(spec, None),

@@ -392,6 +392,13 @@ fn resolve_element_outcome(
                 spec.kind, version_label, element.id, spec.kind
             ));
         }
+        if element.has_no_surface(spec.kind) {
+            return Err(format!(
+                "support report contradiction for {} {} element `{}`: sample observed it, \
+                 but catalog no_surface excludes `{}`",
+                spec.kind, version_label, element.id, spec.kind
+            ));
+        }
         if let Some(reason) = unsupported_reason {
             return Err(format!(
                 "support report contradiction for {} {} element `{}`: sample observed it, \
