@@ -3944,11 +3944,10 @@ fn compute_warning(
 }
 
 pub(super) fn nearest_catalog_model<'a>(catalog: &'a ModelCatalog, raw: &str) -> Option<&'a str> {
-    let candidates = catalog.entries().iter().flat_map(|entry| {
-        std::iter::once(entry.name.as_str())
-            .chain(entry.id.as_deref())
-            .chain(entry.aliases.iter().map(String::as_str))
-    });
+    let candidates = catalog
+        .entries()
+        .iter()
+        .flat_map(|entry| std::iter::once(entry.name.as_str()).chain(entry.id.as_deref()));
     nearest_name(raw, candidates).map(|matched| fold_model_name(catalog, matched))
 }
 

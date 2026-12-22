@@ -82,13 +82,10 @@ pub(super) fn push_catalog_aliases<'a>(
     catalog: &'a ModelCatalog,
 ) {
     push_unique(out, exclude, spelling);
-    if let Some(entry) = catalog.entry_for(spelling) {
-        if let Some(id) = entry.id.as_deref() {
-            push_unique(out, exclude, id);
-        }
-        for alias in &entry.aliases {
-            push_unique(out, exclude, alias.as_str());
-        }
+    if let Some(entry) = catalog.entry_for(spelling)
+        && let Some(id) = entry.id.as_deref()
+    {
+        push_unique(out, exclude, id);
     }
 }
 
@@ -295,9 +292,7 @@ pub(super) fn machine_config_display_path() -> String {
 pub(super) fn fold_model_name<'a>(catalog: &'a ModelCatalog, spelling: &'a str) -> &'a str {
     let mut matched: Option<&'a str> = None;
     for entry in catalog.entries() {
-        let hits = entry.name == spelling
-            || entry.id.as_deref() == Some(spelling)
-            || entry.aliases.iter().any(|alias| alias == spelling);
+        let hits = entry.name == spelling || entry.id.as_deref() == Some(spelling);
         if hits {
             if matched.is_some() {
                 return spelling;

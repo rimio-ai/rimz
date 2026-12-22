@@ -59,19 +59,7 @@ pub struct ModelEffort {
     /// without clamping or dropping them (true when [`Self::levels`] comes from a cached provider
     /// catalog, or is narrowed by a per-model ceiling under a wider launch-enforced `ValueFlag`
     /// list), so an unlisted level may be refused at runtime.
-    pub unlisted_levels_pass_through: bool,
-}
-
-/// Where a catalog entry originated.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ModelSource {
-    Builtin,
-    TiersConfig,
-    AliasPin,
-    Profile,
-    ProviderCatalog,
-    /// Synthesized by [`ModelCatalog::describe`] for a spelling the catalog does not list.
-    Unlisted,
+    unlisted_levels_pass_through: bool,
 }
 
 /// One model known to RimZ.
@@ -82,29 +70,15 @@ pub struct ModelEntry {
     pub provider: Option<String>,
     pub display_tier: Option<ModelTier>,
     pub tier_source: Option<DisplayTierSource>,
-    pub routing_tier: Option<ModelTier>,
-    /// Every other spelling that selects this model at launch. An id a pin or the account
-    /// catalog moved the entry off is not one.
-    pub aliases: Vec<String>,
     pub effort: ModelEffort,
     /// Whether the model's provider supports RimZ's fast launch switch.
     pub fast: bool,
-    pub source: ModelSource,
-}
-
-/// A `[tiers.display]` key whose model also sits in a `[tiers]` routing row.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ShadowedDisplayTier {
-    pub model: String,
-    pub display_tier: ModelTier,
-    pub routing_tier: ModelTier,
 }
 
 /// Read-only snapshot of every model RimZ knows, ordered for display.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelCatalog {
     entries: Vec<ModelEntry>,
-    shadowed_display: Vec<ShadowedDisplayTier>,
     cached_catalogs: BTreeMap<String, CachedModelCatalog>,
     model_pins: BTreeMap<AgentKind, BTreeMap<String, String>>,
 }
@@ -144,12 +118,11 @@ impl ModelCatalog {
         );
         collect_cached_catalog_entries(&cached_catalogs, &mut work);
 
-        let shadowed_display = resolve_display_tiers(&config.tiers, &mut work);
+        resolve_display_tiers(&config.tiers, &mut work);
         let entries = finalize_and_sort(work, &cached_catalogs, &model_pins);
 
         Self {
             entries,
-            shadowed_display,
             cached_catalogs,
             model_pins,
         }
@@ -159,19 +132,14 @@ impl ModelCatalog {
         &self.entries
     }
 
-    pub fn shadowed_display(&self) -> &[ShadowedDisplayTier] {
-        &self.shadowed_display
-    }
-
-    /// Look up a listed entry by name, provider model id, or alias.
+    /// Look up a listed entry by name or provider model id.
     pub fn entry_for(&self, spelling: &str) -> Option<&ModelEntry> {
         find_model_index(&self.entries, spelling, |_| true).map(|idx| &self.entries[idx])
     }
 
     /// Describe any model spelling, listed in the catalog or unlisted.
     ///
-    /// Returns the listed entry cloned when present; otherwise synthesizes an entry with
-    /// `source: ModelSource::Unlisted` and no id, routing tier, or aliases.
+    /// Returns the listed entry cloned when present; otherwise synthesizes an entry with no id.
     pub fn describe(&self, spelling: &str) -> ModelEntry {
         if let Some(entry) = self.entry_for(spelling) {
             return entry.clone();
@@ -215,11 +183,8 @@ impl ModelCatalog {
             provider,
             display_tier,
             tier_source,
-            routing_tier: None,
-            aliases: Vec::new(),
             effort,
             fast,
-            source: ModelSource::Unlisted,
         }
     }
 
@@ -260,15 +225,12 @@ impl ModelCatalog {
 trait NamedModel {
     fn model_name(&self) -> &str;
     fn model_id(&self) -> Option<&str>;
-    fn model_aliases(&self) -> &[String];
 
     fn match_rank(&self, spelling: &str) -> Option<u8> {
         if self.model_name() == spelling {
             Some(0)
         } else if self.model_id() == Some(spelling) {
             Some(1)
-        } else if self.model_aliases().iter().any(|alias| alias == spelling) {
-            Some(2)
         } else {
             None
         }
@@ -283,10 +245,6 @@ impl NamedModel for ModelEntry {
     fn model_id(&self) -> Option<&str> {
         self.id.as_deref()
     }
-
-    fn model_aliases(&self) -> &[String] {
-        &self.aliases
-    }
 }
 
 struct WorkEntry {
@@ -299,12 +257,10 @@ struct WorkEntry {
     routing_index: Option<usize>,
     builtin_display_tier: Option<ModelTier>,
     adapter_order: usize,
-    aliases: Vec<String>,
-    source: ModelSource,
 }
 
 impl WorkEntry {
-    fn new(name: String, provider: Option<String>, source: ModelSource) -> Self {
+    fn new(name: String, provider: Option<String>) -> Self {
         Self {
             name,
             id: None,
@@ -315,24 +271,10 @@ impl WorkEntry {
             routing_index: None,
             builtin_display_tier: None,
             adapter_order: usize::MAX,
-            aliases: Vec::new(),
-            source,
         }
     }
 
-    fn push_alias(&mut self, alias: &str) {
-        if alias != self.name && !self.aliases.iter().any(|existing| existing == alias) {
-            self.aliases.push(alias.to_owned());
-        }
-    }
-
-    /// Point the entry at `id`. The id it replaces stops being an alias: launch runs that
-    /// spelling as written, so it now selects a different model than this entry.
     fn retarget(&mut self, id: &str) {
-        if let Some(replaced) = self.id.take() {
-            self.aliases.retain(|alias| *alias != replaced);
-        }
-        self.push_alias(id);
         self.id = Some(id.to_owned());
     }
 }
@@ -345,13 +287,9 @@ impl NamedModel for WorkEntry {
     fn model_id(&self) -> Option<&str> {
         self.id.as_deref()
     }
-
-    fn model_aliases(&self) -> &[String] {
-        &self.aliases
-    }
 }
 
-/// Match `spelling` against `entries` with precedence name -> id -> alias, filtered by
+/// Match `spelling` against `entries` with precedence name -> id, filtered by
 /// `predicate`. Ties break by earliest entry.
 fn find_model_index<T: NamedModel>(
     entries: &[T],
@@ -401,17 +339,12 @@ fn collect_builtins(
         let kind = spec.kind;
         for (adapter_order, model) in spec.launch.definitions.models.iter().enumerate() {
             let has_id = model.id != model.name || spelling_is_provider_id(kind, model.id);
-            let mut entry = WorkEntry::new(
-                model.name.to_owned(),
-                Some(kind.to_owned()),
-                ModelSource::Builtin,
-            );
+            let mut entry = WorkEntry::new(model.name.to_owned(), Some(kind.to_owned()));
             entry.id = has_id.then(|| model.id.to_owned());
             entry.builtin_display_tier = model
                 .display_tier
                 .or_else(|| default_routing_tiers.get(model.name).copied());
             entry.adapter_order = adapter_order;
-            entry.push_alias(model.id);
             work.push(entry);
         }
     }
@@ -461,7 +394,7 @@ fn collect_routing_entries(tiers: &TierConfig, work: &mut Vec<WorkEntry>) {
             .map(str::to_owned)
             .or_else(|| infer_provider_with_variant(work, model));
         let id = inferred_id(provider.as_deref(), model);
-        let mut entry = WorkEntry::new(model.to_owned(), provider, ModelSource::TiersConfig);
+        let mut entry = WorkEntry::new(model.to_owned(), provider);
         entry.id = id;
         entry.routing_tier = Some(tier);
         entry.routing_index = Some(index);
@@ -484,11 +417,7 @@ fn collect_model_pins(
                 work[idx].retarget(pinned_id);
                 continue;
             }
-            let mut entry = WorkEntry::new(
-                alias.clone(),
-                Some(kind.as_str().to_owned()),
-                ModelSource::AliasPin,
-            );
+            let mut entry = WorkEntry::new(alias.clone(), Some(kind.as_str().to_owned()));
             entry.retarget(pinned_id);
             work.push(entry);
         }
@@ -513,7 +442,7 @@ fn collect_profile_models(profiles: &[&ProfilesConfig], work: &mut Vec<WorkEntry
             }
             let provider = infer_provider_with_variant(work, model).or(fallback_provider);
             let id = inferred_id(provider.as_deref(), model);
-            let mut entry = WorkEntry::new(model.to_owned(), provider, ModelSource::Profile);
+            let mut entry = WorkEntry::new(model.to_owned(), provider);
             entry.id = id;
             work.push(entry);
         }
@@ -538,11 +467,7 @@ fn collect_cached_catalog_entries(
                 }
                 continue;
             }
-            let mut entry = WorkEntry::new(
-                cached_entry.id.clone(),
-                Some(kind.clone()),
-                ModelSource::ProviderCatalog,
-            );
+            let mut entry = WorkEntry::new(cached_entry.id.clone(), Some(kind.clone()));
             entry.id = Some(cached_entry.id.clone());
             entry.adapter_order = after_adapter_table + position;
             work.push(entry);
@@ -550,10 +475,7 @@ fn collect_cached_catalog_entries(
     }
 }
 
-fn resolve_display_tiers(
-    tiers: &TierConfig,
-    work: &mut Vec<WorkEntry>,
-) -> Vec<ShadowedDisplayTier> {
+fn resolve_display_tiers(tiers: &TierConfig, work: &mut Vec<WorkEntry>) {
     for entry in work.iter_mut() {
         if let Some(routing_tier) = entry.routing_tier {
             entry.display_tier = Some(routing_tier);
@@ -561,16 +483,9 @@ fn resolve_display_tiers(
         }
     }
 
-    let mut shadowed = Vec::new();
     for (model, &display_tier) in tiers.display() {
         if let Some(existing) = find_model_index(work, model, |_| true) {
-            if let Some(routing_tier) = work[existing].routing_tier {
-                shadowed.push(ShadowedDisplayTier {
-                    model: model.clone(),
-                    display_tier,
-                    routing_tier,
-                });
-            } else {
+            if work[existing].routing_tier.is_none() {
                 work[existing].display_tier = Some(display_tier);
                 work[existing].tier_source = Some(DisplayTierSource::ConfigDisplay);
             }
@@ -578,7 +493,7 @@ fn resolve_display_tiers(
         }
         let provider = infer_provider_with_variant(work, model);
         let id = inferred_id(provider.as_deref(), model);
-        let mut entry = WorkEntry::new(model.clone(), provider, ModelSource::TiersConfig);
+        let mut entry = WorkEntry::new(model.clone(), provider);
         entry.id = id;
         entry.display_tier = Some(display_tier);
         entry.tier_source = Some(DisplayTierSource::ConfigDisplay);
@@ -616,8 +531,6 @@ fn resolve_display_tiers(
         work[idx].display_tier = Some(tier);
         work[idx].tier_source = Some(DisplayTierSource::Inherited);
     }
-
-    shadowed
 }
 
 fn finalize_and_sort(
@@ -748,11 +661,8 @@ fn finalize_and_sort(
                 provider: entry.provider,
                 display_tier: entry.display_tier,
                 tier_source: entry.tier_source,
-                routing_tier: entry.routing_tier,
-                aliases: entry.aliases,
                 effort: effort.unwrap_or_else(ModelEffort::none),
                 fast,
-                source: entry.source,
             })
         })
         .collect();

@@ -170,8 +170,7 @@ pub use managed_source::{
     CustomizationBudget, ManagedIntegration, ShippedMcpServer, ShippedMcpState,
 };
 pub use model_catalog::{
-    DisplayTierSource, EffortAuthority, ModelCatalog, ModelEffort, ModelEntry, ModelSource,
-    ShadowedDisplayTier,
+    DisplayTierSource, EffortAuthority, ModelCatalog, ModelEffort, ModelEntry,
 };
 pub use observation::{
     AgentLifecycleObservation, AgentUsageSummary, AnsweredQuestion, AskQueueEdit, Automation,

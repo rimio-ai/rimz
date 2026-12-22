@@ -432,13 +432,6 @@ fn build_model_picker(
                             indices: m.matched.indices.clone(),
                         }),
                     ),
-                    ModelField::Alias(alias_idx) => (
-                        Vec::new(),
-                        entry.aliases.get(alias_idx).map(|alias| ModelTag::Matched {
-                            text: alias.clone(),
-                            indices: m.matched.indices.clone(),
-                        }),
-                    ),
                 },
                 None => (Vec::new(), is_profile_model.then_some(ModelTag::Profile)),
             };
