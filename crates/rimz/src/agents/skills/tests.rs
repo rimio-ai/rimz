@@ -264,31 +264,30 @@ fn host_apply_in(
     chain: Option<&SkillChain>,
 ) -> Result<HostSkillPlan, LaunchSettingsErr> {
     let provider = tempfile::tempdir().unwrap();
-    host_apply_with(kind, listed, provider.path(), checkout, chain)
+    host_apply_with(kind, listed, provider.path(), Some(checkout), chain)
 }
 
 fn host_apply_with(
     kind: &str,
     listed: &[&str],
     provider: &Path,
-    checkout: &Path,
+    checkout: Option<&Path>,
     chain: Option<&SkillChain>,
 ) -> Result<HostSkillPlan, LaunchSettingsErr> {
     let adapter = crate::agents::find_definition(kind).unwrap();
     let listed: Vec<SkillName> = listed.iter().map(|name| name.parse().unwrap()).collect();
     let artifacts = tempfile::tempdir().unwrap();
-    adapter
-        .spec()
-        .host_skills
-        .apply(
-            (Some(&listed), &[], None),
-            Some(provider),
-            Some(&ProjectTier::new(checkout.to_owned(), adapter)),
-            chain,
-            (artifacts.path(), artifacts.path()),
-            &mut Vec::new(),
-        )
-        .map(|(plan, _)| plan.unwrap())
+    let project = checkout.map(|checkout| ProjectTier::new(checkout.to_owned(), adapter));
+    HostSkills::apply(
+        adapter,
+        (Some(&listed), &[], None),
+        Some(provider),
+        project.as_ref(),
+        chain,
+        (artifacts.path(), artifacts.path()),
+        &mut Vec::new(),
+    )
+    .map(|(plan, _)| plan.unwrap())
 }
 
 fn keys(names: &[&str]) -> Vec<ProviderSkillKey> {
@@ -590,7 +589,13 @@ fn host_unknown_skill_searched_roots_follow_inventory_order() {
     let checkout = project_checkout(&[]);
     for (kind, native) in [("claude", ".claude/skills"), ("codex", ".agents/skills")] {
         let Err(LaunchSettingsErr::Skills(SkillErr::UnknownSkill { name, roots })) =
-            host_apply_with(kind, &["absent"], &provider, checkout.path(), Some(&chain))
+            host_apply_with(
+                kind,
+                &["absent"],
+                &provider,
+                Some(checkout.path()),
+                Some(&chain),
+            )
         else {
             panic!("an absent name is unknown to {kind}");
         };
@@ -605,7 +610,7 @@ fn host_unknown_skill_searched_roots_follow_inventory_order() {
         "claude",
         &["absent"],
         &claude_native,
-        checkout.path(),
+        Some(checkout.path()),
         Some(&chain),
     ) else {
         panic!("an absent name is unknown to claude");
@@ -613,6 +618,41 @@ fn host_unknown_skill_searched_roots_follow_inventory_order() {
     let mut deduped = vec![claude_native];
     deduped.extend(chain.roots());
     assert_eq!(roots, deduped);
+}
+
+#[test]
+fn a_launch_with_no_checkout_yet_refuses_the_user_only_copy_no_worktree_can_shadow() {
+    let home = tempfile::tempdir().unwrap();
+    let provider = home.path().join("provider");
+    let chain = SkillChain::from_home(home.path());
+    for dir in [provider.join("mine"), chain.library.join("shared")] {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            "---\ndisable-model-invocation: true\n---\nbody\n",
+        )
+        .unwrap();
+    }
+    let refused = |name: &str| {
+        host_apply_with("claude", &[name], &provider, None, Some(&chain))
+            .err()
+            .map(|error| error.to_string())
+    };
+    assert_eq!(
+        [refused("mine"), refused("shared")],
+        [
+            Some(
+                SkillErr::UserOnly {
+                    name: "mine".parse().unwrap(),
+                    kind: "claude".to_owned(),
+                    path: provider.join("mine/SKILL.md"),
+                }
+                .to_string()
+            ),
+            None,
+        ],
+        "the new worktree may hold its own `shared`, so that name waits for the exec wrapper"
+    );
 }
 
 #[test]
