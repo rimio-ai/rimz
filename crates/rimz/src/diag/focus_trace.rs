@@ -1,11 +1,12 @@
 //! Focus publication edges, renderer selection decisions, and cross-tab push handshakes.
 
 use std::collections::HashSet;
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{FocusNonce, PaneId, SidebarInstanceId, WorkspaceId};
+use crate::ids::{FocusNonce, PaneId, SidebarInstanceId};
+
+pub(super) const SCHEMA_VERSION: &str = "rimz.focus_trace.v1";
 
 pub(crate) fn log_path(state_root: &std::path::Path) -> std::path::PathBuf {
     crate::StatePaths::class_path(
@@ -171,42 +172,6 @@ pub(crate) enum FocusTraceEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         selected_after: Option<PaneId>,
     },
-}
-
-#[derive(Serialize)]
-struct FocusTraceEnvelope {
-    v: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    build: Option<&'static str>,
-    workspace_id: WorkspaceId,
-    session_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    instance_id: Option<SidebarInstanceId>,
-    at_ms: u64,
-    event: FocusTraceEvent,
-}
-
-pub(super) fn append(
-    state_root: &Path,
-    workspace_id: WorkspaceId,
-    session_name: String,
-    instance_id: Option<SidebarInstanceId>,
-    at_ms: u64,
-    event: FocusTraceEvent,
-) {
-    crate::disk::rotating::append(
-        &log_path(state_root),
-        crate::disk::retention::ROTATING_LOG_MAX_BYTES,
-        &FocusTraceEnvelope {
-            v: "rimz.focus_trace.v1",
-            build: crate::build_id::current(),
-            workspace_id,
-            session_name,
-            instance_id,
-            at_ms,
-            event,
-        },
-    );
 }
 
 type PublicationEdge = (

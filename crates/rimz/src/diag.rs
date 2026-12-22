@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::diag::notify::{NotifyTraceEnvelope, NotifyTraceEvent};
+use crate::diag::notify::NotifyTraceEvent;
 use crate::diag::record::{DiagEnvelope, DiagEvent};
 use crate::disk::retention::ROTATING_LOG_MAX_BYTES as DIAG_LOG_MAX_BYTES;
 use crate::ids::{SidebarInstanceId, WorkspaceId};
@@ -35,6 +35,19 @@ const DIAG_FRAMES_DIR: &str = "diag-frames";
 const DIAG_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(30);
 const DIAG_KIND_CEILING: u32 = 120;
 static DIAG_FRAME_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct TraceEnvelope<E> {
+    pub v: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
+    pub workspace_id: WorkspaceId,
+    pub session_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<SidebarInstanceId>,
+    pub at_ms: u64,
+    pub event: E,
+}
 
 #[derive(Clone, Debug)]
 pub struct DiagSink {
@@ -175,11 +188,9 @@ impl DiagSink {
             return;
         }
         drop(edges);
-        focus_trace::append(
-            &inner.state_root,
-            inner.workspace_id.clone(),
-            inner.session_name.clone(),
-            inner.instance_id.clone(),
+        inner.append_trace(
+            &focus_trace::log_path(&inner.state_root),
+            focus_trace::SCHEMA_VERSION,
             at_ms,
             event,
         );
@@ -299,14 +310,12 @@ impl DiagSink {
         let Some(inner) = self.inner.as_ref() else {
             return;
         };
-        let envelope = NotifyTraceEnvelope::new(
-            inner.workspace_id.clone(),
-            inner.session_name.clone(),
-            inner.instance_id.clone(),
+        inner.append_trace(
+            &inner.audit_path(notify::LOG_NAME),
+            notify::SCHEMA_VERSION,
             at_ms,
             event,
         );
-        notify::append(&inner.state_root, &envelope);
     }
 
     pub(crate) fn capture_frame_pair<T: Serialize>(
@@ -338,12 +347,12 @@ impl DiagSink {
 }
 
 impl Inner {
+    fn audit_path(&self, name: &str) -> PathBuf {
+        crate::StatePaths::class_path(&self.state_root, crate::disk::paths::Class::Audit, name)
+    }
+
     fn log_path(&self) -> PathBuf {
-        crate::StatePaths::class_path(
-            &self.state_root,
-            crate::disk::paths::Class::Audit,
-            DIAG_LOG_NAME,
-        )
+        self.audit_path(DIAG_LOG_NAME)
     }
 
     fn frames_dir(&self) -> PathBuf {
@@ -360,6 +369,19 @@ impl Inner {
         );
         envelope.suppressed_since_last = suppressed_since_last;
         crate::disk::rotating::append(&self.log_path(), DIAG_LOG_MAX_BYTES, &envelope);
+    }
+
+    fn append_trace<E: Serialize>(&self, path: &Path, version: &str, at_ms: u64, event: E) {
+        let envelope = TraceEnvelope {
+            v: version.to_owned(),
+            build: crate::build_id::current().map(str::to_owned),
+            workspace_id: self.workspace_id.clone(),
+            session_name: self.session_name.clone(),
+            instance_id: self.instance_id.clone(),
+            at_ms,
+            event,
+        };
+        crate::disk::rotating::append(path, DIAG_LOG_MAX_BYTES, &envelope);
     }
 }
 
@@ -427,7 +449,7 @@ mod tests {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     }
-    fn notify_records(dir: &Path) -> Vec<NotifyTraceEnvelope> {
+    fn notify_records(dir: &Path) -> Vec<TraceEnvelope<NotifyTraceEvent>> {
         std::fs::read_to_string(crate::StatePaths::class_path(
             dir,
             crate::disk::paths::Class::Audit,
