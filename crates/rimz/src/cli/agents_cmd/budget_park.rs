@@ -19,7 +19,7 @@ pub fn run_budget_park(request: BudgetParkRequest) -> Result<()> {
         rimz::store::snapshot::find_agent(&snapshot.agents, &request.kind, &request.agent_id)
             .context(UNBOUND)?;
     let mut notices = Vec::new();
-    let found = rimz::launcher::agent_pane::open_writer(
+    let found = rimz::launcher::agent_pane::open_loaded_writer(
         &ctx.workspace,
         store,
         ctx.mux(),
@@ -32,8 +32,9 @@ pub fn run_budget_park(request: BudgetParkRequest) -> Result<()> {
     // that moved, or a pane nobody can read presses nothing and settles nothing, and the
     // producer's next due interrupt retries. Only a failed lock keeps the settlement.
     let writer = match found {
-        Ok((pane, writer)) if rimz::launcher::swap::held_by(&pane, agent) => Ok(writer),
-        Ok(_) | Err(FindErr::Nowhere) => bail!(UNBOUND),
+        Ok(Some((pane, writer))) if rimz::launcher::swap::held_by(&pane, agent) => Ok(writer),
+        Ok(None) => return Ok(()),
+        Ok(Some(_)) | Err(FindErr::Nowhere) => bail!(UNBOUND),
         Err(FindErr::Lock { source, .. }) => Err(source),
         Err(err) => return Err(err).context("finding the over-budget agent's pane"),
     };

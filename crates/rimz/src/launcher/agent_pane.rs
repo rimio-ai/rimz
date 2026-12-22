@@ -166,7 +166,7 @@ fn evaluate_wake_readiness(
 /// resumed provider reports ready, or fail with the reason on error or timeout. A wake that
 /// found the pane still unloading requested nothing, so the wait requests it once the unload
 /// lands.
-pub fn wait_for_resumed_provider(
+fn wait_for_resumed_provider(
     store: &Store,
     pane: &PaneId,
     kind: &AgentKind,
@@ -245,7 +245,7 @@ pub fn wait_for_resumed_provider(
     }
 }
 
-/// [`wait_for_resumed_provider`] for a caller holding workspace paths rather than an open
+/// `wait_for_resumed_provider` for a caller holding workspace paths rather than an open
 /// [`Store`], such as raw `rimz pane send <pane_id>`.
 pub fn wait_for_resumed_provider_at(
     paths: &crate::StatePaths,
@@ -310,9 +310,6 @@ pub fn find(
     .map(|(pane, ())| pane)
 }
 
-/// The pane hosting the agent `(kind, launch)` when it is not unloaded: thaws
-/// a swap-frozen pane, declines an unloaded or resuming pane without waking it,
-/// and reads again on the first read's backend.
 pub fn find_loaded(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -352,10 +349,6 @@ pub fn find_loaded(
     }
 }
 
-/// The pane hosting the agent `(kind, launch)` for a replacing act: thaws a
-/// swap-frozen pane or withdraws an unloaded entry without resuming a provider,
-/// then reads again on the same backend. The withdrawal is undone unless the
-/// caller confirms it once its replacement binds.
 pub fn find_for_close(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -386,11 +379,6 @@ pub fn find_for_close(
     found.map(|(pane, ())| (pane, withdrawal))
 }
 
-/// The pane hosting the agent `(kind, launch)`, read, woken (waiting for a resumed
-/// provider to report ready when the wake resumes an unloaded pane), locked for writing,
-/// and read again; the writer comes back only when the second read answers the pane it
-/// locks, and is dropped, releasing the lock, otherwise. The notices of both reads are
-/// pushed to `notices` for the caller to print once.
 pub fn open_writer(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -399,29 +387,104 @@ pub fn open_writer(
     launch: &AgentSessionId,
     notices: &mut Vec<String>,
 ) -> Result<(AgentPane, PaneWriter), FindErr> {
+    open_writer_with(
+        workspace,
+        store,
+        mux,
+        kind,
+        launch,
+        notices,
+        WriterWake::Wake,
+    )?
+    .ok_or(FindErr::Nowhere)
+}
+
+pub fn open_loaded_writer(
+    workspace: &ResolvedWorkspace,
+    store: &Store,
+    mux: Option<MuxName>,
+    kind: &AgentKind,
+    launch: &AgentSessionId,
+    notices: &mut Vec<String>,
+) -> Result<Option<(AgentPane, PaneWriter)>, FindErr> {
+    open_writer_with(
+        workspace,
+        store,
+        mux,
+        kind,
+        launch,
+        notices,
+        WriterWake::SkipSleeping,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum WriterWake {
+    Wake,
+    SkipSleeping,
+}
+
+fn open_writer_with(
+    workspace: &ResolvedWorkspace,
+    store: &Store,
+    mux: Option<MuxName>,
+    kind: &AgentKind,
+    launch: &AgentSessionId,
+    notices: &mut Vec<String>,
+    wake: WriterWake,
+) -> Result<Option<(AgentPane, PaneWriter)>, FindErr> {
     #[cfg(feature = "testkit")]
     crate::testkit::rendezvous("RIMZ_TEST_AGENT_PANE_BEFORE_READ");
-    find_with(
-        mux,
-        |mux| read_answer(workspace, store, mux, kind, launch, notices),
-        |pane| match crate::harness::hibernate::wake_pane(store, pane) {
-            Ok(crate::harness::hibernate::Woken::NotHibernating) => Ok(()),
+    let (mux, first) =
+        read_answer(workspace, store, mux, kind, launch, notices).map_err(FindErr::Read)?;
+    let first = first.ok_or(FindErr::Nowhere)?;
+    match wake {
+        WriterWake::Wake => match crate::harness::hibernate::wake_pane(store, &first.pane_id) {
+            Ok(crate::harness::hibernate::Woken::NotHibernating) => {}
             Ok(crate::harness::hibernate::Woken::Resuming { kind, agent_id }) => {
-                wait_for_resumed_provider(store, pane, &kind, &agent_id)
+                wait_for_resumed_provider(store, &first.pane_id, &kind, &agent_id)?;
             }
-            Err(source) => Err(FindErr::Wake {
-                pane: pane.clone(),
-                source,
-            }),
+            Err(source) => {
+                return Err(FindErr::Wake {
+                    pane: first.pane_id,
+                    source,
+                });
+            }
         },
-        |pane| {
-            PaneWriter::open(
-                Some(store.runtime_paths()),
-                &pane.pane_id,
-                &pane.session_name,
-            )
-        },
+        WriterWake::SkipSleeping => {
+            let loaded = crate::harness::hibernate::ensure_loaded_pane(store, &first.pane_id)
+                .map_err(|source| FindErr::Wake {
+                    pane: first.pane_id.clone(),
+                    source,
+                })?;
+            if !loaded {
+                return Ok(None);
+            }
+        }
+    }
+    let writer = PaneWriter::open(
+        Some(store.runtime_paths()),
+        &first.pane_id,
+        &first.session_name,
     )
+    .map_err(|source| FindErr::Lock {
+        pane: first.pane_id.clone(),
+        source,
+    })?;
+    #[cfg(feature = "testkit")]
+    crate::testkit::rendezvous("RIMZ_TEST_AGENT_PANE_AFTER_WAKE");
+    let (_, second) =
+        read_answer(workspace, store, Some(mux), kind, launch, notices).map_err(FindErr::Read)?;
+    match second {
+        Some(second)
+            if second.pane_id == first.pane_id && second.session_name == first.session_name =>
+        {
+            Ok(Some((second, writer)))
+        }
+        _ => Err(FindErr::Moved {
+            pane: first.pane_id,
+        }),
+    }
 }
 
 fn read_answer(
