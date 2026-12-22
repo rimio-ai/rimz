@@ -311,7 +311,7 @@ fn rejects_invalid_steps_and_dangling_joins() {
     });
     let err = parse_value(&bad_file_path).expect_err("parent-dir file path must fail");
     assert!(
-        err.contains("step 0") && err.contains("must stay relative to provider home"),
+        err.contains("step 0") && err.contains("must stay relative to its root"),
         "unexpected file path error: {err}"
     );
 
@@ -324,7 +324,7 @@ fn rejects_invalid_steps_and_dangling_joins() {
     });
     let err = parse_value(&abs_file_path).expect_err("absolute file path must fail");
     assert!(
-        err.contains("step 0") && err.contains("must stay relative to provider home"),
+        err.contains("step 0") && err.contains("must stay relative to its root"),
         "unexpected absolute file path error: {err}"
     );
 
@@ -786,7 +786,7 @@ fn claude_2_1_345_subagent_stop_may_name_an_unwritten_agent_transcript() {
         assert_eq!(
             err,
             format!(
-                "invalid sample: step 1: `agent_transcript_path` staged file path `{suffix}` must stay relative to provider home"
+                "invalid sample: step 1: `agent_transcript_path` staged file path `{suffix}` must stay relative to its root"
             )
         );
     }
@@ -1016,22 +1016,22 @@ fn accepts_and_validates_file_probe_response_and_account_checkpoints() {
         (
             "empty file path",
             json!({ "type": "file", "path": "   ", "content": "{}" }),
-            "must stay relative to provider home",
+            "must stay relative to its root",
         ),
         (
             "absolute file path",
             json!({ "type": "file", "path": "/etc/passwd", "content": "{}" }),
-            "must stay relative to provider home",
+            "must stay relative to its root",
         ),
         (
             "parent traversal file path",
             json!({ "type": "file", "path": "../escape.json", "content": "{}" }),
-            "must stay relative to provider home",
+            "must stay relative to its root",
         ),
         (
             "dot-only file path",
             json!({ "type": "file", "path": ".", "content": "{}" }),
-            "must stay relative to provider home",
+            "must stay relative to its root",
         ),
         (
             "empty subprocess program",
@@ -2190,12 +2190,12 @@ fn validate_sample_enforces_pi_parent_session_token_rule() {
         (
             "empty path after token",
             "{{provider_home}}/",
-            "invalid sample: step 0: row 0: `parentSession` staged file path `` must stay relative to provider home",
+            "invalid sample: step 0: row 0: `parentSession` staged file path `` must stay relative to its root",
         ),
         (
             "parent dir escape",
             "{{provider_home}}/../escape.jsonl",
-            "invalid sample: step 0: row 0: `parentSession` staged file path `../escape.jsonl` must stay relative to provider home",
+            "invalid sample: step 0: row 0: `parentSession` staged file path `../escape.jsonl` must stay relative to its root",
         ),
     ];
     let mut actual_outcomes = Vec::new();
