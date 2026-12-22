@@ -101,7 +101,7 @@ upward-dependencies = [
     # and preflight caller then agrees on a worktree whatever repository root it passes.
     "worktree",
 ]
-surface-budget = 1626
+surface-budget = 1613
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -2484,3 +2484,23 @@ reason = "Keeps its four variants although its one production reader, the palett
 kind = "item"
 key = "agents::locate::probe_descriptor_version_with_locator"
 reason = "Keeps the locator parameter split from its one caller: the regression test for finding a binary off PATH passes its own locator through it (caadf8bf7f, pass r1-015)."
+
+[[verdict]]
+kind = "item"
+key = "agents::session::turn_death_needs_pane_confirmation"
+reason = "Kind-keyed boundary for callers holding only an agent kind (0022abeca3), shared with its three sibling forwarders in agents::session (daemon_session_evidence, refine_turn_death_from_frame, infer_turn_death_from_spent_window); same boundary rule as agents::runtime_control's forwarders (pass r1-016)."
+
+[[verdict]]
+kind = "item"
+key = "agents::registry::usage_limit_fallback_grace"
+reason = "Kind-keyed boundary for callers holding only an agent kind (480b7dad20, called by harness::auto_continue::park_action); same boundary rule as agents::runtime_control's and agents::session's forwarders (pass r1-016)."
+
+[[verdict]]
+kind = "item"
+key = "agents::observation::AgentUsageSummary::with_run_total_tokens"
+reason = "AgentUsageSummary reading fields are private (35c947115b), so this one-caller builder is the single way callers outside agents::observation (agents::adapters::copilot::CopilotAdapter::spawned_subagents and store lifecycle tests) set the run total without growing callers (pass r1-016)."
+
+[[verdict]]
+kind = "item"
+key = "agents::observation::MiddlewareStamp::new"
+reason = "Test-only constructor for non-evaluated MiddlewareStamp records whose assist_pending field is private (6f140b6bbd); inspect flags it vestigial because it has zero production callers, while tests in the library, binary (cli::agents_cmd::list::tests) and integration (tests/integration/resume.rs) crates require pub visibility (pass r1-016)."
