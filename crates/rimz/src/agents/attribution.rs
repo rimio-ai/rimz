@@ -531,6 +531,7 @@ fn member(
     );
     let mut child_slots = fold(&seat.children);
     child_slots.sort_by_key(|(_, records)| {
+        // A slot exists only because a record was grouped into it.
         let child = newest(records).expect("folded child slot has records");
         (
             child.registered_at,
@@ -549,6 +550,7 @@ fn member(
                 prices,
             );
             (
+                // A slot exists only because a record was grouped into it.
                 newest(&child_records).expect("folded child slot has records"),
                 child_effort,
                 seat_active_secs(child_records.iter().copied(), request.active_secs),
