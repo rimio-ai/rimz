@@ -403,7 +403,7 @@ impl crate::agents::capabilities::LaunchCapability for DroidAdapter {
 impl crate::agents::capabilities::HookCapability for DroidAdapter {
     fn hook_ingress(&self, pid: Option<u32>) -> super::HookIngressDecision {
         let Some(pid) = pid else {
-            return super::HookIngressDecision::Accept(super::HookIngressAcceptance::agent(None));
+            return super::HookIngressDecision::Accept(super::HookIngressOwner::agent(None));
         };
         match process::hook_process_disposition(pid) {
             process::HookProcessDisposition::StockTui => {
@@ -411,9 +411,7 @@ impl crate::agents::capabilities::HookCapability for DroidAdapter {
             }
             process::HookProcessDisposition::InternalWorker { owner_pid }
             | process::HookProcessDisposition::Standalone { owner_pid } => {
-                super::HookIngressDecision::Accept(super::HookIngressAcceptance::agent(Some(
-                    owner_pid,
-                )))
+                super::HookIngressDecision::Accept(super::HookIngressOwner::agent(Some(owner_pid)))
             }
         }
     }

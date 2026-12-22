@@ -332,7 +332,7 @@ pub trait HookCapability: CoreCapability {
     }
 
     fn hook_ingress(&self, pid: Option<u32>) -> HookIngressDecision {
-        HookIngressDecision::Accept(HookIngressAcceptance::agent(pid))
+        HookIngressDecision::Accept(HookIngressOwner::agent(pid))
     }
 
     fn decode_hook(

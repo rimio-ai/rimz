@@ -364,9 +364,9 @@ fn post_compact_then_session_start_counts_one_bracket() {
 fn stamped_pid_is_accepted_unchanged() {
     assert_eq!(
         QoderAdapter.hook_ingress(Some(42)),
-        crate::agents::HookIngressDecision::Accept(crate::agents::HookIngressAcceptance::agent(
-            Some(42)
-        ))
+        crate::agents::HookIngressDecision::Accept(crate::agents::HookIngressOwner::agent(Some(
+            42
+        )))
     );
 }
 

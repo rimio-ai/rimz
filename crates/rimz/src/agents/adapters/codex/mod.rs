@@ -834,9 +834,7 @@ fn hook_ingress_decision(
     } else {
         crate::pane::RuntimeOwnerKind::Agent
     };
-    super::HookIngressDecision::Accept(super::HookIngressAcceptance {
-        owner: super::HookIngressOwner { pid, kind },
-    })
+    super::HookIngressDecision::Accept(super::HookIngressOwner { pid, kind })
 }
 
 impl crate::agents::capabilities::CoreCapability for CodexAdapter {

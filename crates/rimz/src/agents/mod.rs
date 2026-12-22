@@ -597,22 +597,9 @@ impl HookIngressOwner {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HookIngressAcceptance {
-    pub owner: HookIngressOwner,
-}
-
-impl HookIngressAcceptance {
-    pub fn agent(pid: Option<u32>) -> Self {
-        Self {
-            owner: HookIngressOwner::agent(pid),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HookIngressDecision {
     Ignore(HookIngressIgnoreReason),
-    Accept(HookIngressAcceptance),
+    Accept(HookIngressOwner),
 }
 
 #[cfg(test)]

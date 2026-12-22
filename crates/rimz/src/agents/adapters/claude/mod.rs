@@ -703,7 +703,7 @@ fn hook_ingress_decision(
     if spawned_by_remote_control {
         super::HookIngressDecision::Ignore(super::HookIngressIgnoreReason::ClaudeRemoteControl)
     } else {
-        super::HookIngressDecision::Accept(super::HookIngressAcceptance::agent(pid))
+        super::HookIngressDecision::Accept(super::HookIngressOwner::agent(pid))
     }
 }
 
