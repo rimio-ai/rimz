@@ -22,7 +22,7 @@ pub(crate) mod conformance;
 pub mod context;
 pub mod credits;
 pub mod definition;
-pub(crate) mod delegated_account;
+mod delegated_account;
 mod emblems;
 pub mod empty_dir;
 mod folder_trust;
