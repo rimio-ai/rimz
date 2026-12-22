@@ -759,6 +759,6 @@ fn pane_cold_shared_memo_reads_each_file_once() {
     assert_eq!(ids(&found), [OWNER, RECENT]);
     assert_eq!(
         (after.0 - before.0, after.1 - before.1, after.2 - before.2),
-        (11, 1, 4)
+        (10, 1, 4)
     );
 }

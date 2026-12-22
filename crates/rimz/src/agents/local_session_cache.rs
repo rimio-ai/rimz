@@ -169,10 +169,10 @@ impl<K: Eq, C> IncrementalCatalog<K, C> {
 
         let mut topology = StampedPaths::default();
         let entries = enumerate(&mut topology);
-        let stable = topology.all_stable() && topology.unchanged();
-        let topology = topology.recapture();
+        let after = topology.recapture();
+        let stable = after.all_stable() && topology == after;
         self.key = Some(key);
-        self.topology = topology;
+        self.topology = after;
         self.invalidated = false;
         if stable {
             self.last_stable_scan = Some(now);
@@ -558,6 +558,20 @@ mod tests {
             vec![root.join("entry")]
         }));
         assert_eq!(catalog.entries(), [root.join("entry")]);
+    }
+
+    #[test]
+    fn a_scan_confirms_and_keeps_its_topology_from_one_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut catalog = IncrementalCatalog::<(), ()>::default();
+        let (before, ..) = testkit::read_counts();
+        catalog.refresh((), Instant::now(), |topology| {
+            topology.record_exact(temp.path());
+            vec![()]
+        });
+        let (after, ..) = testkit::read_counts();
+        assert_eq!(after - before, 2);
+        assert_eq!(catalog.entries(), [()]);
     }
 
     #[test]
