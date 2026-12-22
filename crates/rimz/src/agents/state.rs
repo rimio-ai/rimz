@@ -547,6 +547,9 @@ fn records_request_starts(agent: &AgentState) -> bool {
 }
 
 fn open_turn_request(agent: &AgentState) -> Option<Timestamp> {
+    if let Some(request_at) = agent.unrecorded_turn_request() {
+        return Some(request_at);
+    }
     let context = agent.context.as_ref()?;
     let opened = agent
         .turn_started_at
@@ -828,6 +831,13 @@ fn walk_rungs<'a>(
     use AgentStatus::{Failed, Idle, Paused, Running, Success, Waiting};
     let keep = |status| Rung::Decided(status, RungLabel::Keep);
     let waiting_agent = source.or_else(|| row.and_then(|row| row.card_agent));
+    let last_activity = match waiting_agent.and_then(AgentState::unrecorded_turn_request) {
+        Some(request_at) => {
+            (*status, *phase) = (Running, TurnPhase::Reasoning);
+            last_activity.max(request_at)
+        }
+        None => last_activity,
+    };
     let interrupted =
         match WaitingResolution::resolve(*status, context, last_activity, waiting_agent, now) {
             WaitingResolution::NotWaiting => false,
@@ -1701,7 +1711,9 @@ impl AgentState {
                 .is_none_or(|at| self.turn_started_at.is_none_or(|started| at >= started))
         });
         if touch.at >= self.last_activity {
-            self.last_activity = touch.at;
+            if self.unrecorded_turn_request().is_none() {
+                self.last_activity = touch.at;
+            }
             self.tool_repeat = touch.repeat.clone();
         }
     }
@@ -2315,7 +2327,44 @@ impl AgentState {
         }
     }
 
+    pub(crate) fn unstopped_rest(&self) -> Option<Timestamp> {
+        let rest = self.context.as_ref()?.latest_unstopped_rest()?;
+        let worked_since_ping = |opened| {
+            !self.ping_turn && self.last_activity > opened
+                || self.recorded_main_request_at().is_some_and(|at| at <= rest)
+        };
+        self.ping_opened_at
+            .is_none_or(|opened| rest < opened || worked_since_ping(opened))
+            .then_some(rest)
+    }
+
+    fn recorded_main_request_at(&self) -> Option<Timestamp> {
+        let recorded = self.context.as_ref()?.recorded_request_at?;
+        (!self.ping_turn && self.pinged_at.is_none_or(|closed| recorded > closed))
+            .then_some(recorded)
+    }
+
+    fn unrecorded_turn_request(&self) -> Option<Timestamp> {
+        if self.ended_at.is_some() || self.hibernation.is_some() || self.is_unloaded() {
+            return None;
+        }
+        let recorded = self.recorded_main_request_at()?;
+        let rest = self.unstopped_rest();
+        let at_rest = self.rests_in_lifecycle()
+            || (matches!(self.status, AgentStatus::Running | AgentStatus::Waiting)
+                && rest.is_some_and(|at| at > self.last_activity));
+        (at_rest && recorded > self.last_activity && rest.is_none_or(|at| recorded > at))
+            .then_some(recorded)
+    }
+
+    pub fn effective_last_activity(&self) -> Timestamp {
+        self.unrecorded_turn_request().unwrap_or(self.last_activity)
+    }
+
     fn resolved_status_phase(&self, now: Timestamp) -> (AgentStatus, TurnPhase) {
+        if self.unrecorded_turn_request().is_some() {
+            return (AgentStatus::Running, TurnPhase::Reasoning);
+        }
         match WaitingResolution::resolve(
             self.status,
             self.context.as_ref(),
@@ -2470,8 +2519,13 @@ impl AgentState {
     }
 
     pub fn holds_open_turn(&self) -> bool {
-        let settled = settled_outcome(self.status, self.context.as_ref(), self.last_activity);
-        match self.status {
+        let context = self.context.as_ref();
+        let (status, phase, activity) = match self.unrecorded_turn_request() {
+            Some(request_at) => (AgentStatus::Running, TurnPhase::Reasoning, request_at),
+            None => (self.status, self.phase, self.last_activity),
+        };
+        let settled = settled_outcome(status, context, activity);
+        match status {
             AgentStatus::Running => {
                 if matches!(
                     settled,
@@ -2480,18 +2534,14 @@ impl AgentState {
                     return true;
                 }
                 self.budget_park.is_none()
-                    && self.phase != TurnPhase::Parked
-                    && active_turn_error(self.status, self.context.as_ref(), self.last_activity)
-                        .is_none()
+                    && phase != TurnPhase::Parked
+                    && active_turn_error(status, context, activity).is_none()
                     && !matches!(
                         settled,
                         Some(TurnSettleOutcome::Complete | TurnSettleOutcome::Interrupted)
                     )
             }
-            AgentStatus::Waiting => {
-                settled != Some(TurnSettleOutcome::Interrupted)
-                    && !waiting_turn_ended(self.context.as_ref(), self.last_activity)
-            }
+            AgentStatus::Waiting => self.is_asking(),
             AgentStatus::Idle
             | AgentStatus::Success
             | AgentStatus::Failed
@@ -2501,7 +2551,11 @@ impl AgentState {
     }
 
     pub(crate) fn is_asking(&self) -> bool {
-        self.status == AgentStatus::Waiting && self.holds_open_turn()
+        self.status == AgentStatus::Waiting
+            && self.unrecorded_turn_request().is_none()
+            && settled_outcome(self.status, self.context.as_ref(), self.last_activity)
+                != Some(TurnSettleOutcome::Interrupted)
+            && !waiting_turn_ended(self.context.as_ref(), self.last_activity)
     }
 
     pub(crate) fn is_focused_pair(&self, other: &Self) -> bool {
@@ -2625,6 +2679,7 @@ impl AgentState {
                 .waiting_since
                 .is_some_and(|waiting_since| self.last_activity <= waiting_since);
         if self.status == AgentStatus::Waiting
+            && self.unrecorded_turn_request().is_none()
             && waiting_turn_ended(self.context.as_ref(), self.last_activity)
         {
             return ask_reserves
@@ -2641,7 +2696,7 @@ impl AgentState {
         matches!(
             settled,
             Some(TurnSettleOutcome::NativeWait | TurnSettleOutcome::PlanProposed)
-        ) || (self.status == AgentStatus::Waiting && self.holds_open_turn() && ask_reserves)
+        ) || (self.is_asking() && ask_reserves)
     }
 
     pub(crate) fn permission_settled(&self) -> bool {
@@ -2698,7 +2753,7 @@ impl AgentState {
         let error = display_turn_error(
             status,
             self.context.as_ref(),
-            self.last_activity,
+            self.effective_last_activity(),
             self.turn_started_at,
         )?;
         Some((error.class, error))
@@ -2973,9 +3028,10 @@ impl AgentState {
             } else if effective_status == AgentStatus::Waiting {
                 lift.has_waiting_child = true;
             }
+            let child_activity = child.effective_last_activity();
             lift.freshest_activity = Some(
                 lift.freshest_activity
-                    .map_or(child.last_activity, |prev| prev.max(child.last_activity)),
+                    .map_or(child_activity, |prev| prev.max(child_activity)),
             );
         }
         lift

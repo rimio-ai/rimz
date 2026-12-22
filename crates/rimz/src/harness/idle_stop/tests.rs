@@ -342,8 +342,15 @@ fn a_turn_settled_only_by_a_provider_marker_rests_from_the_marker() {
     resting.last_activity = ts(1_000);
     assert_eq!(
         due_at(&resting, &stop, ts(10_000)),
+        Some(ts(2_180)),
+        "a newer rest marker advances the clock on a resting row too"
+    );
+    resting.context.as_mut().unwrap().settle =
+        Some(TurnSettle::new(ts(900), TurnSettleOutcome::Complete));
+    assert_eq!(
+        due_at(&resting, &stop, ts(10_000)),
         Some(ts(DUE)),
-        "a hook-ended turn ignores the marker"
+        "an older marker leaves the hook-ended rest clock alone"
     );
 }
 
@@ -1005,6 +1012,117 @@ fn pings_neither_defer_a_stop_nor_let_keep_warm_hold_against_it() {
 }
 
 #[test]
+fn ping_rest_markers_do_not_move_rest_clock_while_real_rests_still_do() {
+    use crate::agents::{
+        AgentContext, AgentTurnError, TurnErrorClass, TurnSettle, TurnSettleOutcome,
+    };
+
+    let (_dir, store) = fixture();
+    let ts = |secs| Timestamp::from_second(secs).unwrap();
+    let base_rested = || {
+        let mut agent = AgentState::seed(
+            AgentKind::new_unchecked("claude"),
+            AgentSessionId::from("session-ping-rest"),
+            AgentStatus::Success,
+            ts(1_001),
+        );
+        agent.turn_started_at = Some(ts(1_000));
+        agent.turn_ended_at = Some(ts(1_001));
+        agent
+    };
+    let stop = IdleStop {
+        after_secs: 180,
+        requested_at: ts(1_001),
+        requested_by: None,
+    };
+
+    let mut refused = base_rested();
+    refused.ping_opened_at = Some(ts(4_000));
+    refused.pinged_at = Some(ts(4_001));
+    refused.context = Some(AgentContext {
+        turn_error: Some(AgentTurnError {
+            model: None,
+            ended_turn: true,
+            class: TurnErrorClass::PausedRateLimit,
+            at: ts(4_002),
+            label: Some("rate limited".to_owned()),
+            refill_at: None,
+        }),
+        ..Default::default()
+    });
+    assert_eq!(rested_since(&refused, ts(0)), ts(1_001));
+    assert_eq!(
+        decide_alone(&store, &refused, &stop, ts(1_181)),
+        Verdict::Stop { idle_secs: 180 }
+    );
+
+    let mut retired = refused.clone();
+    retired.context = Some(AgentContext {
+        unstopped_rest_at: Some(ts(4_002)),
+        ..Default::default()
+    });
+    assert_eq!(rested_since(&retired, ts(0)), ts(1_001));
+
+    let mut open_ping = base_rested();
+    open_ping.ping_turn = true;
+    open_ping.ping_opened_at = Some(ts(4_000));
+    open_ping.context = Some(AgentContext {
+        turn_error: Some(AgentTurnError {
+            model: None,
+            ended_turn: true,
+            class: TurnErrorClass::Failed,
+            at: ts(4_002),
+            label: Some("api error".to_owned()),
+            refill_at: None,
+        }),
+        ..Default::default()
+    });
+    assert_eq!(rested_since(&open_ping, ts(0)), ts(1_001));
+
+    let mut prior_rest = base_rested();
+    prior_rest.ping_opened_at = Some(ts(4_000));
+    prior_rest.pinged_at = Some(ts(4_001));
+    prior_rest.context = Some(AgentContext {
+        unstopped_rest_at: Some(ts(2_000)),
+        ..Default::default()
+    });
+    assert_eq!(rested_since(&prior_rest, ts(0)), ts(2_000));
+    prior_rest.ping_turn = true;
+    prior_rest.pinged_at = None;
+    assert_eq!(rested_since(&prior_rest, ts(0)), ts(2_000));
+
+    let mut post_ping_lost = refused;
+    post_ping_lost.context = Some(AgentContext {
+        recorded_request_at: Some(ts(5_000)),
+        turn_error: Some(AgentTurnError {
+            model: None,
+            ended_turn: true,
+            class: TurnErrorClass::PausedRateLimit,
+            at: ts(4_002),
+            label: Some("rate limited".to_owned()),
+            refill_at: None,
+        }),
+        ..Default::default()
+    });
+    assert_eq!(
+        post_ping_lost.effective_status(ts(5_010)),
+        AgentStatus::Running
+    );
+    post_ping_lost.context.as_mut().unwrap().settle =
+        Some(TurnSettle::new(ts(5_050), TurnSettleOutcome::Interrupted));
+    assert_eq!(rested_since(&post_ping_lost, ts(0)), ts(5_050));
+    assert_eq!(due_at(&post_ping_lost, &stop, ts(5_100)), Some(ts(5_230)));
+    assert_eq!(
+        decide_alone(&store, &post_ping_lost, &stop, ts(5_100)),
+        Verdict::Hold(Hold::Clock)
+    );
+    assert_eq!(
+        decide_alone(&store, &post_ping_lost, &stop, ts(5_230)),
+        Verdict::Stop { idle_secs: 180 }
+    );
+}
+
+#[test]
 fn an_open_raised_ask_holds_idle_stop_until_closed() {
     use crate::agents::state::{RaisedAsk, RaisedAskState};
     use crate::ids::AskId;
@@ -1061,6 +1179,56 @@ fn an_open_raised_ask_holds_idle_stop_until_closed() {
         Verdict::Stop { idle_secs: 180 },
         "withdrawing the ask releases the idle-stop hold"
     );
+}
+
+#[test]
+fn newer_recorded_request_holds_idle_stop_and_esc_restarts_rest_clock() {
+    let (_dir, store) = fixture();
+    for status in [AgentStatus::Idle, AgentStatus::Success] {
+        let (mut agent, stop) = rested();
+        agent.status = status;
+        agent.context = Some(AgentContext {
+            recorded_request_at: Some(ts(1_050)),
+            ..AgentContext::default()
+        });
+        assert_eq!(
+            verdict(&store, &agent, &stop, DUE),
+            Verdict::Hold(Hold::Busy),
+            "{status:?}"
+        );
+        assert_eq!(due_at(&agent, &stop, ts(10_000)), None, "{status:?}");
+
+        for dropped in [false, true] {
+            let mut interrupted = agent.clone();
+            interrupted.context = Some(AgentContext {
+                recorded_request_at: Some(ts(1_050)),
+                settle: (!dropped)
+                    .then_some(TurnSettle::new(ts(1_100), TurnSettleOutcome::Interrupted)),
+                unstopped_rest_at: dropped.then_some(ts(1_100)),
+                ..AgentContext::default()
+            });
+            assert_eq!(
+                rested_since(&interrupted, stop.requested_at),
+                ts(1_100),
+                "{status:?} dropped={dropped}"
+            );
+            assert_eq!(
+                due_at(&interrupted, &stop, ts(10_000)),
+                Some(ts(1_280)),
+                "{status:?} dropped={dropped}"
+            );
+            assert_eq!(
+                verdict(&store, &interrupted, &stop, 1_279),
+                Verdict::Hold(Hold::Clock),
+                "{status:?} dropped={dropped}"
+            );
+            assert_eq!(
+                verdict(&store, &interrupted, &stop, 1_280),
+                Verdict::Stop { idle_secs: 180 },
+                "{status:?} dropped={dropped}"
+            );
+        }
+    }
 }
 
 mod started;

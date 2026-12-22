@@ -561,7 +561,7 @@ impl AmbiguityRow {
                 card.map_or_else(|| agent.effective_status(snapshot.now), |card| card.status)
             }),
             phase: card.map_or(rimz::agents::TurnPhase::Idle, |card| card.phase),
-            activity: agent.map(|agent| agent.last_activity),
+            activity: agent.map(rimz::agents::AgentState::effective_last_activity),
             description: agent.and_then(|agent| agent_activity_line(agent, card)),
         }
     }

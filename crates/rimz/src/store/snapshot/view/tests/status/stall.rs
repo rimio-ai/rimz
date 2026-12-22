@@ -774,3 +774,219 @@ fn card_stalled_is_true_only_when_the_stall_rung_decides_failed() {
         ]
     );
 }
+
+#[test]
+fn resting_card_with_newer_recorded_request_projects_reasoning_and_stalls_from_request() {
+    let stall_secs = default_stall_secs();
+    let old_stop = stall_secs + 600;
+
+    let mut parked = agent("claude", "root", AgentStatus::Running, 0)
+        .worktree("/repo/main")
+        .active_ago(old_stop);
+    parked.phase = TurnPhase::Parked;
+
+    let mut waiting_interrupted = agent("claude", "root", AgentStatus::Waiting, 0)
+        .worktree("/repo/main")
+        .active_ago(old_stop)
+        .settle(old_stop - 60, TurnSettleOutcome::Interrupted);
+    waiting_interrupted.waiting_since = Some(ago(old_stop));
+    waiting_interrupted.open_ask = Some(crate::agents::OpenAsk {
+        extra_questions: 0,
+        id: crate::ids::AskId::new(),
+        kind: crate::agents::AskKind::Question,
+        detail: Some("Continue?".to_owned()),
+        native_key: Some("toolu_wait".to_owned()),
+        granted_mode: None,
+        permission_tool: None,
+        plan_excerpt: None,
+        since: ago(old_stop),
+    });
+
+    for (label, mut session) in [
+        (
+            "success",
+            agent("claude", "root", AgentStatus::Success, 0)
+                .worktree("/repo/main")
+                .active_ago(old_stop),
+        ),
+        (
+            "idle",
+            agent("claude", "root", AgentStatus::Idle, 0)
+                .worktree("/repo/main")
+                .active_ago(old_stop),
+        ),
+        ("parked", parked),
+        (
+            "running-interrupted-with-old-error",
+            agent("claude", "root", AgentStatus::Running, 0)
+                .worktree("/repo/main")
+                .active_ago(old_stop)
+                .paused_turn_error(old_stop - 120, "Rate limit reached")
+                .settle(old_stop - 60, TurnSettleOutcome::Interrupted),
+        ),
+        ("waiting-interrupted", waiting_interrupted),
+    ] {
+        session.turn_started_at = None;
+        session.context.get_or_insert_default().recorded_request_at = Some(ago(stall_secs - 1));
+        let snapshot = room_with_agent_panes(vec![session]);
+        let projected = row(&snapshot, "root");
+        let card = projected.as_agent().unwrap();
+        assert_eq!(
+            (
+                card.status,
+                card.phase,
+                card.stalled,
+                card.turn_error_label.as_deref(),
+                card.ask_detail.as_deref(),
+            ),
+            (
+                AgentStatus::Running,
+                TurnPhase::Reasoning,
+                false,
+                None,
+                None
+            ),
+            "{label}"
+        );
+    }
+
+    let mut stalled_from_request = agent("claude", "root", AgentStatus::Success, 0)
+        .worktree("/repo/main")
+        .active_ago(old_stop);
+    stalled_from_request.turn_started_at = None;
+    stalled_from_request
+        .context
+        .get_or_insert_default()
+        .recorded_request_at = Some(ago(stall_secs));
+    let snapshot = room_with_agent_panes(vec![stalled_from_request]);
+    let card = row(&snapshot, "root").as_agent().unwrap();
+    assert_eq!((card.status, card.stalled), (AgentStatus::Failed, true));
+
+    let mut with_fresher_child = agent("claude", "root", AgentStatus::Success, 0)
+        .worktree("/repo/main")
+        .active_ago(120);
+    with_fresher_child.turn_started_at = None;
+    with_fresher_child
+        .context
+        .get_or_insert_default()
+        .recorded_request_at = Some(ago(60));
+    let child = child_state("root", "child-1", AgentStatus::Success, 10);
+    let snapshot = room_with_agent_panes(vec![with_fresher_child, child]);
+    let card = row(&snapshot, "root").as_agent().unwrap();
+    assert_eq!(
+        (card.status, card.phase),
+        (AgentStatus::Running, TurnPhase::Reasoning)
+    );
+}
+
+#[test]
+fn lifted_resting_card_uses_recorded_request_for_activity_and_attention() {
+    let attention = crate::config::AttentionConfig::default();
+    let past_inactive = i64::from(attention.inactive_after_secs.get()) + 60;
+    let past_archive = i64::from(attention.archive_after_secs.get()) + 60;
+
+    for (label, rest_age, expect_archived_without_request) in [
+        ("past-inactive", past_inactive, false),
+        ("past-archive", past_archive, true),
+    ] {
+        let mut lifted = agent("claude", "root", AgentStatus::Success, 0)
+            .worktree("/repo/main")
+            .active_ago(rest_age);
+        lifted.context.get_or_insert_default().recorded_request_at = Some(ago(10));
+        let snapshot = room_with_agent_panes(vec![lifted]);
+        let projected = row(&snapshot, "root");
+        assert_eq!(
+            (
+                projected.status(),
+                projected.inactive,
+                projected.archived,
+                projected.last_activity,
+            ),
+            (Some(AgentStatus::Running), false, false, ago(10)),
+            "{label} with fresh request"
+        );
+
+        let resting = agent("claude", "root", AgentStatus::Success, 0)
+            .worktree("/repo/main")
+            .active_ago(rest_age);
+        let snapshot = room_with_agent_panes(vec![resting]);
+        let projected = row(&snapshot, "root");
+        assert_eq!(
+            (
+                projected.status(),
+                projected.inactive,
+                projected.archived,
+                projected.last_activity,
+            ),
+            (
+                Some(AgentStatus::Success),
+                true,
+                expect_archived_without_request,
+                ago(rest_age),
+            ),
+            "{label} without request"
+        );
+    }
+
+    let parent = agent("claude", "parent", AgentStatus::Success, 0)
+        .worktree("/repo/main")
+        .active_ago(past_archive);
+    let mut child = agent("claude", "child", AgentStatus::Success, 0)
+        .worktree("/repo/main")
+        .active_ago(past_archive);
+    child.parent_agent_id = Some(crate::ids::AgentSessionId::from("parent"));
+    child.launch_id = Some(crate::ids::AgentSessionId::from("launch-child"));
+    child.launch_depth = Some(1);
+    child.subagent_started_at = Some(ago(past_archive + 60));
+    child.finished_at = Some(ago(past_archive));
+    child.context.get_or_insert_default().recorded_request_at = Some(ago(10));
+    assert_eq!(
+        crate::store::snapshot::agent_idle_since(&child, None),
+        ago(10)
+    );
+    let snapshot = room_with_agent_panes(vec![parent, child]);
+    let parent_row = row(&snapshot, "parent");
+    let sub = &parent_row.as_agent().unwrap().sub_agents[0];
+    assert_eq!(
+        (
+            sub.status,
+            sub.last_activity,
+            sub.elapsed_secs,
+            parent_row.last_activity,
+            parent_row.inactive,
+            parent_row.archived,
+        ),
+        (
+            AgentStatus::Running,
+            ago(10),
+            Some(past_archive + 60),
+            ago(10),
+            false,
+            false,
+        )
+    );
+
+    let mut older_lifted = agent("claude", "lifted", AgentStatus::Success, 0)
+        .worktree("/repo/main")
+        .active_ago(past_archive);
+    older_lifted.registered_at = Some(ago(past_archive + 60));
+    older_lifted
+        .context
+        .get_or_insert_default()
+        .recorded_request_at = Some(ago(10));
+    let mut newer_resting = agent("claude", "resting", AgentStatus::Success, 0)
+        .worktree("/repo/main")
+        .active_ago(past_inactive);
+    newer_resting.registered_at = Some(ago(past_inactive + 60));
+    let snapshot = room_with_agent_panes(vec![newer_resting.clone(), older_lifted.clone()]);
+    let groups = crate::store::snapshot::group_live_agents_by_worktree(
+        &[&newer_resting, &older_lifted],
+        &snapshot,
+    );
+    let order: Vec<&str> = groups[0]
+        .agents
+        .iter()
+        .map(|agent| agent.agent_id.as_str())
+        .collect();
+    assert_eq!(order, vec!["lifted", "resting"]);
+}

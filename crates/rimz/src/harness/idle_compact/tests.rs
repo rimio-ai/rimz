@@ -876,3 +876,26 @@ fn the_helpers_recheck_reads_the_window_spent_since_the_producer() {
     .unwrap();
     assert!(due(), "usable paid extra usage carries the spent window");
 }
+
+#[test]
+fn newer_recorded_request_holds_idle_compaction() {
+    let at_window = ts(6_050 + 3_550);
+    let check = |candidate: &AgentState| {
+        should_compact(
+            candidate,
+            Some("/compact"),
+            fire_point(candidate, Some(50_000), &HarnessConfig::default()),
+            at_window,
+        )
+    };
+    for status in [AgentStatus::Idle, AgentStatus::Success] {
+        let mut candidate = agent(status, 6_000, 80_000);
+        candidate.context = Some(crate::agents::AgentContext {
+            recorded_request_at: Some(ts(6_050)),
+            ..Default::default()
+        });
+        assert!(!check(&candidate), "{status:?} with newer recorded request");
+        candidate.context = None;
+        assert!(due(&candidate), "{status:?} without recorded request");
+    }
+}

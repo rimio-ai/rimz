@@ -7643,3 +7643,87 @@ fn prune_stale_unload_wake_pending_resolves_agent_panes_without_agent_pane_stamp
         "republished marker must not be unlinked by a concurrent stale-marker prune"
     );
 }
+
+#[test]
+fn recorded_request_holds_hibernation_while_pings_and_esc_still_freeze() {
+    use crate::agents::{AgentContext, AgentStatus, TurnSettle, TurnSettleOutcome};
+
+    let ts = |secs: i64| jiff::Timestamp::from_second(secs).unwrap();
+
+    for status in [AgentStatus::Success, AgentStatus::Idle] {
+        let (_dir, store, mut agent, policy, scope) = decision_fixture();
+        agent.status = status;
+        agent.last_activity = ts(1_000);
+        agent.turn_ended_at = Some(ts(1_000));
+        agent.context = Some(AgentContext {
+            recorded_request_at: Some(ts(1_050)),
+            ..Default::default()
+        });
+        assert_eq!(
+            decision(&store, &agent, &policy, &scope, 1_500),
+            Verdict::Hold(Hold::Busy),
+            "{status:?} with newer recorded request"
+        );
+        agent.context.as_mut().unwrap().recorded_request_at = None;
+        assert_eq!(
+            decision(&store, &agent, &policy, &scope, 1_500),
+            Verdict::Hibernate { idle_secs: 500 },
+            "{status:?} without recorded request"
+        );
+    }
+
+    let (_dir, store, mut closed_ping, policy, scope) = decision_fixture();
+    closed_ping.status = AgentStatus::Success;
+    closed_ping.ping_opened_at = Some(ts(1_040));
+    closed_ping.pinged_at = Some(ts(1_060));
+    closed_ping.context = Some(AgentContext {
+        recorded_request_at: Some(ts(1_050)),
+        ..Default::default()
+    });
+    assert_eq!(
+        decision(&store, &closed_ping, &policy, &scope, 1_500),
+        Verdict::Hibernate { idle_secs: 500 }
+    );
+
+    let mut open_ping = closed_ping.clone();
+    open_ping.ping_turn = true;
+    open_ping.pinged_at = Some(ts(1_030));
+    assert_eq!(
+        decision(&store, &open_ping, &policy, &scope, 1_500),
+        Verdict::Hibernate { idle_secs: 500 }
+    );
+
+    let mut lost_ping_close = closed_ping;
+    lost_ping_close.ping_turn = true;
+    lost_ping_close.pinged_at = None;
+    assert_eq!(
+        decision(&store, &lost_ping_close, &policy, &scope, 1_500),
+        Verdict::Hibernate { idle_secs: 500 }
+    );
+
+    for status in [AgentStatus::Idle, AgentStatus::Success] {
+        for dropped in [false, true] {
+            let (_dir, store, mut agent, policy, scope) = decision_fixture();
+            agent.status = status;
+            agent.last_activity = ts(1_000);
+            agent.turn_ended_at = Some(ts(1_000));
+            agent.context = Some(AgentContext {
+                recorded_request_at: Some(ts(1_050)),
+                settle: (!dropped)
+                    .then_some(TurnSettle::new(ts(1_200), TurnSettleOutcome::Interrupted)),
+                unstopped_rest_at: dropped.then_some(ts(1_200)),
+                ..Default::default()
+            });
+            assert_eq!(
+                decision(&store, &agent, &policy, &scope, 1_379),
+                Verdict::Hold(Hold::Clock),
+                "{status:?} dropped={dropped}"
+            );
+            assert_eq!(
+                decision(&store, &agent, &policy, &scope, 1_380),
+                Verdict::Hibernate { idle_secs: 180 },
+                "{status:?} dropped={dropped}"
+            );
+        }
+    }
+}
