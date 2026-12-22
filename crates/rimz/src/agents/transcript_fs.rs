@@ -208,9 +208,9 @@ pub(super) fn read_transcript_tail_with_budget(path: &Path, budget: u64) -> Opti
         } else {
             let mut record_start = 0;
             let mut scan_end = normal_start;
-            let mut chunk = Vec::with_capacity(budget as usize);
+            let mut chunk = Vec::new();
             while scan_end > 0 {
-                let scan_start = scan_end.saturating_sub(budget);
+                let scan_start = scan_end.saturating_sub(budget.max(1));
                 chunk.resize(usize::try_from(scan_end - scan_start).ok()?, 0);
                 file.seek(SeekFrom::Start(scan_start)).ok()?;
                 file.read_exact(&mut chunk).ok()?;
@@ -458,6 +458,34 @@ mod tests {
             assert_eq!(whole.text, content);
             assert!(whole.whole_file);
         }
+    }
+
+    #[test]
+    fn a_zero_tail_budget_expands_to_the_newest_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        let actual: Vec<_> = [
+            "",
+            "{\"old\":true}\n",
+            "{\"old\":true}\n{\"new\":true}",
+            "{\"new\":true}",
+        ]
+        .into_iter()
+        .map(|content| {
+            fs::write(&path, content).unwrap();
+            let tail = read_transcript_tail_with_budget(&path, 0).unwrap();
+            (tail.text, tail.whole_file)
+        })
+        .collect();
+        assert_eq!(
+            actual,
+            [
+                (String::new(), true),
+                (String::new(), false),
+                ("{\"new\":true}".to_owned(), false),
+                ("{\"new\":true}".to_owned(), true),
+            ]
+        );
     }
 
     #[test]
