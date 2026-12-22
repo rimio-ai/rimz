@@ -1902,4 +1902,48 @@ mod tests {
         unsupported.sort_unstable_by_key(|(kind, _, _)| *kind);
         assert_eq!(unsupported, []);
     }
+
+    #[test]
+    fn config_key_occurrences_and_remove_leave_other_keys() {
+        let matcher = PresetArgMatcher::ConfigKey {
+            flags: vec!["-c".to_owned(), "--config".to_owned()],
+            key: "k".to_owned(),
+        };
+        let mut argv: Vec<String> = ["-c", "k=v", "--config=k=v2", "-c", "other=1"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let occurrences = matcher.occurrences(&argv);
+        assert_eq!(
+            occurrences,
+            vec![
+                PresetArgOccurrence {
+                    argv_range: 0..2,
+                    value: "v".to_owned(),
+                },
+                PresetArgOccurrence {
+                    argv_range: 2..3,
+                    value: "v2".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(occurrences[0].written(&argv), "-c k=v");
+        assert_eq!(occurrences[1].written(&argv), "--config=k=v2");
+
+        matcher.remove_occurrences(&mut argv);
+        assert_eq!(argv, vec!["-c", "other=1"]);
+
+        let nested = PresetArgMatcher::ConfigKey {
+            flags: vec!["-c".to_owned(), "-c=ns".to_owned()],
+            key: "k".to_owned(),
+        };
+        let nested_argv = vec!["-c=ns=k=v".to_owned()];
+        assert_eq!(
+            nested.occurrences(&nested_argv),
+            vec![PresetArgOccurrence {
+                argv_range: 0..1,
+                value: "v".to_owned(),
+            }]
+        );
+    }
 }
