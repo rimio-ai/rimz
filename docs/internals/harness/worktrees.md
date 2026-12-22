@@ -375,7 +375,7 @@ After the domain call, the caller runs `retire_removal`, which has three effects
 | Wrapper cleanup | Debug-log both, and debug-log a store that does not open |
 | `sweep`, `gc` | Warn on session retirement, report an archival failure per tree |
 
-Attribution resolves lane lifetimes from the checkout at read time (`worktree::lane_lifetimes`). Once the directory is gone, `crates/rimz/src/agents/attribution.rs::LaneLifetimes::admits` drops the tree's sessions from all six seat-fold consumers ([attribution.md § Lifetime admission](../agents/attribution.md#lifetime-admission)). The records themselves are untouched.
+Attribution resolves lane lifetimes from the checkout at read time (`worktree::lane_lifetimes`). Once the directory is gone, `crates/rimz/src/agents/attribution.rs::LaneLifetimes::admits` drops the tree's sessions from the seat fold behind all six consumers ([attribution.md § Lifetime admission](../agents/attribution.md#lifetime-admission)). The records themselves are untouched.
 
 ## Who triggers removal
 
