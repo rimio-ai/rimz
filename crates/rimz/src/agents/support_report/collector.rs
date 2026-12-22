@@ -881,14 +881,7 @@ fn evaluate_sample_witnesses(sample: &Sample) -> Vec<CatalogWitnessTrace> {
 }
 
 pub(super) fn trace_sample(sample: &Sample) -> Result<ReplayTrace, String> {
-    trace_sample_with_prices_json(sample, None)
-}
-
-pub(super) fn trace_sample_with_prices_json(
-    sample: &Sample,
-    prices_json: Option<&str>,
-) -> Result<ReplayTrace, String> {
-    let (_, trace) = replay_sample_inner(sample, prices_json, true)?;
+    let (_, trace) = replay_sample_inner(sample, None, true)?;
     trace.ok_or_else(|| "replay trace was not collected".to_owned())
 }
 
@@ -1146,7 +1139,7 @@ fn replay_sample_inner(
                         let event_agent_id = decoded.event_agent_id().cloned();
                         if is_state_snapshot {
                             if let Some(mut obs) = decoded.take_observed_context() {
-                                normalize_context_observation(&mut obs, step_time);
+                                normalize_agent_context(&mut obs.context, step_time);
                                 if let (Some(trace), Some(step_trace)) =
                                     (trace.as_mut(), hook_trace.as_mut())
                                 {
@@ -1381,7 +1374,7 @@ fn replay_sample_inner(
                                 .observed_context()
                                 .is_some_and(|obs| obs.context.request_retry.is_some());
                             if let Some(mut obs) = decoded.take_observed_context() {
-                                normalize_context_observation(&mut obs, step_time);
+                                normalize_agent_context(&mut obs.context, step_time);
                                 if let (Some(trace), Some(step_trace)) =
                                     (trace.as_mut(), hook_trace.as_mut())
                                 {
@@ -1458,7 +1451,7 @@ fn replay_sample_inner(
                                 &|| pricing::cached_book(&pricing_cache_path),
                                 &mut obs.context,
                             );
-                            normalize_context_observation(&mut obs, step_time);
+                            normalize_agent_context(&mut obs.context, step_time);
                             if let Some(trace) = trace.as_mut() {
                                 traced_context =
                                     Some(trace.normalizer.normalize_context_observation(&obs)?);
@@ -1728,7 +1721,6 @@ fn replay_sample_inner(
                         &login_env,
                         &pricing_cache_path,
                         &snapshot,
-                        &synthetic_pane_id(),
                         rollup.iter().next().is_none(),
                         saw_rimz_ingress,
                         checkpoint,
@@ -1745,7 +1737,6 @@ fn replay_sample_inner(
                     rollup.iter(),
                     &paths,
                     &kind_id,
-                    &synthetic_pane_id(),
                     sample.clock_epoch,
                     projected_account,
                     projected_history,
@@ -1881,7 +1872,6 @@ fn project_checkpoint<'a>(
     rollup_agents: impl IntoIterator<Item = &'a AgentState>,
     paths: &StatePaths,
     kind_id: &AgentKind,
-    pane_id: &PaneId,
     clock_epoch: Timestamp,
     account: Option<super::account_tests::ProjectedAccount>,
     history: Option<ProjectedHistory>,
@@ -1891,13 +1881,14 @@ fn project_checkpoint<'a>(
     staged_files: &BTreeSet<PathBuf>,
     ask_tracker: &mut AskTracker,
 ) -> Result<CheckpointProjected, String> {
+    let pane_id = synthetic_pane_id();
     let agent_row_count = snapshot.rows().filter(|row| row.is_agent()).count();
     let row = snapshot.rows().find(|row| {
         row.is_agent()
             && row
                 .pane
                 .as_ref()
-                .is_some_and(|pane| pane.pane_id == *pane_id)
+                .is_some_and(|pane| pane.pane_id == pane_id)
     });
     let card = row.and_then(SidebarRow::as_agent);
     let compaction_meter = row.map(|row| row.context_meter(ContextMeterScale::Compaction));
@@ -2147,7 +2138,7 @@ fn project_checkpoint<'a>(
                 && state
                     .pane
                     .as_ref()
-                    .is_some_and(|pane| pane.pane_id == *pane_id)
+                    .is_some_and(|pane| pane.pane_id == pane_id)
         })
         .max_by(|a, b| {
             (a.ended_at, a.last_activity, a.agent_id.as_str()).cmp(&(
@@ -3154,7 +3145,6 @@ fn project_history_for_replay(
     login_env: &BTreeMap<String, String>,
     pricing_cache_path: &Path,
     snapshot: &SidebarSnapshot,
-    pane_id: &PaneId,
     rollup_empty: bool,
     saw_rimz_ingress: bool,
     checkpoint: &Checkpoint,
@@ -3163,12 +3153,13 @@ fn project_history_for_replay(
 ) -> Result<ProjectedHistory, String> {
     let _clock = crate::utils::time::pin_clock(checkpoint_time);
     let prices = pricing::cached_book(pricing_cache_path);
+    let pane_id = synthetic_pane_id();
     let row = snapshot.rows().find(|row| {
         row.is_agent()
             && row
                 .pane
                 .as_ref()
-                .is_some_and(|pane| pane.pane_id == *pane_id)
+                .is_some_and(|pane| pane.pane_id == pane_id)
     });
     let agent_state = row.and_then(|row| {
         snapshot.agents.iter().find(|state| {
@@ -3783,10 +3774,6 @@ fn normalize_agent_context(context: &mut AgentContext, step_time: Timestamp) {
     {
         shift_turn_error_clock(error, step_time);
     }
-}
-
-fn normalize_context_observation(obs: &mut ContextObservation, step_time: Timestamp) {
-    normalize_agent_context(&mut obs.context, step_time);
 }
 
 fn record_hook_turn_error(

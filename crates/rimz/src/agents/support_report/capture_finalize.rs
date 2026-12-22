@@ -28,28 +28,28 @@ struct CaptureFinalizeSpec {
     report_path: PathBuf,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum CaptureFinalizeStatus {
+enum CaptureFinalizeStatus {
     Written,
     Failed,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct CaptureFinalizeEntry {
-    pub(super) scenario: String,
-    pub(super) adapter: String,
-    pub(super) version: String,
-    pub(super) status: CaptureFinalizeStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) output_path: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) error: Option<String>,
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct CaptureFinalizeEntry {
+    scenario: String,
+    adapter: String,
+    version: String,
+    status: CaptureFinalizeStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct CaptureFinalizeReport {
-    pub(super) entries: Vec<CaptureFinalizeEntry>,
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+struct CaptureFinalizeReport {
+    entries: Vec<CaptureFinalizeEntry>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -79,10 +79,7 @@ impl SlotAssignment {
     }
 }
 
-pub(super) fn finalize_staged_dir(
-    staged_dir: &Path,
-    out_dir: &Path,
-) -> Result<CaptureFinalizeReport, String> {
+fn finalize_staged_dir(staged_dir: &Path, out_dir: &Path) -> Result<CaptureFinalizeReport, String> {
     let mut files: Vec<PathBuf> = fs::read_dir(staged_dir)
         .map_err(|err| format!("reading staged dir `{}`: {err}", staged_dir.display()))?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))

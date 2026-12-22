@@ -233,17 +233,8 @@ const fn support_level_label(level: SupportLevel) -> &'static str {
     }
 }
 
-const fn area_progress(progress: ProgressByArea, area: Area) -> AreaProgress {
-    match area {
-        Area::State => progress.state,
-        Area::LiveFigures => progress.live_figures,
-        Area::History => progress.history,
-        Area::Account => progress.account,
-        Area::Asks => progress.asks,
-        Area::Subagents => progress.subagents,
-        Area::Control => progress.control,
-        Area::Launch => progress.launch,
-    }
+fn area_progress(mut progress: ProgressByArea, area: Area) -> AreaProgress {
+    *progress.slot_mut(area)
 }
 
 fn render_unmet(side: &str, unmet: &[(String, usize)], out: &mut String) {
