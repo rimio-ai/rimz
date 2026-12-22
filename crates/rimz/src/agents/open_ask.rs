@@ -3,7 +3,7 @@ use jiff::Timestamp;
 use crate::agents::{AgentErr, AgentState, AskDelivery, AskKind, OpenAsk, definition_by_kind};
 use crate::disk::paths::StatePaths;
 use crate::transcript::{
-    AskQuestion, TranscriptKind, TranscriptLogErr, latest_open_ask_at, read_since, recent_floor_at,
+    AskQuestion, TranscriptKind, TranscriptLogErr, read_since, recent_floor_at,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,26 +86,18 @@ pub(super) fn read_open_ask_at(
     }
     let adapter = definition_by_kind(agent.kind.as_str())?;
     let (questions, context) = match open.kind {
-        AskKind::Question | AskKind::PlanApproval => {
-            let entry = if delivery == AskDelivery::Async {
-                read_since(paths, recent_floor_at(now))?
-                    .entries
-                    .into_iter()
-                    .rev()
-                    .find(|entry| {
-                        entry.entry == TranscriptKind::Ask
-                            && entry.kind == agent.kind
-                            && entry.agent_id == agent.agent_id
-                            && entry.id.as_ref() == Some(&open.id)
-                    })
-            } else {
-                latest_open_ask_at(paths, &agent.kind, &agent.agent_id, now)?
-                    .filter(|entry| entry.id.as_ref() == Some(&open.id))
-            };
-            entry
-                .map(|entry| (entry.questions, super::non_empty_trimmed(&entry.text)))
-                .unwrap_or_else(|| (synthetic_questions(&open, adapter), None))
-        }
+        AskKind::Question | AskKind::PlanApproval => read_since(paths, recent_floor_at(now))?
+            .entries
+            .into_iter()
+            .rev()
+            .find(|entry| {
+                entry.entry == TranscriptKind::Ask
+                    && entry.kind == agent.kind
+                    && entry.agent_id == agent.agent_id
+                    && entry.id.as_ref() == Some(&open.id)
+            })
+            .map(|entry| (entry.questions, super::non_empty_trimmed(&entry.text)))
+            .unwrap_or_else(|| (synthetic_questions(&open, adapter), None)),
         AskKind::Permission | AskKind::DiffReview => (synthetic_questions(&open, adapter), None),
     };
     let (route, pane_actions) = if delivery == AskDelivery::Async {
@@ -527,9 +519,12 @@ mod tests {
         }];
         crate::transcript::append(&paths, &matching_entry).unwrap();
 
+        wrong_entry.id = Some(crate::ids::AskId::parse("ask_00ff00ff00ff00ff").unwrap());
+        crate::transcript::append(&paths, &wrong_entry).unwrap();
+
         let detail = read_open_ask_at(&paths, &agent, Some(&plan_id), now)
             .unwrap()
-            .expect("matched plan ask");
+            .expect("matched plan ask behind a newer queued one");
         assert_eq!(detail.plan_body(), Some(full_plan.trim()));
 
         agent.open_ask.as_mut().unwrap().plan_excerpt = None;

@@ -1053,7 +1053,7 @@ fn asks_ignores_newer_transcript_question_with_a_different_id() {
         asks[0]["questions"][0]["question"],
         open.detail.as_deref().expect("current question detail")
     );
-    assert_eq!(asks[0]["questions"][0]["options"], json!([]));
+    assert_eq!(asks[0]["questions"][0]["options"][0]["label"], "safe");
     assert!(!asks.to_string().contains("Foreign transcript question?"));
     assert!(!asks.to_string().contains("foreign-option"));
 }
