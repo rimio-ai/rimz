@@ -598,7 +598,7 @@ impl RedeemRefusal {
             Self::Empty
         } else if grant.starts_at.is_some_and(|start| start > now) {
             Self::NotStarted
-        } else if grant.expiry.is_some_and(|end| end < now) {
+        } else if grant.expiry.is_some_and(|end| end <= now) {
             Self::Expired
         } else if !grant.usable_now {
             if grant.use_requires_limit && !at_limit {
