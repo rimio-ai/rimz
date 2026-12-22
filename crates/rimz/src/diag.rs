@@ -16,13 +16,13 @@ use crate::diag::record::{DiagEnvelope, DiagEvent};
 use crate::disk::retention::ROTATING_LOG_MAX_BYTES as DIAG_LOG_MAX_BYTES;
 use crate::ids::{SidebarInstanceId, WorkspaceId};
 
-pub mod binding;
+pub(crate) mod binding;
 pub mod focus_repair;
 pub(crate) mod focus_trace;
 pub(crate) mod hibernate;
 pub mod hook_feed;
 pub mod lsp;
-pub mod notify;
+pub(crate) mod notify;
 pub mod plugin_presence;
 pub mod record;
 
@@ -276,7 +276,7 @@ impl DiagSink {
     /// Reuses this sink's workspace identity and plumbing; the trace stream is
     /// never rate-limited, so every notification, bell decision, and unread
     /// transition lands.
-    pub fn trace_notify(&self, event: NotifyTraceEvent) {
+    pub(crate) fn trace_notify(&self, event: NotifyTraceEvent) {
         self.trace_notify_at_ms(event, crate::utils::time::unix_now_ms());
     }
 
