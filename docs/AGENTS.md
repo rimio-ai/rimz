@@ -35,6 +35,7 @@ Keep each `AGENTS.md` to rules every turn under its directory needs (root [AGENT
 
 - Read the code yourself before writing a sentence (a subagent's summary is not grounded), and check the whole paragraph against code before editing any part of it.
 - Verify every code claim across all sources it covers: full boolean expressions, callers to CLI `run` and callees via `rimz lsp`, quantified sets (`every`, `only`, `most`) member by member, and negative claims (never happens, writes nothing, cannot fail) against every return (`?` included) of the deciding function.
+- When a sentence says when an outcome holds ("X when Y", "no Y, so no X"), name every `match` arm and fallback (`or_else`, `chain`) that reaches it, or the condition they share.
 - Check documented flags against clap; verify command claims on their named setup by running them or reading every refusal from CLI `run`; keep `sh` blocks copy-runnable and run written or rewritten procedures end to end on their setup.
 - Capture `console` blocks verbatim per [Console blocks](./contributing/probes.md#console-blocks); never invent or hand-edit them.
 
