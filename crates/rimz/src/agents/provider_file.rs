@@ -56,7 +56,12 @@ pub(crate) fn create_empty_if_absent(path: &Path) -> std::io::Result<()> {
     {
         Ok(file) => file.set_permissions(std::fs::Permissions::from_mode(MODE)),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let meta = std::fs::symlink_metadata(path)?;
+            let meta = match std::fs::symlink_metadata(path) {
+                Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => {
+                    return create_empty_if_absent(path);
+                }
+                meta => meta?,
+            };
             if meta.is_file() {
                 Ok(())
             } else {
