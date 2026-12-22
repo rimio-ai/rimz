@@ -228,6 +228,41 @@ fn published_matrices_match_the_declared_capabilities() {
 }
 
 #[test]
+fn pasted_console_blocks_match_the_printed_report() {
+    let env = Env::new();
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (doc, args) in [
+        ("docs/reference/cli/maintenance.md", &["coverage"][..]),
+        (
+            "docs/internals/agents/adapter.md",
+            &["coverage", "--wiring"][..],
+        ),
+    ] {
+        let command = format!("rimz {}", args.join(" "));
+        let text = std::fs::read_to_string(root.join(doc)).expect("read published doc");
+        let (_, rest) = text
+            .split_once(&format!("```console\n$ {command}\n"))
+            .unwrap_or_else(|| panic!("{doc} carries no `$ {command}` console block"));
+        let (block, _) = rest.split_once("\n```").expect("block closes with a fence");
+
+        let output = env.rimz().args(args).output().expect("spawn coverage");
+        assert!(
+            output.status.success(),
+            "{command} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("utf8");
+        let mut printed = stdout.lines();
+        for line in block.lines().filter(|line| !matches!(*line, "..." | "…")) {
+            assert!(
+                printed.any(|candidate| candidate == line),
+                "the `$ {command}` block in {doc} drifted at this line; recapture it:\n{line}"
+            );
+        }
+    }
+}
+
+#[test]
 fn coverage_reports_support_levels_and_progress_in_human_output() {
     let env = Env::new();
     let output = env.rimz().arg("coverage").output().expect("spawn coverage");
