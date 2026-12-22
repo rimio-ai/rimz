@@ -1,13 +1,3 @@
-//! Durable agent and model effort attribution for one room scope.
-//!
-//! Identity, tool calls, and compactions come from the audit rollup; tokens and
-//! dollars come from provider transcripts through the shared price book; active
-//! time comes from runtime sidecars and can become unavailable after GC. A member's
-//! tokens and dollars cover its seat and every subagent it spawned; the subagent
-//! breakdown groups that spend by task, and model rows split the same all-in spend
-//! by the transcript's model id. Records enter the seat fold only within their
-//! stamped checkout's current lifetime and on the scope branch; children follow admitted parents.
-
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,10 +14,8 @@ use super::{AgentState, pricing};
 const ATTRIBUTION_SCHEMA: u8 = 10;
 const SUBAGENT_TYPE_MAX_CHARS: usize = 24;
 
-/// Estimated active seconds by provider session.
 pub type ActiveSecs = BTreeMap<(AgentKind, AgentSessionId), u64>;
 
-/// Sum retained active-time credit for the supplied seat records.
 pub fn seat_active_secs<'a>(
     records: impl IntoIterator<Item = &'a AgentState>,
     active_secs: &ActiveSecs,
@@ -42,7 +30,6 @@ pub fn seat_active_secs<'a>(
         .reduce(u64::saturating_add)
 }
 
-/// Current lane lifetimes, resolved once from a report's full record set.
 pub struct LaneLifetimes {
     by_path: HashMap<PathBuf, LaneLifetime>,
 }
@@ -55,7 +42,6 @@ pub enum LaneLifetime {
 }
 
 impl LaneLifetimes {
-    /// The map must cover every stamped checkout in the report's record set.
     pub fn new(by_path: HashMap<PathBuf, LaneLifetime>) -> Self {
         Self { by_path }
     }
@@ -405,9 +391,6 @@ fn fallback_slot(agent: &AgentState) -> Slot {
         .unwrap_or_else(|| Slot::Session(agent.agent_id.clone()))
 }
 
-/// The record each launch takes its slot from: its earliest session. A swap can change the
-/// pane and the provider, and `/clear` drops an explicit name, so a later session's own
-/// slot can differ.
 struct LaunchRoots<'a> {
     by_launch: HashMap<&'a AgentSessionId, &'a AgentState>,
 }
@@ -424,11 +407,6 @@ impl<'a> LaunchRoots<'a> {
                 *root = agent;
             }
         }
-        // A launch whose earliest row is above epoch 0 can be a swap of a session
-        // that had no launch id, whose session id it took. At epoch 0, a same-kind
-        // session with that id is the hand-started root of a linked `/clear`
-        // successor, while another kind's session is an unrelated collision. A row
-        // that never stood is no session: a resume raises a launch past epoch 0 too.
         for &agent in agents
             .iter()
             .filter(|agent| agent.launch_id.is_none() && agent.stands())
@@ -472,9 +450,6 @@ fn fold<'a>(agents: &[&'a AgentState]) -> Vec<(SlotKey, Vec<&'a AgentState>)> {
     group_slots(agents.iter().map(|&agent| (roots.slot(agent), agent)))
 }
 
-/// Fold each pane-backed child record into the durable seat that launched it.
-/// Orphaned children retain their continuation slot in a separate namespace;
-/// attribution drops slots that contain no parent identity.
 fn fold_seats<'a>(
     agents: &[&'a AgentState],
     lifetimes: &LaneLifetimes,
@@ -508,12 +483,10 @@ fn fold_seats<'a>(
     group_slots(keyed_parents.chain(keyed_children))
 }
 
-/// A swap's reservation before it binds, or after it failed unbound: no session of the launch.
 fn is_unstood_swap(agent: &AgentState) -> bool {
     agent.epoch > 0 && !agent.stands()
 }
 
-/// Lifetime records for one seat, including pane-backed children it launched.
 pub fn slot_groups<'a>(
     agents: &[&'a AgentState],
     lifetimes: &LaneLifetimes,
@@ -764,8 +737,6 @@ fn credit_sent_messages(members: &mut [FoldedMember], transcript: &[TranscriptEn
         let (base, explicit_label) = from
             .split_once('#')
             .map_or((from, None), |(base, label)| (base, Some(label)));
-        // Seats can share a handle and lane (a petname reused after an exit): the sender is
-        // the one registered last at or before the send.
         let registered_by_send = |member: &FoldedMember| {
             member
                 .attribution
@@ -776,7 +747,6 @@ fn credit_sent_messages(members: &mut [FoldedMember], transcript: &[TranscriptEn
             .iter_mut()
             .filter(|member| {
                 let same_lane = match explicit_label {
-                    // A header suffix is the lane's routing name (`root` for trunk).
                     Some(label) => member
                         .channel
                         .as_ref()

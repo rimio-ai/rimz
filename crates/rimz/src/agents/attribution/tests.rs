@@ -1567,9 +1567,6 @@ fn sessions_of_one_launch_fold_into_one_seat() {
         record.team = Some("forge".to_owned());
         record.role = Some("coder".to_owned());
     }
-    // A hand-started agent starts with no launch id: its /clear successor takes
-    // the root's session id at epoch 0, pre-link carryover sessions fold by pane,
-    // and its first swap takes the same launch id, on another provider included.
     let mut linked_clear = session("linked-clear", "claude", 0, pane("%1"));
     linked_clear.registered_at = Some(at(20));
     let mut hand_started = [
@@ -1610,7 +1607,6 @@ fn sessions_of_one_launch_fold_into_one_seat() {
         }
     }
 
-    // A swap that failed leaves its reservation unbound and stamps it no end.
     let mut kept = session("one", "claude", 0, pane("%1"));
     kept.ended_at = Some(at(20));
     let mut reservation = session("launch_reservation", "codex", 1, None);
@@ -1624,7 +1620,6 @@ fn sessions_of_one_launch_fold_into_one_seat() {
         (1, Presence::Exited, "claude")
     );
 
-    // A replacement that bound and then failed is a session of the launch, and is over.
     let mut replaced = session("one", "claude", 0, pane("%1"));
     replaced.ended_at = Some(at(20));
     let mut failed = session("launch_failed", "claude", 1, pane("%2"));
@@ -1634,8 +1629,6 @@ fn sessions_of_one_launch_fold_into_one_seat() {
     let member = &report.groups[0].members[0];
     assert_eq!((member.sessions, member.presence), (2, Presence::Exited));
 
-    // A restart that resumes a session raises its one row past epoch 0. An unbound row that
-    // has the launch's id and no launch id of its own is not the session it came from.
     let mut resumed = session("one", "claude", 1, None);
     resumed.launch_id = Some(AgentSessionId::from("launch_resumed"));
     resumed.team = Some("forge".to_owned());
@@ -1647,7 +1640,6 @@ fn sessions_of_one_launch_fold_into_one_seat() {
     let groups = slot_groups(&refs, &unbounded_lifetimes([&resumed, &stray]));
     assert_eq!(groups.len(), 2);
 
-    // At epoch 0, another kind's session whose id matches a launch id stays its own seat.
     let mut other_kind_root = session("launch", "codex", 0, pane("%2"));
     other_kind_root.launch_id = None;
     let epoch_zero_clear = session("linked-clear", "claude", 0, pane("%1"));
@@ -1988,7 +1980,6 @@ fn a_message_sent_under_trunks_routing_name_credits_the_trunk_member() {
         sent.channel = Some(crate::ids::LaneName::dashed(crate::ids::LaneName::TRUNK));
         sent.from = Some(suffix.map_or_else(|| "@claude".to_owned(), |s| format!("@claude#{s}")));
         let report = build_with(&[trunk], &[], &[sent]);
-        // A seat with no contribution leaves the report.
         let sent_by_trunk = report
             .groups
             .first()
@@ -2040,7 +2031,6 @@ fn same_handle_sent_messages_credit_the_seat_registered_before_each_send() {
         [seat("second", 100), seat("first", 10)],
     ] {
         let report = build_with(&seats, &[], &transcript);
-        // A seat credited nothing has no contribution and leaves the report.
         let sent_by = |registered| {
             report.groups[0]
                 .members
