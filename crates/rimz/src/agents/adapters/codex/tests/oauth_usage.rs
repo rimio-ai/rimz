@@ -544,6 +544,22 @@ fn usage_response_ignores_missing_or_empty_plan_type() {
 }
 
 #[test]
+fn usage_response_keeps_plan_and_credits_when_rate_limit_is_null() {
+    let usage = parse_usage_response(
+        r#"{
+            "plan_type": "pro",
+            "rate_limit": null,
+            "credits": { "unlimited": true }
+        }"#,
+    )
+    .unwrap();
+
+    assert_eq!(usage.plan.as_deref(), Some("pro"));
+    assert_eq!(usage.extra_credits, Some(ExtraCredits::Unlimited));
+    assert_eq!(usage.rate_limits, None);
+}
+
+#[test]
 fn reset_credits_parse_empty_or_bad_payloads() {
     assert!(parse_reset_credits(r#"{"credits":[]}"#).is_ok());
     assert!(parse_reset_credits("").is_err());

@@ -92,7 +92,7 @@ struct CodexConfig {
 #[serde(default)]
 struct UsageWire {
     plan_type: Option<String>,
-    rate_limit: RateLimitWire,
+    rate_limit: Option<RateLimitWire>,
     credits: Option<CreditsWire>,
 }
 
@@ -503,23 +503,21 @@ pub(super) fn consume_reset_credit(
 
 impl UsageWire {
     fn into_account_usage(self) -> AccountUsageSnapshot {
-        let windows = [
-            self.rate_limit.primary_window,
-            self.rate_limit.secondary_window,
-        ]
-        .into_iter()
-        .flatten()
-        .map(|window| UsageWindow {
-            used_percentage: window.used_percent,
-            resets_at: window
-                .reset_at
-                .and_then(|seconds| Timestamp::from_second(seconds).ok()),
-            duration_mins: window
-                .limit_window_seconds
-                .and_then(|seconds| u32::try_from(seconds / 60).ok()),
-            scope: None,
-            source: WindowSource::Authoritative,
-        });
+        let rate_limit = self.rate_limit.unwrap_or_default();
+        let windows = [rate_limit.primary_window, rate_limit.secondary_window]
+            .into_iter()
+            .flatten()
+            .map(|window| UsageWindow {
+                used_percentage: window.used_percent,
+                resets_at: window
+                    .reset_at
+                    .and_then(|seconds| Timestamp::from_second(seconds).ok()),
+                duration_mins: window
+                    .limit_window_seconds
+                    .and_then(|seconds| u32::try_from(seconds / 60).ok()),
+                scope: None,
+                source: WindowSource::Authoritative,
+            });
         let credits = self.credits.map(|credits| UsageCredits {
             has_credits: credits.has_credits,
             unlimited: credits.unlimited,
