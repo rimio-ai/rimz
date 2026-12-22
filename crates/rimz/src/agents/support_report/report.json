@@ -9148,7 +9148,7 @@
           "applicable": 14
         },
         "account": {
-          "supplied": 2,
+          "supplied": 5,
           "applicable": 14
         },
         "asks": {
@@ -9361,6 +9361,11 @@
               "unmet": []
             },
             {
+              "scenario": "billing_mode",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "child_stop_outcome",
               "provenance": "captured",
               "unmet": []
@@ -9378,6 +9383,11 @@
             {
               "scenario": "conversation_rewind",
               "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "credential_switch",
+              "provenance": "source-derived",
               "unmet": []
             },
             {
@@ -9483,6 +9493,11 @@
             {
               "scenario": "side_question",
               "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "signed_out",
+              "provenance": "source-derived",
               "unmet": []
             },
             {
@@ -9825,10 +9840,14 @@
               "provenance": "captured"
             },
             "account.billing_mode": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "billing_mode",
+              "provenance": "source-derived"
             },
             "account.signed_out_status": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "signed_out",
+              "provenance": "source-derived"
             },
             "account.five_hour_window": {
               "state": "untested"
@@ -9856,7 +9875,9 @@
               "state": "untested"
             },
             "account.credential_change_isolation": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "credential_switch",
+              "provenance": "source-derived"
             },
             "asks.waiting_clears": {
               "state": "untested"

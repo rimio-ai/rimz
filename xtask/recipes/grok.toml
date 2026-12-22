@@ -745,7 +745,7 @@ reason = "requires separate real API-key login alongside subscription login"
 
 [[skip]]
 slug = "other_rate_window"
-reason = "Grok usage probe exposes only one weekly quota period"
+reason = "Grok 2.0.15 usage --json can emit period monthly, which RimZ does not map yet, and live capture requires a monthly-period account"
 
 [[skip]]
 slug = "model_sub_limit"
@@ -769,7 +769,7 @@ reason = "no deterministic mid-modal API failure trigger"
 
 [[skip]]
 slug = "lapsed_subscription"
-reason = "requires an active account with a lapsed subscription"
+reason = "Grok 2.0.15 grok usage --json exposes no lapsed, expired, or cancelled subscription status or field"
 
 [[skip]]
 slug = "credential_switch"
