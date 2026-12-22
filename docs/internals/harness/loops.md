@@ -474,7 +474,7 @@ A record carries:
 - optional `run_lock`, on a record for a fire that held the run lock: that tenure's `pid` and `started_at`, including records the stop and replace ladder writes on the holder's behalf
 - on a run's report: the run id, `acted` (whether the run started a step), the summed attempt and evaluation cost, and a served coalesced trigger's nonzero `absorbed` count
 
-The append caps stored copies (`run_log::capped_record`): 4 KiB each of shell output and of every judge reason and error, 2 KiB each of run error text and last message, and a signal payload over 4 KiB collapses to `_truncated`. The log rotates at 4 MiB (`run_log::MAX_BYTES`). The verdict reader tails reasons to 4 KiB at a UTF-8 boundary before assists or prompts consume them.
+The append caps stored copies (`run_log::capped_record`): 4 KiB each of shell output and of every judge reason and error, 2 KiB each of run error text and last message, and a signal payload over 4 KiB collapses to `_truncated`. The log rotates at 4 MiB (`run_log::MAX_BYTES`). Legacy `AgentCheckRecord` rows deserialize their pre-outcome-word `{pass, reason}` verdict through `crates/rimz/src/agents/headless.rs::HeadlessVerdict`, which tails `reason` to 4 KiB at a UTF-8 boundary on read.
 
 Optional fields read absent when a row lacks them, `judge` reads empty and is omitted when empty, and `reused` reads false. `LoopRunRecord::stages()` projects a row whose `check` holds an agent into a judge without fabricating a shell, and the writer never puts an agent there. Row polarity and its consumers use `last_verdict()`, the last answered stage.
 

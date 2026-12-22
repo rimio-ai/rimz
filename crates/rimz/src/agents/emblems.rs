@@ -1,5 +1,3 @@
-//! Embedded provider-emblem catalog and shared fallback resolution.
-
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -7,8 +5,6 @@ use serde::{Deserialize, Serialize};
 
 const CATALOG_SOURCE: &str = include_str!("emblems.toml");
 
-/// The SVG mark shipped for each built-in kind, from `crates/rimz/logos/`.
-/// A mark with no colour of its own fills with `currentColor`.
 const SHIPPED_LOGOS: &[(&str, &str)] = &[
     ("claude", include_str!("../../logos/claude.svg")),
     ("codex", include_str!("../../logos/codex.svg")),
@@ -30,8 +26,6 @@ const SHIPPED_LOGOS: &[(&str, &str)] = &[
     ("deepseek", include_str!("../../logos/deepseek.svg")),
 ];
 
-/// One tinted run inside an emblem: chars `[start, start + len)` of art row
-/// `row` paint in this tone instead of the provider's brand tone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmblemTint {
     pub row: usize,
@@ -41,15 +35,12 @@ pub struct EmblemTint {
     pub color_rgb: (u8, u8, u8),
 }
 
-/// Resolved provider emblem art and its catalog-defined tint runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Emblem {
     pub lines: Vec<String>,
     pub tints: Vec<EmblemTint>,
 }
 
-/// The parsed catalog: curated per-kind art keyed by agent kind, plus the
-/// shared `fallback` pool that covers kinds without their own emblem.
 struct Catalog {
     curated: BTreeMap<String, Emblem>,
     fallback: Vec<Emblem>,
@@ -171,7 +162,6 @@ fn parse_emblem(kind: &str, value: &toml::Value) -> Emblem {
     Emblem { lines, tints }
 }
 
-/// Split a stored emblem block into its rendered lines.
 fn emblem_from(art: &str) -> Vec<String> {
     art.trim_matches('\n')
         .lines()
@@ -179,8 +169,6 @@ fn emblem_from(art: &str) -> Vec<String> {
         .collect()
 }
 
-/// Resolve the emblem for `kind`: definition brand override, curated catalog
-/// entry, or the shared fallback.
 pub(crate) fn emblem_for(kind: &str) -> Emblem {
     if let Some(art) = super::spec_by_kind(kind).and_then(|definition| definition.brand.emblem) {
         return Emblem {
@@ -192,11 +180,9 @@ pub(crate) fn emblem_for(kind: &str) -> Emblem {
         .curated
         .get(kind)
         .cloned()
-        // `catalog()` guarantees the fallback pool is non-empty.
         .unwrap_or_else(|| catalog().fallback[0].clone())
 }
 
-/// The SVG logo shipped for a built-in `kind`; plugin kinds have none.
 pub(crate) fn shipped_logo(kind: &str) -> Option<&'static str> {
     SHIPPED_LOGOS
         .iter()
