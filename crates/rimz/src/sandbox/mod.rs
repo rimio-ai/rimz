@@ -441,11 +441,9 @@ pub fn apply(plan: &SandboxPlan) -> Result<(), SandboxErr> {
         rewrite::apply(copy)?;
     }
     for target in &plan.file_bind_targets {
-        crate::agents::create_empty_provider_file(target, 0o600).map_err(|source| {
-            SandboxErr::Io {
-                path: target.clone(),
-                source,
-            }
+        crate::agents::create_empty_provider_file(target).map_err(|source| SandboxErr::Io {
+            path: target.clone(),
+            source,
         })?;
     }
     crate::disk::paths::ensure_private_runtime_dir(&plan.tmp_dir)?;
