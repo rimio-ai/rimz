@@ -28,7 +28,9 @@ use rimz::agents::{LoginCatalog, ProviderLogin, RoomLoginSet};
 use rimz::config::{AccountHistory, AutoRedeemConfig, MachineConfig, RedeemLevel, SpendOrder};
 use rimz::harness::spend_ladder::{SpendFacts, SpendStep};
 use rimz::ids::{AgentKind, LoginKey, LoginName};
-use rimz::room::{AccountAgents, AccountStanding, Deciding, LoginLiveAgents, Scope, Scopes};
+use rimz::room::{
+    AccountAgents, AccountSelection, AccountStanding, Deciding, LoginLiveAgents, Scope, Scopes,
+};
 #[cfg(test)]
 use rimz::sidebar::enrich::accounts::build_report;
 use rimz::sidebar::enrich::accounts::{
@@ -68,7 +70,7 @@ pub(super) fn list(args: ListArgs, target: Option<&str>, globals: &GlobalFlags) 
                 std::io::stderr().lock(),
                 "rimz: warning: cannot read the account selection here, so no account is marked active: {error:#}"
             )?;
-            (AccountStanding::unread(&config), false)
+            (AccountStanding::unread(&config, error.to_string()), false)
         }
     };
     if let Some(blocked) = standing.blocked() {
@@ -500,8 +502,8 @@ struct AccountRow {
     start_command: Option<String>,
     status: AccountStatus,
     entitlement: Entitlement,
-    /// A launch from here uses this account for its kind.
-    active: bool,
+    #[serde(flatten)]
+    selection: AccountSelection,
     default_for: Scopes,
     #[serde(flatten)]
     live: AccountAgents,
@@ -725,6 +727,11 @@ fn account_rows(
             kind: kind.clone(),
             name: name.clone(),
         };
+        let mut selection = standing.selection(&key);
+        if errors.contains_key(kind) {
+            selection.active = false;
+            selection.active_source = None;
+        }
         AccountRow {
             kind: kind.clone(),
             account: key.clone(),
@@ -740,7 +747,7 @@ fn account_rows(
             problem: problem.as_ref().map(ToString::to_string),
             setup_error: problem,
             start_command: None,
-            active: standing.active(kind).as_ref() == Some(name),
+            selection,
             default_for: standing.scopes(kind, name),
             live: AccountAgents::of(agents, &key),
             auto_redeem: AutoRedeemPolicyView::for_kind(&config.harness.auto_redeem, kind),
@@ -805,12 +812,8 @@ fn account_rows(
     }
     for (kind, error) in errors {
         rows.retain(|row| row.kind != *kind || !row.account.name.is_default());
-        for row in rows.iter_mut().filter(|row| row.kind == *kind) {
-            row.active = false;
-        }
         let login = ProviderLogin::default_for(kind.clone());
         let mut failed = row(kind, login.name(), login.home_dir(ambient), None);
-        failed.active = false;
         failed.machine_default = false;
         failed.default_for = Scopes::default();
         failed.status = AccountStatus::Unavailable;
@@ -1084,19 +1087,19 @@ fn marker_legend<'a>(
     deciding: &BTreeMap<AgentKind, Deciding>,
 ) -> Option<String> {
     let mut deciding = deciding.clone();
-    for report in reports.clone().filter(|report| report.active) {
+    for report in reports.clone().filter(|report| report.selection.active) {
         deciding
             .entry(report.account.kind.clone())
             .or_insert(Deciding::Room);
     }
     let displayed = reports
         .clone()
-        .filter(|report| report.active)
+        .filter(|report| report.selection.active)
         .map(|report| report.kind.as_str())
         .collect();
     let machine_marker = reports
         .clone()
-        .any(|report| !report.active && report.default_for.contains(Scope::NewRooms));
+        .any(|report| !report.selection.active && report.default_for.contains(Scope::NewRooms));
     render::account_marker_legend(&displayed, &deciding, machine_marker)
 }
 
@@ -1128,7 +1131,7 @@ fn write_comparison(
     )?;
     let version = reports
         .iter()
-        .find(|report| report.active)
+        .find(|report| report.selection.active)
         .and_then(|report| report.version.as_deref())
         .or_else(|| {
             reports
@@ -1216,7 +1219,7 @@ fn write_comparison(
         .collect();
     for report in reports {
         let mut cells = vec![
-            if multiple && report.active {
+            if multiple && report.selection.active {
                 cell("●").fg(render::palette::accent())
             } else if multiple && report.default_for.contains(Scope::NewRooms) {
                 cell("○").fg(render::palette::muted())
@@ -1348,7 +1351,7 @@ fn write_pretty(
         let named = named_kinds.contains(report.kind.as_str());
         let markers = multiple.contains(&report.kind);
         let mut name = render::palette::identity_name(report.kind.as_str());
-        if markers && report.active {
+        if markers && report.selection.active {
             write!(out, "{} ", render::paint(render::palette::accent(), "●"))?;
         } else if markers && report.default_for.contains(Scope::NewRooms) {
             write!(out, "{} ", render::paint(render::palette::muted(), "○"))?;

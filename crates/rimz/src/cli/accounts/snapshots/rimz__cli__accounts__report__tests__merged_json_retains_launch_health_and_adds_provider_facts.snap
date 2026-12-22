@@ -8,6 +8,8 @@ expression: json
     "account_id": null,
     "account_scope": null,
     "active": true,
+    "active_error": null,
+    "active_source": "provider",
     "agent_states": null,
     "agents": null,
     "auto_redeem": {
@@ -55,6 +57,8 @@ expression: json
     "account_id": null,
     "account_scope": null,
     "active": false,
+    "active_error": null,
+    "active_source": null,
     "agent_states": null,
     "agents": null,
     "auto_redeem": {
