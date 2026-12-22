@@ -620,26 +620,11 @@ pub(super) fn render_activity_section(
         );
     }
     if let Some(hibernation) = &agent.hibernation {
-        let mut detail = if let Some(unloaded_at) = hibernation.unloaded_at {
-            format!(
-                "unloaded since {unloaded_at}, {} reclaimed",
-                render::fmt_bytes(hibernation.reclaimed_bytes)
-            )
-        } else {
-            let final_step = crate::cli::machine_config()
-                .agents
-                .hibernate
-                .swap_schedule()
-                .map(|schedule| schedule.final_step().to_string())
-                .unwrap_or_else(|_| "?".into());
-            format!(
-                "hibernating since {}, step {} of {}, {} reclaimed",
-                hibernation.frozen_at,
-                hibernation.step,
-                final_step,
-                render::fmt_bytes(hibernation.reclaimed_bytes)
-            )
-        };
+        let since = hibernation.unloaded_at.unwrap_or(hibernation.frozen_at);
+        let mut detail = format!(
+            "unloaded since {since}, {} reclaimed",
+            render::fmt_bytes(hibernation.reclaimed_bytes)
+        );
         if let Some(error) = &hibernation.wake_error {
             detail.push_str(", wake failed: ");
             detail.push_str(error);

@@ -466,7 +466,6 @@ fn dispatch_decision_holds_every_urgency_for_unloaded_agent() {
     unloaded.status = AgentStatus::Success;
     unloaded.hibernation = Some(crate::agents::state::Hibernation {
         frozen_at: now(),
-        step: 0,
         reclaimed_bytes: 4096,
         wake_error: None,
         unloaded_at: Some(now()),
@@ -1241,9 +1240,8 @@ fn fallback_delivery_policy_preserves_original_urgency_and_force() {
 #[test]
 fn is_per_target_err_separates_pane_failures_from_room_wide_errors() {
     use crate::disk::atomic::AtomicErr;
-    use crate::harness::hibernate::HibernateErr;
+    use crate::harness::hibernate::{HibernateErr, ReleaseFrozenErr};
     use crate::mux::MuxErr;
-    use crate::proc::cgroup::CgroupErr;
     use crate::store::StoreErr;
     use crate::store::hibernate::HibernateRecordErr;
     use std::path::PathBuf;
@@ -1279,7 +1277,7 @@ fn is_per_target_err_separates_pane_failures_from_room_wide_errors() {
         request: crate::agents::DeliverRequest::Interrupt,
     })));
     assert!(is_per_target_err(&send(send::SendErr::Hibernate(
-        HibernateErr::Cgroup(CgroupErr::FreezeTimeout)
+        HibernateErr::ReleaseFrozen(ReleaseFrozenErr::Io(io_err()))
     ))));
     assert!(is_per_target_err(&send(send::SendErr::Hibernate(
         HibernateErr::UnloadTimeout
@@ -1393,8 +1391,7 @@ fn steer_prepared_mode() -> PreparedMode {
 
 #[test]
 fn fanout_wake_failure_keeps_queued_outcome_records_warning_and_continues() {
-    use crate::harness::hibernate::HibernateErr;
-    use crate::proc::cgroup::CgroupErr;
+    use crate::harness::hibernate::{HibernateErr, ReleaseFrozenErr};
 
     // Fan-out across two unloaded targets: first wake hits UnloadTimeout, second succeeds.
     let dir = tempfile::tempdir().unwrap();
@@ -1506,8 +1503,8 @@ fn fanout_wake_failure_keeps_queued_outcome_records_warning_and_continues() {
         soft_wake: false,
     };
     let sel_label = selected[0].label(&snapshot);
-    let cgroup_err = DispatchErr::Deliver(deliver::DeliverErr::Send(send::SendErr::Hibernate(
-        HibernateErr::Cgroup(CgroupErr::FreezeTimeout),
+    let release_err = DispatchErr::Deliver(deliver::DeliverErr::Send(send::SendErr::Hibernate(
+        HibernateErr::ReleaseFrozen(ReleaseFrozenErr::Io(std::io::Error::other("boom"))),
     )))
     .to_string();
     let mut sel_missed = Vec::new();
@@ -1520,7 +1517,9 @@ fn fanout_wake_failure_keeps_queued_outcome_records_warning_and_continues() {
         &mut sel_missed,
         |_, _, _, _| {
             Err(DispatchErr::Deliver(deliver::DeliverErr::Send(
-                send::SendErr::Hibernate(HibernateErr::Cgroup(CgroupErr::FreezeTimeout)),
+                send::SendErr::Hibernate(HibernateErr::ReleaseFrozen(ReleaseFrozenErr::Io(
+                    std::io::Error::other("boom"),
+                ))),
             )))
         },
     )
@@ -1538,7 +1537,7 @@ fn fanout_wake_failure_keeps_queued_outcome_records_warning_and_continues() {
         sel_batch.wake_warnings,
         vec![(
             sel_label,
-            format!("queued ({}), wake failed: {cgroup_err}", sel_id.shown()),
+            format!("queued ({}), wake failed: {release_err}", sel_id.shown()),
         )]
     );
     assert_eq!(sel_store.list_pending_messages().unwrap().len(), 1);
@@ -1546,8 +1545,7 @@ fn fanout_wake_failure_keeps_queued_outcome_records_warning_and_continues() {
 
 #[test]
 fn single_target_non_selection_wake_failure_returns_err() {
-    use crate::harness::hibernate::HibernateErr;
-    use crate::proc::cgroup::CgroupErr;
+    use crate::harness::hibernate::{HibernateErr, ReleaseFrozenErr};
 
     let snapshot = snapshot_with_panes(Vec::new(), Vec::new());
     let card_status = CardStatus::from_demotion(crate::agents::ParkDemotion::default());
@@ -1555,7 +1553,7 @@ fn single_target_non_selection_wake_failure_returns_err() {
 
     for make_err in [
         || HibernateErr::UnloadTimeout,
-        || HibernateErr::Cgroup(CgroupErr::FreezeTimeout),
+        || HibernateErr::ReleaseFrozen(ReleaseFrozenErr::Io(std::io::Error::other("boom"))),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (workspace, store) = wake_test_store(dir.path());

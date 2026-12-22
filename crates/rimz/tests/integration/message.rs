@@ -4884,7 +4884,6 @@ fn fill_prompt_unqueued_failure_exits_one_and_wake_failure_warns_and_exits_zero(
             ));
         },
     );
-    let now = jiff::Timestamp::now();
     rimz::store::hibernate::record(
         env.store().paths(),
         rimz::store::hibernate::Entry {
@@ -4893,38 +4892,18 @@ fn fill_prompt_unqueued_failure_exits_one_and_wake_failure_warns_and_exits_zero(
             pane_id: hib_pane.clone(),
             scope: std::path::PathBuf::new(),
             provider_pid: 0,
-            frozen_at: now,
-            anon_at_freeze: 0,
-            step: 0,
-            wake_error: None,
+            frozen_at: jiff::Timestamp::now(),
             reclaimed_bytes: 0,
+            wake_error: None,
             stage: rimz::store::hibernate::Stage::Unloaded,
-            unloaded_at: Some(now),
+            unloaded_at: Some(jiff::Timestamp::now()),
             wrapper_pid: Some(env.agent_owner_pid()),
             wrapper_start: rimz::proc::process_start_token(env.agent_owner_pid()),
         },
     )
     .unwrap();
-    rimz::store::hibernate::record(
-        env.store().paths(),
-        rimz::store::hibernate::Entry {
-            kind: AgentKind::new_unchecked("claude"),
-            agent_id: AgentSessionId::from("coder-hib-frozen"),
-            pane_id: hib_pane.clone(),
-            scope: std::path::PathBuf::from("/invalid-scope-outside-cgroup"),
-            provider_pid: 0,
-            frozen_at: now,
-            anon_at_freeze: 0,
-            step: 0,
-            wake_error: None,
-            reclaimed_bytes: 0,
-            stage: rimz::store::hibernate::Stage::Swap,
-            unloaded_at: None,
-            wrapper_pid: None,
-            wrapper_start: None,
-        },
-    )
-    .unwrap();
+    let hibernate_lock = env.store().runtime_paths().locks_dir.join("hibernate.lock");
+    std::fs::create_dir_all(&hibernate_lock).unwrap();
 
     let shim = crate::common::write_env_dump_shim(&env, "claude");
     let codex_shim = crate::common::write_env_dump_shim(&env, "codex");
@@ -4965,7 +4944,7 @@ fn fill_prompt_unqueued_failure_exits_one_and_wake_failure_warns_and_exits_zero(
     );
     assert!(stdout.contains("queued for @coder#hib"), "stdout={stdout}");
     assert!(
-        stderr.contains("warning:"),
+        stderr.contains("warning:") && stderr.contains("wake failed: "),
         "expected wake warning on stderr:\nstderr={stderr}"
     );
     assert!(
@@ -4976,6 +4955,7 @@ fn fill_prompt_unqueued_failure_exits_one_and_wake_failure_warns_and_exits_zero(
             .any(|msg| msg.agent_id.as_str() == "coder-hib" && msg.text == "wake me"),
         "prompt must remain queued in the store"
     );
+    std::fs::remove_dir(&hibernate_lock).unwrap();
 
     run_success(
         env.rimz().args(["worktree", "new", "nohooks"]),

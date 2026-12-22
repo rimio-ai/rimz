@@ -4283,83 +4283,52 @@ fn model_aliases_reject_alias_targets() {
 #[test]
 fn hibernate_defaults_on() {
     assert!(HibernateConfig::default().enabled());
-    assert!(!HibernateConfig::default().explicit());
-    for (text, enabled, explicit) in [
-        ("", true, false),
-        ("enabled = true", true, true),
-        ("enabled = false", false, false),
+    for (text, enabled) in [
+        ("", true),
+        ("enabled = true", true),
+        ("enabled = false", false),
     ] {
         let config: HibernateConfig = toml::from_str(text).unwrap();
         assert_eq!(config.enabled(), enabled);
-        assert_eq!(config.explicit(), explicit);
     }
 }
 
 #[test]
-fn hibernate_duration_is_validated_at_use() {
-    let mut config = HibernateConfig::default();
+fn hibernate_after_defaults_and_validates_range_and_off() {
+    let defaults = HibernateConfig::default();
+    assert_eq!(defaults.after, "6h");
     assert_eq!(
-        config.swap_schedule().unwrap().after,
-        std::time::Duration::from_secs(1800)
+        defaults.after().unwrap(),
+        Some(std::time::Duration::from_secs(6 * 3600))
     );
-    for value in ["oops", "25h"] {
-        config.after = value.into();
-        assert!(
-            config
-                .swap_schedule()
-                .unwrap_err()
-                .to_string()
-                .contains("agents.hibernate.after")
-        );
-    }
-    config.after = "24h".into();
-    config.deep_after = "24h".into();
-    assert_eq!(
-        config.swap_schedule().unwrap().after,
-        std::time::Duration::from_secs(86400)
-    );
-}
 
-#[test]
-fn hibernate_schedule_rejects_invalid_deep_after() {
-    for value in ["oops", "25h", "29m"] {
+    for (raw, expected) in [
+        ("off", None),
+        (" off ", None),
+        ("0s", Some(std::time::Duration::ZERO)),
+        ("10m", Some(std::time::Duration::from_secs(600))),
+        ("6h", Some(std::time::Duration::from_secs(6 * 3600))),
+        ("30d", Some(std::time::Duration::from_secs(30 * 86_400))),
+    ] {
         let config = HibernateConfig {
-            after: "30m".into(),
-            deep_after: value.into(),
+            after: raw.into(),
             ..Default::default()
         };
-        assert!(config.swap_schedule().is_err(), "{value}");
+        assert_eq!(config.after().unwrap(), expected, "{raw}");
     }
-}
 
-#[test]
-fn hibernate_schedule_interpolates_and_caps_the_last_step() {
-    for (after, deep, targets, due) in [
-        (
-            "30m",
-            "120m",
-            vec![300, 200, 100, 0],
-            vec![0, 1800, 3600, 5400],
-        ),
-        ("30m", "75m", vec![300, 100, 0], vec![0, 1800, 2700]),
-        ("30m", "30m", vec![0], vec![0]),
-    ] {
-        let schedule = HibernateConfig {
-            after: after.into(),
-            deep_after: deep.into(),
+    for bad in ["31d", "721h", "oops", "", "10"] {
+        let config = HibernateConfig {
+            after: bad.into(),
             ..Default::default()
-        }
-        .swap_schedule()
-        .unwrap();
-        assert_eq!(schedule.final_step() as usize, targets.len() - 1);
-        for (step, target) in targets.into_iter().enumerate() {
-            assert_eq!(schedule.target(600, step as u32), target);
-            assert_eq!(schedule.due(step as u32).as_secs(), due[step]);
-        }
-        assert_eq!(
-            schedule.target(u64::MAX, 0),
-            if after == deep { 0 } else { u64::MAX / 2 }
+        };
+        let err = config.after().unwrap_err().to_string();
+        assert!(err.contains("agents.hibernate.after"), "{bad}: {err}");
+        assert!(
+            err.contains("\"off\"") && err.contains("30d"),
+            "{bad}: {err}"
         );
+        assert!(config.after().is_err(), "{bad}");
     }
 }
 
@@ -4411,58 +4380,39 @@ fn validate_agents_file_rejects_command_in_subagent_allowlist() {
 }
 
 #[test]
-fn hibernate_unload_after_defaults_and_validates_range_and_off() {
+fn hibernate_after_defaults_to_6h_and_retires_deep_and_unload_after() {
     let defaults = HibernateConfig::default();
-    assert_eq!(defaults.unload_after, "6h");
+    assert_eq!(defaults.after, "6h");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        "[agents.hibernate]\nafter = \"6h\"\ndeep_after = \"120m\"\nunload_after = \"6h\"\n",
+    )
+    .unwrap();
+    let loaded = load_no_fragments(&path).unwrap();
     assert_eq!(
-        defaults.unload_after().unwrap(),
-        Some(std::time::Duration::from_secs(6 * 3600))
+        loaded.notices.unknown_keys.len(),
+        2,
+        "{:?}",
+        loaded.notices.unknown_keys
     );
-
-    for (raw, expected) in [
-        ("off", None),
-        (" off ", None),
-        ("0s", Some(std::time::Duration::ZERO)),
-        ("10m", Some(std::time::Duration::from_secs(600))),
-        ("6h", Some(std::time::Duration::from_secs(6 * 3600))),
-        ("30d", Some(std::time::Duration::from_secs(30 * 86_400))),
+    for key in [
+        "agents.hibernate.deep_after",
+        "agents.hibernate.unload_after",
     ] {
-        let config = HibernateConfig {
-            unload_after: raw.into(),
-            ..Default::default()
-        };
-        assert_eq!(config.unload_after().unwrap(), expected, "{raw}");
-        assert!(config.swap_schedule().is_ok(), "{raw}");
-    }
-
-    let shorter = HibernateConfig {
-        after: "30m".into(),
-        deep_after: "120m".into(),
-        unload_after: "5m".into(),
-        ..Default::default()
-    };
-    assert_eq!(
-        shorter.unload_after().unwrap(),
-        Some(std::time::Duration::from_secs(300)),
-        "unload_after has no ordering rule against after/deep_after"
-    );
-    assert!(shorter.swap_schedule().is_ok());
-
-    for bad in ["31d", "721h", "oops", "", "10"] {
-        let config = HibernateConfig {
-            unload_after: bad.into(),
-            ..Default::default()
-        };
-        let err = config.unload_after().unwrap_err().to_string();
-        assert!(
-            err.contains("agents.hibernate.unload_after"),
-            "{bad}: {err}"
-        );
-        assert!(
-            err.contains("\"off\"") && err.contains("30d"),
-            "{bad}: {err}"
-        );
-        assert!(config.unload_after().is_err(), "{bad}");
+        let warning = loaded
+            .notices
+            .unknown_keys
+            .iter()
+            .find(|w| w.key == key)
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing retired warning for {key}: {:?}",
+                    loaded.notices.unknown_keys
+                )
+            });
+        assert!(warning.to_string().contains("is retired"), "{warning}");
     }
 }
 
@@ -4481,40 +4431,15 @@ fn duration_over_ceiling_refusals_keep_display_text() {
     );
 
     let after_err = HibernateConfig {
-        after: "25h".into(),
+        after: "31d".into(),
         ..Default::default()
     }
-    .swap_schedule()
+    .after()
     .unwrap_err()
     .to_string();
     assert_eq!(
         after_err,
-        "invalid agents.hibernate.after `25h`: longer than 24h; use a duration from 0s through 24h"
-    );
-
-    let deep_after_err = HibernateConfig {
-        after: "30m".into(),
-        deep_after: "25h".into(),
-        ..Default::default()
-    }
-    .swap_schedule()
-    .unwrap_err()
-    .to_string();
-    assert_eq!(
-        deep_after_err,
-        "invalid agents.hibernate.deep_after `25h`: longer than 24h; use a duration from 0s through 24h"
-    );
-
-    let unload_err = HibernateConfig {
-        unload_after: "31d".into(),
-        ..Default::default()
-    }
-    .unload_after()
-    .unwrap_err()
-    .to_string();
-    assert_eq!(
-        unload_err,
-        "invalid agents.hibernate.unload_after `31d`: longer than 30d; use \"off\" or a duration from 0s through 30d"
+        "invalid agents.hibernate.after `31d`: longer than 30d; use \"off\" or a duration from 0s through 30d"
     );
 }
 

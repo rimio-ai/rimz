@@ -6,24 +6,16 @@ use crate::ids::{PaneId, WorkspaceId};
 const HIBERNATE_LOG_NAME: &str = "hibernate.log.jsonl";
 
 #[derive(serde::Serialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
-pub(crate) enum WakeEvent<'a> {
-    Wake {
-        frozen_at: jiff::Timestamp,
-        step: u32,
-        anon_at_freeze: u64,
-        reclaimed_bytes: u64,
-        trigger: &'a str,
-        thaw_ms: u64,
-        focus_to_thaw_ms: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        dwell: Option<&'a str>,
-        error: Option<&'a str>,
-    },
-    WakeRefault {
-        thawed_at: jiff::Timestamp,
-        samples: &'a [RefaultSample],
-    },
+#[serde(tag = "event", rename = "wake")]
+pub(crate) struct WakeEvent<'a> {
+    pub(crate) frozen_at: jiff::Timestamp,
+    pub(crate) reclaimed_bytes: u64,
+    pub(crate) trigger: &'a str,
+    pub(crate) thaw_ms: u64,
+    pub(crate) focus_to_thaw_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) dwell: Option<&'a str>,
+    pub(crate) error: Option<&'a str>,
 }
 
 pub(crate) fn record(
@@ -55,13 +47,6 @@ pub(crate) fn record(
             event,
         },
     );
-}
-
-#[derive(Debug, serde::Serialize)]
-pub(crate) struct RefaultSample {
-    pub after_ms: u64,
-    pub refault_anon: u64,
-    pub refault_file: u64,
 }
 
 pub(crate) fn wake_lock_timeout(

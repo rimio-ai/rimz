@@ -3,7 +3,6 @@
 use crate::ResolvedWorkspace;
 use crate::config::definitions::{DefinitionCause, DefinitionErr};
 use crate::config::{ConfigErr, MachineConfig, TmuxConfig};
-use crate::harness::hibernate::Admission;
 use crate::ids::{AgentKind, MuxName};
 use crate::remote_control::{HostLoginEnvs, ReadinessSnapshot};
 use crate::workspace::record::SkippedSetting;
@@ -21,7 +20,6 @@ pub(super) fn judge(
     machine: &MachineConfig,
     workspace: &ResolvedWorkspace,
     mux: MuxName,
-    hibernation: &Admission,
     live: bool,
     agent_shell: Option<&crate::harness::launch::AgentShellResolution>,
 ) -> Result<Judgment> {
@@ -30,7 +28,6 @@ pub(super) fn judge(
         workspace,
         &crate::disk::paths::rimz_home(),
         mux,
-        hibernation,
         live,
         agent_shell,
     )
@@ -41,7 +38,6 @@ fn judge_with_config_root(
     workspace: &ResolvedWorkspace,
     config_root: &Path,
     mux: MuxName,
-    hibernation: &Admission,
     live: bool,
     agent_shell: Option<&crate::harness::launch::AgentShellResolution>,
 ) -> Result<Judgment> {
@@ -169,21 +165,8 @@ fn judge_with_config_root(
     if let Err(error) = machine.agents.auto_approve_delay() {
         warn("agents.auto-approve-delay".into(), error.to_string());
     }
-    let swap_schedule_err = machine.agents.hibernate.swap_schedule().err();
-    if let Some(error) = &swap_schedule_err {
-        warn("agents.hibernate".into(), error.to_string());
-    }
-    if let Err(error) = machine.agents.hibernate.unload_after() {
-        warn("agents.hibernate.unload_after".into(), error.to_string());
-    }
-    if swap_schedule_err.is_none()
-        && let Some(message) = hibernate_notice(
-            &machine.agents.hibernate,
-            hibernation,
-            cfg!(target_os = "linux"),
-        )
-    {
-        warn("agents.hibernate".into(), message);
+    if let Err(error) = machine.agents.hibernate.after() {
+        warn("agents.hibernate.after".into(), error.to_string());
     }
     if let Err(error) = crate::sandbox::preflight(machine.agents.isolation) {
         warn(
@@ -524,30 +507,5 @@ fn one_line(message: &str) -> String {
         .collect::<Vec<_>>()
         .join("; ")
 }
-fn hibernate_notice(
-    config: &crate::config::HibernateConfig,
-    admission: &crate::harness::hibernate::Admission,
-    linux: bool,
-) -> Option<String> {
-    if !linux || !config.explicit() || admission.available {
-        return None;
-    }
-    let reason = admission.reason.as_ref()?;
-    if admission.unload_available {
-        Some(format!(
-            "agents.hibernate.enabled is set, but swap hibernation is skipped ({reason}); automatic unloading still applies after {}",
-            config.unload_after.trim()
-        ))
-    } else if config.unload_after().ok() == Some(None) {
-        Some(format!(
-            "agents.hibernate.enabled is set, but swap hibernation is skipped ({reason}) and automatic unloading is off"
-        ))
-    } else {
-        Some(format!(
-            "agents.hibernate.enabled is set but hibernation is skipped: {reason}"
-        ))
-    }
-}
-
 #[cfg(test)]
 mod tests;

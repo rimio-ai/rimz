@@ -580,12 +580,9 @@ impl AssistRollup {
                 AssistEvent::IdleStop { .. } => rollup.idle_stops += 1,
                 AssistEvent::IdleStopWithdrawn { .. } => rollup.idle_stop_withdrawals += 1,
                 AssistEvent::Hibernate {
-                    frozen,
-                    unloaded,
-                    reclaimed_bytes,
-                    ..
+                    reclaimed_bytes, ..
                 } => {
-                    rollup.hibernations += usize::from(*frozen || *unloaded);
+                    rollup.hibernations += 1;
                     rollup.hibernate_reclaimed_bytes += reclaimed_bytes.unwrap_or(0);
                 }
                 AssistEvent::LaunchRetry { .. } => rollup.launch_retries += 1,
@@ -639,11 +636,9 @@ impl AssistEvent {
                 ..
             } => {
                 return match (frozen, unloaded, reclaimed_bytes) {
-                    (true, _, _) | (_, true, _) | (false, false, Some(1..)) => {
-                        AssistOutcome::TookEffect
-                    }
-                    (false, false, Some(0)) => AssistOutcome::Unchanged,
+                    (_, true, _) => AssistOutcome::TookEffect,
                     (false, false, None) => AssistOutcome::Held,
+                    (true, false, _) | (false, false, Some(_)) => AssistOutcome::Unchanged,
                 };
             }
             Self::LaunchRetry { relaunched, .. } => *relaunched,

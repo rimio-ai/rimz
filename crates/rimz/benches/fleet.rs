@@ -691,7 +691,7 @@ mod hibernate_producer {
     use super::*;
     use rimz::config::MachineConfig;
     use rimz::harness::cache_keepalive::SeatPolicy;
-    use rimz::harness::hibernate::{Admission, testkit as hibernate_testkit};
+    use rimz::harness::hibernate::testkit as hibernate_testkit;
     use rimz::ids::{MuxName, PaneId};
     use rimz::pane::{PaneRef, RuntimeOwner, RuntimeOwnerKind};
     use rimz::store::snapshot::{PaneAgent, SidebarSnapshot};
@@ -715,20 +715,10 @@ mod hibernate_producer {
                 "due count {due} exceeds fleet size {FLEET_SIZE}"
             );
             let (tempdir, paths, runtime) = workspace();
-            hibernate_testkit::publish_admission(
-                &Admission {
-                    available: true,
-                    reason: None,
-                    unload_available: true,
-                    unload_reason: None,
-                },
-                &runtime,
-            )
-            .expect("publish admission");
             let config = MachineConfig::default();
             let keep_warm = SeatPolicy::default();
             let now = jiff::Timestamp::now();
-            let due_rested = now - std::time::Duration::from_secs(45 * 60);
+            let due_rested = now - std::time::Duration::from_secs(7 * 60 * 60);
             let fresh_rested = now - std::time::Duration::from_secs(5 * 60);
 
             let pane_pid = |idx: usize| 1_000 + idx as u32;
@@ -773,7 +763,7 @@ mod hibernate_producer {
                 agents.push(agent);
             }
             if latched {
-                hibernate_testkit::seed_structural_swap_verdicts(
+                hibernate_testkit::seed_structural_verdicts(
                     &runtime,
                     (0..due).map(|idx| (&agents[idx], &panes[idx].pane_id, pane_pid(idx))),
                     Some(BUILD_ID),

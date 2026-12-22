@@ -1,5 +1,3 @@
-//! Durable hibernation entries, at most one per agent session.
-
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -18,25 +16,11 @@ pub enum HibernateRecordErr {
     Atomic(#[from] atomic::AtomicErr),
 }
 
-/// Which hibernation stage an entry represents.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
-    #[default]
-    Swap,
     Unloading,
     Unloaded,
-}
-
-impl Stage {
-    /// Whether this stage is entering or holding the unloaded stage.
-    pub fn is_unload(self) -> bool {
-        matches!(self, Self::Unloading | Self::Unloaded)
-    }
-}
-
-fn is_swap_stage(stage: &Stage) -> bool {
-    *stage == Stage::Swap
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,12 +33,7 @@ pub struct Entry {
     pub frozen_at: Timestamp,
     pub reclaimed_bytes: u64,
     #[serde(default)]
-    pub anon_at_freeze: u64,
-    #[serde(default)]
-    pub step: u32,
-    #[serde(default)]
     pub wake_error: Option<String>,
-    #[serde(default, skip_serializing_if = "is_swap_stage")]
     pub stage: Stage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unloaded_at: Option<Timestamp>,
@@ -65,36 +44,151 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// The hibernation stage recorded on this entry.
     pub fn stage(&self) -> Stage {
         self.stage
     }
+}
 
-    /// An unload entry an older binary rewrote: its typed rewrite drops the unload fields, leaving
-    /// a swap entry with the empty scope no swap entry has. It reads as a withdrawn unload, so its
-    /// pane's hold resumes and wakes and reconciles withdraw it.
-    pub fn is_stripped_unload(&self) -> bool {
-        self.stage == Stage::Swap && self.scope.as_os_str().is_empty()
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LegacyStage {
+    #[default]
+    Swap,
+}
+
+const fn always_skip(_: &LegacyStage) -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct LegacyEntry {
+    kind: AgentKind,
+    agent_id: AgentSessionId,
+    pane_id: PaneId,
+    scope: PathBuf,
+    provider_pid: u32,
+    frozen_at: Timestamp,
+    reclaimed_bytes: u64,
+    #[serde(default, skip_serializing_if = "always_skip")]
+    stage: LegacyStage,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl LegacyEntry {
+    fn is_stripped(&self) -> bool {
+        self.scope.as_os_str().is_empty()
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum WireEntry {
+    Current(Entry),
+    Legacy(LegacyEntry),
+}
+
 #[derive(Serialize, Deserialize)]
-struct Record {
+struct WireRecord {
+    version: u32,
+    entries: Vec<WireEntry>,
+}
+
+struct CachedRecord {
     version: u32,
     entries: Arc<Vec<Entry>>,
 }
 
+impl<'de> Deserialize<'de> for CachedRecord {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = WireRecord::deserialize(deserializer)?;
+        let entries = wire
+            .entries
+            .into_iter()
+            .filter_map(|entry| match entry {
+                WireEntry::Current(entry) => Some(entry),
+                WireEntry::Legacy(_) => None,
+            })
+            .collect();
+        Ok(Self {
+            version: wire.version,
+            entries: Arc::new(entries),
+        })
+    }
+}
+
 thread_local! {
-    static HIBERNATION_CACHE: ParseCache<Record> = const { ParseCache::new() };
+    static HIBERNATION_CACHE: ParseCache<CachedRecord> = const { ParseCache::new() };
+}
+
+fn read_wire(paths: &StatePaths) -> Vec<WireEntry> {
+    std::fs::read(&paths.hibernation)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<WireRecord>(&bytes).ok())
+        .filter(|record| record.version == 1)
+        .map(|record| record.entries)
+        .unwrap_or_default()
 }
 
 pub fn read(paths: &StatePaths) -> Vec<Entry> {
-    std::fs::read(&paths.hibernation)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
-        .filter(|record| record.version == 1)
-        .map(|record| Arc::unwrap_or_clone(record.entries))
-        .unwrap_or_default()
+    read_wire(paths)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            WireEntry::Current(entry) => Some(entry),
+            WireEntry::Legacy(_) => None,
+        })
+        .collect()
+}
+
+pub fn read_with_legacy(paths: &StatePaths) -> (Vec<Entry>, bool) {
+    let mut current = Vec::new();
+    let mut has_legacy = false;
+    for entry in read_wire(paths) {
+        match entry {
+            WireEntry::Current(entry) => current.push(entry),
+            WireEntry::Legacy(_) => has_legacy = true,
+        }
+    }
+    (current, has_legacy)
+}
+
+pub(crate) fn drop_legacy_entries(
+    paths: &StatePaths,
+    mut on_stripped: impl FnMut(PaneId, AgentKind, AgentSessionId),
+) -> Result<usize, HibernateRecordErr> {
+    if !read_with_legacy(paths).1 {
+        return Ok(0);
+    }
+    let _guard = lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
+    let wire = read_wire(paths);
+    let mut kept = Vec::with_capacity(wire.len());
+    let mut dropped = 0;
+    let mut stripped_panes = Vec::new();
+    for entry in wire {
+        match entry {
+            WireEntry::Current(entry) => kept.push(WireEntry::Current(entry)),
+            WireEntry::Legacy(legacy) => {
+                dropped += 1;
+                if legacy.is_stripped() {
+                    stripped_panes.push((legacy.pane_id, legacy.kind, legacy.agent_id));
+                }
+            }
+        }
+    }
+    if dropped == 0 {
+        return Ok(0);
+    }
+    atomic::write_temp_then_rename(
+        &paths.hibernation,
+        &WireRecord {
+            version: 1,
+            entries: kept,
+        },
+    )?;
+    for (pane, kind, agent_id) in stripped_panes {
+        on_stripped(pane, kind, agent_id);
+    }
+    Ok(dropped)
 }
 
 pub(crate) fn read_cached(paths: &StatePaths) -> Arc<Vec<Entry>> {
@@ -120,10 +214,12 @@ pub fn withdraw(
     kind: &AgentKind,
     agent_id: &AgentSessionId,
 ) -> Result<bool, HibernateRecordErr> {
-    if !read(paths)
-        .iter()
-        .any(|entry| entry.kind == *kind && entry.agent_id == *agent_id)
-    {
+    if !read_wire(paths).iter().any(|entry| match entry {
+        WireEntry::Current(entry) => entry.kind == *kind && entry.agent_id == *agent_id,
+        WireEntry::Legacy(legacy) => {
+            legacy.is_stripped() && legacy.kind == *kind && legacy.agent_id == *agent_id
+        }
+    }) {
         return Ok(false);
     }
     update(paths, kind, agent_id, None)
@@ -136,19 +232,26 @@ fn update(
     replacement: Option<Entry>,
 ) -> Result<bool, HibernateRecordErr> {
     let _guard = lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
-    let mut entries = read(paths);
+    let mut entries = read_wire(paths);
     let before = entries.len();
-    entries.retain(|entry| entry.kind != *kind || entry.agent_id != *agent_id);
+    entries.retain(|entry| match entry {
+        WireEntry::Current(entry) => entry.kind != *kind || entry.agent_id != *agent_id,
+        WireEntry::Legacy(legacy) => {
+            !legacy.is_stripped() || legacy.kind != *kind || legacy.agent_id != *agent_id
+        }
+    });
     let dropped = entries.len() != before;
     if !dropped && replacement.is_none() {
         return Ok(false);
     }
-    entries.extend(replacement);
+    if let Some(entry) = replacement {
+        entries.push(WireEntry::Current(entry));
+    }
     atomic::write_temp_then_rename(
         &paths.hibernation,
-        &Record {
+        &WireRecord {
             version: 1,
-            entries: Arc::new(entries),
+            entries,
         },
     )?;
     Ok(dropped)
@@ -164,17 +267,15 @@ mod tests {
             kind: AgentKind::new_unchecked("claude"),
             agent_id: id.into(),
             pane_id: "tmux:%3".parse().unwrap(),
-            scope: "/sys/fs/cgroup/rimz-agent-test.scope".into(),
-            provider_pid: 1234,
+            scope: PathBuf::new(),
+            provider_pid: 0,
             frozen_at: Timestamp::UNIX_EPOCH,
-            anon_at_freeze: 0,
-            step: 0,
             wake_error: None,
             reclaimed_bytes: 200,
-            stage: Stage::Swap,
-            unloaded_at: None,
-            wrapper_pid: None,
-            wrapper_start: None,
+            stage: Stage::Unloaded,
+            unloaded_at: Some(Timestamp::UNIX_EPOCH),
+            wrapper_pid: Some(4321),
+            wrapper_start: Some("98765".to_owned()),
         }
     }
 
@@ -197,6 +298,11 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&paths.hibernation).unwrap()).unwrap();
         assert_eq!(wire["version"], 1);
         assert_eq!(wire["entries"][0]["pane_id"], "tmux:%3");
+        assert_eq!(wire["entries"][0]["stage"], "unloaded");
+        assert_eq!(wire["entries"][0]["scope"], "");
+        assert_eq!(wire["entries"][0]["provider_pid"], 0);
+        assert!(wire["entries"][0].get("frozen_at").is_some());
+        assert_eq!(wire["entries"][0]["reclaimed_bytes"], 200);
     }
 
     #[test]
@@ -215,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_version_and_corruption_read_empty() {
+    fn unknown_version_unknown_stage_and_corruption_read_empty() {
         let dir = tempfile::tempdir().unwrap();
         let paths =
             StatePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
@@ -225,31 +331,21 @@ mod tests {
             .unwrap();
         std::fs::write(&paths.hibernation, bytes).unwrap();
         assert!(read(&paths).is_empty());
+        let mut unknown_stage = serde_json::to_value(entry("a")).unwrap();
+        unknown_stage["stage"] = serde_json::json!("future");
+        std::fs::write(
+            &paths.hibernation,
+            serde_json::to_vec(&serde_json::json!({"version": 1, "entries": [unknown_stage]}))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(read(&paths).is_empty());
         std::fs::write(&paths.hibernation, "broken").unwrap();
         assert!(read(&paths).is_empty());
     }
 
     #[test]
-    fn version_one_entries_without_steps_keep_their_wake_identity() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths =
-            StatePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
-        record(&paths, entry("old")).unwrap();
-        let mut old = serde_json::to_value(entry("old")).unwrap();
-        for key in ["anon_at_freeze", "step", "wake_error"] {
-            old.as_object_mut().unwrap().remove(key);
-        }
-        old["last_reclaimed_at"] = serde_json::json!("1970-01-01T00:00:00Z");
-        std::fs::write(
-            &paths.hibernation,
-            serde_json::to_vec(&serde_json::json!({"version": 1, "entries": [old]})).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(read(&paths), [entry("old")]);
-    }
-
-    #[test]
-    fn version_one_record_reads_as_swap_and_unload_entry_round_trips_beside_it() {
+    fn mixed_v1_record_preserves_legacy_until_dropped_and_keeps_unloaded_readable() {
         let dir = tempfile::tempdir().unwrap();
         let paths =
             StatePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
@@ -257,7 +353,7 @@ mod tests {
             "version": 1,
             "entries": [{
                 "kind": "claude",
-                "agent_id": "swap-sess",
+                "agent_id": "legacy-sess",
                 "pane_id": "tmux:%1",
                 "scope": "/sys/fs/cgroup/rimz-agent-test.scope",
                 "provider_pid": 100,
@@ -267,58 +363,31 @@ mod tests {
         });
         std::fs::create_dir_all(paths.hibernation.parent().unwrap()).unwrap();
         std::fs::write(&paths.hibernation, serde_json::to_vec(&legacy).unwrap()).unwrap();
-        let read_back = read(&paths);
-        assert_eq!(read_back.len(), 1);
-        assert_eq!(read_back[0].stage(), Stage::Swap);
-        assert_eq!(read_back[0].unloaded_at, None);
+        assert!(read(&paths).is_empty());
+        assert!(read_with_legacy(&paths).1);
 
-        let unloaded_at = Timestamp::from_second(1_700_000_100).unwrap();
-        let unload_entry = Entry {
-            kind: AgentKind::new_unchecked("claude"),
-            agent_id: "unload-sess".into(),
-            pane_id: "tmux:%2".parse().unwrap(),
-            scope: PathBuf::new(),
-            provider_pid: 0,
-            frozen_at: Timestamp::from_second(1_700_000_000).unwrap(),
-            reclaimed_bytes: 65_536,
-            anon_at_freeze: 0,
-            step: 0,
-            wake_error: None,
-            stage: Stage::Unloaded,
-            unloaded_at: Some(unloaded_at),
-            wrapper_pid: Some(4321),
-            wrapper_start: Some("98765".to_owned()),
-        };
+        let unload_entry = entry("unload-sess");
         record(&paths, unload_entry.clone()).unwrap();
+        let (entries, has_legacy) = read_with_legacy(&paths);
+        assert!(has_legacy);
+        assert_eq!(entries, std::slice::from_ref(&unload_entry));
 
-        let entries = read(&paths);
-        assert_eq!(entries.len(), 2);
-        let swap = entries
-            .iter()
-            .find(|e| e.agent_id.as_str() == "swap-sess")
-            .unwrap();
-        let unloaded = entries
-            .iter()
-            .find(|e| e.agent_id.as_str() == "unload-sess")
-            .unwrap();
-        assert_eq!(swap.stage(), Stage::Swap);
-        assert_eq!(unloaded.stage(), Stage::Unloaded);
-        assert_eq!(unloaded, &unload_entry);
+        let mut stripped = Vec::new();
+        let dropped = drop_legacy_entries(&paths, |p, k, a| stripped.push((p, k, a))).unwrap();
+        assert_eq!(dropped, 1);
+        assert!(stripped.is_empty());
+        assert!(!read_with_legacy(&paths).1);
+        assert_eq!(read(&paths), [unload_entry]);
 
         let wire: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&paths.hibernation).unwrap()).unwrap();
         assert_eq!(wire["version"], 1);
-        let wire_unloaded = wire["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|e| e["agent_id"] == "unload-sess")
-            .unwrap();
-        assert_eq!(wire_unloaded["stage"], "unloaded");
-        assert_eq!(wire_unloaded["scope"], "");
-        assert_eq!(wire_unloaded["provider_pid"], 0);
-        assert_eq!(wire_unloaded["reclaimed_bytes"], 65_536);
-        assert!(wire_unloaded.get("frozen_at").is_some());
-        assert!(wire_unloaded.get("unloaded_at").is_some());
+        assert_eq!(wire["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(wire["entries"][0]["stage"], "unloaded");
+        assert_eq!(wire["entries"][0]["scope"], "");
+        assert_eq!(wire["entries"][0]["provider_pid"], 0);
+        assert_eq!(wire["entries"][0]["reclaimed_bytes"], 200);
+        assert!(wire["entries"][0].get("frozen_at").is_some());
+        assert!(wire["entries"][0].get("unloaded_at").is_some());
     }
 }

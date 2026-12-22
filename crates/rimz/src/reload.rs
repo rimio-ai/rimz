@@ -763,6 +763,16 @@ fn upgrade_live(
         &ws.session_name,
         &ws.workspace_id,
     );
+    if let Ok(paths) = StatePaths::for_workspace(ws.workspace_id.clone())
+        && let Err(err) = crate::harness::hibernate::release_frozen(&paths)
+    {
+        tracing::warn!(
+            session = %ws.session_name,
+            workspace = %ws.workspace_id,
+            error = %err,
+            "reload: releasing legacy hibernation entries failed",
+        );
+    }
     let recorded = record_live_room_bin(ws, runtime, staged, machine_config, stamp_host_ns);
     if recorded.is_ok()
         && let Ok(paths) = StatePaths::for_project_root(&ws.project_root)

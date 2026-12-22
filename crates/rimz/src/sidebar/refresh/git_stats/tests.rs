@@ -810,7 +810,6 @@ fn hibernated_paths_require_every_row_sharing_the_place_and_ignore_conditions() 
     held.hibernation = Some(crate::agents::state::Hibernation {
         frozen_at: now,
         reclaimed_bytes: 0,
-        step: 0,
         wake_error: None,
         unloaded_at: None,
     });

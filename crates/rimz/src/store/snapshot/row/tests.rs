@@ -286,7 +286,6 @@ fn card_unloaded_projects_only_unloaded_hibernation_and_round_trips() {
     swap_frozen.hibernation = Some(crate::agents::state::Hibernation {
         frozen_at: row_time(),
         reclaimed_bytes: 1_024,
-        step: 1,
         wake_error: None,
         unloaded_at: None,
     });
@@ -297,7 +296,6 @@ fn card_unloaded_projects_only_unloaded_hibernation_and_round_trips() {
     waking.hibernation = Some(crate::agents::state::Hibernation {
         frozen_at: row_time(),
         reclaimed_bytes: 2_048,
-        step: 0,
         wake_error: None,
         unloaded_at: None,
     });
@@ -305,7 +303,6 @@ fn card_unloaded_projects_only_unloaded_hibernation_and_round_trips() {
     unloaded.hibernation = Some(crate::agents::state::Hibernation {
         frozen_at: row_time(),
         reclaimed_bytes: 18 * 1024 * 1024,
-        step: 0,
         wake_error: None,
         unloaded_at: Some(row_time()),
     });

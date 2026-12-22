@@ -101,10 +101,9 @@ fn collect_live(
     let dir = Class::Live.path_under(workspace_root);
     let heartbeat = dir.join("heartbeat");
     let telemetry = dir.join("agent-telemetry");
-    let admission = dir.join("hibernate/admission.json");
     let keep_telemetry = !fresh_sidebar_instance_ids(&heartbeat, class_ttl)?.is_empty();
     for (path, _, _) in sweep.files_under(&dir)? {
-        if path == admission || (keep_telemetry && path.starts_with(&telemetry)) {
+        if keep_telemetry && path.starts_with(&telemetry) {
             continue;
         }
         let is_heartbeat = path.parent() == Some(heartbeat.as_path())

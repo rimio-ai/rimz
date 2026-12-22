@@ -355,7 +355,6 @@ fn producer_fires_at_each_seats_own_floor_with_its_brief() {
     let mut frozen = toml_role.clone();
     frozen.hibernation = Some(crate::agents::state::Hibernation {
         frozen_at: ts(9_000),
-        step: 0,
         reclaimed_bytes: 200,
         wake_error: None,
         unloaded_at: None,
@@ -397,7 +396,6 @@ fn frozen_seats_remain_eligible_for_idle_compaction() {
     assert!(due(&candidate));
     candidate.hibernation = Some(crate::agents::state::Hibernation {
         frozen_at: ts(9_000),
-        step: 0,
         reclaimed_bytes: 200,
         wake_error: None,
         unloaded_at: None,
@@ -410,7 +408,6 @@ fn unloaded_seat_is_skipped_while_swap_frozen_seat_remains_eligible() {
     let mut swap = agent(AgentStatus::Idle, 6_000, 50_000);
     swap.hibernation = Some(crate::agents::state::Hibernation {
         frozen_at: ts(9_000),
-        step: 0,
         reclaimed_bytes: 200,
         wake_error: None,
         unloaded_at: None,
@@ -699,7 +696,6 @@ fn a_spent_window_defers_idle_compaction_after_the_hold_lets_go() {
     let mut frozen = horizon.clone();
     frozen.hibernation = Some(crate::agents::state::Hibernation {
         frozen_at: ts(9_000),
-        step: 0,
         reclaimed_bytes: 200,
         wake_error: None,
         unloaded_at: None,
@@ -829,7 +825,6 @@ fn the_helpers_recheck_reads_the_window_spent_since_the_producer() {
     let mut seat = agent(AgentStatus::Idle, 6_000, 80_000);
     seat.hibernation = Some(crate::agents::state::Hibernation {
         frozen_at: ts(9_000),
-        step: 0,
         reclaimed_bytes: 200,
         wake_error: None,
         unloaded_at: None,

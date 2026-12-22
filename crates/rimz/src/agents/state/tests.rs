@@ -271,7 +271,6 @@ fn hibernation_preserves_real_status_and_armed_waits() {
         let mut agent = test_agent(status, 1_000);
         agent.hibernation = Some(Hibernation {
             frozen_at: Timestamp::from_second(1_200).unwrap(),
-            step: 0,
             reclaimed_bytes: 200,
             wake_error: None,
             unloaded_at: None,
@@ -5221,7 +5220,6 @@ fn recorded_request_does_not_lift_bounded_or_ineligible_rows() {
             |agent| {
                 agent.hibernation = Some(Hibernation {
                     frozen_at: ts(1_200),
-                    step: 0,
                     reclaimed_bytes: 0,
                     wake_error: None,
                     unloaded_at: None,
@@ -5235,7 +5233,6 @@ fn recorded_request_does_not_lift_bounded_or_ineligible_rows() {
             |agent| {
                 agent.hibernation = Some(Hibernation {
                     frozen_at: ts(1_200),
-                    step: 0,
                     reclaimed_bytes: 0,
                     wake_error: None,
                     unloaded_at: Some(ts(1_300)),

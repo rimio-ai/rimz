@@ -530,26 +530,20 @@ fn close_of_a_plain_card_closes_on_the_card_read_alone() {
 fn close_of_a_thawed_card_closes_on_the_card_read_alone() {
     let env = Env::new();
     env.record(&env.project_root);
-    seed(&env, "frozen", |_| {});
-    let uid = nix::unistd::Uid::current().as_raw();
+    seed(&env, "unloaded", |_| {});
     rimz::store::hibernate::record(
         env.store().paths(),
         rimz::store::hibernate::Entry {
             kind: AgentKind::new_unchecked("claude"),
-            agent_id: "frozen".into(),
+            agent_id: "unloaded".into(),
             pane_id: PaneId::from_parts(MuxName::Zellij, "terminal_7"),
-            scope: PathBuf::from(format!(
-                "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/\
-                 rimz-agent-sidebar-cards-absent.scope"
-            )),
-            provider_pid: 1,
+            scope: PathBuf::new(),
+            provider_pid: 0,
             frozen_at: jiff::Timestamp::now(),
             reclaimed_bytes: 0,
-            anon_at_freeze: 0,
-            step: 0,
             wake_error: None,
-            stage: rimz::store::hibernate::Stage::Swap,
-            unloaded_at: None,
+            stage: rimz::store::hibernate::Stage::Unloaded,
+            unloaded_at: Some(jiff::Timestamp::now()),
             wrapper_pid: None,
             wrapper_start: None,
         },
@@ -1066,25 +1060,21 @@ fn close_tab_leaves_the_tab_when_an_agent_stop_fails_before_its_close() {
     seed(&env, "wedged", |observation| {
         observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_8"));
     });
-    // A recorded scope outside the cgroup root fails the wake the stop runs before a close.
-    rimz::store::hibernate::record(
-        env.store().paths(),
-        rimz::store::hibernate::Entry {
-            kind: AgentKind::new_unchecked("claude"),
-            agent_id: "wedged".into(),
-            pane_id: PaneId::from_parts(MuxName::Zellij, "terminal_8"),
-            scope: PathBuf::from("/tmp/rimz-not-a-cgroup.scope"),
-            provider_pid: 1,
-            frozen_at: jiff::Timestamp::now(),
-            reclaimed_bytes: 0,
-            anon_at_freeze: 0,
-            step: 0,
-            wake_error: None,
-            stage: rimz::store::hibernate::Stage::Swap,
-            unloaded_at: None,
-            wrapper_pid: None,
-            wrapper_start: None,
-        },
+    let store = env.store();
+    let runs_dir = &store.paths().runs_dir;
+    std::fs::create_dir_all(runs_dir).unwrap();
+    let mut wedged_run = rimz::store::run::RunRecord::new(
+        env.store().paths().workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        rimz::agents::PermissionMode::Auto,
+        "wedged".into(),
+        env.project_root.clone(),
+    );
+    wedged_run.agent_id = Some("wedged".into());
+    wedged_run.status = rimz::store::run::RunStatus::Running;
+    std::fs::write(
+        runs_dir.join("wedged.json"),
+        serde_json::to_vec(&wedged_run).unwrap(),
     )
     .unwrap();
     let output = tab_command(&env, Some("terminal_7")).output().unwrap();

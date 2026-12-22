@@ -617,7 +617,6 @@ fn stage_wake_and_all_urgencies_hold_for_unloaded_agent_at_delivery_verdict() {
     let mut unloaded = agent("session", AgentStatus::Success);
     unloaded.hibernation = Some(crate::agents::state::Hibernation {
         frozen_at: now - jiff::SignedDuration::from_secs(600),
-        step: 0,
         reclaimed_bytes: 4096,
         wake_error: None,
         unloaded_at: Some(now - jiff::SignedDuration::from_secs(300)),
@@ -1734,8 +1733,6 @@ fn explain_and_explain_before_claim_agree_on_unloading_and_resuming_panes() {
             scope: PathBuf::new(),
             provider_pid: 0,
             frozen_at: now,
-            anon_at_freeze: 0,
-            step: 0,
             wake_error: None,
             reclaimed_bytes: 0,
             stage: crate::store::hibernate::Stage::Unloading,

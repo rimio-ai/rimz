@@ -86,7 +86,6 @@ impl Room {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &self.ambient,
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -2925,7 +2924,6 @@ fn seat_added_rimz_message_is_settled_at_launch() {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient,
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })
@@ -3381,7 +3379,6 @@ fn seat_added_rimz_message_reads_trusted_project_env() {
             agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &ambient,
             agent_shell: None,
-            hibernate: false,
             host_mnt_ns: None,
             host_relay: None,
         })

@@ -971,7 +971,7 @@ fn activity_shows_hibernation_time_and_reclaimed_bytes() {
     assert_eq!(json["hibernation"]["wake_error"], "permission denied");
     assert!(text.contains(", wake failed: permission denied"), "{text}");
     assert!(
-        text.contains("hibernating since 1970-01-01T00:00:00Z, step 0 of 3, 2 KB reclaimed"),
+        text.contains("unloaded since 1970-01-01T00:00:00Z, 2 KB reclaimed"),
         "{text}"
     );
 }

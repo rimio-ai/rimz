@@ -221,59 +221,37 @@ fn molts_count_and_render_both_agents_and_the_inherited_generation() {
     assert_eq!(event["successor_id"], "launch_new");
 }
 
-fn deepenings(stats: &AssistStats) -> usize {
-    stats
-        .events
-        .iter()
-        .filter(|event| {
-            matches!(
-                event,
-                AssistEvent::Hibernate {
-                    frozen: false,
-                    unloaded: false,
-                    reclaimed_bytes: Some(1..),
-                    ..
-                }
-            )
-        })
-        .count()
-}
-
-/// Per kind, effects plus held attempts plus unchanged steps account for every event.
 fn assert_effect_counts(stats: &AssistStats) {
     let rollup = serde_json::to_value(&stats.rollup).unwrap();
     let mut events = BTreeMap::<&str, (usize, usize)>::new();
     for event in &stats.events {
-        let (total, unchanged) = events.entry(event.count_key()).or_default();
+        let (total, legacy) = events.entry(event.count_key()).or_default();
         *total += 1;
-        *unchanged += usize::from(matches!(
+        *legacy += usize::from(matches!(
             event,
             AssistEvent::Hibernate {
-                frozen: false,
                 unloaded: false,
-                reclaimed_bytes: Some(0),
+                frozen: true,
+                ..
+            } | AssistEvent::Hibernate {
+                unloaded: false,
+                reclaimed_bytes: Some(_),
                 ..
             }
         ));
     }
-    for (&key, &(total, unchanged)) in &events {
+    for (&key, &(total, legacy)) in &events {
         let mut counted = usize::try_from(rollup[key].as_u64().unwrap()).unwrap();
         if key == "redeems" {
             counted -= stats.rollup.manual_redeems;
         }
-        if key == "hibernations" {
-            counted += deepenings(stats);
-        }
         let held = stats.rollup.held.get(key).copied().unwrap_or(0);
-        assert_eq!(counted + held + unchanged, total, "{key}");
+        assert_eq!(counted + held + legacy, total, "{key}");
     }
     let held = stats.rollup.held.values().sum::<usize>();
-    let unchanged = events
-        .values()
-        .map(|(_, unchanged)| unchanged)
-        .sum::<usize>();
+    let legacy = events.values().map(|(_, legacy)| legacy).sum::<usize>();
     assert_eq!(
-        stats.timeline(0, false).0.len() + held + unchanged,
+        stats.timeline(0, false).0.len() + held + legacy,
         stats.events.len()
     );
     assert_eq!(stats.timeline(0, true).0.len(), stats.events.len());
@@ -552,21 +530,21 @@ fn idle_stop_stats_count_stops_and_preserve_failures() {
 fn hibernation_stats_sum_reclaim_and_keep_the_last_hold_per_agent() {
     let records = [
         (true, None),
-        (false, None),
-        (false, Some("NoScope")),
-        (false, Some("ForeignProcess")),
+        (true, None),
+        (false, Some("NoWrapper")),
+        (false, Some("Busy")),
     ]
     .into_iter()
     .enumerate()
-    .map(|(index, (frozen, hold))| AssistRecord {
+    .map(|(index, (unloaded, hold))| AssistRecord {
         at: Timestamp::from_second(index as i64).unwrap(),
         assist: Assist::Hibernate {
             kind: AgentKind::new_unchecked("claude"),
             agent_id: "session".into(),
             label: "@coder".into(),
             idle_secs: 600,
-            frozen,
-            unloaded: false,
+            frozen: false,
+            unloaded,
             reclaimed_bytes: hold.is_none().then_some(2048),
             hold: hold.map(str::to_owned),
             error: None,
@@ -576,28 +554,18 @@ fn hibernation_stats_sum_reclaim_and_keep_the_last_hold_per_agent() {
     let stats = AssistStats::from_records("all", records);
     assert_effect_counts(&stats);
     let json = serde_json::to_value(&stats).unwrap();
-    assert_eq!(json["rollup"]["hibernations"], 1);
+    assert_eq!(json["rollup"]["hibernations"], 2);
     assert_eq!(json["rollup"]["hibernate_reclaimed_bytes"], 4096);
     assert_eq!(json["rollup"]["reclaimed_bytes"], 0);
-    assert_eq!(
-        json["rollup"]["hibernate_holds"]["claude/session"],
-        "ForeignProcess"
-    );
+    assert_eq!(json["rollup"]["hibernate_holds"]["claude/session"], "Busy");
     let lines = stats
         .events
         .iter()
         .map(|event| forensic_line(event, &jiff::tz::TimeZone::UTC))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(
-        lines.contains("@coder hibernated, 2 KB reclaimed"),
-        "{lines}"
-    );
-    assert!(lines.contains("ForeignProcess"), "{lines}");
-    assert!(
-        lines.contains("@coder hibernation deepened, 2 KB reclaimed"),
-        "{lines}"
-    );
+    assert!(lines.contains("@coder unloaded, 2 KB reclaimed"), "{lines}");
+    assert!(lines.contains("Busy"), "{lines}");
     assert!(
         category_rows(&stats.rollup, CategoryMode::Timeline)
             .iter()
@@ -606,38 +574,40 @@ fn hibernation_stats_sum_reclaim_and_keep_the_last_hold_per_agent() {
 }
 
 #[test]
-fn hibernation_zero_reclaim_deepening_is_neither_effective_nor_held() {
+fn legacy_freeze_and_deepening_records_are_neither_effective_nor_held() {
     let records = [
-        (true, Some(0), None),
-        (false, Some(2048), None),
-        (false, Some(0), None),
-        (false, None, Some("ForeignProcess")),
+        (true, false, Some(1024), None),
+        (false, false, Some(2048), None),
+        (false, true, Some(4096), None),
+        (false, false, None, Some("Busy")),
     ]
     .into_iter()
     .enumerate()
-    .map(|(index, (frozen, reclaimed_bytes, hold))| AssistRecord {
-        at: Timestamp::from_second(index as i64).unwrap(),
-        assist: Assist::Hibernate {
-            kind: AgentKind::new_unchecked("claude"),
-            agent_id: "session".into(),
-            label: "@coder".into(),
-            idle_secs: 600,
-            frozen,
-            unloaded: false,
-            reclaimed_bytes,
-            hold: hold.map(str::to_owned),
-            error: None,
+    .map(
+        |(index, (frozen, unloaded, reclaimed_bytes, hold))| AssistRecord {
+            at: Timestamp::from_second(index as i64).unwrap(),
+            assist: Assist::Hibernate {
+                kind: AgentKind::new_unchecked("claude"),
+                agent_id: "session".into(),
+                label: "@coder".into(),
+                idle_secs: 600,
+                frozen,
+                unloaded,
+                reclaimed_bytes,
+                hold: hold.map(str::to_owned),
+                error: None,
+            },
         },
-    })
+    )
     .collect();
     let stats = AssistStats::from_records("all", records);
     assert_eq!(stats.rollup.hibernations, 1);
-    assert_eq!(stats.rollup.hibernate_reclaimed_bytes, 2048);
+    assert_eq!(stats.rollup.hibernate_reclaimed_bytes, 4096);
     assert_eq!(stats.rollup.held["hibernations"], 1);
     let (events, older) = stats.timeline(0, false);
     assert_eq!(
         events.iter().map(|event| event.at()).collect::<Vec<_>>(),
-        [Timestamp::from_second(1).unwrap(), Timestamp::UNIX_EPOCH]
+        [Timestamp::from_second(2).unwrap()]
     );
     assert_eq!(older, 0);
     assert_eq!(stats.timeline(0, true).0.len(), 4);
@@ -739,8 +709,8 @@ fn hibernation_stats_count_and_render_automatic_unloads() {
         },
     ];
     let stats = AssistStats::from_records("all", records);
-    assert_eq!(stats.rollup.hibernations, 3);
-    assert_eq!(stats.rollup.hibernate_reclaimed_bytes, 5_120);
+    assert_eq!(stats.rollup.hibernations, 2);
+    assert_eq!(stats.rollup.hibernate_reclaimed_bytes, 4_096);
     assert_eq!(stats.rollup.held["hibernations"], 1);
     assert_effect_counts(&stats);
 
@@ -756,7 +726,7 @@ fn hibernation_stats_count_and_render_automatic_unloads() {
         "{rendered}"
     );
     assert!(
-        rendered.contains("@coder hibernated, 1 KB reclaimed"),
+        !rendered.contains("@coder hibernated, 1 KB reclaimed"),
         "{rendered}"
     );
 }
@@ -1069,14 +1039,14 @@ mod repeats {
             keepalive_record("a", true),
             serde_json::json!({
                 "assist": "hibernate", "kind": "claude", "agent_id": "a", "label": "@a",
-                "idle_secs": 3600, "frozen": true, "reclaimed_bytes": 1024
+                "idle_secs": 3600, "frozen": false, "unloaded": true, "reclaimed_bytes": 1024
             }),
             keepalive_record("a", true),
         ]);
         let (lines, _) = timeline_lines(&stats, 0, false, &jiff::tz::TimeZone::UTC);
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].contains("×2 over 2h"), "{lines:?}");
-        assert!(lines[1].contains("hibernated, 1 KB reclaimed"), "{lines:?}");
+        assert!(lines[1].contains("unloaded, 1 KB reclaimed"), "{lines:?}");
         assert!(
             !lines[1].contains("×") && !lines[1].contains("frozen true"),
             "{lines:?}"
@@ -1097,6 +1067,13 @@ mod repeats {
         assert!(effective[0].contains("×2 over 2h"), "{effective:?}");
     }
 
+    fn unload_record(reclaimed_bytes: u64) -> serde_json::Value {
+        serde_json::json!({
+            "assist": "hibernate", "kind": "claude", "agent_id": "a", "label": "@a",
+            "idle_secs": 3600, "frozen": false, "unloaded": true, "reclaimed_bytes": reclaimed_bytes
+        })
+    }
+
     fn deepening_record(reclaimed_bytes: u64) -> serde_json::Value {
         serde_json::json!({
             "assist": "hibernate", "kind": "claude", "agent_id": "a", "label": "@a",
@@ -1105,15 +1082,15 @@ mod repeats {
     }
 
     #[test]
-    fn timeline_zero_reclaim_deepenings_only_appear_with_all() {
+    fn timeline_legacy_deepenings_only_appear_with_all() {
         let stats = repeat_stats(vec![
-            deepening_record(1024),
+            unload_record(1024),
             deepening_record(0),
-            deepening_record(2048),
+            unload_record(2048),
         ]);
         let (lines, older) = timeline_lines(&stats, 0, false, &jiff::tz::TimeZone::UTC);
         assert!(
-            lines.len() == 1 && lines[0].contains("hibernation deepened, 3 KB reclaimed · ×2"),
+            lines.len() == 1 && lines[0].contains("unloaded, 3 KB reclaimed · ×2"),
             "{lines:?}"
         );
         assert_eq!(older, 0);
@@ -1136,11 +1113,11 @@ mod repeats {
     }
 
     #[test]
-    fn timeline_json_omits_zero_reclaim_deepenings_unless_all() {
+    fn timeline_json_omits_legacy_deepenings_unless_all() {
         let stats = repeat_stats(vec![
-            deepening_record(1024),
+            unload_record(1024),
             deepening_record(0),
-            deepening_record(2048),
+            unload_record(2048),
         ]);
         let as_of = Timestamp::UNIX_EPOCH.to_zoned_datetime(jiff::tz::TimeZone::UTC);
         for all in [false, true] {
@@ -1223,7 +1200,7 @@ mod repeats {
     fn timeline_repeat_quantities_sum_and_keep_the_newest_reason() {
         let hibernate = serde_json::json!({
             "assist": "hibernate", "kind": "claude", "agent_id": "a", "label": "@a",
-            "idle_secs": 3600, "frozen": false, "reclaimed_bytes": 1024
+            "idle_secs": 3600, "frozen": false, "unloaded": true, "reclaimed_bytes": 1024
         });
         let judge = serde_json::json!({
             "assist": "judge_decline", "task": "review", "checkout": "/project",
@@ -1243,7 +1220,7 @@ mod repeats {
         let cases = [
             (
                 vec![hibernate.clone(), hibernate.clone(), hibernate],
-                vec!["hibernation deepened, 3 KB reclaimed", "×3 over 2h"],
+                vec!["unloaded, 3 KB reclaimed", "×3 over 2h"],
             ),
             (
                 vec![judge, older_judge],
@@ -1452,12 +1429,7 @@ mod repeats {
                 1,
             ),
             (frozen, "frozen", serde_json::json!(false), 3),
-            (
-                deepening_record(1024),
-                "reclaimed_bytes",
-                serde_json::json!(0),
-                3,
-            ),
+            (unload_record(1024), "unloaded", serde_json::json!(false), 3),
         ];
         let results = cases
             .into_iter()
@@ -1540,5 +1512,52 @@ mod repeats {
             all[0].contains("held") && all[0].contains("someone is using the receiver's pane"),
             "{all:?}"
         );
+    }
+
+    #[test]
+    fn legacy_freeze_and_deepen_lines_parse_without_counting_as_hibernations() {
+        let lines = [
+            serde_json::json!({
+                "at": "2026-01-01T00:00:01Z",
+                "assist": "hibernate",
+                "kind": "claude",
+                "agent_id": "a",
+                "label": "@a",
+                "idle_secs": 1800,
+                "frozen": true,
+                "reclaimed_bytes": 4096
+            }),
+            serde_json::json!({
+                "at": "2026-01-01T00:00:02Z",
+                "assist": "hibernate",
+                "kind": "claude",
+                "agent_id": "a",
+                "label": "@a",
+                "idle_secs": 3600,
+                "frozen": false,
+                "reclaimed_bytes": 8192
+            }),
+            serde_json::json!({
+                "at": "2026-01-01T00:00:03Z",
+                "assist": "hibernate",
+                "kind": "claude",
+                "agent_id": "b",
+                "label": "@b",
+                "idle_secs": 21600,
+                "frozen": false,
+                "unloaded": true,
+                "reclaimed_bytes": 16384
+            }),
+        ];
+        let records: Vec<AssistRecord> = lines
+            .into_iter()
+            .map(|value| serde_json::from_value(value).expect("legacy hibernate line must parse"))
+            .collect();
+        let stats = AssistStats::from_records("all", records);
+        assert_eq!(stats.rollup.hibernations, 1);
+        assert_eq!(stats.rollup.hibernate_reclaimed_bytes, 16_384);
+        assert!(stats.rollup.held.is_empty());
+        assert_eq!(stats.timeline(0, false).0.len(), 1);
+        assert_eq!(stats.timeline(0, true).0.len(), 3);
     }
 }

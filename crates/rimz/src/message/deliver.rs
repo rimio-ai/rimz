@@ -1683,8 +1683,7 @@ fn wake_before_claim(
         crate::harness::hibernate::Woken::Resuming { .. } => {
             Ok(Some(DeliveryVerdict::ProviderStarting))
         }
-        crate::harness::hibernate::Woken::NotHibernating
-        | crate::harness::hibernate::Woken::Thawed { .. } => Ok(None),
+        crate::harness::hibernate::Woken::NotHibernating => Ok(None),
     }
 }
 

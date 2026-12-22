@@ -24,7 +24,6 @@ pub(super) fn compile_seat(
         agents: Ok(&crate::store::runtime::AuditRows::default()),
         ambient_env: &BTreeMap::new(),
         agent_shell: None,
-        hibernate: false,
         recorded_system_prompt_digest: None,
         host_mnt_ns: None,
         host_relay: None,

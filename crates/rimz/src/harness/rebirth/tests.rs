@@ -3925,8 +3925,6 @@ fn unloaded_hibernate_entry(
         provider_pid: 0,
         frozen_at,
         reclaimed_bytes,
-        anon_at_freeze: 0,
-        step: 0,
         wake_error: wake_error.map(str::to_owned),
         stage: crate::store::hibernate::Stage::Unloaded,
         unloaded_at: Some(unloaded_at),
@@ -3971,31 +3969,21 @@ fn rebirth_recovers_unloaded_flat_root_into_hold_and_clears_old_wake_marker() {
         Some(999_999_999),
         Some("1".to_owned()),
     );
-    #[cfg(unix)]
-    let uid = nix::unistd::Uid::current().as_raw();
-    #[cfg(not(unix))]
-    let uid = 0u32;
-    let swap_scope = PathBuf::from(format!(
-        "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{}swap-test.scope",
-        crate::proc::cgroup::scope_prefix(&fixture.paths.workspace_id)
-    ));
-    let swap_entry = crate::store::hibernate::Entry {
+    let unloading_entry = crate::store::hibernate::Entry {
         kind: AgentKind::new_unchecked("claude"),
         agent_id: AgentSessionId::from("swap-root"),
         pane_id: "tmux:%swap-root".parse().unwrap(),
-        scope: swap_scope,
+        scope: PathBuf::new(),
         provider_pid: 999_999_998,
         frozen_at,
         reclaimed_bytes: 16_384,
-        anon_at_freeze: 32_768,
-        step: 1,
         wake_error: None,
-        stage: crate::store::hibernate::Stage::Swap,
+        stage: crate::store::hibernate::Stage::Unloading,
         unloaded_at: None,
-        wrapper_pid: None,
-        wrapper_start: None,
+        wrapper_pid: Some(999_999_998),
+        wrapper_start: Some("1".to_owned()),
     };
-    crate::store::hibernate::record(&fixture.paths, swap_entry).unwrap();
+    crate::store::hibernate::record(&fixture.paths, unloading_entry).unwrap();
 
     let plan = fixture.inspect(false);
     assert_eq!(plan.preview().pane_count(), 3);

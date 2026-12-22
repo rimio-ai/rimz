@@ -717,7 +717,6 @@ fn focus(
     let paths = rimz::StatePaths::for_workspace(workspace_id.clone())?;
     match rimz::harness::hibernate::wake_pane_at(&paths, pane)? {
         rimz::harness::hibernate::Woken::NotHibernating
-        | rimz::harness::hibernate::Woken::Thawed { .. }
         | rimz::harness::hibernate::Woken::Resuming { .. } => {}
     }
     let runtime = rimz::RuntimePaths::for_workspace(workspace_id)?;
@@ -963,8 +962,7 @@ fn send(
     let runtime = paths.as_ref().map(RuntimePaths::for_state).transpose()?;
     if let Some(paths) = &paths {
         match rimz::harness::hibernate::wake_pane_at(paths, pane)? {
-            rimz::harness::hibernate::Woken::NotHibernating
-            | rimz::harness::hibernate::Woken::Thawed { .. } => {}
+            rimz::harness::hibernate::Woken::NotHibernating => {}
             rimz::harness::hibernate::Woken::Resuming { kind, agent_id } => {
                 let runtime = runtime
                     .as_ref()

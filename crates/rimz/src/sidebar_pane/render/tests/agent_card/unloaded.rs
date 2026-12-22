@@ -18,7 +18,6 @@ fn unloaded_hibernation() -> crate::agents::state::Hibernation {
     crate::agents::state::Hibernation {
         frozen_at: fixed_now() - Duration::from_secs(7_200),
         reclaimed_bytes: 18 * 1024 * 1024,
-        step: 0,
         wake_error: None,
         unloaded_at: Some(fixed_now() - Duration::from_secs(7_200)),
     }

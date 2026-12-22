@@ -412,8 +412,6 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
         provider_pid: 0,
         frozen_at: t0,
         reclaimed_bytes: 0,
-        anon_at_freeze: 0,
-        step: 0,
         wake_error: Some("provider exited with code 1 before resuming".to_owned()),
         stage: crate::store::hibernate::Stage::Unloaded,
         unloaded_at: Some(t0),

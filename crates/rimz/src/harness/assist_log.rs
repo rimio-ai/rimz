@@ -329,6 +329,7 @@ pub enum Assist {
         agent_id: AgentSessionId,
         label: String,
         idle_secs: u64,
+        #[serde(default)]
         frozen: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         unloaded: bool,

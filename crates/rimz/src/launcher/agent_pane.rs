@@ -123,7 +123,6 @@ fn evaluate_wake_readiness(
                     .map_or(WakeReadiness::Unloaded, WakeReadiness::Failed);
             }
             Stage::Unloading => return WakeReadiness::Waiting,
-            Stage::Swap => {}
         }
     }
     if agent.is_some_and(|agent| agent.ended_at.is_some()) {
@@ -299,7 +298,6 @@ pub fn find(
         |pane| match crate::harness::hibernate::wake_pane(store, pane) {
             Ok(
                 crate::harness::hibernate::Woken::NotHibernating
-                | crate::harness::hibernate::Woken::Thawed { .. }
                 | crate::harness::hibernate::Woken::Resuming { .. },
             ) => Ok(()),
             Err(source) => Err(FindErr::Wake {
@@ -329,7 +327,7 @@ pub fn find_loaded(
         read_answer(workspace, store, mux, kind, launch, notices).map_err(FindErr::Read)?;
     let first = first.ok_or(FindErr::Nowhere)?;
     let loaded =
-        crate::harness::hibernate::wake_swap_pane(store, &first.pane_id).map_err(|source| {
+        crate::harness::hibernate::ensure_loaded_pane(store, &first.pane_id).map_err(|source| {
             FindErr::Wake {
                 pane: first.pane_id.clone(),
                 source,
@@ -407,10 +405,7 @@ pub fn open_writer(
         mux,
         |mux| read_answer(workspace, store, mux, kind, launch, notices),
         |pane| match crate::harness::hibernate::wake_pane(store, pane) {
-            Ok(
-                crate::harness::hibernate::Woken::NotHibernating
-                | crate::harness::hibernate::Woken::Thawed { .. },
-            ) => Ok(()),
+            Ok(crate::harness::hibernate::Woken::NotHibernating) => Ok(()),
             Ok(crate::harness::hibernate::Woken::Resuming { kind, agent_id }) => {
                 wait_for_resumed_provider(store, pane, &kind, &agent_id)
             }

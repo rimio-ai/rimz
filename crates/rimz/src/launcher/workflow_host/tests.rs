@@ -3159,7 +3159,6 @@ fn home_workflow_path_helper_isolates_from_repo_while_repo_path_and_doorway_reso
                 agents: Ok(&crate::store::runtime::AuditRows::default()),
                 ambient_env: &std::collections::BTreeMap::new(),
                 agent_shell: None,
-                hibernate: false,
                 recorded_system_prompt_digest: None,
                 host_mnt_ns: None,
                 host_relay: None,

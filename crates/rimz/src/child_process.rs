@@ -275,27 +275,12 @@ impl SupervisedChild {
     }
 
     pub fn signal_term(&mut self) {
-        signal_term_with_scope(self.pid, crate::proc::cgroup::scope_of(self.pid), |pid| {
-            signal_child(pid, ChildSignal::Term)
-        });
+        signal_child(self.pid, ChildSignal::Term);
     }
 
     pub fn signal_kill(&mut self) {
         signal_child(self.pid, ChildSignal::Kill);
     }
-}
-
-fn signal_term_with_scope(
-    pid: u32,
-    scope: Option<crate::proc::cgroup::ScopePath>,
-    signal: impl FnOnce(u32),
-) {
-    if let Some(scope) = scope
-        && let Err(error) = crate::proc::cgroup::thaw(&scope)
-    {
-        tracing::warn!(pid, %error, "could not thaw process before SIGTERM");
-    }
-    signal(pid);
 }
 
 struct WaitGuard<F: FnOnce(io::Result<std::process::ExitStatus>)>(Option<(WaitTarget, F)>);
@@ -444,7 +429,6 @@ pub fn signal_process_term(pid: u32, expected_start: Option<&str>) -> bool {
     signal_process_term_with(
         pid,
         crate::proc::process_liveness(pid, expected_start),
-        crate::proc::cgroup::scope_of,
         |pid| signal_child(pid, ChildSignal::Term),
     )
 }
@@ -452,13 +436,12 @@ pub fn signal_process_term(pid: u32, expected_start: Option<&str>) -> bool {
 fn signal_process_term_with(
     pid: u32,
     liveness: crate::proc::ProcessLiveness,
-    scope_of: impl FnOnce(u32) -> Option<crate::proc::cgroup::ScopePath>,
     signal: impl FnOnce(u32),
 ) -> bool {
     if liveness != crate::proc::ProcessLiveness::Live {
         return false;
     }
-    signal_term_with_scope(pid, scope_of(pid), signal);
+    signal(pid);
     true
 }
 
@@ -601,11 +584,7 @@ pub fn spawn_detached_reaped(
     configure: impl FnMut(&mut Command) -> io::Result<()>,
     label: &'static str,
 ) -> io::Result<u32> {
-    let prefix = cfg!(target_os = "linux")
-        .then(|| std::fs::read_to_string("/proc/self/cgroup").ok())
-        .flatten()
-        .and_then(|text| helper_scope_argv(&text));
-    spawn_detached_with(program.as_ref(), configure, label, prefix.as_deref())
+    spawn_detached_with(program.as_ref(), configure, label, None)
 }
 
 const DRAINER_SCOPE_PROPERTIES: [&str; 2] = ["-p", "CPUWeight=1000"];
@@ -708,15 +687,6 @@ fn wait_for_helper_scope(child: &mut Child, unit: Option<&str>) -> io::Result<bo
         }
         std::thread::sleep(remaining.min(WAIT_STEP));
     }
-}
-
-fn helper_scope_argv(cgroup: &str) -> Option<Vec<String>> {
-    let group = cgroup.lines().find_map(|line| line.strip_prefix("0::"))?;
-    let name = std::path::Path::new(group).file_name()?.to_str()?;
-    if !name.starts_with("rimz-agent-") || !name.ends_with(".scope") {
-        return None;
-    }
-    Some(scope_argv(&[]))
 }
 
 fn scope_argv(properties: &[&str]) -> Vec<String> {

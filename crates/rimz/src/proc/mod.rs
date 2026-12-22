@@ -1,5 +1,4 @@
 mod bounded;
-pub mod cgroup;
 pub(crate) mod command;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -1341,27 +1340,6 @@ pub(crate) fn stat_metrics(pid: u32) -> Option<StatMetrics> {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn stat_metrics(_pid: u32) -> Option<StatMetrics> {
     None
-}
-
-pub(crate) fn input_tty(provider_pid: u32) -> Option<std::fs::File> {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let tty = input_tty_path(provider_pid)?;
-        let flags = nix::fcntl::OFlag::O_NOCTTY
-            | nix::fcntl::OFlag::O_NONBLOCK
-            | nix::fcntl::OFlag::O_CLOEXEC;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(flags.bits())
-            .open(tty)
-            .ok()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = provider_pid;
-        None
-    }
 }
 
 pub(crate) fn input_tty_path(pid: u32) -> Option<PathBuf> {

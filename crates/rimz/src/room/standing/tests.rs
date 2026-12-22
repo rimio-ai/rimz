@@ -392,8 +392,9 @@ fn the_agents_column_splits_into_disjoint_states() {
         kind: kind("claude"),
         agent_id: "frozen".into(),
         ..serde_json::from_value(serde_json::json!({
-            "kind": "claude", "agent_id": "x", "pane_id": "tmux:%1", "scope": "/s",
-            "provider_pid": 1, "frozen_at": "1970-01-01T00:00:00Z", "reclaimed_bytes": 0
+            "kind": "claude", "agent_id": "x", "pane_id": "tmux:%1", "scope": "",
+            "provider_pid": 0, "frozen_at": "1970-01-01T00:00:00Z",
+            "unloaded_at": "1970-01-01T00:00:00Z", "stage": "unloaded", "reclaimed_bytes": 0
         }))
         .unwrap()
     };
@@ -529,8 +530,9 @@ fn awake_agents_match_non_hibernated_counts_sorted_newest_first() {
         kind: kind("claude"),
         agent_id: "frozen-newest".into(),
         ..serde_json::from_value(serde_json::json!({
-            "kind": "claude", "agent_id": "x", "pane_id": "tmux:%1", "scope": "/s",
-            "provider_pid": 1, "frozen_at": "1970-01-01T00:00:00Z", "reclaimed_bytes": 0
+            "kind": "claude", "agent_id": "x", "pane_id": "tmux:%1", "scope": "",
+            "provider_pid": 0, "frozen_at": "1970-01-01T00:00:00Z",
+            "unloaded_at": "1970-01-01T00:00:00Z", "stage": "unloaded", "reclaimed_bytes": 0
         }))
         .unwrap()
     };
@@ -639,8 +641,9 @@ fn known_rooms_fold_into_account_agents_and_an_unreadable_room_fails_the_walk() 
             kind: kind("claude"),
             agent_id: "frozen".into(),
             ..serde_json::from_value(serde_json::json!({
-                "kind": "claude", "agent_id": "x", "pane_id": "tmux:%1", "scope": "/s",
-                "provider_pid": 1, "frozen_at": "1970-01-01T00:00:00Z", "reclaimed_bytes": 0
+                "kind": "claude", "agent_id": "x", "pane_id": "tmux:%1", "scope": "",
+                "provider_pid": 0, "frozen_at": "1970-01-01T00:00:00Z",
+                "unloaded_at": "1970-01-01T00:00:00Z", "stage": "unloaded", "reclaimed_bytes": 0
             }))
             .unwrap()
         },

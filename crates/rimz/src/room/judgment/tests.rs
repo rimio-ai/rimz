@@ -11,8 +11,7 @@ fn judgment_warns_and_ignores_project_machine_only_tables() {
     .unwrap();
     let workspace = crate::WorkspaceResolver::resolve(root.path(), None).unwrap();
     let machine = MachineConfig::default();
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
-    let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+    let judgment = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
     let setting = root.path().join(".rimz/config.toml").display().to_string();
     for key in ["keys", "middleware", "throttle"] {
         let message = format!(
@@ -40,14 +39,13 @@ fn judgment_warns_about_an_unread_project_key_whatever_the_trust_state() {
     .unwrap();
     let workspace = crate::WorkspaceResolver::resolve(root.path(), None).unwrap();
     let machine = MachineConfig::default();
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
     let expected = SkippedSetting {
         setting: root.path().join(".rimz/config.toml").display().to_string(),
         message: "project config ignores unknown key `profilez`; remove or rename it".to_owned(),
     };
-    let untrusted = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+    let untrusted = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
     crate::trust::grant(root.path()).unwrap();
-    let trusted = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+    let trusted = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
     for judgment in [untrusted, trusted] {
         assert!(
             judgment.skipped.contains(&expected),
@@ -68,8 +66,7 @@ fn judgment_retains_each_ignored_key_binding() {
         .notices
         .key_bindings
         .insert(setting.into(), message.into());
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
-    let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+    let judgment = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
     assert!(
         judgment.skipped.contains(&SkippedSetting {
             setting: setting.into(),
@@ -90,8 +87,7 @@ fn judgment_never_warns_about_stall_nudge_shadowing() {
             machine.harness.stall_nudge = enabled;
             machine.agents.attention =
                 toml::from_str(&format!("stalled_after_secs = {window}")).unwrap();
-            let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
-            judge(&machine, &workspace, MuxName::Tmux, &admission, false, None)
+            judge(&machine, &workspace, MuxName::Tmux, false, None)
                 .unwrap()
                 .skipped
                 .into_iter()
@@ -112,8 +108,7 @@ fn judgment_retains_skipped_loop_task_warning() {
         .notices
         .skipped_loop_tasks
         .insert("one".into(), message.clone());
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
-    let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+    let judgment = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
     let warnings = judgment
         .skipped
         .iter()
@@ -142,8 +137,7 @@ fn account_label_warnings_do_not_refuse_the_room_or_drop_accounts() {
                 ..Default::default()
             },
         );
-        let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
-        let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+        let judgment = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
         let warnings: Vec<_> = judgment
             .skipped
             .iter()
@@ -251,8 +245,7 @@ fn account_capacity_warnings_surface_at_room_entry_without_refusing_the_room() {
             accounts: toml::from_str(snippet).unwrap(),
             ..Default::default()
         };
-        let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
-        let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+        let judgment = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
         let settings: Vec<_> = judgment
             .skipped
             .iter()
@@ -281,16 +274,12 @@ fn launch_middleware_warnings_surface_at_room_entry_without_refusing_the_room() 
     .unwrap();
     std::fs::write(mw_dir.join("bad_syntax.js"), "export default ( => {}\n").unwrap();
     let workspace = crate::WorkspaceResolver::resolve(project.path(), None).unwrap();
-    let admission =
-        crate::harness::hibernate::admit(&crate::config::HibernateConfig::default()).unwrap();
-
     let run = |machine: &MachineConfig| {
         judge_with_config_root(
             machine,
             &workspace,
             config_root.path(),
             MuxName::Tmux,
-            &admission,
             false,
             None,
         )
@@ -430,8 +419,7 @@ fn failed_account_never_prepares_remote_control() {
         remote_control: toml::from_str("claude = true\n").unwrap(),
         ..Default::default()
     };
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
-    let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+    let judgment = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
     assert!(
         !home.exists(),
         "judgment must not create a failed account's home"
@@ -465,8 +453,7 @@ fn judgment_warns_about_invalid_subagents_linger() {
     let workspace = crate::WorkspaceResolver::resolve(root.path(), None).unwrap();
     let mut machine = MachineConfig::default();
     machine.agents.subagents.linger = "30s".to_owned();
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
-    let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+    let judgment = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
     assert!(
         judgment
             .skipped
@@ -483,16 +470,7 @@ fn judgment_warns_about_invalid_auto_approve_delay() {
     let root = tempfile::tempdir().unwrap();
     let workspace = crate::WorkspaceResolver::resolve(root.path(), None).unwrap();
     let default_machine = MachineConfig::default();
-    let admission = crate::harness::hibernate::admit(&default_machine.agents.hibernate).unwrap();
-    let default_judgment = judge(
-        &default_machine,
-        &workspace,
-        MuxName::Tmux,
-        &admission,
-        false,
-        None,
-    )
-    .unwrap();
+    let default_judgment = judge(&default_machine, &workspace, MuxName::Tmux, false, None).unwrap();
     assert!(
         !default_judgment
             .skipped
@@ -505,7 +483,7 @@ fn judgment_warns_about_invalid_auto_approve_delay() {
     for (raw, expected_reason) in [("2m", "must be at least 3m"), ("soon", "unknown duration")] {
         let mut machine = MachineConfig::default();
         machine.agents.auto_approve_delay = raw.to_owned();
-        let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+        let judgment = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
         assert!(
             judgment.skipped.iter().any(|entry| {
                 entry.setting == "agents.auto-approve-delay"
@@ -528,8 +506,7 @@ fn judgment_warns_about_out_of_range_tmux_options() {
         tmux: toml::from_str("history_limit = 4294967295\nescape_time_ms = 3000000000\n").unwrap(),
         ..Default::default()
     };
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
-    let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+    let judgment = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
     for key in ["tmux.history_limit", "tmux.escape_time_ms"] {
         assert!(
             judgment.skipped.iter().any(|entry| entry.setting == key),
@@ -562,8 +539,7 @@ fn judgment_warns_about_an_uninstalled_mux_default() {
     let workspace = crate::WorkspaceResolver::resolve(root.path(), None).unwrap();
     let mut machine = MachineConfig::default();
     machine.mux.default = Some(MuxName::Zellij);
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
-    let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+    let judgment = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
     assert!(judgment.skipped.iter().any(
         |entry| entry.setting == "mux.default" && entry.message.contains("this room uses tmux")
     ));
@@ -625,8 +601,7 @@ fn judgment_warns_for_shared_account_budget_and_subscription_month_cap() {
         },
     )
     .unwrap();
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
-    let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+    let judgment = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
     let warnings: BTreeMap<_, _> = judgment
         .skipped
         .iter()
@@ -658,8 +633,7 @@ fn judgment_names_a_bare_shell_missing_from_path() {
     let workspace = crate::WorkspaceResolver::resolve(root.path(), None).unwrap();
     let mut machine = MachineConfig::default();
     machine.agents.shell = Some("rimz-test-shell-not-installed".into());
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
-    let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+    let judgment = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
     let warning = judgment
         .skipped
         .iter()
@@ -687,8 +661,7 @@ fn judgment_names_independent_shell_budget_and_schedule_problems() {
     machine.agents.shell = Some(root.path().join("missing/bash"));
     machine.accounts = toml::from_str("[budget]\ncopilot = '10/day'\n").unwrap();
     machine.agents.hibernate.after = "bad".to_owned();
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
-    let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+    let judgment = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
     let settings: BTreeSet<_> = judgment
         .skipped
         .iter()
@@ -697,7 +670,7 @@ fn judgment_names_independent_shell_budget_and_schedule_problems() {
     for setting in [
         "agents.shell",
         "accounts.budget.copilot",
-        "agents.hibernate",
+        "agents.hibernate.after",
     ] {
         assert!(
             settings.contains(setting),
@@ -706,72 +679,23 @@ fn judgment_names_independent_shell_budget_and_schedule_problems() {
     }
 }
 use std::path::PathBuf;
-#[test]
-fn hibernate_notice_only_for_explicit_unavailable_capability() {
-    let mut config = crate::config::HibernateConfig::default();
-    let mut admission = crate::harness::hibernate::Admission {
-        available: false,
-        reason: Some("no swap".into()),
-        unload_available: true,
-        unload_reason: None,
-    };
-    assert_eq!(hibernate_notice(&config, &admission, true), None);
-    config.enabled = Some(false);
-    assert_eq!(hibernate_notice(&config, &admission, true), None);
-    config.enabled = Some(true);
-    assert_eq!(
-        hibernate_notice(&config, &admission, true).as_deref(),
-        Some(
-            "agents.hibernate.enabled is set, but swap hibernation is skipped (no swap); automatic unloading still applies after 6h"
-        )
-    );
-    config.unload_after = "off".into();
-    admission.unload_available = false;
-    admission.unload_reason = Some("off".into());
-    assert_eq!(
-        hibernate_notice(&config, &admission, true).as_deref(),
-        Some(
-            "agents.hibernate.enabled is set, but swap hibernation is skipped (no swap) and automatic unloading is off"
-        )
-    );
-    config.unload_after = "6h".into();
-    admission.unload_reason = Some("admission unavailable".into());
-    assert_eq!(
-        hibernate_notice(&config, &admission, true).as_deref(),
-        Some("agents.hibernate.enabled is set but hibernation is skipped: no swap")
-    );
-    admission.reason = Some("Linux cgroup freezing is unavailable".into());
-    assert_eq!(hibernate_notice(&config, &admission, false), None);
-    admission.available = true;
-    admission.reason = None;
-    assert_eq!(hibernate_notice(&config, &admission, true), None);
-}
 
 #[test]
-fn judgment_warns_on_invalid_unload_after_without_failing_room() {
+fn judgment_warns_on_invalid_hibernate_after_without_failing_room() {
     let root = tempfile::tempdir().unwrap();
     let workspace = crate::WorkspaceResolver::resolve(root.path(), None).unwrap();
     let mut machine = MachineConfig::default();
-    machine.agents.hibernate.unload_after = "31d".to_owned();
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
-    let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+    machine.agents.hibernate.after = "31d".to_owned();
+    let judgment = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
     let warning = judgment
         .skipped
         .iter()
-        .find(|entry| entry.setting == "agents.hibernate.unload_after")
-        .expect("invalid unload_after must warn at room entry");
+        .find(|entry| entry.setting == "agents.hibernate.after")
+        .expect("invalid after must warn at room entry");
     assert!(
-        warning.message.contains("agents.hibernate.unload_after"),
+        warning.message.contains("agents.hibernate.after"),
         "{}",
         warning.message
-    );
-    assert!(
-        !judgment
-            .skipped
-            .iter()
-            .any(|entry| entry.setting == "agents.hibernate"),
-        "invalid unload_after alone must not report a swap schedule error: {:?}",
-        judgment.skipped
     );
 }
 
@@ -974,13 +898,11 @@ fn judgment_warns_on_failed_project_definition_rows() {
     let machine =
         MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
     let workspace = crate::WorkspaceResolver::resolve(project.path(), None).unwrap();
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
     let judgment = judge_with_config_root(
         &machine,
         &workspace,
         home.path(),
         MuxName::Tmux,
-        &admission,
         false,
         None,
     )
@@ -1016,7 +938,6 @@ fn judgment_warns_on_failed_project_definition_rows() {
         &workspace,
         home.path(),
         MuxName::Tmux,
-        &admission,
         false,
         None,
     )
@@ -1047,13 +968,11 @@ fn judgment_attributes_broken_repo_workflow_embedded_definition_to_workflow_file
     let machine =
         MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
     let workspace = crate::WorkspaceResolver::resolve(project.path(), None).unwrap();
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
     let judgment = judge_with_config_root(
         &machine,
         &workspace,
         home.path(),
         MuxName::Tmux,
-        &admission,
         false,
         None,
     )
@@ -1100,13 +1019,11 @@ fn judgment_attributes_broken_repo_workflow_definition_when_path_contains_colon_
     let machine =
         MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
     let workspace = crate::WorkspaceResolver::resolve(&project, None).unwrap();
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
     let judgment = judge_with_config_root(
         &machine,
         &workspace,
         home.path(),
         MuxName::Tmux,
-        &admission,
         false,
         None,
     )
@@ -1134,7 +1051,6 @@ fn judgment_reports_unreadable_repo_definition_and_workflow_paths_across_trust_s
     let machine =
         MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
     let workspace = crate::WorkspaceResolver::resolve(project.path(), None).unwrap();
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
     let wf_setting = ship_dir.display().to_string();
 
     let untrusted = judge_with_config_root(
@@ -1142,7 +1058,6 @@ fn judgment_reports_unreadable_repo_definition_and_workflow_paths_across_trust_s
         &workspace,
         home.path(),
         MuxName::Tmux,
-        &admission,
         false,
         None,
     )
@@ -1164,7 +1079,6 @@ fn judgment_reports_unreadable_repo_definition_and_workflow_paths_across_trust_s
         &workspace,
         home.path(),
         MuxName::Tmux,
-        &admission,
         false,
         None,
     )
@@ -1211,8 +1125,7 @@ fn judgment_reports_invalid_worktree_hooks_without_claiming_default_fallback() {
     let project = tempfile::tempdir().unwrap();
     let workspace = crate::WorkspaceResolver::resolve(project.path(), None).unwrap();
     let machine = MachineConfig::load_lenient();
-    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
-    let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+    let judgment = judge(&machine, &workspace, MuxName::Tmux, false, None).unwrap();
     let entry = judgment
         .skipped
         .iter()

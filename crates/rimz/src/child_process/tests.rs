@@ -277,84 +277,24 @@ fn adopted_pid_wakes_with_exit_status_and_supports_signals() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
-fn supervised_term_thaws_before_delivering_the_signal() {
-    let dir = tempfile::tempdir().unwrap();
-    let uid = nix::unistd::Uid::current().as_raw();
-    let scope = crate::proc::cgroup::ScopePath::from_cgroup(
-        dir.path(),
-        &format!(
-            "0::/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/rimz-agent-test.scope"
-        ),
-    )
-    .unwrap();
-    std::fs::create_dir_all(scope.as_path()).unwrap();
-    let freeze = scope.as_path().join("cgroup.freeze");
-    std::fs::write(&freeze, "1").unwrap();
-    signal_term_with_scope(10, Some(scope), |pid| {
-        assert_eq!(pid, 10);
-        assert_eq!(
-            std::fs::read_to_string(&freeze).unwrap(),
-            "0",
-            "SIGTERM must observe an unfrozen scope"
-        );
-    });
-}
-
-#[test]
-#[cfg(target_os = "linux")]
-fn signal_process_term_thaws_live_scope_and_skips_non_live() {
-    let dir = tempfile::tempdir().unwrap();
-    let uid = nix::unistd::Uid::current().as_raw();
-    let scope = crate::proc::cgroup::ScopePath::from_cgroup(
-        dir.path(),
-        &format!(
-            "0::/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/rimz-agent-term.scope"
-        ),
-    )
-    .unwrap();
-    std::fs::create_dir_all(scope.as_path()).unwrap();
-    let freeze = scope.as_path().join("cgroup.freeze");
-    std::fs::write(&freeze, "1").unwrap();
-
+fn signal_process_term_signals_live_and_skips_non_live() {
     for liveness in [
         crate::proc::ProcessLiveness::Dead,
         crate::proc::ProcessLiveness::ForeignNamespace,
     ] {
-        let signaled = signal_process_term_with(
-            42,
-            liveness,
-            |_| panic!("non-live process ({liveness:?}) must not resolve scope"),
-            |_| panic!("non-live process ({liveness:?}) must not be signaled"),
-        );
+        let signaled = signal_process_term_with(42, liveness, |_| {
+            panic!("non-live process ({liveness:?}) must not be signaled")
+        });
         assert!(
             !signaled,
             "expected false for non-live process ({liveness:?})"
         );
-        assert_eq!(
-            std::fs::read_to_string(&freeze).unwrap(),
-            "1",
-            "non-live process ({liveness:?}) must leave scope frozen"
-        );
     }
 
     let mut observed_pid = None;
-    let signaled = signal_process_term_with(
-        42,
-        crate::proc::ProcessLiveness::Live,
-        |pid| {
-            assert_eq!(pid, 42);
-            Some(scope.clone())
-        },
-        |pid| {
-            observed_pid = Some(pid);
-            let state = std::fs::read_to_string(&freeze).unwrap();
-            assert_eq!(
-                state, "0",
-                "signal_process_term must thaw live scope before SIGTERM (got {state:?})"
-            );
-        },
-    );
+    let signaled = signal_process_term_with(42, crate::proc::ProcessLiveness::Live, |pid| {
+        observed_pid = Some(pid);
+    });
     assert!(signaled);
     assert_eq!(observed_pid, Some(42));
 }
@@ -473,37 +413,6 @@ fn helper_scope_spawn_failure_preserves_configuration_on_plain_retry() {
             .trim(),
         root.path().to_str().unwrap()
     );
-}
-
-#[test]
-fn detached_helpers_escape_only_agent_scopes() {
-    let prefix = helper_scope_argv(
-        "0::/user.slice/user-1000.slice/user@1000.service/app.slice/rimz-agent-x-y.scope\n",
-    );
-    assert!(prefix.is_some());
-    let prefix = prefix.unwrap();
-    assert_eq!(
-        &prefix[..6],
-        [
-            "systemd-run",
-            "--user",
-            "--scope",
-            "--quiet",
-            "--collect",
-            "--unit"
-        ]
-    );
-    assert!(prefix[6].starts_with("rimz-helper-"));
-    assert!(prefix[6].ends_with(".scope"));
-    assert_eq!(prefix[7], "--");
-    for text in [
-        "0::/app.slice/rimz-helper-z.scope",
-        "0::/session-3.scope",
-        "0::/app.slice/rimz-agent-x.scope/child",
-        "1:memory:/app.slice/rimz-agent-x.scope",
-    ] {
-        assert!(helper_scope_argv(text).is_none());
-    }
 }
 
 #[test]

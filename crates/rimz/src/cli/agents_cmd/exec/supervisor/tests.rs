@@ -1374,8 +1374,6 @@ mod unloaded_hold_tests {
                 provider_pid: 0,
                 frozen_at: jiff::Timestamp::UNIX_EPOCH,
                 reclaimed_bytes: 0,
-                anon_at_freeze: 0,
-                step: 0,
                 wake_error: None,
                 stage: rimz::store::hibernate::Stage::Unloaded,
                 unloaded_at: Some(jiff::Timestamp::UNIX_EPOCH),
