@@ -2,10 +2,7 @@ use super::*;
 
 #[test]
 fn parse_and_render_cover_design_examples_and_traps() {
-    // (raw, home_series, expected_series, expected_full). A row without a home
-    // under a series that has one runs under both.
     let cases = [
-        // The design's Expected names table.
         ("claude-opus-4-8", Some("Claude"), None, "Opus 4.8"),
         ("claude-opus-4-8", None, Some("Claude"), "Claude Opus 4.8"),
         ("claude-opus-4-8-fast", Some("Claude"), None, "Opus 4.8"),
@@ -139,7 +136,6 @@ fn parse_and_render_cover_design_examples_and_traps() {
         ("opus", None, None, "Opus"),
         ("auto", Some("GPT"), None, "Auto"),
         ("auto", None, None, "Auto"),
-        // Cases the table does not walk.
         ("claude-2.1", Some("Claude"), Some("Claude"), "Claude 2.1"),
         (
             "claude-3-5-sonnet-20241022",
@@ -154,14 +150,12 @@ fn parse_and_render_cover_design_examples_and_traps() {
             "Claude Sonnet 3.5",
         ),
         ("deepseek-v3-0324", None, Some("DeepSeek"), "DeepSeek V3"),
-        // A snapshot code stays in the parsed version and drops from the name.
         ("gpt-4-0613", Some("GPT"), Some("GPT"), "GPT 4"),
+        ("gpt-4-240613", Some("GPT"), Some("GPT"), "GPT 4"),
         ("grok-4.20-0309", None, Some("Grok"), "Grok 4.20"),
         ("mistral-large-2411", None, Some("Mistral"), "Mistral Large"),
         ("mistral-small-2503", None, Some("Mistral"), "Mistral Small"),
         ("codestral-2501", None, Some("Codestral"), "Codestral"),
-        // A vendor segment stays the series where the rest leads with a
-        // version-like word, and a region segment may hold a hyphen.
         ("deepseek.r1-v1:0", None, Some("DeepSeek"), "DeepSeek R1"),
         ("us.deepseek.v3.2", None, Some("DeepSeek"), "DeepSeek V3.2"),
         ("deepseek.v3-v1:0", None, Some("DeepSeek"), "DeepSeek V3"),
@@ -171,7 +165,6 @@ fn parse_and_render_cover_design_examples_and_traps() {
             None,
             "Sonnet 4.5",
         ),
-        // A revision tail goes even where it holds the id's only digits.
         ("us.amazon.nova-pro-v1:0", None, Some("Nova"), "Nova Pro"),
         (
             "qwen3-coder-30b-a2.5b-instruct",
@@ -185,9 +178,6 @@ fn parse_and_render_cover_design_examples_and_traps() {
         ("o4-mini", None, None, "O4 Mini"),
         ("grok-fast", Some("Grok"), Some("Grok"), "Grok"),
         ("grok-fast", None, Some("Grok"), "Grok"),
-        // Fixture names and the shapes today's callers feed.
-        // A declared line leads the core under any series its adapter owns, and
-        // the series hides only beside its own kind.
         ("Gemini 4 Neon", Some("Gemini"), None, "Neon 4"),
         ("Gemini 4 Neon", None, Some("Gemini"), "Gemini Neon 4"),
         ("gemini-4-neon", Some("Gemini"), None, "Neon 4"),
@@ -208,10 +198,8 @@ fn parse_and_render_cover_design_examples_and_traps() {
         ("Sol 6.1", None, None, "Sol 6.1"),
         ("Opus 4.8", Some("Claude"), None, "Opus 4.8"),
         ("Opus 4.8", None, None, "Opus 4.8"),
-        // Only the line word that leads leaves the children.
         ("gpt-7-sol-sol", Some("GPT"), None, "Sol 7 Sol"),
         ("gpt-7-sol-sol", None, Some("GPT"), "GPT Sol 7 Sol"),
-        // Tier and size words stay children, so the series shows.
         ("gpt-5.4-mini", Some("GPT"), Some("GPT"), "GPT 5.4 Mini"),
         ("gpt-5.4-mini", None, Some("GPT"), "GPT 5.4 Mini"),
         ("gpt-5.5-pro", Some("GPT"), Some("GPT"), "GPT 5.5 Pro"),
@@ -228,10 +216,8 @@ fn parse_and_render_cover_design_examples_and_traps() {
             Some("Gemini"),
             "Gemini 3.1 Flash Lite",
         ),
-        // A line its adapter has not declared keeps the series and trails.
         ("gpt-7-nova", Some("GPT"), Some("GPT"), "GPT 7 Nova"),
         ("gpt-7-nova", None, Some("GPT"), "GPT 7 Nova"),
-        // A line of another adapter stays a child of the parsed series.
         ("gpt-7-neon", Some("GPT"), Some("GPT"), "GPT 7 Neon"),
         (
             "claude-opus-4-8",
@@ -297,6 +283,12 @@ fn parse_and_render_cover_design_examples_and_traps() {
             None,
             "Orchestrator (Neon)",
         ),
+        (
+            "Orchestrator [Neon]",
+            Some("Gemini"),
+            None,
+            "Orchestrator [Neon]",
+        ),
         ("gpt-5-2025-08-07", Some("GPT"), Some("GPT"), "GPT 5"),
         ("gpt-oss-120b", Some("GPT"), Some("GPT"), "GPT Oss 120b"),
         ("hy4", None, Some("Hy"), "Hy 4"),
@@ -360,8 +352,6 @@ fn parse_and_render_cover_design_examples_and_traps() {
         .collect();
     assert_eq!(actual, expected);
 
-    // With a series shown and neither a line name nor a version, every word
-    // after the series is a child; with no series the first word leads.
     let versionless = ParsedModel::parse("gemini-pro-latest").render(None);
     assert_eq!(
         (versionless.core.as_str(), versionless.children.as_slice()),
@@ -399,8 +389,6 @@ fn home_series_declarations_match_adapter_ruling() {
         .collect();
     assert_eq!(actual, declared.to_vec());
 
-    // Line names lead the model name; only the adapters whose ids carry one
-    // declare them.
     let lines: [(&str, &[&str]); 18] = [
         (
             "claude",
@@ -436,8 +424,6 @@ fn home_series_declarations_match_adapter_ruling() {
         .collect();
     assert_eq!(actual_lines, lines.to_vec());
 
-    // Brand-colour lookup finds the adapter declaring the shown series
-    // case-insensitively and returns None for undeclared series.
     let owners = [
         ("Gemini", Some("antigravity")),
         ("gemini", Some("antigravity")),
@@ -460,8 +446,6 @@ fn home_series_declarations_match_adapter_ruling() {
 #[test]
 fn model_label_source_prefers_id_unless_versionless_id_meets_digit_label() {
     let cases = [
-        // Id with version beats label even when label also carries a version
-        // (id keeps the series that labels like "Opus 4.8" drop).
         (
             Some("Opus 4.8"),
             Some("claude-opus-4-8"),
@@ -474,7 +458,6 @@ fn model_label_source_prefers_id_unless_versionless_id_meets_digit_label() {
             Some("claude-opus-5"),
             Some("claude-opus-5"),
         ),
-        // Versionless `auto` + versioned or digit-bearing label keeps the label.
         (
             Some("GPT-5.6 Sol"),
             Some("auto"),
@@ -494,7 +477,6 @@ fn model_label_source_prefers_id_unless_versionless_id_meets_digit_label() {
             Some("auto"),
             Some("Sonnet 3.5 (New)"),
         ),
-        // Qwen decorated launch id with versioned label picks the label.
         (
             Some("deepseek-v4-pro"),
             None,
@@ -546,8 +528,6 @@ fn match_key_normalizes_slugs_labels_aliases_and_legacy_refusal_keys() {
         ("sol 6.2", Some(("sol", Some("6.2"))), "sol 6.2"),
         ("gpt-5.5", Some(("gpt", Some("5.5"))), "gpt 5.5"),
         ("o4-mini", Some(("o4 mini", None)), "o4 mini"),
-        // Cloud ids match their bare id; fast and packaging words still
-        // separate keys, and a snapshot code extends the version.
         (
             "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
             Some(("sonnet", Some("4.5"))),
@@ -589,8 +569,6 @@ fn match_key_normalizes_slugs_labels_aliases_and_legacy_refusal_keys() {
             Some(("grok", Some("4.20.0309"))),
             "grok 4.20.0309",
         ),
-        // Keys the merge base wrote for cloud, MM-YYYY and snapshot ids read
-        // as the key of their id.
         (
             "global.anthropic.claude 4.8 opus v1:0",
             Some(("opus", Some("4.8"))),
@@ -885,6 +863,48 @@ fn display_with_window_hides_home_series_for_kind_and_appends_window() {
             ParsedModel::parse(raw).display_with_window(kind),
             expected,
             "{raw} ({kind:?})"
+        );
+    }
+}
+
+#[test]
+fn match_key_covers_is_symmetric_and_bare_alias_never_clears_versioned_refusal() {
+    let opus_4_8 = ParsedModel::parse("claude-opus-4-8").match_key().unwrap();
+    let opus_4_8_label = ParsedModel::parse("Opus 4.8").match_key().unwrap();
+    let opus_4_5 = ParsedModel::parse("claude-opus-4-5").match_key().unwrap();
+    let opus_bare = ParsedModel::parse("opus").match_key().unwrap();
+    let sonnet_4_8 = ParsedModel::parse("claude-sonnet-4-8").match_key().unwrap();
+    let sonnet_bare = ParsedModel::parse("sonnet").match_key().unwrap();
+
+    for (recorded, candidate, expected) in [
+        (&opus_4_8, &opus_4_8_label, true),
+        (&opus_bare, &opus_4_8, true),
+        (&opus_4_8, &opus_bare, true),
+        (&opus_bare, &opus_bare, true),
+        (&opus_4_8, &opus_4_5, false),
+        (&opus_4_8, &sonnet_4_8, false),
+        (&opus_bare, &sonnet_bare, false),
+    ] {
+        assert_eq!(
+            recorded.covers(candidate),
+            expected,
+            "{recorded:?}.covers({candidate:?})"
+        );
+    }
+
+    for (succeeded, recorded, expected) in [
+        (&opus_4_8, &opus_4_8_label, true),
+        (&opus_4_8, &opus_bare, true),
+        (&opus_bare, &opus_bare, true),
+        (&opus_bare, &opus_4_8, false),
+        (&opus_4_8, &opus_4_5, false),
+        (&opus_4_8, &sonnet_4_8, false),
+        (&opus_4_8, &sonnet_bare, false),
+    ] {
+        assert_eq!(
+            succeeded.clears_refusal(recorded),
+            expected,
+            "{succeeded:?}.clears_refusal({recorded:?})"
         );
     }
 }

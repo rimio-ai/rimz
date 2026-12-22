@@ -1,5 +1,3 @@
-//! Provider-neutral local-session and daemon evidence services.
-
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -9,40 +7,27 @@ use crate::ids::AgentSessionId;
 
 use super::{AgentTurnError, ProviderCapacity};
 
-/// Provider-local sessions that live panes and recorded rows in one workspace need.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaneSessionDemand {
-    /// Absolute, lexically normalized workspace carried by every result.
     pub(crate) workspace: PathBuf,
-    /// Every admitted live pane in this workspace that may host the kind.
     pub(crate) panes: Vec<PaneSessionNeed>,
     pub(crate) recorded: Vec<NamedSession>,
 }
 
-/// Named identities and the unsettled discovery window for one live pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PaneSessionNeed {
-    /// Its stamped root and newest non-provisional launch of this kind.
-    /// Finding either settles the pane, including a launched child.
     pub(crate) own: Vec<NamedSession>,
-    /// Further stamped roots and the pane's command-line resume identity.
     pub(crate) named: Vec<NamedSession>,
-    /// Process start, else launch registration; absent for a resume pane or
-    /// a pane with neither clock. Used only while no own session was found.
     pub(crate) fresh_since: Option<Timestamp>,
 }
 
-/// A session id with an untrusted, hook-reported transcript path hint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NamedSession {
     pub(crate) id: AgentSessionId,
-    /// The adapter validates this hint against its account home and id.
     pub(crate) transcript_path: Option<PathBuf>,
 }
 
 impl PaneSessionDemand {
-    /// Earliest clock of panes with no found own session; `None` when every
-    /// pane is settled or has no clock.
     pub(crate) fn fresh_window(
         &self,
         found: impl Fn(&AgentSessionId) -> bool,
@@ -55,7 +40,6 @@ impl PaneSessionDemand {
     }
 }
 
-/// Result of an exact-id lookup in one provider account home.
 #[derive(Debug)]
 pub enum LocalSessionLookup {
     Unsupported,

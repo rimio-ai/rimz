@@ -1,16 +1,8 @@
-//! Stable human-friendly agent names.
-//!
-//! Agent cards need a short handle that is not a provider session id and does
-//! not depend on the current pane. This module keeps the name generator local:
-//! no dependency, deterministic fallback for old logs, and a collision check
-//! supplied by the caller's current rollup.
-
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::ids::{AgentKind, AgentSessionId};
 
-/// The stable reply address: role, else explicit or pet name, else kind.
 pub fn sender_handle(role: Option<&str>, name: Option<&str>, kind: &AgentKind) -> String {
     let base = role
         .filter(|value| !value.is_empty())
@@ -19,7 +11,6 @@ pub fn sender_handle(role: Option<&str>, name: Option<&str>, kind: &AgentKind) -
     format!("@{base}")
 }
 
-/// Profile or kind, omitted when it or its team role repeats the handle base.
 pub(crate) fn sender_label<'a>(
     handle: &str,
     profile: Option<&'a str>,
@@ -30,8 +21,6 @@ pub(crate) fn sender_label<'a>(
         .map_or_else(|| kind.as_str(), crate::config::display_profile_name);
     let base = handle.strip_prefix('@').unwrap_or(handle);
     let base = base.split_once('#').map_or(base, |(base, _)| base);
-    // Team names cannot contain dots, but role names can. Split at the first dot,
-    // as TeamsConfig::role_spec does, without requiring live team configuration.
     let role = profile
         .and_then(|profile| profile.split_once('.'))
         .map(|(_, role)| role);
@@ -62,16 +51,11 @@ const NOUNS: &[&str] = &[
     "thicket", "thread", "tower", "trace", "valley", "vector", "vista", "wicket", "yard",
 ];
 
-/// Words `rimz agents` owns as verbs or cells; no profile, command, team, or agent name may claim
-/// them. TODO(reserved-words): decide whether to reserve the newer restart, resume, budget, logs,
-/// history, top, check, register, and refresh verbs.
 pub const RESERVED_AGENT_WORDS: &[&str] = &[
     "compact", "exec", "focus", "fork", "list", "ls", "molt", "profiles", "show", "stop", "term",
     "wait",
 ];
 
-/// Handles that name senders other than agents: `@rimz` in harness notice headers, `@user`
-/// as the teams board and stage-notice actor and a reserved workflow target.
 pub(crate) const HEADER_PSEUDO_HANDLES: &[&str] = &["user", "rimz"];
 
 pub(crate) fn mint(taken: impl Fn(&str) -> bool) -> String {
@@ -83,11 +67,8 @@ pub(crate) fn mint_for_session(agent_id: &AgentSessionId, taken: impl Fn(&str) -
     mint_from_seed(agent_id.as_str(), taken)
 }
 
-/// The prefixes of a self wait's minted name: a shell's, a watch's, and the `wait-` an older RimZ
-/// minted. A shell's output shares an agent's `out/` directory as `<name>.output`.
 pub(crate) const WAIT_NAME_PREFIXES: [&str; 3] = ["shell-", "watch-", "wait-"];
 
-/// Accept one durable agent handle at every allocation, fold, and hook boundary.
 pub(crate) fn valid_agent_name(name: &str) -> bool {
     basic_valid_name(name)
         && !WAIT_NAME_PREFIXES
@@ -112,7 +93,6 @@ fn basic_valid_name(name: &str) -> bool {
         && !RESERVED_AGENT_WORDS.contains(&name)
 }
 
-// Prefer fresh word pairs before falling back to suffixes in a crowded namespace.
 const UNSUFFIXED_ATTEMPTS: u32 = 64;
 
 fn mint_from_seed(seed: &str, taken: impl Fn(&str) -> bool) -> String {
@@ -132,6 +112,7 @@ fn mint_from_seed(seed: &str, taken: impl Fn(&str) -> bool) -> String {
             return candidate;
         }
     }
+    // The `0u32..` range iterator never yields `None`.
     unreachable!("unbounded attempts eventually append a unique suffix")
 }
 
@@ -235,7 +216,6 @@ mod tests {
             ("amber-atlas", true),
             ("show", false),
             ("fork", false),
-            // `all` is the @all fan-out keyword; the generator must never mint it.
             ("all", false),
             ("me", false),
             ("user", true),
