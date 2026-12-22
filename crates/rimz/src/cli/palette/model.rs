@@ -34,6 +34,7 @@ use rimz::store::snapshot::{
 };
 use rimz::tui::text_area::{TextAreaOutcome, sanitize_paste};
 use rimz::worktree::WorktreeClass;
+use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
 
 use crate::cli::agents_cmd::draft::{
@@ -53,8 +54,8 @@ use super::command_form::{
     CommandFormFieldId, CommandFormView, CommandParseStatus, CommandPickerKind,
     CommandPickerOptionId, CommandPickerView, CompleterLoadState, ParsedCommandLine,
     WorktreeVerdictResult, WorktreeVerdictState, build_command_form, build_command_picker_view,
-    format_command_query, missing_required_via_clap, parse_command_argv, parse_command_line,
-    preview_args_for_field, rewrite_command_argv, text_edit_for_field,
+    extract_arg_values, format_command_query, missing_required_via_clap, parse_command_argv,
+    parse_command_line, preview_args_for_field, rewrite_command_argv, text_edit_for_field,
 };
 pub(super) use super::commands::CommandGroup;
 use super::commands::{
@@ -3067,6 +3068,110 @@ fn unix_ms(at: Timestamp) -> u64 {
 
 const KEYS_RECORD_REREAD_MS: u64 = 500;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct PaletteDraft {
+    pub(super) query: String,
+    pub(super) cursor: usize,
+    #[serde(default)]
+    pub(super) selected_id: Option<String>,
+    #[serde(default)]
+    pub(super) scroll: usize,
+    #[serde(default)]
+    pub(super) seeded_room_checkout: bool,
+    #[serde(default)]
+    pub(super) target_name: Option<String>,
+    pub(super) updated_at: u64,
+}
+
+impl PaletteDraft {
+    pub(super) fn same_content(&self, other: &Self) -> bool {
+        self.query == other.query
+            && self.cursor == other.cursor
+            && self.selected_id == other.selected_id
+            && self.seeded_room_checkout == other.seeded_room_checkout
+            && self.target_name == other.target_name
+    }
+
+    pub(super) fn updated_at_timestamp(&self) -> Option<Timestamp> {
+        let ms = i64::try_from(self.updated_at).ok()?;
+        Timestamp::from_millisecond(ms).ok()
+    }
+
+    pub(super) fn age_label(&self, now: Timestamp) -> String {
+        self.updated_at_timestamp()
+            .map_or_else(|| "just now".to_owned(), |ts| format_details_ago(ts, now))
+    }
+}
+
+pub(super) fn has_new_draft_options(query: &str) -> bool {
+    let Some(raw) = query.strip_prefix('+') else {
+        return false;
+    };
+    let (_, rest) = split_new_query(raw);
+    !rest.trim().is_empty()
+}
+
+pub(super) fn clamp_char_boundary(s: &str, idx: usize) -> usize {
+    let mut pos = idx.min(s.len());
+    while pos > 0 && !s.is_char_boundary(pos) {
+        pos -= 1;
+    }
+    pos
+}
+
+fn is_new_draft_launch(status: &LaunchingStatus) -> bool {
+    status.summary.verb == LaunchingVerb::Launch
+        && status
+            .owner
+            .as_ref()
+            .is_some_and(|owner| owner.mode == Mode::New)
+}
+
+fn is_new_draft_query(query: &str, baseline: &str) -> bool {
+    query != baseline && has_new_draft_options(query)
+}
+
+fn rewrite_raw_query(
+    old_query: &str,
+    old_cursor: usize,
+    mut updated_raw: String,
+) -> (String, usize) {
+    let options_without_profile = if updated_raw.trim().is_empty() {
+        updated_raw.clear();
+        false
+    } else if let Some(rest) = options_without_profile(&updated_raw) {
+        updated_raw = format!(" {rest}");
+        true
+    } else {
+        false
+    };
+    let new_query = format!("+{updated_raw}");
+    if new_query == old_query {
+        let cursor = if options_without_profile {
+            1
+        } else {
+            clamp_char_boundary(&new_query, old_cursor)
+        };
+        return (new_query, cursor);
+    }
+    let old_raw = old_query.strip_prefix('+').unwrap_or("");
+    let (old_filter, _) = split_new_query(old_raw);
+    let (new_filter, _) = split_new_query(&updated_raw);
+    let new_cursor = if options_without_profile {
+        1
+    } else if old_filter.is_empty() && !new_filter.is_empty() {
+        let filter_end =
+            new_filter.as_ptr() as usize - updated_raw.as_ptr() as usize + new_filter.len();
+        1 + filter_end
+    } else {
+        old_cursor.checked_sub(1).map_or(0, |raw_cursor| {
+            1 + adjust_raw_cursor_after_rewrite(old_raw, &updated_raw, raw_cursor)
+        })
+    };
+    let new_cursor = clamp_char_boundary(&new_query, new_cursor);
+    (new_query, new_cursor)
+}
+
 #[derive(Clone)]
 pub(super) struct PaletteState {
     pub(super) query: String,
@@ -3122,6 +3227,9 @@ pub(super) struct PaletteState {
     repeat_args: Option<Vec<String>>,
     prefer_team_on_new: bool,
     seeded_room_checkout: bool,
+    new_baseline: String,
+    kept_draft_offer: Option<PaletteDraft>,
+    draft_offer_hidden: bool,
     draft_parser: Option<DraftParser>,
     preview: PreviewState,
     preview_trigger: PreviewTrigger,
@@ -3263,6 +3371,9 @@ impl PaletteState {
             repeat_args: None,
             prefer_team_on_new: false,
             seeded_room_checkout: false,
+            new_baseline: "+".to_owned(),
+            kept_draft_offer: None,
+            draft_offer_hidden: false,
             draft_parser: None,
             preview: PreviewState::default(),
             preview_trigger: PreviewTrigger::ListSelection,
@@ -4594,6 +4705,9 @@ impl PaletteState {
         let selected_id = (mode != Mode::Keys || self.selected != 0)
             .then(|| entries.get(self.selected).map(|entry| entry.id.clone()))
             .flatten();
+        let live_draft = (mode == Mode::New)
+            .then(|| self.live_new_draft_from_current())
+            .flatten();
         self.tab_memory.save(
             mode,
             TabSnapshot {
@@ -4606,6 +4720,7 @@ impl PaletteState {
                 repeat_args: self.repeat_args.clone(),
                 prefer_team_on_new: self.prefer_team_on_new,
                 seeded_room_checkout: self.seeded_room_checkout,
+                live_draft,
                 finished_output,
             },
         );
@@ -4635,6 +4750,9 @@ impl PaletteState {
             self.repeat_args = snap.repeat_args;
             self.prefer_team_on_new = snap.prefer_team_on_new;
             self.seeded_room_checkout = snap.seeded_room_checkout;
+            if target == Mode::New {
+                self.draft_offer_hidden = false;
+            }
             self.takeover = snap.finished_output.map(BodyTakeover::Output);
             self.preview_trigger = PreviewTrigger::QueryIdle;
             self.initial_selection_pending = false;
@@ -4664,6 +4782,9 @@ impl PaletteState {
             self.repeat_args = None;
             self.prefer_team_on_new = false;
             self.seeded_room_checkout = false;
+            if target == Mode::New {
+                self.reset_new_draft_baseline("+");
+            }
             self.takeover = None;
             self.preview_trigger = PreviewTrigger::QueryIdle;
             self.initial_selection_pending = (target == Mode::Commands
@@ -6068,8 +6189,7 @@ impl PaletteState {
         };
         self.notice = override_notice;
         self.notice_owner = None;
-        self.history_load_notice = None;
-        self.prompt_history_notice = None;
+        self.clear_load_notices();
         self.closed = false;
     }
 
@@ -6160,9 +6280,14 @@ impl PaletteState {
             owner,
         });
         self.clear_notice();
+        self.clear_load_notices();
+        self.closed = false;
+    }
+
+    fn clear_load_notices(&mut self) {
         self.history_load_notice = None;
         self.prompt_history_notice = None;
-        self.closed = false;
+        self.draft_offer_hidden = true;
     }
 
     fn clear_transient_notice(&mut self, in_new: bool) {
@@ -6175,12 +6300,213 @@ impl PaletteState {
             if in_new && self.history_load_notice.take().is_some() {
                 return;
             }
-            self.prompt_history_notice = None;
+            if self.prompt_history_notice.take().is_some() {
+                return;
+            }
+            if in_new {
+                self.draft_offer_hidden = true;
+            }
         }
     }
 
     pub(super) fn set_prompt_history_notice(&mut self, notice: Notice) {
         self.prompt_history_notice = Some(notice);
+    }
+
+    pub(super) fn set_kept_draft_offer(&mut self, draft: PaletteDraft) {
+        self.kept_draft_offer = Some(draft);
+        self.draft_offer_hidden = false;
+    }
+
+    pub(super) fn is_running_new_draft_launch(&self) -> bool {
+        self.launch_ask().is_none()
+            && matches!(
+                &self.launch_exec,
+                LaunchExecState::Launching(status) if is_new_draft_launch(status)
+            )
+    }
+
+    pub(super) fn desired_draft(&self) -> Option<PaletteDraft> {
+        self.live_new_draft()
+            .or_else(|| self.kept_draft_offer.clone())
+    }
+
+    fn live_new_draft(&self) -> Option<PaletteDraft> {
+        if self.is_running_new_draft_launch() {
+            return None;
+        }
+        if self.mode() == Mode::New {
+            self.live_new_draft_from_current()
+        } else {
+            self.tab_memory
+                .get(Mode::New)
+                .and_then(|snap| snap.live_draft.clone())
+        }
+    }
+
+    fn live_new_draft_from_current(&self) -> Option<PaletteDraft> {
+        let uncommitted: Option<(FormField, &str)> = match &self.takeover {
+            Some(BodyTakeover::PromptEditor(editor)) if editor.touched => {
+                Some((FormField::Prompt, editor.area.text()))
+            }
+            Some(BodyTakeover::PromptHistory(hist)) if hist.editor.touched => {
+                Some((FormField::Prompt, hist.editor.area.text()))
+            }
+            _ => self
+                .field
+                .as_ref()
+                .filter(|active| active.kind.is_text() && active.touched)
+                .map(|active| (active.kind, active.text.as_str())),
+        };
+        if uncommitted.is_none() && !is_new_draft_query(&self.query, &self.new_baseline) {
+            return None;
+        }
+        let entries = self.entries();
+        let (query, cursor) = if let Some((kind, text)) = uncommitted
+            && let Some(selected) = self.selected_new_row(&entries)
+        {
+            let raw = self.query.strip_prefix('+').unwrap_or("");
+            let updated_raw = apply_text_field_to_query(raw, kind, text, &selected);
+            rewrite_raw_query(&self.query, self.cursor, updated_raw)
+        } else {
+            (
+                self.query.clone(),
+                clamp_char_boundary(&self.query, self.cursor),
+            )
+        };
+        if !is_new_draft_query(&query, &self.new_baseline) {
+            return None;
+        }
+        let selected_id = entries.get(self.selected).map(|entry| entry.id.clone());
+        let target_name = query
+            .strip_prefix('+')
+            .filter(|raw| !split_new_query(raw).0.is_empty())
+            .and_then(|_| self.selected_new_row(&entries))
+            .map(|row| row.name().to_owned());
+        Some(PaletteDraft {
+            query,
+            cursor,
+            selected_id,
+            scroll: self.scroll,
+            seeded_room_checkout: self.seeded_room_checkout,
+            target_name,
+            updated_at: 0,
+        })
+    }
+
+    fn reset_new_draft_baseline(&mut self, baseline: impl Into<String>) {
+        if let Some(mut draft) = self
+            .tab_memory
+            .take(Mode::New)
+            .and_then(|snap| snap.live_draft)
+        {
+            draft.updated_at = unix_ms(self.now);
+            self.kept_draft_offer = Some(draft);
+        }
+        self.new_baseline = baseline.into();
+        self.draft_offer_hidden = false;
+    }
+
+    fn is_new_query_at_baseline_or_empty(&self) -> bool {
+        self.query == "+" || self.query == self.new_baseline
+    }
+
+    fn restore_kept_draft(&mut self) -> bool {
+        if self.mode() != Mode::New
+            || !self.is_new_query_at_baseline_or_empty()
+            || self.launch.ready().is_none()
+        {
+            return false;
+        }
+        let Some(draft) = self.kept_draft_offer.take() else {
+            return false;
+        };
+        self.field = None;
+        self.command_field = None;
+        self.clear_command_field_pending();
+        self.setting_picker = None;
+        self.takeover = None;
+        self.revalidation = None;
+        self.new_warning_ack = None;
+        self.repeat_args = None;
+        self.prefer_team_on_new = false;
+        if self.has_launch_result() {
+            self.launch_exec = LaunchExecState::Idle;
+        }
+        self.query = draft.query;
+        self.cursor = clamp_char_boundary(&self.query, draft.cursor);
+        self.input_mode = InputMode::Typing;
+        self.new_baseline = "+".to_owned();
+        self.seeded_room_checkout = draft.seeded_room_checkout;
+        self.initial_selection_pending = false;
+        self.preview_trigger = PreviewTrigger::QueryIdle;
+        self.clear_notice();
+        self.draft_offer_hidden = true;
+        let entries = self.entries();
+        if let Some(id) = draft.selected_id.as_deref()
+            && let Some(pos) = entries.iter().position(|entry| entry.id == id)
+        {
+            self.selected = pos;
+            self.scroll = draft.scroll;
+        } else {
+            self.selected = 0;
+            self.scroll = 0;
+        }
+        true
+    }
+
+    fn kept_draft_offer_texts(&self) -> Option<(String, Option<String>)> {
+        if self.mode() != Mode::New
+            || self.draft_offer_hidden
+            || !matches!(self.launch_exec, LaunchExecState::Idle)
+            || self.field.is_some()
+            || self.takeover.is_some()
+            || self.launch.ready().is_none()
+            || !self.is_new_query_at_baseline_or_empty()
+        {
+            return None;
+        }
+        let draft = self.kept_draft_offer.as_ref()?;
+        let age = draft.age_label(self.now);
+        let nameless = format!("unsent draft kept {age} · ^r brings it back");
+        match draft.target_name.as_deref().filter(|name| !name.is_empty()) {
+            Some(name) => Some((
+                format!("unsent {name} draft kept {age} · ^r brings it back"),
+                Some(nameless),
+            )),
+            None => Some((nameless, None)),
+        }
+    }
+
+    fn kept_draft_offer_notice(&self) -> Option<Notice> {
+        let (text, _) = self.kept_draft_offer_texts()?;
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text,
+        })
+    }
+
+    pub(super) fn kept_draft_offer_short_notice(&self, active: &Notice) -> Option<String> {
+        let (full, short) = self.kept_draft_offer_texts()?;
+        (active.tone == NoticeTone::Muted && active.text == full)
+            .then_some(short)
+            .flatten()
+    }
+
+    #[cfg(test)]
+    pub(super) fn kept_draft_offer(&self) -> Option<&PaletteDraft> {
+        self.kept_draft_offer.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_kept_draft_offer(mut self, draft: PaletteDraft) -> Self {
+        self.set_kept_draft_offer(draft);
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn seeded_room_checkout(&self) -> bool {
+        self.seeded_room_checkout
     }
 
     pub(super) fn tick_launch(&mut self, elapsed: Duration, frame: usize) -> bool {
@@ -6224,8 +6550,7 @@ impl PaletteState {
         let entries = self.entries();
         self.clear_stale_launch_failure(&entries);
         self.clear_notice();
-        self.history_load_notice = None;
-        self.prompt_history_notice = None;
+        self.clear_load_notices();
         self.closed = false;
     }
 
@@ -6234,14 +6559,19 @@ impl PaletteState {
     }
 
     pub(super) fn finish_launch_at(&mut self, outcome: LaunchChildOutcome, now: Instant) {
+        let was_new_draft_launch = self.launching_status().is_some_and(is_new_draft_launch);
         let launch_owner = self
             .launching_status()
             .and_then(|status| status.owner.clone())
             .unwrap_or_else(|| self.current_launch_owner());
         match outcome {
             LaunchChildOutcome::Success => {
+                if was_new_draft_launch && self.mode() == Mode::New {
+                    self.new_baseline = self.query.clone();
+                }
                 self.takeover = None;
                 self.launch_exec = LaunchExecState::Idle;
+                self.draft_offer_hidden = true;
                 self.closed = true;
             }
             LaunchChildOutcome::Declined => {
@@ -6256,8 +6586,7 @@ impl PaletteState {
                 );
                 let entries = self.entries();
                 self.clear_stale_row_notice(&entries);
-                self.history_load_notice = None;
-                self.prompt_history_notice = None;
+                self.clear_load_notices();
                 self.closed = false;
             }
             LaunchChildOutcome::Refused { refusal } => {
@@ -6267,8 +6596,7 @@ impl PaletteState {
                     LaunchRefusedState::from_refusal(refusal, in_agents_mode, None, None),
                 )));
                 self.clear_notice();
-                self.history_load_notice = None;
-                self.prompt_history_notice = None;
+                self.clear_load_notices();
                 self.closed = false;
             }
             LaunchChildOutcome::ContinueRefused {
@@ -6286,8 +6614,7 @@ impl PaletteState {
                     ),
                 )));
                 self.clear_notice();
-                self.history_load_notice = None;
-                self.prompt_history_notice = None;
+                self.clear_load_notices();
                 self.closed = false;
             }
             LaunchChildOutcome::Failed { exit_code, stderr } => {
@@ -6331,8 +6658,7 @@ impl PaletteState {
                 let entries = self.entries();
                 self.clear_stale_launch_failure(&entries);
                 self.clear_notice();
-                self.history_load_notice = None;
-                self.prompt_history_notice = None;
+                self.clear_load_notices();
                 self.closed = false;
             }
             LaunchChildOutcome::ContinueClean(report) => {
@@ -6354,8 +6680,7 @@ impl PaletteState {
                 });
                 self.takeover = None;
                 self.clear_notice();
-                self.history_load_notice = None;
-                self.prompt_history_notice = None;
+                self.clear_load_notices();
                 if let Some(first) = report.first_reopened_seat() {
                     let target = first.focus_target.clone();
                     self.launch_exec = LaunchExecState::WaitingFocus(Box::new(ContinueFocusWait {
@@ -6379,8 +6704,7 @@ impl PaletteState {
                     self.launch_exec = LaunchExecState::Idle;
                     self.notice = continue_report_notice(&report);
                     self.notice_owner = None;
-                    self.history_load_notice = None;
-                    self.prompt_history_notice = None;
+                    self.clear_load_notices();
                     self.closed = false;
                     return;
                 }
@@ -6393,8 +6717,7 @@ impl PaletteState {
                     let entries = self.entries();
                     self.clear_stale_launch_failure(&entries);
                     self.clear_notice();
-                    self.history_load_notice = None;
-                    self.prompt_history_notice = None;
+                    self.clear_load_notices();
                     self.closed = false;
                     return;
                 }
@@ -6428,11 +6751,11 @@ impl PaletteState {
     }
 
     pub(super) fn seed_new_worktree(&mut self) {
-        self.tab_memory.clear(Mode::New);
         self.query = "+ -w --from-trunk".to_owned();
         self.cursor = 1;
         self.input_scroll = 0;
         self.input_mode = InputMode::Typing;
+        self.reset_new_draft_baseline(self.query.clone());
     }
 
     #[cfg(test)]
@@ -6817,6 +7140,14 @@ impl PaletteState {
     pub(super) fn tick_ages(&mut self, now: Timestamp) -> bool {
         let old_now = self.now;
         let keys_changed = self.tick_room_keys(now);
+        if self.mode() == Mode::New {
+            let draft_changed = self.kept_draft_offer_notice().is_some()
+                && self
+                    .kept_draft_offer
+                    .as_ref()
+                    .is_some_and(|draft| draft.age_label(old_now) != draft.age_label(now));
+            return keys_changed || draft_changed;
+        }
         if self.mode() == Mode::Commands {
             return keys_changed
                 || self.command_target().is_some_and(|target| match target {
@@ -8001,6 +8332,12 @@ impl PaletteState {
                 }
                 KeyOutcome::Continue
             }
+            (KeyCode::Char('r'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                if self.mode() == Mode::New {
+                    self.restore_kept_draft();
+                }
+                KeyOutcome::Continue
+            }
             (KeyCode::Char('x'), mods) if mods.contains(KeyModifiers::CONTROL) => {
                 if self.mode() == Mode::New {
                     self.forget_selected_recent();
@@ -8118,6 +8455,18 @@ impl PaletteState {
                                     seed,
                                     is_teams_launch_args(&parsed.display_args),
                                 );
+                                let typed = entry
+                                    .command_row
+                                    .as_deref()
+                                    .is_some_and(|row| row.command_line_mode);
+                                let args = extract_arg_values(parsed.entry, &parsed.display_args);
+                                if typed
+                                    && ["prompt", "prompt_flag"]
+                                        .iter()
+                                        .any(|id| args.values.contains_key(*id))
+                                {
+                                    self.new_baseline = "+".to_owned();
+                                }
                                 return Some(KeyOutcome::Continue);
                             }
                             if parsed.effective_run == RunKind::OpenKeys {
@@ -8186,7 +8535,6 @@ impl PaletteState {
                         let seed_wt = *seed_worktree;
                         if seed_wt && target_mode == Mode::New {
                             self.save_current_tab_snapshot();
-                            self.tab_memory.clear(Mode::New);
                             self.set_query(target_mode.prefix().to_owned());
                             self.seed_new_worktree();
                             Some(KeyOutcome::Continue)
@@ -8348,44 +8696,15 @@ impl PaletteState {
         self.preview_trigger = PreviewTrigger::PickerHighlight;
     }
 
-    fn commit_raw_query(&mut self, mut updated_raw: String, removal_notice: Option<Notice>) {
-        let options_without_profile = if updated_raw.trim().is_empty() {
-            updated_raw.clear();
-            false
-        } else if let Some(rest) = options_without_profile(&updated_raw) {
-            updated_raw = format!(" {rest}");
-            true
-        } else {
-            false
-        };
-        let new_query = format!("+{updated_raw}");
+    fn commit_raw_query(&mut self, updated_raw: String, removal_notice: Option<Notice>) {
+        let (new_query, new_cursor) = rewrite_raw_query(&self.query, self.cursor, updated_raw);
         if new_query == self.query {
-            if options_without_profile {
-                self.cursor = 1;
-            }
+            self.cursor = new_cursor;
             self.notice = removal_notice;
             self.notice_owner = None;
             return;
         }
         let prev_row_id = self.selected_entry_id();
-        let old_raw = self.query.strip_prefix('+').unwrap_or("");
-        let (old_filter, _) = split_new_query(old_raw);
-        let (new_filter, _) = split_new_query(&updated_raw);
-        let mut new_cursor = if options_without_profile {
-            1
-        } else if old_filter.is_empty() && !new_filter.is_empty() {
-            let filter_end =
-                new_filter.as_ptr() as usize - updated_raw.as_ptr() as usize + new_filter.len();
-            1 + filter_end
-        } else {
-            self.cursor.checked_sub(1).map_or(0, |raw_cursor| {
-                1 + adjust_raw_cursor_after_rewrite(old_raw, &updated_raw, raw_cursor)
-            })
-        };
-        new_cursor = new_cursor.min(new_query.len());
-        while new_cursor > 0 && !new_query.is_char_boundary(new_cursor) {
-            new_cursor -= 1;
-        }
         self.apply_query_edit(new_query, new_cursor, QueryEditSource::Picker);
         if let Some(prev_id) = prev_row_id
             && let Some(idx) = self.entries().iter().position(|entry| entry.id == prev_id)
@@ -8645,8 +8964,7 @@ impl PaletteState {
         &mut self,
         outcome: Result<rimz::tui::editor::EditOutcome, rimz::tui::editor::EditorErr>,
     ) {
-        self.history_load_notice = None;
-        self.prompt_history_notice = None;
+        self.clear_load_notices();
         match outcome {
             Ok(rimz::tui::editor::EditOutcome::Edited { editor, text }) => {
                 let Some(ed) = self.prompt_editor_mut() else {
@@ -9066,8 +9384,7 @@ impl PaletteState {
             tone: NoticeTone::Muted,
             text: LaunchAskState::ABORTED_NOTICE.to_owned(),
         });
-        self.history_load_notice = None;
-        self.prompt_history_notice = None;
+        self.clear_load_notices();
         KeyOutcome::AnswerLaunch(false)
     }
 
@@ -9441,7 +9758,6 @@ impl PaletteState {
         if self.mode() == Mode::Cards {
             self.save_current_tab_snapshot();
         }
-        self.tab_memory.clear(Mode::New);
         self.takeover = None;
         self.field = None;
         self.revalidation = None;
@@ -9457,6 +9773,7 @@ impl PaletteState {
         self.input_scroll = 0;
         self.input_mode = InputMode::Typing;
         self.preview_trigger = PreviewTrigger::QueryIdle;
+        self.reset_new_draft_baseline(self.query.clone());
     }
 
     fn handle_output_key(
@@ -11231,12 +11548,13 @@ impl PaletteState {
         if self.mode() == Mode::Commands {
             self.save_current_tab_snapshot();
         }
-        self.tab_memory.clear(Mode::New);
         let front_cursor = seed_query
             .strip_prefix('+')
             .and_then(options_without_profile)
             .is_some();
+        let baseline = seed_query.clone();
         self.set_query(seed_query);
+        self.reset_new_draft_baseline(baseline);
         if front_cursor {
             self.cursor = 1.min(self.query.len());
         }
@@ -11992,6 +12310,9 @@ impl PaletteState {
                 text: warning.clone(),
             });
         }
+        if let Some(notice) = self.kept_draft_offer_notice() {
+            return Some(notice);
+        }
         if self.mode() == Mode::Commands
             && let RoomState::ReadError(error) = &self.room_state
         {
@@ -12655,6 +12976,9 @@ impl PaletteState {
         self.clear_command_field_pending();
         self.setting_picker = None;
         self.initial_selection_pending = false;
+        if old_mode != Mode::New && new_mode == Mode::New {
+            self.reset_new_draft_baseline("+");
+        }
         if !same_new_filter {
             self.selected = if self.is_commands_empty_query() {
                 initial_command_selection(&self.entries())
@@ -12991,6 +13315,9 @@ impl PaletteState {
         self.repeat_args = None;
         self.prefer_team_on_new = false;
         self.seeded_room_checkout = false;
+        if old_mode != Mode::New && self.mode() == Mode::New {
+            self.reset_new_draft_baseline("+");
+        }
         self.clear_launch_result_if_row_changed(prev_result_row);
         if old_mode != Mode::Keys && self.mode() == Mode::Keys {
             self.check_watched_config_files();
@@ -12998,7 +13325,9 @@ impl PaletteState {
     }
 
     pub(super) fn set_repeat_query(&mut self, query: String, args: Vec<String>) {
+        let baseline = query.clone();
         self.set_query(query);
+        self.reset_new_draft_baseline(baseline);
         self.repeat_args = Some(args);
         if matches!(self.launch, LaunchDataState::Ready(_))
             && let Some(replayed_args) = self.repeat_args.as_deref()

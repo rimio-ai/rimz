@@ -220,6 +220,7 @@ impl RuntimePaths {
             self.sidebar_filter_path(),
             self.sidebar_closed_cards_path(),
             self.palette_last_launch_path(),
+            self.palette_draft_path(),
             self.unread_path(),
             self.unread_lock_path(),
             self.attention_path(),

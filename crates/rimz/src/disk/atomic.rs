@@ -268,7 +268,7 @@ pub fn write_temp_then_rename<T: Serialize>(path: &Path, value: &T) -> Result<()
 }
 
 #[must_use = "durability barrier; check the result"]
-pub(crate) fn write_private_temp_then_rename<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+pub fn write_private_temp_then_rename<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     write_temp_then_rename_with(path, value, Fsync::Durable, JsonStyle::Pretty, Some(0o600))
 }
 

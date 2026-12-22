@@ -45999,3 +45999,1053 @@ fn watched_file_reload_does_not_disturb_open_setting_picker_output_view_or_actio
         assert!(state.is_act_running());
     });
 }
+
+#[test]
+fn kept_draft_counts_flags_prompts_uncommitted_fields_and_ignores_baselines_and_bare_filter() {
+    let mut state = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    assert!(
+        state.desired_draft().is_none(),
+        "empty New query is at baseline"
+    );
+
+    press_text(&mut state, "brain ");
+    assert!(
+        state.desired_draft().is_none(),
+        "bare filter word is not a draft"
+    );
+
+    press_text(&mut state, "--model sonnet");
+    let flag_draft = state
+        .desired_draft()
+        .expect("flag makes the New query a draft");
+    assert_eq!(flag_draft.query, "+brain --model sonnet");
+    assert_eq!(flag_draft.target_name.as_deref(), Some("brainstormer"));
+    assert_eq!(
+        flag_draft.selected_id.as_deref(),
+        Some("profile:brainstormer")
+    );
+
+    let mut prompt_word = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    press_text(&mut prompt_word, "brain fix auth");
+    let prompt_word_draft = prompt_word
+        .desired_draft()
+        .expect("positional prompt counts as a draft");
+    assert_eq!(prompt_word_draft.query, "+brain fix auth");
+    assert_eq!(
+        prompt_word_draft.target_name.as_deref(),
+        Some("brainstormer")
+    );
+
+    for typed in [" --prompt fix", "zzzz --prompt fix"] {
+        let mut s = picker_test_state(Some(pane(2)), FoldedHistory::default());
+        press_text(&mut s, typed);
+        let draft = s
+            .desired_draft()
+            .expect("flag/prompt without matching profile still counts as a draft");
+        assert_eq!(draft.target_name, None);
+    }
+
+    let mut editor_state = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    editor_state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert!(editor_state.prompt_editor().is_some());
+    assert!(
+        editor_state.desired_draft().is_none(),
+        "untouched prompt editor is not a draft"
+    );
+    press_text(&mut editor_state, "investigate cache bug");
+    let folded_editor = editor_state
+        .desired_draft()
+        .expect("uncommitted prompt editor text counts as a draft");
+    assert_eq!(folded_editor.query, "+ --prompt 'investigate cache bug'");
+    assert_eq!(folded_editor.cursor, 1);
+    assert_eq!(folded_editor.target_name, None);
+
+    editor_state.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    assert!(
+        editor_state.prompt_history().is_some(),
+        "^r in prompt editor must still open prompt history"
+    );
+    assert_eq!(
+        editor_state.desired_draft().map(|d| d.query),
+        Some("+ --prompt 'investigate cache bug'".to_owned()),
+        "uncommitted prompt editor text under prompt history counts as a draft"
+    );
+
+    let mut name_state = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    press_text(&mut name_state, "brain");
+    name_state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    name_state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert_eq!(
+        name_state.field.as_ref().map(|f| f.kind),
+        Some(FormField::Name)
+    );
+    assert!(name_state.desired_draft().is_none());
+    press_text(&mut name_state, "auth-pass");
+    let folded_name = name_state
+        .desired_draft()
+        .expect("uncommitted name text field counts as a draft");
+    assert_eq!(folded_name.query, "+brain -n auth-pass");
+    assert_eq!(folded_name.target_name.as_deref(), Some("brainstormer"));
+
+    let mut worktree_seed = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    worktree_seed.seed_new_worktree();
+    assert!(worktree_seed.desired_draft().is_none());
+    press_text(&mut worktree_seed, "brain");
+    assert!(worktree_seed.desired_draft().is_some());
+
+    let mut cmd_seed = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    cmd_seed.open_new_from_commands("+ -w engine-dedup".to_owned(), false);
+    assert!(cmd_seed.desired_draft().is_none());
+    press_text(&mut cmd_seed, "brain");
+    assert!(cmd_seed.desired_draft().is_some());
+
+    let mut cmd_prompt = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    cmd_prompt.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, None);
+    cmd_prompt.ensure_commands_loaded(fixtures::fixture_now());
+    press_text(
+        &mut cmd_prompt,
+        "agents launch brainstormer --prompt 'typed in commands'",
+    );
+    assert_eq!(
+        cmd_prompt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(cmd_prompt.mode(), Mode::New);
+    let cmd_draft = cmd_prompt
+        .desired_draft()
+        .expect("prompt typed in Commands must count as a kept draft");
+    assert_eq!(
+        cmd_draft.query,
+        "+ brainstormer --prompt 'typed in commands'"
+    );
+    let summary = cmd_prompt.current_launch_summary().expect("launch summary");
+    cmd_prompt.begin_launch(summary.clone());
+    cmd_prompt.finish_launch(LaunchChildOutcome::Failed {
+        exit_code: Some(1),
+        stderr: "boom".to_owned(),
+    });
+    assert!(
+        cmd_prompt.desired_draft().is_some(),
+        "Commands prompt draft stays kept after failed launch"
+    );
+    cmd_prompt.begin_launch(summary.clone());
+    cmd_prompt.finish_launch(LaunchChildOutcome::Refused {
+        refusal: rimz::launcher::answer_channel::LaunchRefusal::WorkInProgress {
+            name: "engine-dedup".to_owned(),
+            facts: vec!["1 uncommitted file".to_owned()],
+            existing: vec!["agents".to_owned(), "launch".to_owned()],
+            resume: None,
+        },
+    });
+    assert!(
+        cmd_prompt.desired_draft().is_some(),
+        "Commands prompt draft stays kept after refused launch"
+    );
+    cmd_prompt.begin_launch(summary);
+    cmd_prompt.finish_launch(LaunchChildOutcome::Success);
+    assert!(
+        cmd_prompt.desired_draft().is_none(),
+        "Commands prompt draft clears after successful launch"
+    );
+
+    let mut cmd_no_profile_prompt = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    cmd_no_profile_prompt.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, None);
+    cmd_no_profile_prompt.ensure_commands_loaded(fixtures::fixture_now());
+    press_text(&mut cmd_no_profile_prompt, "agents launch --prompt 'solo'");
+    assert_eq!(
+        cmd_no_profile_prompt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(cmd_no_profile_prompt.cursor, 1);
+    assert_eq!(
+        cmd_no_profile_prompt.desired_draft().map(|d| d.query),
+        Some("+ --prompt solo".to_owned())
+    );
+
+    let mut cmd_team_prompt = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    cmd_team_prompt.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, None);
+    cmd_team_prompt.ensure_commands_loaded(fixtures::fixture_now());
+    press_text(&mut cmd_team_prompt, "teams launch forge 'ship it'");
+    assert_eq!(
+        cmd_team_prompt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(cmd_team_prompt.mode(), Mode::New);
+    assert_eq!(
+        cmd_team_prompt.desired_draft().map(|d| d.query),
+        Some("+ forge 'ship it'".to_owned())
+    );
+
+    let mut cmd_flag_only = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    cmd_flag_only.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, None);
+    cmd_flag_only.ensure_commands_loaded(fixtures::fixture_now());
+    press_text(&mut cmd_flag_only, "agents launch -w engine-dedup");
+    assert_eq!(
+        cmd_flag_only.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(cmd_flag_only.mode(), Mode::New);
+    assert!(
+        cmd_flag_only.desired_draft().is_none(),
+        "flag-only Commands seed must stay exempt"
+    );
+
+    let mut cmd_history_prompt = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    cmd_history_prompt.with_command_keymap(fixture_rimz_keymap(""));
+    cmd_history_prompt.with_command_history(vec![rimz::command_history::CommandUse {
+        argv: vec![
+            "agents".to_owned(),
+            "launch".to_owned(),
+            "brainstormer".to_owned(),
+            "--prompt".to_owned(),
+            "from history".to_owned(),
+        ],
+        count: 3,
+        first_used: fixtures::fixture_now(),
+        last_used: fixtures::fixture_now(),
+        current_score: 3.0,
+    }]);
+    cmd_history_prompt.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, None);
+    let hist_idx = cmd_history_prompt
+        .entries()
+        .iter()
+        .position(|e| {
+            e.command_row.as_deref().is_some_and(|r| {
+                !r.command_line_mode
+                    && r.group == CommandGroup::Recent
+                    && r.run == crate::cli::catalog::RunKind::OpenNew
+            })
+        })
+        .expect("Recent OpenNew command row");
+    cmd_history_prompt.selected = hist_idx;
+    assert_eq!(
+        cmd_history_prompt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(cmd_history_prompt.mode(), Mode::New);
+    assert_eq!(
+        cmd_history_prompt.query,
+        "+ brainstormer --prompt 'from history'"
+    );
+    assert!(
+        cmd_history_prompt.desired_draft().is_none(),
+        "untyped Recent history row with a prompt must stay exempt"
+    );
+
+    let mut repeat_seed = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    repeat_seed.set_repeat_query(
+        "+brainstormer -w engine-dedup".to_owned(),
+        vec![
+            "agents".to_owned(),
+            "launch".to_owned(),
+            "brainstormer".to_owned(),
+            "-w".to_owned(),
+            "engine-dedup".to_owned(),
+        ],
+    );
+    assert!(repeat_seed.desired_draft().is_none());
+}
+
+#[test]
+fn kept_draft_launch_lifecycle_and_exit_classes() {
+    use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
+
+    let dir = tempfile::tempdir().unwrap();
+    let draft_path = dir.path().join("palette-draft.json");
+    let now_ms = fixtures::fixture_now().as_millisecond() as u64;
+    let t0 = Instant::now();
+
+    let mut state = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    press_text(&mut state, "brain -w engine-dedup --prompt ship");
+    let expected = state.desired_draft().expect("typed New draft");
+    let matches_expected = |s: &PaletteState| {
+        s.desired_draft()
+            .is_some_and(|draft| draft.same_content(&expected))
+    };
+
+    let mut keeper = DraftKeeper::new(draft_path.clone(), None);
+    keeper.observe(&state, t0, now_ms);
+    keeper.observe(&state, t0 + DRAFT_SAVE_DEBOUNCE, now_ms + 1_000);
+    assert!(read_palette_draft(&draft_path).is_some());
+
+    let summary = state.current_launch_summary().expect("launch summary");
+    state.begin_launch(summary.clone());
+    assert!(state.is_running_new_draft_launch());
+    assert!(state.desired_draft().is_none());
+    keeper.observe(&state, t0 + Duration::from_millis(1_100), now_ms + 1_100);
+    assert!(
+        !draft_path.exists(),
+        "starting a New draft launch removes palette-draft.json immediately"
+    );
+
+    state.open_launch_ask_with_context_at(
+        LaunchAsk::UnmanagedCheckout {
+            text: "Use unmanaged worktree?".to_owned(),
+            name: "engine-dedup".to_owned(),
+            path: "/workspace/worktrees/engine-dedup".to_owned(),
+        },
+        &[
+            "agents".to_owned(),
+            "launch".to_owned(),
+            "brainstormer".to_owned(),
+        ],
+        None,
+        None,
+    );
+    assert!(!state.is_running_new_draft_launch());
+    assert!(matches_expected(&state), "asking launch keeps the draft");
+    keeper.flush(&state, now_ms + 1_200);
+    assert!(read_palette_draft(&draft_path).is_some());
+
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::AnswerLaunch(false)
+    );
+    assert!(matches_expected(&state), "declined launch keeps the draft");
+
+    state.begin_launch(summary.clone());
+    keeper.observe(&state, t0 + Duration::from_millis(1_300), now_ms + 1_300);
+    assert!(!draft_path.exists());
+    state.finish_launch(LaunchChildOutcome::Failed {
+        exit_code: Some(1),
+        stderr: "boom".to_owned(),
+    });
+    assert!(matches_expected(&state), "failed launch keeps the draft");
+    keeper.flush(&state, now_ms + 1_400);
+    assert!(read_palette_draft(&draft_path).is_some());
+
+    state.begin_launch(summary.clone());
+    keeper.observe(&state, t0 + Duration::from_millis(1_500), now_ms + 1_500);
+    assert!(!draft_path.exists());
+    state.finish_launch(LaunchChildOutcome::Refused {
+        refusal: LaunchRefusal::WorkInProgress {
+            name: "engine-dedup".to_owned(),
+            facts: vec!["1 uncommitted file".to_owned()],
+            existing: vec![
+                "agents".to_owned(),
+                "launch".to_owned(),
+                "brainstormer".to_owned(),
+                "-w".to_owned(),
+                "engine-dedup".to_owned(),
+                "--existing".to_owned(),
+            ],
+            resume: Some(vec![
+                "agents".to_owned(),
+                "resume".to_owned(),
+                "@a-one".to_owned(),
+            ]),
+        },
+    });
+    assert!(matches_expected(&state), "refused launch keeps the draft");
+    keeper.flush(&state, now_ms + 1_600);
+    assert!(read_palette_draft(&draft_path).is_some());
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let KeyOutcome::ResumeLaunch(resume_pending) =
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("refusal resume row must emit ResumeLaunch");
+    };
+    state.begin_launch(resume_pending.summary);
+    assert!(
+        !state.is_running_new_draft_launch(),
+        "refusal resume row started from New never consumes the draft while running"
+    );
+    assert!(matches_expected(&state));
+    keeper.observe(&state, t0 + Duration::from_millis(1_700), now_ms + 1_700);
+    assert!(read_palette_draft(&draft_path).is_some());
+    state.finish_launch(LaunchChildOutcome::Success);
+    assert!(
+        matches_expected(&state),
+        "refusal resume row success never consumes the draft"
+    );
+    keeper.flush(&state, now_ms + 1_800);
+    assert!(read_palette_draft(&draft_path).is_some());
+
+    let mut succeeded = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    press_text(&mut succeeded, "brain -w engine-dedup --prompt ship");
+    let suc_summary = succeeded.current_launch_summary().expect("launch summary");
+    let mut suc_keeper = DraftKeeper::new(draft_path.clone(), None);
+    suc_keeper.flush(&succeeded, now_ms + 2_000);
+    assert!(read_palette_draft(&draft_path).is_some());
+    succeeded.begin_launch(suc_summary);
+    succeeded.finish_launch(LaunchChildOutcome::Success);
+    assert!(succeeded.desired_draft().is_none());
+    suc_keeper.flush(&succeeded, now_ms + 2_100);
+    assert!(!draft_path.exists());
+
+    for (tab, non_draft_summary) in [
+        (
+            Mode::Cards,
+            crate::cli::palette::new_draft::LaunchingSummary::for_reopen("@a-one".to_owned()),
+        ),
+        (
+            Mode::Commands,
+            crate::cli::palette::new_draft::LaunchingSummary::for_continue(
+                "forge".to_owned(),
+                "lane".to_owned(),
+            ),
+        ),
+    ] {
+        let mut s = picker_test_state(Some(pane(2)), FoldedHistory::default());
+        press_text(&mut s, "brain -w engine-dedup --prompt ship");
+        s.handle_event(PaletteEvent::SelectTab(tab), 10, None);
+        s.begin_launch(non_draft_summary);
+        assert!(matches_expected(&s));
+        s.finish_launch(LaunchChildOutcome::Success);
+        assert!(matches_expected(&s));
+    }
+
+    let mut checking = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    press_text(&mut checking, "brain -w engine-dedup --prompt ship");
+    let _ = checking.request_launch(Instant::now());
+    assert!(matches_expected(&checking));
+
+    for exit_kind in ["esc", "ctrl-c", "go-to-pane", "reload", "handoff"] {
+        let p = dir.path().join(format!("exit-{exit_kind}.json"));
+        let mut st = picker_test_state(Some(pane(2)), FoldedHistory::default());
+        press_text(&mut st, "brain -w engine-dedup --prompt ship");
+        let mut k = DraftKeeper::new(p.clone(), None);
+        match exit_kind {
+            "esc" => {
+                assert_eq!(
+                    st.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+                    KeyOutcome::Continue
+                );
+                assert_eq!(
+                    st.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+                    KeyOutcome::Close
+                );
+            }
+            "ctrl-c" => {
+                assert_eq!(
+                    st.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL, 10),
+                    KeyOutcome::Close
+                );
+            }
+            "go-to-pane" => {
+                st.handle_event(PaletteEvent::SelectTab(Mode::Cards), 10, None);
+                st.begin_act(
+                    &["pane".to_owned(), "focus".to_owned()],
+                    "pane focus".to_owned(),
+                );
+                st.finish_act(ActOutcome::Success);
+                assert!(st.closed);
+            }
+            "reload" => {
+                st.handle_event(PaletteEvent::SelectTab(Mode::Keys), 10, None);
+                st.begin_reload_act();
+                st.finish_act(ActOutcome::Success);
+                assert!(st.closed);
+            }
+            "handoff" => {
+                st.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, None);
+            }
+            _ => unreachable!(),
+        }
+        k.flush(&st, now_ms + 3_000);
+        assert_eq!(
+            read_palette_draft(&p).map(|d| d.query),
+            Some("+brain -w engine-dedup --prompt ship".to_owned()),
+            "exit class {exit_kind} must flush the draft to disk"
+        );
+    }
+}
+
+#[test]
+fn kept_draft_survives_closing_from_other_tabs_and_displaced_seeds() {
+    for target_tab in [Mode::Cards, Mode::Commands, Mode::Keys] {
+        let mut state = picker_test_state(Some(pane(2)), FoldedHistory::default());
+        press_text(&mut state, "brain");
+        state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+        press_text(&mut state, "draft from another tab");
+        state.handle_event(PaletteEvent::SelectTab(target_tab), 10, None);
+        let desired = state
+            .desired_draft()
+            .expect("remembered New draft stays live from other tabs");
+        assert_eq!(desired.query, "+brain --prompt 'draft from another tab'");
+        assert_eq!(desired.target_name.as_deref(), Some("brainstormer"));
+    }
+
+    let mut via_keys = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    press_text(&mut via_keys, "brain --prompt displaced-keys");
+    via_keys.handle_event(PaletteEvent::SelectTab(Mode::Keys), 10, None);
+    let wt_idx = via_keys
+        .entries()
+        .iter()
+        .position(|e| {
+            e.key_row.as_deref().is_some_and(|r| {
+                matches!(
+                    r.kind,
+                    super::keys::KeyRowKind::PaletteTab {
+                        mode: Mode::New,
+                        seed_worktree: true
+                    }
+                )
+            })
+        })
+        .expect("O worktree row in Keys");
+    via_keys.selected = wt_idx;
+    via_keys.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(via_keys.query, "+ -w --from-trunk");
+    assert_eq!(
+        via_keys.kept_draft_offer().map(|d| d.query.as_str()),
+        Some("+brain --prompt displaced-keys")
+    );
+    assert!(
+        via_keys
+            .active_notice()
+            .is_some_and(|n| n.text.contains("unsent brainstormer draft kept"))
+    );
+
+    let mut via_card = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    press_text(&mut via_card, "brain --prompt displaced-card");
+    via_card.handle_event(PaletteEvent::SelectTab(Mode::Cards), 10, None);
+    via_card.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let new_here_idx = via_card
+        .card_actions()
+        .unwrap()
+        .rows()
+        .iter()
+        .position(|r| r.kind == TargetActionKind::NewAgentHere)
+        .expect("New agent here action");
+    for _ in 0..new_here_idx {
+        via_card.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    }
+    via_card.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        via_card.kept_draft_offer().map(|d| d.query.as_str()),
+        Some("+brain --prompt displaced-card")
+    );
+
+    let mut via_commands = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    press_text(&mut via_commands, "brain --prompt displaced-cmd");
+    via_commands.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, None);
+    via_commands.open_new_from_commands("+ -w engine-dedup".to_owned(), false);
+    assert_eq!(
+        via_commands.kept_draft_offer().map(|d| d.query.as_str()),
+        Some("+brain --prompt displaced-cmd")
+    );
+
+    let mut via_plus = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    press_text(&mut via_plus, "brain --prompt displaced-plus");
+    via_plus.handle_event(PaletteEvent::SelectTab(Mode::Cards), 10, None);
+    via_plus.handle_key(KeyCode::Char('+'), KeyModifiers::NONE, 10);
+    assert_eq!(via_plus.query, "+");
+    assert_eq!(
+        via_plus.kept_draft_offer().map(|d| d.query.as_str()),
+        Some("+brain --prompt displaced-plus")
+    );
+
+    let prior = PaletteDraft {
+        query: "+opus --prompt keep-me".to_owned(),
+        cursor: 22,
+        selected_id: Some("profile:opus".to_owned()),
+        scroll: 0,
+        seeded_room_checkout: false,
+        target_name: Some("opus".to_owned()),
+        updated_at: fixtures::fixture_now()
+            .checked_sub(jiff::Span::new().minutes(5))
+            .unwrap()
+            .as_millisecond() as u64,
+    };
+    let mut keep_prior =
+        picker_test_state(Some(pane(2)), FoldedHistory::default()).with_kept_draft_offer(prior);
+    press_text(&mut keep_prior, "brain");
+    keep_prior.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, None);
+    keep_prior.open_new_from_commands("+ -w engine-dedup".to_owned(), false);
+    assert_eq!(
+        keep_prior.kept_draft_offer().map(|d| d.query.as_str()),
+        Some("+opus --prompt keep-me"),
+        "displacing a non-draft remembered New tab must keep an existing offer"
+    );
+}
+
+#[test]
+fn kept_draft_ctrl_r_restores_all_fields_and_guards() {
+    let dir = tempfile::tempdir().unwrap();
+    let draft_path = dir.path().join("palette-draft.json");
+    let now_ms = fixtures::fixture_now().as_millisecond() as u64;
+    let two_min_ago = fixtures::fixture_now()
+        .checked_sub(jiff::Span::new().minutes(2))
+        .unwrap()
+        .as_millisecond() as u64;
+
+    let draft = PaletteDraft {
+        query: "+ --prompt 'long kept prompt text' -w engine-dedup".to_owned(),
+        cursor: 12,
+        selected_id: Some("profile:conductor".to_owned()),
+        scroll: 2,
+        seeded_room_checkout: true,
+        target_name: None,
+        updated_at: two_min_ago,
+    };
+    rimz::disk::atomic::write_private_temp_then_rename(&draft_path, &draft).unwrap();
+
+    let mut state = picker_test_state(Some(pane(2)), FoldedHistory::default())
+        .with_kept_draft_offer(draft.clone());
+    let mut keeper = DraftKeeper::new(draft_path.clone(), Some(draft.clone()));
+    state.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    assert_eq!(state.query, draft.query);
+    assert_eq!(state.cursor, 12);
+    assert_eq!(state.entries()[state.selected].id, "profile:conductor");
+    assert_eq!(state.scroll, 2);
+    assert!(state.seeded_room_checkout());
+    assert!(state.kept_draft_offer().is_none());
+
+    fixtures::render_state_buffer(&mut state, 60, 16, true);
+    keeper.observe(&state, Instant::now(), now_ms);
+    keeper.flush(&state, now_ms);
+    assert_eq!(
+        read_palette_draft(&draft_path),
+        Some(draft.clone()),
+        "^r leaves the matching file and its timestamp untouched, drawn at any size"
+    );
+
+    state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
+    assert!(state.desired_draft().is_none());
+    keeper.flush(&state, now_ms + 100);
+    assert!(!draft_path.exists());
+
+    let mut seed_restore = picker_test_state(Some(pane(2)), FoldedHistory::default())
+        .with_kept_draft_offer(draft.clone());
+    seed_restore.seed_new_worktree();
+    seed_restore.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    assert_eq!(seed_restore.query, draft.query);
+
+    let mut typed_guard = picker_test_state(Some(pane(2)), FoldedHistory::default())
+        .with_kept_draft_offer(draft.clone());
+    press_text(&mut typed_guard, "brain");
+    typed_guard.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    assert_eq!(typed_guard.query, "+brain");
+    assert!(typed_guard.kept_draft_offer().is_some());
+
+    let mut fallback = picker_test_state(Some(pane(2)), FoldedHistory::default())
+        .with_kept_draft_offer(PaletteDraft {
+            query: "+cond --model neon".to_owned(),
+            cursor: 18,
+            selected_id: Some("profile:deleted-profile".to_owned()),
+            scroll: 9,
+            seeded_room_checkout: false,
+            target_name: Some("deleted-profile".to_owned()),
+            updated_at: two_min_ago,
+        });
+    fallback.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    assert_eq!(fallback.query, "+cond --model neon");
+    assert_eq!(fallback.selected, 0);
+    assert_eq!(fallback.scroll, 0);
+    assert_eq!(
+        fallback.entries()[fallback.selected].id,
+        "profile:conductor"
+    );
+
+    let mut in_view = picker_test_state(Some(pane(2)), FoldedHistory::default())
+        .with_kept_draft_offer(PaletteDraft {
+            query: "+ --prompt hi".to_owned(),
+            cursor: 1,
+            selected_id: Some("profile:opus".to_owned()),
+            scroll: 0,
+            seeded_room_checkout: false,
+            target_name: None,
+            updated_at: two_min_ago,
+        });
+    in_view.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    let buf = fixtures::render_state_buffer(&mut in_view, 60, 8, true);
+    let rendered: String = (0..8)
+        .map(|y| (0..60).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("▶  opus"));
+
+    let mut loading = PaletteState::new(Mode::New, Some(pane(2)), "room")
+        .with_launch_state(LaunchDataState::Loading { slow: false })
+        .with_kept_draft_offer(draft.clone());
+    loading.tick_ages(fixtures::fixture_now());
+    assert_eq!(
+        loading.active_notice(),
+        None,
+        "offer stays hidden until launch data is ready"
+    );
+    loading.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    assert_eq!(loading.query, "+", "^r stays inert while loading");
+    assert!(loading.kept_draft_offer().is_some());
+    let loaded_setup = picker_test_state(Some(pane(2)), FoldedHistory::default())
+        .launch_setup()
+        .unwrap()
+        .clone();
+    loading.set_launch_state(LaunchDataState::Ready(Box::new(loaded_setup)));
+    assert!(
+        loading
+            .active_notice()
+            .is_some_and(|n| n.text.contains("unsent draft kept")),
+        "offer appears once launch data lands"
+    );
+    loading.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    assert_eq!(loading.query, draft.query);
+    assert_eq!(loading.entries()[loading.selected].id, "profile:conductor");
+    assert_eq!(loading.scroll, 2);
+
+    let key_a = rimz::config::CombinationKey::new(rimz::config::CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("opus".to_owned()),
+        ..rimz::config::CombinationFields::default()
+    })
+    .unwrap();
+    let key_b = rimz::config::CombinationKey::new(rimz::config::CombinationFields {
+        profile: "conductor".to_owned(),
+        model: Some("neon".to_owned()),
+        ..rimz::config::CombinationFields::default()
+    })
+    .unwrap();
+    let make_recent = |key: rimz::config::CombinationKey| RecentRow {
+        key: key.clone(),
+        member_keys: vec![key],
+        pinned: false,
+        stats: None,
+    };
+    let mut rec_before = picker_test_state(
+        Some(pane(2)),
+        FoldedHistory {
+            pins: Vec::new(),
+            recents: vec![make_recent(key_a.clone()), make_recent(key_b.clone())],
+            load_notice: None,
+            config_path: String::new(),
+        },
+    );
+    press_text(&mut rec_before, " --prompt reorder");
+    let rec_draft = rec_before.desired_draft().expect("recent draft");
+    let rec_id = rec_draft.selected_id.clone().expect("recent entry id");
+    let mut rec_after = picker_test_state(
+        Some(pane(2)),
+        FoldedHistory {
+            pins: Vec::new(),
+            recents: vec![make_recent(key_b), make_recent(key_a)],
+            load_notice: None,
+            config_path: String::new(),
+        },
+    )
+    .with_kept_draft_offer(rec_draft);
+    rec_after.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    assert_eq!(rec_after.entries()[rec_after.selected].id, rec_id);
+    assert_eq!(rec_after.selected, 1);
+}
+
+#[test]
+fn kept_draft_offer_notice_ranking_clearing_ages_and_narrow_fit() {
+    let now = fixtures::fixture_now();
+    let named_draft = PaletteDraft {
+        query: "+brain --prompt check".to_owned(),
+        cursor: 21,
+        selected_id: Some("profile:brainstormer".to_owned()),
+        scroll: 0,
+        seeded_room_checkout: false,
+        target_name: Some("brainstormer".to_owned()),
+        updated_at: now
+            .checked_sub(jiff::Span::new().minutes(2))
+            .unwrap()
+            .as_millisecond() as u64,
+    };
+    let mut state = picker_test_state(Some(pane(2)), FoldedHistory::default())
+        .with_kept_draft_offer(named_draft.clone());
+    state.tick_ages(now);
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "unsent brainstormer draft kept 2m ago · ^r brings it back".to_owned(),
+        })
+    );
+
+    let mut unnamed = picker_test_state(Some(pane(2)), FoldedHistory::default())
+        .with_kept_draft_offer(PaletteDraft {
+            target_name: None,
+            ..named_draft.clone()
+        });
+    unnamed.tick_ages(now);
+    assert_eq!(
+        unnamed.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "unsent draft kept 2m ago · ^r brings it back".to_owned(),
+        })
+    );
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(state.active_notice(), None);
+    assert!(state.kept_draft_offer().is_some());
+    state.handle_event(PaletteEvent::SelectTab(Mode::Cards), 10, None);
+    state.handle_event(PaletteEvent::SelectTab(Mode::New), 10, None);
+    assert_eq!(
+        state.active_notice().map(|n| n.text),
+        Some("unsent brainstormer draft kept 2m ago · ^r brings it back".to_owned())
+    );
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(state.active_notice(), None);
+    state.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    assert_eq!(state.query, named_draft.query);
+
+    let mut ranked = picker_test_state(Some(pane(2)), FoldedHistory::default())
+        .with_kept_draft_offer(named_draft.clone());
+    ranked.tick_ages(now);
+    ranked.set_prompt_history_notice(Notice {
+        tone: NoticeTone::Warn,
+        text: "prompt history could not be read".to_owned(),
+    });
+    assert_eq!(
+        ranked.active_notice().map(|n| n.text),
+        Some("prompt history could not be read".to_owned())
+    );
+    ranked.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        ranked.active_notice().map(|n| n.text),
+        Some("unsent brainstormer draft kept 2m ago · ^r brings it back".to_owned())
+    );
+    ranked.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(ranked.active_notice(), None);
+
+    let mut error_state = PaletteState::new(Mode::New, None, "room")
+        .with_launch_state(LaunchDataState::NoLiveRoom("no live room".to_owned()))
+        .with_kept_draft_offer(named_draft.clone());
+    error_state.tick_ages(now);
+    assert_eq!(error_state.active_notice(), None);
+
+    let mut ticking = picker_test_state(Some(pane(2)), FoldedHistory::default())
+        .with_kept_draft_offer(PaletteDraft {
+            updated_at: now.as_millisecond() as u64,
+            ..named_draft.clone()
+        });
+    ticking.tick_ages(now);
+    assert_eq!(
+        ticking.active_notice().map(|n| n.text),
+        Some("unsent brainstormer draft kept just now · ^r brings it back".to_owned())
+    );
+    let one_min_later = now.checked_add(jiff::Span::new().seconds(65)).unwrap();
+    assert!(ticking.tick_ages(one_min_later));
+    assert_eq!(
+        ticking.active_notice().map(|n| n.text),
+        Some("unsent brainstormer draft kept 1m ago · ^r brings it back".to_owned())
+    );
+
+    let long_name_draft = PaletteDraft {
+        query: "+super-long-research-assistant-profile --prompt check".to_owned(),
+        cursor: 53,
+        selected_id: None,
+        scroll: 0,
+        seeded_room_checkout: false,
+        target_name: Some("super-long-research-assistant-profile".to_owned()),
+        updated_at: now
+            .checked_sub(jiff::Span::new().minutes(2))
+            .unwrap()
+            .as_millisecond() as u64,
+    };
+    let mut narrow = picker_test_state(Some(pane(2)), FoldedHistory::default())
+        .with_kept_draft_offer(long_name_draft);
+    narrow.tick_ages(now);
+    let buf = fixtures::render_state_buffer(&mut narrow, 60, 16, true);
+    let notice_row: String = (0..60).map(|x| buf[(x, 14)].symbol()).collect();
+    assert!(
+        notice_row.contains("unsent draft kept 2m ago · ^r brings it back"),
+        "overflowing named offer at 60 cols must fall back to the nameless form: {notice_row:?}"
+    );
+
+    let mut cleared_seed = picker_test_state(Some(pane(2)), FoldedHistory::default())
+        .with_kept_draft_offer(named_draft.clone());
+    cleared_seed.tick_ages(now);
+    cleared_seed.seed_new_worktree();
+    cleared_seed.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
+    assert_eq!(cleared_seed.query, "+");
+    cleared_seed.handle_event(PaletteEvent::SelectTab(Mode::Cards), 10, None);
+    cleared_seed.handle_event(PaletteEvent::SelectTab(Mode::New), 10, None);
+    assert_eq!(
+        cleared_seed.active_notice().map(|n| n.text),
+        Some("unsent brainstormer draft kept 2m ago · ^r brings it back".to_owned()),
+        "offer must show on empty query after clearing a seeded New and returning"
+    );
+    cleared_seed.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+    assert_eq!(cleared_seed.query, named_draft.query);
+}
+
+#[test]
+fn kept_draft_disk_io_permissions_corrupt_debounce_and_flush() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let draft_path = dir.path().join("lanes").join("palette-draft.json");
+    let now_ms = fixtures::fixture_now().as_millisecond() as u64;
+    let t0 = Instant::now();
+
+    assert_eq!(read_palette_draft(&draft_path), None);
+
+    let mut state = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    let mut keeper = DraftKeeper::new(draft_path.clone(), None);
+    press_text(&mut state, "brain --prompt hello");
+    keeper.observe(&state, t0, now_ms);
+    assert!(!draft_path.exists());
+    assert_eq!(
+        keeper.deadline(t0 + Duration::from_millis(400)),
+        Some(Duration::from_millis(600))
+    );
+
+    press_text(&mut state, " world");
+    keeper.observe(&state, t0 + Duration::from_millis(500), now_ms + 500);
+    keeper.observe(&state, t0 + Duration::from_millis(1_100), now_ms + 1_100);
+    assert!(!draft_path.exists());
+
+    keeper.observe(&state, t0 + Duration::from_millis(1_500), now_ms + 1_500);
+    let saved = read_palette_draft(&draft_path).expect("draft written once 1 s elapses");
+    assert_eq!(saved.query, "+brain --prompt hello world");
+    assert_eq!(saved.updated_at, now_ms + 1_500);
+    assert_eq!(
+        std::fs::metadata(&draft_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    for (label, raw) in [
+        ("invalid json", b"{not json".as_slice()),
+        (
+            "bare filter query",
+            br#"{"query":"+brain","cursor":6,"updated_at":1700000000000}"#.as_slice(),
+        ),
+    ] {
+        let bad_path = dir.path().join(format!("bad-{label}.json"));
+        std::fs::write(&bad_path, raw).unwrap();
+        assert_eq!(read_palette_draft(&bad_path), None);
+    }
+
+    let dir_as_file = dir.path().join("unreadable-dir");
+    std::fs::create_dir(&dir_as_file).unwrap();
+    assert_eq!(read_palette_draft(&dir_as_file), None);
+
+    let blocker = dir.path().join("file-not-dir");
+    std::fs::write(&blocker, b"x").unwrap();
+    let mut failing_keeper = DraftKeeper::new(blocker.join("palette-draft.json"), None);
+    failing_keeper.flush(&state, now_ms + 2_000);
+    failing_keeper.observe(&state, t0 + Duration::from_millis(2_100), now_ms + 2_100);
+    assert_eq!(
+        failing_keeper.deadline(t0 + Duration::from_millis(2_100)),
+        None,
+        "failed write settles until content changes"
+    );
+
+    let home = tempfile::tempdir().unwrap();
+    let config_dir = home.path().join(".rimz");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("config.toml"),
+        "[palette]\nprompt_history = false\n",
+    )
+    .unwrap();
+    let mut env = std::collections::BTreeMap::new();
+    env.insert(
+        "HOME".to_owned(),
+        home.path().to_string_lossy().into_owned(),
+    );
+    env.insert(
+        "RIMZ_HOME".to_owned(),
+        config_dir.to_string_lossy().into_owned(),
+    );
+    rimz::utils::env::with_frame(env, home.path().to_path_buf(), || {
+        let mut off_state = open_palette_state(SeedMode::New, Some(pane(2)), "room")
+            .with_launch(
+                picker_test_state(Some(pane(2)), FoldedHistory::default())
+                    .launch_setup()
+                    .unwrap()
+                    .clone(),
+            )
+            .with_kept_draft_offer(saved.clone());
+        off_state.tick_ages(fixtures::fixture_now());
+        assert!(
+            off_state
+                .active_notice()
+                .is_some_and(|n| n.text.contains("unsent brainstormer draft kept"))
+        );
+        off_state.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL, 10);
+        assert_eq!(off_state.query, saved.query);
+    });
+
+    let shared_path = dir.path().join("shared-palette-draft.json");
+    let mut state_a = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    let mut keeper_a = DraftKeeper::new(shared_path.clone(), None);
+    press_text(&mut state_a, "brain --prompt draft-x");
+    keeper_a.flush(&state_a, now_ms + 3_000);
+    assert_eq!(
+        read_palette_draft(&shared_path).map(|d| d.query),
+        Some("+brain --prompt draft-x".to_owned())
+    );
+
+    let mut state_b = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    let mut keeper_b = DraftKeeper::new(shared_path.clone(), None);
+    press_text(&mut state_b, "conductor --prompt draft-y");
+    keeper_b.flush(&state_b, now_ms + 4_000);
+    assert_eq!(
+        read_palette_draft(&shared_path).map(|d| d.query),
+        Some("+conductor --prompt draft-y".to_owned())
+    );
+
+    let summary_x = state_a.current_launch_summary().expect("launch summary");
+    state_a.begin_launch(summary_x);
+    keeper_a.observe(&state_a, t0 + Duration::from_secs(5), now_ms + 5_000);
+    assert_eq!(
+        read_palette_draft(&shared_path).map(|d| d.query),
+        Some("+conductor --prompt draft-y".to_owned()),
+        "launching X in palette A must not delete palette B's draft Y"
+    );
+    assert_eq!(keeper_a.deadline(t0 + Duration::from_secs(5)), None);
+
+    let old_offer = PaletteDraft {
+        query: "+opus --prompt old-offer".to_owned(),
+        cursor: 24,
+        selected_id: Some("profile:opus".to_owned()),
+        scroll: 0,
+        seeded_room_checkout: false,
+        target_name: Some("opus".to_owned()),
+        updated_at: now_ms + 1_000,
+    };
+    let mut state_a2 = picker_test_state(Some(pane(2)), FoldedHistory::default())
+        .with_kept_draft_offer(old_offer.clone());
+    let mut keeper_a2 = DraftKeeper::new(shared_path.clone(), Some(old_offer.clone()));
+    press_text(&mut state_a2, "brain --prompt edit-x");
+    keeper_a2.flush(&state_a2, now_ms + 6_000);
+    assert_eq!(
+        read_palette_draft(&shared_path).map(|d| d.query),
+        Some("+brain --prompt edit-x".to_owned())
+    );
+
+    let mut state_b2 = picker_test_state(Some(pane(2)), FoldedHistory::default());
+    let mut keeper_b2 = DraftKeeper::new(shared_path.clone(), None);
+    press_text(&mut state_b2, "conductor --prompt draft-y2");
+    keeper_b2.flush(&state_b2, now_ms + 7_000);
+    assert_eq!(
+        read_palette_draft(&shared_path).map(|d| d.query),
+        Some("+conductor --prompt draft-y2".to_owned())
+    );
+
+    state_a2.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
+    assert_eq!(
+        state_a2.desired_draft().map(|d| d.query),
+        Some(old_offer.query.clone())
+    );
+    keeper_a2.flush(&state_a2, now_ms + 8_000);
+    assert_eq!(
+        read_palette_draft(&shared_path).map(|d| d.query),
+        Some("+conductor --prompt draft-y2".to_owned()),
+        "clearing back to an old offer in palette A must not overwrite palette B's draft"
+    );
+
+    press_text(&mut state_a2, "brain --prompt fresh-a");
+    keeper_a2.flush(&state_a2, now_ms + 9_000);
+    assert_eq!(
+        read_palette_draft(&shared_path).map(|d| d.query),
+        Some("+brain --prompt fresh-a".to_owned()),
+        "newly typed text in palette A must win on disk"
+    );
+
+    std::fs::remove_file(&shared_path).unwrap();
+    state_a2.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
+    keeper_a2.flush(&state_a2, now_ms + 10_000);
+    assert_eq!(
+        read_palette_draft(&shared_path),
+        Some(old_offer),
+        "writing an old offer back when the file is missing must still write it"
+    );
+}

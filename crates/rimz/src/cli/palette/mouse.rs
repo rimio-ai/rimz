@@ -8,7 +8,7 @@ use super::Mode;
 use super::actions::TargetActionKind;
 use super::command_form::{CommandFormFieldId, CommandPickerOptionId};
 use super::launch::ContinueSeatId;
-use super::model::{AskChoice, InputMode, RefusalOption};
+use super::model::{AskChoice, InputMode, PaletteDraft, RefusalOption};
 use super::output::OutputViewState;
 use super::picker::{FormField, PickerChoice};
 use super::prompt_editor::PromptHistoryId;
@@ -39,6 +39,7 @@ pub(super) struct TabSnapshot {
     pub(super) repeat_args: Option<Vec<String>>,
     pub(super) prefer_team_on_new: bool,
     pub(super) seeded_room_checkout: bool,
+    pub(super) live_draft: Option<PaletteDraft>,
     pub(super) finished_output: Option<Box<OutputViewState>>,
 }
 
@@ -51,6 +52,15 @@ pub(super) struct TabMemory {
 }
 
 impl TabMemory {
+    fn slot(&self, mode: Mode) -> &Option<TabSnapshot> {
+        match mode {
+            Mode::Cards => &self.cards,
+            Mode::New => &self.new,
+            Mode::Commands => &self.commands,
+            Mode::Keys => &self.keys,
+        }
+    }
+
     fn slot_mut(&mut self, mode: Mode) -> &mut Option<TabSnapshot> {
         match mode {
             Mode::Cards => &mut self.cards,
@@ -60,16 +70,16 @@ impl TabMemory {
         }
     }
 
+    pub(super) fn get(&self, mode: Mode) -> Option<&TabSnapshot> {
+        self.slot(mode).as_ref()
+    }
+
     pub(super) fn save(&mut self, mode: Mode, snapshot: TabSnapshot) {
         *self.slot_mut(mode) = Some(snapshot);
     }
 
     pub(super) fn take(&mut self, mode: Mode) -> Option<TabSnapshot> {
         self.slot_mut(mode).take()
-    }
-
-    pub(super) fn clear(&mut self, mode: Mode) {
-        *self.slot_mut(mode) = None;
     }
 }
 

@@ -456,7 +456,7 @@ prompt_history = true
 
 Only palette launches that opened an agent or team record a prompt; declined, refused, or failed palette launches and direct CLI launches such as `rimz agents launch --prompt` or `rimz teams launch` record nothing. The file is capped at 200 entries or 2 MiB (oldest dropped first), and a prompt over 64 KiB is not recorded. Prompts stay local on the machine, never enter project config or [off-box error reporting](#off-box-error-reporting), and `rimz uninstall` keeps `launch-history/` unless `--state` is passed.
 
-Run `rimz config set palette.prompt_history false` to turn prompt history off (`rimz config unset palette.prompt_history` restores the default). With `prompt_history = false`, the palette stops reading and writing the file and deletes `prompts.jsonl` the next time it opens.
+Run `rimz config set palette.prompt_history false` to turn prompt history off (`rimz config unset palette.prompt_history` restores the default). With `prompt_history = false`, the palette stops reading and writing the file and deletes `prompts.jsonl` the next time it opens. Turning prompt history off does not stop the palette from keeping an unsent New draft in the room's runtime directory (`palette-draft.json`) or recording the last launch (`last-launch.json`), both of which room reset, teardown, and reboot clear.
 
 #### Palette pins
 
