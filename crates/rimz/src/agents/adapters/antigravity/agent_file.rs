@@ -548,7 +548,7 @@ mod tests {
             },
         })
         .unwrap();
-        crate::agents::publish_agent_file(&planned).unwrap();
+        planned.publish().unwrap();
         let migrated = std::fs::read_to_string(&legacy_path).unwrap();
         assert_eq!(
             migrated,

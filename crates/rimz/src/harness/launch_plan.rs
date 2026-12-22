@@ -1525,7 +1525,7 @@ pub fn apply(plan: &LaunchPlan) -> Result<Option<SkillLinkOutcome>, LaunchPlanEr
     }
     prompt_compose::apply_system_prompt(&plan.prompt)?;
     if let Some(file) = &plan.agent_file {
-        crate::agents::publish_agent_file(file).map_err(LaunchPlanErr::AgentFileWrite)?;
+        file.publish().map_err(LaunchPlanErr::AgentFileWrite)?;
     } else if let Some(maintenance) = &plan.agent_file_maintenance {
         maintenance.apply();
     }
