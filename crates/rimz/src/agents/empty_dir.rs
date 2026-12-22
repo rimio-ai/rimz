@@ -1,14 +1,3 @@
-//! Trust-gated, room-owned working directories for projectless agents.
-//!
-//! Settled fail-fast boundary: a profile's `empty-dir` is enrichment. A fresh eligible launch
-//! grants an undecided account's folder trust only when its grantable key is the resolved empty
-//! root, with a stderr line and an assist record. Saved-untrusted, non-grantable, wider-key, and
-//! exact-key (per-folder) accounts fall back to the caller's directory with a notice and a
-//! `rimz doctor` row; a failed automatic write falls back with its file and error, while a dirty
-//! empty root refuses the launch. An explicit subagent `--empty-dir` and the undecided
-//! explicit-cwd fallback instead require that placement and refuse when it is unusable; neither
-//! trusts the target or any added directory.
-
 use std::collections::BTreeMap;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -18,40 +7,26 @@ use super::{AgentState, FolderTrust, FolderTrustRow, RoomLoginSet};
 use crate::disk::paths::StatePaths;
 use crate::ids::AgentKind;
 
-/// Codex 0.166.0's `PROTECTED_METADATA_PATH_NAMES` (`codex-rs/protocol/src/permissions.rs`).
-/// Its Linux sandbox mounts an empty read-only tmpfs on each name in every writable root and
-/// removes the folder after the command, so only a killed supervisor leaves one behind. A Codex
-/// upgrade that adds a name extends this list.
 const CODEX_SANDBOX_STUBS: [&str; 4] = [".agents", ".aws", ".codex", ".git"];
 
-/// Synthetic child path probed beneath the empty root for providers whose
-/// non-Git folder trust does not cover subdirectories. Never leaked as a key.
-const CHILD_PROBE: &str = ".rimz-empty-dir-probe";
+const SYNTHETIC_CHILD_PROBE: &str = ".rimz-empty-dir-probe";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
     Applies,
     Grant(super::FolderTrustGap),
-    Restricted {
-        key: PathBuf,
-    },
+    Restricted { key: PathBuf },
     Fallback(super::FolderTrustGap),
-    /// The provider keys non-Git folder trust on each exact directory, so
-    /// granting the empty root cannot cover per-agent folders.
     ExactKey(super::FolderTrustGap),
 }
 
-/// One declared account's folder-trust reading for the machine-wide empty root.
 #[derive(Debug)]
 pub struct AccountRow {
     pub row: FolderTrustRow,
-    /// True when the provider keys non-Git folder trust on each exact directory,
-    /// so granting the empty root cannot cover per-agent folders.
     pub exact_key: bool,
 }
 
 impl AccountRow {
-    /// The fix text for an undecided empty-root row.
     pub fn empty_dir_fix(&self, gap: &super::FolderTrustGap) -> String {
         if self.exact_key {
             exact_key_fix(self.row.kind)
@@ -61,11 +36,9 @@ impl AccountRow {
     }
 }
 
-/// Why a grant on the empty root cannot help a provider that keys each folder.
 const EXACT_KEY_REASON: &str = "trusts each folder separately outside Git, so granting the empty \
                                 folder cannot cover per-agent directories";
 
-/// Actionable guidance for an exact-key provider's empty-dir row.
 pub fn exact_key_fix(kind: &str) -> String {
     format!(
         "{kind} {EXACT_KEY_REASON}; disable {kind}'s folder trust for this account to use `empty-dir`"
@@ -110,7 +83,6 @@ pub enum Decision {
     Skip,
 }
 
-/// Decide a fresh launch's cwd only after its account and placement are known.
 pub fn decide(
     paths: &StatePaths,
     agents: &[AgentState],
@@ -212,7 +184,6 @@ fn settle_trust(
     }
 }
 
-/// Machine-wide folder-trust rows for detected providers and every declared login.
 pub fn rows(logins: &RoomLoginSet) -> Vec<AccountRow> {
     let root = crate::disk::paths::empty_dir_root();
     super::all_definitions()
@@ -242,7 +213,6 @@ fn probe_at(
 ) -> Option<(FolderTrust, bool)> {
     let adapter = super::find_definition(kind.as_str())?;
     let root = resolved_root(root);
-    // A grant can precede directory creation. Probe Git at the nearest existing ancestor.
     let repo_root = root
         .ancestors()
         .find(|path| path.is_dir())
@@ -261,11 +231,7 @@ fn probe_at(
             .folder_trust(&root, repo_root.as_deref(), login_env)
             .map(|trust| (trust, false));
     }
-    // For providers whose non-Git grants do not cover subdirectories, probe a
-    // synthetic child: a Decided child means trust is off (or an enclosing Git
-    // root is trusted), a wider key means an enclosing untrusted Git root, and
-    // a key equal to the child itself means granting the empty root cannot help.
-    let child = root.join(CHILD_PROBE);
+    let child = root.join(SYNTHETIC_CHILD_PROBE);
     match adapter.folder_trust(&child, repo_root.as_deref(), login_env)? {
         FolderTrust::Undecided(mut gap) if gap.key == child => {
             gap.key = root;
@@ -290,14 +256,11 @@ fn resolved_root(root: &Path) -> PathBuf {
         .unwrap_or_else(|| root.into())
 }
 
-/// Check both instruction-bearing parent levels, exempting empty Codex sandbox stubs.
-/// The agent's own contents are its own.
 pub fn check(paths: &StatePaths) -> Result<(), EmptyDirErr> {
     check_level(&paths.empty_dir_root())?;
     check_level(&paths.empty_room_dir())
 }
 
-/// Check the machine-wide parent without requiring a room.
 pub fn check_root() -> Result<(), EmptyDirErr> {
     check_level(&crate::disk::paths::empty_dir_root())
 }
@@ -359,8 +322,6 @@ fn is_empty_codex_stub(entry: &fs::DirEntry) -> Result<bool, EmptyDirErr> {
     Ok(contents.next().transpose().map_err(io_err)?.is_none())
 }
 
-/// Prepare a fresh cwd from retained room rows. Use a requested name as explicit at the mint,
-/// otherwise use the returned candidate as soft.
 fn prepare(
     paths: &StatePaths,
     agents: &[&AgentState],
@@ -415,8 +376,6 @@ fn prepare(
     Ok(Prepared { cwd, name })
 }
 
-/// An explicit name's retry may reuse an empty directory or one holding only empty Codex
-/// sandbox stubs.
 fn reusable(cwd: &Path) -> Result<bool, EmptyDirErr> {
     let io_err = |source| EmptyDirErr::Io {
         path: cwd.to_path_buf(),
@@ -426,7 +385,6 @@ fn reusable(cwd: &Path) -> Result<bool, EmptyDirErr> {
         return Ok(false);
     }
     for entry in fs::read_dir(cwd).map_err(io_err)? {
-        // An unreadable entry keeps the existing leftover refusal.
         let Ok(entry) = entry else {
             return Ok(false);
         };
@@ -437,7 +395,6 @@ fn reusable(cwd: &Path) -> Result<bool, EmptyDirErr> {
     Ok(true)
 }
 
-/// Recreate a recorded cwd at the same path without clearing any surviving agent files.
 pub fn prepare_reentry(paths: &StatePaths, cwd: &Path) -> Result<(), EmptyDirErr> {
     if !cwd
         .file_name()
