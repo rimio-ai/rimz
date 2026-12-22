@@ -169,6 +169,10 @@ impl ProviderLogin {
         self.home.is_none()
     }
 
+    pub fn stamp(&self) -> Option<LoginName> {
+        (!self.is_default()).then(|| self.name.clone())
+    }
+
     /// The declared home, or `None` when the provider resolves its own.
     pub fn home(&self) -> Option<&Path> {
         self.home.as_ref().map(|home| home.path.as_path())
@@ -187,7 +191,7 @@ impl ProviderLogin {
         workspaces: &[&Path],
         ambient: &BTreeMap<String, String>,
     ) -> Vec<super::LocalSessionObservation> {
-        let login = (!self.is_default()).then(|| self.name.clone());
+        let login = self.stamp();
         let mut observations = adapter.discover_local_sessions(workspaces, &self.env(ambient));
         for observation in &mut observations {
             observation.login.clone_from(&login);
@@ -202,7 +206,7 @@ impl ProviderLogin {
         demand: &[super::session::PaneSessionDemand],
         ambient: &BTreeMap<String, String>,
     ) -> Vec<super::LocalSessionObservation> {
-        let login = (!self.is_default()).then(|| self.name.clone());
+        let login = self.stamp();
         let mut observations = adapter
             .discover_pane_sessions(demand, &self.env(ambient), jiff::Timestamp::now())
             .unwrap_or_default();
@@ -221,7 +225,7 @@ impl ProviderLogin {
     ) -> super::session::LocalSessionLookup {
         let mut found = adapter.locate_session(session_id, &self.env(ambient));
         if let super::session::LocalSessionLookup::Found(observation) = &mut found {
-            observation.login = (!self.is_default()).then(|| self.name.clone());
+            observation.login = self.stamp();
         }
         found
     }
@@ -365,21 +369,14 @@ fn exports_home(
     }
     ProviderLogin::default_for(kind.clone())
         .home_dir(ambient)
-        .is_some_and(|path| same_home_path(&path, home))
+        .is_some_and(|path| super::skills::same_dir(&path, home))
 }
 
 fn exports_path(env_key: &str, home: &Path, ambient: &BTreeMap<String, String>) -> bool {
     ambient
         .get(env_key)
         .filter(|value| !value.is_empty())
-        .is_some_and(|value| same_home_path(Path::new(value), home))
-}
-
-fn same_home_path(left: &Path, right: &Path) -> bool {
-    match (left.canonicalize(), right.canonicalize()) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => normalize_path_lexical(left) == normalize_path_lexical(right),
-    }
+        .is_some_and(|value| super::skills::same_dir(Path::new(value), home))
 }
 
 fn config_home_env_key(kind: &AgentKind) -> Option<&'static str> {
@@ -1270,19 +1267,7 @@ impl RoomLoginSet {
             .iter()
             .filter(|key| key.kind.as_str() == kind)
         {
-            let login = if key.name.is_default() {
-                Some(
-                    self.catalog
-                        .as_ref()
-                        .and_then(|catalog| catalog.select(&key.kind, &key.name).ok())
-                        .unwrap_or_else(|| ProviderLogin::default_for(key.kind.clone())),
-                )
-            } else {
-                self.catalog
-                    .as_ref()
-                    .and_then(|catalog| catalog.select(&key.kind, &key.name).ok())
-            };
-            if let Some(login) = login {
+            if let Some(login) = self.resolve_login(&key.kind, &key.name) {
                 logins.insert(key.clone(), login);
             }
         }
@@ -1373,18 +1358,22 @@ impl RoomLoginSet {
         Self::new(Some(RoomAccounts::default()), None, ambient_env())
     }
 
+    fn resolve_login(&self, kind: &AgentKind, name: &LoginName) -> Option<ProviderLogin> {
+        let selected = self
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.select(kind, name).ok());
+        if name.is_default() {
+            Some(selected.unwrap_or_else(|| ProviderLogin::default_for(kind.clone())))
+        } else {
+            selected
+        }
+    }
+
     pub fn default_login(&self, kind: &str) -> Option<ProviderLogin> {
         let kind = AgentKind::new_unchecked(kind);
         let name = self.selection.as_ref()?.name(&kind).ok()?;
-        if name.is_default() {
-            return Some(
-                self.catalog
-                    .as_ref()
-                    .and_then(|catalog| catalog.select(&kind, &name).ok())
-                    .unwrap_or_else(|| ProviderLogin::default_for(kind)),
-            );
-        }
-        self.catalog.as_ref()?.select(&kind, &name).ok()
+        self.resolve_login(&kind, &name)
     }
 
     pub fn default_key(&self, kind: &str) -> Option<LoginKey> {

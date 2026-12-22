@@ -2030,7 +2030,7 @@ fn check_cell(
         .map_or(workspace.worktree_root.as_path(), |prepared| {
             prepared.cwd.as_path()
         });
-    request.identity.params.login = (!login.is_default()).then(|| login.name().clone());
+    request.identity.params.login = login.stamp();
     // A refusal of a listed skill names the profile and role whose list holds it.
     request
         .identity

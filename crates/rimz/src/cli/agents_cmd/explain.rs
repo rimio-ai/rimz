@@ -129,7 +129,7 @@ fn explain(
             .unwrap_or_else(|| workspace.worktree_root.clone());
         let (action, provider_login, note) =
             rimz::launcher::relaunch::relaunch_action(&agent, None, &machine.accounts, &cwd)?;
-        let login = (!provider_login.is_default()).then(|| provider_login.name().clone());
+        let login = provider_login.stamp();
         (
             rimz::launcher::swap::relaunch_request(&agent, &posture, action, login, None),
             cwd,
@@ -240,7 +240,7 @@ fn explain(
         if args.subagent_profile {
             params.profile_scope = Some(scope);
         }
-        params.login = (!explained.login.is_default()).then(|| explained.login.name().clone());
+        params.login = explained.login.stamp();
         let tuning = cell.tuning.clone();
         let request = ExecRequest::fresh(
             cell,

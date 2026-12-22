@@ -1782,7 +1782,7 @@ impl ResumeCandidate {
         let mut candidate = Self::from_agent_identity(agent, conversation_present());
         match relaunch_login(agent, explicit_login, true, accounts) {
             Ok(login) => {
-                candidate.identity.login = (!login.is_default()).then(|| login.name().clone());
+                candidate.identity.login = login.stamp();
             }
             Err(error) => candidate.login_error = Some(error),
         }
@@ -3944,7 +3944,7 @@ fn plan_cohort_members(
                 let login = relaunch_login(agent, explicit_login, true, accounts)
                     .map_err(CohortResumeErr::Login)?;
                 CohortSeed::Resume(Box::new(AgentState {
-                    login: (!login.is_default()).then(|| login.name().clone()),
+                    login: login.stamp(),
                     ..agent.clone()
                 }))
             }

@@ -241,7 +241,7 @@ pub(in crate::cli) fn restart_resolved(
         }
         other => other.into(),
     })?;
-    let login = (!provider_login.is_default()).then(|| provider_login.name().clone());
+    let login = provider_login.stamp();
     let account_hint = restart.as_ref().and_then(|_| {
         rimz::harness::resume::account_move_hint(
             &provider_login,
