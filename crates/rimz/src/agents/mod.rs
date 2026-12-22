@@ -94,23 +94,24 @@ pub use account::{
     RateLimitCacheEntry, RateLimitsCache, WindowSpan,
 };
 pub use actions::{
-    ActionPlan, CompactContinuation, CompactGuidance, CompactMidTurn, CompactRecipe,
-    CompactRequest, DeliverRequest,
+    ActionPlan, CompactContinuation, CompactMidTurn, CompactRequest, DeliverRequest,
 };
-use actions::{ActionRecipes, DeliverRecipes};
+use actions::{ActionRecipes, CompactGuidance, CompactRecipe, DeliverRecipes};
 use agent_file::SiblingMigrator;
 pub use agent_file::{
     AgentFile, AgentFileInput, AgentFileMaintenance, AgentFileRefusal, publish_agent_file,
 };
+use answer::{AnswerActions, PlanDecision};
 pub use answer::{
-    AnswerActions, AnswerErr, AnswerRequest, AnswerStep, OptionRef, PermissionDecision,
-    PlanDecision, QuestionAnswer, QuestionAnswerErr, QuestionAnswers,
+    AnswerErr, AnswerRequest, AnswerStep, OptionRef, PermissionDecision, QuestionAnswer,
+    QuestionAnswerErr, QuestionAnswers,
 };
 pub use background_script::{
     BACKGROUND_SCRIPT_SHOWN_AFTER, BackgroundScript, BackgroundScriptReport,
 };
 pub use background_shell::{BackgroundShell, BackgroundShellReport};
-pub use capabilities::{ManualSkill, ProjectSkills};
+pub use capabilities::ManualSkill;
+use capabilities::ProjectSkills;
 pub use context::{
     AgentAccount, AgentContext, AgentCost, AgentCurrentUsage, AgentRateLimits, AgentSessionUsage,
     AgentTokenUsage, AgentTurnError, CacheHealth, CostCoverage, FieldPatch, LivePermissionMode,
@@ -127,8 +128,8 @@ pub use credits::{
 pub use definition::{
     AgentDefinition, AgentSpec, CapabilityLevel, CardValue, ConcernCoverage, HookCoverage,
     IntegrationConcern, LocalSessionDiscovery, PermissionMode, PlanCapacitySource,
-    ProviderPanelValue, ResolvedPlanCapacity, SamePaneSessionPolicy, SubAgentValue, Toggle,
-    UserCapability, ValueClass, ValueState, Variant, resolve_plan_capacity, value_state_for_kind,
+    ProviderPanelValue, SamePaneSessionPolicy, SubAgentValue, Toggle, UserCapability, ValueClass,
+    ValueState, Variant, resolve_plan_capacity, value_state_for_kind,
 };
 use definition::{
     AutoApproveSupport, CodeModeSwitch, FastSwitch, LaunchPermissionArgs, LaunchSpec,
@@ -143,9 +144,9 @@ pub use folder_trust::{
     folder_trust_rows, grant_folder_trust,
 };
 pub use headless::HeadlessVerdict;
+use hook_types::HookRouting;
 pub use hook_types::{
-    HookOutput, HookReply, HookRouting, NativeAnswerContext, PROVIDER_PERMISSION_ASK_EVENT,
-    PROVIDER_REST_EVENT,
+    HookOutput, HookReply, NativeAnswerContext, PROVIDER_PERMISSION_ASK_EVENT, PROVIDER_REST_EVENT,
 };
 use identity::{RootIdentity, SubagentIdentity, resolve_root_identity, resolve_subagent_identity};
 use lifecycle::LifecycleState;
@@ -164,20 +165,17 @@ pub use login::{
     ProviderLogin, RoomAccounts, RoomLoginErr, RoomLoginSet, ambient_env, provider_home_logins,
     resolve_room_accounts, room_account, room_accounts, session_login, session_login_env,
 };
-pub use managed_source::{
-    CustomizationBudget, ManagedIntegration, ShippedMcpServer, ShippedMcpState,
-};
-pub use model_catalog::{
-    DisplayTierSource, EffortAuthority, ModelCatalog, ModelEffort, ModelEntry,
-};
+pub use managed_source::ShippedMcpState;
+use managed_source::{CustomizationBudget, ManagedIntegration, ShippedMcpServer};
+pub use model_catalog::{DisplayTierSource, EffortAuthority, ModelCatalog, ModelEntry};
 pub use observation::{
     AgentLifecycleObservation, AgentUsageSummary, AnsweredQuestion, AskQueueEdit, Automation,
     LaunchParams, LaunchRecord, LaunchedBy, MiddlewareFieldChange, MiddlewareStamp,
-    MiddlewareValue, QueuedQuestion, ReplayHarness, ReportTo, SessionOrigin, SpawnedSubagent,
-    SubagentCorrelation, SubagentCorrelationInput, SubagentSpawnInput, TierPass, TierSkip,
-    TierSkipReason, TierStamp, TierUnbuildable, WorkflowTier,
+    MiddlewareValue, QueuedQuestion, ReportTo, SessionOrigin, SpawnedSubagent, SubagentCorrelation,
+    SubagentCorrelationInput, SubagentSpawnInput, TierSkip, TierSkipReason, TierStamp,
+    TierUnbuildable, WorkflowTier,
 };
-pub use open_ask::{AskRoute, OpenAskDetail, OpenAskReadErr, read_open_ask};
+pub use open_ask::{AskRoute, OpenAskDetail, read_open_ask};
 pub use park::{ModelHold, ParkDemotion};
 use payload::{CONTROL_TAG_PREFIXES, optional_payload_string, stop_payload_errored};
 pub use payload::{RimzBlock, SanitizedPrompt, peel_rimz_blocks};
@@ -189,20 +187,20 @@ pub use registry::{
     AutoCompactEnforcer, Runtime, SoftCompactSkip, UnknownHarnessErr, all_definitions,
     auto_compact_enforcer, compact_command, compact_reminder, definition_by_kind, find_definition,
     find_runtime, known_kinds, plan_compact, plan_deliver, reminder_skip, resolve_harness,
-    resolve_optional_harness, runtime_names, soft_compact_skip, spec_by_kind,
+    resolve_optional_harness, runtime_names, spec_by_kind,
 };
 pub(crate) use registry::{
     ResumeProbe, resumed_session_id_for_root, resumed_session_id_from_cmdline,
     usage_limit_fallback_grace,
 };
 pub use spending::{HeadlineSpec, SpendTally, SpendWindow, SpendWindowMode};
-pub(crate) use state::usable_description;
+pub(crate) use state::{ATTENTION_AGE_CEILING_SECS, usable_description};
 pub use state::{
-    ATTENTION_AGE_CEILING_SECS, AgentCardRef, AgentState, AgentStatus, AskDelivery, BudgetPark,
-    BudgetScope, BudgetWindow, COMPACTING_WINDOW_SECS, ContextSeverity, DelegatedWait,
-    DelegatedWaitStart, IdleStop, KeptVerdict, OpenAsk, PendingIdleStop, PendingWait,
-    PendingWaitClass, PendingWaitTarget, PendingWaitTrigger, QueuedAsk, TurnCompletion,
-    is_turn_dead, settled_outcome, single_line_description,
+    AgentCardRef, AgentState, AgentStatus, AskDelivery, BudgetPark, BudgetScope, BudgetWindow,
+    COMPACTING_WINDOW_SECS, ContextSeverity, DelegatedWait, DelegatedWaitStart, IdleStop,
+    KeptVerdict, OpenAsk, PendingIdleStop, PendingWait, PendingWaitClass, PendingWaitTarget,
+    PendingWaitTrigger, QueuedAsk, TurnCompletion, is_turn_dead, settled_outcome,
+    single_line_description,
 };
 pub use support_levels::{
     AdapterSupport, AreaProgress, MissingElement, MissingOutcome, ProgressByArea, SupportLevel,
