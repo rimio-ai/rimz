@@ -1725,7 +1725,7 @@ pub(super) fn check_loop_launch(
     if launch.cohort.continue_cohort || launch.resume.is_some() {
         if let (Some(harness), Some(model)) = (overrides.harness, overrides.preset.model.as_deref())
         {
-            rimz::config::HarnessRefusal::check_model(harness, model)?;
+            rimz::config::HarnessRefusal::check_model(harness, model, machine_config.models())?;
         }
         overrides.harness = None;
         overrides.tier = None;

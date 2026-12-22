@@ -1273,9 +1273,14 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
             && unsupported.contains("model"),
         "unsupported parent kind must refuse: {unsupported}"
     );
-    let flag_inherit = check_flags(None, Some("inherit"), None)
-        .expect_err("--model inherit must refuse")
-        .to_string();
+    let flag_inherit = check_flags(
+        None,
+        Some("inherit"),
+        None,
+        &crate::config::models::ModelsConfig::default(),
+    )
+    .expect_err("--model inherit must refuse")
+    .to_string();
     assert!(
         flag_inherit.contains("not a launch model"),
         "{flag_inherit}"
@@ -2070,12 +2075,13 @@ fn check_bare_harness_refuses_pin_and_missing_model_and_accepts_model_or_tier() 
     let codex = rt("codex");
     let droid = rt("droid");
 
+    let models = crate::config::models::ModelsConfig::default();
     let agent_target = || HarnessTarget {
         kind: HarnessTargetKind::AgentProfile,
         name: "brainstormer",
         runtime_kind: "claude",
         file_backed: true,
-        model: HarnessTargetModel::from_configured(Some("opus"), None),
+        model: HarnessTargetModel::from_configured(Some("opus"), None, &models),
     };
     assert_eq!(
         HarnessRefusal::check_bare_harness(codex, None, None, Some(agent_target())),
@@ -2109,7 +2115,11 @@ fn check_bare_harness_refuses_pin_and_missing_model_and_accepts_model_or_tier() 
                 name: "pi-worker",
                 runtime_kind: "pi",
                 file_backed: true,
-                model: HarnessTargetModel::from_configured(Some("opus"), Some(ModelTier::Senior)),
+                model: HarnessTargetModel::from_configured(
+                    Some("opus"),
+                    Some(ModelTier::Senior),
+                    &models,
+                ),
             }),
         ),
         Err(HarnessRefusal::NeedsModel {
@@ -2122,11 +2132,11 @@ fn check_bare_harness_refuses_pin_and_missing_model_and_accepts_model_or_tier() 
         })
     );
     assert_eq!(
-        HarnessTargetModel::from_configured(Some(INHERIT_MODEL), Some(ModelTier::Senior)),
+        HarnessTargetModel::from_configured(Some(INHERIT_MODEL), Some(ModelTier::Senior), &models),
         HarnessTargetModel::Inherit
     );
     assert_eq!(
-        HarnessTargetModel::from_configured(Some("   "), None),
+        HarnessTargetModel::from_configured(Some("   "), None, &models),
         HarnessTargetModel::ProviderDefault
     );
     assert_eq!(

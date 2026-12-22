@@ -327,6 +327,7 @@ pub struct ResolvedProfile {
     pub tools: Option<crate::agents::ToolSet>,
     pub allowed_tools: Option<Vec<crate::config::ToolRule>>,
     tier_passes: Vec<crate::config::tiers::TierWalkPass>,
+    models: crate::config::models::ModelsConfig,
 }
 
 impl ResolvedProfile {
@@ -362,6 +363,7 @@ impl ResolvedProfile {
             allowed_tools: None,
             isolation_default: None,
             tier_passes: Vec::new(),
+            models: crate::config::models::ModelsConfig::default(),
         }
     }
 
@@ -491,9 +493,10 @@ impl ResolvedProfile {
         if !self.kind_defaults || self.launch.effort.is_some() {
             return;
         }
-        self.launch.effort =
-            crate::agents::default_effort(&self.kind, self.launch.model.as_deref())
-                .map(str::to_owned);
+        self.launch.effort = self
+            .models
+            .effort_default(&self.kind, self.launch.model.as_deref())
+            .map(str::to_owned);
         self.sources.effort = self.launch.effort.as_ref().map(|_| TuningSource::BuiltIn);
     }
 
@@ -1239,6 +1242,7 @@ pub(crate) fn resolve_spec_in_scope(
         selection.harness_flag(),
         selection.model_flag(),
         selection.tier_flag(),
+        selection.tiers().models(),
     )
     .map_err(|error| match error {
         crate::config::engine::EngineErr::Harness(refusal) => LayoutErr::Harness(Box::new(refusal)),
@@ -2069,6 +2073,7 @@ struct LaunchChain<'a> {
     variant: Option<&'static crate::agents::Variant>,
     original_kind: String,
     engine: Option<EngineSelection>,
+    models: crate::config::models::ModelsConfig,
 }
 
 impl LaunchChain<'_> {
@@ -2568,6 +2573,10 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
     if chain.original_kind.is_empty() {
         chain.original_kind = chain.kind.clone();
     }
+    chain.models = def
+        .map_or_else(|| req.selection.tiers(), |def| def.tiers())
+        .models()
+        .clone();
     dedup_first(&mut chain.names);
     Ok(chain)
 }
@@ -2591,6 +2600,7 @@ fn resolve_chain(
 ) -> Result<ResolvedProfile> {
     let mut resolved = ResolvedProfile::bare(&chain.kind);
     resolved.variant = chain.variant;
+    resolved.models = chain.models;
     for layer in &chain.layers {
         fill_layer(
             &mut resolved,
@@ -3087,10 +3097,15 @@ fn profile_preset(resolved: &ResolvedProfile) -> crate::agents::LaunchPreset {
         fast: resolved.fast.and_then(crate::agents::Toggle::enabled),
         ..Default::default()
     };
-    let (mut preset, _) = launch.normalize_preset(preset);
+    let (mut preset, _) = launch.normalize_preset(&resolved.kind, preset, &resolved.models);
     if resolved.sources.should_clamp_effort() {
         let model = preset.model.clone();
-        launch.clamp_effort_to_range(&mut preset, model.as_deref());
+        launch.clamp_effort_to_range(
+            &resolved.kind,
+            &mut preset,
+            model.as_deref(),
+            &resolved.models,
+        );
     }
     preset
 }

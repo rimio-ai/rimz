@@ -305,7 +305,7 @@ fn resolve_routed(
             passthrough: &overrides.passthrough,
             budget,
             max_turns,
-            machine_config: Some(machine_config),
+            models: machine_config.models(),
         },
     )?;
     if let Some(login) = &overrides.login {

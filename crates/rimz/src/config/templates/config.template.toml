@@ -41,15 +41,15 @@
 # junior = ["sol", "sonnet"]
 # intern = ["luna", "haiku"]
 
-# Show models under a tier without adding them to tier routing.
-# A model in a [tiers] routing row keeps its routing tier.
-## [tiers.display]
-## argon = "principal"
-## "deepseek-v4.1-flash" = "junior"
-
-# Pin a model alias on fresh launches instead of following its family.
+# Declare a new model or adjust a built-in (fields: id, tier, effort, max-effort).
+# Omit fields on a built-in to keep RimZ's defaults; set `effort = false` for no effort.
+## [models.antigravity]
+## xenon = { id = "gemini-xenon", effort = "high" }
+## argon = { tier = "principal" }
 ## [models.codex]
-## sol = "gpt-6.1-sol"
+## sol = { id = "gpt-6.1-sol" }
+## [models.opencode]
+## "deepseek-v4.1-flash" = { tier = "junior" }
 
 [accounts]
 [accounts.budget]

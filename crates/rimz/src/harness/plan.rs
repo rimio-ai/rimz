@@ -56,7 +56,7 @@ pub struct LaunchAvailability {
     auto_redeem: crate::config::AutoRedeemConfig,
     login_status: BTreeMap<crate::ids::LoginKey, LoginStatusEntry>,
     daily_caps: BTreeMap<crate::ids::LoginKey, TierSkipReason>,
-    model_pins: BTreeMap<AgentKind, BTreeMap<String, String>>,
+    models: crate::config::models::ModelsConfig,
     now: jiff::Timestamp,
 }
 
@@ -194,7 +194,7 @@ impl LaunchAvailability {
             auto_redeem: config.harness.auto_redeem.clone(),
             login_status,
             daily_caps,
-            model_pins: config.models.clone(),
+            models: config.models().clone(),
             now,
         }
     }
@@ -214,11 +214,11 @@ impl LaunchAvailability {
             return Some(TierSkipReason::LoggedOut);
         }
         let resolved_model = model.map(|model| {
-            self.model_pins
-                .get(key.kind.as_str())
-                .and_then(|pins| pins.get(model))
-                .map_or(model, String::as_str)
+            self.models
+                .resolve_id(key.kind.as_str(), model)
+                .unwrap_or(Cow::Borrowed(model))
         });
+        let resolved_model = resolved_model.as_deref();
         if let Some(facts) = self.spend.get(key)
             && facts.step(&self.auto_redeem, resolved_model, self.now) == SpendStep::Spent
             && let Some(capacity) = &facts.capacity
@@ -535,8 +535,7 @@ pub struct LaunchFinalizeOptions<'a> {
     pub passthrough: &'a [String],
     pub budget: Option<BudgetSpec>,
     pub max_turns: Option<u32>,
-    /// The machine config whose model pins pick the model effort settles for.
-    pub machine_config: Option<&'a crate::config::MachineConfig>,
+    pub models: &'a crate::config::models::ModelsConfig,
 }
 
 #[derive(Clone, Debug)]
@@ -2288,7 +2287,11 @@ fn validate_launch_preset(
     })?;
     let rimz_enforced = crate::agents::auto_compact_enforcer(adapter)
         == Some(crate::agents::AutoCompactEnforcer::Rimz);
-    let (preset, skipped) = adapter.spec().launch.normalize_preset(preset.clone());
+    let (preset, skipped) = adapter.spec().launch.normalize_preset(
+        adapter.spec().kind,
+        preset.clone(),
+        &crate::config::models::ModelsConfig::default(),
+    );
     adapter
         .spec()
         .render_preset(&preset)
@@ -2484,6 +2487,7 @@ pub(crate) fn finalize_agent_cell(
             options.preset,
             &overridden,
             cell.launch.model.as_deref(),
+            options.models,
         )?;
     }
     drop_lone_built_in_base(cell);
@@ -2494,24 +2498,18 @@ pub(crate) fn finalize_agent_cell(
     }
     let profile = cell_label(cell, options.smart_compact.and_then(|policy| policy.team));
     let fresh_harness = (!is_resume).then_some(options.harness).flatten();
+    let models = options.models;
     if let Some(adapter) = adapter {
-        let model = cell.launch.model.as_deref().map(|model| {
-            options
-                .machine_config
-                .and_then(|config| config.model_alias(&cell.kind, model))
-                .unwrap_or(model)
-                .to_owned()
-        });
+        let model = cell.launch.model.clone();
         if matches!(cell.tuning.effort, Some(TuningSource::BuiltIn)) {
-            let effort = match (cell.launch.model.as_deref(), model.as_deref()) {
-                (Some(name), Some(pinned)) => {
-                    crate::agents::pinned_default_effort(&cell.kind, name, pinned)
-                }
-                _ => crate::agents::default_effort(&cell.kind, None),
-            };
-            cell.launch.effort = effort.map(str::to_owned);
+            cell.launch.effort = models
+                .effort_default(&cell.kind, model.as_deref())
+                .map(str::to_owned);
+            if cell.launch.effort.is_none() {
+                cell.tuning.effort = None;
+            }
         }
-        for field in normalize_cell_preset(cell, adapter, model.as_deref()) {
+        for field in normalize_cell_preset(cell, adapter, model.as_deref(), models) {
             warnings.push(LaunchFinalizeWarning::SkippedField {
                 profile: profile.clone(),
                 agent: adapter.spec().kind,
@@ -2521,7 +2519,7 @@ pub(crate) fn finalize_agent_cell(
         if rendered_effort || overridden.contains(&crate::agents::PresetField::Effort) {
             settle_effort_arg(cell, adapter)?;
         }
-        reconcile_preset_args(cell, adapter, &overridden, fresh_harness, warnings)?;
+        reconcile_preset_args(cell, adapter, &overridden, fresh_harness, models, warnings)?;
     }
     warnings.extend(LaunchFinalizeWarning::take_cell_notices(cell, &profile));
     if let Some(adapter) = adapter
@@ -2529,7 +2527,7 @@ pub(crate) fn finalize_agent_cell(
         && let Some(default) = adapter.default_launch_model(&crate::agents::ambient_env())
     {
         if let Some(harness) = fresh_harness {
-            crate::config::HarnessRefusal::check_model(harness, &default)?;
+            crate::config::HarnessRefusal::check_model(harness, &default, models)?;
         }
         cell.args.extend(
             adapter
@@ -2605,8 +2603,10 @@ pub(super) fn normalize_cell_preset(
     cell: &mut AgentCell,
     adapter: &crate::agents::AgentDefinition,
     model: Option<&str>,
+    models: &crate::config::models::ModelsConfig,
 ) -> Vec<crate::agents::definition::SkippedPresetField> {
     let launch = adapter.spec().launch;
+    let kind = adapter.spec().kind;
     let rimz_enforced = crate::agents::auto_compact_enforcer(adapter)
         == Some(crate::agents::AutoCompactEnforcer::Rimz);
     let enforced_auto_compact = rimz_enforced.then(|| cell.auto_compact.take()).flatten();
@@ -2617,11 +2617,11 @@ pub(super) fn normalize_cell_preset(
         fast: cell.launch.fast,
         ..Default::default()
     };
-    let refused = launch.drop_refused_effort(&mut preset, model);
-    let (mut preset, normalized) = launch.normalize_preset(preset);
+    let refused = launch.drop_refused_effort(kind, &mut preset, model, models);
+    let (mut preset, normalized) = launch.normalize_preset(kind, preset, models);
     let mut skipped: Vec<_> = refused.into_iter().chain(normalized).collect();
     if cell.tuning.should_clamp_effort()
-        && let Some(clamped) = launch.clamp_effort_to_range(&mut preset, model)
+        && let Some(clamped) = launch.clamp_effort_to_range(kind, &mut preset, model, models)
     {
         skipped.push(clamped);
     }
@@ -2698,6 +2698,7 @@ pub(super) fn apply_preset_args(
     preset: &crate::agents::LaunchPreset,
     replaced: &[crate::agents::PresetField],
     model: Option<&str>,
+    models: &crate::config::models::ModelsConfig,
 ) -> std::result::Result<(), LaunchFinalizeError> {
     let requested = preset.model.clone();
     let model = requested.clone().or(model.map(str::to_owned));
@@ -2706,8 +2707,9 @@ pub(super) fn apply_preset_args(
         ..preset.clone()
     };
     let launch = adapter.spec().launch;
-    launch.drop_refused_effort(&mut preset, model.as_deref());
-    let (mut preset, _) = launch.normalize_preset(preset);
+    let kind = adapter.spec().kind;
+    launch.drop_refused_effort(kind, &mut preset, model.as_deref(), models);
+    let (mut preset, _) = launch.normalize_preset(kind, preset, models);
     preset.model = requested;
     let rendered = adapter
         .spec()
@@ -2737,6 +2739,7 @@ fn reconcile_preset_args(
     adapter: &crate::agents::AgentDefinition,
     overridden: &[crate::agents::PresetField],
     fresh_harness: Option<crate::agents::Runtime>,
+    models: &crate::config::models::ModelsConfig,
     warnings: &mut Vec<LaunchFinalizeWarning>,
 ) -> std::result::Result<(), LaunchFinalizeError> {
     use crate::agents::PresetField;
@@ -2763,7 +2766,7 @@ fn reconcile_preset_args(
                 && let Some(winner) = occurrences.last()
             {
                 if let Some(harness) = fresh_harness {
-                    crate::config::HarnessRefusal::check_model(harness, &winner.value)?;
+                    crate::config::HarnessRefusal::check_model(harness, &winner.value, models)?;
                 }
                 for occurrence in &occurrences[..occurrences.len() - 1] {
                     if occurrence.value != winner.value {

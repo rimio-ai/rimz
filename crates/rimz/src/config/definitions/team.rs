@@ -978,7 +978,12 @@ impl SeatLoader<'_> {
                 .as_ref()
                 .map_or(&definition.frontmatter, |source| source.frontmatter()),
         );
-        let kind = engine::seat_kind(&original.agent, fm.model.as_deref(), role.model.is_some());
+        let kind = engine::seat_kind(
+            &original.agent,
+            fm.model.as_deref(),
+            role.model.is_some(),
+            self.scope.context.shared.tiers.models(),
+        );
         fm.harness = if role.tier.is_some() && !agents::runs_other_providers_models(kind) {
             None
         } else if role.model.is_some() {

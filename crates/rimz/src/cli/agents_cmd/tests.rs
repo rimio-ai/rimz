@@ -2856,7 +2856,7 @@ mod launch_options {
                 passthrough: &[],
                 budget: None,
                 max_turns: None,
-                machine_config: None,
+                models: &Default::default(),
             },
         )
         .expect("layout can finalize");

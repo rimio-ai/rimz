@@ -698,7 +698,7 @@ pub fn restart_posture(
         scope,
     )?;
     let teams = launch.teams_for_agent(agent, peers);
-    let posture = member_posture(agent, profiles, fallback, teams);
+    let posture = member_posture(agent, profiles, fallback, teams, &machine_config.tiers);
     let warning = match &posture.degraded {
         Some(reason @ PostureDegrade::KindChanged { .. }) => {
             return Err(SwapErr::Refused(format!(
@@ -721,6 +721,7 @@ pub fn member_posture(
     profiles: &crate::config::ProfilesConfig,
     fallback: Option<&crate::config::ProfilesConfig>,
     teams: &crate::config::TeamsConfig,
+    tiers: &crate::config::tiers::TierConfig,
 ) -> ResumePosture {
     crate::harness::resume::resolve_member_posture(
         crate::harness::resume::PostureRequest {
@@ -737,6 +738,7 @@ pub fn member_posture(
         teams,
         agent.team.as_deref(),
         agent.role.as_deref(),
+        &crate::config::Selection::new(tiers),
     )
 }
 

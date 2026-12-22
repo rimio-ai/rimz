@@ -130,16 +130,8 @@ fn antigravity_effort_settles_for_the_final_model() {
              {level}"
         )
     };
-    let pins = crate::config::MachineConfig {
-        models: std::collections::BTreeMap::from([(
-            AgentKind::new_unchecked("antigravity"),
-            std::collections::BTreeMap::from([(
-                "hydrogen".to_owned(),
-                "gemini-4-carbon".to_owned(),
-            )]),
-        )]),
-        ..Default::default()
-    };
+    let pins: crate::config::MachineConfig =
+        toml::from_str("[models.antigravity]\nhydrogen = { id = \"gemini-4-carbon\" }\n").unwrap();
     let cases = [
         // A profile's max over hydrogen, launched with `--model carbon`.
         ("hydrogen", "max", false, Some("carbon"), None, Some("high")),
@@ -183,7 +175,8 @@ fn antigravity_effort_settles_for_the_final_model() {
                 passthrough: &[],
                 budget: None,
                 max_turns: None,
-                machine_config,
+                models: machine_config
+                    .map_or(&Default::default(), crate::config::MachineConfig::models),
             },
         )
         .unwrap();
@@ -257,7 +250,7 @@ fn antigravity_orchestrator_launches_without_effort() {
                 passthrough: &[],
                 budget: None,
                 max_turns: None,
-                machine_config: None,
+                models: &Default::default(),
             },
         )
         .unwrap();
@@ -328,7 +321,7 @@ fn antigravity_orchestrator_profile_effort_follows_a_model_override() {
                 passthrough: &[],
                 budget: None,
                 max_turns: None,
-                machine_config: None,
+                models: &Default::default(),
             },
         )
         .expect("finalize launch");
@@ -349,22 +342,16 @@ fn antigravity_orchestrator_profile_effort_follows_a_model_override() {
 
 #[test]
 fn a_pin_keeps_a_cataloged_names_built_in_effort_unless_its_id_is_listed() {
-    let config = crate::config::MachineConfig {
-        models: std::collections::BTreeMap::from([(
-            AgentKind::new_unchecked("claude"),
-            std::collections::BTreeMap::from([
-                ("fable".to_owned(), "claude-fable-5-2".to_owned()),
-                ("opus".to_owned(), "fable".to_owned()),
-            ]),
-        )]),
-        ..Default::default()
-    };
+    let fable_pinned: crate::config::MachineConfig =
+        toml::from_str("[models.claude]\nfable = { id = \"claude-fable-5-2\" }\n").unwrap();
+    let opus_pinned: crate::config::MachineConfig =
+        toml::from_str("[models.claude]\nopus = { id = \"fable\" }\n").unwrap();
     // fable's built-in high survives a pin to an unlisted id; opus pinned to the listed fable
     // takes fable's high over the kind-wide xhigh.
     for (model, built_in, pinned, settled) in [
         ("fable", "high", None, "high"),
-        ("fable", "high", Some(&config), "high"),
-        ("opus", "xhigh", Some(&config), "high"),
+        ("fable", "high", Some(&fable_pinned), "high"),
+        ("opus", "xhigh", Some(&opus_pinned), "high"),
     ] {
         let mut layout = LayoutSpec::single(preset_cell(
             "claude",
@@ -386,7 +373,7 @@ fn a_pin_keeps_a_cataloged_names_built_in_effort_unless_its_id_is_listed() {
                 passthrough: &[],
                 budget: None,
                 max_turns: None,
-                machine_config: pinned,
+                models: pinned.map_or(&Default::default(), crate::config::MachineConfig::models),
             },
         )
         .unwrap();
@@ -703,7 +690,7 @@ fn permission_mode_remap_warns_and_deepseek_child_cap_avoids_false_clamp() {
                 passthrough: &[],
                 budget: None,
                 max_turns: None,
-                machine_config: None,
+                models: &Default::default(),
             },
         )
         .expect("finalize");
@@ -1573,13 +1560,11 @@ fn launch_availability_matches_aliases_to_model_sub_caps() {
         ("codex", "astra", "gpt 6 astra", None),
         ("codex", "astra", "gpt 6.1 astra", Some("gpt-6.1-astra")),
     ] {
-        let mut config = MachineConfig::default();
-        if let Some(pin) = pin {
-            config.models.insert(
-                AgentKind::new_unchecked(kind),
-                [(alias.to_owned(), pin.to_owned())].into(),
-            );
-        }
+        let config = if let Some(pin) = pin {
+            toml::from_str(&format!("[models.{kind}]\n{alias} = {{ id = {pin:?} }}\n")).unwrap()
+        } else {
+            MachineConfig::default()
+        };
         crate::disk::atomic::write_temp_then_rename_cache(
             &crate::agents::account::RateLimitsCache::shared_path(&runtime),
             &crate::agents::account::RateLimitsCache {
@@ -2629,7 +2614,7 @@ fn finalize<'a>(
             passthrough,
             budget: None,
             max_turns: None,
-            machine_config: None,
+            models: &Default::default(),
         },
     )
 }
@@ -2743,7 +2728,7 @@ fn finalized_smart_compact_warnings(
             passthrough: &[],
             budget: None,
             max_turns: None,
-            machine_config: None,
+            models: &Default::default(),
         },
     )
     .unwrap()
@@ -2858,7 +2843,7 @@ fn finalized_smart_compact_warns_only_for_explicit_skipping_seats() {
                 passthrough: &[],
                 budget: None,
                 max_turns: None,
-                machine_config: None,
+                models: &Default::default(),
             },
         )
         .unwrap()
@@ -4178,7 +4163,7 @@ fn cli_prompt_replaces_profile_path_and_requires_replacement_support() {
             passthrough: &[],
             budget: None,
             max_turns: None,
-            machine_config: None,
+            models: &Default::default(),
         },
     )
     .expect("finalize");
@@ -4213,7 +4198,7 @@ fn cli_prompt_replaces_profile_path_and_requires_replacement_support() {
             passthrough: &[],
             budget: None,
             max_turns: None,
-            machine_config: None,
+            models: &Default::default(),
         },
     )
     .expect_err("droid cannot replace prompts");
@@ -4481,7 +4466,7 @@ fn resolved_launch_finalizes_profile_cli_and_passthrough_precedence() {
             passthrough: &passthrough,
             budget: Some("2/day".parse().expect("budget")),
             max_turns: None,
-            machine_config: None,
+            models: &Default::default(),
         },
     )
     .expect("finalize launch");
@@ -4552,7 +4537,7 @@ fn fresh_permission_modes_default_and_map_at_finalization() {
                 passthrough: &[],
                 budget: None,
                 max_turns: None,
-                machine_config: None,
+                models: &Default::default(),
             },
         )
         .unwrap();
@@ -4597,7 +4582,7 @@ fn raw_permission_flags_in_passthrough_keep_the_mode_unknown() {
                     passthrough: &raw,
                     budget: None,
                     max_turns: None,
-                    machine_config: None,
+                    models: &Default::default(),
                 },
             )
             .unwrap();
@@ -4640,7 +4625,7 @@ fn resolved_launch_retains_profile_mode_and_wires_turn_limits() {
             passthrough: &[],
             budget: None,
             max_turns: None,
-            machine_config: None,
+            models: &Default::default(),
         },
     )
     .expect("finalize launch");
@@ -4671,7 +4656,7 @@ fn resolved_launch_retains_profile_mode_and_wires_turn_limits() {
             passthrough: &[],
             budget: None,
             max_turns: Some(3),
-            machine_config: None,
+            models: &Default::default(),
         },
     )
     .expect("finalize supervised launch");
@@ -4702,7 +4687,7 @@ fn resolved_launch_retains_profile_mode_and_wires_turn_limits() {
                 passthrough: &[],
                 budget: None,
                 max_turns: Some(3),
-                machine_config: None,
+                models: &Default::default(),
             },
         )
         .expect_err(&format!("{kind} should reject max turns"));
@@ -4750,7 +4735,7 @@ fn explicit_permission_mode_replaces_profile_and_virtual_modes() {
                     passthrough: &[],
                     budget: None,
                     max_turns: None,
-                    machine_config: None,
+                    models: &Default::default(),
                 },
             )
             .expect("finalize profile");
@@ -4797,7 +4782,7 @@ fn explicit_permission_mode_replaces_profile_and_virtual_modes() {
             passthrough: &[],
             budget: None,
             max_turns: None,
-            machine_config: None,
+            models: &Default::default(),
         },
     )
     .expect("finalize virtual cell");
@@ -4870,7 +4855,7 @@ fn launch_options_apply_without_overwriting_spec_identity() {
             passthrough: &["--debug".to_owned()],
             budget: None,
             max_turns: None,
-            machine_config: None,
+            models: &Default::default(),
         },
     )
     .expect("finalize launch");
@@ -5355,7 +5340,7 @@ fn supervised_turn_limit_renders_supported_adapter_and_fails_fast() {
             passthrough: &[],
             budget: None,
             max_turns: Some(3),
-            machine_config: None,
+            models: &Default::default(),
         },
     )
     .expect("claude supports max turns");
@@ -5386,7 +5371,7 @@ fn supervised_turn_limit_renders_supported_adapter_and_fails_fast() {
             passthrough: &[],
             budget: None,
             max_turns: Some(3),
-            machine_config: None,
+            models: &Default::default(),
         },
     )
     .expect_err("codex rejects max turns");
@@ -5435,7 +5420,7 @@ fn finalization_handles_mixed_cells_without_leaking_state() {
             passthrough: &["--debug".to_owned()],
             budget: Some("2/day".parse().expect("budget")),
             max_turns: None,
-            machine_config: None,
+            models: &Default::default(),
         },
     )
     .expect("finalize mixed layout");
@@ -5880,7 +5865,7 @@ fn matched_resume_isolation_overrides_without_stamping_one_shot_values() {
                 passthrough: &[],
                 budget: None,
                 max_turns: None,
-                machine_config: None,
+                models: &Default::default(),
             },
         )
         .unwrap();
@@ -7199,7 +7184,7 @@ fn harness_pin_refuses_incompatible_model_on_solo_team_role_and_raw_passthrough(
             passthrough: &passthrough,
             budget: None,
             max_turns: None,
-            machine_config: Some(&machine),
+            models: machine.models(),
         },
     )
     .expect_err("raw passthrough `--model opus` under `--harness codex` must refuse")
@@ -7245,7 +7230,7 @@ fn harness_pin_refuses_incompatible_adapter_default_model() {
             passthrough: &[],
             budget: None,
             max_turns: None,
-            machine_config: Some(&machine),
+            models: machine.models(),
         },
     )
     .expect_err("pinned finalize must refuse incompatible CODEX_HOME default model `opus`")
@@ -7277,7 +7262,7 @@ fn harness_pin_refuses_incompatible_adapter_default_model() {
             passthrough: &[],
             budget: None,
             max_turns: None,
-            machine_config: Some(&machine),
+            models: machine.models(),
         },
     )
     .expect("unpinned codex launch should keep adapter default model");
@@ -7739,7 +7724,7 @@ fn profile_inherited_effort_clamps_on_model_and_tier_switch() {
                 passthrough: &[],
                 budget: None,
                 max_turns: None,
-                machine_config: None,
+                models: &Default::default(),
             },
         )
         .unwrap();
@@ -7869,7 +7854,7 @@ fn restated_own_model_or_tier_does_not_clamp_profile_effort() {
                 passthrough: &[],
                 budget: None,
                 max_turns: None,
-                machine_config: None,
+                models: &Default::default(),
             },
         )
         .unwrap();
@@ -7968,6 +7953,7 @@ fn tuning_sources_track_model_and_mode_layers() {
     );
     let commands = crate::config::CommandsConfig::default();
     let empty_preset = crate::agents::LaunchPreset::default();
+    let models = crate::config::models::ModelsConfig::default();
     let plain_opts = |permission_mode, preset| LaunchFinalizeOptions {
         smart_compact: None,
         harness: None,
@@ -7977,7 +7963,7 @@ fn tuning_sources_track_model_and_mode_layers() {
         passthrough: &[],
         budget: None,
         max_turns: None,
-        machine_config: None,
+        models: &models,
     };
 
     let mut resolved = super::resolve_launch(
@@ -8132,7 +8118,7 @@ fn repo_profile_tuning_sources_use_public_name_across_model_mode_and_effort() {
                 passthrough: &[],
                 budget: None,
                 max_turns: None,
-                machine_config: Some(&machine),
+                models: machine.models(),
             },
         )
         .unwrap();
@@ -8925,4 +8911,218 @@ fn launch_identity_requests_uses_preallocated_seat_id_and_mints_when_absent() {
     .expect("refill identity requests");
     assert_eq!(refill_requests.len(), 1);
     assert_eq!(refill_requests[0].agent_id.as_str(), "prealloc-refill-1");
+}
+
+#[test]
+fn model_entry_effort_default_cap_and_no_effort_apply_across_providers() {
+    let config: crate::config::MachineConfig = toml::from_str(
+        r#"
+[models.claude]
+opus = { max-effort = "high" }
+nova = { id = "claude-nova-6", effort = "medium", max-effort = "high" }
+
+[models.codex]
+sol = { max-effort = "medium" }
+
+[models.antigravity]
+xenon = { id = "gemini-xenon", effort = "high", max-effort = "high" }
+silent-xenon = { id = "gemini-silent-xenon", effort = false }
+argon = { effort = false }
+
+[models.opencode]
+"deepseek-v4.1-flash" = { effort = "medium", max-effort = "high" }
+"#,
+    )
+    .unwrap();
+
+    for (kind, model, requested, expected) in [
+        ("claude", "opus", "max", Some("high")),
+        ("claude", "nova", "max", Some("high")),
+        ("codex", "sol", "max", Some("medium")),
+        ("antigravity", "xenon", "max", Some("high")),
+        ("antigravity", "argon", "high", None),
+        ("antigravity", "gemini-silent-xenon", "high", None),
+        ("opencode", "deepseek-v4.1-flash", "max", Some("high")),
+    ] {
+        let mut layout = LayoutSpec::single(preset_cell(kind, &[], Some(model), None));
+        let warnings = finalize_launch_layout(
+            &mut layout,
+            LaunchFinalizeOptions {
+                smart_compact: None,
+                harness: None,
+                permission_mode: None,
+                isolation: None,
+                preset: &crate::agents::LaunchPreset {
+                    model: Some(model.to_owned()),
+                    effort: Some(requested.to_owned()),
+                    ..Default::default()
+                },
+                passthrough: &[],
+                budget: None,
+                max_turns: None,
+                models: config.models(),
+            },
+        )
+        .unwrap();
+        let cell = layout.agent_cells().next().unwrap();
+        assert_eq!(
+            cell.launch.effort.as_deref(),
+            expected,
+            "{kind} {model} requested={requested}"
+        );
+        if let Some(level) = expected {
+            assert!(
+                warnings.iter().any(|warning| matches!(
+                    warning,
+                    LaunchFinalizeWarning::SkippedField {
+                        field: crate::agents::definition::SkippedPresetField::EffortLowered {
+                            level: lowered,
+                            ..
+                        },
+                        ..
+                    } if *lowered == level
+                )),
+                "{kind} {model}: expected EffortLowered to {level}, got {warnings:?}"
+            );
+        } else {
+            assert!(
+                warnings.iter().any(|warning| matches!(
+                    warning,
+                    LaunchFinalizeWarning::SkippedField {
+                        field: crate::agents::definition::SkippedPresetField::Effort { .. },
+                        ..
+                    }
+                )),
+                "{kind} {model}: expected dropped effort warning, got {warnings:?}"
+            );
+        }
+    }
+
+    for (kind, base_model, target_model, carried, clamped_to) in [
+        ("claude", "sonnet", "nova", "xhigh", "high"),
+        ("codex", "astra", "sol", "xhigh", "medium"),
+        ("antigravity", "neon", "xenon", "xhigh", "high"),
+        ("opencode", "other", "deepseek-v4.1-flash", "xhigh", "high"),
+    ] {
+        let mut carried_layout =
+            LayoutSpec::single(preset_cell(kind, &[], Some(base_model), Some(carried)));
+        for cell in carried_layout.agent_cells_mut() {
+            cell.tuning.effort = Some(crate::harness::spec::TuningSource::Profile(
+                "coder".to_owned(),
+            ));
+        }
+        let warnings = finalize_launch_layout(
+            &mut carried_layout,
+            LaunchFinalizeOptions {
+                smart_compact: None,
+                harness: None,
+                permission_mode: None,
+                isolation: None,
+                preset: &crate::agents::LaunchPreset {
+                    model: Some(target_model.to_owned()),
+                    ..Default::default()
+                },
+                passthrough: &[],
+                budget: None,
+                max_turns: None,
+                models: config.models(),
+            },
+        )
+        .unwrap();
+        let cell = carried_layout.agent_cells().next().unwrap();
+        assert_eq!(
+            cell.launch.effort.as_deref(),
+            Some(clamped_to),
+            "carried over {kind} {base_model}->{target_model}"
+        );
+        assert!(
+            warnings.iter().any(|warning| matches!(
+                warning,
+                LaunchFinalizeWarning::SkippedField {
+                    field: crate::agents::definition::SkippedPresetField::EffortLowered {
+                        level,
+                        ..
+                    },
+                    ..
+                } if *level == clamped_to
+            )),
+            "carried over {kind} {target_model}: {warnings:?}"
+        );
+
+        let mut explicit_layout =
+            LayoutSpec::single(preset_cell(kind, &[], Some(base_model), Some(carried)));
+        let explicit_warnings = finalize_launch_layout(
+            &mut explicit_layout,
+            LaunchFinalizeOptions {
+                smart_compact: None,
+                harness: None,
+                permission_mode: None,
+                isolation: None,
+                preset: &crate::agents::LaunchPreset {
+                    model: Some(target_model.to_owned()),
+                    effort: Some(carried.to_owned()),
+                    ..Default::default()
+                },
+                passthrough: &[],
+                budget: None,
+                max_turns: None,
+                models: config.models(),
+            },
+        )
+        .unwrap();
+        let explicit_cell = explicit_layout.agent_cells().next().unwrap();
+        assert_eq!(
+            explicit_cell.launch.effort.as_deref(),
+            Some(carried),
+            "explicit {kind} {target_model} passes through"
+        );
+        assert!(
+            explicit_warnings.is_empty(),
+            "explicit {kind} {target_model}: {explicit_warnings:?}"
+        );
+    }
+
+    let unpasted: crate::config::MachineConfig =
+        toml::from_str("[models.antigravity]\nxenon = { id = \"gemini-4-carbon\" }\n").unwrap();
+    let pasted: crate::config::MachineConfig = toml::from_str(
+        "[models.antigravity]\nxenon = { id = \"gemini-4-carbon\", tier = \"senior\", effort = \"high\", max-effort = \"high\" }\n",
+    )
+    .unwrap();
+    for explicit_effort in [None, Some("xhigh"), Some("max")] {
+        let run = |cfg: &crate::config::MachineConfig| {
+            let mut layout =
+                LayoutSpec::single(preset_cell("antigravity", &[], Some("neon"), Some("xhigh")));
+            for cell in layout.agent_cells_mut() {
+                cell.tuning.effort = Some(crate::harness::spec::TuningSource::Profile(
+                    "coder".to_owned(),
+                ));
+            }
+            let warnings = finalize_launch_layout(
+                &mut layout,
+                LaunchFinalizeOptions {
+                    smart_compact: None,
+                    harness: None,
+                    permission_mode: None,
+                    isolation: None,
+                    preset: &crate::agents::LaunchPreset {
+                        model: Some("xenon".to_owned()),
+                        effort: explicit_effort.map(str::to_owned),
+                        ..Default::default()
+                    },
+                    passthrough: &[],
+                    budget: None,
+                    max_turns: None,
+                    models: cfg.models(),
+                },
+            )
+            .unwrap();
+            let cell = layout.agent_cells().next().unwrap();
+            (cell.launch.effort.clone(), warnings)
+        };
+        assert_eq!(
+            run(&unpasted),
+            run(&pasted),
+            "pasting printed max-effort onto added xenon must not change launch for effort={explicit_effort:?}"
+        );
+    }
 }

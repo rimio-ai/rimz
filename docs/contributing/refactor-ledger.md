@@ -64,7 +64,7 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `agents/identity` | holds; landed pass-24b; pass-r1-015 | `de9173133a` | 30 | resolvers `pub(super)`, each returning a named outcome. |
 | `agents/locate` | holds; landed pass-24b | `de9173133a` | 30 | install-file discovery no longer escapes. |
 | `agents/payload` | holds; landed pass-24b; pass-r1-016 | `19e142599f` | 30 | `non_empty_trimmed` keeps crate reach for `sidebar/refresh/credits.rs::account_usage_credit_fields`, and `sanitize_user_prompt` for the store message tests. |
-| `agents/tools` | holds; landed pass-24b; pass-r1-017 | `f28c3a3cb8` | 30 | one launch renderer (`render_launch_tool_args`), effort defaults as plain options (`default_effort` and `pinned_default_effort`), and `RimzClaim` shared directly by the two contest callers. |
+| `agents/tools` | holds; landed pass-24b; pass-r1-017 | `f28c3a3cb8` | 30 | one launch renderer (`render_launch_tool_args`) and `RimzClaim` shared directly by the two contest callers. |
 | `agents/session` | holds; landed pass-24b | `19e142599f` | 30 | `DaemonSessionEvidence` and `PaneSessionDemand` floored by `SessionCapability`. |
 | `agents/observation` | holds; landed pass-24b; pass-r1-016 | `19e142599f` | 30 | observation field and signature types stay `pub`; one reading decoder. |
 | `agents/petname` | holds; landed pass-24b | `19e142599f` | 30 | reserved words stay `pub` for a binary test; `valid_agent_name` is crate-internal. |

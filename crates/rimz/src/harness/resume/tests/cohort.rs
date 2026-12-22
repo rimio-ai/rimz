@@ -691,6 +691,7 @@ fn member_posture_keeps_role_layers_for_a_restart() {
         &teams,
         planner.team.as_deref(),
         planner.role.as_deref(),
+        &crate::config::Selection::default(),
     );
     assert_eq!(posture.degraded, None);
     assert_eq!(
@@ -700,7 +701,15 @@ fn member_posture_keeps_role_layers_for_a_restart() {
     assert_eq!(posture.launch.effort.as_deref(), Some("high"));
     assert_eq!(posture.launch.model.as_deref(), Some("opus"));
 
-    let roleless = resolve_member_posture(request, &profiles, None, &teams, None, None);
+    let roleless = resolve_member_posture(
+        request,
+        &profiles,
+        None,
+        &teams,
+        None,
+        None,
+        &crate::config::Selection::default(),
+    );
     assert_eq!(
         roleless.launch.mode,
         Some(crate::agents::PermissionMode::Auto)
@@ -783,6 +792,7 @@ fn member_posture_carries_the_fresh_team_prompt_layer() {
         &teams,
         Some("forge"),
         Some("planner"),
+        &crate::config::Selection::default(),
     );
     actual.push((posture.degraded, posture.launch.team_prompt));
     expected.push((None, layer.clone()));
@@ -797,6 +807,7 @@ fn member_posture_carries_the_fresh_team_prompt_layer() {
         &teams,
         Some("forge"),
         Some("planner"),
+        &crate::config::Selection::default(),
     );
     actual.push((posture.degraded, posture.launch.team_prompt));
     expected.push((None, layer));
@@ -846,6 +857,7 @@ fn member_posture_keeps_the_fresh_team_prompt_layer_and_discards_legacy_agent() 
         &teams,
         Some("forge"),
         Some("planner"),
+        &crate::config::Selection::default(),
     );
     assert_eq!(
         (
@@ -904,6 +916,7 @@ fn member_posture_omits_inapplicable_team_layers() {
             } else {
                 "planner"
             }),
+            &crate::config::Selection::default(),
         );
         if case == "solo" {
             assert_eq!(posture, resolve_posture(request, &profiles, None));
@@ -941,6 +954,7 @@ fn member_posture_rejects_undeliverable_team_layers() {
         &teams,
         Some("forge"),
         Some("planner"),
+        &crate::config::Selection::default(),
     );
     assert_eq!(
         posture.degraded.map(|reason| reason.to_string()),
@@ -978,6 +992,7 @@ fn member_posture_degrades_when_team_prompt_files_are_missing() {
         &teams,
         Some("forge"),
         Some("planner"),
+        &crate::config::Selection::default(),
     );
     assert!(matches!(
         posture.degraded,
@@ -1101,7 +1116,7 @@ fn check_cohort_alias_replay(override_model: Option<&str>) {
         runtime.clone(),
     )
     .unwrap();
-    let machine = toml::from_str("[models.codex]\nsol = 'gpt-6-sol'").unwrap();
+    let machine = toml::from_str("[models.codex]\nsol = { id = 'gpt-6-sol' }").unwrap();
     let tiers = crate::config::tiers::TierConfig::default();
     for record in [None, Some("sol")] {
         let (expected_model, expected_record) = if record.is_none() && override_model.is_none() {
@@ -4621,6 +4636,7 @@ fn a_relaunch_on_the_built_in_kind_base_keeps_the_prompt_rule_of_its_launch() {
             &loaded.teams,
             team,
             role,
+            &crate::config::Selection::default(),
         );
         assert_eq!(posture.degraded, None, "{profile}");
         posture

@@ -1300,7 +1300,7 @@ fn check_alias_resume(explicit: bool) {
         root.path(),
     )
     .unwrap();
-    let machine = toml::from_str("[models.codex]\nsol = 'gpt-6-sol'").unwrap();
+    let machine = toml::from_str("[models.codex]\nsol = { id = 'gpt-6-sol' }").unwrap();
     let mut req = request(
         "codex",
         action_with_args("resume", vec!["--model=sol".into()]),
@@ -1343,7 +1343,7 @@ fn antigravity_short_names_launch_their_catalog_id_and_pins_win() {
     let login = ProviderLogin::default_for(AgentKind::new_unchecked("antigravity"));
     let default = crate::config::MachineConfig::default();
     let pinned: crate::config::MachineConfig = toml::from_str(
-        "[models.antigravity]\nhelium = 'gemini-helium-preview'\nhydrogen = 'gemini-4-hydrogen-preview'",
+        "[models.antigravity]\nhelium = { id = 'gemini-helium-preview' }\nhydrogen = { id = 'gemini-4-hydrogen-preview' }",
     )
     .unwrap();
     for (machine, requested, expected) in [
@@ -1478,7 +1478,7 @@ fn model_alias_resolution_at_the_process_boundary() {
     }
     assert_eq!(catalog.0, 1);
     let pinned: crate::config::MachineConfig =
-        toml::from_str("[models.codex]\nsol = 'gpt-6-sol'").unwrap();
+        toml::from_str("[models.codex]\nsol = { id = 'gpt-6-sol' }").unwrap();
     let mut req = request(
         "codex",
         action_with_args("launch", vec!["--model".into(), "sol".into()]),
@@ -1497,7 +1497,35 @@ fn model_alias_resolution_at_the_process_boundary() {
     assert!(refresh_failure.is_none());
     assert_eq!(req.identity.params.model.as_deref(), Some("gpt-6-sol"));
     assert!(!warnings.is_empty());
+    assert!(
+        warnings[0].contains("[models.codex]") && warnings[0].contains("`id`"),
+        "warnings: {warnings:?}"
+    );
     assert!(movement.is_none());
+
+    let self_variant: crate::config::MachineConfig =
+        toml::from_str("[models.claude]\nopus = { id = \"opus[1m]\" }\n").unwrap();
+    let claude_login = ProviderLogin::default_for(AgentKind::new_unchecked("claude"));
+    let mut claude_req = request(
+        "claude",
+        action_with_args("resume", vec!["--model".into(), "opus".into()]),
+    );
+    claude_req.identity.params.model = Some("opus".into());
+    let (claude_warnings, _, _) = resolve_model(
+        &mut claude_req,
+        &self_variant,
+        &runtime,
+        &claude_login,
+        Some(&recorded_session("opus[1m]")),
+        None,
+        &ambient,
+    )
+    .unwrap();
+    assert_eq!(
+        claude_req.identity.params.model.as_deref(),
+        Some("opus[1m]")
+    );
+    assert!(claude_warnings.is_empty(), "warnings: {claude_warnings:?}");
     assert_eq!(catalog.0, 1);
     let cache_path = runtime.shared_model_catalog_path(&login.key());
     let mut cache: serde_json::Value =
@@ -5302,7 +5330,7 @@ fn prepare_exec_routes_account_link_notices_and_preserves_maintenance_on_failure
 #[test]
 fn pi_resume_and_fork_restore_the_session_model_unless_overridden() {
     let machine: crate::config::MachineConfig =
-        toml::from_str("[models.pi]\nsonnet = 'pinned-model'\n").unwrap();
+        toml::from_str("[models.pi]\nsonnet = { id = 'pinned-model' }\n").unwrap();
     for action in ["resume", "fork"] {
         for override_model in [false, true] {
             for recorded in [false, true] {
@@ -5392,7 +5420,7 @@ fn pi_resume_and_fork_restore_the_session_model_unless_overridden() {
 #[test]
 fn pi_session_restore_does_not_claim_the_requested_model_in_the_reminder() {
     let machine: crate::config::MachineConfig =
-        toml::from_str("[models.pi]\nsonnet = 'pinned-model'\n").unwrap();
+        toml::from_str("[models.pi]\nsonnet = { id = 'pinned-model' }\n").unwrap();
     let mut session = crate::testkit::agent_state("pi", "session", jiff::Timestamp::now());
     session.model = Some("observed-switch".into());
     for action in ["resume", "fork"] {
@@ -5417,7 +5445,7 @@ fn pi_session_restore_does_not_claim_the_requested_model_in_the_reminder() {
 #[test]
 fn pi_session_restore_does_not_seed_the_requested_model_as_running() {
     let machine: crate::config::MachineConfig =
-        toml::from_str("[models.pi]\nsonnet = 'pinned-model'\n").unwrap();
+        toml::from_str("[models.pi]\nsonnet = { id = 'pinned-model' }\n").unwrap();
     let mut session = crate::testkit::agent_state("pi", "session", jiff::Timestamp::now());
     session.model = Some("observed-switch".into());
     for action in ["resume", "fork"] {
@@ -5834,9 +5862,9 @@ fn exec_preparation_names_a_missing_launch_prompt() {
 #[test]
 fn exec_preparation_returns_model_warnings_when_compile_fails() {
     let machine: crate::config::MachineConfig =
-        toml::from_str("[models.claude]\nsol = 'claude-sol-1'").unwrap();
+        toml::from_str("[models.claude]\nnova = { id = 'claude-nova-1' }").unwrap();
     let mut resume = host_request("claude", action_with_args("resume", Vec::new()));
-    resume.identity.params.model = Some("sol".into());
+    resume.identity.params.model = Some("nova".into());
     resume.system_prompt_file = Some(crate::config::PromptSource::File(
         tempfile::tempdir().unwrap().path().join("missing.md"),
     ));
@@ -7627,4 +7655,44 @@ fn compile_respects_machine_allow_routine_rimz_when_effective_is_none() {
         has_routine_allow(&machine_off, Some(&effective_on)),
         "effective.allow_routine_rimz = true must override machine when Some"
     );
+}
+
+#[test]
+fn bracketed_variant_rewrites_base_id_and_leaves_unpinned_builtin_verbatim() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = RuntimePaths::under(
+        crate::WorkspaceId::from_project_root(root.path()),
+        root.path(),
+    )
+    .unwrap();
+    let login = ProviderLogin::default_for(AgentKind::new_unchecked("claude"));
+    let machine: crate::config::MachineConfig =
+        toml::from_str("[models.claude]\nnova = { id = 'claude-nova-6' }\n").unwrap();
+
+    for (requested, expected) in [("nova[1m]", "claude-nova-6[1m]"), ("opus[1m]", "opus[1m]")] {
+        let mut req = request(
+            "claude",
+            action_with_args("launch", vec!["--model".into(), requested.into()]),
+        );
+        req.identity.params.model = Some(requested.into());
+        resolve_model(
+            &mut req,
+            &machine,
+            &runtime,
+            &login,
+            None,
+            None,
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(req.identity.params.model.as_deref(), Some(expected));
+        assert!(
+            req.action
+                .extra_args()
+                .windows(2)
+                .any(|pair| pair == ["--model", expected]),
+            "{requested} -> {:?}",
+            req.action.extra_args()
+        );
+    }
 }

@@ -1844,7 +1844,9 @@ fn fallen_back_resume_uses_stamped_family_render_and_model_defaults() {
             Some(stamp.model.as_str())
         );
         assert_eq!(request.identity.params.tier, Some(stamp));
-        let expected = effort.or(crate::agents::default_effort("codex", Some("astra")));
+        let expected = effort.or_else(|| {
+            crate::config::models::ModelsConfig::default().effort_default("codex", Some("astra"))
+        });
         assert_eq!(request.identity.params.effort.as_deref(), expected);
         assert!(
             matches!(request.action, crate::harness::launch::ExecAction::Resume { extra_args, .. } if codex_render(&extra_args))
@@ -1884,7 +1886,7 @@ fn stamped_alias_resume_replays_the_recorded_session_model() {
     let root = tempfile::tempdir().unwrap();
     let runtime =
         RuntimePaths::under(WorkspaceId::from_project_root(root.path()), root.path()).unwrap();
-    let machine = toml::from_str("[models.codex]\nastra = 'gpt-6.2-astra'").unwrap();
+    let machine = toml::from_str("[models.codex]\nastra = { id = 'gpt-6.2-astra' }").unwrap();
     let (warnings, movement, _) = crate::harness::launch_plan::resolve_model(
         &mut request,
         &machine,
@@ -1914,7 +1916,7 @@ fn stamped_alias_resume_replays_the_recorded_session_model() {
     );
     request.identity.params.model = Some("sol".into());
     request.identity.params.tier = Some(stamp);
-    let machine = toml::from_str("[models.codex]\nsol = 'gpt-6-sol'").unwrap();
+    let machine = toml::from_str("[models.codex]\nsol = { id = 'gpt-6-sol' }").unwrap();
     crate::harness::launch_plan::resolve_model(
         &mut request,
         &machine,
@@ -2646,6 +2648,7 @@ fn replay_rebuilds_tier_fallback_unversioned_model_and_team_seats_under_one_chai
         &machine.agents.teams,
         Some("squad"),
         Some("lead"),
+        &crate::config::Selection::default(),
     );
     assert!(
         team_posture.degraded.is_none(),
@@ -2686,6 +2689,7 @@ fn replay_rebuilds_tier_fallback_unversioned_model_and_team_seats_under_one_chai
         &toml_teams,
         Some("squad"),
         Some("lead"),
+        &crate::config::Selection::default(),
     );
     assert!(
         toml_team_posture.degraded.is_none(),
@@ -3994,6 +3998,68 @@ fn restore_resume_cell_preserves_degraded_to_bare_across_overrides() {
     .expect("override on degraded cell");
     assert!(cell.degraded_to_bare);
     assert!(crate::harness::plan::ResumeLaunchPosture::from(&cell).degraded_to_bare);
+}
+
+#[test]
+fn restore_resume_cell_settles_effort_with_the_users_model_entries() {
+    let claude = AgentKind::new_unchecked("claude");
+    let mut profiles: ProfilesConfig = serde_json::from_value(serde_json::json!({
+        "worker": {"agent": "claude", "model": "opus"}
+    }))
+    .unwrap();
+    profiles.0.get_mut("worker").unwrap().kind_defaults = true;
+    let home = std::path::Path::new("/rimz-home");
+    for (entry, flag, expected) in [
+        ("effort = \"medium\"", None, Some("medium")),
+        ("max-effort = \"high\"", Some("max"), Some("high")),
+        ("effort = false", Some("max"), None),
+    ] {
+        let machine = crate::config::MachineConfig::parse_text(
+            &home.join("config.toml"),
+            &format!("[models.claude]\nopus = {{ {entry} }}\n"),
+            home,
+        )
+        .unwrap();
+        let selection = crate::config::Selection::new(&machine.tiers);
+        let request = PostureRequest {
+            record: None,
+            profile: Some("worker"),
+            kind: &claude,
+            stamped_mode: None,
+            stamped_tier: None,
+            stamped_middleware: None,
+            stamped_labels: None,
+        };
+        let posture = resolve_posture_under(request, &profiles, None, &selection);
+        let mut cell = posture
+            .launch
+            .clone()
+            .into_cell(claude.clone(), Some("worker".into()));
+        restore_resume_cell(
+            &mut cell,
+            request,
+            &profiles,
+            None,
+            &ResumeOverrides {
+                permission_mode: None,
+                preset: crate::agents::LaunchPreset {
+                    effort: flag.map(str::to_owned),
+                    ..Default::default()
+                },
+                selection: selection.clone(),
+                team: None,
+            },
+            &selection,
+            Some(&posture),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            cell.launch.effort.as_deref(),
+            expected,
+            "{entry} --effort {flag:?}"
+        );
+    }
 }
 
 #[test]

@@ -38,6 +38,7 @@ mod loop_;
 mod lsp;
 mod mcps;
 mod middleware;
+pub mod models;
 mod mux;
 mod notifications;
 mod palette;
@@ -555,6 +556,25 @@ fn retired_key_fix(key: &str, in_named_file: bool) -> Option<String> {
             "delete it from {target}; `[middleware] launch` replaces it"
         ));
     }
+    if key == "tiers.display" {
+        return Some(
+            "set `tier` under `[models.<kind>]` instead (for example `rimz config set models.antigravity.argon.tier principal`)"
+                .to_owned(),
+        );
+    }
+    if let Some(model) = key.strip_prefix("tiers.display.") {
+        let (kind, canonical) = models::canonical_display_target(model);
+        let kind = kind.unwrap_or("<kind>");
+        return Some(if canonical.contains('.') {
+            format!(
+                "write `\"{canonical}\" = {{ tier = \"<tier>\" }}` under `[models.{kind}]` in ~/.rimz/config.toml instead"
+            )
+        } else {
+            format!(
+                "set `models.{kind}.{canonical}.tier` instead (for example `rimz config set models.{kind}.{canonical}.tier <tier>`)"
+            )
+        });
+    }
     let new = match key {
         "resume.auto_redeem" => "level",
         "resume.auto_redeem_min_gain" => "min_gain",
@@ -700,9 +720,8 @@ pub struct MachineConfig {
     #[serde(skip_serializing_if = "ThrottleConfig::is_empty")]
     pub throttle: ThrottleConfig,
     pub middleware: MiddlewareConfig,
+    #[serde(flatten, with = "tiers_and_models")]
     pub tiers: tiers::TierConfig,
-    #[serde(deserialize_with = "deserialize_model_aliases")]
-    pub models: BTreeMap<crate::ids::AgentKind, BTreeMap<String, String>>,
     pub lsp: LspConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
@@ -733,6 +752,47 @@ pub struct MachineConfig {
     pub notices: ConfigNotices,
     #[serde(skip)]
     pub definition_contexts: definitions::LoadContexts,
+}
+
+mod tiers_and_models {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{models::ModelsConfig, tiers::TierConfig};
+
+    #[derive(Serialize)]
+    struct Out<'a> {
+        tiers: &'a TierConfig,
+        models: &'a ModelsConfig,
+    }
+
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct In {
+        tiers: TierConfig,
+        models: ModelsConfig,
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        tiers: &TierConfig,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        Out {
+            tiers,
+            models: tiers.models(),
+        }
+        .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<TierConfig, D::Error> {
+        let mut input = In::deserialize(deserializer)?;
+        input
+            .tiers
+            .attach_models(input.models)
+            .map_err(serde::de::Error::custom)?;
+        Ok(input.tiers)
+    }
 }
 
 impl MachineConfig {
@@ -1118,7 +1178,6 @@ impl MachineConfig {
             throttle: core.throttle,
             middleware: core.middleware,
             tiers: core.tiers,
-            models: core.models,
             lsp: core.lsp,
             timezone: core.timezone,
             room: core.room,
@@ -1146,8 +1205,8 @@ impl MachineConfig {
         }
     }
 
-    pub fn model_alias(&self, kind: &crate::ids::AgentKind, name: &str) -> Option<&str> {
-        self.models.get(kind)?.get(name).map(String::as_str)
+    pub fn models(&self) -> &models::ModelsConfig {
+        self.tiers.models()
     }
 
     fn load_definitions(
@@ -1582,8 +1641,7 @@ struct CoreConfig {
     throttle: ThrottleConfig,
     middleware: MiddlewareConfig,
     tiers: tiers::TierConfig,
-    #[serde(deserialize_with = "deserialize_model_aliases")]
-    models: BTreeMap<crate::ids::AgentKind, BTreeMap<String, String>>,
+    models: models::ModelsConfig,
     lsp: LspConfig,
     agents: AgentsConfig,
     subagents: SubagentProfilesConfig,
@@ -1605,37 +1663,6 @@ struct CoreConfig {
     gc: GcConfig,
     sentry: SentryConfig,
     web: WebPrefs,
-}
-
-fn deserialize_model_aliases<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<BTreeMap<crate::ids::AgentKind, BTreeMap<String, String>>, D::Error> {
-    let models =
-        BTreeMap::<crate::ids::AgentKind, BTreeMap<String, String>>::deserialize(deserializer)?;
-    for (kind, aliases) in &models {
-        if !crate::agents::known_kinds().any(|known| known == kind.as_str()) {
-            return Err(serde::de::Error::custom(format!(
-                "models.{kind}: unknown agent kind; use one of {}",
-                crate::agents::known_kinds().collect::<Vec<_>>().join(", ")
-            )));
-        }
-        for (alias, id) in aliases {
-            if id.trim().is_empty() {
-                return Err(serde::de::Error::custom(format!(
-                    "models.{kind}.{alias}: model ID must not be empty"
-                )));
-            }
-            if aliases.contains_key(id)
-                || crate::agents::find_definition(kind.as_str())
-                    .is_some_and(|adapter| adapter.is_model_alias(id))
-            {
-                return Err(serde::de::Error::custom(format!(
-                    "models.{kind}.{alias}: {id} is an alias; pin a full model id"
-                )));
-            }
-        }
-    }
-    Ok(models)
 }
 
 #[derive(Default, Deserialize)]
@@ -1822,7 +1849,17 @@ fn parse_core_text(path: &Path, text: &str) -> Result<CoreConfig> {
 
 fn parse_core_text_collecting(path: &Path, text: &str) -> Result<Parsed<CoreConfig>> {
     check_removed_core_keys(path, text)?;
-    parse_toml_collecting(path, text)
+    let mut parsed = parse_toml_collecting::<CoreConfig>(path, text)?;
+    let models = std::mem::take(&mut parsed.value.models);
+    parsed
+        .value
+        .tiers
+        .attach_models(models)
+        .map_err(|detail| ConfigErr::Parse {
+            path: path.to_path_buf(),
+            diagnosis: Box::new(ConfigFileDiagnosis::spanless(path, &detail)),
+        })?;
+    Ok(parsed)
 }
 
 #[cfg(test)]

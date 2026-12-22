@@ -502,9 +502,13 @@ pub(super) fn provider_brand_key(provider: &str) -> Option<String> {
     (!provider.is_empty() && provider != "command").then(|| provider.to_owned())
 }
 
-pub(super) fn switched_provider(profile: &Profile, model: &str) -> Option<&'static str> {
+pub(super) fn switched_provider(
+    profile: &Profile,
+    catalog: &ModelCatalog,
+    model: &str,
+) -> Option<&'static str> {
     let runtime = profile.brand_key().and_then(find_runtime)?;
-    ModelCatalog::switches_provider(runtime, model)
+    catalog.switches_provider(runtime, model)
 }
 
 pub(super) fn provider_supports_fast(provider: &str) -> bool {
@@ -545,7 +549,7 @@ pub(super) fn resolve_provider_and_fast(
     } else if tier.is_some() {
         (profile_kind.to_owned(), false)
     } else if let Some(explicit) = model {
-        if let Some(switched) = switched_provider(profile, explicit) {
+        if let Some(switched) = switched_provider(profile, catalog, explicit) {
             (switched.to_owned(), true)
         } else if !profile_kind.is_empty() {
             (profile_kind.to_owned(), false)

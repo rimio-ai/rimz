@@ -214,10 +214,11 @@ fn identity_switched_since(
 fn child_posture(
     child: &AgentState,
     launch: &crate::config::effective::LaunchAgents,
+    tiers: &crate::config::tiers::TierConfig,
 ) -> crate::harness::resume::ResumePosture {
     let scope = ProfileScope::for_launch(child.profile_scope, child.is_launched_child());
     let fallback = (scope == ProfileScope::Subagents).then_some(&launch.profiles);
-    crate::harness::resume::resolve_posture(
+    crate::harness::resume::resolve_posture_under(
         PostureRequest {
             record: child.record.as_deref(),
             profile: child.profile.as_deref(),
@@ -229,6 +230,7 @@ fn child_posture(
         },
         launch.profiles_for_launch(scope, child.profile.as_deref()),
         fallback,
+        &crate::config::Selection::new(tiers),
     )
 }
 
@@ -283,7 +285,7 @@ fn prepare_child_resume(
         child.record.as_deref(),
         scope,
     )?;
-    let posture = child_posture(child, &launch);
+    let posture = child_posture(child, &launch, &machine.tiers);
     if let Some(reason) = &posture.degraded {
         bail!("{reason}");
     }

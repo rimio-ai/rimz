@@ -400,7 +400,7 @@ fn removed_repo_keys_emit_removed_notices_even_when_malformed() {
 fn machine_only_removed_and_task_state_keys_emit_notices() {
     let top = notices(
         "[tiers]\nsenior = ['claude']\n\
-         [models.codex]\nsol = 'gpt-6.1-sol'\n\
+         [models.codex]\nsol = { id = 'gpt-6.1-sol' }\n\
          [lsp]\nreserve-percent = 'bad'\nreserve-min = '2G'\nidle-timeout = '1m'\n\
          recycle-factor = 1\nrecycle-min = '0'\n\
          [layout]\nfoo = 1\n\

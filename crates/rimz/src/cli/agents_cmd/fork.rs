@@ -86,7 +86,7 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("unknown agent kind `{}`", seed.kind))?;
     let effective = rimz::config::effective::load(&config, &workspace.project_root)?;
     effective.block_set_failure()?;
-    let posture = fork_posture(&seed, &effective)?;
+    let posture = fork_posture(&seed, &effective, &config.tiers)?;
     let seat = fork_seat_request(&seed, &posture, args.isolation);
     let launch_context = rimz::launcher::LaunchContext {
         workspace: workspace.clone(),
@@ -357,6 +357,7 @@ fn fork_tab_names(
 fn fork_posture(
     seed: &ForkSeed,
     effective: &rimz::config::effective::LaunchAgents,
+    tiers: &rimz::config::tiers::TierConfig,
 ) -> Result<ResumePosture> {
     let scope = ProfileScope::for_launch(seed.launch.profile_scope, false);
     let profiles = effective.profiles_for_launch(scope, seed.launch.profile.as_deref());
@@ -367,7 +368,7 @@ fn fork_posture(
         seed.launch.record.as_deref(),
         scope,
     )?;
-    let posture = rimz::harness::resume::resolve_posture(
+    let posture = rimz::harness::resume::resolve_posture_under(
         rimz::harness::resume::PostureRequest {
             record: seed.launch.record.as_deref(),
             profile: seed.launch.profile.as_deref(),
@@ -379,6 +380,7 @@ fn fork_posture(
         },
         profiles,
         fallback,
+        &rimz::config::Selection::new(tiers),
     );
     if let Some(reason @ PostureDegrade::KindChanged { .. }) = &posture.degraded {
         bail!("{reason}; a fork stays on the source provider — fix the profile and retry");

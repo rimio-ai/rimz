@@ -829,7 +829,7 @@ fn apply_fork_non_routing_edits(
             passthrough: &[],
             budget: None,
             max_turns: request.max_turns,
-            machine_config: Some(ctx.machine),
+            models: ctx.machine.models(),
         },
         true,
         &mut warnings,
@@ -901,7 +901,7 @@ fn resolve_fork_seat(
     let inputs = routed_request.to_seat_inputs();
     if let Some(model) = inputs.overrides.preset.model.as_deref()
         && !crate::agents::runs_other_providers_models(ctx.source.kind.as_str())
-        && let Some(owner) = crate::agents::definition_model_kind(model)
+        && let Some(owner) = ctx.machine.models().infer_kind(model)
         && owner != ctx.source.kind.as_str()
     {
         return Err(fork_provider_error(&ctx.source.kind, owner));

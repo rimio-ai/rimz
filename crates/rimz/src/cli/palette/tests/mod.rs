@@ -3566,15 +3566,10 @@ fn recents_fold_alias_spellings_skip_shared_aliases_and_ctrl_x_forgets_all_membe
         dir.path(),
     )
     .unwrap();
-    let mut shared_cfg = MachineConfig::default();
-    shared_cfg.models.insert(
-        rimz::ids::AgentKind::new_unchecked("claude"),
-        std::collections::BTreeMap::from([("alpha-pin".to_owned(), "shared-target".to_owned())]),
-    );
-    shared_cfg.models.insert(
-        rimz::ids::AgentKind::new_unchecked("codex"),
-        std::collections::BTreeMap::from([("beta-pin".to_owned(), "shared-target".to_owned())]),
-    );
+    let shared_cfg: MachineConfig = toml::from_str(
+        "[models.claude]\nalpha-pin = { id = \"shared-target\" }\n[models.codex]\nbeta-pin = { id = \"shared-target\" }\n",
+    )
+    .unwrap();
     let shared_catalog = rimz::agents::ModelCatalog::build(&shared_cfg, &paths, |_| None);
     assert_eq!(
         fold_model_name(&shared_catalog, "shared-target"),

@@ -118,15 +118,24 @@ impl Runtime {
             .map_or_else(|| self.kind(), |variant| variant.name)
     }
 
-    pub(crate) fn runs_model(self, model: &str) -> bool {
+    pub(crate) fn runs_model(
+        self,
+        model: &str,
+        models: &crate::config::models::ModelsConfig,
+    ) -> bool {
         let kind = self.kind();
-        super::definition_model_kind(model)
+        models
+            .infer_kind(model)
             .is_none_or(|implied| implied == kind || super::keeps_model(kind, model))
     }
 
-    pub(crate) fn runs_tier_model(self, model: &str) -> bool {
+    pub(crate) fn runs_tier_model(
+        self,
+        model: &str,
+        models: &crate::config::models::ModelsConfig,
+    ) -> bool {
         let kind = self.kind();
-        super::definition_model_kind(model) == Some(kind) || super::keeps_model(kind, model)
+        models.infer_kind(model) == Some(kind) || super::keeps_model(kind, model)
     }
 
     pub(crate) fn apply_variant_args(self, args: &mut Vec<String>) {
