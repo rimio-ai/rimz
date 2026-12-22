@@ -267,16 +267,6 @@ pub(crate) enum RimzClaim {
     Blanket,
 }
 
-/// Which side gets a capability that both a tools list and RimZ's lists claim.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Contest {
-    /// The launch keeps the native tool and gets neither the capability's MCP tools nor its
-    /// skill.
-    NativeWins,
-    /// Two named entries contradict each other, so the definition is refused.
-    Refused,
-}
-
 /// The provider tool `capability` stands in for: `Agent` for `rimz-subagents`; `None` for every
 /// other capability.
 pub(crate) fn native_tool(capability: crate::mcp::catalog::Capability) -> Option<&'static str> {
@@ -299,16 +289,6 @@ pub(crate) fn native_claim(
     applied_tools(kind, &[tool.to_owned()])
         .is_some_and(|applied| !applied.is_empty())
         .then_some(tool)
-}
-
-/// The outcome where a tools list names the native tool `native` and RimZ's lists also claim
-/// its capability: the named native tool outranks a blanket grant, and two named entries refuse.
-pub(crate) fn contest(native: Option<&str>, rimz: Option<RimzClaim>) -> Option<Contest> {
-    native?;
-    match rimz? {
-        RimzClaim::Named => Some(Contest::Refused),
-        RimzClaim::Blanket => Some(Contest::NativeWins),
-    }
 }
 
 /// Whether a supplied tools list applies to this kind and excludes `Skill`.

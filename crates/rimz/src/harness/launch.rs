@@ -977,16 +977,14 @@ impl ExecRequest {
     }
 
     /// Whether the launch leaves `capability` to the provider's own tool, which its tools list
-    /// names while RimZ reaches the capability only through a blanket grant
-    /// (`crate::agents::contest`): the launch is neither served the capability's MCP tools nor
-    /// offered its skill, and keeps the native tool.
+    /// names while RimZ reaches the capability only through a blanket grant: the launch is neither
+    /// served the capability's MCP tools nor offered its skill, and keeps the native tool.
     pub(super) fn yields_to_native(&self, capability: crate::mcp::catalog::Capability) -> bool {
-        let native = self
-            .tools
+        self.tools
             .as_deref()
-            .and_then(|bases| crate::agents::native_claim(self.kind.as_str(), bases, capability));
-        crate::agents::contest(native, self.rimz_claim(capability))
-            == Some(crate::agents::Contest::NativeWins)
+            .and_then(|bases| crate::agents::native_claim(self.kind.as_str(), bases, capability))
+            .is_some()
+            && self.rimz_claim(capability) == Some(crate::agents::RimzClaim::Blanket)
     }
 
     /// How the request's lists reach `capability`: its `mcps` or `skills` name it, or its `mcps`

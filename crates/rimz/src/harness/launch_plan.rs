@@ -146,7 +146,7 @@ pub enum LaunchPlanWarning {
     #[error("team `{0}` is no longer configured; launching without the team context reminder")]
     MissingTeam(String),
     /// The launch's tools list names a capability's native tool, which outranks the blanket
-    /// grant RimZ reaches the capability through (`crate::agents::Contest::NativeWins`).
+    /// grant RimZ reaches the capability through.
     #[error("{0}")]
     NativeToolWins(String),
     #[error("parent {0} has no row in the room; this launch uses its own temp directory")]
