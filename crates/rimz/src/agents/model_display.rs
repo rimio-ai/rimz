@@ -478,6 +478,9 @@ fn strip_vendor_prefixes(raw: &str) -> Cow<'_, str> {
         if leading_letters < MIN_SERIES_LEAD_LETTERS {
             return Cow::Owned(format!("{segment}-{tail}"));
         }
+        if segment.contains('-') && !segment.eq_ignore_ascii_case("us-gov") {
+            break;
+        }
         rest = tail;
     }
     Cow::Borrowed(rest)
