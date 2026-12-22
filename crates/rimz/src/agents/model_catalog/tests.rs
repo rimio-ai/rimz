@@ -307,6 +307,7 @@ junior = ["unowned-model", "sol", "sonnet"]
                 default: Some("high".to_owned()),
                 max_runs_as: Some("xhigh".to_owned()),
                 unlisted_levels_pass_through: false,
+                accepted_levels: Some(&["low", "medium", "high", "xhigh"]),
             },
             "{name}"
         );
@@ -320,6 +321,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             default: Some("high".to_owned()),
             max_runs_as: Some("high".to_owned()),
             unlisted_levels_pass_through: true,
+            accepted_levels: Some(&["low", "medium", "high", "xhigh"]),
         }
     );
 
@@ -332,6 +334,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             default: None,
             max_runs_as: None,
             unlisted_levels_pass_through: false,
+            accepted_levels: None,
         }
     );
 
@@ -348,6 +351,9 @@ junior = ["unowned-model", "sol", "sonnet"]
             default: None,
             max_runs_as: None,
             unlisted_levels_pass_through: false,
+            accepted_levels: Some(&[
+                "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+            ]),
         }
     );
 
@@ -360,6 +366,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             default: Some("xhigh".to_owned()),
             max_runs_as: None,
             unlisted_levels_pass_through: false,
+            accepted_levels: None,
         }
     );
     let fable = catalog.entry_for("fable").unwrap();
@@ -374,6 +381,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             default: Some("xhigh".to_owned()),
             max_runs_as: None,
             unlisted_levels_pass_through: false,
+            accepted_levels: None,
         }
     );
 
@@ -386,6 +394,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             default: Some("xhigh".to_owned()),
             max_runs_as: None,
             unlisted_levels_pass_through: false,
+            accepted_levels: None,
         }
     );
 
@@ -398,6 +407,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             default: None,
             max_runs_as: None,
             unlisted_levels_pass_through: false,
+            accepted_levels: None,
         }
     );
 
@@ -410,6 +420,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             default: None,
             max_runs_as: None,
             unlisted_levels_pass_through: false,
+            accepted_levels: None,
         }
     );
 
@@ -423,6 +434,7 @@ junior = ["unowned-model", "sol", "sonnet"]
             default: None,
             max_runs_as: None,
             unlisted_levels_pass_through: false,
+            accepted_levels: None,
         }
     );
 }
@@ -813,6 +825,7 @@ my-carbon = { id = "gemini-4-carbon" }
             default: Some("high".to_owned()),
             max_runs_as: Some("high".to_owned()),
             unlisted_levels_pass_through: true,
+            accepted_levels: Some(&["low", "medium", "high", "xhigh"]),
         }
     );
 
@@ -1079,6 +1092,8 @@ fn pass_through_effort_marks_cached_and_capped_models() {
     assert!(carbon.effort.unlisted_levels_pass_through);
     assert!(!carbon.effort.may_refuse("high"));
     assert!(carbon.effort.may_refuse("xhigh"));
+    assert!(!carbon.effort.may_refuse("max"));
+    assert!(!carbon.effort.may_refuse("ultra"));
 
     let hermes = catalog.entry_for("hermes-custom").unwrap();
     assert!(!hermes.effort.unlisted_levels_pass_through);
