@@ -512,8 +512,6 @@ fn authoritative_current_clears_unestablished_tokens_but_preserves_a_real_gauge(
 fn preserve_established_keeps_live_gauge_and_window_on_no_occupancy_local_refresh() {
     let definition = crate::agents::spec_by_kind("grok").expect("Grok definition is registered");
 
-    // 1. Established push gauge + provider window survives a no-occupancy local refresh
-    // carrying a different window and updated session_usage.
     let mut established = AgentContext::new("grok", Timestamp::now());
     established.tokens = Some(
         AgentTokenUsage::from_reading(
@@ -563,7 +561,6 @@ fn preserve_established_keeps_live_gauge_and_window_on_no_occupancy_local_refres
         })
     );
 
-    // 2. With no established prior, a no-occupancy local reading lands whole (window included).
     let mut cold = AgentContext::new("grok", Timestamp::now());
     let local_reading = AgentTokenUsage::default()
         .with_context_window(Some(256_000))
@@ -579,8 +576,6 @@ fn preserve_established_keeps_live_gauge_and_window_on_no_occupancy_local_refres
     .apply(&mut cold, definition);
     assert_eq!(cold.tokens, Some(local_reading));
 
-    // 3. With a prior that holds only session_usage (no occupancy), a newer local window lands
-    // while session_usage merges monotonically.
     let mut session_only_prior = AgentContext::new("grok", Timestamp::now());
     session_only_prior.tokens = Some(
         AgentTokenUsage::default()
@@ -616,7 +611,6 @@ fn preserve_established_keeps_live_gauge_and_window_on_no_occupancy_local_refres
         Some(45)
     );
 
-    // 4. An established gauge with no prior window adopts the local window while keeping fill.
     let mut windowless_prior = AgentContext::new("grok", Timestamp::now());
     windowless_prior.tokens = Some(AgentTokenUsage::from_reading(
         reading::ContextReading::occupancy_only(
@@ -691,7 +685,6 @@ fn window_is_spent_only_at_the_cap() {
     assert!(window(Some(100)).is_spent());
     assert!(!window(Some(99)).is_spent());
     assert!(!window(Some(0)).is_spent());
-    // An unreported window is not a spent one.
     assert!(!window(None).is_spent());
 }
 
@@ -706,15 +699,11 @@ fn window_not_started_keys_on_reset_distance_above_the_floor() {
         ..Default::default()
     };
 
-    // Reset slid a full window out at the ~1% floor — the clock has not begun.
     assert!(started(1, now.checked_add(full).unwrap()).not_started(now));
-    // Any usage above the floor is a clearly-started window, reset notwithstanding.
     assert!(!started(2, now.checked_add(full).unwrap()).not_started(now));
-    // A reset that has ticked well below full is a real countdown — started.
     assert!(
         !started(1, now.checked_add(SignedDuration::from_secs(3600)).unwrap()).not_started(now)
     );
-    // An absent reset or duration can't be judged, so it reads as started.
     assert!(!window(Some(0)).not_started(now));
 }
 
@@ -845,16 +834,13 @@ fn window_remaining_reads_full_before_the_clock_starts() {
         reading(Some(45), Some(3_600)).remaining_percentage(now),
         Some(55)
     );
-    // Not started: the reset still sits a full window out at the usage floor.
     assert_eq!(
         reading(Some(1), Some(300 * 60)).remaining_percentage(now),
         Some(100)
     );
     assert!(reading(Some(1), Some(300 * 60)).clock_not_begun(now));
-    // Codex's placeholder before the first token: no reset, a known duration.
     assert_eq!(reading(Some(99), None).remaining_percentage(now), Some(100));
     assert!(reading(Some(99), None).clock_not_begun(now));
-    // A scoped window of that shape is a sub-cap with a real reading.
     let sub_cap = RateLimitWindow {
         scope: Some(RateLimitWindowScope {
             id: "fable".to_owned(),
@@ -864,13 +850,11 @@ fn window_remaining_reads_full_before_the_clock_starts() {
     };
     assert_eq!(sub_cap.remaining_percentage(now), Some(69));
     assert!(!sub_cap.clock_not_begun(now));
-    // A spent window stays spent, placeholder shape or not.
     assert_eq!(reading(Some(100), None).remaining_percentage(now), Some(0));
     assert!(!reading(Some(100), None).clock_not_begun(now));
     assert_eq!(reading(None, Some(3_600)).remaining_percentage(now), None);
     assert!(!reading(None, Some(300 * 60)).clock_not_begun(now));
     assert!(!reading(None, None).clock_not_begun(now));
-    // Without a duration the absent reset says nothing about the clock.
     let undated = RateLimitWindow {
         used_percentage: Some(99),
         ..Default::default()
@@ -1034,8 +1018,6 @@ fn current_usage_token_accounting() {
         None
     );
 
-    // is_zero holds when every count is absent or explicitly zero, and fails
-    // the moment one is non-zero.
     assert!(AgentCurrentUsage::default().is_zero());
     assert!(
         AgentCurrentUsage {
@@ -1515,8 +1497,6 @@ fn model_yields_to_rich_lets_statusline_own_the_model_once_pushed() {
             ..Default::default()
         };
 
-    // Case 1: push then agy local refresh keeps pushed model and takes cost;
-    // the mark survives later pushes, local refreshes, and serde round-trips.
     let mut pushed_first = record::AgentContextRecord::new(
         "antigravity",
         "sess-pushed",
@@ -1565,8 +1545,6 @@ fn model_yields_to_rich_lets_statusline_own_the_model_once_pushed() {
         "statusline owns model after any push while transcript cost still applies"
     );
 
-    // Case 2: agy local refresh before any push applies model; a later push replaces it,
-    // and subsequent local refreshes yield model to the push while updating cost.
     let mut local_first = record::AgentContextRecord::new(
         "antigravity",
         "sess-local",
@@ -1630,7 +1608,6 @@ fn model_yields_to_rich_lets_statusline_own_the_model_once_pushed() {
         "statusline push replaces earlier transcript model and owns it thereafter"
     );
 
-    // Case 3: another provider's local refresh (model_yields_to_rich = false) is unaffected.
     let mut other =
         record::AgentContextRecord::new("droid", "sess-droid", AgentContext::new("droid", t(0)));
     other.apply_context_refresh(

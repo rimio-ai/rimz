@@ -12,41 +12,23 @@ use super::{AgentAccount, AgentContext, FieldPatch};
 #[cfg(any(test, feature = "testkit"))]
 mod fixture;
 
-/// A session's context sidecar: the normalized record plus the
-/// `(kind, agent_id)` it is filed under, so a read can confirm the key — and
-/// shrug off a digest collision — instead of trusting the filename.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentContextRecord {
     pub kind: AgentKind,
     pub agent_id: AgentSessionId,
     pub context: AgentContext,
-    /// When app-server/account-scoped context was last observed. Local transcript
-    /// pushes bump `context.observed_at`, so app-server throttles use this stamp
-    /// instead of the whole-record freshness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limits_observed_at: Option<Timestamp>,
-    /// When a rich-context transport (`apply_context_refresh`, the statusline
-    /// push) last wrote this record. Local refreshes bump `context.observed_at`
-    /// without touching this stamp, so a local patch with
-    /// `LocalContextPatch::model_yields_to_rich` leaves model fields alone once
-    /// a statusline push has landed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rich_observed_at: Option<Timestamp>,
-    /// Transcript, rollout, or telemetry file used for the latest local context refresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript_path: Option<String>,
-    /// Stat gate for [`Self::transcript_path`], letting high-frequency hooks skip
-    /// an unchanged tail without parsing it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript_stat: Option<TranscriptStat>,
-    /// Independent stat gate for the model catalog and provider config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_context_limits_key: Option<ModelContextLimitsKey>,
-    /// Resumable per-request pricing state for the local transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spend_fold: Option<LocalSpendFold>,
-    /// The readings a mod report has carried for this session. From then on a
-    /// statusline push leaves each as stored, whether it carries one or not.
     #[serde(default, skip_serializing_if = "ModReadings::is_empty")]
     mod_readings: ModReadings,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -120,7 +102,6 @@ impl ModReadings {
     }
 }
 
-/// Inputs used by the last local model-limits read, kept off the snapshot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelContextLimitsKey {
     pub model: String,
@@ -312,9 +293,6 @@ impl AgentContextRecord {
         true
     }
 
-    /// Merge a provider-native turn-error marker into this sidecar record.
-    ///
-    /// Returns `false` when the stamped marker matches what is already stored.
     pub(crate) fn merge_turn_error(
         &mut self,
         kind: &str,
@@ -335,9 +313,6 @@ impl AgentContextRecord {
         true
     }
 
-    /// Date the best-effort windows of an incoming reading: a sidecar's first
-    /// windows are floored at the owner process's start, and a window whose
-    /// content is unchanged keeps the prior stamp.
     fn stamp_incoming_windows(
         &self,
         context: &mut AgentContext,
@@ -422,10 +397,6 @@ impl AgentContextRecord {
         self.merge_observed(kind, context, observed_at) || changed
     }
 
-    /// Stamp an incoming account with the instant its source read it. A re-read
-    /// of unchanged facts takes the new instant too: a pane that outlives a
-    /// logout states its account again, and only a reading from after the
-    /// identity floor can restore it.
     pub(crate) fn stamped_account(
         &self,
         incoming: Option<AgentAccount>,
