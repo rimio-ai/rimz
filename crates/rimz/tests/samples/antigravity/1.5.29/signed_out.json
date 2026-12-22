@@ -2,15 +2,89 @@
   "adapter": "antigravity",
   "version": "1.5.29",
   "scenario": "signed_out",
-  "provenance": "captured",
-  "citation": "docs/externals/agent-adapter/antigravity-reference.md (#authentication, #exit-timeout-and-read-only-commands); Antigravity CLI 1.5.29 probe capture dated 2026-12-11 (tokenless scratch home running agy -p /usage --output-format json with SSH_CONNECTION set and newline stdin; exits 1 with authentication failed or timed out classified by usage.rs::SIGNED_OUT_ERRORS as LoggedOut; proving account.signed_out_status requires a preceding logged-in checkpoint from a real-login read that was not approved).",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/antigravity-reference.md (#authentication, #exit-timeout-and-read-only-commands); Antigravity CLI 1.5.29 Linux x64 release binary (https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.29, commit 1a052aa107927b6eb1c1c90980c0e1b2686f930d, antigravity sha256 1cb441ddb6f4dd38e8c3a1e1bf1e11b9509da7a2deac5d1e9bba9de27111a608: codeassistclient.StoredToken and printmode.UsageReport exit 0 SUCCESS envelope for the initial signed-in checkpoint, followed by printmode.run authentication failed or timed out exit 1 ERROR envelope matching the 2026-12-11 1.5.29 tokenless capture).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "85e3e7419c86ee7c",
+  "trim_stamp": "51a35d543df2528e",
   "steps": [
     {
       "kind": "input",
       "offset_ms": 0,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000403/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:00Z",
+            "content": "C"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "conversationId": "00000000-0000-4000-8000-000000000403",
+          "initialNumSteps": 1,
+          "invocationNum": 0,
+          "lastUserInput": "C",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000403/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 200,
+      "channel": {
+        "type": "file",
+        "path": "antigravity-oauth-token",
+        "content": "{\"id_token_email\":\"agy-sample-user\"}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "subprocess",
+          "program": "agy",
+          "args": [
+            "-p",
+            "/usage",
+            "--output-format",
+            "json"
+          ],
+          "exit_code": 0,
+          "stdout": "{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\"}}",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 1000,
+      "account_login": {
+        "status": "logged_in",
+        "panel_present": true,
+        "panel_logged_in": true
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
       "channel": {
         "type": "probe_response",
         "response": {
@@ -30,10 +104,10 @@
     },
     {
       "kind": "checkpoint",
-      "offset_ms": 1000,
+      "offset_ms": 3000,
       "account_login": {
         "status": "logged_out",
-        "panel_present": false,
+        "panel_present": true,
         "panel_logged_in": false
       }
     }

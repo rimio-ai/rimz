@@ -1,0 +1,133 @@
+{
+  "adapter": "antigravity",
+  "version": "1.5.29",
+  "scenario": "account_status",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/antigravity-reference.md (#authentication, #payload, #exit-timeout-and-read-only-commands, #quota-and-credits); Antigravity CLI 1.5.29 Linux x64 release binary (https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.29, commit 1a052aa107927b6eb1c1c90980c0e1b2686f930d, antigravity sha256 1cb441ddb6f4dd38e8c3a1e1bf1e11b9509da7a2deac5d1e9bba9de27111a608: codeassistclient.StoredToken id_token_email at antigravity-oauth-token, cli/types.StatusLineData email/plan_tier/quota, cli/steps.JSONOutput and cli/printmode.quotaJSON success envelope with empty groups so no unverified /usage bucket ids are invented) combined with the captured 1.5.29 statusline shape (plan_tier Google AI Ultra and gemini-5h/gemini-weekly quota buckets) from crates/rimz/tests/samples/antigravity/1.5.29/ask_answered.json.",
+  "clock_epoch": "2026-12-11T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "d6eadeefec1fa7d5",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "path": "antigravity-oauth-token",
+        "content": "{\"id_token_email\":\"agy-sample-user\"}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000401/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:00Z",
+            "content": "C"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "conversationId": "00000000-0000-4000-8000-000000000401",
+          "initialNumSteps": 1,
+          "invocationNum": 0,
+          "lastUserInput": "C",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000401/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "working",
+          "conversation_id": "00000000-0000-4000-8000-000000000401",
+          "email": "agy-sample-user",
+          "plan_tier": "Google AI Ultra",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.9357518,
+              "reset_time": "2026-12-11T03:00:00Z"
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.4407494,
+              "reset_time": "2026-12-16T00:00:00Z"
+            }
+          },
+          "version": "1.5.29"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1500,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "subprocess",
+          "program": "agy",
+          "args": [
+            "-p",
+            "/usage",
+            "--output-format",
+            "json"
+          ],
+          "exit_code": 0,
+          "stdout": "{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\"}}",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 10000,
+      "account_id": "agy-sample-user",
+      "account_plan": {
+        "tier": "Google AI Ultra",
+        "label": "Google AI Ultra"
+      },
+      "account_windows": [
+        {
+          "duration_mins": 300,
+          "used_percentage": 6,
+          "resets_at_offset_ms": 10800000
+        },
+        {
+          "duration_mins": 10080,
+          "used_percentage": 56,
+          "resets_at_offset_ms": 432000000
+        }
+      ],
+      "account_capacity": {
+        "key": "ultra",
+        "units": 2000,
+        "unit": "google_ai_pro_week_percent"
+      }
+    }
+  ]
+}

@@ -24,6 +24,13 @@ antigravity 1.5.25 scenario permission_waiting
 antigravity 1.5.25 scenario question_waiting
 antigravity 1.5.25 scenario turn_ends
 antigravity 1.5.25 scenario turn_starts
+antigravity 1.5.29 element account.billing_mode
+antigravity 1.5.29 element account.five_hour_window
+antigravity 1.5.29 element account.provider_login_id
+antigravity 1.5.29 element account.signed_out_status
+antigravity 1.5.29 element account.subscription_plan
+antigravity 1.5.29 element account.weekly_allowance_size
+antigravity 1.5.29 element account.weekly_window
 antigravity 1.5.29 element asks.edit_permission_listed
 antigravity 1.5.29 element asks.permission_waiting
 antigravity 1.5.29 element asks.plain_reply_not_ask
@@ -74,8 +81,10 @@ antigravity 1.5.29 element subagents.child_stop_outcome
 antigravity 1.5.29 element subagents.child_tool_credit
 antigravity 1.5.29 element subagents.parent_parked_on_child
 antigravity 1.5.29 element subagents.parked_parent_settles
+antigravity 1.5.29 scenario account_status
 antigravity 1.5.29 scenario ask_answered
 antigravity 1.5.29 scenario background_shells
+antigravity 1.5.29 scenario billing_mode
 antigravity 1.5.29 scenario child_lifecycle_states
 antigravity 1.5.29 scenario child_permission
 antigravity 1.5.29 scenario child_question

@@ -6961,7 +6961,7 @@
           "applicable": 14
         },
         "account": {
-          "supplied": 0,
+          "supplied": 7,
           "applicable": 14
         },
         "asks": {
@@ -7643,6 +7643,11 @@
           "version": "1.5.29",
           "scenarios": [
             {
+              "scenario": "account_status",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "ask_answered",
               "provenance": "captured",
               "unmet": []
@@ -7650,6 +7655,11 @@
             {
               "scenario": "background_shells",
               "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "billing_mode",
+              "provenance": "source-derived",
               "unmet": []
             },
             {
@@ -7784,7 +7794,7 @@
             },
             {
               "scenario": "signed_out",
-              "provenance": "captured",
+              "provenance": "source-derived",
               "unmet": []
             },
             {
@@ -8100,22 +8110,34 @@
               "provenance": "captured"
             },
             "account.provider_login_id": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "source-derived"
             },
             "account.subscription_plan": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "source-derived"
             },
             "account.billing_mode": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "billing_mode",
+              "provenance": "source-derived"
             },
             "account.signed_out_status": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "signed_out",
+              "provenance": "source-derived"
             },
             "account.five_hour_window": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "source-derived"
             },
             "account.weekly_window": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "source-derived"
             },
             "account.other_duration_windows": {
               "state": "untested"
@@ -8130,7 +8152,9 @@
               "state": "untested"
             },
             "account.weekly_allowance_size": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "source-derived"
             },
             "account.lapsed_subscription": {
               "state": "untested"
