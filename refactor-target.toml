@@ -101,7 +101,7 @@ upward-dependencies = [
     # and preflight caller then agrees on a worktree whatever repository root it passes.
     "worktree",
 ]
-surface-budget = 1637
+surface-budget = 1626
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -2474,3 +2474,13 @@ reason = "Named only inside #[serde(flatten, with = ...)] strings on a store::ru
 kind = "item"
 key = "agents::context::WindowSource::is_best_effort"
 reason = "Production names it only inside a serde skip_serializing_if attribute string, which SCIP cannot trace so inspect flags it vestigial; live (pass r1-014)."
+
+[[verdict]]
+kind = "item"
+key = "agents::model_catalog::DisplayTierSource"
+reason = "Keeps its four variants although its one production reader, the palette's model picker, tells only a routed tier from the rest: the catalog tests assert which of the four precedence rules set a tier through them, and a routed flag would drop that check (pass r1-015)."
+
+[[verdict]]
+kind = "item"
+key = "agents::locate::probe_descriptor_version_with_locator"
+reason = "Keeps the locator parameter split from its one caller: the regression test for finding a binary off PATH passes its own locator through it (caadf8bf7f, pass r1-015)."
