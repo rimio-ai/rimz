@@ -1,0 +1,188 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "child_compaction",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #subagents); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, SubagentStartCommandInput, PreCompactCommandInput, PostCompactCommandInput}, codex-rs/core/src/hook_runtime.rs::{run_pending_session_start_hooks, run_pre_compact_hooks, run_post_compact_hooks, thread_spawn_subagent_hook_context, compaction_trigger_label}, codex-rs/core/src/compact_remote_v2.rs::{run_inline_remote_auto_compact_task, run_remote_compact_task_inner}, codex-rs/core/src/compact_remote_v2_installation.rs::run_compaction, and codex-rs/core/src/session/mod.rs::Session::replace_compacted_history (OpenAI models with RemoteCompactionSupport::V2 run PreCompact, replace compacted history emitting a compacted rollout record, and run PostCompact; subagent source Compact skips SessionStart), codex-rs/core/src/thread_spawn.rs::prepare, codex-rs/core/src/agent/control/spawn.rs::LocalAgentControl::spawn_agent_internal, codex-rs/core/src/agent/control.rs::LocalAgentControl::{prepare_thread_spawn, prepare_agent_metadata} (always reserves an agent_nickname from codex-rs/core/assets/agent/agent_names.txt), codex-rs/rollout/src/recorder.rs::RolloutRecorder::new_inner (copies agent_nickname onto SessionMeta and SubAgentSource::ThreadSpawn), codex-rs/protocol/src/protocol.rs::{SessionMeta, SessionSource::SubAgent, SubAgentSource::ThreadSpawn, TurnContextItem}, and codex-rs/models-manager/models.json (gpt-6.2-sol, multi_agent_version v2). The parent's initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, both initial session_file steps held turn_context, the child session_meta carried session_id, parent_thread_id, thread_source, agent_nickname (Noether), agent_path, agent_role, and multi_agent_version, the child hooks carried agent_type explorer, PreCompact carried trigger auto, and the compacted row carried payload.message.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "3c83c87b42032bde",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000043.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000043",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000043",
+          "turn_id": "turn-0047",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000043.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Delegate reading large log files to an explorer subagent."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-01-019b0000-0000-7000-8000-000000000044.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:01.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000044",
+              "cwd": "/workspace/sample",
+              "source": {
+                "subagent": {
+                  "thread_spawn": {
+                    "parent_thread_id": "019b0000-0000-7000-8000-000000000043",
+                    "depth": 1,
+                    "agent_path": "/root/read_logs",
+                    "agent_nickname": "Noether",
+                    "agent_role": "explorer"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:01.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "SubagentStart",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000043",
+          "turn_id": "turn-0048",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-01-019b0000-0000-7000-8000-000000000044.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "SubagentStart",
+          "model": "gpt-6.2-sol",
+          "agent_id": "019b0000-0000-7000-8000-000000000044"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "PreCompact",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000043",
+          "turn_id": "turn-0048",
+          "agent_id": "019b0000-0000-7000-8000-000000000044",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-01-019b0000-0000-7000-8000-000000000044.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PreCompact",
+          "model": "gpt-6.2-sol"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "compacting": false,
+      "sub_agents": [
+        {
+          "id": "019b0000-0000-7000-8000-000000000044",
+          "provider_native": true,
+          "name": "Noether",
+          "status": "running",
+          "phase": "reasoning",
+          "compacting": true
+        }
+      ]
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-01-019b0000-0000-7000-8000-000000000044.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:03.000Z",
+            "type": "compacted"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3000,
+      "channel": {
+        "type": "hook",
+        "event": "PostCompact",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000043",
+          "turn_id": "turn-0048",
+          "agent_id": "019b0000-0000-7000-8000-000000000044",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-01-019b0000-0000-7000-8000-000000000044.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PostCompact",
+          "model": "gpt-6.2-sol",
+          "trigger": "auto"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "compacting": false,
+      "sub_agents": [
+        {
+          "id": "019b0000-0000-7000-8000-000000000044",
+          "provider_native": true,
+          "name": "Noether",
+          "status": "running",
+          "phase": "reasoning",
+          "compacting": false,
+          "compaction_count": 1
+        }
+      ]
+    }
+  ]
+}

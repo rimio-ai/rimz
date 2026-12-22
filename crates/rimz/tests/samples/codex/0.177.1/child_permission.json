@@ -1,0 +1,180 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "child_permission",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #subagents); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, SubagentStartCommandInput, PreToolUseCommandInput, PermissionRequestCommandInput}, codex-rs/core/src/hook_runtime.rs::{run_pending_session_start_hooks, run_pre_tool_use_hooks, run_permission_request_hooks, thread_spawn_subagent_hook_context, hook_permission_mode} (populates agent_id and agent_type on child hooks with root session_id and child transcript_path), codex-rs/core/src/session/turn.rs::run_turn (writes turn context before run_pending_session_start_hooks), codex-rs/core/src/thread_spawn.rs::prepare, codex-rs/core/src/agent/control/spawn.rs::LocalAgentControl::spawn_agent_internal, codex-rs/core/src/agent/control.rs::LocalAgentControl::{prepare_thread_spawn, prepare_agent_metadata} (always reserves an agent_nickname from codex-rs/core/assets/agent/agent_names.txt), codex-rs/rollout/src/recorder.rs::RolloutRecorder::new_inner (copies agent_nickname onto SessionMeta and SubAgentSource::ThreadSpawn), codex-rs/protocol/src/protocol.rs::{SessionMeta, SessionSource::SubAgent, SubAgentSource::ThreadSpawn, TurnContextItem}, codex-rs/core/src/tools/sandboxing.rs::PermissionRequestPayload::bash, and codex-rs/models-manager/models.json (gpt-6.2-sol, multi_agent_version v2). The parent's initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, both initial session_file steps held turn_context, the child session_meta carried session_id, parent_thread_id, thread_source, agent_nickname (Kepler), agent_path, agent_role, and multi_agent_version, the child hooks carried agent_type explorer, and hook payloads carried permission_mode default.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "428f438a5d4d233d",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000039.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000039",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000039",
+          "turn_id": "turn-0043",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000039.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Delegate repository status check to a subagent."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-01-019b0000-0000-7000-8000-000000000040.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:01.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000040",
+              "cwd": "/workspace/sample",
+              "source": {
+                "subagent": {
+                  "thread_spawn": {
+                    "parent_thread_id": "019b0000-0000-7000-8000-000000000039",
+                    "depth": 1,
+                    "agent_path": "/root/check_repo",
+                    "agent_nickname": "Kepler",
+                    "agent_role": "explorer"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:01.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "SubagentStart",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000039",
+          "turn_id": "turn-0044",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-01-019b0000-0000-7000-8000-000000000040.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "SubagentStart",
+          "model": "gpt-6.2-sol",
+          "agent_id": "019b0000-0000-7000-8000-000000000040"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000039",
+          "turn_id": "turn-0044",
+          "agent_id": "019b0000-0000-7000-8000-000000000040",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-01-019b0000-0000-7000-8000-000000000040.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PreToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "Bash",
+          "tool_use_id": "exec-000014",
+          "tool_input": {}
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3000,
+      "channel": {
+        "type": "hook",
+        "event": "PermissionRequest",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000039",
+          "turn_id": "turn-0044",
+          "agent_id": "019b0000-0000-7000-8000-000000000040",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-01-019b0000-0000-7000-8000-000000000040.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PermissionRequest",
+          "model": "gpt-6.2-sol",
+          "tool_name": "Bash",
+          "tool_input": {
+            "command": "git status"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting",
+      "sub_agents": [
+        {
+          "id": "019b0000-0000-7000-8000-000000000040",
+          "provider_native": true,
+          "name": "Kepler",
+          "status": "waiting",
+          "phase": "idle"
+        }
+      ],
+      "delegated_wait": {
+        "state": "present",
+        "child_id": "019b0000-0000-7000-8000-000000000040",
+        "handle": "Kepler"
+      },
+      "listed_asks": [
+        {
+          "owner": {
+            "scope": "child",
+            "child_id": "019b0000-0000-7000-8000-000000000040"
+          },
+          "ordinal": 1,
+          "kind": "permission",
+          "delivery": "blocking"
+        }
+      ]
+    }
+  ]
+}

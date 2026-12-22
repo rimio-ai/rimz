@@ -1,0 +1,89 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "multi_question",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #questions-and-plan-approval); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, PreToolUseCommandInput}, codex-rs/core/src/hook_runtime.rs::{inspect_pending_input, run_pre_tool_use_hooks, hook_permission_mode}, codex-rs/core/src/tools/registry.rs::{ToolRegistry::dispatch_any_with_state, apply_pre_tool_use, function_hook_tool_name}, codex-rs/core/src/tools/handlers/request_user_input.rs::RequestUserInputHandler::handle_call, codex-rs/tools/src/tool_config.rs::request_user_input_available_modes, and codex-rs/core/src/tools/handlers/request_user_input_spec.rs::{RequestUserInputToolArgs, create_request_user_input_tool, request_user_input_unavailable_message} (up to 3 mutually exclusive questions without multiSelect; waits only in ModeKind::Plan or with Feature::DefaultModeRequestUserInput enabled), codex-rs/protocol/src/request_user_input.rs::RequestUserInputQuestion, and codex-rs/models-manager/models.json (gpt-6.2-sol). Initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, PreToolUse carried question header fields and hook payloads carried permission_mode default.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "71bea410c55e6894",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000036",
+          "turn_id": "turn-0040",
+          "transcript_path": null,
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Confirm deployment options."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000036",
+          "turn_id": "turn-0040",
+          "transcript_path": null,
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PreToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "request_user_input",
+          "tool_use_id": "call_sample_000010",
+          "tool_input": {
+            "questions": [
+              {
+                "id": "lane",
+                "question": "Pick a lane?",
+                "options": [
+                  {
+                    "label": "Blue (Recommended)",
+                    "description": "Safer rollout."
+                  },
+                  {
+                    "label": "Green",
+                    "description": "Faster rollout."
+                  }
+                ]
+              },
+              {
+                "id": "notify",
+                "question": "Notify after deploy?",
+                "options": [
+                  {
+                    "label": "Yes (Recommended)",
+                    "description": "Post release summary."
+                  },
+                  {
+                    "label": "No",
+                    "description": "Stay quiet."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting",
+      "open_ask": {
+        "state": "present",
+        "kind": "question",
+        "ordinal": 1
+      },
+      "extra_questions": 1
+    }
+  ]
+}

@@ -1,0 +1,145 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "auto_review_permission",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #permission-profiles-and-approval-review, #code-mode-and-background-terminals); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, PreToolUseCommandInput, PermissionRequestCommandInput}, codex-rs/core/src/hook_runtime.rs::{inspect_pending_input, run_pre_tool_use_hooks, run_permission_request_hooks, hook_permission_mode} (hook permission_mode stays default under on-request with auto_review), codex-rs/core/src/tools/approvals.rs::{Session::request_approval_with_user_prompt, ApprovalResolution::into_tool_result} (runs PermissionRequest before Guardian reviewer; a denied nested call returns Err without emitting PostToolUse), codex-rs/ext/guardian-reviewer/src/completion.rs and codex-rs/prompts/src/guardian_instructions.rs::render_guardian_rejection (the rejection text, here with the fallback for an empty rationale), codex-rs/models-manager/models.json (gpt-6.2-sol rejection_instructions), codex-rs/core/src/tools/code_mode/mod.rs::{handle_runtime_response, format_script_status} (pushes a second input_text item starting with \"Script error:\\n\" on error_text), codex-rs/core/src/tools/code_mode/output.rs::CodeModeToolOutput::new (prepends the Wall time and Output header input_text item), codex-rs/core/src/tools/context.rs::function_tool_response (serializes multiple input_text items as a JSON array in custom_tool_call_output.output), codex-rs/protocol/src/models.rs::{ResponseItem::CustomToolCall, ResponseItem::CustomToolCallOutput, FunctionCallOutputBody::ContentItems, FunctionCallOutputContentItem::InputText}, and codex-rs/models-manager/models.json (gpt-6.2-sol, tool_mode code_mode_only). Initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, the initial session_file step held turn_context, custom_tool_call carried the exec script input, hook payloads carried permission_mode default, and custom_tool_call_output.output was a two-item input_text array carrying the header item followed by the Script error item.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "permission_mode": "auto",
+  "trim_stamp": "9c00637749cd4178",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000034.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000034",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000034",
+          "turn_id": "turn-0038",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000034.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Run the guarded check."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000034.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:01.000Z",
+            "type": "response_item",
+            "payload": {
+              "type": "custom_tool_call",
+              "name": "exec",
+              "call_id": "call_sample_000008"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000034",
+          "turn_id": "turn-0038",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000034.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PreToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "Bash",
+          "tool_use_id": "exec-000013",
+          "tool_input": {}
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "PermissionRequest",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000034",
+          "turn_id": "turn-0038",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000034.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PermissionRequest",
+          "model": "gpt-6.2-sol",
+          "tool_name": "Bash",
+          "tool_input": {
+            "command": "echo check"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000034.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:02.000Z",
+            "type": "response_item",
+            "payload": {
+              "type": "custom_tool_call_output",
+              "call_id": "call_sample_000008",
+              "output": [
+                {
+                  "type": "input_text",
+                  "text": "Script failed\nWall time 0.4 seconds\nOutput:"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 65000,
+      "status": "running",
+      "permission_settled": true
+    }
+  ]
+}
