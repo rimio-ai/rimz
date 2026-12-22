@@ -427,6 +427,25 @@ fn openai_oauth_with_an_account_id_and_no_tokens_keeps_its_account_key() {
 }
 
 #[test]
+fn a_blank_token_is_no_token() {
+    let select = |access: &str, refresh: &str| {
+        let body = serde_json::json!({"anthropic": {
+            "type":"oauth", "access":access, "refresh":refresh, "expires":future_ms()
+        }});
+        select_usage(body.to_string().as_bytes(), Adapter::Pi, None)
+    };
+    assert!(matches!(
+        select("   ", "stable"),
+        Err(Error::NoCredentials { .. })
+    ));
+    assert_eq!(
+        select("a", " \n").unwrap().account_key,
+        select("a", "").unwrap().account_key,
+        "a blank refresh token falls back to the access token"
+    );
+}
+
+#[test]
 fn pi_opencode_usage_selection_handles_api_key_unsupported_empty_and_malformed_maps() {
     assert!(matches!(
         select_usage(

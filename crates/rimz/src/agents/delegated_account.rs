@@ -404,7 +404,7 @@ fn select_usage_entries(
     let access_token = credential
         .access
         .clone()
-        .filter(|token| !token.is_empty())
+        .filter(|token| !token.trim().is_empty())
         .ok_or(Error::NoCredentials {
             adapter: adapter.name(),
         })?;
@@ -459,12 +459,12 @@ fn credential_account_key(
     let refresh_token = credential
         .refresh
         .as_deref()
-        .filter(|token| !token.is_empty());
+        .filter(|token| !token.trim().is_empty());
     let token = refresh_token.or_else(|| {
         credential
             .access
             .as_deref()
-            .filter(|token| !token.is_empty())
+            .filter(|token| !token.trim().is_empty())
     })?;
     let fallback = hashed_account_key(
         adapter.account_key_domain(),
