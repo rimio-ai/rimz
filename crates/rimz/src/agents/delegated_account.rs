@@ -1,9 +1,3 @@
-//! Shared credential-loader account seam for Pi and OpenCode.
-//!
-//! Both adapters load provider credentials into the same map shape and delegate
-//! Anthropic/OpenAI quota reads to RimZ's provider-owned normalizers. OpenCode
-//! also delegates Go usage and best-effort Console tier reads.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -512,7 +506,6 @@ fn quota_surface(adapter: Adapter, provider: &str) -> Option<QuotaSurface> {
     }
 }
 
-/// Whether this login has an out-of-band quota reading RimZ can expect.
 pub fn expects_usage_reading(
     kind: &crate::ids::AgentKind,
     metered: Option<bool>,
