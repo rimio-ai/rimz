@@ -3308,7 +3308,7 @@ fn build_unload_resume_exec(
     }
     let provider_login =
         rimz::harness::resume::relaunch_login(agent, None, true, &machine_config.accounts)?;
-    let login = (!provider_login.is_default()).then(|| provider_login.name().clone());
+    let login = provider_login.stamp();
     let action = rimz::harness::launch::ExecAction::Resume {
         session_id: agent.agent_id.to_string(),
         extra_args: Vec::new(),

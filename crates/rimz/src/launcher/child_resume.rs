@@ -327,7 +327,7 @@ fn prepare_child_resume(
     if let Some(reason) = fresh_reason {
         bail!("{reason}");
     }
-    let login = (!provider_login.is_default()).then(|| provider_login.name().clone());
+    let login = provider_login.stamp();
     let account_hint = accepts_account
         .then(|| {
             crate::harness::resume::account_move_hint(&provider_login, true, &machine.accounts)

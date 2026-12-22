@@ -1261,7 +1261,7 @@ pub(super) fn prepare(
         }
         preflight_launch.untrusted_checkout = true;
     }
-    preflight_launch.login = (!login.is_default()).then(|| login.name().clone());
+    preflight_launch.login = login.stamp();
     let mut checkout = None;
     let mut empty_dir_name = None;
     let prepared = prepare_empty_dir(

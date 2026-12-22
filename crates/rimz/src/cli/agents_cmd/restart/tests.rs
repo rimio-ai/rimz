@@ -125,7 +125,7 @@ fn account_flag_takes_an_account_in_the_session_pool_and_refuses_others() {
     let resolve = |flag: &str, resumes: bool| {
         let target = name(flag);
         rimz::harness::resume::relaunch_login(&agent, Some(&target), resumes, &config)
-            .map(|login| (!login.is_default()).then(|| login.name().clone()))
+            .map(|login| login.stamp())
             .map_err(|error| match error {
                 rimz::harness::resume::RelaunchLoginErr::Mismatch(mismatch) => {
                     anyhow::anyhow!("restart refused: {mismatch}")
@@ -176,7 +176,7 @@ fn relaunch_keeps_the_sessions_own_account_and_refuses_an_undeclared_one() {
     for (label, cfg) in [("standalone", &standalone), ("shared", &shared)] {
         let (action, provider_login, _) = relaunch_action(&agent, None, cfg, Path::new("/repo"))
             .unwrap_or_else(|err| panic!("{label}: {err}"));
-        let login = (!provider_login.is_default()).then(|| provider_login.name().clone());
+        let login = provider_login.stamp();
         assert_eq!(login, Some("personal".parse().expect("login name")));
         let request = relaunch_request(&agent, &ResumePosture::default(), action, login, None);
         let dir = tempfile::tempdir().unwrap();

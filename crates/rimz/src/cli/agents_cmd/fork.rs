@@ -445,7 +445,7 @@ fn validate_fork_source(
     worktree_exists: impl FnOnce(&Path) -> bool,
 ) -> Result<ForkSeed> {
     let login = rimz::harness::resume::relaunch_login(agent, None, true, accounts)?;
-    let login_stamp = (!login.is_default()).then(|| login.name().clone());
+    let login_stamp = login.stamp();
     if agent.is_provider_subagent() {
         bail!(
             "agent `{}` is a subagent; fork its parent instead",

@@ -444,7 +444,7 @@ fn launch_replacement(
         .map_err(MoltErr::other)?;
     crate::harness::launch::preflight_agent_kind(&workspace.project_root, kind.as_str(), &cwd)
         .map_err(MoltErr::other)?;
-    let login = (!provider_login.is_default()).then(|| provider_login.name().clone());
+    let login = provider_login.stamp();
     if let Some(notice) = trust::preflight_hooks(
         provider_login.health(&agents::ambient_env()),
         || Some(trust::Unattended::Agent),
