@@ -7299,6 +7299,17 @@ fn late_model_applies_model_entry_effort_settings() {
     for (codex_config, spec, passthrough, model) in [
         ("model = \"gpt-example\"\n", "worker", vec![], "gpt-example"),
         ("", "worker", vec!["--model", "gpt-example"], "gpt-example"),
+        (
+            "",
+            "worker",
+            vec![
+                "--model",
+                "gpt-example",
+                "-c",
+                "model_reasoning_effort=medium",
+            ],
+            "gpt-example",
+        ),
         ("model = \"gpt-low\"\n", "codex", vec![], "gpt-low"),
     ] {
         homes.write_pair("config.toml", codex_config, "");
