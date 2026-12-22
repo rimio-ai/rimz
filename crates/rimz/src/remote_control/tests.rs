@@ -196,3 +196,15 @@ fn readiness_names_blocked_installed_hosts_and_their_fixes() {
             .contains("rimz config set")
     );
 }
+
+#[test]
+fn blocked_toggle_error_prints_the_blocker_text_once() {
+    let blocker = crate::blocker::Blocker::new("Claude is too old");
+    let expected = blocker.to_string();
+    let error: anyhow::Error =
+        ToggleErr::from(RuntimeControlIssue::new("claude", "blocked", blocker)).into();
+    assert_eq!(
+        crate::utils::distinct_error_messages(&error),
+        vec![expected]
+    );
+}
