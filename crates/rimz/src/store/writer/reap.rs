@@ -110,9 +110,9 @@ impl Store {
         // stays lock-free: a live same-id session that races the append
         // clears its end stamp on its next lifecycle event.
         let mut projection = self.runtime_projection(RuntimeScope::Audit)?;
-        // Rest certificates are cache-class sidecars. Reading only raw-active
-        // roots lets a provider-rested owner yield; a missing sidecar leaves
-        // the lifecycle status in charge.
+        // Context sidecars are cache-class. Reading live root rows lets a
+        // provider-rested owner yield and keeps a resting row with a newer
+        // recorded request live; a missing sidecar leaves lifecycle in charge.
         crate::store::agent_context::attach_rest_certificates(
             &self.inner.runtime,
             projection.agents.iter_mut(),

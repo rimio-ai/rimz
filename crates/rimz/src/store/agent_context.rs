@@ -94,7 +94,7 @@ pub fn write(
     write_observation(runtime, kind, &observation, owner_started_at, |_| true).map(|_| ())
 }
 
-/// Attach provider rest certificates to raw-active root sessions before a
+/// Attach provider context sidecars to live active or resting roots before a
 /// caller makes an ownership or reaping decision. Missing sidecars leave the
 /// durable lifecycle status authoritative. A test of a caller stages two live
 /// holders of one launch, rests the one the bare rows would pick with
@@ -107,13 +107,19 @@ pub fn attach_rest_certificates<'a>(
     for agent in agents {
         if agent.ended_at.is_some()
             || agent.is_provider_subagent()
-            || !matches!(agent.status, AgentStatus::Running | AgentStatus::Waiting)
+            || !matches!(
+                agent.status,
+                AgentStatus::Running
+                    | AgentStatus::Waiting
+                    | AgentStatus::Idle
+                    | AgentStatus::Success
+            )
         {
             continue;
         }
         agent.attach_context(
-            read_one(runtime, agent.kind.as_str(), agent.agent_id.as_str())
-                .map(|record| record.context),
+            read_cached_one(runtime, agent.kind.as_str(), agent.agent_id.as_str())
+                .map(|record| record.context.clone()),
         );
     }
 }
