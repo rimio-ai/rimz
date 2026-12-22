@@ -575,6 +575,21 @@ fn definition_effort_defaults_require_a_matcher() {
 
 /// Every kind whose tools list renders the native question tool is one whose questions RimZ sees.
 #[test]
+fn unlisted_pin_keeps_name_effort_only_with_kind_wide_effort() {
+    assert_eq!(default_effort("claude", None), Some("xhigh"));
+    assert_eq!(
+        pinned_default_effort("claude", "fable", "claude-fable-unlisted"),
+        Some("high")
+    );
+    assert_eq!(default_effort("antigravity", None), None);
+    assert_eq!(default_effort("antigravity", Some("neon")), Some("high"));
+    assert_eq!(
+        pinned_default_effort("antigravity", "neon", "gemini-4-neon-unlisted"),
+        None
+    );
+}
+
+#[test]
 fn every_kind_that_renders_the_native_question_tool_has_question_coverage() {
     let named = vec!["AskUserQuestion".to_owned()];
     for definition in crate::agents::all_definitions() {

@@ -1892,7 +1892,7 @@ fn claude_credential_switch_sample(clock_epoch: Timestamp) -> Sample {
         version: "2.1.89".to_owned(),
         scenario: "credential_switch".to_owned(),
         provenance: Provenance::Synthetic,
-        citation: "hand-written claude credential rotation and stale-session isolation fixture"
+        citation: "hand-written claude credential rotation and stale-session isolation fixture: resume keeps the old-key session alive so its late, higher statusline reading must be dropped by account key while the trailing usage probe fails"
             .to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),

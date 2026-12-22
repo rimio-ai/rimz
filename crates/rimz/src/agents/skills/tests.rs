@@ -621,3 +621,94 @@ fn host_unknown_skill_searched_roots_follow_inventory_order() {
     deduped.extend(chain.roots());
     assert_eq!(roots, deduped);
 }
+
+#[test]
+fn project_tier_user_only_ignores_unreadable_or_invalid_markers() {
+    let temp = tempfile::tempdir().unwrap();
+    let claude = crate::agents::registry::definition_by_kind("claude").unwrap();
+    let codex = crate::agents::registry::definition_by_kind("codex").unwrap();
+    let claude_tier = ProjectTier::new(temp.path().to_path_buf(), claude);
+    let codex_tier = ProjectTier::new(temp.path().to_path_buf(), codex);
+    let name: SkillName = "demo".parse().unwrap();
+
+    let missing = temp.path().join("missing");
+    std::fs::create_dir_all(&missing).unwrap();
+    assert!(claude_tier.user_only(&name, &missing).is_none());
+    assert!(codex_tier.user_only(&name, &missing).is_none());
+
+    let bad_frontmatter = temp.path().join("bad-frontmatter");
+    std::fs::create_dir_all(&bad_frontmatter).unwrap();
+    std::fs::write(bad_frontmatter.join("SKILL.md"), "---\nunterminated\n").unwrap();
+    assert!(matches!(
+        is_user_only(
+            &bad_frontmatter,
+            crate::agents::ManualSkill::Frontmatter,
+            |path| std::fs::read_to_string(path),
+        ),
+        Err(SkillMarkerErr::Invalid { .. })
+    ));
+    assert!(claude_tier.user_only(&name, &bad_frontmatter).is_none());
+
+    let bad_yaml = temp.path().join("bad-yaml");
+    std::fs::create_dir_all(bad_yaml.join("agents")).unwrap();
+    std::fs::write(bad_yaml.join("SKILL.md"), "skill").unwrap();
+    std::fs::write(bad_yaml.join("agents/openai.yaml"), ":::not: [valid").unwrap();
+    assert!(matches!(
+        is_user_only(
+            &bad_yaml,
+            crate::agents::ManualSkill::OpenAiPolicy,
+            |path| std::fs::read_to_string(path),
+        ),
+        Err(SkillMarkerErr::Invalid { .. })
+    ));
+    assert!(codex_tier.user_only(&name, &bad_yaml).is_none());
+
+    let manual_claude = temp.path().join("manual-claude");
+    std::fs::create_dir_all(&manual_claude).unwrap();
+    std::fs::write(
+        manual_claude.join("SKILL.md"),
+        "---\ndisable-model-invocation: true\n---\nbody\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        claude_tier.user_only(&name, &manual_claude),
+        Some(SkillErr::UserOnly { .. })
+    ));
+
+    let manual_codex = temp.path().join("manual-codex");
+    std::fs::create_dir_all(manual_codex.join("agents")).unwrap();
+    std::fs::write(manual_codex.join("SKILL.md"), "skill").unwrap();
+    std::fs::write(
+        manual_codex.join("agents/openai.yaml"),
+        "policy:\n  allow_implicit_invocation: false\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        codex_tier.user_only(&name, &manual_codex),
+        Some(SkillErr::UserOnly { .. })
+    ));
+}
+
+#[test]
+fn is_user_only_reads_skill_md_even_for_unsupported_marker() {
+    let temp = tempfile::tempdir().unwrap();
+    let expected = temp.path().join("SKILL.md");
+    assert!(matches!(
+        is_user_only(
+            temp.path(),
+            crate::agents::ManualSkill::Unsupported,
+            |path| std::fs::read_to_string(path),
+        ),
+        Err(SkillMarkerErr::Unreadable { path, .. }) if path == expected
+    ));
+
+    std::fs::write(&expected, "skill").unwrap();
+    assert!(matches!(
+        is_user_only(
+            temp.path(),
+            crate::agents::ManualSkill::Unsupported,
+            |path| std::fs::read_to_string(path),
+        ),
+        Ok(false)
+    ));
+}

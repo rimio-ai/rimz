@@ -324,8 +324,9 @@ fn not_tracked_hooks_pins_every_builtin_and_plugins() {
         .iter()
         .map(|adapter| {
             let kind = adapter.spec().kind;
+            let installed_from_process_env = || adapter.hooks_installed(&env);
             let reported =
-                not_tracked_hooks(adapter, &env).is_some() || adapter.hooks_installed(&env);
+                not_tracked_hooks(adapter, &env).is_some() || installed_from_process_env();
             (kind, reported)
         })
         .collect();

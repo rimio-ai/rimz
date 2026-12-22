@@ -3998,6 +3998,25 @@ fn an_owed_continue_is_withdrawn_only_by_an_interrupt_settled_after_its_queue() 
             row.ended_at = None;
         }
     }
+    row.last_activity = Timestamp::from_second(1_002).unwrap();
+    row.soft_compact = Some(SoftCompactMark {
+        compactions: Some(0),
+        continue_owed: Some(OwedContinue {
+            message_id: crate::ids::MessageId::new(),
+            queued_at,
+            past_stop: false,
+        }),
+        ..SoftCompactMark::default()
+    });
+    row.context = Some(context_settle(Some(1_001), TurnSettleOutcome::Interrupted));
+    assert!(
+        !row.soft_compact_in_flight(),
+        "an interrupt after the queue withdraws the continue even when last_activity is later"
+    );
+    assert_eq!(
+        row.display_rest_status(AgentStatus::Idle),
+        AgentStatus::Idle
+    );
     row.soft_compact = None;
     assert!(!row.ends_turn_for_rimz(Timestamp::now()), "no mark");
 }
