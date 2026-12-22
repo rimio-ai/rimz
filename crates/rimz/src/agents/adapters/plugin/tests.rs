@@ -122,6 +122,19 @@ fn soft_compact_participation_follows_the_plugin_manifest() {
     }
 }
 
+#[test]
+fn an_empty_plugin_emblem_leaves_the_shared_fallback() {
+    use crate::agents::capabilities::CoreCapability as _;
+
+    let adapter = minimal_adapter();
+    for (emblem, expected) in [("", None), ("\n\n", None), (" x ", Some(" x "))] {
+        let mut manifest = adapter.manifest.clone();
+        manifest.brand.emblem = Some(emblem.to_owned());
+        let plugin = build_adapter(manifest, adapter.plugin_dir.to_path_buf());
+        assert_eq!(plugin.spec().brand.emblem, expected, "{emblem:?}");
+    }
+}
+
 fn account_adapter(marker: &Path) -> &'static PluginAdapter {
     let root = TempDir::new().unwrap();
     let root = root.keep();

@@ -462,6 +462,7 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
                 .brand
                 .emblem
                 .as_ref()
+                .filter(|emblem| !emblem.trim_matches('\n').is_empty())
                 .map(|emblem| leak_string(emblem.clone())),
             color: manifest.brand.color,
             color_rgb: manifest.brand.color_rgb.into(),
