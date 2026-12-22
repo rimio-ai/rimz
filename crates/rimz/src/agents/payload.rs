@@ -20,17 +20,13 @@ impl SanitizedPrompt {
     pub fn new(raw: Option<&str>) -> Option<Self> {
         sanitize_user_prompt(raw).map(Self)
     }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
 }
 
 impl std::ops::Deref for SanitizedPrompt {
     type Target = str;
 
     fn deref(&self) -> &Self::Target {
-        self.as_str()
+        &self.0
     }
 }
 
@@ -41,11 +37,6 @@ pub(super) fn optional_payload_string(payload: &Value, keys: &[&str]) -> Option<
         .map(ToOwned::to_owned)
 }
 
-/// A keep rule: what RimZ reads of one tool's `PostToolUse` response, or `None`
-/// when it reads the response whole. A rule applied to its own output keeps
-/// that output as it is.
-pub(super) type ToolResponseRule = fn(&str, &Value) -> Option<Value>;
-
 /// The `PostToolUse` payload to queue in place of `payload`: the same fields
 /// with `tool_response` cut to what `keep` leaves of it. `None` keeps the
 /// received payload, for another event, a payload with no tool name or no
@@ -53,7 +44,7 @@ pub(super) type ToolResponseRule = fn(&str, &Value) -> Option<Value>;
 pub(super) fn queued_post_tool_use(
     event_name: &str,
     payload: &Value,
-    keep: ToolResponseRule,
+    keep: fn(&str, &Value) -> Option<Value>,
 ) -> Option<Value> {
     if event_name != "PostToolUse" {
         return None;
@@ -79,7 +70,7 @@ pub(super) fn queued_post_tool_use(
 pub(super) fn keep_read_tool_response(
     tool_name: Option<&str>,
     response: &mut Option<Value>,
-    keep: ToolResponseRule,
+    keep: fn(&str, &Value) -> Option<Value>,
 ) {
     if let (Some(tool_name), Some(response)) = (tool_name, response.as_mut())
         && let Some(kept) = keep(tool_name, response)

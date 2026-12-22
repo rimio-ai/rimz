@@ -664,10 +664,7 @@ fn child_question_reply_keeps_name_and_role_without_a_task() {
     assert_eq!(reply.ask_queue.map(|edit| edit.clear_all), Some(false));
     let ordinary = submit("continue");
     assert_eq!(ordinary.task.as_deref(), Some("review"));
-    assert_eq!(
-        ordinary.prompt.as_ref().map(|prompt| prompt.as_str()),
-        Some("continue")
-    );
+    assert_eq!(ordinary.prompt.as_deref(), Some("continue"));
     assert_eq!(ordinary.ask_queue.map(|edit| edit.clear_all), Some(true));
 }
 
