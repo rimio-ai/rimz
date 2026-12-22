@@ -100,7 +100,7 @@ impl AgentTokenUsage {
             .then(|| pct.and_then(Occupancy::as_percent))
             .flatten();
         match (self.current_context_tokens, call, pct) {
-            (Some(scalar), Some(call), _) => DecodedReading {
+            (Some(scalar), call, _) => DecodedReading {
                 reading: Some(
                     ContextReading::occupancy_only_with_basis(
                         Occupancy::tokens(scalar),
@@ -110,19 +110,7 @@ impl AgentTokenUsage {
                     )
                     .with_optional_companion_percent(companion_percent),
                 ),
-                unpaired_call: Some(call),
-            },
-            (Some(scalar), None, _) => DecodedReading {
-                reading: Some(
-                    ContextReading::occupancy_only_with_basis(
-                        Occupancy::tokens(scalar),
-                        OccupancyMeasure::CallInput,
-                        observed_at,
-                        basis,
-                    )
-                    .with_optional_companion_percent(companion_percent),
-                ),
-                unpaired_call: None,
+                unpaired_call: call,
             },
             (None, Some(call), _) => DecodedReading {
                 reading: Some(
@@ -172,13 +160,31 @@ impl AgentTokenUsage {
         self.reading_observed_at = None;
     }
 
-    pub(in crate::agents) fn clear_reading_at(&mut self, observed_at: Timestamp) {
+    pub(super) fn clear_reading_at(&mut self, observed_at: Timestamp) {
         self.clear_reading_payload();
         self.reading_observed_at = Some(observed_at);
     }
 
-    pub(in crate::agents) fn clear_unpaired_call(&mut self) {
-        self.current_usage = None;
+    pub(in crate::agents) fn retire_for_display(
+        &mut self,
+        observed_at: Timestamp,
+        retired: reading::RetiredReadings,
+        compacted_unmeasured: bool,
+    ) {
+        let decoded = self.decode_reading(observed_at);
+        let filtered = reading::filter_sidecar_decoded(decoded, retired, compacted_unmeasured);
+        match filtered.reading {
+            None => {
+                self.clear_reading();
+            }
+            Some(filtered_reading) => {
+                if Some(filtered_reading) != decoded.reading {
+                    self.write_reading(filtered_reading);
+                } else if decoded.unpaired_call.is_some() && filtered.unpaired_call.is_none() {
+                    self.current_usage = None;
+                }
+            }
+        }
     }
 
     pub(in crate::agents) fn explicit_clear_at(&self) -> Option<Timestamp> {

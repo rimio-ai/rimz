@@ -105,7 +105,7 @@ impl CallSplit {
         )
     }
 
-    pub(in crate::agents) const fn same_call(self, other: Self) -> bool {
+    pub(super) const fn same_call(self, other: Self) -> bool {
         self.fresh_input() == other.fresh_input()
             && self.cache_write() == other.cache_write()
             && self.cache_read() == other.cache_read()
@@ -175,7 +175,7 @@ impl Occupancy {
         self.as_percent().map(round_percent)
     }
 
-    pub(in crate::agents) fn is_nonzero(self) -> bool {
+    pub(super) fn is_nonzero(self) -> bool {
         match self.0 {
             OccupancyInner::Tokens(tokens) => tokens > 0,
             OccupancyInner::Percent(percent) => percent > 0.0,
@@ -199,11 +199,11 @@ pub(in crate::agents) enum ReadingBasis {
 }
 
 impl ReadingBasis {
-    pub(in crate::agents) const fn is_measured(self) -> bool {
+    pub(super) const fn is_measured(self) -> bool {
         matches!(self, Self::Measured)
     }
 
-    pub(in crate::agents) const fn is_estimate(self) -> bool {
+    pub(super) const fn is_estimate(self) -> bool {
         matches!(self, Self::PostCompactionEstimate)
     }
 }
@@ -357,7 +357,7 @@ impl ContextReading {
         }
     }
 
-    pub(in crate::agents) const fn can_join_call(self) -> bool {
+    pub(super) const fn can_join_call(self) -> bool {
         matches!(
             self.body,
             ReadingBody::OccupancyOnly {
@@ -380,7 +380,7 @@ impl ContextReading {
         self.observed_at
     }
 
-    pub(in crate::agents) const fn basis(self) -> ReadingBasis {
+    pub(super) const fn basis(self) -> ReadingBasis {
         self.basis
     }
 
@@ -690,7 +690,7 @@ impl RetiredReadings {
         Some(reading)
     }
 
-    pub(in crate::agents) fn retires_call(&self, call: CallSplit) -> bool {
+    fn retires_call(&self, call: CallSplit) -> bool {
         self.iter().any(|entry| entry.retires_call(call))
     }
 }
@@ -991,7 +991,7 @@ impl ContextFill {
     }
 }
 
-pub(in crate::agents) fn filter_sidecar_decoded(
+pub(super) fn filter_sidecar_decoded(
     decoded: DecodedReading,
     retired: RetiredReadings,
     compacted_unmeasured: bool,
@@ -1125,7 +1125,7 @@ pub(in crate::agents) enum ChannelReadingShape {
 }
 
 impl ChannelReadingShape {
-    pub(in crate::agents) const fn reports_tokens(self) -> bool {
+    const fn reports_tokens(self) -> bool {
         !matches!(self, Self::None)
     }
 }

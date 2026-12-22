@@ -605,9 +605,6 @@ pub struct SessionContextInput<'a> {
     pub session_id: &'a str,
     /// The session's current model id, when the launcher knows one.
     pub model: Option<&'a str>,
-    /// An embedded provider server's base URL, for adapters whose plugin
-    /// reports one on its lifecycle envelope.
-    pub server_url: Option<&'a str>,
     /// The sidecar as last written, so an adapter can throttle its expensive
     /// read and diff against what is already stored.
     pub prior: Option<&'a record::AgentContextRecord>,
@@ -2101,7 +2098,7 @@ impl AgentTurnError {
     /// when it is the same marker or an older one of the same class (`at` no
     /// later than `prior`'s) and already carries a model, else `model_id`, the
     /// context's model id at this write.
-    pub(crate) fn stamp_model(&mut self, prior: Option<&Self>, model_id: Option<&str>) {
+    fn stamp_model(&mut self, prior: Option<&Self>, model_id: Option<&str>) {
         self.model = match prior {
             Some(prior) if prior.at >= self.at && prior.class == self.class => {
                 prior.model.clone().or_else(|| model_id.map(str::to_owned))
