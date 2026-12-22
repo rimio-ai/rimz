@@ -329,24 +329,17 @@ impl RelayScanner {
     }
 }
 
-/// Restores emulator modes that an interrupted remote TUI can leave behind.
-///
-/// - `ESC[<9999u` drains kitty keyboard enhancement from the main-screen stack.
-/// - `ESC[?2004l` disables bracketed paste.
-/// - `ESC[?1004l` disables focus reporting.
-/// - `ESC[?1006l`, `ESC[?1003l`, `ESC[?1002l`, and `ESC[?1000l` disable mouse reporting.
-/// - `ESC[?7h` enables autowrap.
-/// - `ESC[?25h` makes the cursor visible.
-/// - `ESC7 ESC[r ESC8` resets the scroll region without moving the cursor.
-/// - `ESC[0m` resets SGR attributes after DECRC restores the saved attributes.
-/// - `ESC>` selects the normal keypad.
 pub const EMULATOR_RESET: &str = concat!(
     "\x1b[<9999u",
+    "\x1b[>4m",
+    "\x1b[?2031l",
+    "\x1b[?2027l",
     "\x1b[?2004l",
     "\x1b[?1004l",
-    "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l",
+    "\x1b[?1015l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l",
     "\x1b[?7h",
     "\x1b[?25h",
+    "\x1b[0 q",
     "\x1b7\x1b[r\x1b8",
     "\x1b[0m",
     "\x1b>",
@@ -436,7 +429,7 @@ mod tests {
     fn emulator_reset_bytes_cover_terminal_modes() {
         assert_eq!(
             EMULATOR_RESET,
-            "\x1b[<9999u\x1b[?2004l\x1b[?1004l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b7\x1b[r\x1b8\x1b[0m\x1b>"
+            "\x1b[<9999u\x1b[>4m\x1b[?2031l\x1b[?2027l\x1b[?2004l\x1b[?1004l\x1b[?1015l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[0 q\x1b7\x1b[r\x1b8\x1b[0m\x1b>"
         );
     }
 

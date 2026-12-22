@@ -658,7 +658,8 @@ fn pty_hold_start_and_wake_sequences_follow_exact_byte_order() {
     write_hold_start(&mut slave, (72, 13), &state, &theme).unwrap();
     drop(slave);
     let start_bytes = read_pty_to_eof(master);
-    let expected_prefix = format!("{reset}\x1b[?1049l{reset}\x1b[?1049h\x1b[?25l\x1b[2J");
+    let expected_prefix =
+        format!("{reset}\x1b[?1007l\x1b[?1049l{reset}\x1b[?1007l\x1b[?1049h\x1b[?25l\x1b[2J");
     assert!(
         start_bytes.starts_with(&expected_prefix),
         "hold start bytes must begin with reset, leave, reset, enter, hide, clear:\nactual:   {start_bytes:?}\nexpected: {expected_prefix:?}"

@@ -3017,14 +3017,14 @@ fn exec_card_handle(identity: &rimz::harness::launch::ExecIdentity) -> Option<St
     )
 }
 
-/// Append the double terminal-mode reset around leaving the alternate screen so
-/// DEC private modes and the kitty keyboard stack are cleared on both screens.
 #[cfg(unix)]
 fn push_hold_terminal_mode_reset(buf: &mut Vec<u8>) {
     let reset = rimz::remote::tty::EMULATOR_RESET.as_bytes();
     buf.extend_from_slice(reset);
+    buf.extend_from_slice(b"\x1b[?1007l");
     buf.extend_from_slice(b"\x1b[?1049l");
     buf.extend_from_slice(reset);
+    buf.extend_from_slice(b"\x1b[?1007l");
 }
 
 #[cfg(unix)]
