@@ -246,16 +246,9 @@ fn probe_at(
 }
 
 fn resolved_root(root: &Path) -> PathBuf {
-    root.ancestors()
-        .find_map(|ancestor| {
-            let resolved = ancestor.canonicalize().ok()?;
-            let rest = root.strip_prefix(ancestor).ok()?;
-            Some(if rest.as_os_str().is_empty() {
-                resolved
-            } else {
-                resolved.join(rest)
-            })
-        })
+    crate::disk::paths::canonicalize_existing_prefix(root)
+        .ok()
+        .flatten()
         .unwrap_or_else(|| root.into())
 }
 
