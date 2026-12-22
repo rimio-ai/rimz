@@ -75,7 +75,7 @@ The settings layers are, lowest precedence first, `<config home>/settings.json`,
 Folder trust gates every hook. In an untrusted folder Qoder runs none of its user or `--settings` hooks, so the session's first `SessionStart` is lost and the card stays a launch placeholder ([permissions](../../externals/agent-adapter/qoder-reference.md#permissions-and-working-modes)). `crates/rimz/src/agents/adapters/qoder/folder_trust.rs::folder_trust` models Qoder's decision through `InstallationCapability::folder_trust`. It reads the user `settings.json` (JSONC) and returns `Decided` when one of these holds:
 
 - `security.folderTrust.enabled` is `false`
-- an entry of `permissions.trustDirectories` or `permissions.additionalDirectories`, canonicalized, is the canonical cwd or a component-wise ancestor of it
+- an entry of `permissions.trustDirectories` or `permissions.additionalDirectories`, canonicalized, or as written when absolute and naming no existing folder, is the canonical cwd or a component-wise ancestor of it
 
 Anything else is `Undecided`, with a grant preview. The adapter has no `Restricted` arm, because the reference records no saved-distrust state for Qoder. The grant appends the canonical cwd, never the repository root, to `permissions.trustDirectories`, keeps every other key, and rewrites the file as strict JSON. A file that does not parse yields no preview and a repair message instead. A grant is published by `rimz trust grant --harness qoder`, by an attended `rimz start` once the user accepts its folder-trust offer, or automatically by a fresh eligible `empty-dir` profile launch when the grantable key is the resolved empty root.
 

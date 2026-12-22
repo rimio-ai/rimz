@@ -677,6 +677,24 @@ fn folder_trust_preview_appends_canonical_cwd_preserving_hooks() {
 }
 
 #[test]
+fn folder_trust_matches_a_folder_that_does_not_exist_yet() {
+    let mut fixture = Fixture::new();
+    fixture.cwd = fixture.cwd.canonicalize().unwrap().join("missing/empty");
+    for unrelated in [json!([""]), json!(["missing"]), json!([])] {
+        fixture.write(
+            &fixture.settings,
+            &json!({"permissions":{"trustDirectories":unrelated}}),
+        );
+        assert!(matches!(fixture.trust(), Some(FolderTrust::Undecided(_))));
+    }
+    let Some(FolderTrust::Undecided(gap)) = fixture.trust() else {
+        unreachable!()
+    };
+    crate::agents::grant_folder_trust(&gap).unwrap();
+    assert_eq!(fixture.trust(), Some(FolderTrust::Decided));
+}
+
+#[test]
 fn malformed_folder_trust_is_not_rewritten() {
     let fixture = Fixture::new();
     for raw in [
