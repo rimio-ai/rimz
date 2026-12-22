@@ -4406,3 +4406,119 @@ fn listed_asks_match(expected: &[CheckpointListedAsk], actual: &[CheckpointListe
                     .is_none_or(|questions| act.questions.as_ref() == Some(questions))
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::context::reading::{ContextReading, Occupancy, OccupancyMeasure};
+    use crate::agents::context::{AgentRateLimits, AgentTokenUsage, RateLimitWindow, TurnSettle};
+
+    #[test]
+    fn normalize_agent_context_remaps_observation_clocks_and_keeps_transcript_instants() {
+        let raw_observed_at: Timestamp = "2026-06-01T10:00:00Z".parse().unwrap();
+        let transcript_at: Timestamp = "2026-06-01T09:55:00Z".parse().unwrap();
+        let step_time: Timestamp = "2026-06-01T12:00:00Z".parse().unwrap();
+        let refill_offset = jiff::SignedDuration::from_secs(300);
+
+        let mut observed = AgentContext::new("claude", raw_observed_at);
+        observed.tokens = Some(AgentTokenUsage::from_reading(
+            ContextReading::occupancy_only(
+                Occupancy::tokens(100),
+                OccupancyMeasure::CallInput,
+                raw_observed_at,
+            ),
+        ));
+        observed.settle = Some(TurnSettle::new(
+            raw_observed_at,
+            TurnSettleOutcome::NativeWait,
+        ));
+        observed.rate_limits = Some(AgentRateLimits {
+            windows: vec![
+                RateLimitWindow {
+                    observed_at: Some(raw_observed_at),
+                    ..Default::default()
+                },
+                RateLimitWindow {
+                    observed_at: Some(transcript_at),
+                    ..Default::default()
+                },
+            ],
+        });
+        observed.turn_error = Some(AgentTurnError {
+            at: raw_observed_at,
+            refill_at: Some(raw_observed_at.checked_add(refill_offset).unwrap()),
+            ..Default::default()
+        });
+
+        normalize_agent_context(&mut observed, step_time);
+
+        assert_eq!(observed.observed_at, step_time);
+        assert_eq!(
+            observed
+                .tokens
+                .as_ref()
+                .unwrap()
+                .reading()
+                .unwrap()
+                .observed_at(),
+            step_time
+        );
+        assert_eq!(observed.settle.unwrap().at, step_time);
+        let windows = &observed.rate_limits.as_ref().unwrap().windows;
+        assert_eq!(windows[0].observed_at, Some(step_time));
+        assert_eq!(windows[1].observed_at, Some(transcript_at));
+        let error = observed.turn_error.as_ref().unwrap();
+        assert_eq!(error.at, step_time);
+        assert_eq!(
+            error.refill_at,
+            Some(step_time.checked_add(refill_offset).unwrap())
+        );
+
+        let mut transcript_origin = AgentContext::new("claude", raw_observed_at);
+        transcript_origin.tokens = Some(AgentTokenUsage::from_reading(
+            ContextReading::occupancy_only(
+                Occupancy::tokens(100),
+                OccupancyMeasure::CallInput,
+                transcript_at,
+            ),
+        ));
+        transcript_origin.settle =
+            Some(TurnSettle::new(transcript_at, TurnSettleOutcome::Complete));
+        transcript_origin.turn_error = Some(AgentTurnError {
+            at: transcript_at,
+            refill_at: Some(transcript_at.checked_add(refill_offset).unwrap()),
+            ..Default::default()
+        });
+
+        normalize_agent_context(&mut transcript_origin, step_time);
+
+        assert_eq!(transcript_origin.observed_at, step_time);
+        assert_eq!(
+            transcript_origin
+                .tokens
+                .as_ref()
+                .unwrap()
+                .reading()
+                .unwrap()
+                .observed_at(),
+            transcript_at
+        );
+        assert_eq!(transcript_origin.settle.unwrap().at, transcript_at);
+        let error = transcript_origin.turn_error.as_ref().unwrap();
+        assert_eq!(error.at, transcript_at);
+        assert_eq!(
+            error.refill_at,
+            Some(transcript_at.checked_add(refill_offset).unwrap())
+        );
+
+        let mut native_wait_other_instant = AgentContext::new("claude", raw_observed_at);
+        native_wait_other_instant.settle = Some(TurnSettle::new(
+            transcript_at,
+            TurnSettleOutcome::NativeWait,
+        ));
+
+        normalize_agent_context(&mut native_wait_other_instant, step_time);
+
+        assert_eq!(native_wait_other_instant.settle.unwrap().at, step_time);
+    }
+}

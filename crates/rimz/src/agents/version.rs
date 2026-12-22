@@ -446,6 +446,10 @@ mod tests {
             conventional_cli_version("", "0.78.1\n").as_deref(),
             Some("0.78.1")
         );
+        assert_eq!(
+            conventional_cli_version("1.0.0\n", "2.0.0\n").as_deref(),
+            Some("1.0.0")
+        );
         assert_eq!(conventional_cli_version("not a version", ""), None);
         assert_eq!(conventional_cli_version("", ""), None);
     }
