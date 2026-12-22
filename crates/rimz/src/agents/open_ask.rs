@@ -104,17 +104,16 @@ pub(super) fn read_open_ask_at(
         (AskRoute::AsyncPane, None)
     } else {
         let answers = adapter.answer_actions();
-        let route = if !answers.supports(open.kind)
+        if !answers.supports(open.kind)
             || (matches!(open.kind, AskKind::Permission | AskKind::PlanApproval)
                 && questions
                     .first()
                     .is_none_or(|question| question.options.is_empty()))
         {
-            AskRoute::Pane
+            (AskRoute::Pane, None)
         } else {
-            AskRoute::Shell
-        };
-        (route, answers.pane_actions(open.kind))
+            (AskRoute::Shell, answers.pane_actions(open.kind))
+        }
     };
     Ok(Some(OpenAskDetail {
         open,
@@ -526,6 +525,8 @@ mod tests {
             .unwrap()
             .expect("matched plan ask behind a newer queued one");
         assert_eq!(detail.plan_body(), Some(full_plan.trim()));
+        assert_eq!(detail.route, AskRoute::Pane);
+        assert_eq!(detail.pane_actions, None);
 
         agent.open_ask.as_mut().unwrap().plan_excerpt = None;
         let untyped = read_open_ask_at(&paths, &agent, Some(&plan_id), now)
