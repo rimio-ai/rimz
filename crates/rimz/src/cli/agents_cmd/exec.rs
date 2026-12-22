@@ -1887,13 +1887,13 @@ fn exec_launch_identity(
         (Some(_), None) => bail!("--launch-id requires --agent-name"),
         (None, Some(_)) => Ok(None),
         (Some(launch_id), Some(name)) => {
-            // Durable resume and swap replay may carry a legacy stored `leader` name;
-            // new names are still refused at every launch, fork, and MCP input gate.
             let stored_replay = matches!(
                 request.action,
                 rimz::harness::launch::ExecAction::Resume { .. }
             ) || request.identity.params.epoch.is_some();
-            if !(stored_replay && name == "leader") {
+            if stored_replay {
+                rimz::harness::plan::validate_stored_agent_name(name)?;
+            } else {
                 validate_agent_name(name)?;
             }
             // Key a reservationless resume by the resumed session's own row

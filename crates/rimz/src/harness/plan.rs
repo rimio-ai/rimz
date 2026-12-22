@@ -3454,6 +3454,13 @@ pub fn validate_agent_name(name: &str) -> Result<()> {
     if name == "leader" {
         bail!("invalid agent name `{name}`; `@leader` addresses a team cohort's leader");
     }
+    if name.starts_with('-') {
+        bail!("invalid agent name `{name}`; start it with a letter or a number");
+    }
+    validate_stored_agent_name(name)
+}
+
+pub fn validate_stored_agent_name(name: &str) -> Result<()> {
     if !crate::agents::petname::valid_agent_name(name)
         || crate::agents::petname::HEADER_PSEUDO_HANDLES.contains(&name)
     {

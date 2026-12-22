@@ -5606,6 +5606,17 @@ fn launch_identity_requests_reject_envelope_handles() {
 }
 
 #[test]
+fn a_new_name_cannot_start_like_a_flag_while_a_stored_one_still_reads() {
+    for name in ["-foo", "-", "--help"] {
+        assert!(validate_agent_name(name).is_err(), "{name}");
+        assert!(
+            crate::agents::petname::valid_agent_name(name),
+            "{name} in the log"
+        );
+    }
+}
+
+#[test]
 fn launch_identity_requests_stamp_team_and_inline_cohort_order() {
     let team_layout = LayoutSpec {
         columns: vec![Column {
