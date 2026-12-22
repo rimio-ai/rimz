@@ -123,7 +123,7 @@ pub(crate) fn rc_settings_from(root: &Map<String, Value>) -> ClaudeRcSettings {
 }
 
 pub(crate) fn probed_version() -> Option<CliVersion> {
-    probe_cli_version("claude")?.parse().ok()
+    probe_cli_version("claude")
 }
 
 pub(crate) fn pane_auto_enabled(settings: &ClaudeRcSettings, version: Option<CliVersion>) -> bool {

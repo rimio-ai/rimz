@@ -891,9 +891,7 @@ impl crate::agents::capabilities::LaunchCapability for ClaudeAdapter {
     }
 
     fn changed_system_prompt_args(&self, program: &Path) -> Vec<String> {
-        system_prompt_snapshot_args(
-            probe_cli_version(program).and_then(|version| version.parse().ok()),
-        )
+        system_prompt_snapshot_args(probe_cli_version(program))
     }
 
     fn system_prompt_arg_matchers(&self) -> Vec<PresetArgMatcher> {

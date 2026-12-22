@@ -751,7 +751,13 @@ fn oauth_headers(token: &str) -> [(&'static str, String); 4] {
 }
 
 fn claude_code_user_agent() -> String {
-    claude_code_user_agent_from(crate::agents::version::probe_cli_version("claude").as_deref())
+    claude_code_user_agent_from(
+        crate::agents::version::probe_cli_version_with(
+            "claude",
+            crate::agents::version::conventional_cli_version,
+        )
+        .as_deref(),
+    )
 }
 
 fn claude_code_user_agent_from(probed: Option<&str>) -> String {
