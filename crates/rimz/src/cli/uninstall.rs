@@ -177,9 +177,6 @@ pub fn run(args: UninstallArgs, _globals: &GlobalFlags) -> Result<()> {
                         plan.root().display()
                     )?;
                 }
-                if let Some(report) = plan.shadowed_report(&outcome.shadowed) {
-                    writeln!(stderr, "{report}")?;
-                }
             }
             Err(err) => failures.push(format!("remove skill links: {err}")),
         }

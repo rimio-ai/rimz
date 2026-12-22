@@ -238,9 +238,6 @@ pub fn apply(plan: &SkillLinkPlan) -> Result<SkillLinkOutcome, SkillLinkErr> {
             SkillLinkAction::Unlink { name } => {
                 let path = plan.root.join(name);
                 if owned(plan, name)?.is_none() {
-                    if crate::disk::entry_exists(&path).map_err(|err| io_err(&path, err))? {
-                        outcome.shadowed.push(name.clone());
-                    }
                     continue;
                 }
                 match fs::remove_file(&path) {
@@ -290,7 +287,7 @@ mod tests {
         let outcome = apply(&plan).unwrap();
         assert_eq!(outcome.unlinked_names, ["removed"]);
         assert_eq!(outcome.unlinked_names.len(), 1);
-        assert_eq!(outcome.shadowed, ["foreign"]);
+        assert!(outcome.shadowed.is_empty(), "{:?}", outcome.shadowed);
     }
 
     #[test]
