@@ -18,7 +18,7 @@ use super::{
 };
 
 // Shared with managed-hook installers without importing the stateful drainer.
-pub const HOOK_ENV_NAMES: &[&str] = &[
+pub(crate) const HOOK_ENV_NAMES: &[&str] = &[
     "RIMZ_AGENT_PID",
     "RIMZ_HOOK_OWNER_KIND",
     "RIMZ_RUN_ID",
@@ -258,11 +258,11 @@ impl HookOutput {
         self
     }
 
-    pub fn event_name(&self) -> &str {
+    pub(crate) fn event_name(&self) -> &str {
         &self.event.native_name
     }
 
-    pub const fn class(&self) -> AgentHookClass {
+    pub(crate) const fn class(&self) -> AgentHookClass {
         match self.event.meaning {
             CanonicalHookMeaning::Lifecycle => AgentHookClass::Lifecycle,
             CanonicalHookMeaning::Ask(_) => AgentHookClass::AwaitingUser,
@@ -278,15 +278,15 @@ impl HookOutput {
         }
     }
 
-    pub const fn routing(&self) -> &HookRouting {
+    pub(crate) const fn routing(&self) -> &HookRouting {
         &self.routing
     }
 
-    pub fn records_progress(&self) -> bool {
+    pub(crate) fn records_progress(&self) -> bool {
         self.event.records_progress()
     }
 
-    pub fn ends_session(&self) -> bool {
+    pub(crate) fn ends_session(&self) -> bool {
         self.event.ends_session()
     }
 
@@ -297,7 +297,7 @@ impl HookOutput {
         })
     }
 
-    pub fn take_lifecycle(&mut self) -> Option<AgentLifecycleObservation> {
+    pub(crate) fn take_lifecycle(&mut self) -> Option<AgentLifecycleObservation> {
         let index = self
             .event
             .facts
@@ -342,7 +342,7 @@ impl HookOutput {
         }
     }
 
-    pub fn questions(&self) -> &[AskQuestion] {
+    pub(crate) fn questions(&self) -> &[AskQuestion] {
         self.event
             .facts
             .iter()
@@ -361,14 +361,14 @@ impl HookOutput {
         })
     }
 
-    pub fn native_answers(&self) -> Option<&[AskAnswer]> {
+    pub(crate) fn native_answers(&self) -> Option<&[AskAnswer]> {
         self.event.facts.iter().find_map(|fact| match fact {
             CanonicalHookFact::NativeAnswers(answers) => Some(answers.as_slice()),
             _ => None,
         })
     }
 
-    pub fn native_answer_entry(
+    pub(crate) fn native_answer_entry(
         &self,
         paths: &StatePaths,
         ctx: NativeAnswerContext<'_>,
@@ -433,7 +433,7 @@ impl HookOutput {
         Some(entry)
     }
 
-    pub fn final_message(&self) -> Option<&str> {
+    pub(crate) fn final_message(&self) -> Option<&str> {
         self.event.facts.iter().find_map(|fact| match fact {
             CanonicalHookFact::FinalOutput(message) => Some(message.as_str()),
             _ => None,
@@ -493,14 +493,14 @@ impl HookOutput {
 
     /// Whether the payload alone shows this hook opens a provider-native subagent's first turn,
     /// though it names no parent: the hook path may then parent the child by its pane.
-    pub fn opens_native_subagent(&self) -> bool {
+    pub(crate) fn opens_native_subagent(&self) -> bool {
         self.event
             .facts
             .iter()
             .any(|fact| matches!(fact, CanonicalHookFact::NativeSubagentOpener))
     }
 
-    pub fn turn_error(&self) -> Option<&AgentTurnError> {
+    pub(crate) fn turn_error(&self) -> Option<&AgentTurnError> {
         self.event.facts.iter().find_map(|fact| match fact {
             CanonicalHookFact::Error(error) => Some(error),
             _ => None,
@@ -524,7 +524,7 @@ impl HookOutput {
         })
     }
 
-    pub fn take_observed_context(&mut self) -> Option<ContextObservation> {
+    pub(crate) fn take_observed_context(&mut self) -> Option<ContextObservation> {
         let index = self
             .event
             .facts
@@ -548,19 +548,19 @@ impl HookOutput {
         }
     }
 
-    pub fn event_agent_id(&self) -> Option<&AgentSessionId> {
+    pub(crate) fn event_agent_id(&self) -> Option<&AgentSessionId> {
         self.lifecycle()
             .and_then(|observation| observation.agent_id.as_ref())
             .or_else(|| self.routing.event_agent_id())
     }
 
-    pub fn context_agent_id(&self) -> Option<&AgentSessionId> {
+    pub(crate) fn context_agent_id(&self) -> Option<&AgentSessionId> {
         self.observed_context()
             .map(|observation| &observation.agent_id)
             .or_else(|| self.routing.context_agent_id())
     }
 
-    pub fn worktree_path(&self) -> Option<&str> {
+    pub(crate) fn worktree_path(&self) -> Option<&str> {
         self.lifecycle()
             .and_then(|observation| observation.worktree_path.as_deref())
             .or_else(|| self.routing.worktree_path())
@@ -571,12 +571,10 @@ impl HookOutput {
     }
 
     pub(super) fn set_tool_start(&mut self, start: Option<crate::agent_activity::ToolUse>) {
-        self.event
-            .facts
-            .retain(|fact| !matches!(fact, CanonicalHookFact::ToolStart(_)));
-        if let Some(start) = start {
-            self.event.facts.push(CanonicalHookFact::ToolStart(start));
-        }
+        self.replace_fact(
+            |fact| matches!(fact, CanonicalHookFact::ToolStart(_)),
+            start.map(CanonicalHookFact::ToolStart),
+        );
     }
 
     pub(super) fn set_ask(&mut self, questions: Vec<AskQuestion>, detail: Option<String>) {
@@ -769,15 +767,15 @@ impl HookRouting {
         }
     }
 
-    pub fn context_agent_id(&self) -> Option<&AgentSessionId> {
+    pub(super) fn context_agent_id(&self) -> Option<&AgentSessionId> {
         self.root_agent_id.as_ref()
     }
 
-    pub fn worktree_path(&self) -> Option<&str> {
+    pub(super) fn worktree_path(&self) -> Option<&str> {
         self.worktree_path.as_deref()
     }
 
-    pub fn server_url(&self) -> Option<&str> {
+    pub(crate) fn server_url(&self) -> Option<&str> {
         self.server_url.as_deref()
     }
 }
@@ -785,18 +783,18 @@ impl HookRouting {
 /// One installed managed hook and its classification policy.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct HookEventSpec {
-    pub(crate) event: &'static str,
-    pub(crate) matcher: Option<&'static str>,
-    pub(crate) lifecycle_fallback: bool,
-    pub(crate) synchronous: bool,
+    pub(super) event: &'static str,
+    pub(super) matcher: Option<&'static str>,
+    lifecycle_fallback: bool,
+    pub(super) synchronous: bool,
     pub(super) timeout_secs: Option<i64>,
     pub(super) required_for_preflight: bool,
     progress: bool,
     session_ended: bool,
     #[cfg(test)]
-    pub(crate) test_payload: &'static str,
+    pub(super) test_payload: &'static str,
     #[cfg(test)]
-    pub(crate) test_ask: Option<AskKind>,
+    test_ask: Option<AskKind>,
 }
 
 impl HookEventSpec {
@@ -883,19 +881,6 @@ impl HookEventSpec {
             AgentHookClass::Unknown
         }
     }
-}
-
-#[cfg(test)]
-pub(super) const fn catalog_event_name_array<const N: usize>(
-    hooks: &[HookEventSpec; N],
-) -> [&'static str; N] {
-    let mut names = [""; N];
-    let mut index = 0;
-    while index < N {
-        names[index] = hooks[index].event;
-        index += 1;
-    }
-    names
 }
 
 #[cfg(test)]
@@ -1019,7 +1004,7 @@ pub(super) struct HookEventCommon {
 /// considered in-flight, which keeps the turn alive.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-pub struct BackgroundTask {
+pub(super) struct BackgroundTask {
     pub id: Option<String>,
     /// `shell`, `subagent`, `monitor`, ...; absent on older builds.
     #[serde(rename = "type")]
@@ -1155,9 +1140,7 @@ mod tests {
                 .with_matcher("done")
                 .session_ended(),
         ];
-        const NAMES: [&str; 4] = catalog_event_name_array(&HOOKS);
 
-        assert_eq!(NAMES, ["Start", "Ask", "Permission", "Stop"]);
         assert_eq!(HOOKS[1].matcher, None);
         assert!(HOOKS[1].synchronous);
         assert_eq!(HOOKS[2].matcher, Some("shell"));
