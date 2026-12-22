@@ -19,6 +19,15 @@ pub enum EffortSetting {
     None,
 }
 
+impl fmt::Display for EffortSetting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Level(level) => f.write_str(level),
+            Self::None => f.write_str("false"),
+        }
+    }
+}
+
 impl Serialize for EffortSetting {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -89,8 +98,6 @@ impl ModelEntryConfig {
 #[serde(rename_all = "kebab-case")]
 pub struct EffectiveModel {
     #[serde(skip)]
-    pub kind: &'static str,
-    #[serde(skip)]
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -101,11 +108,57 @@ pub struct EffectiveModel {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_effort: Option<String>,
     #[serde(skip)]
-    pub builtin: bool,
+    builtin: bool,
     #[serde(skip)]
     pub follows_family: bool,
     #[serde(skip)]
     written: Vec<&'static str>,
+}
+
+impl EffectiveModel {
+    pub fn inline_table(&self) -> String {
+        let mut fields = Vec::new();
+        if let Some(id) = &self.id {
+            fields.push(format!("id = {}", toml::Value::String(id.clone())));
+        }
+        if let Some(tier) = self.tier {
+            fields.push(format!("tier = {}", toml::Value::String(tier.to_string())));
+        }
+        if let Some(effort) = &self.effort {
+            let value = match effort {
+                EffortSetting::Level(level) => toml::Value::String(level.clone()).to_string(),
+                EffortSetting::None => "false".to_owned(),
+            };
+            fields.push(format!("effort = {value}"));
+        }
+        if let Some(max_effort) = &self.max_effort {
+            fields.push(format!(
+                "max-effort = {}",
+                toml::Value::String(max_effort.clone())
+            ));
+        }
+        if fields.is_empty() {
+            "{}".to_owned()
+        } else {
+            format!("{{ {} }}", fields.join(", "))
+        }
+    }
+
+    fn mark(&self) -> Option<String> {
+        if !self.builtin {
+            return Some("# yours".to_owned());
+        }
+        match (self.written.is_empty(), self.follows_family) {
+            (false, true) => Some(format!(
+                "# yours: {}; follows the newest {}",
+                self.written.join(", "),
+                self.name
+            )),
+            (false, false) => Some(format!("# yours: {}", self.written.join(", "))),
+            (true, true) => Some(format!("# follows the newest {}", self.name)),
+            (true, false) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -167,15 +220,45 @@ impl<'de> Deserialize<'de> for ModelsConfig {
 }
 
 pub(super) fn format_toml_key(name: &str) -> String {
-    let bare = !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    if bare {
-        name.to_owned()
-    } else {
-        format!("{name:?}")
+    toml_edit::Key::new(name).to_string()
+}
+
+pub(super) fn format_effective_model_lines(models: &[EffectiveModel]) -> String {
+    use unicode_width::UnicodeWidthStr;
+
+    let keys: Vec<String> = models
+        .iter()
+        .map(|model| format_toml_key(&model.name))
+        .collect();
+    let max_width = keys.iter().map(|key| key.width()).max().unwrap_or(0);
+    let mut out = String::new();
+    for (key, model) in keys.iter().zip(models) {
+        let pad = max_width.saturating_sub(key.width());
+        out.push_str(key);
+        for _ in 0..pad {
+            out.push(' ');
+        }
+        out.push_str(" = ");
+        out.push_str(&model.inline_table());
+        if let Some(mark) = model.mark() {
+            out.push_str("  ");
+            out.push_str(&mark);
+        }
+        out.push('\n');
     }
+    out
+}
+
+pub(super) fn format_effective_models(groups: &[(&'static str, Vec<EffectiveModel>)]) -> String {
+    let mut out = String::new();
+    for (index, (kind, models)) in groups.iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        out.push_str(&format!("[models.{kind}]\n"));
+        out.push_str(&format_effective_model_lines(models));
+    }
+    out
 }
 
 pub(super) fn canonical_display_target(model: &str) -> (Option<&'static str>, &str) {
@@ -703,7 +786,7 @@ impl ModelsConfig {
         }
     }
 
-    pub fn effective_model(
+    pub(super) fn effective_model(
         &self,
         tiers: &TierConfig,
         kind: &str,
@@ -755,7 +838,6 @@ impl ModelsConfig {
             .unwrap_or_default();
 
         Some(EffectiveModel {
-            kind: spec.kind,
             name: name.to_owned(),
             id,
             tier,
@@ -767,7 +849,11 @@ impl ModelsConfig {
         })
     }
 
-    pub fn effective_models_for_kind(&self, tiers: &TierConfig, kind: &str) -> Vec<EffectiveModel> {
+    pub(super) fn effective_models_for_kind(
+        &self,
+        tiers: &TierConfig,
+        kind: &str,
+    ) -> Vec<EffectiveModel> {
         let Some(spec) = agents::spec_by_kind(kind) else {
             return Vec::new();
         };

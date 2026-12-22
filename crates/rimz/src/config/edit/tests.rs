@@ -300,9 +300,17 @@ fn model_aliases_round_trip_with_config_set() {
     );
     editor.unset("models").unwrap();
     assert!(matches!(
-        editor.get(Some("models.codex.sol")),
+        editor.get(Some("models.codex.sol.id")),
         Err(ConfigEditErr::UnsetKey { .. })
     ));
+    assert_eq!(
+        editor
+            .get(Some("models.codex.sol"))
+            .unwrap()
+            .render_text()
+            .unwrap(),
+        "sol = { tier = \"junior\", effort = \"xhigh\" }  # follows the newest sol\n"
+    );
 }
 
 #[test]
@@ -392,9 +400,13 @@ fn tier_display_is_retired_and_model_tiers_round_trip_and_merge() {
         );
     }
 
-    editor
+    let set_receipt = editor
         .set("models.antigravity.argon.tier", "principal")
         .unwrap();
+    assert_eq!(
+        set_receipt,
+        "set models.antigravity.argon.tier = \"principal\"  (was \"senior\", the default)"
+    );
     assert_eq!(
         editor
             .get(Some("models.antigravity.argon.tier"))
@@ -447,11 +459,30 @@ fn tier_display_is_retired_and_model_tiers_round_trip_and_merge() {
         );
     }
 
-    editor.unset("models.antigravity.argon.tier").unwrap();
-    assert!(matches!(
-        editor.get(Some("models.antigravity.argon")),
-        Err(ConfigEditErr::UnsetKey { .. })
-    ));
+    let unset_receipt = editor.unset("models.antigravity.argon.tier").unwrap();
+    assert_eq!(
+        unset_receipt,
+        "unset models.antigravity.argon.tier  (was \"principal\"; default \"senior\")"
+    );
+    assert_eq!(
+        editor
+            .get(Some("models.antigravity.argon.tier"))
+            .unwrap()
+            .as_str(),
+        Some("senior")
+    );
+    let argon_line = editor
+        .get(Some("models.antigravity.argon"))
+        .unwrap()
+        .render_text()
+        .unwrap();
+    assert!(!argon_line.contains("# yours"), "{argon_line}");
+    let loaded = MachineConfig::load_from(
+        &dir.path().join("config.toml"),
+        &dir.path().join("definitions"),
+    )
+    .unwrap();
+    assert!(loaded.models().user_entry("antigravity", "argon").is_none());
 
     std::fs::write(
         dir.path().join("config.toml"),

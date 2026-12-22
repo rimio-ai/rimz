@@ -131,7 +131,7 @@ fn get(args: GetArgs) -> Result<()> {
     if args.json {
         return crate::cli::render::json_pretty(&selected).context("rendering config JSON");
     }
-    print_text(&render_value(&selected)?)
+    print_text(&selected.render_text()?)
 }
 
 fn set(args: SetArgs) -> Result<()> {
@@ -217,25 +217,6 @@ fn remote_control_transition(
         .ok()?
         .as_bool()
         .map(|enabled| (host, enabled))
-}
-
-fn render_value(value: &toml::Value) -> Result<String> {
-    let rendered = match value {
-        toml::Value::String(value) => format!("{value}\n"),
-        toml::Value::Integer(value) => format!("{value}\n"),
-        toml::Value::Float(value) => format!("{value}\n"),
-        toml::Value::Boolean(value) => format!("{value}\n"),
-        toml::Value::Datetime(value) => format!("{value}\n"),
-        toml::Value::Array(_) => format!("{value}\n"),
-        toml::Value::Table(_) => {
-            let mut out = toml::to_string_pretty(value).context("rendering TOML value")?;
-            if !out.ends_with('\n') {
-                out.push('\n');
-            }
-            out
-        }
-    };
-    Ok(rendered)
 }
 
 #[expect(clippy::print_stdout, reason = "config command stdout")]

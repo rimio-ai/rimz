@@ -3128,3 +3128,342 @@ fn config_set_get_account_label_validates_only_the_label_write() {
         .assert()
         .success();
 }
+
+#[test]
+fn config_get_models_renders_merged_inline_tables_marks_and_json() {
+    let env = Env::new();
+
+    let models_out = env
+        .rimz()
+        .args(["config", "get", "models"])
+        .output()
+        .expect("config get models");
+    assert!(
+        models_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&models_out.stderr)
+    );
+    let models_text = String::from_utf8(models_out.stdout).expect("utf8");
+    let claude_pos = models_text
+        .find("[models.claude]\n")
+        .unwrap_or_else(|| panic!("missing [models.claude]:\n{models_text}"));
+    let codex_pos = models_text
+        .find("[models.codex]\n")
+        .unwrap_or_else(|| panic!("missing [models.codex]:\n{models_text}"));
+    let agy_pos = models_text
+        .find("[models.antigravity]\n")
+        .unwrap_or_else(|| panic!("missing [models.antigravity]:\n{models_text}"));
+    assert!(
+        claude_pos < codex_pos && codex_pos < agy_pos,
+        "{models_text}"
+    );
+    assert!(
+        models_text.contains(r#"opus   = { tier = "senior", effort = "xhigh" }"#),
+        "{models_text}"
+    );
+    assert!(
+        models_text
+            .contains(r#"sol   = { tier = "junior", effort = "xhigh" }  # follows the newest sol"#),
+        "{models_text}"
+    );
+    assert!(
+        models_text.contains(r#"gemini-pro-orchestrator-neon  = { effort = false }"#),
+        "{models_text}"
+    );
+    assert!(!models_text.contains("# yours"), "{models_text}");
+
+    let agy_out = env
+        .rimz()
+        .args(["config", "get", "models.antigravity"])
+        .output()
+        .expect("config get models.antigravity");
+    assert!(agy_out.status.success());
+    let agy_text = String::from_utf8(agy_out.stdout).expect("utf8");
+    assert!(!agy_text.contains("[models.antigravity]"), "{agy_text}");
+    assert!(
+        agy_text.contains(
+            r#"helium                        = { id = "gemini-helium", tier = "junior", effort = "high", max-effort = "xhigh" }"#
+        ),
+        "{agy_text}"
+    );
+
+    env.rimz()
+        .args(["config", "get", "models.codex.sol"])
+        .assert()
+        .success()
+        .stdout("sol = { tier = \"junior\", effort = \"xhigh\" }  # follows the newest sol\n");
+    env.rimz()
+        .args(["config", "get", "models.antigravity.neon.id"])
+        .assert()
+        .success()
+        .stdout("gemini-4-neon\n");
+    env.rimz()
+        .args(["config", "get", "models.antigravity.argon.tier"])
+        .assert()
+        .success()
+        .stdout("senior\n");
+    env.rimz()
+        .args([
+            "config",
+            "get",
+            "models.antigravity.gemini-pro-orchestrator-neon.effort",
+        ])
+        .assert()
+        .success()
+        .stdout("false\n");
+    env.rimz()
+        .args(["config", "get", "models.codex.sol.id"])
+        .assert()
+        .failure()
+        .stderr(contains("config key `models.codex.sol.id` is unset"));
+    env.rimz()
+        .args(["config", "get", "models.pi"])
+        .assert()
+        .failure()
+        .stderr(contains("config key `models.pi` is unset"));
+    env.rimz()
+        .args(["config", "get", "models.bogus"])
+        .assert()
+        .failure()
+        .stderr(contains("unknown config key `models.bogus`"));
+
+    let json_out = env
+        .rimz()
+        .args(["config", "get", "models", "--json"])
+        .output()
+        .expect("config get models --json");
+    assert!(json_out.status.success());
+    let json_text = String::from_utf8(json_out.stdout).expect("utf8");
+    assert!(!json_text.contains("# "), "{json_text}");
+    let json_val: serde_json::Value = serde_json::from_str(&json_text).expect("valid json");
+    assert_eq!(json_val["codex"]["sol"]["tier"], "junior");
+    assert!(json_val["codex"]["sol"].get("id").is_none(), "{json_val}");
+    assert_eq!(
+        json_val["antigravity"]["gemini-pro-orchestrator-neon"]["effort"],
+        false
+    );
+
+    let sol_json_out = env
+        .rimz()
+        .args(["config", "get", "models.codex.sol", "--json"])
+        .output()
+        .expect("config get models.codex.sol --json");
+    assert!(sol_json_out.status.success());
+    let sol_json: serde_json::Value =
+        serde_json::from_slice(&sol_json_out.stdout).expect("valid json");
+    assert_eq!(
+        sol_json,
+        serde_json::json!({ "tier": "junior", "effort": "xhigh" })
+    );
+
+    write_machine_file(
+        &machine_config_path(&env),
+        r#"
+[models.antigravity]
+xenon = { id = "gemini-xenon", effort = "high" }
+argon = { tier = "principal" }
+
+[models.codex]
+sol = { effort = "high" }
+
+[models.opencode]
+"deepseek-v4.1-flash" = { tier = "junior" }
+
+[tiers]
+junior = ["xenon", "sol"]
+"#,
+    );
+
+    let agy_custom = env
+        .rimz()
+        .args(["config", "get", "models.antigravity"])
+        .output()
+        .expect("config get models.antigravity custom");
+    assert!(agy_custom.status.success());
+    let agy_custom_text = String::from_utf8(agy_custom.stdout).expect("utf8");
+    assert!(
+        agy_custom_text.contains(
+            r#"argon                         = { id = "gemini-4-argon", tier = "principal", effort = "high", max-effort = "high" }  # yours: tier"#
+        ),
+        "{agy_custom_text}"
+    );
+    assert!(
+        agy_custom_text.ends_with(
+            "xenon                         = { id = \"gemini-xenon\", tier = \"junior\", effort = \"high\" }  # yours\n"
+        ),
+        "{agy_custom_text}"
+    );
+
+    env.rimz()
+        .args(["config", "get", "models.codex.sol"])
+        .assert()
+        .success()
+        .stdout(
+            "sol = { tier = \"junior\", effort = \"high\" }  # yours: effort; follows the newest sol\n",
+        );
+
+    let all_custom = env
+        .rimz()
+        .args(["config", "get", "models"])
+        .output()
+        .expect("config get models custom");
+    assert!(all_custom.status.success());
+    let all_custom_text = String::from_utf8(all_custom.stdout).expect("utf8");
+    assert!(
+        all_custom_text.contains(
+            "[models.opencode]\n\"deepseek-v4.1-flash\" = { tier = \"junior\" }  # yours\n"
+        ),
+        "{all_custom_text}"
+    );
+
+    let bare_out = env
+        .rimz()
+        .args(["config", "get"])
+        .output()
+        .expect("bare config get");
+    assert!(bare_out.status.success());
+    let bare_text = String::from_utf8(bare_out.stdout).expect("utf8");
+    assert!(
+        bare_text.contains(
+            r#"argon                         = { id = "gemini-4-argon", tier = "principal", effort = "high", max-effort = "high" }  # yours: tier"#
+        ),
+        "{bare_text}"
+    );
+    assert!(
+        bare_text.contains(
+            r#"sol   = { tier = "junior", effort = "high" }  # yours: effort; follows the newest sol"#
+        ),
+        "{bare_text}"
+    );
+    let models_start = bare_text
+        .find("[models.claude]\n")
+        .expect("bare config get includes [models.claude]");
+    assert!(
+        !bare_text[models_start..].contains("\n[tiers]"),
+        "models block should come last in bare config get:\n{bare_text}"
+    );
+    toml::from_str::<toml::Value>(&bare_text).expect("bare config get must be valid TOML");
+
+    env.rimz()
+        .args(["config", "unset", "models.antigravity.argon.tier"])
+        .assert()
+        .success()
+        .stdout("unset models.antigravity.argon.tier  (was \"principal\"; default \"senior\")\n");
+
+    let bare_json_out = env
+        .rimz()
+        .args(["config", "get", "--json"])
+        .output()
+        .expect("bare config get --json");
+    assert!(bare_json_out.status.success());
+    let bare_json: serde_json::Value =
+        serde_json::from_slice(&bare_json_out.stdout).expect("valid json");
+    assert_eq!(
+        bare_json["models"]["antigravity"]["xenon"]["tier"],
+        "junior"
+    );
+    assert_eq!(bare_json["models"]["claude"]["opus"]["tier"], "senior");
+}
+
+#[test]
+fn pasting_config_get_models_into_empty_config_changes_only_marks() {
+    let env = Env::new();
+
+    let before_out = env
+        .rimz()
+        .args(["config", "get", "models"])
+        .output()
+        .expect("before get models");
+    assert!(before_out.status.success());
+    let before_text = String::from_utf8(before_out.stdout).expect("utf8");
+
+    let before_json = env
+        .rimz()
+        .args(["config", "get", "models", "--json"])
+        .output()
+        .expect("before get models --json");
+    assert!(before_json.status.success());
+
+    write_machine_file(&machine_config_path(&env), &before_text);
+
+    let after_out = env
+        .rimz()
+        .args(["config", "get", "models"])
+        .output()
+        .expect("after get models");
+    assert!(
+        after_out.status.success(),
+        "pasted config must load cleanly: {}",
+        String::from_utf8_lossy(&after_out.stderr)
+    );
+    let after_text = String::from_utf8(after_out.stdout).expect("utf8");
+
+    let after_json = env
+        .rimz()
+        .args(["config", "get", "models", "--json"])
+        .output()
+        .expect("after get models --json");
+    assert!(after_json.status.success());
+    assert_eq!(
+        String::from_utf8(before_json.stdout).unwrap(),
+        String::from_utf8(after_json.stdout).unwrap(),
+        "pasting must keep effective JSON identical"
+    );
+
+    let strip_comments = |text: &str| -> Vec<String> {
+        text.lines()
+            .map(|line| line.split('#').next().unwrap_or(line).trim_end().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        strip_comments(&before_text),
+        strip_comments(&after_text),
+        "pasting must change only comment marks"
+    );
+    assert!(
+        after_text.contains(
+            r#"sol   = { tier = "junior", effort = "xhigh" }  # yours: tier, effort; follows the newest sol"#
+        ),
+        "{after_text}"
+    );
+    assert!(
+        after_text.contains(
+            r#"helium                        = { id = "gemini-helium", tier = "junior", effort = "high", max-effort = "xhigh" }  # yours: id, tier, effort, max-effort"#
+        ),
+        "{after_text}"
+    );
+
+    let loaded: rimz::config::MachineConfig =
+        toml::from_str(&before_text).expect("pasted config loads strictly");
+    assert_eq!(loaded.models().resolve_id("codex", "sol"), None);
+    let defaults = rimz::config::MachineConfig::default();
+    for (kind, name) in [
+        ("claude", "opus"),
+        ("claude", "fable"),
+        ("codex", "sol"),
+        ("antigravity", "helium"),
+        ("antigravity", "argon"),
+        ("antigravity", "gemini-pro-orchestrator-neon"),
+    ] {
+        assert_eq!(
+            loaded.models().infer_kind(name),
+            defaults.models().infer_kind(name),
+            "{kind}.{name} infer_kind"
+        );
+        assert_eq!(
+            loaded.models().takes_effort(kind, Some(name)),
+            defaults.models().takes_effort(kind, Some(name)),
+            "{kind}.{name} takes_effort"
+        );
+        assert_eq!(
+            loaded.models().effort_default(kind, Some(name)),
+            defaults.models().effort_default(kind, Some(name)),
+            "{kind}.{name} effort_default"
+        );
+        assert_eq!(
+            loaded.models().effort_ceiling(kind, Some(name)),
+            defaults.models().effort_ceiling(kind, Some(name)),
+            "{kind}.{name} effort_ceiling"
+        );
+    }
+}
