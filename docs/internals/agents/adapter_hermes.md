@@ -77,7 +77,7 @@ The edit refuses, writes nothing, and names the by-hand fix (`config_refusal`) f
 
 ### The install blocker
 
-`HermesManagedIntegration::install_blocker` is any error `preview` returns: a Hermes older than 0.22.2 (where the human-input hooks do not exist), an unset `HOME`, or a YAML refusal. An unreadable `hermes --version` does not block. A detected install (`rimz start`, `rimz setup`, bare `rimz hooks install`) skips a blocked Hermes with only a debug log, while `rimz hooks install hermes` reports the error ([adapter.md](./adapter.md#hook-install)).
+`HermesManagedIntegration::install_blocker` is any error `preview` returns: a Hermes older than 0.22.2 (where the human-input hooks do not exist), an unset `HOME`, an unreadable `config.yaml`, or a YAML refusal. An unreadable `hermes --version` does not block. A detected install (`rimz start`, `rimz setup`, bare `rimz hooks install`) skips a blocked Hermes with only a debug log, while `rimz hooks install hermes` reports the error ([adapter.md](./adapter.md#hook-install)).
 
 ### Hook consent
 

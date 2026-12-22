@@ -17,7 +17,7 @@ Factory Droid reports its lifecycle through native command hooks in `~/.factory/
 
 ## Hooks and lifecycle
 
-`decode_hook` maps each native event to one [`LifecycleSignal`](../../../crates/rimz/src/agents/lifecycle.rs). The payloads are in [droid-reference.md](../../externals/agent-adapter/droid-reference.md#hook-input).
+`decode_hook` maps each native event to at most one [`LifecycleSignal`](../../../crates/rimz/src/agents/lifecycle.rs). The payloads are in [droid-reference.md](../../externals/agent-adapter/droid-reference.md#hook-input).
 
 | Native event | Signal | Notes |
 | --- | --- | --- |
