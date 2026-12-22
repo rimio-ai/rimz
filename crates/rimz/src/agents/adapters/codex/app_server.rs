@@ -284,12 +284,7 @@ fn observe_from_attempts<T: JsonRpcTransport>(
 ) -> Result<AppServerObservation, AppServerErr> {
     read_from_attempts(
         attempts,
-        |attempt| {
-            Some(match attempt {
-                ConnectAttempt::Spawn => APP_SERVER_DEADLINE,
-                _ => DAEMON_PROBE_DEADLINE,
-            })
-        },
+        |attempt| Some(attempt_budget(attempt)),
         open,
         |client| {
             client.observe(
@@ -301,6 +296,21 @@ fn observe_from_attempts<T: JsonRpcTransport>(
             )
         },
     )
+}
+
+fn attempt_budget(attempt: &ConnectAttempt) -> Duration {
+    match attempt {
+        ConnectAttempt::Spawn => APP_SERVER_DEADLINE,
+        _ => DAEMON_PROBE_DEADLINE,
+    }
+}
+
+#[cfg(test)]
+pub(in crate::agents) fn max_observe_duration() -> Duration {
+    attempts_for(Some(Path::new("broker")), Some(Path::new("daemon")))
+        .iter()
+        .map(attempt_budget)
+        .sum()
 }
 
 pub(crate) enum Transport {

@@ -95,8 +95,9 @@ pub(crate) fn wiring_input_path(
 }
 
 #[cfg(test)]
-pub(crate) const MAX_REALTIME_ACCOUNT_USAGE_DURATION: std::time::Duration =
-    std::time::Duration::from_secs(10);
+pub(crate) fn max_realtime_account_usage_duration() -> std::time::Duration {
+    super::adapters::codex::max_observe_duration()
+}
 
 pub(crate) fn installed_broker_bin() -> Option<PathBuf> {
     super::adapters::codex::broker::installed_bin()

@@ -41,6 +41,8 @@ mod session_index;
 mod spend;
 mod transcript;
 
+#[cfg(test)]
+pub(in crate::agents) use app_server::max_observe_duration;
 #[cfg(any(test, feature = "testkit"))]
 pub(in crate::agents) use install::trust_hook_config_for_test;
 
