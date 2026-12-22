@@ -490,6 +490,39 @@ fn non_grantable_falls_back_without_calling_the_writer() {
 }
 
 #[test]
+fn verdict_reports_restricted_and_non_grantable_fallbacks() {
+    let fixture = GrantFixture::new();
+    fs::write(
+        &fixture.config,
+        format!(
+            "[projects.{}]\ntrust_level = 'untrusted'\n",
+            toml::Value::String(fixture.root.display().to_string())
+        ),
+    )
+    .unwrap();
+    let restricted = verdict_at(
+        &fixture.root,
+        &AgentKind::new_unchecked("codex"),
+        &fixture.env,
+    );
+    assert!(
+        matches!(&restricted, Verdict::Fallback(FolderTrust::Restricted { key }) if key == &fixture.root),
+        "expected restricted fallback, got: {restricted:?}"
+    );
+
+    fs::write(&fixture.config, "{ malformed").unwrap();
+    let non_grantable = verdict_at(
+        &fixture.root,
+        &AgentKind::new_unchecked("claude"),
+        &fixture.env,
+    );
+    assert!(
+        matches!(&non_grantable, Verdict::Fallback(FolderTrust::Undecided(gap)) if gap.grant.is_err() && gap.key == fixture.root),
+        "expected non-grantable fallback, got: {non_grantable:?}"
+    );
+}
+
+#[test]
 fn parent_checks_allow_only_empty_codex_stubs() {
     let mut results = Vec::new();
     let mut expected = Vec::new();

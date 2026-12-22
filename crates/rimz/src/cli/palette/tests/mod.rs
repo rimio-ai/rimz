@@ -6913,6 +6913,16 @@ fn model_and_effort_pickers_handle_unlisted_variant_and_checked_filtering() {
 }
 
 #[test]
+fn palette_finds_models_by_provider_id() {
+    let catalog = fixtures::fixture_catalog();
+    assert_eq!(fold_model_name(&catalog, "gemini-4-neon"), "neon");
+    assert_eq!(
+        super::new_draft::nearest_catalog_model(&catalog, "gemini-4-neom"),
+        Some("neon")
+    );
+}
+
+#[test]
 fn repeat_launch_selects_matching_row_when_data_lands() {
     use rimz::config::{CombinationFields, CombinationKey};
 
