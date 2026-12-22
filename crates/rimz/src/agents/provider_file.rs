@@ -82,7 +82,7 @@ fn resolve_write_target(path: &Path) -> atomic::Result<(PathBuf, Option<u32>)> {
     use std::os::unix::fs::PermissionsExt as _;
 
     let mut target = path.to_path_buf();
-    for _ in 0..40 {
+    for _ in 0..=40 {
         let io_err = |source| atomic::AtomicErr::Io {
             path: target.clone(),
             source,
@@ -138,6 +138,21 @@ mod tests {
         );
         assert_eq!(fs::read_link(first).unwrap(), Path::new("second"));
         assert_eq!(fs::read_link(second).unwrap(), Path::new("target"));
+    }
+
+    #[test]
+    fn writes_through_forty_links_and_refuses_one_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut next = "target".to_owned();
+        for index in 1..=41 {
+            let link = format!("link-{index}");
+            symlink(&next, dir.path().join(&link)).unwrap();
+            next = link;
+        }
+        write_bytes(&dir.path().join("link-40"), b"after").unwrap();
+        assert_eq!(fs::read(dir.path().join("target")).unwrap(), b"after");
+        let error = write_bytes(&dir.path().join("link-41"), b"lost").unwrap_err();
+        assert!(error.to_string().contains("exceeds 40 hops"), "{error}");
     }
 
     #[test]
