@@ -1,12 +1,14 @@
 # Processes and child lifecycles
 
-This page holds the design rationale, accepted platform gaps, and cross-module rules for `crates/rimz/src/proc/` and `crates/rimz/src/child_process.rs`. Related process surfaces live with the subsystems that own them: cgroup agent and helper scopes in [hibernate.md](./harness/hibernate.md#scopes), system memory and pressure admission in [lsp.md](./lsp.md) and [loops.md](./harness/loops.md), temp-environment restoration in [sandbox.md](./sandbox.md#environment-pins), hosted-CLI walks in [instances.md](./agents/instances.md#recognizing-a-hosted-cli), and command-line label parsing in [sidebar.md](./sidebar/sidebar.md#process-rows).
+This page holds the design rationale, accepted platform gaps, and cross-module rules for `crates/rimz/src/proc/` and `crates/rimz/src/child_process.rs`. Related process surfaces live with the subsystems that own them: system memory and pressure admission in [lsp.md](./lsp.md) and [loops.md](./harness/loops.md), temp-environment restoration in [sandbox.md](./sandbox.md#environment-pins), hosted-CLI walks in [instances.md](./agents/instances.md#recognizing-a-hosted-cli), and command-line label parsing in [sidebar.md](./sidebar/sidebar.md#process-rows).
 
 ## Spawning and detached helpers
 
 A change that moves a child onto another spawn path under `crates/rimz/src/child_process.rs` must keep every `Command` setting the old path made: session, process group, stdin, and environment.
 
 `crates/rimz/src/child_process.rs::spawn_detached_reaped` leaves a detached child in the caller's process group by default, so any helper that must outlive the pane its caller runs in leaves that group: either its `configure` callback sets `process_group(0)` (such as `crates/rimz/src/child_process.rs::spawn_detached_program`, `crates/rimz/src/harness/run.rs::wake_workflow_run`, `crates/rimz/src/cli/agents_cmd/exec.rs::spawn_detached_worktree_cleanup`, `crates/rimz/src/web/ttyd.rs::spawn_detached`, and workflow host starts under `crates/rimz/src/launcher/workflow_host.rs`), or the helper calls `setsid` at its own entry (such as `crates/rimz/src/sidebar_pane/host.rs::run`). A helper that calls `setsid` must not also be spawned with `process_group(0)`: `setsid` fails for a process-group leader, so the helper would keep the pane's controlling terminal.
+
+On Linux, `crates/rimz/src/child_process.rs::spawn_hook_drainer` requests a transient systemd helper scope with `CPUWeight=1000` (`crates/rimz/src/child_process.rs::DRAINER_SCOPE_PROPERTIES`) so the hook drainer outranks busy siblings in `app.slice` without starving interactive agents, falling back to an unscoped spawn if the scope move fails or times out.
 
 A git command bound for `crates/rimz/src/proc/bounded.rs::run_bounded_output` must be built with `crates/rimz/src/proc/mod.rs::git_command_uncounted`, because the bounded runner counts each spawn attempt itself; any other git spawn is built with `crates/rimz/src/proc/mod.rs::git_command` so subprocess performance guards count it.
 

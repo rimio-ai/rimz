@@ -28,7 +28,7 @@ Diagnostic logs live in persistent state because an investigation starts after t
 | `audit/notify.log.jsonl` | workspace state dir | notification emits, bell decisions, unread transitions | [notifications.md](./sidebar/notifications.md#the-trace-log) |
 | `audit/plugin-presence.log.jsonl` | workspace state dir | Zellij presence-plugin keepalive samples | [Zellij presence-plugin telemetry](#zellij-presence-plugin-telemetry) |
 | `audit/binding.log.jsonl` | workspace state dir | pane-binding decisions | [sidebar.md](./sidebar/sidebar.md#the-binding-ladder) |
-| `audit/hibernate.log.jsonl` | workspace state dir | `wake` latency, reclaimed bytes and thaw errors, `wake_refault` samples, and `wake_lock_timeout` recovery | [hibernate.md](./harness/hibernate.md#wake-diagnostics) |
+| `audit/hibernate.log.jsonl` | workspace state dir | `wake` latency, reclaimed bytes and wake errors, and `wake_lock_timeout` recovery | [hibernate.md](./harness/hibernate.md#wake-diagnostics) |
 | `focus-repairs.log.jsonl` | machine `~/.rimz/logs/`, beside the assist history | automatic focus-repair evidence and outcomes | [state.md](./sidebar/state.md) |
 | `hook-feed.log.jsonl` | machine `~/.rimz/logs/` | returned hook-feed errors, including errors before workspace resolution: `at`, `source`, nullable `event`, and the full `error` chain | [`diag/hook_feed.rs`](../../crates/rimz/src/diag/hook_feed.rs) |
 | `lsp.log.jsonl` | machine `~/.rimz/logs/` | shared-server events: refusals, queue timeouts, kills, evictions, recycles, crashes, retirements, and unreadable registry rows | [lsp.md](./lsp.md#visibility) |

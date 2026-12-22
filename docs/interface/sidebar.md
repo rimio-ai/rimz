@@ -741,7 +741,7 @@ A subagent wait on a current-round child listed under `⧉` draws no separate en
 
 `☾` replaces only an idle or done status, for watches, signals, and timers, including a child's sleeping wait. A shell, an unfinished team, a working child, or a listed background shell or script instead keeps the card working. After the turn ends, that card shows the `⢄` waiting head and still counts as working in the cockpit. A working-through-wait card names its first working wait. Waiting (including a current waiting subagent), failed, and paused (including a launched child's provider park) take precedence, and a standing subscription does not make an agent sleep. Sleeping opens no unread mark and sends no notification, and an earlier unread result stays unread through the sleep.
 
-Hibernation does not change a card's state, status glyph, ranking, or unread result. An unloaded agent shows `❄︎` after its handle until it wakes. A frozen agent keeps the same working or sleeping wait classification, or its idle or done state when nothing is pending. `rimz agents show` carries the hibernation details.
+Hibernation does not change a card's state, status glyph, ranking, or unread result. An unloaded agent shows `❄︎` after its handle until it wakes, keeping the same working or sleeping wait classification, or its idle or done state when nothing is pending. `rimz agents show` carries the hibernation details.
 
 ### Process rows
 

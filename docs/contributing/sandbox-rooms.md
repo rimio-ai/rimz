@@ -168,7 +168,7 @@ To keep a room on a fixed build while the checkout rebuilds, copy `target/debug/
 
 A resume check that seeds a Claude transcript writes it at `$ROOT/home/.claude/projects/<dir>/<id>.jsonl`. `<dir>` is the session's working directory with every byte other than an ASCII letter or digit replaced by `-`. `rimz agents resume` looks for the transcript in that folder and refuses one placed elsewhere with `no saved conversation`.
 
-[hibernate.md](../internals/harness/hibernate.md#live-check) gives the two room changes a hibernation check needs.
+[hibernate.md](../internals/harness/hibernate.md#live-check) covers checking unloading and waking in a sandbox room.
 
 ## Check against a real provider
 
