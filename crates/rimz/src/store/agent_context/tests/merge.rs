@@ -715,6 +715,47 @@ fn observed_context_merge_preserves_fields_cost_coverage_and_monotonicity() {
 }
 
 #[test]
+fn an_observed_cost_without_dollars_keeps_its_other_figures() {
+    let unpriced = AgentCost {
+        total_duration_ms: Some(1_000),
+        total_lines_added: Some(7),
+        ..AgentCost::default()
+    };
+    let priced = AgentCost {
+        coverage: crate::agents::CostCoverage::CurrentUsage,
+        ..cost(1.25)
+    };
+    for (prior, incoming, expected) in [
+        (None, unpriced.clone(), Some(unpriced.clone())),
+        (
+            Some(priced.clone()),
+            unpriced.clone(),
+            Some(AgentCost {
+                total_duration_ms: Some(1_000),
+                total_lines_added: Some(7),
+                ..priced.clone()
+            }),
+        ),
+        (None, AgentCost::default(), None),
+        (Some(priced.clone()), AgentCost::default(), Some(priced)),
+    ] {
+        let (_dir, runtime) = runtime();
+        let mut first = observed_context();
+        first.cost = prior.clone();
+        merge_observed(&runtime, "plugin", "sess-1", first.clone()).unwrap();
+        first.cost = Some(incoming);
+        assert_eq!(
+            merge_observed(&runtime, "plugin", "sess-1", first).unwrap(),
+            prior != expected
+        );
+        assert_eq!(
+            read_one(&runtime, "plugin", "sess-1").unwrap().context.cost,
+            expected
+        );
+    }
+}
+
+#[test]
 fn observed_provider_switch_clears_windows_unless_the_same_observation_replaces_them() {
     for (provider, carries_windows) in [
         (Some("anthropic"), false),
