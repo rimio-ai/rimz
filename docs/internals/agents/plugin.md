@@ -59,18 +59,18 @@ A plugin's spec must outlive the process like a built-in's `static` spec, becaus
 | `capabilities.hook_install` | `HookInstallSupport::SelfManaged { reason }` naming the bundle's resolved `setup-doc` path |
 | `capabilities.authoritative_account_spend` | true when `[probes].spend` is declared |
 | `capabilities.realtime_cost_reconciliation` | `RealtimeCostReconciliation::Supplement` when `emits` includes `context`, otherwise `None` |
-| `capabilities.account_login_surface` | true when `[probes].account` is declared |
+| `capabilities.account_login_surface` | true when `[probes].account` is declared. Without it the support report still leaves the plan value pending, not unsupported, because a `context` event can carry `account` (`crates/rimz/src/agents/definition.rs::AgentSpec::may_supply`) |
 | `capabilities.native_ask_ui`, `registers_lazily`, `reports_start_on_resume` | from `[capabilities]` |
 | `capabilities.direct_account_usage` | true when an account probe is declared |
 | `capabilities.local_session_discovery` | `Unsupported` |
 | `capabilities.transcript_tail_context`, `context_lags_compaction`, `lifecycle_reports_fill`, `daemon_hooked_sessions`, `transcript_origin_override`, `prompt_context`, `hook_context`, `remote_control`, `permission_before_auto_review`, `request_start_record` | off |
 | `capabilities.observations` | `crates/rimz/src/agents/definition.rs::DecoderObservations` fields default true except `live_permission_mode`, `session_end_reason`, and `request_retry` (`false`, because the plugin protocol carries none of them), with no manifest field |
 | `capabilities.same_pane_session` | `KeepPrimary` |
-| `launch` | `LaunchSpec::EMPTY` without a `[launch]` table: no program, so `launch_command` returns `None`. The two `launch.*` rows below hold only with one |
+| `launch` | `LaunchSpec::EMPTY` without a `[launch]` table. The two `launch.*` rows below hold only with one |
 | `launch.prompt` | positional after `--` |
 | `launch.resume`, `fork`, `max_turn_flag`, `presets.auto_compact`, `presets.fast` | none. Resume argv comes from `resume_command` instead |
-| `actions.deliver` | `None`, so every `DeliverRequest` plans `ActionPlan::UnverifiedFallback`: Enter to send now, to queue, and to submit a slash command, Escape to interrupt |
-| `actions.compact` | `Some(CompactRecipe)` when `[launch].compact-command` is set (manifest `token`, `CompactGuidance::Bare`, `CompactContinuation::SeparatePrompt`, `CompactMidTurn::InterruptThenCommand`), planning `ActionPlan::Available` for `CompactRequest::Plain` and `ActionPlan::Unsupported` for `CompactRequest::Guided`; `None` otherwise |
+| `actions.deliver` | `None` |
+| `actions.compact` | `Some(CompactRecipe)` when `[launch].compact-command` is set (manifest `token`, `CompactGuidance::Bare`, `CompactContinuation::SeparatePrompt`, `CompactMidTurn::InterruptThenCommand`); `None` otherwise |
 | `default_model`, `default_context_window` | none |
 | `thread_key` | `[transcripts].thread-key`, default `PerFile` |
 
