@@ -101,7 +101,7 @@ upward-dependencies = [
     # and preflight caller then agrees on a worktree whatever repository root it passes.
     "worktree",
 ]
-surface-budget = 1626
+surface-budget = 1595
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -2519,3 +2519,13 @@ reason = "Kept as the Option form of try_read_transcript_lines: 5 production cal
 kind = "item"
 key = "agents::state::project_display"
 reason = "Keeps its positional &mut card-field parameters (with clippy::too_many_arguments allowed) for its sole production caller store::snapshot::view::aggregate::status; a request struct widens the surface without removing any argument (pass r1-017)."
+
+[[verdict]]
+kind = "item"
+key = "agents::account_links::ShareReport"
+reason = "Keeps its linked and current lists (37d3ca77ce) though no production code reads them: account_links/tests.rs reads them to pin that a second reconcile links nothing, which the homes on disk cannot show (pass r1-013)."
+
+[[verdict]]
+kind = "item"
+key = "agents::account::AccountUsageKey::deserialize_map"
+reason = "Named only inside the serde deserialize_with attribute strings on RateLimitsCache::entries and CreditsCache::scoped (1a54dcd0b9), which SCIP cannot trace; live, since it drops a key it cannot parse instead of refusing the whole cache (pass r1-013)."
