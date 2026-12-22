@@ -14456,6 +14456,88 @@ fn deepseek_0_20_2_subagent_end_aborted_proves_interrupted_child_stops() {
     }
 }
 
+#[test]
+fn pi_1_9_1_only_an_aborted_child_stop_proves_interrupted_child_stops() {
+    let dir = TempDir::new().unwrap();
+    let cases = [
+        ("1.9.1-aborted", "aborted", "success", true),
+        ("1.9.1-stop", "stop", "success", false),
+        ("1.9.1-error", "error", "failed", false),
+    ];
+    for (version, stop_reason, status, interrupted) in cases {
+        let hook = |offset_ms: u64, event: &str, mut payload: Value| {
+            payload["hook_event_name"] = json!(event);
+            payload["session_id"] = json!("pi-parent");
+            payload["cwd"] = json!("/workspace/sample");
+            json!({
+                "kind": "input",
+                "offset_ms": offset_ms,
+                "channel": { "type": "hook", "event": event, "payload": payload }
+            })
+        };
+        let child = json!({
+            "subagent_id": "pi-child",
+            "subagent_label": "scout#12345678",
+            "subagent_source": "pi-session"
+        });
+        let mut stopped = child.clone();
+        stopped["errored"] = json!(stop_reason != "stop");
+        stopped["stop_reason"] = json!(stop_reason);
+        write_fixture_sample(
+            dir.path(),
+            "pi",
+            version,
+            "interrupted_subagent",
+            json!([
+                hook(0, "session_start", json!({ "reason": "startup" })),
+                hook(100, "before_agent_start", json!({ "prompt": "Delegate to a scout." })),
+                hook(200, "subagent_started", child),
+                hook(600, "subagent_stopped", stopped),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "interrupted_native_children": if interrupted { vec!["pi-child"] } else { vec![] },
+                    "sub_agents": [{
+                        "id": "pi-child",
+                        "provider_native": true,
+                        "name": "scout#12345678",
+                        "status": status
+                    }]
+                }
+            ]),
+        );
+    }
+
+    let loaded = corpus_from(dir.path()).expect("pi child-stop corpus loads");
+    let report = build_report(&loaded).expect("pi child-stop corpus replays");
+    for (version, .., interrupted) in cases {
+        let scenario = &find_adapter(&report, "pi")
+            .versions
+            .iter()
+            .find(|entry| entry.version == version)
+            .unwrap_or_else(|| panic!("missing pi {version}"))
+            .scenarios[0];
+        assert!(
+            scenario.unmet.is_empty(),
+            "pi {version} had unmet checkpoints: {:#?}",
+            scenario.unmet
+        );
+        let expected = if interrupted {
+            ElementOutcome::Observed {
+                scenario: "interrupted_subagent",
+                provenance: crate::agents::samples::Provenance::Synthetic,
+            }
+        } else {
+            ElementOutcome::Untested
+        };
+        assert_eq!(
+            *find_outcome(&report, "pi", version, "subagents.interrupted_child_stops"),
+            expected,
+            "pi {version}"
+        );
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExpectedOccupancy {
     None,

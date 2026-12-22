@@ -3912,6 +3912,15 @@ fn is_affirmative_child_turn_interrupted(
                     == Some("aborted")
         }
         "codex" => matches!(signal, LifecycleSignal::TurnInterrupted { .. }),
+        "pi" => {
+            matches!(
+                signal,
+                LifecycleSignal::TurnInterrupted { .. } | LifecycleSignal::SubagentStopped { .. }
+            ) && hook_payload
+                .and_then(|payload| payload.get("stop_reason"))
+                .and_then(serde_json::Value::as_str)
+                == Some("aborted")
+        }
         _ => false,
     }
 }
