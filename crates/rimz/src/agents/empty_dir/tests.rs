@@ -157,7 +157,6 @@ fn exact_key_provider_falls_back_with_trust_on_and_applies_with_trust_off() {
         ("GROK_HOME".into(), grok_home.display().to_string()),
     ]);
 
-    // Trust on and undecided: falls back naming per-folder trust (not wider-key), writes nothing.
     let result = settle_trust(&root, &grok, &env, |_| {
         panic!("exact-key provider must never grant the empty root")
     });
@@ -168,8 +167,6 @@ fn exact_key_provider_falls_back_with_trust_on_and_applies_with_trust_off() {
     );
     assert!(!grok_trust.exists());
 
-    // Hand-trusting the empty root still leaves a per-agent child undecided, so empty-dir
-    // must still fall back rather than apply.
     fs::write(
         &grok_trust,
         format!(
@@ -196,7 +193,6 @@ fn exact_key_provider_falls_back_with_trust_on_and_applies_with_trust_off() {
         "hand-trusted empty root must still fall back for exact-key provider: {result:?}"
     );
 
-    // Trust off via env or config: applies, and the prepared per-agent child reads Decided.
     let mut env_off = env.clone();
     env_off.insert("GROK_FOLDER_TRUST".into(), "0".into());
     assert_eq!(verdict_at(&root, &grok, &env_off), Verdict::Applies);
@@ -225,8 +221,6 @@ fn exact_key_provider_falls_back_with_trust_on_and_applies_with_trust_off() {
         "prepared child directory must pass Grok folder trust when config disables trust"
     );
 
-    // Re-enabling trust on a previously prepared empty-dir child produces fixes targeting
-    // that child directory directly, never `rimz trust grant --empty-dir`.
     fs::remove_file(grok_home.join("config.toml")).unwrap();
     let real_empty_child = crate::disk::paths::empty_dir_root()
         .join("ws-exact-key-check")

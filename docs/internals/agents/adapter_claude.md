@@ -213,7 +213,7 @@ Effective shared-language-server configuration sets `disable_native_lsp` in `Lau
 
 The grant key is the canonical main root or cwd. Claude never persists a home-directory grant, so that key returns a gap without a writable preview. Missing homes and unreadable, malformed, or non-object JSON also produce actionable gaps, so none of them appears decided.
 
-The preview sets `projects.<key>.hasTrustDialogAccepted` through `json_edit.rs`. A borrowed JSON parser locates the edited value, so every unrelated byte and the key order survive. The preview is accepted only when it parses back to the original value with exactly that leaf changed. The neutral [`grant_folder_trust`](../../../crates/rimz/src/agents/folder_trust.rs) writer rejects bytes changed since the preview and publishes through the symlink-following provider-file writer. A provider write between that freshness check and the replacement is not serialized by this API.
+The preview sets `projects.<key>.hasTrustDialogAccepted` through `json_edit.rs`. A borrowed JSON parser locates the edited value, so every unrelated byte and the key order survive. The preview is accepted only when it parses back to the original value with exactly that leaf changed. Approved previews publish through `crates/rimz/src/agents/folder_trust.rs::grant_folder_trust` ([trust.md](../harness/trust.md#provider-folder-trust)).
 
 ## Subagents
 

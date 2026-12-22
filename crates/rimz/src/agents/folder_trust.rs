@@ -1,5 +1,3 @@
-//! Provider-owned folder-trust decisions and explicitly approved writes.
-
 use std::path::{Path, PathBuf};
 
 use super::login::RoomLoginSet;
@@ -47,9 +45,6 @@ impl FolderTrustPreview {
 }
 
 impl FolderTrustGap {
-    /// The fix for a gap on the machine-wide empty root. Its grant reads no
-    /// workspace and, without `--harness`, takes every undecided account, so
-    /// the fix names neither a folder to run it in nor a kind.
     pub(super) fn empty_dir_fix(&self, kind: &str) -> String {
         match &self.grant {
             Ok(_) => "run `rimz trust grant --empty-dir`".to_owned(),
@@ -91,7 +86,6 @@ pub enum FolderTrustErr {
     Io(#[from] crate::disk::atomic::AtomicErr),
 }
 
-/// Publish an approved preview only if its original bytes are still current.
 pub fn grant_folder_trust(gap: &FolderTrustGap) -> Result<(), FolderTrustErr> {
     use crate::disk::atomic::AtomicErr;
     let preview = gap

@@ -425,7 +425,6 @@ fn grok_grant_creates_0600_and_preserves_existing_mode_and_symlink() {
         Some(FolderTrust::Decided)
     );
 
-    // An existing file with another mode keeps its mode and symlink across grants.
     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
     let second = dir.path().join("second");
     std::fs::create_dir(&second).unwrap();
