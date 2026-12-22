@@ -122,7 +122,7 @@ Hermes declares `registers_lazily = false` and `local_session_discovery = Unsupp
 
 ### Subagents
 
-`subagent_start` and `subagent_stop` resolve their pair through `crates/rimz/src/agents/identity.rs::resolve_subagent_identity`. A blank child or parent, or a child equal to its parent, logs an error and quarantines the event, which then attaches no observation. The stop fires when Hermes processes the child's result, which can be later than the child's last token ([reference](../../externals/agent-adapter/hermes-reference.md#native-subagents)).
+`subagent_start` and `subagent_stop` follow the shared subagent identity rules ([model.md](./model.md#subagents)). The stop fires when Hermes processes the child's result, which can be later than the child's last token ([reference](../../externals/agent-adapter/hermes-reference.md#native-subagents)).
 
 ### Events not installed
 
