@@ -11803,6 +11803,19 @@ mod folder_trust {
         );
     }
 
+    #[test]
+    fn a_commented_settings_file_is_read_but_never_rewritten() {
+        let f = Fixture::new();
+        let repo = f.repo();
+        f.write_settings("{\n  // agy's own\n  \"theme\": \"dark\"\n}");
+        let gap = f.gap(&repo, Some(&repo));
+        let error = gap.grant.unwrap_err();
+        assert!(
+            error.starts_with(&format!("repair `{}`: ", f.settings().display())),
+            "{error}"
+        );
+    }
+
     /// agy trusts only an exact `trustedWorkspaces` entry (agy 1.5.16), so a launch RimZ judges
     /// trusted by inheritance carries the saved list and its own directory in the one settings
     /// document, and every other launch bridges nothing beyond `queuedMessages`.
