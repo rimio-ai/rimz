@@ -1388,8 +1388,7 @@ pub(super) fn extract_card_cohort(
     let lane = row
         .lane
         .as_ref()
-        .and_then(|l| l.pin_name().map(|name| name.to_string()))
-        .or_else(|| row.channel.clone());
+        .and_then(|l| l.pin_name().map(|name| name.to_string()));
     Some(CardCohort {
         team: team.to_owned(),
         lane,

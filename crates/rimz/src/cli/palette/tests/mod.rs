@@ -26185,6 +26185,33 @@ fn inbox_agent_row(
     (row, agent)
 }
 
+#[test]
+fn an_agentless_team_card_reads_its_lane_from_the_row_not_the_channel_label() {
+    let (mut row, _) = inbox_agent_row(
+        "coder",
+        13,
+        "claude",
+        AgentStatus::Running,
+        false,
+        jiff::Timestamp::now(),
+        AgentCard {
+            team: Some("forge".to_owned()),
+            ..Default::default()
+        },
+    );
+    row.channel = Some("palette-seams".to_owned());
+    let worktree = serde_json::from_value(serde_json::json!({
+        "home": "worktree",
+        "path": "/repo/worktrees/forge-lane",
+    }))
+    .unwrap();
+    let lanes = [None, Some(worktree)].map(|lane| {
+        row.lane = lane;
+        extract_card_cohort(None, &row, &[]).unwrap().lane
+    });
+    assert_eq!(lanes, [None, Some("forge-lane".to_owned())]);
+}
+
 fn inbox_snapshot(
     root: PathBuf,
     worktree_channels: std::collections::BTreeMap<PathBuf, String>,
