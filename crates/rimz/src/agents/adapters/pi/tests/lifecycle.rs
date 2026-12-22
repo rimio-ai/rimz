@@ -588,3 +588,101 @@ fn session_shutdown_decodes_known_reasons_and_session_start_sets_origin() {
         assert_eq!(obs.origin, expected, "{payload}");
     }
 }
+
+#[test]
+fn pi_1_9_1_settled_turn_error_records_and_classifies_error_message() {
+    use crate::agents::TurnErrorClass;
+
+    for (message, expected_class, expected_label) in [
+        (
+            "429 Too Many Requests: usage limit reached",
+            TurnErrorClass::PausedRateLimit,
+            "429 Too Many Requests: usage limit reached",
+        ),
+        (
+            "529 overloaded_error: Overloaded",
+            TurnErrorClass::PausedOverloaded,
+            "529 overloaded_error: Overloaded",
+        ),
+        (
+            "  400 invalid_request_error: model refused  ",
+            TurnErrorClass::Failed,
+            "400 invalid_request_error: model refused",
+        ),
+    ] {
+        let decoded = decode(
+            "agent_settled",
+            &json!({
+                "session_id": "sess-1",
+                "stop_reason": "error",
+                "error_message": message,
+            }),
+        );
+        assert_eq!(
+            decoded.lifecycle().map(|obs| &obs.signal),
+            Some(&LifecycleSignal::TurnEnded {
+                errored: true,
+                parked_on_background: false,
+                turn_id: None,
+            }),
+            "{message}"
+        );
+        let error = decoded.turn_error().expect("turn error marker");
+        assert_eq!(error.class, expected_class, "{message}");
+        assert_eq!(error.label.as_deref(), Some(expected_label), "{message}");
+        assert!(!error.ended_turn, "{message}");
+    }
+
+    let long_message = "e".repeat(260);
+    let capped = decode(
+        "agent_settled",
+        &json!({
+            "session_id": "sess-1",
+            "stop_reason": "error",
+            "error_message": long_message,
+        }),
+    );
+    let capped_error = capped.turn_error().expect("capped turn error marker");
+    assert_eq!(
+        capped_error.label,
+        crate::agents::context::cap_turn_error_label(&long_message)
+    );
+    assert!(capped_error.is_own_text(&long_message));
+
+    let aborted = decode(
+        "agent_settled",
+        &json!({
+            "session_id": "sess-1",
+            "stop_reason": "aborted",
+            "error_message": "Request was aborted",
+        }),
+    );
+    assert_eq!(
+        aborted.lifecycle().map(|obs| &obs.signal),
+        Some(&LifecycleSignal::TurnInterrupted { turn_id: None })
+    );
+    assert_eq!(aborted.turn_error(), None);
+
+    let interim = decode(
+        "agent_end",
+        &json!({
+            "session_id": "sess-1",
+            "stop_reason": "error",
+            "error_message": "429 Too Many Requests: usage limit reached",
+        }),
+    );
+    assert!(interim.lifecycle().is_none());
+    assert_eq!(interim.turn_error(), None);
+
+    for payload in [
+        json!({ "session_id": "sess-1", "stop_reason": "error" }),
+        json!({ "session_id": "sess-1", "stop_reason": "error", "error_message": "" }),
+        json!({ "session_id": "sess-1", "stop_reason": "error", "error_message": "   " }),
+    ] {
+        assert_eq!(
+            decode("agent_settled", &payload).turn_error(),
+            None,
+            "{payload}"
+        );
+    }
+}

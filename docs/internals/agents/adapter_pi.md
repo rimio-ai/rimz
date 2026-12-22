@@ -117,11 +117,11 @@ The verdict travels from `agent_end` to `agent_settled` inside the extension. At
 
 | Retained verdict | Signal |
 | --- | --- |
-| native `aborted: true`, which overrides the retained `stop_reason` to `aborted` | `TurnInterrupted`, which closes the turn at `idle` ([model.md](./model.md#turn-endings-and-parked-turns)) |
-| `stop_reason` `error`, or a non-empty `error_message` | `TurnEnded { errored: true }`, which resolves the row to `failed` |
+| native `aborted: true`, which overrides the retained `stop_reason` to `aborted` | `TurnInterrupted`, which closes the turn at `idle` ([model.md](./model.md#turn-endings-and-parked-turns)) and records no turn error even when `error_message` is present |
+| `stop_reason` `error`, or a non-empty `error_message` | `TurnEnded { errored: true }`, which resolves the row to `paused` when a classified `error_message` names a rate, spend, or overload condition and to `failed` otherwise |
 | anything else | `TurnEnded { errored: false }` |
 
-`decode_hook` sets `last_assistant_message` as the hook's final message on `agent_settled` only, which feeds the transcript and a supervised run's result without a transcript read. `before_agent_start` clears any retained verdict, and `agent_settled` also clears the open questionnaire set and the session's dialog key ([Asks](#asks)).
+`decode_hook` sets `last_assistant_message` as the hook's final message on `agent_settled` only, which feeds the transcript and a supervised run's result without a transcript read. On non-aborted `agent_settled`, it also records a non-empty trimmed `error_message` (capped via `cap_turn_error_label`) as an `AgentTurnError` classified by `TurnErrorClass::of_provider_error`; `agent_end` records neither final message nor turn error because Pi may still retry or compact before settling. `before_agent_start` clears any retained verdict, and `agent_settled` also clears the open questionnaire set and the session's dialog key ([Asks](#asks)).
 
 On a Pi before 0.80.4 the extension's `agent_end` handler does the settle work itself: it refreshes the standalone cost, feeds `agent_settled` with the verdict, and feeds the child stop. A Pi 1.9.1 run started by a custom message (`messageType: "custom"`) carries a `message` and no `prompt`, so its turn starts without a task label.
 
