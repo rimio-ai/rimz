@@ -1252,6 +1252,7 @@ pub(super) struct LaunchingSummary {
     pub(super) place: String,
     pub(super) short_place: String,
     pub(super) verb: LaunchingVerb,
+    pub(super) splits_pane: bool,
 }
 
 impl LaunchingSummary {
@@ -1280,6 +1281,7 @@ impl LaunchingSummary {
             place,
             short_place,
             verb: LaunchingVerb::Launch,
+            splits_pane: slots.placement == Some(Placement::NewPane),
         }
     }
 
@@ -1304,6 +1306,7 @@ impl LaunchingSummary {
             place,
             short_place,
             verb: LaunchingVerb::Launch,
+            splits_pane: false,
         }
     }
 
@@ -1314,6 +1317,7 @@ impl LaunchingSummary {
             short_place: place.clone(),
             place,
             verb: LaunchingVerb::Resume,
+            splits_pane: false,
         }
     }
 
@@ -1325,6 +1329,7 @@ impl LaunchingSummary {
             short_place: lane.clone(),
             place: lane,
             verb: LaunchingVerb::Continue,
+            splits_pane: false,
         }
     }
 
@@ -1335,6 +1340,7 @@ impl LaunchingSummary {
             short_place: String::new(),
             place: String::new(),
             verb: LaunchingVerb::Reopen,
+            splits_pane: false,
         }
     }
 
@@ -2841,6 +2847,7 @@ fn project_team_form_and_strip(
         place: launch_place,
         short_place: launch_short_place,
         verb: LaunchingVerb::Launch,
+        splits_pane: false,
     };
     let summary = DraftSummary {
         is_team: true,
@@ -5146,6 +5153,7 @@ fn project_form_and_strip(
         place: launch_place,
         short_place: launch_short_place,
         verb: LaunchingVerb::Launch,
+        splits_pane: fields.placement == Some(Placement::NewPane),
     };
 
     let effective_effort = (effort.status != EffortAuthority::None

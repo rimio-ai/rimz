@@ -5451,7 +5451,7 @@ fn footer_narrow_cut_keeps_command_verb_and_cuts_end_of_target() {
 }
 
 #[test]
-fn launching_state_ignores_every_key_except_ctrl_c_and_renders_spinner_and_elapsed() {
+fn launching_state_stays_on_every_key_except_ctrl_c_and_renders_spinner_and_elapsed() {
     use std::time::Duration;
 
     let mut s = setup();
@@ -5498,7 +5498,7 @@ fn launching_state_ignores_every_key_except_ctrl_c_and_renders_spinner_and_elaps
         assert_eq!(
             state.handle_key(code, mods, 10),
             KeyOutcome::Continue,
-            "key {code:?} {mods:?} must be ignored while launching"
+            "key {code:?} {mods:?} must leave the launch running"
         );
     }
     assert_eq!(state.query, query_before);
@@ -5540,6 +5540,254 @@ fn launching_state_ignores_every_key_except_ctrl_c_and_renders_spinner_and_elaps
         state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL, 10),
         KeyOutcome::Close
     );
+}
+
+#[test]
+fn launching_esc_shows_state_driven_notice_immediately_and_clears_when_declining() {
+    use ratatui::crossterm::event::{Event, KeyEvent};
+    use rimz::launcher::answer_channel::LaunchAsk;
+    use std::time::Instant;
+
+    let esc = Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    let mut s = setup();
+    s.profiles = vec![Profile {
+        name: "brainstormer".to_owned(),
+        kind: "claude".to_owned(),
+        brand_kind: Some("claude".to_owned()),
+        model: "opus".to_owned(),
+        tier: None,
+        effort: "high".to_owned(),
+        fast: false,
+        description: "Brainstormer".to_owned(),
+    }];
+
+    let assert_row_uncut_at_60 = |state: &mut PaletteState, expected: &str| {
+        assert_eq!(
+            state.active_notice(),
+            Some(Notice {
+                tone: NoticeTone::Muted,
+                text: expected.to_owned(),
+            })
+        );
+        let buf = fixtures::render_state_buffer(state, 60, 16, true);
+        let notice_row: String = (0..60).map(|x| buf[(x, 14)].symbol()).collect();
+        assert_eq!(
+            notice_row.trim_end(),
+            format!(" {expected}"),
+            "launch Esc notice must render uncut at 60x16: {notice_row:?}"
+        );
+        let footer = footer_row(state, 60, 16);
+        assert!(
+            !footer.contains("esc"),
+            "footer must not offer Esc under a launch notice: {footer:?}"
+        );
+    };
+
+    let mut plain = launch_state(s.clone(), Some("/project"));
+    type_text(&mut plain, "brain");
+    let plain_summary = plain.current_launch_summary().expect("plain summary");
+    plain.begin_launch(plain_summary);
+    assert_eq!(plain.active_notice(), None);
+    assert_eq!(
+        plain.handle_event(esc.clone(), 10, None),
+        Some(KeyOutcome::Continue),
+        "first Esc while launching must mark frame dirty immediately in first 150ms"
+    );
+    assert_eq!(
+        plain.handle_event(esc.clone(), 10, None),
+        None,
+        "second Esc while launching must not mark frame dirty again"
+    );
+    assert_row_uncut_at_60(&mut plain, "still launching; ^c closes and lets it finish");
+
+    plain.open_launch_ask(
+        LaunchAsk::UnmanagedCheckout {
+            name: "scratch".to_owned(),
+            path: "/tmp/scratch".to_owned(),
+            text: "Create a worktree for scratch?".to_owned(),
+        },
+        &[
+            "agents".to_owned(),
+            "launch".to_owned(),
+            "brainstormer".to_owned(),
+        ],
+    );
+    assert_eq!(
+        plain.handle_key(KeyCode::Char('y'), KeyModifiers::NONE, 10),
+        KeyOutcome::AnswerLaunch(true)
+    );
+    assert_eq!(
+        plain.active_notice(),
+        None,
+        "accepting a launch ask must not bring back a pre-ask Esc notice"
+    );
+    assert_eq!(
+        plain.handle_event(esc.clone(), 10, None),
+        Some(KeyOutcome::Continue)
+    );
+    assert_row_uncut_at_60(&mut plain, "still launching; ^c closes and lets it finish");
+
+    let mut split = launch_state(s, Some("/project"));
+    type_text(&mut split, "brain --new-pane");
+    let split_summary = split.current_launch_summary().expect("split summary");
+    assert!(split_summary.splits_pane);
+    let DraftParse::Ready(repeat_split_draft) =
+        crate::cli::agents_cmd::draft::LaunchDraft::parse(&command_line(&[
+            "agents".to_owned(),
+            "launch".to_owned(),
+            "brain".to_owned(),
+            "--new-pane".to_owned(),
+        ]))
+    else {
+        panic!("repeat --new-pane draft must parse");
+    };
+    assert!(
+        super::new_draft::LaunchingSummary::from_draft(
+            &repeat_split_draft,
+            std::path::Path::new("/project")
+        )
+        .splits_pane
+    );
+    split.begin_launch(split_summary);
+    assert_eq!(
+        split.handle_event(esc.clone(), 10, None),
+        Some(KeyOutcome::Continue)
+    );
+    assert_row_uncut_at_60(&mut split, "still launching; ^c closes and cancels it");
+
+    let mut resume = PaletteState::new(Mode::New, None, "room");
+    resume.begin_launch(super::new_draft::LaunchingSummary::for_resume(
+        "@coder#feature".to_owned(),
+        "feature".to_owned(),
+    ));
+    assert_eq!(
+        resume.handle_event(esc.clone(), 10, None),
+        Some(KeyOutcome::Continue)
+    );
+    assert_row_uncut_at_60(&mut resume, "still resuming; ^c closes and lets it finish");
+
+    let mut reopen = PaletteState::new(Mode::Cards, None, "room");
+    reopen.begin_launch(super::new_draft::LaunchingSummary::for_reopen(
+        "@coder".to_owned(),
+    ));
+    assert_eq!(
+        reopen.handle_event(esc.clone(), 10, None),
+        Some(KeyOutcome::Continue)
+    );
+    assert_row_uncut_at_60(&mut reopen, "still reopening; ^c closes and lets it finish");
+    reopen.open_launch_ask(
+        LaunchAsk::UnmanagedCheckout {
+            name: "scratch".to_owned(),
+            path: "/tmp/scratch".to_owned(),
+            text: "Create a worktree for scratch?".to_owned(),
+        },
+        &[
+            "agents".to_owned(),
+            "resume".to_owned(),
+            "@coder".to_owned(),
+        ],
+    );
+    assert_eq!(
+        reopen.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::AnswerLaunch(false)
+    );
+    assert!(reopen.is_launching());
+    assert_eq!(
+        reopen.active_notice(),
+        None,
+        "declining a Reopen ask must leave no Esc notice while child winds down"
+    );
+    assert_eq!(
+        reopen.handle_event(esc.clone(), 10, None),
+        None,
+        "Esc after declining a Reopen ask must not add a notice"
+    );
+    assert_eq!(reopen.active_notice(), None);
+
+    let mut cont = PaletteState::new(Mode::Cards, None, "room");
+    cont.begin_launch(super::new_draft::LaunchingSummary::for_continue(
+        "forge".to_owned(),
+        "feature".to_owned(),
+    ));
+    assert_eq!(
+        cont.handle_event(esc.clone(), 10, None),
+        Some(KeyOutcome::Continue)
+    );
+    assert_row_uncut_at_60(&mut cont, "still reopening seats; ^c stops after this one");
+
+    let t0 = Instant::now();
+    let clean = || {
+        LaunchChildOutcome::ContinueClean(Box::new(ContinueReport {
+            team: "forge".to_owned(),
+            lane: "feature".to_owned(),
+            opener_label: "@coder".to_owned(),
+            kind: ContinueRunKind::Continue,
+            seats: vec![ContinueSeatOutcome {
+                seat: "forge.coder".to_owned(),
+                focus_target: ContinueFocusTarget::team_seat("forge", "coder", "feature"),
+                kind: SeatOutcomeKind::Resumed,
+            }],
+            stop: ContinueStopKind::Completed,
+        }))
+    };
+    cont.finish_launch_at(clean(), t0);
+    assert!(cont.is_waiting_continue_focus());
+    assert_row_uncut_at_60(
+        &mut cont,
+        "still finding its pane; ^c closes without going there",
+    );
+
+    let mut quick = PaletteState::new(Mode::Cards, None, "room");
+    quick.begin_launch(super::new_draft::LaunchingSummary::for_continue(
+        "forge".to_owned(),
+        "feature".to_owned(),
+    ));
+    quick.finish_launch_at(clean(), t0);
+    let quick_footer = footer_row(&mut quick, 60, 16);
+    assert!(
+        !quick_footer.contains("esc"),
+        "footer must not offer Esc while waiting for the pane: {quick_footer:?}"
+    );
+
+    let mut cont_decline = PaletteState::new(Mode::Cards, None, "room");
+    cont_decline.begin_launch(super::new_draft::LaunchingSummary::for_continue(
+        "forge".to_owned(),
+        "feature".to_owned(),
+    ));
+    assert_eq!(
+        cont_decline.handle_event(esc.clone(), 10, None),
+        Some(KeyOutcome::Continue)
+    );
+    cont_decline.open_launch_ask_with_context_at(
+        LaunchAsk::UnmanagedCheckout {
+            name: "feature".to_owned(),
+            path: "/tmp/feature".to_owned(),
+            text: "Create a worktree for feature?".to_owned(),
+        },
+        &[
+            "agents".to_owned(),
+            "launch".to_owned(),
+            "forge.coder".to_owned(),
+        ],
+        Some(("forge.coder".to_owned(), vec!["forge.lead".to_owned()])),
+        None,
+    );
+    assert_eq!(
+        cont_decline.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::AnswerLaunch(false)
+    );
+    assert!(cont_decline.is_launching());
+    assert_eq!(
+        cont_decline.active_notice(),
+        None,
+        "declining a Continue ask must leave no Esc notice while child winds down"
+    );
+    assert_eq!(
+        cont_decline.handle_event(esc, 10, None),
+        None,
+        "Esc after declining a Continue ask must not add a notice"
+    );
+    assert_eq!(cont_decline.active_notice(), None);
 }
 
 #[test]
