@@ -232,6 +232,7 @@ impl ParsedModel {
                 children: words.collect(),
             };
         };
+        let mut children = shown_words(&self.family);
         let (shown_series, line) = if is_declared_line(series) {
             (None, Some(series.to_owned()))
         } else {
@@ -241,17 +242,16 @@ impl ParsedModel {
                 .iter()
                 .find(|word| lines.iter().any(|line| line.eq_ignore_ascii_case(word)))
                 .cloned();
+            if let Some(at) = line
+                .as_deref()
+                .and_then(|line| children.iter().position(|word| word == line))
+            {
+                children.remove(at);
+            }
             let hidden =
                 line.is_some() && home_series.is_some_and(|home| home.eq_ignore_ascii_case(series));
             ((!hidden).then(|| series.to_owned()), line)
         };
-        let mut children = shown_words(&self.family);
-        if let Some(at) = line
-            .as_deref()
-            .and_then(|line| children.iter().position(|word| word == line))
-        {
-            children.remove(at);
-        }
         let version = self.version.as_deref().map(shown_version);
         let core = line
             .iter()
