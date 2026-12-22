@@ -277,7 +277,9 @@ impl MirrorQueue {
         now: Instant,
         subscribers: Vec<PaneId>,
     ) -> (Vec<PaneId>, Option<Instant>) {
-        self.lock().step(now, subscribers)
+        let stepped = self.lock().step(now, subscribers);
+        self.changed.notify_all();
+        stepped
     }
 
     pub(super) fn dispatch(&self, now: Instant) -> (Option<Instant>, u64) {
@@ -302,6 +304,7 @@ impl MirrorQueue {
             let (wakes, deadline) = state.step(now, panes);
             (wakes, deadline, state.epoch)
         };
+        self.changed.notify_all();
         if !wakes.is_empty() {
             for subscriber in subscribers
                 .lock()
