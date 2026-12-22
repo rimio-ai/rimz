@@ -99,12 +99,14 @@ fn unknown_key_message(key: &str) -> String {
     if let Some(fix) = super::retired_key_fix(key, false) {
         return format!("config key `{key}` is retired; {fix}");
     }
-    if let Some(model) = key.strip_prefix("tiers.display.")
-        && model.contains('.')
+    if let Some(rest) = key.strip_prefix("models.")
+        && let Some((kind, tail)) = rest.split_once('.')
+        && crate::agents::spec_by_kind(kind).is_some_and(|spec| spec.kind == kind)
+        && tail.contains('.')
     {
         return format!(
-            "config key `{key}` splits the model name `{model}` at its dots; write \
-             `\"{model}\" = \"<tier>\"` under `[tiers.display]` in ~/.rimz/config.toml instead"
+            "unknown config key `{key}`: model fields are `id`, `tier`, `effort`, and `max-effort`; \
+             a model name with a dot cannot be set by key, so write it quoted under `[models.{kind}]` in ~/.rimz/config.toml instead"
         );
     }
     format!("unknown config key `{key}`")
@@ -243,6 +245,25 @@ impl ConfigEditor {
                 _ => &doc_key[..doc_key.len() - 1],
             };
             convert_inline_tables(&mut doc, containers)?;
+            if let ["models", _, _, field] = path_segments(&path).as_slice()
+                && let Some(entry) = item_at(&doc, &doc_key[..3]).and_then(Item::as_table_like)
+                && entry.len() == 1
+                && entry.contains_key(field)
+            {
+                remove_keeping_comments(&mut doc, &doc_key[..3])?;
+                let edited = doc.to_string();
+                MachineConfig::parse_text_for_edit(file.path(), &edited, self.files.agents_home())
+                    .map_err(|source| ConfigEditErr::UnsetInvalid {
+                        key: key.clone(),
+                        message: source.validation_message(),
+                    })?;
+                let now = unset_now_note(&key)?;
+                write_file(kind, file.path(), edited.as_bytes())?;
+                return Ok(format!(
+                    "unset {key}  (was {}; {now})",
+                    receipt_value(previous)
+                ));
+            }
             if let ["accounts", "capacity", kind_name, plan_key, "units"] =
                 path_segments(&path).as_slice()
                 && let Some(entry) = item_at(&doc, &doc_key[..4]).and_then(Item::as_table_like)
@@ -298,11 +319,7 @@ impl ConfigEditor {
                     key: key.clone(),
                     message: source.validation_message(),
                 })?;
-            let now = match built_in_default(&key)? {
-                Some(default) => format!("default {default}"),
-                None if is_scheme_color_key(&key) => "now the scheme default".to_owned(),
-                None => "no default".to_owned(),
-            };
+            let now = unset_now_note(&key)?;
             write_file(kind, file.path(), edited.as_bytes())?;
             Ok(format!(
                 "unset {key}  (was {}; {now})",
@@ -1353,7 +1370,7 @@ fn to_logical(kind: MachineConfigFileKind, doc_path: &[String]) -> Vec<String> {
 fn is_whole_struct_table(path: &[&str]) -> bool {
     match path {
         ["theme", "display", "context_meter", band] => CONTEXT_METER_BANDS.contains(band),
-        ["lsp", "servers", _] | ["accounts", "capacity", _, _] => true,
+        ["lsp", "servers", _] | ["accounts", "capacity", _, _] | ["models", _, _] => true,
         _ => false,
     }
 }
@@ -1912,6 +1929,14 @@ fn validate_set_key(files: &MachineConfigFiles, path: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn unset_now_note(key: &str) -> Result<String> {
+    Ok(match built_in_default(key)? {
+        Some(default) => format!("default {default}"),
+        None if is_scheme_color_key(key) => "now the scheme default".to_owned(),
+        None => "no default".to_owned(),
+    })
+}
+
 fn built_in_default(key: &str) -> Result<Option<toml::Value>> {
     fn table(value: impl serde::Serialize) -> Result<toml::Table> {
         toml::Table::try_from(value).map_err(|source| ConfigEditErr::Serialize { source })
@@ -2143,9 +2168,15 @@ fn is_unknown_buffered_path(path: &[&str]) -> bool {
         | ["harness", "prompt_cache_ttl", "fallback", _, ..]
         | ["harness", "prompt_cache_ttl", _, _, _, ..] => true,
         ["tiers", key, rest @ ..] => {
-            !(matches!(*key, "routing" | "display")
-                || key.parse::<super::tiers::ModelTier>().is_ok())
-                || (*key != "display" && !rest.is_empty())
+            !(matches!(*key, "routing") || key.parse::<super::tiers::ModelTier>().is_ok())
+                || !rest.is_empty()
+        }
+        ["models", kind, rest @ ..] => {
+            crate::agents::spec_by_kind(kind).is_none_or(|spec| spec.kind != *kind)
+                || !matches!(
+                    rest,
+                    [] | [_] | [_, "id" | "tier" | "effort" | "max-effort"]
+                )
         }
         _ => false,
     }
@@ -2164,7 +2195,6 @@ fn is_unknown_get_shape(path: &[&str]) -> bool {
         | ["subagents", "profiles", ..]
         | ["accounts", "usage_limit_usd" | "budget" | "use", _, _, ..]
         | ["agents", "commands", _, _, ..]
-        | ["tiers", "display", _, _, ..]
         | ["theme", "animations", _, _, _, ..] => true,
         ["accounts", "capacity", rest @ ..] => match rest {
             [] => false,
@@ -2227,8 +2257,6 @@ fn is_disallowed_set_container(path: &[&str]) -> bool {
         | ["accounts", "capacity", _]
         | ["agents", "commands"]
         | ["agents", "commands", _, _, ..]
-        | ["tiers", "display"]
-        | ["tiers", "display", _, _, ..]
         | ["theme", "display" | "colors" | "providers" | "animations"]
         | [
             "theme",
@@ -2268,7 +2296,7 @@ fn is_string_set_key(path: &[&str]) -> bool {
     match path {
         ["accounts", "use" | "budget", _]
         | ["accounts", "capacity", _, _, "until"]
-        | ["models", _, _]
+        | ["models", _, _, "id" | "tier" | "max-effort"]
         | [
             "harness",
             "smart_compact"

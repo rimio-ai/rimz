@@ -241,19 +241,23 @@ fn template_lists_capacity_override_examples() {
 }
 
 #[test]
-fn template_lists_tier_display_examples() {
+fn template_lists_model_entry_examples() {
     let template = Kind::Core.template();
     for line in [
-        "## [tiers.display]",
-        "## argon = \"principal\"",
-        "## \"deepseek-v4.1-flash\" = \"junior\"",
+        "## [models.antigravity]",
+        "## xenon = { id = \"gemini-xenon\", effort = \"high\" }",
+        "## argon = { tier = \"principal\" }",
+        "## [models.codex]",
+        "## sol = { id = \"gpt-6.1-sol\" }",
+        "## [models.opencode]",
+        "## \"deepseek-v4.1-flash\" = { tier = \"junior\" }",
     ] {
         assert!(template.contains(line), "template must list {line}");
     }
     let snippet: String = template
         .lines()
-        .skip_while(|line| *line != "## [tiers.display]")
-        .take(3)
+        .skip_while(|line| *line != "## [models.antigravity]")
+        .take(7)
         .map(|line| line.strip_prefix("## ").unwrap_or(line))
         .collect::<Vec<_>>()
         .join("\n");
@@ -262,12 +266,29 @@ fn template_lists_tier_display_examples() {
     std::fs::write(&path, snippet).unwrap();
     let loaded = MachineConfig::load_from(&path, &dir.path().join("agents")).unwrap();
     assert_eq!(
-        loaded.tiers.display().get("argon"),
-        Some(&tiers::ModelTier::Principal)
+        loaded
+            .models()
+            .resolve_id("antigravity", "xenon")
+            .as_deref(),
+        Some("gemini-xenon")
     );
     assert_eq!(
-        loaded.tiers.display().get("deepseek-v4.1-flash"),
-        Some(&tiers::ModelTier::Junior)
+        loaded
+            .models()
+            .user_entry("antigravity", "argon")
+            .and_then(|entry| entry.tier),
+        Some(tiers::ModelTier::Principal)
+    );
+    assert_eq!(
+        loaded.models().resolve_id("codex", "sol").as_deref(),
+        Some("gpt-6.1-sol")
+    );
+    assert_eq!(
+        loaded
+            .models()
+            .user_entry("opencode", "deepseek-v4.1-flash")
+            .and_then(|entry| entry.tier),
+        Some(tiers::ModelTier::Junior)
     );
 }
 

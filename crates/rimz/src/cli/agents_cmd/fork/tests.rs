@@ -96,7 +96,7 @@ fn posture_with_tables(
     let effective =
         rimz::config::effective::load_with_roots(&machine, dir.path(), &dir.path().join("home"))
             .unwrap();
-    super::fork_posture(seed, &effective)
+    super::fork_posture(seed, &effective, &Default::default())
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn fork_posture_refuses_profiles_and_recorded_overrides_on_a_failed_kind() {
         ..Default::default()
     }));
     let actual = [&direct, &bare, &overridden].map(|seed| {
-        super::fork_posture(seed, &effective)
+        super::fork_posture(seed, &effective, &Default::default())
             .err()
             .map(|error| error.to_string())
     });
@@ -152,7 +152,7 @@ fn fork_posture_refuses_profiles_and_recorded_overrides_on_a_failed_kind() {
     );
     let md_team_seat = seed("codex", Some("crew.lead"), None);
     assert_eq!(
-        super::fork_posture(&md_team_seat, &effective)
+        super::fork_posture(&md_team_seat, &effective, &Default::default())
             .err()
             .map(|error| error.to_string()),
         machine.definition_failure_for("crew")
@@ -166,7 +166,7 @@ fn fork_posture_refuses_profiles_and_recorded_overrides_on_a_failed_kind() {
         "{failure:?}"
     );
     assert_eq!(
-        super::fork_posture(&proj_team_seat, &effective)
+        super::fork_posture(&proj_team_seat, &effective, &Default::default())
             .err()
             .map(|error| error.to_string()),
         failure
@@ -281,7 +281,7 @@ fn fork_posture_resolves_subagent_recorded_override_from_agents_table() {
         ..Default::default()
     }));
 
-    let posture = super::fork_posture(&child, &effective).unwrap();
+    let posture = super::fork_posture(&child, &effective, &Default::default()).unwrap();
     assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
     assert_eq!(posture.launch.model.as_deref(), Some("astra"));
     assert_eq!(posture.launch.effort.as_deref(), Some("high"));
@@ -319,7 +319,7 @@ fn fork_posture_resolves_subagent_recorded_override_from_agents_table() {
         &bad.path().join("home"),
     )
     .unwrap();
-    let err = super::fork_posture(&child, &bad_effective)
+    let err = super::fork_posture(&child, &bad_effective, &Default::default())
         .expect_err("failed harness base on agents override must refuse");
     assert_eq!(
         Some(err.to_string()),
@@ -980,7 +980,7 @@ fn fork_replays_legacy_record_agent_per_d6_and_leaves_source_row_unchanged() {
 
         let mut fork_seed =
             validate_fork_source(&src, None, &NO_ACCOUNTS, |_| true, |_| true).expect("fork seed");
-        let posture = super::fork_posture(&fork_seed, &effective).unwrap();
+        let posture = super::fork_posture(&fork_seed, &effective, &Default::default()).unwrap();
         assert!(
             posture.degraded.is_none(),
             "{label}: {:?}",
@@ -1038,7 +1038,7 @@ fn fork_preserves_stamped_auto_approve_mode() {
     let mut fork_seed =
         validate_fork_source(&src, None, &NO_ACCOUNTS, |_| true, |_| true).expect("fork seed");
     assert_eq!(fork_seed.launch.mode, Some(AutoApprove));
-    let posture = super::fork_posture(&fork_seed, &effective).unwrap();
+    let posture = super::fork_posture(&fork_seed, &effective, &Default::default()).unwrap();
     assert_eq!(posture.launch.mode, Some(AutoApprove));
     assert_eq!(
         posture.launch.args,
@@ -1140,7 +1140,8 @@ fn fork_does_not_copy_source_labels_and_applies_posture_labels() {
     let effective =
         rimz::config::effective::load_with_roots(&machine, dir.path(), &dir.path().join("home"))
             .unwrap();
-    let mut posture = fork_posture(&fork_seed, &effective).expect("fork posture");
+    let mut posture =
+        fork_posture(&fork_seed, &effective, &Default::default()).expect("fork posture");
     assert!(posture.launch.labels.is_empty());
 
     let evaluated_labels: std::collections::BTreeSet<String> =

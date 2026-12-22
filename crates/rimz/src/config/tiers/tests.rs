@@ -88,7 +88,7 @@ fn model_clients_keep_the_engine_and_judge_its_availability() {
             ModelTier::Junior,
             ["sol", "sonnet"].map(str::to_owned).to_vec(),
         )]),
-        display: BTreeMap::new(),
+        models: Default::default(),
     };
     let actual: Vec<_> = [
         (Some("opencode"), None),
@@ -536,30 +536,31 @@ fn display_table_leaves_routing_entries_and_walk_unchanged() {
         "principal = ['fable']\nsenior = ['opus', 'astra']\njunior = ['sol', 'sonnet']\nintern = ['luna', 'haiku']",
     )
     .unwrap();
-    let with_display: TierConfig = toml::from_str(
-        r#"
-principal = ["fable"]
-senior = ["opus", "astra"]
-junior = ["sol", "sonnet"]
-intern = ["luna", "haiku"]
+    let mut with_models = base.clone();
+    with_models
+        .attach_models(
+            toml::from_str(
+                r#"
+[antigravity]
+argon = { tier = "principal" }
 
-[display]
-opus = "intern"
-argon = "principal"
-"deepseek-v4.1-flash" = "junior"
+[opencode]
+"deepseek-v4.1-flash" = { tier = "junior" }
 "#,
-    )
-    .unwrap();
+            )
+            .unwrap(),
+        )
+        .unwrap();
 
     let base_entries: Vec<_> = base
         .entries(ModelTier::Intern)
         .map(|(tier, kind, model)| (tier, kind, model.to_owned()))
         .collect();
-    let display_entries: Vec<_> = with_display
+    let model_entries: Vec<_> = with_models
         .entries(ModelTier::Intern)
         .map(|(tier, kind, model)| (tier, kind, model.to_owned()))
         .collect();
-    assert_eq!(display_entries, base_entries);
+    assert_eq!(model_entries, base_entries);
 
     for (kind, model) in [
         ("claude", "opus"),
@@ -567,7 +568,7 @@ argon = "principal"
         ("opencode", "deepseek-v4.1-flash"),
     ] {
         assert_eq!(
-            with_display.tier_for_model(kind, model),
+            with_models.tier_for_model(kind, model),
             base.tier_for_model(kind, model)
         );
     }
@@ -593,7 +594,7 @@ argon = "principal"
                         |k, _| (Some(k) == exhausted).then_some("exhausted"),
                     )
                     .ok();
-                let actual = with_display
+                let actual = with_models
                     .walk(
                         tier,
                         &pref,
@@ -612,64 +613,43 @@ argon = "principal"
 }
 
 #[test]
-fn display_table_parses_round_trips_and_refuses_invalid_entries() {
+fn display_table_is_refused_with_per_entry_model_replacements() {
     let default_toml = toml::to_string(&TierConfig::default()).unwrap();
     assert!(
         !default_toml.contains("display"),
-        "empty display table must omit key: {default_toml}"
+        "default tiers must not emit display: {default_toml}"
     );
     let default_value = toml::Value::try_from(TierConfig::default()).unwrap();
     assert!(default_value.get("display").is_none());
 
-    let parsed: TierConfig = toml::from_str(
-        r#"
-[display]
-argon = "principal"
-"deepseek-v4.1-flash" = "junior"
-opus = "intern"
-"#,
-    )
-    .unwrap();
-    assert_eq!(
-        parsed.display(),
-        &BTreeMap::from([
-            ("argon".to_owned(), ModelTier::Principal),
-            ("deepseek-v4.1-flash".to_owned(), ModelTier::Junior),
-            ("opus".to_owned(), ModelTier::Intern),
-        ])
-    );
-    let round_tripped: TierConfig = toml::from_str(&toml::to_string(&parsed).unwrap()).unwrap();
-    assert_eq!(round_tripped, parsed);
-
     for (source, expected) in [
         (
-            "[display]\nargon = 'principle'",
-            vec!["principle", "principal", "intern", "junior", "senior"],
-        ),
-        (
-            "[display]\nargon = ['principal']",
+            "[display]\nargon = 'principal'\n'deepseek-v4.1-flash' = 'junior'\n",
             vec![
-                "tiers.display",
-                "argon",
-                "intern",
-                "junior",
-                "senior",
-                "principal",
+                "tiers.display was removed",
+                "under `[models.antigravity]` write `argon = { tier = \"principal\" }`",
+                "under `[models.<kind>]` write `\"deepseek-v4.1-flash\" = { tier = \"junior\" }`",
             ],
         ),
-        ("[display]\nargon = 1", vec!["tiers.display", "argon"]),
         (
-            "[display.argon]\nnested = 'junior'",
-            vec!["tiers.display", "argon"],
+            "display = ['argon']",
+            vec!["tiers.display was removed", "[models.<kind>]"],
         ),
-        ("[display]\n'' = 'junior'", vec!["tiers.display", "empty"]),
         (
-            "[display]\n'   ' = 'junior'",
-            vec!["tiers.display", "empty"],
+            "display = 'senior'",
+            vec!["tiers.display was removed", "[models.<kind>]"],
         ),
-        ("display = ['argon']", vec!["tiers.display", "table"]),
-        ("display = 'senior'", vec!["tiers.display", "table"]),
-        ("principle = ['fable']", vec!["display"]),
+        (
+            "[display]\ngemini-4-neon = 'principal'\n",
+            vec![
+                "tiers.display was removed",
+                "under `[models.antigravity]` write `neon = { tier = \"principal\" }`",
+            ],
+        ),
+        (
+            "[display]\nopus = 'principal'\n",
+            vec!["tiers.display was removed", "drop", "tiers.senior"],
+        ),
     ] {
         let result = toml::from_str::<TierConfig>(source);
         assert!(result.is_err(), "must refuse {source}");
@@ -681,6 +661,54 @@ opus = "intern"
             );
         }
     }
+    let opus_display_err = toml::from_str::<TierConfig>("[display]\nopus = 'principal'\n")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        !opus_display_err.contains("opus = { tier = \"principal\" }"),
+        "{opus_display_err}"
+    );
+    let neon_id_display_err =
+        toml::from_str::<TierConfig>("[display]\ngemini-4-neon = 'principal'\n")
+            .unwrap_err()
+            .to_string();
+    assert!(
+        !neon_id_display_err.contains("gemini-4-neon ="),
+        "{neon_id_display_err}"
+    );
+
+    let unknown = toml::from_str::<TierConfig>("principle = ['fable']")
+        .unwrap_err()
+        .to_string();
+    assert!(!unknown.contains("display"), "{unknown}");
+}
+
+#[test]
+fn added_model_in_tier_list_infers_provider_for_walk_and_tier_lookup() {
+    let mut table: TierConfig = toml::from_str("senior = ['xenon', 'opus']").unwrap();
+    table
+        .attach_models(
+            toml::from_str("[antigravity]\nxenon = { id = 'gemini-xenon', effort = 'high' }\n")
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        table.tier_for_model("antigravity", "xenon"),
+        Some(ModelTier::Senior)
+    );
+    let pick = table
+        .walk(
+            ModelTier::Senior,
+            &TierPreference::default(),
+            None,
+            |_| None,
+            |_, _| None::<&'static str>,
+        )
+        .unwrap();
+    assert_eq!(
+        (pick.kind.as_str(), pick.model.as_str()),
+        ("antigravity", "xenon")
+    );
 }
 
 #[test]

@@ -3842,6 +3842,7 @@ fn validate_blocking(input: &ResolveInput<'_>, fields: &ResolvedFields) -> Optio
                 model: HarnessTargetModel::from_configured(
                     (!profile.model.is_empty()).then_some(profile.model.as_str()),
                     profile.tier,
+                    input.setup.catalog.models(),
                 ),
             }
         });

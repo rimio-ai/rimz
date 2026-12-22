@@ -213,8 +213,8 @@ pub use support_levels::{
 use tools::ToolErr;
 pub(crate) use tools::keeps_model;
 pub(crate) use tools::{
-    RimzClaim, ToolNotice, canonical_tool_name, default_effort, native_claim, native_tool,
-    pinned_default_effort, render_launch_tool_args, system_prompt_appends, tools_required,
+    RimzClaim, ToolNotice, canonical_tool_name, find_definition_model, native_claim, native_tool,
+    render_launch_tool_args, split_variant, strip_variants, system_prompt_appends, tools_required,
     tools_ride_prompt,
 };
 pub use tools::{

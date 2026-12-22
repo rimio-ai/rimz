@@ -216,16 +216,93 @@ fn model_aliases_round_trip_with_config_set() {
         dir.path().join("definitions"),
     ));
     for (alias, id) in [("sol", "gpt-6.1-sol"), ("custom", "123")] {
-        let key = format!("models.codex.{alias}");
+        let key = format!("models.codex.{alias}.id");
         editor.set(&key, id).unwrap();
         assert_eq!(editor.get(Some(&key)).unwrap().as_str(), Some(id));
     }
-    assert!(editor.set("models.codex.sol", "").is_err());
-    assert!(editor.set("models.typo.sol", "id").is_err());
+    assert!(editor.set("models.codex.sol.id", "").is_err());
+    assert!(editor.set("models.typo.sol.id", "id").is_err());
+    let old_form = editor
+        .set("models.codex.sol", "gpt-6.1-sol")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        old_form.contains("old string form") && old_form.contains("sol = { id = \"gpt-6.1-sol\" }"),
+        "{old_form}"
+    );
     assert_eq!(
-        editor.get(Some("models.codex.sol")).unwrap().as_str(),
+        editor.get(Some("models.codex.sol.id")).unwrap().as_str(),
         Some("gpt-6.1-sol")
     );
+
+    editor
+        .set(
+            "models.antigravity.xenon",
+            r#"{ id = "gemini-xenon", effort = "high" }"#,
+        )
+        .unwrap();
+    assert_eq!(
+        editor
+            .get(Some("models.antigravity.xenon.id"))
+            .unwrap()
+            .as_str(),
+        Some("gemini-xenon")
+    );
+    assert_eq!(
+        editor
+            .get(Some("models.antigravity.xenon.effort"))
+            .unwrap()
+            .as_str(),
+        Some("high")
+    );
+
+    editor
+        .set("models.antigravity.xenon.effort", "false")
+        .unwrap();
+    assert_eq!(
+        editor
+            .get(Some("models.antigravity.xenon.effort"))
+            .unwrap()
+            .as_bool(),
+        Some(false)
+    );
+    assert!(
+        editor
+            .set("models.antigravity.xenon.effort", "true")
+            .is_err()
+    );
+
+    editor.unset("models.antigravity.xenon.effort").unwrap();
+    assert!(matches!(
+        editor.get(Some("models.antigravity.xenon.effort")),
+        Err(ConfigEditErr::UnsetKey { .. })
+    ));
+    assert_eq!(
+        editor
+            .get(Some("models.antigravity.xenon.id"))
+            .unwrap()
+            .as_str(),
+        Some("gemini-xenon")
+    );
+
+    editor.unset("models.antigravity.xenon.id").unwrap();
+    assert!(matches!(
+        editor.get(Some("models.antigravity.xenon")),
+        Err(ConfigEditErr::UnsetKey { .. })
+    ));
+
+    editor
+        .set("models", r#"{ codex = { sol = { id = "gpt-6.2-sol" } } }"#)
+        .unwrap();
+    assert_eq!(
+        editor.get(Some("models.codex.sol.id")).unwrap().as_str(),
+        Some("gpt-6.2-sol")
+    );
+    editor.unset("models").unwrap();
+    assert!(matches!(
+        editor.get(Some("models.codex.sol")),
+        Err(ConfigEditErr::UnsetKey { .. })
+    ));
 }
 
 #[test]
@@ -279,7 +356,7 @@ fn model_tier_list_edit_keeps_the_unwritten_tier_defaults() {
 }
 
 #[test]
-fn tier_display_entries_round_trip_and_refuse_invalid_tiers() {
+fn tier_display_is_retired_and_model_tiers_round_trip_and_merge() {
     let dir = tempfile::tempdir().unwrap();
     let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
         dir.path().join("config.toml"),
@@ -294,78 +371,108 @@ fn tier_display_entries_round_trip_and_refuse_invalid_tiers() {
             .get("display")
             .is_none()
     );
-    editor.set("tiers.display.argon", "principal").unwrap();
-    assert_eq!(
-        editor.get(Some("tiers.display.argon")).unwrap().as_str(),
-        Some("principal")
-    );
+    for (key, expected) in [
+        ("tiers.display", "[models.<kind>]"),
+        ("tiers.display.argon", "models.antigravity.argon.tier"),
+        (
+            "tiers.display.gemini-4-neon",
+            "models.antigravity.neon.tier",
+        ),
+        (
+            "tiers.display.deepseek-v4.1-flash",
+            r#""deepseek-v4.1-flash" = { tier = "<tier>" }"#,
+        ),
+    ] {
+        let err = editor.set(key, "principal").unwrap_err();
+        assert!(matches!(err, ConfigEditErr::UnknownKey { .. }), "{err:?}");
+        let message = err.to_string();
+        assert!(
+            message.contains("retired") && message.contains(expected),
+            "{key}: expected {expected:?} in {message}"
+        );
+    }
+
+    editor
+        .set("models.antigravity.argon.tier", "principal")
+        .unwrap();
     assert_eq!(
         editor
-            .get(Some("tiers.display"))
+            .get(Some("models.antigravity.argon.tier"))
             .unwrap()
-            .get("argon")
-            .and_then(toml::Value::as_str),
+            .as_str(),
         Some("principal")
     );
 
     let err = editor
-        .set("tiers.display.argon", "principle")
+        .set("models.antigravity.argon.tier", "principle")
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("tiers.display.argon") && err.contains("principal"),
+        err.contains("models.antigravity.argon.tier") && err.contains("principal"),
         "expected key path and suggestion in {err}"
     );
-    assert!(editor.set("tiers.display.argon", "123").is_err());
+    assert!(editor.set("models.antigravity.argon.tier", "123").is_err());
+
     assert!(matches!(
-        editor.set("tiers.display", "senior"),
+        editor.get(Some("models.agy")),
         Err(ConfigEditErr::UnknownKey { .. })
     ));
+    let agy_err = editor
+        .set("models.agy.foo.bar", "high")
+        .unwrap_err()
+        .to_string();
+    assert!(!agy_err.contains("[models.agy]"), "err: {agy_err}");
+
     for err in [
         editor
-            .set("tiers.display.deepseek-v4.1-flash", "junior")
+            .set("models.opencode.deepseek-v4.1-flash.tier", "junior")
             .unwrap_err(),
         editor
-            .unset("tiers.display.deepseek-v4.1-flash")
+            .unset("models.opencode.deepseek-v4.1-flash.tier")
             .unwrap_err(),
         editor
-            .get(Some("tiers.display.deepseek-v4.1-flash"))
+            .get(Some("models.opencode.deepseek-v4.1-flash.tier"))
             .unwrap_err(),
     ] {
         assert!(matches!(err, ConfigEditErr::UnknownKey { .. }), "{err:?}");
         let message = err.to_string();
         assert!(
-            message.contains(r#"`"deepseek-v4.1-flash" = "<tier>"`"#)
-                && message.contains("[tiers.display]"),
-            "a dotted model key should name the file form: {message}"
+            message.contains("id")
+                && message.contains("tier")
+                && message.contains("effort")
+                && message.contains("max-effort")
+                && message.contains("dot")
+                && message.contains("[models.opencode]"),
+            "a dotted model key should name the four fields and file form: {message}"
         );
     }
 
-    editor.unset("tiers.display.argon").unwrap();
+    editor.unset("models.antigravity.argon.tier").unwrap();
     assert!(matches!(
-        editor.get(Some("tiers.display.argon")),
+        editor.get(Some("models.antigravity.argon")),
         Err(ConfigEditErr::UnsetKey { .. })
     ));
 
     std::fs::write(
         dir.path().join("config.toml"),
-        "[tiers.display]\n\"deepseek-v4.1-flash\" = \"junior\"\n",
+        "[models.opencode]\n\"deepseek-v4.1-flash\" = { tier = \"junior\" }\n",
     )
     .unwrap();
     let merged = editor.merge_defaults().unwrap();
     assert!(
         merged.files[0].skipped.is_empty(),
-        "dotted display key must merge cleanly: {:?}",
+        "dotted model key must merge cleanly: {:?}",
         merged.files[0].skipped
     );
     assert_eq!(
         editor
-            .get(Some("tiers.display"))
+            .get(Some("models.opencode"))
             .unwrap()
             .get("deepseek-v4.1-flash")
+            .and_then(|entry| entry.get("tier"))
             .and_then(toml::Value::as_str),
         Some("junior"),
-        "dotted display key must survive merge_defaults"
+        "dotted model key must survive merge_defaults"
     );
 }
 
@@ -5841,13 +5948,13 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         ShapeRow {
             key: "tiers.display",
             set_key_err: Some(true),
-            known_get: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
             key: "tiers.display.argon",
-            set_key_err: Some(false),
-            known_get: Some(true),
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6190,10 +6297,46 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
             key: "models.codex.sol",
             set_key_err: Some(false),
             known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "models.codex.sol.id",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "models.codex.sol.tier",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "models.codex.sol.effort",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "models.codex.sol.max-effort",
+            set_key_err: Some(false),
+            known_get: Some(true),
             string_set: true,
         },
         ShapeRow {
             key: "models.codex.sol.extra",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "models.codex.sol.id.extra",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "models.codex.sol.effort.extra",
             set_key_err: Some(true),
             known_get: Some(false),
             string_set: false,

@@ -663,7 +663,7 @@ pub(super) fn resolve_model(
     let Some(alias) = request.identity.params.model.as_deref() else {
         return Ok((warnings, movement, refresh_failure));
     };
-    let pin = machine.model_alias(&request.kind, alias);
+    let pin = machine.models().resolve_id(request.kind.as_str(), alias);
     let is_alias = pin.is_some() || adapter.is_model_alias(alias);
     if !is_alias {
         return Ok((warnings, movement, refresh_failure));
@@ -683,7 +683,11 @@ pub(super) fn resolve_model(
         None
     } else {
         let recorded_model = recorded_model.filter(|model| {
-            machine.model_alias(&request.kind, model).is_none() && !adapter.is_model_alias(model)
+            machine
+                .models()
+                .resolve_id(request.kind.as_str(), model)
+                .is_none_or(|resolved| resolved == *model)
+                && !adapter.is_model_alias(model)
         });
         if recorded_model.is_none() {
             warnings.push(format!(
@@ -696,10 +700,13 @@ pub(super) fn resolve_model(
     let id = if let Some(model) = replay {
         model.to_owned()
     } else if let Some(pin) = pin {
-        if adapter.known_catalog_model(runtime, &login.key(), pin) == Some(false) {
-            warnings.push(format!("{} configured model {pin} is absent from the cached catalog; check the model pin in machine config", request.kind));
+        if adapter.known_catalog_model(runtime, &login.key(), pin.as_ref()) == Some(false) {
+            warnings.push(format!(
+                "{kind} configured model {pin} is absent from the cached catalog; check `{alias}`'s `id` under `[models.{kind}]`",
+                kind = request.kind,
+            ));
         }
-        pin.to_owned()
+        pin.into_owned()
     } else if let Some(resolved) = adapter.resolve_model_alias(
         ModelAliasRequest {
             alias,

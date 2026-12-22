@@ -278,13 +278,17 @@ pub enum HarnessTargetModel {
 }
 
 impl HarnessTargetModel {
-    pub fn from_configured(model: Option<&str>, tier: Option<ModelTier>) -> Self {
+    pub fn from_configured(
+        model: Option<&str>,
+        tier: Option<ModelTier>,
+        models: &super::models::ModelsConfig,
+    ) -> Self {
         if model.is_some_and(is_inherit_model) {
             Self::Inherit
         } else if let Some(tier) = tier {
             Self::Tier(tier)
         } else if let Some(model) = nonblank(model) {
-            let provider_kind = agents::definition_model_kind(&model);
+            let provider_kind = models.infer_kind(&model);
             Self::Named {
                 model,
                 provider_kind,
@@ -379,11 +383,16 @@ impl HarnessRefusal {
         }
     }
 
-    pub fn check_model(harness: agents::Runtime, model: &str) -> Result<(), Self> {
-        if harness.runs_model(model) {
+    pub fn check_model(
+        harness: agents::Runtime,
+        model: &str,
+        models: &super::models::ModelsConfig,
+    ) -> Result<(), Self> {
+        if harness.runs_model(model, models) {
             return Ok(());
         }
-        let model_kind = agents::definition_model_kind(model)
+        let model_kind = models
+            .infer_kind(model)
             .expect("runs_model returns false only when model names another kind");
         Err(Self::IncompatibleModel {
             harness,
@@ -652,14 +661,24 @@ pub(crate) fn variant(
     owner_variant.filter(|_| kind == owner_kind)
 }
 
-fn model_moves_to(kind: Option<&str>, model: &str) -> Option<&'static str> {
-    agents::definition_model_kind(model)
+fn model_moves_to(
+    kind: Option<&str>,
+    model: &str,
+    models: &super::models::ModelsConfig,
+) -> Option<&'static str> {
+    models
+        .infer_kind(model)
         .filter(|_| !kind.is_some_and(|kind| agents::keeps_model(kind, model)))
 }
 
-pub(super) fn keeps_inherited_model(from_kind: &str, to_kind: &str, model: &str) -> bool {
+pub(super) fn keeps_inherited_model(
+    from_kind: &str,
+    to_kind: &str,
+    model: &str,
+    models: &super::models::ModelsConfig,
+) -> bool {
     from_kind == to_kind
-        || agents::definition_model_kind(model) == Some(to_kind)
+        || models.infer_kind(model) == Some(to_kind)
         || agents::keeps_model(to_kind, model)
 }
 
@@ -667,6 +686,7 @@ pub(super) fn seat_kind<'a>(
     agent_kind: &'a str,
     model: Option<&str>,
     role_writes_model: bool,
+    models: &super::models::ModelsConfig,
 ) -> &'a str {
     model
         .and_then(|model| {
@@ -675,7 +695,7 @@ pub(super) fn seat_kind<'a>(
             } else {
                 agents::keeps_model(agent_kind, model)
             };
-            agents::definition_model_kind(model).filter(|_| !kept)
+            models.infer_kind(model).filter(|_| !kept)
         })
         .unwrap_or(agent_kind)
 }
@@ -689,13 +709,14 @@ fn family(kind: &str) -> TierPreference {
 
 pub(super) fn file_kind<'a>(
     lines: &Lines<'a>,
+    models: &super::models::ModelsConfig,
 ) -> Result<(&'a str, Option<&'static Variant>), EngineErr> {
     if agents::runs_other_providers_models(lines.kind) {
         return Ok((lines.kind, lines.variant));
     }
     let kind = if let Some(owner) = lines
         .model
-        .and_then(|model| model_moves_to(Some(lines.kind), model))
+        .and_then(|model| model_moves_to(Some(lines.kind), model, models))
     {
         owner
     } else if lines.model.is_some() {
@@ -717,23 +738,26 @@ pub(super) fn file<T>(
     tiers: &TierConfig,
     probe: &mut Probe<'_, T>,
 ) -> Result<(Engine, T), EngineErr> {
-    let (kind, variant) = file_kind(lines)?;
+    let (kind, variant) = file_kind(lines, tiers.models())?;
     match tier {
         Some(tier) => walk_tier(tiers, tier, preference, kind, variant, None, probe),
         None => build(kind, variant, Model::written(lines.model), None, probe),
     }
 }
 
-fn launch_harness_target<'a>(req: &'a Launch<'a>) -> HarnessTarget<'a> {
+fn launch_harness_target<'a>(
+    req: &'a Launch<'a>,
+    models: &super::models::ModelsConfig,
+) -> HarnessTarget<'a> {
     let model = if req.l.inherit_model {
         HarnessTargetModel::Inherit
     } else if let Some(role_model) = req.role {
         HarnessTargetModel::Named {
             model: role_model.to_owned(),
-            provider_kind: agents::definition_model_kind(role_model),
+            provider_kind: models.infer_kind(role_model),
         }
     } else {
-        HarnessTargetModel::from_configured(req.l.model.or(req.base_model), req.l.tier)
+        HarnessTargetModel::from_configured(req.l.model.or(req.base_model), req.l.tier, models)
     };
     HarnessTarget {
         kind: req.target_kind,
@@ -761,6 +785,7 @@ pub(crate) fn check_flags(
     harness: Option<agents::Runtime>,
     model: Option<&str>,
     tier: Option<ModelTier>,
+    models: &super::models::ModelsConfig,
 ) -> Result<(), EngineErr> {
     if let Some(harness) = harness {
         HarnessRefusal::check_pin(harness)?;
@@ -774,7 +799,7 @@ pub(crate) fn check_flags(
         ));
     }
     if let (Some(harness), Some(model)) = (harness, model) {
-        HarnessRefusal::check_model(harness, model)?;
+        HarnessRefusal::check_model(harness, model, models)?;
     }
     Ok(())
 }
@@ -784,13 +809,14 @@ pub(crate) fn launch<T>(
     tiers: &TierConfig,
     probe: &mut Probe<'_, T>,
 ) -> Result<(Engine, T), EngineErr> {
-    check_flags(req.harness, req.model, req.tier)?;
+    let models = tiers.models();
+    check_flags(req.harness, req.model, req.tier, models)?;
     if let Some(harness) = req.harness {
         HarnessRefusal::check_bare_harness(
             harness,
             req.model,
             req.tier,
-            Some(launch_harness_target(req)),
+            Some(launch_harness_target(req, models)),
         )?;
     }
     if let Some(tier) = req.tier {
@@ -814,7 +840,7 @@ pub(crate) fn launch<T>(
             None => {
                 let kind = if req.l.file_backed || req.l.kind.is_empty() {
                     let from = (!req.l.kind.is_empty()).then_some(req.l.kind);
-                    match model_moves_to(from, model) {
+                    match model_moves_to(from, model, models) {
                         Some(owner) => owner,
                         None if !req.l.kind.is_empty() => req.l.kind,
                         None => {
@@ -848,7 +874,7 @@ pub(crate) fn launch<T>(
             )));
         }
     } else if let Some(model) = req.role {
-        let kind = seat_kind(req.l.kind, Some(model), true);
+        let kind = seat_kind(req.l.kind, Some(model), true, models);
         (
             kind,
             variant(kind, req.l.kind, req.l.variant),
@@ -918,9 +944,11 @@ pub(crate) fn resume<T>(
     {
         return Err(EngineErr::Conflict(reason));
     }
-    check_flags(None, req.model, req.tier)?;
+    let models = tiers.models();
+    check_flags(None, req.model, req.tier, models)?;
     if let Some(model) = req.model
-        && let Some(owner) = model_moves_to(Some(session), model).filter(|owner| *owner != session)
+        && let Some(owner) =
+            model_moves_to(Some(session), model, models).filter(|owner| *owner != session)
     {
         return Err(EngineErr::Conflict(format!(
             "this session is {session}, but --model {model} runs on {owner}; resume with a \
@@ -952,7 +980,7 @@ pub(crate) fn resume<T>(
         let model = req
             .l
             .model
-            .filter(|model| keeps_inherited_model(req.l.kind, session, model));
+            .filter(|model| keeps_inherited_model(req.l.kind, session, model, models));
         (Model::written(model), None)
     };
     let changed = (!req.l.kind.is_empty() && req.l.kind != session).then(|| req.l.kind.to_owned());
@@ -1011,7 +1039,7 @@ fn tier_builds<T>(
     let candidates: Vec<(&str, Option<&str>)> = if let Some(harness) = pinned {
         tiers
             .entries(tier)
-            .find(|(_, _, model)| harness.runs_tier_model(model))
+            .find(|(_, _, model)| harness.runs_tier_model(model, tiers.models()))
             .map(|(_, _, model)| vec![(harness.kind(), Some(model))])
             .unwrap_or_default()
     } else if let Some(client) = client(preference) {
@@ -1161,7 +1189,7 @@ fn session_tier(
     let accepts = |family: Option<&str>, model: &str| {
         runtime.map_or_else(
             || family == Some(kind) || agents::keeps_model(kind, model),
-            |rt| rt.runs_tier_model(model),
+            |rt| rt.runs_tier_model(model, tiers.models()),
         )
     };
     let mut skipped = Vec::new();

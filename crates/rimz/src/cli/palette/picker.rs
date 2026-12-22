@@ -298,10 +298,11 @@ pub(super) fn build_picker_view(ctx: &PickerContext<'_>, active: &ActiveField) -
 
 fn provider_column_for(
     profile: &Profile,
+    catalog: &ModelCatalog,
     model_spelling: &str,
     catalog_provider: Option<&str>,
 ) -> Option<(String, Option<String>)> {
-    if let Some(switched) = switched_provider(profile, model_spelling) {
+    if let Some(switched) = switched_provider(profile, catalog, model_spelling) {
         return Some((format!("→ {switched}"), Some(switched.to_owned())));
     }
     catalog_provider.map(|prov| (prov.to_owned(), provider_brand_key(prov)))
@@ -435,7 +436,8 @@ fn build_model_picker(
                 },
                 None => (Vec::new(), is_profile_model.then_some(ModelTag::Profile)),
             };
-            let provider = provider_column_for(profile, &entry.name, entry.provider.as_deref());
+            let provider =
+                provider_column_for(profile, catalog, &entry.name, entry.provider.as_deref());
             choices.push(PickerChoice::ModelEntry(entry.name.clone()));
             rows.push(PickerDisplayRow::Model {
                 selectable_idx: idx,
@@ -487,7 +489,7 @@ fn build_model_picker(
         let provider = described
             .provider
             .as_deref()
-            .and_then(|prov| provider_column_for(profile, filter, Some(prov)));
+            .and_then(|prov| provider_column_for(profile, catalog, filter, Some(prov)));
         choices.push(PickerChoice::ModelUnknown(filter.to_owned()));
         rows.push(PickerDisplayRow::ModelUnknown {
             selectable_idx: 0,

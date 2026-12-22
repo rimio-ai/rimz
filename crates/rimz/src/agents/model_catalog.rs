@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
 
 use crate::RuntimePaths;
+use crate::config::models::ModelsConfig;
 use crate::config::tiers::{ModelTier, TierConfig};
 use crate::config::{MachineConfig, ProfilesConfig};
-use crate::ids::{AgentKind, LoginKey};
+use crate::ids::LoginKey;
 
+use super::PresetField;
 use super::capabilities::CachedModelCatalog;
-use super::definition::{FastSwitch, StaticPresetMatcher};
+use super::definition::{
+    CANONICAL_EFFORT_SCALE, FastSwitch, StaticPresetMatcher, canonical_effort_rank,
+};
 use super::registry::{Runtime, all_definitions, spec_by_kind};
 use super::tools::{find_definition_model, split_variant, strip_variants};
 
@@ -51,7 +55,7 @@ pub struct ModelEntry {
 pub struct ModelCatalog {
     entries: Vec<ModelEntry>,
     cached_catalogs: BTreeMap<String, CachedModelCatalog>,
-    model_pins: BTreeMap<AgentKind, BTreeMap<String, String>>,
+    models: ModelsConfig,
 }
 
 impl ModelCatalog {
@@ -70,30 +74,27 @@ impl ModelCatalog {
             }
         }
 
-        let model_pins = config.models.clone();
-        let default_routing_tiers: BTreeMap<String, ModelTier> = TierConfig::default()
-            .entries(ModelTier::Intern)
-            .map(|(tier, _, model)| (model.to_owned(), tier))
-            .collect();
+        let models = config.models().clone();
 
         let mut work = Vec::new();
-        collect_builtins(&default_routing_tiers, &mut work);
+        collect_builtins(&mut work);
         apply_cached_targets(&cached_catalogs, &mut work);
-        collect_routing_entries(&config.tiers, &mut work);
-        collect_model_pins(&model_pins, &mut work);
+        collect_routing_entries(&config.tiers, &models, &mut work);
+        collect_model_entries(&models, &mut work);
         collect_profile_models(
             &[&config.agents.profiles, &config.subagents.profiles],
+            &models,
             &mut work,
         );
         collect_cached_catalog_entries(&cached_catalogs, &mut work);
 
-        resolve_display_tiers(&config.tiers, &mut work);
-        let entries = finalize_and_sort(work, &cached_catalogs, &model_pins);
+        resolve_display_tiers(&config.tiers, &models, &mut work);
+        let entries = finalize_and_sort(work, &cached_catalogs, &models);
 
         Self {
             entries,
             cached_catalogs,
-            model_pins,
+            models,
         }
     }
 
@@ -101,7 +102,18 @@ impl ModelCatalog {
         &self.entries
     }
 
+    pub fn models(&self) -> &ModelsConfig {
+        &self.models
+    }
+
     pub fn entry_for(&self, spelling: &str) -> Option<&ModelEntry> {
+        if let Some(kind) = self.models.infer_kind(spelling)
+            && let Some(idx) = find_model_index(&self.entries, spelling, |entry| {
+                entry.provider.as_deref() == Some(kind)
+            })
+        {
+            return Some(&self.entries[idx]);
+        }
         find_model_index(&self.entries, spelling, |_| true).map(|idx| &self.entries[idx])
     }
 
@@ -131,13 +143,13 @@ impl ModelCatalog {
                     base_entry.fast,
                 )
             } else {
-                let provider = super::definition_model_kind(spelling).map(str::to_owned);
+                let provider = self.models.infer_kind(spelling).map(str::to_owned);
                 let effort = effort_for_model(
                     provider.as_deref(),
-                    candidate,
+                    spelling,
                     None,
                     &self.cached_catalogs,
-                    &self.model_pins,
+                    &self.models,
                 );
                 let fast = fast_for_provider(provider.as_deref());
                 (provider, None, None, effort, fast)
@@ -153,9 +165,9 @@ impl ModelCatalog {
         }
     }
 
-    pub fn switches_provider(runtime: Runtime, model: &str) -> Option<&'static str> {
-        (!runtime.runs_model(model))
-            .then(|| super::definition_model_kind(model))
+    pub fn switches_provider(&self, runtime: Runtime, model: &str) -> Option<&'static str> {
+        (!runtime.runs_model(model, &self.models))
+            .then(|| self.models.infer_kind(model))
             .flatten()
     }
 
@@ -173,13 +185,7 @@ impl ModelCatalog {
         {
             cached_catalogs.insert(kind.to_owned(), cached);
         }
-        effort_for_model(
-            Some(kind),
-            strip_variants(model),
-            None,
-            &cached_catalogs,
-            &config.models,
-        )
+        effort_for_model(Some(kind), model, None, &cached_catalogs, config.models())
     }
 }
 
@@ -216,7 +222,6 @@ struct WorkEntry {
     tier_source: Option<DisplayTierSource>,
     routing_tier: Option<ModelTier>,
     routing_index: Option<usize>,
-    builtin_display_tier: Option<ModelTier>,
     adapter_order: usize,
 }
 
@@ -230,7 +235,6 @@ impl WorkEntry {
             tier_source: None,
             routing_tier: None,
             routing_index: None,
-            builtin_display_tier: None,
             adapter_order: usize::MAX,
         }
     }
@@ -289,10 +293,7 @@ fn inferred_id(provider: Option<&str>, spelling: &str) -> Option<String> {
         .then(|| spelling.to_owned())
 }
 
-fn collect_builtins(
-    default_routing_tiers: &BTreeMap<String, ModelTier>,
-    work: &mut Vec<WorkEntry>,
-) {
+fn collect_builtins(work: &mut Vec<WorkEntry>) {
     for definition in all_definitions() {
         let spec = definition.spec();
         let kind = spec.kind;
@@ -300,9 +301,6 @@ fn collect_builtins(
             let has_id = model.id != model.name || spelling_is_provider_id(kind, model.id);
             let mut entry = WorkEntry::new(model.name.to_owned(), Some(kind.to_owned()));
             entry.id = has_id.then(|| model.id.to_owned());
-            entry.builtin_display_tier = model
-                .display_tier
-                .or_else(|| default_routing_tiers.get(model.name).copied());
             entry.adapter_order = adapter_order;
             work.push(entry);
         }
@@ -324,8 +322,12 @@ fn apply_cached_targets(
     }
 }
 
-fn infer_provider_with_variant(work: &[WorkEntry], spelling: &str) -> Option<String> {
-    if let Some(kind) = super::definition_model_kind(spelling) {
+fn infer_provider_with_variant(
+    work: &[WorkEntry],
+    models: &ModelsConfig,
+    spelling: &str,
+) -> Option<String> {
+    if let Some(kind) = models.infer_kind(spelling) {
         return Some(kind.to_owned());
     }
     let mut candidate = spelling;
@@ -338,7 +340,7 @@ fn infer_provider_with_variant(work: &[WorkEntry], spelling: &str) -> Option<Str
     None
 }
 
-fn collect_routing_entries(tiers: &TierConfig, work: &mut Vec<WorkEntry>) {
+fn collect_routing_entries(tiers: &TierConfig, models: &ModelsConfig, work: &mut Vec<WorkEntry>) {
     for (index, (tier, inferred_kind, model)) in tiers.entries(ModelTier::Intern).enumerate() {
         if let Some(existing) = work.iter().position(|entry| entry.name == model) {
             if work[existing].routing_tier.is_none() {
@@ -349,7 +351,7 @@ fn collect_routing_entries(tiers: &TierConfig, work: &mut Vec<WorkEntry>) {
         }
         let provider = inferred_kind
             .map(str::to_owned)
-            .or_else(|| infer_provider_with_variant(work, model));
+            .or_else(|| infer_provider_with_variant(work, models, model));
         let id = inferred_id(provider.as_deref(), model);
         let mut entry = WorkEntry::new(model.to_owned(), provider);
         entry.id = id;
@@ -359,29 +361,33 @@ fn collect_routing_entries(tiers: &TierConfig, work: &mut Vec<WorkEntry>) {
     }
 }
 
-fn collect_model_pins(
-    model_pins: &BTreeMap<AgentKind, BTreeMap<String, String>>,
-    work: &mut Vec<WorkEntry>,
-) {
-    for (kind, pins) in model_pins {
-        for (alias, pinned_id) in pins {
-            if let Some(idx) = find_model_index(work, alias, |entry| {
-                entry.provider.as_deref() == Some(kind.as_str()) || entry.provider.is_none()
-            }) {
-                if work[idx].provider.is_none() {
-                    work[idx].provider = Some(kind.as_str().to_owned());
-                }
-                work[idx].retarget(pinned_id);
-                continue;
+fn collect_model_entries(models: &ModelsConfig, work: &mut Vec<WorkEntry>) {
+    for (kind, name, model_entry) in models.user_entries() {
+        if let Some(idx) = work.iter().position(|entry| {
+            entry.name == name
+                && (entry.provider.as_deref() == Some(kind) || entry.provider.is_none())
+        }) {
+            if work[idx].provider.is_none() {
+                work[idx].provider = Some(kind.to_owned());
             }
-            let mut entry = WorkEntry::new(alias.clone(), Some(kind.as_str().to_owned()));
-            entry.retarget(pinned_id);
-            work.push(entry);
+            if let Some(pinned_id) = model_entry.id.as_deref() {
+                work[idx].retarget(pinned_id);
+            }
+            continue;
         }
+        let mut entry = WorkEntry::new(name.to_owned(), Some(kind.to_owned()));
+        if let Some(pinned_id) = model_entry.id.as_deref() {
+            entry.retarget(pinned_id);
+        }
+        work.push(entry);
     }
 }
 
-fn collect_profile_models(profiles: &[&ProfilesConfig], work: &mut Vec<WorkEntry>) {
+fn collect_profile_models(
+    profiles: &[&ProfilesConfig],
+    models: &ModelsConfig,
+    work: &mut Vec<WorkEntry>,
+) {
     for table in profiles {
         for (_, _, profile) in table.doorway() {
             if profile.model_tier.is_some() {
@@ -397,7 +403,7 @@ fn collect_profile_models(profiles: &[&ProfilesConfig], work: &mut Vec<WorkEntry
                 }
                 continue;
             }
-            let provider = infer_provider_with_variant(work, model).or(fallback_provider);
+            let provider = infer_provider_with_variant(work, models, model).or(fallback_provider);
             let id = inferred_id(provider.as_deref(), model);
             let mut entry = WorkEntry::new(model.to_owned(), provider);
             entry.id = id;
@@ -432,37 +438,21 @@ fn collect_cached_catalog_entries(
     }
 }
 
-fn resolve_display_tiers(tiers: &TierConfig, work: &mut Vec<WorkEntry>) {
+fn resolve_display_tiers(tiers: &TierConfig, models: &ModelsConfig, work: &mut [WorkEntry]) {
     for entry in work.iter_mut() {
-        if let Some(routing_tier) = entry.routing_tier {
+        if let Some(kind) = entry.provider.as_deref() {
+            if let Some((tier, source)) = models.effective_tier(tiers, kind, &entry.name) {
+                entry.display_tier = Some(tier);
+                entry.tier_source = Some(source);
+                if source == DisplayTierSource::Routing && entry.routing_index.is_none() {
+                    entry.routing_index = tiers
+                        .entries(ModelTier::Intern)
+                        .position(|(_, _, row_model)| row_model == entry.name);
+                }
+            }
+        } else if let Some(routing_tier) = entry.routing_tier {
             entry.display_tier = Some(routing_tier);
             entry.tier_source = Some(DisplayTierSource::Routing);
-        }
-    }
-
-    for (model, &display_tier) in tiers.display() {
-        if let Some(existing) = find_model_index(work, model, |_| true) {
-            if work[existing].routing_tier.is_none() {
-                work[existing].display_tier = Some(display_tier);
-                work[existing].tier_source = Some(DisplayTierSource::ConfigDisplay);
-            }
-            continue;
-        }
-        let provider = infer_provider_with_variant(work, model);
-        let id = inferred_id(provider.as_deref(), model);
-        let mut entry = WorkEntry::new(model.clone(), provider);
-        entry.id = id;
-        entry.display_tier = Some(display_tier);
-        entry.tier_source = Some(DisplayTierSource::ConfigDisplay);
-        work.push(entry);
-    }
-
-    for entry in work.iter_mut() {
-        if entry.display_tier.is_none()
-            && let Some(tier) = entry.builtin_display_tier
-        {
-            entry.display_tier = Some(tier);
-            entry.tier_source = Some(DisplayTierSource::BuiltinDisplay);
         }
     }
 
@@ -473,7 +463,9 @@ fn resolve_display_tiers(tiers: &TierConfig, work: &mut Vec<WorkEntry>) {
         .filter_map(|(idx, entry)| {
             let mut candidate = entry.name.as_str();
             while let Some((base, _)) = split_variant(candidate) {
-                if let Some(base_idx) = find_model_index(work, base, |_| true)
+                let same_engine =
+                    |row: &WorkEntry| entry.provider.is_none() || row.provider == entry.provider;
+                if let Some(base_idx) = find_model_index(work, base, same_engine)
                     && base_idx != idx
                     && let Some(tier) = work[base_idx].display_tier
                 {
@@ -493,7 +485,7 @@ fn resolve_display_tiers(tiers: &TierConfig, work: &mut Vec<WorkEntry>) {
 fn finalize_and_sort(
     work: Vec<WorkEntry>,
     cached_catalogs: &BTreeMap<String, CachedModelCatalog>,
-    model_pins: &BTreeMap<AgentKind, BTreeMap<String, String>>,
+    models: &ModelsConfig,
 ) -> Vec<ModelEntry> {
     let base_indices: Vec<Option<usize>> = work
         .iter()
@@ -511,48 +503,6 @@ fn finalize_and_sort(
             None
         })
         .collect();
-
-    let mut efforts: Vec<Option<ModelEffort>> = vec![None; work.len()];
-    for (idx, entry) in work.iter().enumerate() {
-        if base_indices[idx].is_some() {
-            continue;
-        }
-        let lookup_name = strip_variants(&entry.name);
-        efforts[idx] = Some(effort_for_model(
-            entry.provider.as_deref(),
-            lookup_name,
-            entry.id.as_deref(),
-            cached_catalogs,
-            model_pins,
-        ));
-    }
-    for (idx, entry) in work.iter().enumerate() {
-        if efforts[idx].is_some() {
-            continue;
-        }
-        let mut cursor = base_indices[idx];
-        let mut inherited = None;
-        for _ in 0..work.len() {
-            let Some(base_idx) = cursor else {
-                break;
-            };
-            if let Some(effort) = efforts[base_idx].clone() {
-                inherited = Some(effort);
-                break;
-            }
-            cursor = base_indices[base_idx];
-        }
-        efforts[idx] = Some(inherited.unwrap_or_else(|| {
-            let lookup_name = strip_variants(&entry.name);
-            effort_for_model(
-                entry.provider.as_deref(),
-                lookup_name,
-                entry.id.as_deref(),
-                cached_catalogs,
-                model_pins,
-            )
-        }));
-    }
 
     let mut attached_to: Vec<Option<usize>> = vec![None; work.len()];
     let mut children: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -606,8 +556,14 @@ fn finalize_and_sort(
 
     let mut entries: Vec<Option<ModelEntry>> = work
         .into_iter()
-        .zip(efforts)
-        .map(|(entry, effort)| {
+        .map(|entry| {
+            let effort = effort_for_model(
+                entry.provider.as_deref(),
+                &entry.name,
+                entry.id.as_deref(),
+                cached_catalogs,
+                models,
+            );
             let fast = fast_for_provider(entry.provider.as_deref());
             Some(ModelEntry {
                 name: entry.name,
@@ -615,7 +571,7 @@ fn finalize_and_sort(
                 provider: entry.provider,
                 display_tier: entry.display_tier,
                 tier_source: entry.tier_source,
-                effort: effort.unwrap_or_else(ModelEffort::none),
+                effort,
                 fast,
             })
         })
@@ -686,75 +642,108 @@ fn fast_for_provider(provider: Option<&str>) -> bool {
     })
 }
 
+fn cap_effort_levels(levels: Vec<String>, cap: &str, extend_to_cap: bool) -> Vec<String> {
+    let Some((cap_rank, cap_name)) = canonical_effort_rank(cap) else {
+        return levels;
+    };
+    let mut capped: Vec<String> = levels
+        .into_iter()
+        .filter(|level| canonical_effort_rank(level).is_none_or(|(rank, _)| rank <= cap_rank))
+        .collect();
+    if capped.is_empty() {
+        capped = CANONICAL_EFFORT_SCALE[..=cap_rank]
+            .iter()
+            .map(|&level| level.to_owned())
+            .collect();
+    } else if extend_to_cap
+        && capped
+            .last()
+            .and_then(|last| canonical_effort_rank(last))
+            .is_some_and(|(last_rank, _)| last_rank < cap_rank)
+    {
+        capped.push(cap_name.to_owned());
+    }
+    capped
+}
+
 fn effort_for_model(
     provider: Option<&str>,
     name: &str,
     id: Option<&str>,
     cached_catalogs: &BTreeMap<String, CachedModelCatalog>,
-    model_pins: &BTreeMap<AgentKind, BTreeMap<String, String>>,
+    models: &ModelsConfig,
 ) -> ModelEffort {
     let Some(spec) = provider.and_then(spec_by_kind) else {
         return ModelEffort::unchecked(None);
     };
     let kind = spec.kind;
     let launch = &spec.launch;
-    let pinned = model_pins
-        .get(kind)
-        .and_then(|pins| pins.get(name))
-        .map(String::as_str);
-    let lookup = id.or(pinned).unwrap_or(name);
-    if find_definition_model(launch.definitions.models, lookup)
-        .is_some_and(|entry| !entry.takes_effort)
-    {
+    if !launch.supports_preset(PresetField::Effort) || !models.takes_effort(kind, Some(name)) {
         return ModelEffort::none();
     }
-
-    let default = match pinned {
-        Some(target) => super::pinned_default_effort(kind, name, target),
-        None => super::default_effort(kind, Some(name)),
-    }
-    .map(str::to_owned);
+    let default = models.effort_default(kind, Some(name)).map(str::to_owned);
+    let ceiling = models.effort_ceiling(kind, Some(name));
+    let max_runs_as = launch
+        .max_effort_runs_as(kind, Some(name), models)
+        .map(str::to_owned);
 
     match launch.presets.effort {
         Some(StaticPresetMatcher::ValueFlag { values, .. }) => {
-            let slice = launch.effort_range(Some(lookup)).unwrap_or(values);
-            let max_runs_as = launch.max_effort_runs_as(Some(lookup)).map(str::to_owned);
-            ModelEffort {
+            let slice = launch
+                .effort_range(kind, Some(name), models)
+                .unwrap_or(values);
+            return ModelEffort {
                 status: EffortAuthority::Authoritative,
                 levels: slice.iter().map(|level| (*level).to_owned()).collect(),
                 default,
                 max_runs_as,
                 unlisted_levels_pass_through: slice.len() < values.len(),
-            }
+            };
         }
         Some(StaticPresetMatcher::Flag(_) | StaticPresetMatcher::ConfigKey { .. }) => {
             if let Some(cached) = cached_catalogs.get(kind) {
-                let target_id = pinned
-                    .or_else(|| cached.targets.get(name).map(String::as_str))
+                let peeled = strip_variants(name);
+                let resolved_pin = models.resolve_id(kind, name);
+                let target_id = resolved_pin
+                    .as_deref()
+                    .map(strip_variants)
+                    .or_else(|| cached.targets.get(peeled).map(String::as_str))
                     .or_else(|| {
-                        find_definition_model(launch.definitions.models, name).map(|entry| entry.id)
+                        find_definition_model(launch.definitions.models, peeled)
+                            .map(|entry| entry.id)
                     })
-                    .or(id)
-                    .unwrap_or(name);
+                    .or_else(|| id.map(strip_variants))
+                    .unwrap_or(peeled);
                 if let Some(found) = cached
                     .entries
                     .iter()
                     .find(|entry| entry.id == target_id && !entry.efforts.is_empty())
                 {
+                    let levels = match ceiling {
+                        Some(cap) => cap_effort_levels(found.efforts.clone(), cap, false),
+                        None => found.efforts.clone(),
+                    };
                     return ModelEffort {
                         status: EffortAuthority::Authoritative,
-                        levels: found.efforts.clone(),
+                        levels,
                         default,
-                        max_runs_as: None,
+                        max_runs_as,
                         unlisted_levels_pass_through: true,
                     };
                 }
             }
-            ModelEffort::unchecked(default)
         }
-        None if launch.model_session_step => ModelEffort::unchecked(default),
-        _ => ModelEffort::none(),
+        None if launch.model_session_step => {}
+        _ => return ModelEffort::none(),
     }
+
+    let mut effort = ModelEffort::unchecked(default);
+    effort.max_runs_as = max_runs_as;
+    if let Some(cap) = ceiling {
+        effort.levels = cap_effort_levels(effort.levels, cap, true);
+        effort.unlisted_levels_pass_through = true;
+    }
+    effort
 }
 
 #[cfg(test)]

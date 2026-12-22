@@ -171,7 +171,7 @@ fn child_posture_and_resume_request_replay_labels_unchanged() {
         ..Default::default()
     }));
     let launch = crate::config::effective::LaunchAgents::from_test_teams(Default::default());
-    let posture = child_posture(&child, &launch);
+    let posture = child_posture(&child, &launch, &Default::default());
     assert_eq!(posture.launch.labels, labels);
     let mut run = RunRecord::new(
         crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/project")),
@@ -237,7 +237,7 @@ fn child_resume_resolves_recorded_agent_override_from_agents_table() {
         ..Default::default()
     }));
 
-    let posture = child_posture(&child, &launch);
+    let posture = child_posture(&child, &launch, &Default::default());
 
     assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
     assert_eq!(posture.launch.model.as_deref(), Some("astra"));
@@ -317,7 +317,7 @@ fn child_resume_replays_recorded_code_mode_over_differing_profile() {
             })
         });
 
-        let posture = child_posture(&child, &launch);
+        let posture = child_posture(&child, &launch, &Default::default());
         assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
         let run = RunRecord::new(
             crate::ids::WorkspaceId::from_project_root(root.path()),

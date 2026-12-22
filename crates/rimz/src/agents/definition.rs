@@ -324,9 +324,16 @@ pub struct LaunchSpec {
     pub no_session_flags: &'static [&'static str],
 }
 
-const CANONICAL_EFFORT_SCALE: &[&str] = &[
+pub(crate) const CANONICAL_EFFORT_SCALE: &[&str] = &[
     "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
 ];
+
+pub(crate) fn canonical_effort_rank(level: &str) -> Option<(usize, &'static str)> {
+    CANONICAL_EFFORT_SCALE
+        .iter()
+        .enumerate()
+        .find_map(|(rank, &known)| (known == level).then_some((rank, known)))
+}
 
 impl LaunchSpec {
     pub const EMPTY: Self = Self {
@@ -348,6 +355,37 @@ impl LaunchSpec {
         long_cache_env: None,
         no_session_flags: &[],
     };
+
+    pub(crate) fn builtin_models(self) -> &'static [DefinitionModel] {
+        self.definitions.models
+    }
+
+    pub(crate) fn builtin_prefixes(self) -> &'static [&'static str] {
+        self.definitions.prefixes
+    }
+
+    pub(crate) fn kind_default_effort(self) -> Option<&'static str> {
+        self.definitions.effort
+    }
+
+    pub(crate) fn has_dynamic_aliases(self) -> bool {
+        self.definitions.dynamic_aliases
+    }
+
+    pub(crate) fn foreign_prefix_ceiling(self, model: &str) -> Option<&'static str> {
+        self.definitions
+            .foreign_prefixes
+            .iter()
+            .find(|(prefix, _)| model.starts_with(prefix))
+            .map(|(_, ceiling)| *ceiling)
+    }
+
+    pub(crate) fn checked_effort_values(self) -> Option<&'static [&'static str]> {
+        match self.static_preset_matcher(PresetField::Effort) {
+            Some(StaticPresetMatcher::ValueFlag { values, .. }) => Some(values),
+            _ => None,
+        }
+    }
 
     pub fn fork_command(self, session_id: &str) -> Option<Vec<String>> {
         self.fork.map(|command| command.render(session_id))
@@ -497,11 +535,13 @@ impl LaunchSpec {
 
     pub(crate) fn normalize_preset(
         self,
+        kind: &str,
         mut preset: LaunchPreset,
+        models: &crate::config::models::ModelsConfig,
     ) -> (LaunchPreset, Vec<SkippedPresetField>) {
         let model = preset.model.clone();
         let mut skipped: Vec<_> = self
-            .lower_max_effort(&mut preset, model.as_deref())
+            .lower_max_effort(kind, &mut preset, model.as_deref(), models)
             .into_iter()
             .collect();
         if self.presets.auto_compact.is_none()
@@ -534,12 +574,15 @@ impl LaunchSpec {
 
     pub(crate) fn drop_refused_effort(
         self,
+        kind: &str,
         preset: &mut LaunchPreset,
         model: Option<&str>,
+        models: &crate::config::models::ModelsConfig,
     ) -> Option<SkippedPresetField> {
         let model = model?;
-        super::tools::find_definition_model(self.definitions.models, model)
-            .filter(|entry| !entry.takes_effort)?;
+        if !self.supports_preset(PresetField::Effort) || models.takes_effort(kind, Some(model)) {
+            return None;
+        }
         preset
             .effort
             .take()
@@ -550,27 +593,19 @@ impl LaunchSpec {
             })
     }
 
-    fn effort_ceiling(self, model: Option<&str>) -> Option<&'static str> {
-        let model = model?;
-        super::tools::find_definition_model(self.definitions.models, model)
-            .and_then(|entry| entry.max_effort)
-            .or_else(|| {
-                self.definitions
-                    .foreign_prefixes
-                    .iter()
-                    .find(|(prefix, _)| model.starts_with(prefix))
-                    .map(|(_, ceiling)| *ceiling)
-            })
-    }
-
-    pub(super) fn effort_range(self, model: Option<&str>) -> Option<&'static [&'static str]> {
+    pub(super) fn effort_range(
+        self,
+        kind: &str,
+        model: Option<&str>,
+        models: &crate::config::models::ModelsConfig,
+    ) -> Option<&'static [&'static str]> {
         let Some(StaticPresetMatcher::ValueFlag { values, .. }) =
             self.static_preset_matcher(PresetField::Effort)
         else {
             return None;
         };
-        let slice = match self
-            .effort_ceiling(model)
+        let slice = match models
+            .effort_ceiling(kind, model)
             .and_then(|cap| values.iter().position(|level| *level == cap))
         {
             Some(idx) => &values[..=idx],
@@ -581,37 +616,59 @@ impl LaunchSpec {
 
     pub(crate) fn clamp_effort_to_range(
         self,
+        kind: &str,
         preset: &mut LaunchPreset,
         model: Option<&str>,
+        models: &crate::config::models::ModelsConfig,
     ) -> Option<SkippedPresetField> {
-        let range = self.effort_range(model)?;
         let current = preset.effort.as_deref()?;
-        if range.contains(&current) {
+        let (current_rank, _) = canonical_effort_rank(current)?;
+        if let Some(range) = self.effort_range(kind, model, models) {
+            if range.contains(&current) {
+                return None;
+            }
+            let target = range
+                .iter()
+                .copied()
+                .filter_map(|level| {
+                    canonical_effort_rank(level)
+                        .filter(|&(rank, _)| rank <= current_rank)
+                        .map(|(rank, _)| (rank, level))
+                })
+                .max_by_key(|(rank, _)| *rank)
+                .map_or(range[0], |(_, level)| level);
+            let value = preset.effort.replace(target.to_owned())?;
+            return Some(SkippedPresetField::EffortLowered {
+                value,
+                level: target,
+            });
+        }
+        if !self.supports_preset(PresetField::Effort) {
             return None;
         }
-        let current_rank = CANONICAL_EFFORT_SCALE
-            .iter()
-            .position(|level| *level == current)?;
-        let target = range
-            .iter()
-            .copied()
-            .filter_map(|level| {
-                CANONICAL_EFFORT_SCALE
-                    .iter()
-                    .position(|known| *known == level)
-                    .filter(|&rank| rank <= current_rank)
-                    .map(|rank| (rank, level))
-            })
-            .max_by_key(|(rank, _)| *rank)
-            .map_or(range[0], |(_, level)| level);
-        let value = preset.effort.replace(target.to_owned())?;
-        Some(SkippedPresetField::EffortLowered {
-            value,
-            level: target,
-        })
+        let cap = models.effort_ceiling(kind, model)?;
+        let (cap_rank, _) = canonical_effort_rank(cap)?;
+        if current_rank <= cap_rank {
+            return None;
+        }
+        let value = preset.effort.replace(cap.to_owned())?;
+        Some(SkippedPresetField::EffortLowered { value, level: cap })
     }
 
-    pub(super) fn max_effort_runs_as(self, model: Option<&str>) -> Option<&'static str> {
+    pub(super) fn max_effort_runs_as(
+        self,
+        kind: &str,
+        model: Option<&str>,
+        models: &crate::config::models::ModelsConfig,
+    ) -> Option<&'static str> {
+        if !self.supports_preset(PresetField::Effort) {
+            return None;
+        }
+        if let Some(cap) = models.effort_ceiling(kind, model) {
+            let (cap_rank, _) = canonical_effort_rank(cap)?;
+            let (max_rank, _) = canonical_effort_rank("max")?;
+            return (cap_rank < max_rank).then_some(cap);
+        }
         let Some(StaticPresetMatcher::ValueFlag { values, .. }) =
             self.static_preset_matcher(PresetField::Effort)
         else {
@@ -620,19 +677,20 @@ impl LaunchSpec {
         if values.contains(&"max") {
             return None;
         }
-        self.effort_ceiling(model)
-            .or_else(|| values.last().copied())
+        values.last().copied()
     }
 
     fn lower_max_effort(
         self,
+        kind: &str,
         preset: &mut LaunchPreset,
         model: Option<&str>,
+        models: &crate::config::models::ModelsConfig,
     ) -> Option<SkippedPresetField> {
         if preset.effort.as_deref() != Some("max") {
             return None;
         }
-        let level = self.max_effort_runs_as(model)?;
+        let level = self.max_effort_runs_as(kind, model, models)?;
         let value = preset.effort.replace(level.to_owned())?;
         Some(SkippedPresetField::EffortLowered { value, level })
     }
@@ -785,7 +843,7 @@ fn strip_exact_args(args: &mut Vec<String>, switch: &[&str]) -> bool {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct DefinitionModel {
+pub(crate) struct DefinitionModel {
     pub name: &'static str,
     pub id: &'static str,
     pub effort: Option<&'static str>,
@@ -817,6 +875,7 @@ pub(super) struct DefinitionSpec {
     pub line_names: &'static [&'static str],
     pub tools: DefinitionTools,
     pub(crate) prompt_appends: bool,
+    pub(crate) dynamic_aliases: bool,
 }
 
 impl DefinitionSpec {
@@ -831,6 +890,7 @@ impl DefinitionSpec {
         line_names: &[],
         tools: DefinitionTools::Unsupported,
         prompt_appends: false,
+        dynamic_aliases: false,
     };
 }
 

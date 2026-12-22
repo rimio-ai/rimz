@@ -140,7 +140,7 @@ fn recordless_resume_attach_preserves_mode_and_profile_replay() {
         "worker": {"agent": "claude", "model": "sonnet", "fast": true}
     }))
     .unwrap();
-    let posture = rimz::harness::resume::resolve_posture(
+    let posture = rimz::harness::resume::resolve_posture_under(
         rimz::harness::resume::PostureRequest {
             record: row.record.as_deref(),
             profile: row.profile.as_deref(),
@@ -152,6 +152,7 @@ fn recordless_resume_attach_preserves_mode_and_profile_replay() {
         },
         &profiles,
         None,
+        &rimz::config::Selection::default(),
     );
     assert!(posture.degraded.is_none());
     assert_eq!(posture.launch.model.as_deref(), Some("sonnet"));
@@ -275,7 +276,7 @@ fn bare_fallback_wrapper_attach_preserves_recorded_code_mode_across_resumes() {
         "folded record after wrapper attach must keep code_mode: {:?}",
         row.record
     );
-    let second_posture = rimz::harness::resume::resolve_posture(
+    let second_posture = rimz::harness::resume::resolve_posture_under(
         rimz::harness::resume::PostureRequest {
             record: row.record.as_deref(),
             profile: row.profile.as_deref(),
@@ -287,6 +288,7 @@ fn bare_fallback_wrapper_attach_preserves_recorded_code_mode_across_resumes() {
         },
         &rimz::config::ProfilesConfig::default(),
         None,
+        &rimz::config::Selection::default(),
     );
     assert!(second_posture.degraded.is_some());
     assert_eq!(
@@ -427,7 +429,7 @@ fn keyless_record_stays_keyless_across_wrapper_attach_and_profile_revert() {
         );
 
         // Restoring the profile to on recovers the session and still keeps the record keyless.
-        let reverted = rimz::harness::resume::resolve_posture(
+        let reverted = rimz::harness::resume::resolve_posture_under(
             rimz::harness::resume::PostureRequest {
                 record: row.record.as_deref(),
                 profile: row.profile.as_deref(),
@@ -439,6 +441,7 @@ fn keyless_record_stays_keyless_across_wrapper_attach_and_profile_revert() {
             },
             &profiles_on,
             None,
+            &rimz::config::Selection::default(),
         );
         assert!(
             reverted.degraded.is_none(),

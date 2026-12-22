@@ -4205,15 +4205,20 @@ fn model_tier_cells_validate_at_machine_load() {
 fn model_aliases_load_and_are_known_keys() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    let text = "[models.codex]\nsol = 'gpt-6.1-sol'\ncustom = 'chosen-id'\n[models.claude]\nopus = 'pinned-opus'";
+    let text = "[models.codex]\nsol = { id = 'gpt-6.1-sol' }\ncustom = { id = 'chosen-id' }\n[models.claude]\nopus = { id = 'pinned-opus' }";
     std::fs::write(&path, text).unwrap();
     let config = load_no_fragments(&path).unwrap();
-    let codex = crate::ids::AgentKind::new_unchecked("codex");
-    assert_eq!(config.model_alias(&codex, "sol"), Some("gpt-6.1-sol"));
-    assert_eq!(config.model_alias(&codex, "custom"), Some("chosen-id"));
-    assert_eq!(config.model_alias(&codex, "absent"), None);
     assert_eq!(
-        config.model_alias(&crate::ids::AgentKind::new_unchecked("claude"), "opus"),
+        config.models().resolve_id("codex", "sol").as_deref(),
+        Some("gpt-6.1-sol")
+    );
+    assert_eq!(
+        config.models().resolve_id("codex", "custom").as_deref(),
+        Some("chosen-id")
+    );
+    assert_eq!(config.models().resolve_id("codex", "absent"), None);
+    assert_eq!(
+        config.models().resolve_id("claude", "opus").as_deref(),
         Some("pinned-opus")
     );
     assert!(
@@ -4223,15 +4228,19 @@ fn model_aliases_load_and_are_known_keys() {
     );
     let serialized = toml::to_string(&config).unwrap();
     let round_trip: MachineConfig = toml::from_str(&serialized).unwrap();
-    assert_eq!(round_trip.model_alias(&codex, "sol"), Some("gpt-6.1-sol"));
+    assert_eq!(
+        round_trip.models().resolve_id("codex", "sol").as_deref(),
+        Some("gpt-6.1-sol")
+    );
 }
 
 #[test]
 fn model_aliases_reject_empty_ids_and_unknown_kinds() {
     for text in [
-        "[models.codex]\nsol = ''",
-        "[models.codex]\nsol = '  '",
-        "[models.typo]\nsol = 'id'",
+        "[models.codex]\nsol = { id = '' }",
+        "[models.codex]\nsol = { id = '  ' }",
+        "[models.typo]\nsol = { id = 'id' }",
+        "[models.codex]\nsol = 'gpt-6.1-sol'",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
@@ -4254,10 +4263,10 @@ fn model_aliases_reject_empty_ids_and_unknown_kinds() {
 #[test]
 fn model_aliases_reject_alias_targets() {
     for text in [
-        "[models.codex]\nsol = 'luna'",
-        "[models.codex]\ncustom = 'custom'",
-        "[models.codex]\nsol = 'custom'\ncustom = 'gpt-6-sol'",
-        "[models.claude]\ncustom = 'other'\nother = 'opus'",
+        "[models.codex]\nsol = { id = 'luna' }",
+        "[models.codex]\na = { id = 'b' }\nb = { id = 'a' }",
+        "[models.codex]\nsol = { id = 'custom' }\ncustom = { id = 'gpt-6-sol' }",
+        "[models.claude]\ncustom = { id = 'other' }\nother = { id = 'opus' }",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let error = MachineConfig::parse_text(&dir.path().join("config.toml"), text, dir.path())

@@ -367,7 +367,12 @@ impl DefinitionSourceInner {
         };
         if model.is_none()
             && let Some(inherited) = fm.model.as_deref()
-            && !keeps_inherited_model(&self.natural_kind, kind, inherited)
+            && !keeps_inherited_model(
+                &self.natural_kind,
+                kind,
+                inherited,
+                self.context.shared.tiers.models(),
+            )
         {
             fm.model = None;
         }
@@ -995,10 +1000,12 @@ impl Resolver<'_> {
             }
             None => None,
         };
+        let models = self.scope.context.shared.tiers.models();
         let own_kind = own_harness.map(agents::Runtime::kind);
         let own_model = fm.model.is_some();
         let model_kind = fm.model.as_deref().and_then(|model| {
-            agents::definition_model_kind(model)
+            models
+                .infer_kind(model)
                 .filter(|_| !own_kind.is_some_and(|kind| agents::keeps_model(kind, model)))
         });
         let mut runtime_kind = model_kind.or(own_kind).map(str::to_owned);
@@ -1077,7 +1084,7 @@ impl Resolver<'_> {
                 if let Some(runtime) = own_harness {
                     if !own_model
                         && let Some(inherited) = fm.model.as_deref()
-                        && !runtime.runs_model(inherited)
+                        && !runtime.runs_model(inherited, models)
                     {
                         fm.model = None;
                     }
@@ -1112,7 +1119,11 @@ impl Resolver<'_> {
         } else if let Some(runtime) = own_harness {
             crafts = self.seat_crafts.to_vec();
             (runtime.kind().to_owned(), runtime.variant)
-        } else if let Some(kind) = fm.model.as_deref().and_then(agents::definition_model_kind) {
+        } else if let Some(kind) = fm
+            .model
+            .as_deref()
+            .and_then(|model| models.infer_kind(model))
+        {
             crafts = self.seat_crafts.to_vec();
             (kind.to_owned(), None)
         } else if fm.tier.is_some() || fm.inherit_model {
@@ -1151,12 +1162,15 @@ impl Resolver<'_> {
                 runtime_kind = Some(written_kind.clone());
                 preference.family = Some(written_kind.clone());
             }
-            let (kind, variant) = engine::file_kind(&engine::Lines {
-                kind: &written_kind,
-                variant: written_variant,
-                model: fm.model.as_deref(),
-                family: runtime_kind.as_deref(),
-            })
+            let (kind, variant) = engine::file_kind(
+                &engine::Lines {
+                    kind: &written_kind,
+                    variant: written_variant,
+                    model: fm.model.as_deref(),
+                    family: runtime_kind.as_deref(),
+                },
+                models,
+            )
             .map_err(|error| error.into_definition_err(path))?;
             let tier = fm
                 .tier
@@ -1225,7 +1239,7 @@ impl Resolver<'_> {
                     let mut error = error.into_definition_err(path);
                     if tier.is_none()
                         && let Some(tier) = fm.model.as_deref().and_then(|model| {
-                            agents::definition_model_kind(model).and_then(|kind| {
+                            models.infer_kind(model).and_then(|kind| {
                                 self.scope.context.shared.tiers.tier_for_model(kind, model)
                             })
                         })
@@ -1419,7 +1433,7 @@ fn finish_profile(
         }
         if check_model_family
             && let Some(model) = fm.model.as_deref()
-            && let Some(implied) = agents::definition_model_kind(model)
+            && let Some(implied) = context.shared.tiers.models().infer_kind(model)
             && implied != kind
             && !agents::keeps_model(kind, model)
         {

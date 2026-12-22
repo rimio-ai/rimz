@@ -8614,7 +8614,7 @@ fn finalize_layout(
             passthrough: &[],
             budget: None,
             max_turns: None,
-            machine_config: None,
+            models: &Default::default(),
         },
     )
     .unwrap();
@@ -11016,6 +11016,7 @@ fn both_keys_precedence_table_grandchild_seat_and_launch_rebuilds() {
         effort: Some("low".to_owned()),
         ..Default::default()
     };
+    let models = crate::config::models::ModelsConfig::default();
     let finalize_opts = crate::harness::plan::LaunchFinalizeOptions {
         smart_compact: None,
         harness: None,
@@ -11025,7 +11026,7 @@ fn both_keys_precedence_table_grandchild_seat_and_launch_rebuilds() {
         passthrough: &[],
         budget: None,
         max_turns: None,
-        machine_config: None,
+        models: &models,
     };
     for (profile_name, expected_kind, expected_model) in [
         ("codex_over_claude", "codex", "astra"),

@@ -356,7 +356,13 @@ fn restart_cell_and_relaunch_request_carry_replayed_middleware_stamp() {
         "worker": {"agent": "claude", "model": "sonnet"}
     }))
     .unwrap();
-    let posture = member_posture(&agent, &profiles, None, &Default::default());
+    let posture = member_posture(
+        &agent,
+        &profiles,
+        None,
+        &Default::default(),
+        &Default::default(),
+    );
     assert!(posture.degraded.is_none(), "{:?}", posture.degraded);
     assert_eq!(posture.launch.labels, labels);
     let cell_wrapper = restart_cell(&agent, &posture);
@@ -1663,6 +1669,61 @@ fn restart_posture_kind_changed_advises_fresh_launch_with_model() {
             && !rendered.contains("--harness"),
         "{rendered}"
     );
+}
+
+#[test]
+fn restart_posture_settles_effort_with_the_users_model_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("rimz-home");
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    for (name, effort) in [("worker", "effort: high\n"), ("plain", "")] {
+        std::fs::write(
+            home.join(format!("agents/{name}.md")),
+            format!("---\ndescription: Work\nmodel: nova\n{effort}---\nWork.\n"),
+        )
+        .unwrap();
+    }
+    let workspace = crate::WorkspaceResolver::resolve_under(dir.path(), None, &home).unwrap();
+    for (entry, profile, recorded, expected) in [
+        ("effort = false", Some("worker"), None, None),
+        ("effort = false", None, None, None),
+        ("effort = false", None, Some("high"), None),
+        ("effort = \"low\"", Some("plain"), None, Some("low")),
+        ("max-effort = \"high\"", None, Some("max"), Some("high")),
+    ] {
+        let machine = crate::config::MachineConfig::parse_text(
+            &home.join("config.toml"),
+            &format!("[models.claude]\nnova = {{ id = \"claude-nova-6\", {entry} }}\n"),
+            &home,
+        )
+        .unwrap();
+        let mut agent = crate::testkit::agent_state("claude", "s1", jiff::Timestamp::UNIX_EPOCH);
+        agent.profile = profile.map(str::to_owned);
+        agent.record = Some(Box::new(crate::agents::LaunchRecord {
+            model: Some("nova".into()),
+            effort: recorded.map(str::to_owned),
+            ..Default::default()
+        }));
+
+        let (posture, warning) =
+            restart_posture(&agent, &[], &workspace.project_root, &machine).unwrap();
+
+        let case = format!("{entry} profile={profile:?} recorded={recorded:?}");
+        assert_eq!(warning, None, "{case}");
+        assert_eq!(posture.launch.effort.as_deref(), expected, "{case}");
+        assert_eq!(
+            posture
+                .launch
+                .args
+                .iter()
+                .skip_while(|arg| *arg != "--effort")
+                .nth(1)
+                .map(String::as_str),
+            expected,
+            "{case}: {:?}",
+            posture.launch.args
+        );
+    }
 }
 
 #[test]

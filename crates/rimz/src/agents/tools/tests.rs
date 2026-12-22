@@ -458,12 +458,13 @@ fn model_catalog_and_defaults() {
         .map(|&(model, _)| (model, definition_model_kind(model)))
         .collect();
     assert_eq!(actual_kinds, kind_cases);
+    let models = crate::config::models::ModelsConfig::default();
     for id in [
         "gemini-pro-orchestrator-neon",
         "gemini-pro-orchestrator",
         "gemini-pro-orchestrator-argon",
     ] {
-        assert_eq!(default_effort("antigravity", Some(id)), None);
+        assert_eq!(models.effort_default("antigravity", Some(id)), None);
         assert!(
             definitions("antigravity")
                 .models
@@ -482,7 +483,7 @@ fn model_catalog_and_defaults() {
     ] {
         for model in [name, id] {
             assert_eq!(
-                default_effort("antigravity", Some(model)),
+                models.effort_default("antigravity", Some(model)),
                 Some("high"),
                 "{model}"
             );
@@ -500,10 +501,10 @@ fn model_catalog_and_defaults() {
         Some("gemini-x"),
         None,
     ] {
-        assert_eq!(default_effort("antigravity", model), None);
+        assert_eq!(models.effort_default("antigravity", model), None);
     }
     for model in [Some("grok-4.7"), Some("grok-x"), None] {
-        assert_eq!(default_effort("grok", model), None);
+        assert_eq!(models.effort_default("grok", model), None);
     }
     for (alias, id) in [
         ("astra", "gpt-6-astra"),
@@ -519,14 +520,15 @@ fn model_catalog_and_defaults() {
         );
         assert_eq!(definition_model_kind(id), Some("codex"));
     }
-    assert_eq!(default_effort("claude", Some("fable")), Some("high"));
-    assert_eq!(default_effort("codex", Some("astra")), Some("xhigh"));
-    assert_eq!(default_effort("pi", None), Some("xhigh"));
-    assert_eq!(default_effort("unregistered", None), None);
+    assert_eq!(models.effort_default("claude", Some("fable")), Some("high"));
+    assert_eq!(models.effort_default("codex", Some("astra")), Some("xhigh"));
+    assert_eq!(models.effort_default("pi", None), Some("xhigh"));
+    assert_eq!(models.effort_default("unregistered", None), None);
 }
 
 #[test]
 fn default_effort_strips_bracketed_variants() {
+    let models = crate::config::models::ModelsConfig::default();
     let cases = [
         ("antigravity", Some("neon[1m]"), Some("high")),
         ("antigravity", Some("neon[1m][fast]"), Some("high")),
@@ -538,47 +540,38 @@ fn default_effort_strips_bracketed_variants() {
     ];
     let actual: Vec<_> = cases
         .iter()
-        .map(|&(kind, model, _)| (kind, model, default_effort(kind, model)))
+        .map(|&(kind, model, _)| (kind, model, models.effort_default(kind, model)))
         .collect();
     assert_eq!(actual, cases);
+    let pinned: crate::config::models::ModelsConfig = toml::from_str(
+        r#"
+[claude]
+my-fable = { id = "fable[1m]" }
+
+[antigravity]
+my-neon = { id = "gemini-4-neon[1m][fast]" }
+"#,
+    )
+    .unwrap();
     assert_eq!(
-        pinned_default_effort("claude", "my-fable", "fable[1m]"),
+        pinned.effort_default("claude", Some("my-fable")),
         Some("high")
     );
     assert_eq!(
-        pinned_default_effort("antigravity", "my-neon", "gemini-4-neon[1m][fast]"),
+        pinned.effort_default("antigravity", Some("my-neon")),
         Some("high")
     );
 }
 
 #[test]
 fn definition_effort_defaults_require_a_matcher() {
-    let mut launch = super::super::LaunchSpec {
-        definitions: DefinitionSpec {
-            effort: Some("xhigh"),
-            ..DefinitionSpec::EMPTY
-        },
-        ..super::super::LaunchSpec::EMPTY
-    };
-    let unsupported = defaults_for_launch(&launch, None, None);
-    launch.presets.effort = Some(super::super::StaticPresetMatcher::Flag(&["--effort"]));
-    let supported = defaults_for_launch(&launch, None, None);
-    assert_eq!([unsupported, supported], [None, Some("xhigh")]);
-}
-
-#[test]
-fn unlisted_pin_keeps_name_effort_only_with_kind_wide_effort() {
-    assert_eq!(default_effort("claude", None), Some("xhigh"));
-    assert_eq!(
-        pinned_default_effort("claude", "fable", "claude-fable-unlisted"),
-        Some("high")
-    );
-    assert_eq!(default_effort("antigravity", None), None);
-    assert_eq!(default_effort("antigravity", Some("neon")), Some("high"));
-    assert_eq!(
-        pinned_default_effort("antigravity", "neon", "gemini-4-neon-unlisted"),
-        None
-    );
+    let models = crate::config::models::ModelsConfig::default();
+    for unsupported in ["amp", "deepseek", "droid"] {
+        assert_eq!(models.effort_default(unsupported, None), None);
+        assert!(!models.takes_effort(unsupported, None));
+    }
+    assert_eq!(models.effort_default("claude", None), Some("xhigh"));
+    assert!(models.takes_effort("claude", None));
 }
 
 #[test]

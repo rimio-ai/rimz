@@ -219,24 +219,22 @@ fn variant_inherits_base_tier_effort_and_sits_right_after_base() {
 }
 
 #[test]
-fn routing_config_display_shadow_and_unrouted_default_precedence() {
+fn routing_config_display_and_unrouted_default_precedence() {
     let (_dir, paths) = temp_paths();
-    let mut config = MachineConfig {
-        tiers: toml::from_str::<TierConfig>(
-            r#"
+    let mut config: MachineConfig = toml::from_str(
+        r#"
+[tiers]
 senior = ["astra"]
 junior = ["neon", "sol", "sonnet"]
 
-[display]
-argon = "principal"
-"deepseek-v4.1-flash" = "junior"
-"orphan-display-only" = "intern"
-astra = "intern"
+[models.antigravity]
+argon = { tier = "principal" }
+
+[models.opencode]
+"deepseek-v4.1-flash" = { tier = "junior" }
 "#,
-        )
-        .unwrap(),
-        ..MachineConfig::default()
-    };
+    )
+    .unwrap();
     config.agents.profiles.0.insert(
         "deepseek-flash-mini".to_owned(),
         concrete_profile("opencode", "deepseek-v4.1-flash"),
@@ -256,11 +254,6 @@ astra = "intern"
     assert_eq!(deepseek.provider.as_deref(), Some("opencode"));
     assert_eq!(deepseek.display_tier, Some(ModelTier::Junior));
     assert_eq!(deepseek.tier_source, Some(DisplayTierSource::ConfigDisplay));
-
-    let orphan = catalog.entry_for("orphan-display-only").unwrap();
-    assert_eq!(orphan.provider, None);
-    assert_eq!(orphan.display_tier, Some(ModelTier::Intern));
-    assert_eq!(orphan.tier_source, Some(DisplayTierSource::ConfigDisplay));
 
     let opus = catalog.entry_for("opus").unwrap();
     assert_eq!(opus.display_tier, Some(ModelTier::Senior));
@@ -456,15 +449,16 @@ fn codex_cache_makes_efforts_authoritative_and_lists_uncovered_non_hidden_ids() 
         &[("astra", "gpt-6.2-astra")],
     );
 
-    let mut config = MachineConfig {
-        tiers: toml::from_str::<TierConfig>(r#"junior = ["o3-probe", "sol", "sonnet"]"#).unwrap(),
-        ..MachineConfig::default()
-    };
-    config
-        .models
-        .entry(AgentKind::new_unchecked("codex"))
-        .or_default()
-        .insert("sol".to_owned(), "gpt-6.1-sol".to_owned());
+    let config: MachineConfig = toml::from_str(
+        r#"
+[tiers]
+junior = ["o3-probe", "sol", "sonnet"]
+
+[models.codex]
+sol = { id = "gpt-6.1-sol" }
+"#,
+    )
+    .unwrap();
 
     let without_login = ModelCatalog::build(&config, &paths, no_login);
     assert_eq!(
@@ -550,9 +544,6 @@ fn routed_full_id_stays_apart_from_its_alias() {
         tiers: toml::from_str::<TierConfig>(
             r#"
 principal = ["gpt-6-sol"]
-
-[display]
-"gpt-6-sol" = "intern"
 "#,
         )
         .unwrap(),
@@ -598,12 +589,8 @@ fn replaced_id_stops_selecting_the_alias_that_moved_off_it() {
         ],
         &[("astra", "gpt-6.2-astra")],
     );
-    let mut config = MachineConfig::default();
-    config
-        .models
-        .entry(AgentKind::new_unchecked("codex"))
-        .or_default()
-        .insert("sol".to_owned(), "gpt-6.1-sol".to_owned());
+    let config: MachineConfig =
+        toml::from_str("[models.codex]\nsol = { id = \"gpt-6.1-sol\" }\n").unwrap();
 
     let offline = ModelCatalog::build(&config, &paths, no_login);
     let sol = offline.entry_for("sol").unwrap();
@@ -629,18 +616,15 @@ fn replaced_id_stops_selecting_the_alias_that_moved_off_it() {
 #[test]
 fn nested_variants_stay_listed_after_their_base() {
     let (_dir, paths) = temp_paths();
-    let config = MachineConfig {
-        tiers: toml::from_str::<TierConfig>(
-            r#"
-[display]
-"probe" = "junior"
-"probe[a]" = "junior"
-"probe[a][b]" = "junior"
+    let config: MachineConfig = toml::from_str(
+        r#"
+[models.opencode]
+"probe" = { tier = "junior" }
+"probe[a]" = { tier = "junior" }
+"probe[a][b]" = { tier = "junior" }
 "#,
-        )
-        .unwrap(),
-        ..MachineConfig::default()
-    };
+    )
+    .unwrap();
     let catalog = ModelCatalog::build(&config, &paths, no_login);
 
     let probes: Vec<_> = catalog
@@ -713,18 +697,17 @@ fn effort_authority_is_classified_for_every_built_in_kind() {
 #[test]
 fn aliases_sources_and_tier_profiles_behave_as_specified() {
     let (_dir, paths) = temp_paths();
-    let mut config = MachineConfig::default();
-    let codex_pins = config
-        .models
-        .entry(AgentKind::new_unchecked("codex"))
-        .or_default();
-    codex_pins.insert("sol".to_owned(), "gpt-6.1-sol".to_owned());
-    codex_pins.insert("fast-custom".to_owned(), "gpt-6-custom".to_owned());
-    config
-        .models
-        .entry(AgentKind::new_unchecked("antigravity"))
-        .or_default()
-        .insert("my-carbon".to_owned(), "gemini-4-carbon".to_owned());
+    let mut config: MachineConfig = toml::from_str(
+        r#"
+[models.codex]
+sol = { id = "gpt-6.1-sol" }
+fast-custom = { id = "gpt-6-custom" }
+
+[models.antigravity]
+my-carbon = { id = "gemini-4-carbon" }
+"#,
+    )
+    .unwrap();
 
     config.agents.profiles.0.insert(
         "oc-ds".to_owned(),
@@ -816,73 +799,59 @@ fn fast_support_and_provider_switch_follow_adapter_rules() {
     let opencode = find_runtime("opencode").unwrap();
     let antigravity = find_runtime("antigravity").unwrap();
 
-    assert_eq!(
-        ModelCatalog::switches_provider(claude, "astra"),
-        Some("codex")
-    );
-    assert_eq!(ModelCatalog::switches_provider(claude, "opus"), None);
+    assert_eq!(catalog.switches_provider(claude, "astra"), Some("codex"));
+    assert_eq!(catalog.switches_provider(claude, "opus"), None);
 
-    assert_eq!(ModelCatalog::switches_provider(pi, "astra"), None);
-    assert_eq!(ModelCatalog::switches_provider(opencode, "opus"), None);
+    assert_eq!(catalog.switches_provider(pi, "astra"), None);
+    assert_eq!(catalog.switches_provider(opencode, "opus"), None);
 
     assert_eq!(
-        ModelCatalog::switches_provider(antigravity, "claude-sonnet-4-6"),
+        catalog.switches_provider(antigravity, "claude-sonnet-4-6"),
         None
     );
     assert_eq!(
-        ModelCatalog::switches_provider(antigravity, "astra"),
+        catalog.switches_provider(antigravity, "astra"),
         Some("codex")
     );
     assert_eq!(
-        ModelCatalog::switches_provider(antigravity, "opus"),
+        catalog.switches_provider(antigravity, "opus"),
         Some("claude")
     );
     assert_eq!(
-        ModelCatalog::switches_provider(antigravity, "opus[1m]"),
+        catalog.switches_provider(antigravity, "opus[1m]"),
         Some("claude")
     );
-    assert_eq!(ModelCatalog::switches_provider(claude, "opus[1m]"), None);
-    assert_eq!(ModelCatalog::switches_provider(pi, "opus[1m]"), None);
+    assert_eq!(catalog.switches_provider(claude, "opus[1m]"), None);
+    assert_eq!(catalog.switches_provider(pi, "opus[1m]"), None);
     assert_eq!(
-        ModelCatalog::switches_provider(antigravity, "claude-sonnet-4-6[1m]"),
+        catalog.switches_provider(antigravity, "claude-sonnet-4-6[1m]"),
         None
     );
     for model in ["grok-4.7", "grok-4.7[fast]"] {
         assert_eq!(
-            ModelCatalog::switches_provider(claude, model),
+            catalog.switches_provider(claude, model),
             Some("grok"),
             "{model}"
         );
         assert_eq!(
-            ModelCatalog::switches_provider(codex, model),
+            catalog.switches_provider(codex, model),
             Some("grok"),
             "{model}"
         );
         assert_eq!(
-            ModelCatalog::switches_provider(antigravity, model),
+            catalog.switches_provider(antigravity, model),
             Some("grok"),
             "{model}"
         );
-        assert_eq!(
-            ModelCatalog::switches_provider(grok, model),
-            None,
-            "{model}"
-        );
-        assert_eq!(ModelCatalog::switches_provider(pi, model), None, "{model}");
-        assert_eq!(
-            ModelCatalog::switches_provider(opencode, model),
-            None,
-            "{model}"
-        );
+        assert_eq!(catalog.switches_provider(grok, model), None, "{model}");
+        assert_eq!(catalog.switches_provider(pi, model), None, "{model}");
+        assert_eq!(catalog.switches_provider(opencode, model), None, "{model}");
     }
     assert_eq!(
-        ModelCatalog::switches_provider(grok, "claude-opus-4-6"),
+        catalog.switches_provider(grok, "claude-opus-4-6"),
         Some("claude")
     );
-    assert_eq!(
-        ModelCatalog::switches_provider(grok, "astra"),
-        Some("codex")
-    );
+    assert_eq!(catalog.switches_provider(grok, "astra"), Some("codex"));
 }
 
 #[test]
@@ -1106,13 +1075,213 @@ fn pass_through_effort_marks_cached_and_capped_models() {
     assert_eq!(orch_variant.status, EffortAuthority::None);
     assert!(!orch_variant.unlisted_levels_pass_through);
 
-    let mut pinned_config = MachineConfig::default();
-    pinned_config
-        .models
-        .entry(AgentKind::new_unchecked("antigravity"))
-        .or_default()
-        .insert("my-carbon".to_owned(), "gemini-4-carbon".to_owned());
+    let pinned_config: MachineConfig =
+        toml::from_str("[models.antigravity]\nmy-carbon = { id = \"gemini-4-carbon\" }\n").unwrap();
     let pinned = ModelCatalog::effort_for(&pinned_config, None, None, "antigravity", "my-carbon");
     assert_eq!(pinned.levels, ["low", "medium", "high"]);
     assert!(pinned.may_refuse("xhigh"));
+}
+
+#[test]
+fn model_entries_drive_catalog_effort_caps_no_effort_and_provider_switch() {
+    let (_dir, paths) = temp_paths();
+    let config: MachineConfig = toml::from_str(
+        r#"
+[models.antigravity]
+xenon = { id = "gemini-xenon", tier = "senior", effort = "high", max-effort = "high" }
+silent-xenon = { id = "gemini-silent-xenon", effort = false }
+neon-lite = { id = "gemini-4-neon", effort = "low" }
+argon = { effort = false }
+
+[models.claude]
+opus = { max-effort = "high" }
+"opus[1m]" = { effort = "low" }
+nova = { id = "claude-nova-6", effort = "medium", max-effort = "high" }
+
+[models.codex]
+sol = { max-effort = "medium" }
+
+[models.opencode]
+opus = { tier = "principal", effort = false }
+"deepseek-v4.1-flash" = { tier = "junior", effort = "medium", max-effort = "high" }
+"#,
+    )
+    .unwrap();
+
+    let catalog = ModelCatalog::build(&config, &paths, no_login);
+
+    let xenon = catalog.entry_for("xenon").unwrap();
+    assert_eq!(xenon.provider.as_deref(), Some("antigravity"));
+    assert_eq!(xenon.display_tier, Some(ModelTier::Senior));
+    assert_eq!(xenon.effort.levels, ["low", "medium", "high"]);
+    assert_eq!(xenon.effort.default.as_deref(), Some("high"));
+    assert_eq!(xenon.effort.max_runs_as.as_deref(), Some("high"));
+    assert!(xenon.effort.may_refuse("xhigh"));
+
+    let argon = catalog.entry_for("argon").unwrap();
+    assert_eq!(argon.effort.status, EffortAuthority::None);
+    assert!(argon.effort.levels.is_empty());
+
+    assert_eq!(
+        ModelCatalog::effort_for(&config, None, None, "antigravity", "gemini-silent-xenon").status,
+        EffortAuthority::None
+    );
+    assert_eq!(
+        ModelCatalog::effort_for(&config, None, None, "antigravity", "gemini-4-neon")
+            .default
+            .as_deref(),
+        Some("high")
+    );
+
+    let opus_1m = catalog.entry_for("opus[1m]").unwrap();
+    assert_eq!(opus_1m.effort.default.as_deref(), Some("low"));
+    assert_eq!(
+        ModelCatalog::effort_for(&config, None, None, "claude", "opus[1m]")
+            .default
+            .as_deref(),
+        Some("low")
+    );
+
+    let opus = catalog.entry_for("opus").unwrap();
+    assert_eq!(opus.provider.as_deref(), Some("claude"));
+    assert_eq!(opus.effort.levels, ["low", "medium", "high"]);
+    assert_eq!(opus.effort.default.as_deref(), Some("high"));
+    assert_eq!(opus.effort.max_runs_as.as_deref(), Some("high"));
+    assert!(opus.effort.may_refuse("xhigh"));
+
+    let nova = catalog.entry_for("nova").unwrap();
+    assert_eq!(nova.provider.as_deref(), Some("claude"));
+    assert_eq!(nova.effort.levels, ["low", "medium", "high"]);
+    assert_eq!(nova.effort.default.as_deref(), Some("medium"));
+    assert_eq!(nova.effort.max_runs_as.as_deref(), Some("high"));
+    assert!(nova.effort.may_refuse("xhigh"));
+
+    let sol = catalog.entry_for("sol").unwrap();
+    assert_eq!(sol.effort.levels, ["low", "medium"]);
+    assert_eq!(sol.effort.default.as_deref(), Some("medium"));
+    assert_eq!(sol.effort.max_runs_as.as_deref(), Some("medium"));
+    assert!(sol.effort.may_refuse("high"));
+
+    let deepseek = catalog.entry_for("deepseek-v4.1-flash").unwrap();
+    assert_eq!(deepseek.provider.as_deref(), Some("opencode"));
+    assert_eq!(deepseek.display_tier, Some(ModelTier::Junior));
+    assert_eq!(deepseek.effort.levels, ["low", "medium", "high"]);
+    assert_eq!(deepseek.effort.default.as_deref(), Some("medium"));
+    assert_eq!(deepseek.effort.max_runs_as.as_deref(), Some("high"));
+    assert!(deepseek.effort.may_refuse("xhigh"));
+
+    let unpasted: MachineConfig =
+        toml::from_str("[models.antigravity]\nxenon = { id = \"gemini-4-carbon\" }\n").unwrap();
+    let pasted: MachineConfig = toml::from_str(
+        "[models.antigravity]\nxenon = { id = \"gemini-4-carbon\", tier = \"senior\", effort = \"high\", max-effort = \"high\" }\n",
+    )
+    .unwrap();
+    assert_eq!(
+        ModelCatalog::effort_for(&unpasted, None, None, "antigravity", "xenon"),
+        ModelCatalog::effort_for(&pasted, None, None, "antigravity", "xenon")
+    );
+
+    let claude = find_runtime("claude").unwrap();
+    let antigravity = find_runtime("antigravity").unwrap();
+    let pi = find_runtime("pi").unwrap();
+    assert_eq!(
+        catalog.switches_provider(claude, "xenon"),
+        Some("antigravity")
+    );
+    assert_eq!(catalog.switches_provider(antigravity, "xenon"), None);
+    assert_eq!(
+        catalog.switches_provider(antigravity, "nova"),
+        Some("claude")
+    );
+    assert_eq!(catalog.switches_provider(pi, "xenon"), None);
+}
+
+#[test]
+fn printed_tier_matches_picker_group_for_builtins_and_custom_config() {
+    let (_dir, paths) = temp_paths();
+
+    let assert_all_match = |label: &str, config: &MachineConfig, catalog: &ModelCatalog| {
+        for (kind, models) in config.models().effective_models(&config.tiers) {
+            for model in models {
+                let picker = catalog
+                    .entries()
+                    .iter()
+                    .find(|entry| {
+                        entry.provider.as_deref() == Some(kind) && entry.name == model.name
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("{label}: missing picker entry for {kind}.{}", model.name)
+                    });
+                assert_eq!(
+                    model.tier, picker.display_tier,
+                    "{label}: printed tier disagrees with picker group for {kind}.{}",
+                    model.name
+                );
+            }
+        }
+    };
+
+    let default = MachineConfig::default();
+    let catalog = ModelCatalog::build(&default, &paths, no_login);
+    assert_all_match("default", &default, &catalog);
+
+    let custom: MachineConfig = toml::from_str(
+        r#"
+[tiers]
+junior = ["gemini-4-argon", "xenon", "sol", "shared-multi"]
+
+[models.antigravity]
+xenon = { id = "gemini-xenon", effort = "high" }
+neon-lite = { id = "gemini-4-neon", effort = "low" }
+carbon = { tier = "principal" }
+hydrogen = { id = "gemini-4-carbon" }
+
+[models.codex]
+sol-lite = { id = "gpt-6-sol", effort = "low" }
+
+[models.opencode]
+opus = { id = "anthropic/opus", tier = "principal" }
+"deepseek-v4.1-flash" = { tier = "junior" }
+shared-multi = { effort = "high" }
+"sonnet[1m]" = { effort = "low" }
+
+[models.pi]
+shared-multi = { effort = "low" }
+"#,
+    )
+    .expect("valid custom config");
+
+    let catalog = ModelCatalog::build(&custom, &paths, no_login);
+    assert_all_match("custom", &custom, &catalog);
+    for (spelling, expected) in [
+        ("argon", ModelTier::Senior),
+        ("gemini-4-argon", ModelTier::Junior),
+        ("neon-lite", ModelTier::Senior),
+        ("sol-lite", ModelTier::Junior),
+        ("hydrogen", ModelTier::Junior),
+    ] {
+        assert_eq!(
+            catalog.entry_for(spelling).unwrap().display_tier,
+            Some(expected),
+            "{spelling}"
+        );
+    }
+
+    let login = ProviderLogin::default_for(AgentKind::new_unchecked("codex")).key();
+    write_codex_cache(
+        &paths,
+        &login,
+        &[("gpt-6.2-astra", false, &["medium", "high", "xhigh"])],
+        &[("astra", "gpt-6.2-astra")],
+    );
+    let cached: MachineConfig =
+        toml::from_str("[models.codex]\n\"gpt-6.2-astra\" = { tier = \"principal\" }\n").unwrap();
+    let catalog = ModelCatalog::build(&cached, &paths, |kind| {
+        (kind == "codex").then(|| login.clone())
+    });
+    assert_all_match("cached", &cached, &catalog);
+    assert_eq!(
+        catalog.entry_for("gpt-6.2-astra").unwrap().display_tier,
+        Some(ModelTier::Principal)
+    );
 }

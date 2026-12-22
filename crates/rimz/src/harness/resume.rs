@@ -586,6 +586,7 @@ impl ResumePosture {
         request: PostureRequest<'_>,
         resolved: Result<ResumeLaunchPosture, PostureDegrade>,
         harness: Option<crate::agents::Runtime>,
+        models: &crate::config::models::ModelsConfig,
     ) -> Self {
         match resolved {
             Ok(launch) => Self {
@@ -630,7 +631,7 @@ impl ResumePosture {
                 if discarded_legacy_agent.is_some()
                     && let Some(record) = request.record
                 {
-                    apply_degraded_legacy_tuning(&mut launch, request.kind, record);
+                    apply_degraded_legacy_tuning(&mut launch, request.kind, record, models);
                 }
                 let loop_section = request
                     .record
@@ -675,6 +676,7 @@ fn apply_degraded_legacy_tuning(
     launch: &mut ResumeLaunchPosture,
     kind: &AgentKind,
     record: &crate::agents::LaunchRecord,
+    models: &crate::config::models::ModelsConfig,
 ) {
     if record.model.is_none() && record.effort.is_none() {
         return;
@@ -685,8 +687,8 @@ fn apply_degraded_legacy_tuning(
     let mut cell = launch.clone().into_cell(kind.clone(), None);
     cell.launch.model.clone_from(&record.model);
     cell.launch.effort.clone_from(&record.effort);
-    if apply_record_preset_args(&mut cell.args, adapter, record, None).is_err()
-        || settle_cell_preset(&mut cell, adapter).is_err()
+    if apply_record_preset_args(&mut cell.args, adapter, record, None, models).is_err()
+        || settle_cell_preset(&mut cell, adapter, models).is_err()
     {
         return;
     }
@@ -705,6 +707,7 @@ fn apply_record_preset_args(
     adapter: &crate::agents::AgentDefinition,
     record: &crate::agents::LaunchRecord,
     fast: Option<bool>,
+    models: &crate::config::models::ModelsConfig,
 ) -> Result<(), crate::harness::plan::LaunchFinalizeError> {
     let preset = crate::agents::LaunchPreset {
         model: record.model.clone(),
@@ -719,7 +722,7 @@ fn apply_record_preset_args(
     if record.effort.is_some() {
         replaced.push(crate::agents::PresetField::Effort);
     }
-    crate::harness::plan::apply_preset_args(args, adapter, &preset, &replaced, None)
+    crate::harness::plan::apply_preset_args(args, adapter, &preset, &replaced, None, models)
 }
 
 /// Normalize a replay cell's preset against `adapter` and re-render any rendered effort arg that
@@ -727,10 +730,11 @@ fn apply_record_preset_args(
 fn settle_cell_preset(
     cell: &mut crate::harness::spec::AgentCell,
     adapter: &crate::agents::AgentDefinition,
+    models: &crate::config::models::ModelsConfig,
 ) -> Result<(), crate::harness::plan::LaunchFinalizeError> {
     let model = cell.launch.model.clone();
     let rendered_effort = cell.launch.effort.is_some();
-    crate::harness::plan::normalize_cell_preset(cell, adapter, model.as_deref());
+    crate::harness::plan::normalize_cell_preset(cell, adapter, model.as_deref(), models);
     if rendered_effort {
         crate::harness::plan::settle_effort_arg(cell, adapter)?;
     }
@@ -770,16 +774,8 @@ pub struct PostureRequest<'a> {
     pub stamped_labels: Option<&'a BTreeSet<String>>,
 }
 
-/// Resolve a stored profile name back into the posture it launches with.
-///
-/// `profiles` is the effective, trust-filtered set from
-/// [`crate::config::effective::load`], which has already rooted prompt paths at
-/// their config source.
-///
-/// Recovery paths run unattended at room birth, so this never fails: a profile
-/// that is gone, broken, or now resolves to a different provider degrades to a
-/// bare resume carrying a warning.
-pub fn resolve_posture(
+#[cfg(test)]
+pub(crate) fn resolve_posture(
     request: PostureRequest<'_>,
     profiles: &ProfilesConfig,
     fallback: Option<&ProfilesConfig>,
@@ -792,9 +788,16 @@ pub fn resolve_posture(
     )
 }
 
-/// [`resolve_posture`] under the room's tier availability, which a definition with no
-/// recorded engine walks its tiers under.
-pub(crate) fn resolve_posture_under(
+/// Resolve a stored profile name back into the posture it launches with.
+///
+/// `profiles` is the effective, trust-filtered set from
+/// [`crate::config::effective::load`], which has already rooted prompt paths at
+/// their config source.
+///
+/// Recovery paths run unattended at room birth, so this never fails: a profile
+/// that is gone, broken, or now resolves to a different provider degrades to a
+/// bare resume carrying a warning.
+pub fn resolve_posture_under(
     request: PostureRequest<'_>,
     profiles: &ProfilesConfig,
     fallback: Option<&ProfilesConfig>,
@@ -804,10 +807,11 @@ pub(crate) fn resolve_posture_under(
         request,
         resolve_posture_with_role(request, profiles, fallback, None, None, selection),
         selection.harness_flag(),
+        selection.tiers().models(),
     )
 }
 
-/// [`resolve_posture`] for a member's restart, molt, or explain: its recorded
+/// [`resolve_posture_under`] for a member's restart, molt, or explain: its recorded
 /// team's role layers its prompts and args, and the resolved cell receives the
 /// same team prompt layer as a fresh seat before prompt validation. A declared
 /// layer the seat cannot receive is reported for the caller to refuse. A team
@@ -819,6 +823,7 @@ pub fn resolve_member_posture(
     teams: &TeamsConfig,
     team: Option<&str>,
     role: Option<&str>,
+    selection: &crate::config::Selection,
 ) -> ResumePosture {
     let (team, binding) = team
         .zip(role)
@@ -828,15 +833,9 @@ pub fn resolve_member_posture(
         .unzip();
     ResumePosture::degrade_to_bare(
         request,
-        resolve_posture_with_role(
-            request,
-            profiles,
-            fallback,
-            binding,
-            team,
-            &crate::config::Selection::default(),
-        ),
+        resolve_posture_with_role(request, profiles, fallback, binding, team, selection),
         None,
+        selection.tiers().models(),
     )
 }
 
@@ -1181,7 +1180,13 @@ fn resolve_posture_with_role(
             cell.tier_passes.clear();
         }
         if let Some(adapter) = find_definition(request.kind.as_str())
-            && let Err(err) = apply_record_preset_args(&mut cell.args, adapter, &record, fast)
+            && let Err(err) = apply_record_preset_args(
+                &mut cell.args,
+                adapter,
+                &record,
+                fast,
+                selection.tiers().models(),
+            )
         {
             return Err(PostureDegrade::Unresolved {
                 profile: public_name.to_owned(),
@@ -1190,7 +1195,7 @@ fn resolve_posture_with_role(
         }
     }
     if let Some(adapter) = find_definition(cell.kind.as_str())
-        && let Err(err) = settle_cell_preset(&mut cell, adapter)
+        && let Err(err) = settle_cell_preset(&mut cell, adapter, selection.tiers().models())
     {
         return Err(PostureDegrade::Unresolved {
             profile: public_name.to_owned(),
@@ -4251,7 +4256,7 @@ fn restore_resume_cell(
             || (cell.launch.tier.is_some() && flags.has_availability()))
     {
         let replay_selection = if request.record.is_some() || request.stamped_tier.is_some() {
-            crate::config::Selection::default().harness(explicit_harness)
+            crate::config::Selection::new(flags.tiers()).harness(explicit_harness)
         } else {
             flags
                 .without_flags()
@@ -4297,6 +4302,7 @@ fn restore_resume_cell(
                 },
                 &[],
                 None,
+                flags.tiers().models(),
             )
             .map_err(|err| error(err.to_string()))?;
         }
@@ -4344,6 +4350,7 @@ fn restore_resume_cell(
                     crate::agents::PresetField::Effort,
                 ],
                 None,
+                selection.tiers().models(),
             )
             .map_err(|err| error(err.to_string()))?;
         }
@@ -4413,7 +4420,7 @@ fn restore_resume_cell(
             passthrough: &[],
             budget: None,
             max_turns: None,
-            machine_config: None,
+            models: selection.tiers().models(),
         },
         is_resume,
         &mut warnings,

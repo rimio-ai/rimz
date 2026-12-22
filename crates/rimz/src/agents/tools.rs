@@ -133,20 +133,20 @@ fn definitions(kind: &str) -> DefinitionSpec {
     spec_by_kind(kind).map_or(DefinitionSpec::EMPTY, |spec| spec.launch.definitions)
 }
 
-pub(super) fn split_variant(spelling: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_variant(spelling: &str) -> Option<(&str, &str)> {
     let trimmed = spelling.strip_suffix(']')?;
     let (base, qualifier) = trimmed.rsplit_once('[')?;
     (!base.is_empty() && !qualifier.is_empty()).then_some((base, qualifier))
 }
 
-pub(super) fn strip_variants(mut spelling: &str) -> &str {
+pub(crate) fn strip_variants(mut spelling: &str) -> &str {
     while let Some((base, _)) = split_variant(spelling) {
         spelling = base;
     }
     spelling
 }
 
-pub(super) fn find_definition_model<'a>(
+pub(crate) fn find_definition_model<'a>(
     models: &'a [super::definition::DefinitionModel],
     model: &str,
 ) -> Option<&'a super::definition::DefinitionModel> {
@@ -196,39 +196,6 @@ pub fn definition_model_kind(model: &str) -> Option<&'static str> {
                 .any(|prefix| model.starts_with(prefix))
         })
         .map(|definition| definition.spec().kind)
-}
-
-pub(crate) fn default_effort(kind: &str, requested_model: Option<&str>) -> Option<&'static str> {
-    spec_by_kind(kind).and_then(|spec| defaults_for_launch(&spec.launch, requested_model, None))
-}
-
-pub(crate) fn pinned_default_effort(kind: &str, name: &str, pinned: &str) -> Option<&'static str> {
-    spec_by_kind(kind).and_then(|spec| defaults_for_launch(&spec.launch, Some(pinned), Some(name)))
-}
-
-fn defaults_for_launch(
-    launch: &super::LaunchSpec,
-    requested_model: Option<&str>,
-    pinned_from: Option<&str>,
-) -> Option<&'static str> {
-    let spec = launch.definitions;
-    requested_model
-        .map(|model| match pinned_from {
-            Some(name)
-                if spec.effort.is_some() && find_definition_model(spec.models, model).is_none() =>
-            {
-                name
-            }
-            _ => model,
-        })
-        .and_then(|model| find_definition_model(spec.models, model))
-        .and_then(|entry| entry.effort)
-        .or(spec.effort)
-        .filter(|_| {
-            launch
-                .preset_arg_matcher(super::PresetField::Effort)
-                .is_some()
-        })
 }
 
 pub(crate) fn tools_required(kind: &str) -> bool {

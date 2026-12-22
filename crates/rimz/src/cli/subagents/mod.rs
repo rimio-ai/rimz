@@ -575,7 +575,9 @@ fn preflight_fanout_harnesses_with(
                 .with_context(|| format!("task {}", index + 1));
             }
         } else if let Some(model) = model.as_deref() {
-            if let Err(refusal) = rimz::config::HarnessRefusal::check_model(harness, model) {
+            if let Err(refusal) =
+                rimz::config::HarnessRefusal::check_model(harness, model, machine.models())
+            {
                 return Err(render::rewrite_harness_refusal_for_fanout(
                     anyhow::Error::from(refusal),
                 ))

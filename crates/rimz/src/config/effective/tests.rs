@@ -1224,7 +1224,7 @@ fn mini_tier_and_model_overrides_keep_the_selected_interface() {
                 passthrough: &[],
                 budget: None,
                 max_turns: None,
-                machine_config: None,
+                models: &Default::default(),
             },
         )
         .unwrap();
@@ -1320,7 +1320,7 @@ fn concrete_models_keep_multi_provider_definitions_on_their_engine_until_agent_s
                 passthrough: &[],
                 budget: None,
                 max_turns: None,
-                machine_config: None,
+                models: &Default::default(),
             },
         )
         .unwrap();
@@ -1384,7 +1384,7 @@ fn opencode_model_overrides_finalize_without_provider_model_args() {
                 passthrough: &[],
                 budget: None,
                 max_turns: None,
-                machine_config: None,
+                models: &Default::default(),
             },
         )
         .unwrap();
@@ -1518,7 +1518,7 @@ fn team_cli_models_route_each_markdown_role() {
                 passthrough: &[],
                 budget: None,
                 max_turns: None,
-                machine_config: None,
+                models: &Default::default(),
             },
         )
         .unwrap();
@@ -1585,7 +1585,7 @@ fn team_cli_models_route_each_markdown_role() {
             passthrough: &[],
             budget: None,
             max_turns: None,
-            machine_config: None,
+            models: &Default::default(),
         },
     )
     .unwrap();
@@ -1624,7 +1624,7 @@ fn model_aliases_and_tiers_in_project_are_ignored() {
             .unwrap();
     assert!(profile.model_tier.is_none());
     for text in [
-        "[models.codex]\nsol = 'gpt-6.1-sol'\n",
+        "[models.codex]\nsol = { id = 'gpt-6.1-sol' }\n",
         "[tiers]\nsenior = ['claude']\n",
         "[agents]\ngit-reminder = false\n",
         "[lsp]\nreserve-percent = 20\nreserve-min = '2G'\nidle-timeout = '1m'\nrecycle-factor = 1\nrecycle-min = '0'\n",
@@ -8873,7 +8873,7 @@ fn repo_env_reminder_is_ignored_even_when_trusted() {
 #[test]
 fn machine_only_and_removed_top_level_keys_do_not_fail_effective_load() {
     let text = "[tiers]\nsenior = ['claude']\n\
-                [models.codex]\nsol = 'gpt-6.1-sol'\n\
+                [models.codex]\nsol = { id = 'gpt-6.1-sol' }\n\
                 [lsp]\nreserve-percent = 20\nreserve-min = '2G'\nidle-timeout = '1m'\n\
                 recycle-factor = 1\nrecycle-min = '0'\n\
                 [[layout.initial_panes]]\ncommand = '$SHELL'\n\

@@ -2186,6 +2186,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
                 &effective.teams,
                 Some("crew"),
                 Some("reviewer"),
+                &crate::config::Selection::default(),
             ),
             "toml_squad" => crate::harness::resume::resolve_member_posture(
                 crate::harness::resume::PostureRequest {
@@ -2202,6 +2203,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
                 &effective.teams,
                 Some("toml_squad"),
                 Some("lead"),
+                &crate::config::Selection::default(),
             ),
             _ => crate::harness::resume::resolve_posture(
                 crate::harness::resume::PostureRequest {
@@ -2569,6 +2571,7 @@ fn launch_and_replay_engine_matrix_matches_one_chain_rule() {
                 &effective.teams,
                 Some(team_name),
                 Some(role_name),
+                &crate::config::Selection::default(),
             )
         } else {
             crate::harness::resume::resolve_posture(request, &effective.profiles, None)
@@ -3196,7 +3199,7 @@ fn resolve_finalized_layout_effort_clamp_warns_once_and_preserves_explicit_effor
         "---\ndescription: Agy xhigh\nharness: antigravity\nmodel: neon\neffort: xhigh\ntools: [Read]\n---\nAgy xhigh.\n",
     )
     .unwrap();
-    let config_toml = "[models.antigravity]\nmy-carbon = \"gemini-4-carbon\"\n";
+    let config_toml = "[models.antigravity]\nmy-carbon = { id = \"gemini-4-carbon\" }\n";
     let machine = crate::config::MachineConfig::parse_text(
         &home.path().join("config.toml"),
         config_toml,
@@ -3274,4 +3277,116 @@ fn resolve_finalized_layout_effort_clamp_warns_once_and_preserves_explicit_effor
             explicit.warnings
         );
     }
+}
+
+#[test]
+fn added_model_entry_infers_harness_in_definitions_and_flag_overrides() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let pack_src = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
+    std::fs::create_dir_all(pack_src.path().join("agents")).unwrap();
+    std::fs::write(
+        pack_src.path().join("rimz-packs.toml"),
+        "[[pack]]\nname = \"mypack\"\ndescription = \"Test pack\"\npath = \".\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pack_src.path().join("agents/pack_xenon.md"),
+        "---\ndescription: Pack xenon\nmodel: xenon\ntools: [Read]\n---\nPack xenon.\n",
+    )
+    .unwrap();
+    crate::packs::install(home.path(), pack_src.path()).unwrap();
+    std::fs::write(
+        home.path().join("agents/home_xenon.md"),
+        "---\ndescription: Home xenon\nmodel: xenon\ntools: [Read]\n---\nHome xenon.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/agents/proj_xenon.md"),
+        "---\ndescription: Project xenon\nmodel: xenon\ntools: [Read]\n---\nProject xenon.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("agents/claude_worker.md"),
+        "---\ndescription: Claude worker\nharness: claude\nmodel: opus\ntools: [Read]\n---\nClaude worker.\n",
+    )
+    .unwrap();
+
+    let config_toml = "[models.antigravity]\nxenon = { id = \"gemini-xenon\", effort = \"medium\", max-effort = \"high\" }\n";
+    let machine = crate::config::MachineConfig::parse_text(
+        &home.path().join("config.toml"),
+        config_toml,
+        home.path(),
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let effective =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    for profile in ["home_xenon", "proj_xenon", "pack_xenon"] {
+        let finalized = resolve::resolve_finalized_layout(
+            None,
+            &machine,
+            &effective,
+            crate::config::effective::ProfileScope::Agents,
+            Some(profile),
+            None,
+            &LaunchOverrides::default(),
+            None,
+            None,
+            None,
+            false,
+            None,
+            crate::harness::plan::EmbeddedAdmission::None,
+            jiff::Timestamp::now(),
+        )
+        .unwrap_or_else(|err| panic!("{profile}: {err}"));
+        let cell = finalized.resolved.layout.agent_cells().next().unwrap();
+        assert_eq!(cell.kind.as_str(), "antigravity", "{profile}");
+        assert_eq!(cell.launch.model.as_deref(), Some("xenon"), "{profile}");
+        assert_eq!(cell.launch.effort.as_deref(), Some("medium"), "{profile}");
+    }
+
+    let switched = resolve::resolve_finalized_layout(
+        None,
+        &machine,
+        &effective,
+        crate::config::effective::ProfileScope::Agents,
+        Some("claude_worker"),
+        None,
+        &LaunchOverrides {
+            preset: crate::agents::LaunchPreset {
+                model: Some("xenon".to_owned()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        None,
+        None,
+        None,
+        false,
+        None,
+        crate::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
+    )
+    .expect("--model xenon on claude profile switches to antigravity");
+    let cell = switched.resolved.layout.agent_cells().next().unwrap();
+    assert_eq!(cell.kind.as_str(), "antigravity");
+    assert_eq!(cell.launch.model.as_deref(), Some("xenon"));
+    assert_eq!(cell.launch.effort.as_deref(), Some("medium"));
+
+    let claude = crate::agents::find_runtime("claude").unwrap();
+    let antigravity = crate::agents::find_runtime("antigravity").unwrap();
+    assert!(!claude.runs_model("xenon", machine.models()));
+    assert!(antigravity.runs_model("xenon", machine.models()));
+    assert!(
+        crate::config::engine::HarnessRefusal::check_model(claude, "xenon", machine.models())
+            .is_err()
+    );
+    assert!(
+        crate::config::engine::HarnessRefusal::check_model(antigravity, "xenon", machine.models())
+            .is_ok()
+    );
 }

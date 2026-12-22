@@ -717,6 +717,7 @@ const DEFINITIONS: crate::agents::definition::DefinitionSpec =
         foreign_prefixes: &[],
         tools: crate::agents::definition::DefinitionTools::Required(render_definition_tools),
         prompt_appends: false,
+        dynamic_aliases: true,
     };
 
 fn host_skill_key(

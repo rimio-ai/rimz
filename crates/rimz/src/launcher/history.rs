@@ -324,7 +324,7 @@ fn resolve_cell(
             passthrough: &[],
             budget: None,
             max_turns: None,
-            machine_config: Some(machine_config),
+            models: machine_config.models(),
         },
     )
     .ok()?;

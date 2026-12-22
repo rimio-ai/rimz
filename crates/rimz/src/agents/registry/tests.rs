@@ -1276,9 +1276,10 @@ fn runtime_runs_model_matches_provider_and_keeps_model_rules() {
         ("antigravity", "opus[1m]", false),
         ("antigravity", "claude-sonnet-4-6[1m]", true),
     ];
+    let models = crate::config::models::ModelsConfig::default();
     let actual: Vec<_> = cases
         .iter()
-        .map(|&(harness, model, _)| rt(harness).runs_model(model))
+        .map(|&(harness, model, _)| rt(harness).runs_model(model, &models))
         .collect();
     let expected: Vec<_> = cases.iter().map(|&(_, _, want)| want).collect();
     assert_eq!(actual, expected);
@@ -1309,9 +1310,10 @@ fn runtime_runs_tier_model_skips_unowned_on_single_provider_harnesses() {
         ("pi", "opus[1m]", true),
         ("antigravity", "opus[1m]", false),
     ];
+    let models = crate::config::models::ModelsConfig::default();
     let actual: Vec<_> = cases
         .iter()
-        .map(|&(harness, model, _)| (harness, model, rt(harness).runs_tier_model(model)))
+        .map(|&(harness, model, _)| (harness, model, rt(harness).runs_tier_model(model, &models)))
         .collect();
     let expected: Vec<_> = cases.to_vec();
     assert_eq!(actual, expected);

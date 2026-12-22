@@ -166,7 +166,7 @@ fn non_item_config_sections_create_no_items() {
         "[agents.worktree.hooks]\ncreated = 'exit 1'\nremoved = 'exit 2'\n",
         "[[hooks]]\nevent = 'PreToolUse'\ncommand = 'rimz hooks claude'\n",
         "hooks = 5\n[env]\nFOO = 'bar'\n",
-        "[tiers]\nsenior = ['claude']\n[models.codex]\nsol = 'gpt-6.1-sol'\n",
+        "[tiers]\nsenior = ['claude']\n[models.codex]\nsol = { id = 'gpt-6.1-sol' }\n",
         "[[layout.initial_panes]]\nname = 'shell'\ncommand = '$SHELL'\n",
         "[lsp]\nreserve-percent = 'bad'\n",
         "[[agents]]\nname = 'claude'\n",

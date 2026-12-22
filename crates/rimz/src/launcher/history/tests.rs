@@ -82,7 +82,7 @@ impl Env {
                 passthrough: &overrides.passthrough,
                 budget: None,
                 max_turns: None,
-                machine_config: Some(&self.machine),
+                models: self.machine.models(),
             },
         )
         .unwrap();
