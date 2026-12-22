@@ -1,0 +1,107 @@
+{
+  "adapter": "antigravity",
+  "version": "1.5.29",
+  "scenario": "billing_mode",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/antigravity-reference.md (#authentication, #exit-timeout-and-read-only-commands, #quota-and-credits); Antigravity CLI 1.5.29 Linux x64 release binary (https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.29, commit 1a052aa107927b6eb1c1c90980c0e1b2686f930d, antigravity sha256 1cb441ddb6f4dd38e8c3a1e1bf1e11b9509da7a2deac5d1e9bba9de27111a608: printmode.ExitCode exit 2 and store.(*Store).UnsupportedReason plus types.init API-key refusal text on agy -p /usage --output-format json for metered false, followed by codeassistclient.StoredToken and printmode.UsageReport exit 0 SUCCESS envelope for metered true) with captured 1.5.29 PreInvocation shape.",
+  "clock_epoch": "2026-12-11T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "a5d007f7a1a16ab3",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000402/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:00Z",
+            "content": "C"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "conversationId": "00000000-0000-4000-8000-000000000402",
+          "initialNumSteps": 1,
+          "invocationNum": 0,
+          "lastUserInput": "C",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000402/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "subprocess",
+          "program": "agy",
+          "args": [
+            "-p",
+            "/usage",
+            "--output-format",
+            "json"
+          ],
+          "exit_code": 2,
+          "stdout": "{\"status\":\"ERROR\",\"error\":\"/usage failed: not available with a Gemini API key\"}",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 1000,
+      "account_metered": false
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "file",
+        "path": "antigravity-oauth-token",
+        "content": "{\"id_token_email\":\"agy-sample-user\"}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2500,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "subprocess",
+          "program": "agy",
+          "args": [
+            "-p",
+            "/usage",
+            "--output-format",
+            "json"
+          ],
+          "exit_code": 0,
+          "stdout": "{\"status\":\"SUCCESS\",\"command\":{\"name\":\"usage\"}}",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 10000,
+      "account_metered": true
+    }
+  ]
+}

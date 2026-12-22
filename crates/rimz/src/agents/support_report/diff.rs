@@ -431,7 +431,11 @@ fn support_diff_antigravity_1_5_25_to_1_5_29_reports_gains_and_no_loss() {
         "{rendered}"
     );
     assert!(
-        lines.contains(&"  account        0/14 -> 0/14"),
+        lines.contains(&"  account        0/14 -> 7/14 (+7)"),
+        "{rendered}"
+    );
+    assert!(
+        lines.contains(&"  launch         12/20 -> 12/20"),
         "{rendered}"
     );
     for area in Area::ALL {

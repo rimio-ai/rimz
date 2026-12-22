@@ -386,19 +386,6 @@ steps = [
 ]
 
 [[scenarios]]
-slug = "signed_out"
-requires_credentials = false
-mode = "probe"
-install_hooks = false
-citation_anchors = ["#authentication", "#quota-and-credits"]
-citation_note = "tokenless agy -p /usage --output-format json probe with synthetic SSH_CONNECTION (no logout)"
-steps = [
-  { action = "subprocess_probe", program = "{{provider_bin}}", args = ["-p", "/usage", "--output-format", "json"], timeout_secs = 25 },
-]
-[scenarios.extra_env]
-SSH_CONNECTION = "127.0.0.1 1 127.0.0.1 2"
-
-[[scenarios]]
 slug = "ask_answered"
 citation_note = "gemini-4-hydrogen, accept-edits; approve run_command uname -s with 1"
 replace_default_args = true
@@ -665,6 +652,10 @@ slug = "billing_mode"
 reason = "requires distinct real subscription and API-key logins"
 
 [[skip]]
+slug = "signed_out"
+reason = "credential-free probe emits no session or native auth file; logout is forbidden on real accounts"
+
+[[skip]]
 slug = "other_rate_window"
 reason = "real Google account usage probes excluded from unattended capture"
 
@@ -682,7 +673,7 @@ reason = "Antigravity exposes no durationless gateway spend limit"
 
 [[skip]]
 slug = "lapsed_subscription"
-reason = "requires an active account with a lapsed subscription"
+reason = "Antigravity 1.5.29 exposes no lapsed or expired plan field in /usage, /credits, statusline, or token structs"
 
 [[skip]]
 slug = "credential_switch"
