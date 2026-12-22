@@ -761,9 +761,9 @@ fn build_assigned_checkpoint(
     if assignment.fallback || !cp.has_assertion() {
         if let Some(status) = projected.status {
             cp.status = Some(status);
-        } else if scenario == "untrusted_folder" {
+        } else if scenario == "untrusted_folder" && is_valid_folder_trust(&projected.folder_trust) {
             cp.folder_trust = Some(projected.folder_trust.clone());
-        } else if scenario == "untrusted_hooks" {
+        } else if scenario == "untrusted_hooks" && is_valid_hook_trust(&projected.hook_trust) {
             cp.hook_trust = Some(projected.hook_trust.clone());
         } else {
             cp.card_present = Some(projected.card_present);
@@ -1634,6 +1634,62 @@ mod tests {
         assert!(
             synthesized.iter().all(|body| recorded.contains(body)),
             "{synthesized:?}"
+        );
+    }
+
+    #[test]
+    fn a_trust_fallback_pins_only_a_trust_projection_worth_reading() {
+        use crate::agents::samples::{CheckpointFolderTrust, CheckpointHookTrust};
+        let mut raw = sample_turn_ends_without_checkpoints();
+        raw["steps"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({ "kind": "checkpoint", "card_present": false }));
+        let trace = trace_sample(&parse_sample(&raw.to_string()).unwrap()).unwrap();
+        let base = trace.checkpoints[0].projected.clone();
+        assert_eq!(base.status, None);
+        let slot = ProbeSlot {
+            after_input: 0,
+            offset_ms: None,
+        };
+        let assignment = SlotAssignment {
+            fallback: true,
+            ..SlotAssignment::default()
+        };
+        let folder = |answer_location: &str| CheckpointFolderTrust::Undecided {
+            answer_location: answer_location.to_owned(),
+        };
+        let hooks = |fix: &str| CheckpointHookTrust::HooksUntrusted {
+            hooks: "Stop".to_owned(),
+            fix: fix.to_owned(),
+            choice: None,
+        };
+        let pinned = |folder_trust, hook_trust, scenario| {
+            let projected = CheckpointProjected {
+                folder_trust,
+                hook_trust,
+                ..base.clone()
+            };
+            let checkpoint = build_assigned_checkpoint(&projected, slot, &assignment, scenario);
+            (
+                checkpoint.folder_trust,
+                checkpoint.hook_trust,
+                checkpoint.card_present,
+            )
+        };
+        assert_eq!(
+            [
+                pinned(folder("the pane"), hooks("run /hooks"), "untrusted_folder"),
+                pinned(folder(" "), hooks("run /hooks"), "untrusted_folder"),
+                pinned(folder("the pane"), hooks("run /hooks"), "untrusted_hooks"),
+                pinned(folder("the pane"), hooks(" "), "untrusted_hooks"),
+            ],
+            [
+                (Some(folder("the pane")), None, None),
+                (None, None, Some(false)),
+                (None, Some(hooks("run /hooks")), None),
+                (None, None, Some(false)),
+            ]
         );
     }
 
