@@ -62,11 +62,14 @@ impl<T: Copy> Overrides<T> {
 }
 
 fn matches_model_suffix(part: &str, base: &str) -> bool {
-    let Some(index) = part.rfind(base) else {
-        return false;
-    };
-    let suffix = &part[index..];
-    suffix == base || suffix.as_bytes().get(base.len()) == Some(&b'-')
+    part.match_indices(base).any(|(index, _)| {
+        let mut rest = part[index + base.len()..].split('-');
+        let ends = rest.next() == Some("");
+        let bumps_version = rest.next().is_some_and(|next| {
+            matches!(next.len(), 1 | 2) && next.bytes().all(|byte| byte.is_ascii_digit())
+        });
+        ends && !bumps_version
+    })
 }
 
 #[cfg(test)]
@@ -87,6 +90,14 @@ mod tests {
     fn cache_ratios_cover_the_families_upstream_leaves_silent() {
         assert_eq!(cache_ratios_for("gpt-5").cache_write, Some(1.0));
         assert_eq!(cache_ratios_for("gpt-5.4-mini").cache_write, Some(1.0));
+        assert_eq!(cache_ratios_for("gpt-5-2025-08-07").cache_write, Some(1.0));
+        assert_eq!(
+            cache_ratios_for("gpt-5.4-mini-2026-03-17").cache_write,
+            Some(1.0)
+        );
+        for later in ["gpt-5.6", "gpt-5.6-sol", "openai/gpt-5.10"] {
+            assert_eq!(cache_ratios_for(later).cache_write, None, "{later}");
+        }
         assert_eq!(cache_ratios_for("gpt-5").cache_read, None);
         assert_eq!(cache_ratios_for("qwen3-coder-plus").cache_read, Some(0.2));
         assert_eq!(cache_ratios_for("qwen3-coder-flash").cache_read, Some(0.2));
