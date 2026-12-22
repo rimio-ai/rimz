@@ -64,9 +64,8 @@ struct Inner {
     focus_edges: Mutex<focus_trace::Edges>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct Limiter {
-    window: Duration,
     entries: HashMap<String, LimiterEntry>,
     kind_windows: HashMap<String, KindWindow>,
 }
@@ -85,18 +84,10 @@ struct KindWindow {
 }
 
 impl Limiter {
-    fn new(window: Duration) -> Self {
-        Self {
-            window,
-            entries: HashMap::new(),
-            kind_windows: HashMap::new(),
-        }
-    }
-
     /// Returns `Some(suppressed_since_last)` when `key` may emit now; `None`
     /// when the emission is suppressed.
     fn allow(&mut self, key: &str, kind: &str, at_ms: u64) -> Option<u32> {
-        let window_ms = self.window.as_millis() as u64;
+        let window_ms = DIAG_RATE_LIMIT_WINDOW.as_millis() as u64;
         self.gc(at_ms, window_ms, key);
         let suppressed = {
             let entry = self.entries.entry(key.to_owned()).or_default();
@@ -117,7 +108,7 @@ impl Limiter {
     }
 
     fn allow_kind_only(&mut self, kind: &str, at_ms: u64) -> Option<u32> {
-        let window_ms = self.window.as_millis() as u64;
+        let window_ms = DIAG_RATE_LIMIT_WINDOW.as_millis() as u64;
         self.gc(at_ms, window_ms, "");
         self.allow_kind_emit(kind, at_ms, window_ms)
     }
@@ -217,7 +208,7 @@ impl DiagSink {
                 workspace_id,
                 session_name: session_name.into(),
                 instance_id,
-                limiter: Arc::new(Mutex::new(Limiter::new(DIAG_RATE_LIMIT_WINDOW))),
+                limiter: Arc::new(Mutex::new(Limiter::default())),
                 focus_edges: Mutex::new(focus_trace::Edges::default()),
             })),
         }
