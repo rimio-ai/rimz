@@ -7,7 +7,9 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use super::deadline::{interrupt_evidence, interrupt_expired, kill_due, stop_due_by_pane};
+use super::deadline::{
+    interrupt_evidence, interrupt_expired, kill_due, stop_due_by_pane, turn_start_evidence,
+};
 use crate::agents::{AgentState, AgentStatus};
 use crate::ids::{RunId, WorkspaceId};
 use crate::store::run::{RunListing, RunRecord};
@@ -21,6 +23,8 @@ pub struct RunTimeoutRequest {
     /// run's child card, for the helper to open the run's interrupt hold at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_started_at: Option<Timestamp>,
 }
 
 /// Detect overdue non-terminal runs, expired interrupt holds and unrecorded
@@ -59,14 +63,17 @@ fn due_request(
     now: Timestamp,
 ) -> Option<RunTimeoutRequest> {
     let interrupted_at = interrupt_evidence(record, agents);
+    let turn_started_at = turn_start_evidence(record, agents);
     (kill_due(record, now)
         || interrupt_expired(record, now)
         || interrupted_at.is_some()
+        || turn_started_at.is_some()
         || (stop_due_by_pane(record, now) && !child_awaits_input(record, agents, now)))
     .then(|| RunTimeoutRequest {
         workspace_id: workspace_id.clone(),
         run_id: record.run_id.clone(),
         interrupted_at,
+        turn_started_at,
     })
 }
 
@@ -202,5 +209,84 @@ mod tests {
         );
         child.status = crate::agents::AgentStatus::Running;
         assert!(due_request(&workspace, &run, &[child], now).is_some());
+    }
+
+    #[test]
+    fn recorded_main_request_closes_hold_blocks_older_marker_and_ignores_pings() {
+        let workspace = record().workspace_id;
+        let now = Timestamp::now();
+        let mut run = record();
+        run.kind = AgentKind::new_unchecked("claude");
+        run.subagent = true;
+        run.status = RunStatus::Running;
+        run.agent_id = Some("child".into());
+        run.interrupted_at = Some(now - Duration::from_secs(10));
+
+        let mut child = AgentState::stub("claude", "child", crate::agents::AgentStatus::Running);
+        child.last_activity = now - Duration::from_secs(20);
+        let mut context = crate::agents::AgentContext::new("claude", now);
+        context.settle = Some(crate::agents::context::TurnSettle {
+            at: now - Duration::from_secs(10),
+            outcome: crate::agents::context::TurnSettleOutcome::Interrupted,
+        });
+        context.recorded_request_at = Some(now - Duration::from_secs(5));
+        child.context = Some(context);
+
+        let request = due_request(&workspace, &run, std::slice::from_ref(&child), now)
+            .expect("newer main request closes the hold");
+        assert_eq!(request.turn_started_at, Some(now - Duration::from_secs(5)));
+        assert_eq!(request.interrupted_at, None);
+
+        let mut after_tool = child.clone();
+        after_tool.last_activity = now - Duration::from_secs(2);
+        after_tool.last_tool_at = Some(now - Duration::from_secs(2));
+        let request = due_request(&workspace, &run, std::slice::from_ref(&after_tool), now)
+            .expect("first tool event does not prevent closing the open hold");
+        assert_eq!(request.turn_started_at, Some(now - Duration::from_secs(5)));
+
+        let mut no_hold = run.clone();
+        no_hold.interrupted_at = None;
+        assert_eq!(
+            due_request(&workspace, &no_hold, std::slice::from_ref(&child), now),
+            None,
+            "a marker older than the newest main request opens no hold"
+        );
+
+        let mut open_ping = child.clone();
+        open_ping.ping_turn = true;
+        open_ping.ping_opened_at = Some(now - Duration::from_secs(6));
+        assert_eq!(
+            due_request(&workspace, &run, std::slice::from_ref(&open_ping), now),
+            None,
+            "an open ping's request closes nothing"
+        );
+        let mut closed_ping = child.clone();
+        closed_ping.ping_opened_at = Some(now - Duration::from_secs(6));
+        closed_ping.pinged_at = Some(now - Duration::from_secs(4));
+        assert_eq!(
+            due_request(&workspace, &run, std::slice::from_ref(&closed_ping), now),
+            None,
+            "a closed ping's request closes nothing"
+        );
+
+        let mut after_close = no_hold.clone();
+        after_close.turn_opened_at = Some(now - Duration::from_secs(5));
+        let mut second_esc = child.clone();
+        second_esc.context.as_mut().unwrap().settle = Some(crate::agents::context::TurnSettle {
+            at: now - Duration::from_secs(2),
+            outcome: crate::agents::context::TurnSettleOutcome::Interrupted,
+        });
+        let request = due_request(&workspace, &after_close, &[second_esc], now)
+            .expect("a second Esc after the lost prompt opens a new hold");
+        assert_eq!(request.interrupted_at, Some(now - Duration::from_secs(2)));
+        assert_eq!(request.turn_started_at, None);
+
+        let mut expired_with_stop = run.clone();
+        expired_with_stop.interrupted_at = Some(now - Duration::from_secs(70));
+        expired_with_stop.deadline_at = Some(now - Duration::from_secs(15));
+        expired_with_stop.grace = Some(Duration::from_secs(180));
+        let request = due_request(&workspace, &expired_with_stop, &[child], now)
+            .expect("stop rung pass still carries the newer turn start");
+        assert_eq!(request.turn_started_at, Some(now - Duration::from_secs(5)));
     }
 }

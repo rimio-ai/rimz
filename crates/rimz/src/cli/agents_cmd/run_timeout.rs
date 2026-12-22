@@ -16,9 +16,14 @@ pub fn run_timeout(request: RunTimeoutRequest, globals: &super::GlobalFlags) -> 
     let initial = rimz::harness::run::load(&paths, &request.run_id).context("loading timed run")?;
     let mux_hint = initial.pane_id.as_ref().map(|pane| pane.mux());
     let ctx = Ctx::for_workspace(request.workspace_id, mux_hint)?;
+    let initial = match request.turn_started_at {
+        Some(at) => rimz::harness::run::record_turn_start(ctx.store.paths(), &request.run_id, at)?,
+        None => initial,
+    };
     let now = Timestamp::now();
-    // One decision per pass: the kill, then an expired interrupt hold, then a
-    // marker to open one, then the stop rung.
+    // Stamp any newer recorded turn start first so it closes an older hold,
+    // then one decision per pass: the kill, then an expired interrupt hold,
+    // then a marker to open one, then the stop rung.
     if !kill_due(&initial, now) {
         if interrupt_expired(&initial, now) {
             let harvest = harvest_last_message(&initial);

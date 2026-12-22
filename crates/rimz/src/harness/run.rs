@@ -1150,6 +1150,19 @@ pub fn hold_interrupted_turn(paths: &StatePaths, run_id: &RunId, at: Timestamp) 
     .map(|(_, held)| held)
 }
 
+pub fn record_turn_start(paths: &StatePaths, run_id: &RunId, at: Timestamp) -> Result<RunRecord> {
+    update_record(paths, run_id, |record, _| {
+        if record.status != RunStatus::Running
+            || !super::deadline::holds_interrupts(record)
+            || !stamp_turn_start(record, at)
+        {
+            return Ok(RecordMutation::Keep(()));
+        }
+        Ok(RecordMutation::Write(()))
+    })
+    .map(|(record, ())| record)
+}
+
 /// Settle a held run canceled once its interrupt window passed with no new
 /// turn, with its spend in the terminal write, and wake its waiter. The
 /// window and the kill are judged at the locked write, so a run whose kill

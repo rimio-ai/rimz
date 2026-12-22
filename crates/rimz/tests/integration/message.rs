@@ -1369,6 +1369,7 @@ fn deadline_stop_trace(kind: &str, waiting: bool) -> (Env, Vec<String>) {
         workspace_id: env.workspace_id.clone(),
         run_id: record.run_id.clone(),
         interrupted_at: None,
+        turn_started_at: None,
     };
     let trace = env.project_root.join("deadline-stop-trace.log");
     let output = traced_rimz(&env, &trace)
@@ -1469,6 +1470,7 @@ fn a_parked_deadline_stop_is_withdrawn_when_its_run_ends() {
                 workspace_id: env.workspace_id.clone(),
                 run_id: record.run_id.clone(),
                 interrupted_at: None,
+                turn_started_at: None,
             },
         ))
         .output()
@@ -6563,6 +6565,7 @@ fn a_run_stop_ends_its_agent_in_whatever_pane_hosts_it() {
                     workspace_id: env.workspace_id.clone(),
                     run_id: run.run_id.clone(),
                     interrupted_at: None,
+                    turn_started_at: None,
                 };
                 command
                     .current_dir(&env.project_root)
