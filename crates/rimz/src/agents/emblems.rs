@@ -170,7 +170,8 @@ fn emblem_from(art: &str) -> Vec<String> {
 }
 
 pub(crate) fn emblem_for(kind: &str) -> Emblem {
-    if let Some(art) = super::spec_by_kind(kind).and_then(|definition| definition.brand.emblem) {
+    let spec = super::spec_by_kind(kind);
+    if let Some(art) = spec.and_then(|spec| spec.brand.emblem) {
         return Emblem {
             lines: emblem_from(art),
             tints: Vec::new(),
@@ -178,12 +179,13 @@ pub(crate) fn emblem_for(kind: &str) -> Emblem {
     }
     catalog()
         .curated
-        .get(kind)
+        .get(spec.map_or(kind, |spec| spec.kind))
         .cloned()
         .unwrap_or_else(|| catalog().fallback[0].clone())
 }
 
 pub(crate) fn shipped_logo(kind: &str) -> Option<&'static str> {
+    let kind = super::spec_by_kind(kind).map_or(kind, |spec| spec.kind);
     SHIPPED_LOGOS
         .iter()
         .find_map(|(shipped, svg)| (*shipped == kind).then_some(*svg))
@@ -295,6 +297,14 @@ mod tests {
     #[test]
     fn plain_catalog_emblems_are_untinted() {
         assert!(emblem_for("claude").tints.is_empty());
+    }
+
+    #[test]
+    fn an_alias_resolves_to_its_kinds_art_and_logo() {
+        for (alias, kind) in [("agy", "antigravity"), ("mcode", "minimax")] {
+            assert_eq!(emblem_for(alias), emblem_for(kind), "{alias}");
+            assert_eq!(shipped_logo(alias), shipped_logo(kind), "{alias}");
+        }
     }
 
     #[test]
