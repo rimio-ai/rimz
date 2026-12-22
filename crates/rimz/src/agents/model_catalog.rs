@@ -710,8 +710,8 @@ fn effort_for_model(
     }
 
     let default = match pinned {
-        Some(target) => super::pinned_definition_defaults(kind, name, target).effort,
-        None => super::definition_defaults(kind, Some(name)).effort,
+        Some(target) => super::pinned_default_effort(kind, name, target),
+        None => super::default_effort(kind, Some(name)),
     }
     .map(str::to_owned);
 

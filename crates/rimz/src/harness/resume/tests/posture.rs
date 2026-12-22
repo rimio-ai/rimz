@@ -1844,7 +1844,7 @@ fn fallen_back_resume_uses_stamped_family_render_and_model_defaults() {
             Some(stamp.model.as_str())
         );
         assert_eq!(request.identity.params.tier, Some(stamp));
-        let expected = effort.or(crate::agents::definition_defaults("codex", Some("astra")).effort);
+        let expected = effort.or(crate::agents::default_effort("codex", Some("astra")));
         assert_eq!(request.identity.params.effort.as_deref(), expected);
         assert!(
             matches!(request.action, crate::harness::launch::ExecAction::Resume { extra_args, .. } if codex_render(&extra_args))
