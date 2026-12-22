@@ -5,8 +5,8 @@ use std::sync::LazyLock;
 use serde_json::{Map, Value};
 
 use super::StatusLineChange;
+use super::managed_source::RIMZ_MANAGED_MARKER;
 
-const RIMZ_MANAGED_KEY: &str = "_rimz_managed";
 const RIMZ_WRAPPED_KEY: &str = "_rimz_wrapped";
 
 #[derive(Clone, Copy)]
@@ -81,10 +81,10 @@ pub(super) fn upsert(root: &mut Map<String, Value>, spec: &ManagedStatusLineSpec
         None => None,
     };
     let mut entry = Map::new();
-    if let Some(Value::Object(source)) = existing.as_ref().or(original.as_ref()) {
+    if let Some(Value::Object(source)) = &existing {
         for (name, value) in source {
             if name != "command"
-                && name != RIMZ_MANAGED_KEY
+                && name != RIMZ_MANAGED_MARKER
                 && name != RIMZ_WRAPPED_KEY
                 && retains_rendering_option(spec.rendering_options, name)
             {
@@ -94,7 +94,7 @@ pub(super) fn upsert(root: &mut Map<String, Value>, spec: &ManagedStatusLineSpec
     }
     entry.insert("type".to_owned(), Value::String("command".to_owned()));
     entry.insert("command".to_owned(), Value::String(spec.command.to_owned()));
-    entry.insert(RIMZ_MANAGED_KEY.to_owned(), Value::Bool(true));
+    entry.insert(RIMZ_MANAGED_MARKER.to_owned(), Value::Bool(true));
     if let Some(original) = original {
         entry.insert(RIMZ_WRAPPED_KEY.to_owned(), original);
     }
@@ -252,9 +252,9 @@ fn retains_rendering_option(policy: RenderingOptions, key: &str) -> bool {
     }
 }
 
-fn object_is_managed(object: &Map<String, Value>) -> bool {
+pub(super) fn object_is_managed(object: &Map<String, Value>) -> bool {
     object
-        .get(RIMZ_MANAGED_KEY)
+        .get(RIMZ_MANAGED_MARKER)
         .and_then(Value::as_bool)
         .unwrap_or(false)
 }

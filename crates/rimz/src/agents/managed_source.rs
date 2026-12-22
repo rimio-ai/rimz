@@ -240,7 +240,7 @@ impl ManagedSource {
     /// the user's own source and refuses.
     pub fn install_into(&self, path: &Path) -> Result<HookInstallReport> {
         let source = match &self.backend {
-            ManagedSourceBackend::JsonHooks(spec) => return spec.install_into(path),
+            ManagedSourceBackend::JsonHooks(spec) => return spec.install_into(path, &[]),
             ManagedSourceBackend::WholeFile { source, .. } => source,
         };
         let original = read_optional_file(self.agent, path)?;
@@ -259,7 +259,7 @@ impl ManagedSource {
 
     pub fn preview_at(&self, path: &Path) -> Result<HookInstallPreview> {
         let source = match &self.backend {
-            ManagedSourceBackend::JsonHooks(spec) => return spec.preview_at(path),
+            ManagedSourceBackend::JsonHooks(spec) => return spec.preview_at(path, &[]),
             ManagedSourceBackend::WholeFile { source, .. } => source,
         };
         let original = read_optional_file(self.agent, path)?;
@@ -282,7 +282,7 @@ impl ManagedSource {
 
     pub fn uninstall_from(&self, path: &Path) -> Result<HookUninstallReport> {
         if let ManagedSourceBackend::JsonHooks(spec) = &self.backend {
-            return spec.uninstall_from(path);
+            return spec.uninstall_from(path, &[]);
         }
         let original = read_optional_file(self.agent, path)?;
         let existed = original.is_some();
@@ -321,7 +321,7 @@ impl ManagedSource {
     pub fn managed_artifacts_at(&self, path: &Path) -> bool {
         match &self.backend {
             ManagedSourceBackend::WholeFile { .. } => self.installed_at(path),
-            ManagedSourceBackend::JsonHooks(spec) => spec.managed_artifacts_at(path),
+            ManagedSourceBackend::JsonHooks(spec) => spec.managed_artifacts_at(path, &[]),
         }
     }
 
@@ -331,7 +331,7 @@ impl ManagedSource {
         let outdated = match &self.backend {
             ManagedSourceBackend::WholeFile { source, .. } => std::fs::read_to_string(path)
                 .is_ok_and(|content| file_is_rimz_managed(&content) && content != *source),
-            ManagedSourceBackend::JsonHooks(spec) => spec.outdated_at(path),
+            ManagedSourceBackend::JsonHooks(spec) => spec.outdated_at(path, &[]),
         };
         if outdated {
             vec![path.to_path_buf()]

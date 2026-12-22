@@ -16,7 +16,7 @@ static SPEC: ManagedJsonHookSpec = ManagedJsonHookSpec {
     legacy_command_marker: RIMZ_HOOK_MARKER,
     timeout: QWEN_HOOK_TIMEOUT_SECS,
     sync: SyncEncoding::HandlerAsync,
-    status_lines: &[&STATUS_LINE],
+    status_line: Some(&STATUS_LINE),
     retired_status_lines: &[],
 };
 

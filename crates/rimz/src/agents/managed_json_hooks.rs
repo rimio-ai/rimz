@@ -6,7 +6,8 @@ use serde_json::{Map, Value};
 
 use super::hook_types::HookEventSpec;
 use super::managed_env_list::ManagedEnvPath;
-use super::managed_statusline::{self, ManagedStatusLineSpec};
+use super::managed_source::RIMZ_MANAGED_MARKER;
+use super::managed_statusline::{self, ManagedStatusLineSpec, object_is_managed};
 use super::settings_json;
 use super::{
     AgentErr, HookInstallFilePreview, HookInstallFileReport, HookInstallPreview, HookInstallReport,
@@ -14,7 +15,6 @@ use super::{
 };
 
 const HOOKS_KEY: &str = "hooks";
-const RIMZ_MANAGED_KEY: &str = "_rimz_managed";
 const RIMZ_SYNC_KEY: &str = "_rimz_sync";
 
 #[derive(Clone, Copy)]
@@ -31,18 +31,12 @@ pub(super) struct ManagedJsonHookSpec {
     pub legacy_command_marker: &'static str,
     pub timeout: u64,
     pub sync: SyncEncoding,
-    pub status_lines: &'static [&'static ManagedStatusLineSpec],
+    pub status_line: Option<&'static ManagedStatusLineSpec>,
     pub retired_status_lines: &'static [&'static ManagedStatusLineSpec],
 }
 
 impl ManagedJsonHookSpec {
-    pub(super) fn install_into(&self, path: &Path) -> Result<HookInstallReport> {
-        self.install_into_with(path, &[])
-    }
-
-    /// [`Self::install_into`], also listing each wanted entry of `env_paths` in
-    /// the settings `env` block and removing each unwanted one.
-    pub(super) fn install_into_with(
+    pub(super) fn install_into(
         &self,
         path: &Path,
         env_paths: &[ManagedEnvPath<'_>],
@@ -61,11 +55,7 @@ impl ManagedJsonHookSpec {
         })
     }
 
-    pub(super) fn preview_at(&self, path: &Path) -> Result<HookInstallPreview> {
-        self.preview_at_with(path, &[])
-    }
-
-    pub(super) fn preview_at_with(
+    pub(super) fn preview_at(
         &self,
         path: &Path,
         env_paths: &[ManagedEnvPath<'_>],
@@ -77,8 +67,7 @@ impl ManagedJsonHookSpec {
             None => Map::new(),
         };
         let status_line_change = self
-            .status_lines
-            .first()
+            .status_line
             .and_then(|spec| managed_statusline::classify(&existing, spec));
         let (candidate, planned_events) = self.candidate_from(existing, env_paths)?;
         Ok(HookInstallPreview {
@@ -95,13 +84,7 @@ impl ManagedJsonHookSpec {
         })
     }
 
-    pub(super) fn uninstall_from(&self, path: &Path) -> Result<HookUninstallReport> {
-        self.uninstall_from_with(path, &[])
-    }
-
-    /// [`Self::uninstall_from`], also removing each of `env_paths` from the
-    /// settings `env` block.
-    pub(super) fn uninstall_from_with(
+    pub(super) fn uninstall_from(
         &self,
         path: &Path,
         env_paths: &[ManagedEnvPath<'_>],
@@ -119,7 +102,7 @@ impl ManagedJsonHookSpec {
         }
         let mut root = self.read_json(path)?;
         let removed_events = self.strip_owned(&mut root);
-        for spec in self.status_lines.iter().chain(self.retired_status_lines) {
+        for spec in self.status_line.iter().chain(self.retired_status_lines) {
             managed_statusline::strip(&mut root, spec);
         }
         for entry in env_paths {
@@ -155,16 +138,11 @@ impl ManagedJsonHookSpec {
                     })
                 })
         }) && self
-            .status_lines
-            .iter()
-            .all(|spec| managed_statusline::install_satisfied(&root, spec))
+            .status_line
+            .is_none_or(|spec| managed_statusline::install_satisfied(&root, spec))
     }
 
-    pub(super) fn managed_artifacts_at(&self, path: &Path) -> bool {
-        self.managed_artifacts_at_with(path, &[])
-    }
-
-    pub(super) fn managed_artifacts_at_with(
+    pub(super) fn managed_artifacts_at(
         &self,
         path: &Path,
         env_paths: &[ManagedEnvPath<'_>],
@@ -186,27 +164,21 @@ impl ManagedJsonHookSpec {
                 })
             })
             || self
-                .status_lines
+                .status_line
                 .iter()
                 .chain(self.retired_status_lines)
                 .any(|spec| managed_statusline::is_managed(&root, spec))
             || env_paths.iter().any(|entry| entry.is_listed(&root))
     }
 
-    pub(super) fn outdated_at(&self, path: &Path) -> bool {
-        self.outdated_at_with(path, &[])
-    }
-
-    /// [`Self::outdated_at`], where an owned install that lacks one of the
-    /// wanted `env_paths`, or still lists an unwanted one, is outdated too.
-    pub(super) fn outdated_at_with(&self, path: &Path, env_paths: &[ManagedEnvPath<'_>]) -> bool {
+    pub(super) fn outdated_at(&self, path: &Path, env_paths: &[ManagedEnvPath<'_>]) -> bool {
         let Ok(root) = self.read_json(path) else {
             return false;
         };
         let owned = self.owned_hooks(&root);
         let has_owned = !owned.is_empty()
             || self
-                .status_lines
+                .status_line
                 .iter()
                 .chain(self.retired_status_lines)
                 .any(|spec| managed_statusline::is_managed(&root, spec));
@@ -218,7 +190,7 @@ impl ManagedJsonHookSpec {
         };
         owned != self.owned_hooks(&candidate)
             || self
-                .status_lines
+                .status_line
                 .iter()
                 .chain(self.retired_status_lines)
                 .any(|spec| {
@@ -243,7 +215,7 @@ impl ManagedJsonHookSpec {
             })
     }
 
-    pub(super) fn read_json(&self, path: &Path) -> Result<Map<String, Value>> {
+    fn read_json(&self, path: &Path) -> Result<Map<String, Value>> {
         settings_json::read_json_object(self.agent, path)
     }
 
@@ -252,7 +224,7 @@ impl ManagedJsonHookSpec {
     }
 
     pub(super) fn wrapped_status_line_command(&self, path: &Path) -> Option<String> {
-        let spec = *self.status_lines.first()?;
+        let spec = self.status_line?;
         let root = self.read_json(path).ok()?;
         managed_statusline::wrapped_command(&root, spec)
     }
@@ -267,7 +239,7 @@ impl ManagedJsonHookSpec {
         for hook in self.catalog {
             self.upsert(&mut root, hook);
         }
-        for spec in self.status_lines {
+        if let Some(spec) = self.status_line {
             managed_statusline::upsert(&mut root, spec);
         }
         for spec in self.retired_status_lines {
@@ -307,7 +279,7 @@ impl ManagedJsonHookSpec {
                 continue;
             };
             for entry in entries {
-                let Some(entry) = entry.as_object().filter(|entry| is_marked(entry)) else {
+                let Some(entry) = entry.as_object().filter(|entry| object_is_managed(entry)) else {
                     continue;
                 };
                 let actual_matcher = entry.get("matcher").and_then(Value::as_str);
@@ -367,7 +339,7 @@ impl ManagedJsonHookSpec {
         if let Some(matcher) = hook.matcher {
             entry.insert("matcher".to_owned(), Value::String(matcher.to_owned()));
         }
-        entry.insert(RIMZ_MANAGED_KEY.to_owned(), Value::Bool(true));
+        entry.insert(RIMZ_MANAGED_MARKER.to_owned(), Value::Bool(true));
         if matches!(self.sync, SyncEncoding::EntryMarker) {
             entry.insert(RIMZ_SYNC_KEY.to_owned(), Value::Bool(hook.synchronous));
         }
@@ -403,7 +375,7 @@ impl ManagedJsonHookSpec {
             SyncEncoding::EntryMarker if hook.synchronous => {
                 match entry.get(RIMZ_SYNC_KEY).and_then(Value::as_bool) {
                     Some(value) => value,
-                    None => !is_marked(entry),
+                    None => !object_is_managed(entry),
                 }
             }
             SyncEncoding::HandlerAsync if hook.synchronous => handlers
@@ -450,7 +422,7 @@ impl ManagedJsonHookSpec {
     }
 
     fn entry_is_owned(&self, entry: &Map<String, Value>) -> bool {
-        if is_marked(entry) {
+        if object_is_managed(entry) {
             return true;
         }
         let Some(handlers) = entry.get(HOOKS_KEY).and_then(Value::as_array) else {
@@ -527,13 +499,6 @@ fn event_label(event: &str, matcher: Option<&str>) -> String {
         .map_or_else(|| event.to_owned(), |matcher| format!("{event}:{matcher}"))
 }
 
-fn is_marked(entry: &Map<String, Value>) -> bool {
-    entry
-        .get(RIMZ_MANAGED_KEY)
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -561,7 +526,7 @@ mod tests {
             legacy_command_marker: "rimz hooks feed --source test",
             timeout: 2,
             sync,
-            status_lines: &[],
+            status_line: None,
             retired_status_lines: &[],
         }
     }
@@ -572,7 +537,7 @@ mod tests {
         hooks: Option<Value>,
     ) -> Map<String, Value> {
         let mut entry = Map::new();
-        entry.insert(RIMZ_MANAGED_KEY.to_owned(), Value::Bool(true));
+        entry.insert(RIMZ_MANAGED_MARKER.to_owned(), Value::Bool(true));
         if matches!(sync, SyncEncoding::EntryMarker) {
             entry.insert(RIMZ_SYNC_KEY.to_owned(), Value::Bool(synchronous));
         }
