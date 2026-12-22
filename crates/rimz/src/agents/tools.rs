@@ -318,7 +318,8 @@ pub fn applied_tools(kind: &str, tools: &[String]) -> Option<Vec<String>> {
                 let base = entry
                     .split_once('(')
                     .map_or(entry.as_str(), |(base, _)| base);
-                !dropped.iter().any(|name| *name == base.trim())
+                let base = canonical_tool_name(base.trim());
+                !dropped.iter().any(|name| *name == base)
             })
             .cloned()
             .collect(),
