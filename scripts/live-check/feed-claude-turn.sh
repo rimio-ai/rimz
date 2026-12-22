@@ -11,9 +11,9 @@
 #   prompt     UserPromptSubmit
 #   meter      a statusline with a context reading (40,000 prompt tokens)
 #   window     a statusline with the window size and no reading
-#   compact=N  a finished compaction that leaves N tokens: PreCompact, PostCompact, then
-#              SessionStart with source "compact", over a transcript ending in a
-#              compact_boundary line
+#   compact=N  a finished compaction that leaves N tokens, in Claude's own order:
+#              PreCompact, SessionStart with source "compact", PostCompact, and a second
+#              later the transcript's compact_boundary line
 #   stop       Stop
 #
 # SESSION names the session (default: a new UUID). WINDOW is the context window size
@@ -63,16 +63,18 @@ for step in "$@"; do
             context_window:{context_window_size:$n,used_percentage:0},cost:{total_cost_usd:0.01}}' ;;
     compact=*)
         transcript="$root/tmp/compacted-$session.jsonl"
-        jq -nc --argjson post "${step#compact=}" '{type:"system",subtype:"compact_boundary",
-            compactMetadata:{trigger:"manual",preTokens:90000,postTokens:$post}}' > "$transcript"
-        for event in PreCompact PostCompact; do
+        [ -e "$transcript" ] || jq -nc '{type:"assistant",message:{model:"claude-sonnet-4-6",
+            usage:{input_tokens:10000,cache_read_input_tokens:80000,
+            cache_creation_input_tokens:0,output_tokens:100}}}' > "$transcript"
+        for event in PreCompact SessionStart PostCompact; do
             jq -nc --arg e "$event" --arg s "$session" --arg w "$cwd" --arg t "$transcript" \
-                '{hook_event_name:$e,session_id:$s,cwd:$w,transcript_path:$t,trigger:"manual"}' |
+                '{hook_event_name:$e,session_id:$s,cwd:$w,transcript_path:$t}
+                 + if $e == "SessionStart" then {source:"compact"} else {trigger:"manual"} end' |
                 as_agent hooks feed --source claude
         done
-        jq -nc --arg s "$session" --arg w "$cwd" --arg t "$transcript" \
-            '{hook_event_name:"SessionStart",session_id:$s,cwd:$w,transcript_path:$t,source:"compact"}' |
-            as_agent hooks feed --source claude ;;
+        sleep 1
+        jq -nc --argjson post "${step#compact=}" '{type:"system",subtype:"compact_boundary",
+            compactMetadata:{trigger:"manual",preTokens:90000,postTokens:$post}}' >> "$transcript" ;;
     stop)
         hook '{hook_event_name:"Stop",session_id:$s,cwd:$w,last_assistant_message:"done"}' ;;
     *)
