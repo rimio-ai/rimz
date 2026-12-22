@@ -205,7 +205,7 @@ Every handler receives these variables, set to the empty string when the value i
 
 ### Process
 
-`spawn_notify_handlers` runs each rendered command as `sh -c` with stdin, stdout, and stderr on `/dev/null`, hands the child to the global reaper (`child_process::spawn_detached_reaped`), and does not wait. The child gets the user's temp environment. On Linux, a spawner that runs inside a `rimz-agent-*.scope` cgroup starts the handler in its own helper scope, so the handler outlives the agent's teardown. A render or spawn failure logs at debug and skips that handler. Handlers inherit no hook stdout, so they can never write into a hook's decision channel.
+`spawn_notify_handlers` runs each rendered command as `sh -c` with stdin, stdout, and stderr on `/dev/null`, hands the child to the global reaper (`child_process::spawn_detached_reaped`), and does not wait. The child gets the user's temp environment. A render or spawn failure logs at debug and skips that handler. Handlers inherit no hook stdout, so they can never write into a hook's decision channel.
 
 ### Trust
 

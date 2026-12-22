@@ -34,7 +34,7 @@ The harness spawns the fleet, addresses it, drives it, and reclaims what it leav
 | [loops.md](./harness/loops.md) | Loop scheduling: the task and where it lives, triggers and schedule shapes, host firing, the compiled graph, remembered checkouts and launch memory, run history, signals, watched commands, waits, host recovery, and the assist log. |
 | [workflow.md](./harness/workflow.md) | Workflows: definitions and the failure causes (with a checklist for adding one), the rules and why they hold, run control, the storage boundary, the advance loop, agent attempts and admission, judges, wakes and the tick, loop tasks, attention, and accounting. |
 | [budget.md](./harness/budget.md) | Dollar caps: the scopes, where each cap and each spend figure comes from, the ledgers on disk, the verdict, the human waiver, the park, the fail-fast gate, and the CLI that edits the ledgers. |
-| [hibernate.md](./harness/hibernate.md) | Agent hibernation: admission and doctor checks, provider and helper scopes, selection and the hold order, the freeze and deepen transactions, what a frozen row shows, the wake paths, start reconciliation, and wake diagnostics. |
+| [hibernate.md](./harness/hibernate.md) | Agent hibernation: configuration and preflight, selection and the hold order, batch execution and verdicts, what a hibernated row shows, the unload lifecycle, the wake paths, start reconciliation and one-time legacy release, and wake diagnostics. |
 | [messaging.md](./harness/messaging.md) | Message delivery: the record and its status lifecycle, sending, the delivery pipeline, the pane write, compaction commands, the prompt-cache keepalive, the shared turn reader, scheduling, sender notices, storage and audit, the inbox verbs, channels, and the timing knobs. |
 | [transcript.md](./harness/transcript.md) | The durable conversation log: entry kinds and origins, hook writers, causality, the `rimz transcript` projection, and the ask records behind `rimz asks` and `rimz answer`. |
 | [worktrees.md](./harness/worktrees.md) | RimZ-owned Git worktrees: the ownership marker, creation and seeding, lifecycle hooks and signals, dirty and landed status, landing on the comparison branch, removal, and every caller that triggers it. |
@@ -107,7 +107,6 @@ Thirteen trees under `crates/rimz/src/` carry their own `AGENTS.md` contract, wh
 | `packs/` | No internals page. Sources, the manifest, and the installation record are in the [packs reference](../reference/cli/packs.md), and the record's durability in [store.md § Write classes](./store.md#write-classes) |
 | `pixel_wire.rs` | [pets.md § Pixel tier](./sidebar/pets.md#pixel-tier) |
 | `proc/` | [processes.md](./processes.md) |
-| `proc/cgroup.rs`, `proc/cgroup/` | [hibernate.md § Scopes](./harness/hibernate.md#scopes) |
 | [`remote/`](../../crates/rimz/src/remote/AGENTS.md) | [remote.md](./remote.md) |
 | `remote_control.rs`, `remote_control/` | [rimzd.md](./rimzd.md), and the remote-control sections of [adapter_claude.md](./agents/adapter_claude.md#remote-control) and [adapter_codex.md](./agents/adapter_codex.md#remote-control) |
 | [`room/`](../../crates/rimz/src/room/AGENTS.md) | [multiplexers.md § Session lifecycle](./multiplexers.md#session-lifecycle) and [rimzd.md](./rimzd.md) |
