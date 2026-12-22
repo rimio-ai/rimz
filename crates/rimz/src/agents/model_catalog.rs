@@ -185,7 +185,7 @@ impl ModelCatalog {
             && let Some(definition) = super::registry::find_definition(kind)
             && let Some(cached) = definition.cached_model_catalog(runtime, login)
         {
-            cached_catalogs.insert(kind.to_owned(), cached);
+            cached_catalogs.insert(definition.spec().kind.to_owned(), cached);
         }
         effort_for_model(Some(kind), model, None, &cached_catalogs, config.models())
     }
