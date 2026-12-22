@@ -754,6 +754,25 @@ fn receiver_readiness_holds_a_refused_or_unconfirmed_receiver_at_every_gate_and_
             Some("unconfirmed"),
         ),
         (
+            "a budget-parked receiver, which its budget holds",
+            {
+                let mut parked = refused_ping("claude-fable-5-2", now, 2 * minute);
+                parked.budget_park = Some(crate::agents::BudgetPark {
+                    cap_usd: 1.0,
+                    spend_usd: 2.0,
+                    window: crate::agents::BudgetWindow::Day,
+                    at: now - 2 * minute,
+                    scope: crate::agents::BudgetScope::Agent,
+                    account_kind: None,
+                    resets_at: None,
+                    reset_window: None,
+                });
+                parked
+            },
+            read_at(now - 30 * minute),
+            None,
+        ),
+        (
             "a read since that confirms the refusal before the record lands",
             refused_ping("claude-fable-5-2", now, 2 * minute),
             read_at(now - minute),
