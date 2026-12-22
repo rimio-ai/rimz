@@ -151,7 +151,7 @@ impl OwnedStatusLine {
                 Some(StatusLineChange::Added)
             }
             Some(value) => Some(StatusLineChange::Wrapping {
-                original: display_statusline(value),
+                original: managed_statusline::display(value),
             }),
         }
     }
@@ -303,10 +303,4 @@ fn strip_legacy_keys(value: Value) -> Value {
     object.remove(LEGACY_MANAGED_KEY);
     object.remove(LEGACY_WRAPPED_KEY);
     Value::Object(object)
-}
-
-fn display_statusline(value: &Value) -> String {
-    managed_statusline::command(value)
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| value.to_string())
 }
