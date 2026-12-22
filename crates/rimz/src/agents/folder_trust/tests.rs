@@ -272,6 +272,35 @@ fn grants_publish_approved_bytes_for_missing_and_existing_files() {
 }
 
 #[test]
+fn grant_creates_missing_parent_directories_for_plain_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing/nested/config");
+    let gap = FolderTrustGap {
+        path: path.clone(),
+        key: dir.path().into(),
+        grant: Ok(FolderTrustPreview::new(None, "approved".into())),
+    };
+    grant_folder_trust(&gap).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "approved");
+}
+
+#[test]
+fn grant_keeps_a_settings_symlink_reached_through_a_missing_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().join("shared.json");
+    let link = dir.path().join("config");
+    std::os::unix::fs::symlink(&shared, &link).unwrap();
+    let gap = FolderTrustGap {
+        path: dir.path().join("missing/../config"),
+        key: dir.path().into(),
+        grant: Ok(FolderTrustPreview::new(None, "approved".into())),
+    };
+    grant_folder_trust(&gap).unwrap();
+    assert_eq!(std::fs::read_link(&link).unwrap(), shared);
+    assert_eq!(std::fs::read_to_string(&shared).unwrap(), "approved");
+}
+
+#[test]
 fn rows_require_detection_and_a_model_and_use_the_room_login() {
     use crate::agents::login::LoginCatalog;
     use crate::ids::{AgentKind, RoomLogins};

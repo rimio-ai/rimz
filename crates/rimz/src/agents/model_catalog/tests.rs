@@ -1243,3 +1243,82 @@ fn pass_through_effort_marks_cached_and_capped_models() {
     assert_eq!(pinned.levels, ["low", "medium", "high"]);
     assert!(pinned.may_refuse("xhigh"));
 }
+
+#[test]
+fn every_catalog_alias_equals_the_entry_id_and_never_its_name() {
+    let (_dir, paths) = temp_paths();
+    let login = ProviderLogin::default_for(AgentKind::new_unchecked("codex")).key();
+    write_codex_cache(
+        &paths,
+        &login,
+        &[
+            ("gpt-6.1-sol", false, &["low", "high"]),
+            ("gpt-6.2-astra", false, &["medium", "high"]),
+            ("gpt-6-extra", false, &["low", "high"]),
+            ("o3-probe", false, &["low", "medium"]),
+            ("gpt-hidden-internal", true, &["low"]),
+        ],
+        &[("astra", "gpt-6.2-astra")],
+    );
+
+    let mut config = MachineConfig {
+        tiers: toml::from_str::<TierConfig>(
+            r#"
+principal = ["gpt-6-sol"]
+junior = ["o3-probe", "sol", "sonnet"]
+
+[display]
+argon = "principal"
+"orphan-display-only" = "intern"
+astra = "intern"
+"#,
+        )
+        .unwrap(),
+        ..MachineConfig::default()
+    };
+    let codex_pins = config
+        .models
+        .entry(AgentKind::new_unchecked("codex"))
+        .or_default();
+    codex_pins.insert("sol".to_owned(), "gpt-6.1-sol".to_owned());
+    codex_pins.insert("fast-custom".to_owned(), "gpt-6-custom".to_owned());
+    config
+        .models
+        .entry(AgentKind::new_unchecked("antigravity"))
+        .or_default()
+        .insert("my-carbon".to_owned(), "gemini-4-carbon".to_owned());
+    config.agents.profiles.0.insert(
+        "opus-wide".to_owned(),
+        concrete_profile("claude", "opus[1m]"),
+    );
+    config.agents.profiles.0.insert(
+        "oc-ds".to_owned(),
+        concrete_profile("opencode", "deepseek-v4.1-flash"),
+    );
+
+    let catalog = ModelCatalog::build(&config, &paths, |kind| {
+        (kind == "codex").then(|| login.clone())
+    });
+
+    let mut entries_with_aliases = 0;
+    for entry in catalog.entries() {
+        if !entry.aliases.is_empty() {
+            entries_with_aliases += 1;
+        }
+        for alias in &entry.aliases {
+            assert_eq!(
+                entry.id.as_deref(),
+                Some(alias.as_str()),
+                "entry `{}` alias `{alias}` must equal its id `{:?}`",
+                entry.name,
+                entry.id
+            );
+            assert_ne!(
+                alias, &entry.name,
+                "entry `{}` alias must never equal its name",
+                entry.name
+            );
+        }
+    }
+    assert!(entries_with_aliases > 0);
+}

@@ -116,21 +116,25 @@ mod tests {
 
     #[test]
     fn subagent_identity_needs_a_distinct_child_and_parent() {
-        match resolve_subagent_identity(
-            "claude",
-            "SubagentStart",
-            Some("child"),
-            Some("root"),
-            &json!({}),
-        ) {
-            SubagentIdentity::Resolved {
-                agent_id,
-                parent_agent_id,
-            } => {
-                assert_eq!(agent_id, "child");
-                assert_eq!(parent_agent_id, "root");
+        for (child, parent) in [("child", "root"), ("  child  ", "  root  ")] {
+            match resolve_subagent_identity(
+                "claude",
+                "SubagentStart",
+                Some(child),
+                Some(parent),
+                &json!({}),
+            ) {
+                SubagentIdentity::Resolved {
+                    agent_id,
+                    parent_agent_id,
+                } => {
+                    assert_eq!(agent_id, "child");
+                    assert_eq!(parent_agent_id, "root");
+                }
+                SubagentIdentity::Quarantined => {
+                    panic!("expected resolved for child={child:?} parent={parent:?}")
+                }
             }
-            SubagentIdentity::Quarantined => panic!("expected resolved"),
         }
         // A missing child or parent, equal ids, or a blank child all quarantine —
         // a malformed subagent event can never fold onto its parent's row.
@@ -139,6 +143,11 @@ mod tests {
             (Some("child"), None),
             (Some("same"), Some("same")),
             (Some("  "), Some("root")),
+            (Some(""), Some("root")),
+            (Some("child"), Some("")),
+            (Some("child"), Some("  ")),
+            (Some(" same "), Some("same")),
+            (Some("same"), Some(" same ")),
         ] {
             assert!(
                 matches!(
