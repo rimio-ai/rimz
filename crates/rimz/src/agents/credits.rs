@@ -768,7 +768,7 @@ impl ExtraCredits {
                 remaining_usd.is_some_and(|remaining| remaining <= 0.0)
                     || used_usd
                         .zip(*limit_usd)
-                        .is_some_and(|(used, limit)| limit > 0.0 && used >= limit)
+                        .is_some_and(|(used, limit)| used >= limit)
             }
         }
     }

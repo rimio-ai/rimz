@@ -562,6 +562,8 @@ fn extra_credits_usable_until_proven_exhausted() {
     assert!(!ExtraCredits::Disabled.is_usable());
     assert!(!ExtraCredits::known(None, Some(0.0), None).is_usable());
     assert!(!ExtraCredits::known(Some(50.0), None, Some(50.0)).is_usable());
+    assert!(!ExtraCredits::known(Some(0.0), None, Some(0.0)).is_usable());
+    assert!(!ExtraCredits::known(Some(7.25), None, Some(0.0)).is_usable());
     assert!(ExtraCredits::known(Some(12.0), None, Some(50.0)).is_usable());
     assert!(ExtraCredits::known(None, None, None).is_usable());
     assert!(ExtraCredits::Unlimited.is_usable());
