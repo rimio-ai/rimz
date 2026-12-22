@@ -22,7 +22,7 @@ use std::fs;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
-pub(super) fn home_dir() -> PathBuf {
+fn home_dir() -> PathBuf {
     crate::utils::env::var("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/"))
@@ -313,14 +313,6 @@ pub(super) struct AnchoredTranscript {
     pub(super) rewritten: bool,
 }
 
-pub(super) fn read_anchored_transcript(
-    path: &Path,
-    offset: u64,
-    anchor: Option<u32>,
-) -> Option<AnchoredTranscript> {
-    try_read_anchored_transcript(path, offset, anchor).ok()
-}
-
 pub(super) fn try_read_anchored_transcript(
     path: &Path,
     mut offset: u64,
@@ -373,18 +365,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
         fs::write(&path, b"1\n2\n").unwrap();
-        let first = read_anchored_transcript(&path, 0, None);
+        let first = try_read_anchored_transcript(&path, 0, None).ok();
         assert!(first.is_some(), "a start point consumes the file");
         let first = first.unwrap();
         assert_eq!(first.anchor, Some(crc32fast::hash(b"1\n2\n")));
         fs::write(&path, b"1\n2\n3\n{\"torn\":").unwrap();
         for anchor in [first.anchor, None] {
-            let next = read_anchored_transcript(&path, first.offset, anchor).unwrap();
+            let next = try_read_anchored_transcript(&path, first.offset, anchor).unwrap();
             assert!(!next.rewritten);
             assert_eq!(next.content, b"3\n");
             assert_eq!(next.offset, 6);
             assert_eq!(next.anchor, Some(crc32fast::hash(b"1\n2\n3\n")));
-            let idle = read_anchored_transcript(&path, next.offset, next.anchor).unwrap();
+            let idle = try_read_anchored_transcript(&path, next.offset, next.anchor).unwrap();
             assert!(idle.content.is_empty());
             assert_eq!(idle.anchor, next.anchor);
             assert_eq!(idle.offset, next.offset);
@@ -407,7 +399,7 @@ mod tests {
             }
             let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
             file.write_all(b"3\n4\n").unwrap();
-            let read = read_anchored_transcript(&path, 4, anchor);
+            let read = try_read_anchored_transcript(&path, 4, anchor).ok();
             assert!(read.is_some(), "rewrites return a cold read");
             let read = read.unwrap();
             assert!(read.rewritten);
@@ -420,7 +412,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
         fs::write(&path, b"").unwrap();
-        let read = read_anchored_transcript(&path, 4, Some(crc32fast::hash(b"1\n2\n")));
+        let read = try_read_anchored_transcript(&path, 4, Some(crc32fast::hash(b"1\n2\n"))).ok();
         assert!(read.is_some(), "even an empty rewrite resets the cursor");
         let read = read.unwrap();
         assert!(read.rewritten);
@@ -436,7 +428,7 @@ mod tests {
         let mut bytes = vec![b' '; 8192];
         bytes.push(b'\n');
         fs::write(&path, &bytes).unwrap();
-        let read = read_anchored_transcript(&path, 0, None);
+        let read = try_read_anchored_transcript(&path, 0, None).ok();
         assert!(read.is_some(), "a complete line advances the cursor");
         let read = read.unwrap();
         assert_eq!(
@@ -446,7 +438,7 @@ mod tests {
         bytes[0] = b'x';
         bytes.extend_from_slice(b"1\n");
         fs::write(&path, bytes).unwrap();
-        let next = read_anchored_transcript(&path, read.offset, read.anchor).unwrap();
+        let next = try_read_anchored_transcript(&path, read.offset, read.anchor).unwrap();
         assert!(!next.rewritten);
         assert_eq!(next.content, b"1\n");
     }
