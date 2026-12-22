@@ -12,6 +12,8 @@ struct EventRecord {
     #[serde(rename = "type")]
     event_type: Option<String>,
     timestamp: Option<String>,
+    #[serde(rename = "agentId")]
+    agent_id: Option<String>,
     data: Option<EventData>,
 }
 
@@ -45,6 +47,9 @@ fn newest_assistant(lines: &str) -> Option<String> {
 }
 
 fn normalize_message(record: EventRecord) -> Option<TranscriptMessage> {
+    if record.agent_id.is_some() {
+        return None;
+    }
     let role = match record.event_type.as_deref()? {
         "user.message" => TranscriptRole::User,
         "assistant.message" => TranscriptRole::Assistant,
@@ -111,6 +116,28 @@ mod tests {
 not-json
 "#;
         assert!(parse_messages(lines).is_empty());
+    }
+
+    #[test]
+    fn a_subagents_messages_stay_out_of_the_parent_conversation() {
+        let lines = r#"{"type":"user.message","data":{"content":"parent prompt"}}
+{"type":"assistant.message","data":{"content":"parent reply"}}
+{"type":"user.message","agentId":"child-1","data":{"content":"child task"}}
+{"type":"assistant.message","agentId":"child-1","data":{"content":"child reply"}}
+"#;
+        let texts: Vec<_> = parse_messages(lines)
+            .into_iter()
+            .map(|message| message.text)
+            .collect();
+        assert_eq!(texts, ["parent prompt", "parent reply"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        std::fs::write(&path, lines).unwrap();
+        assert_eq!(
+            last_assistant_message(&path).as_deref(),
+            Some("parent reply")
+        );
     }
 
     #[test]
