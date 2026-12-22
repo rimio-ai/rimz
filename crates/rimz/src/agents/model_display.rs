@@ -54,6 +54,7 @@ impl RenderedModel {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ModelMatchKey {
+    vendor: Option<String>,
     name: String,
     version: Option<String>,
 }
@@ -65,16 +66,30 @@ impl ModelMatchKey {
                 .name
                 .strip_prefix(scope.name.as_str())
                 .is_some_and(|rest| rest.starts_with(' '));
-        name_matches && (scope.version.is_none() || self.version == scope.version)
+        name_matches
+            && self.vendor_agrees(scope)
+            && (scope.version.is_none() || self.version == scope.version)
+    }
+
+    fn vendor_agrees(&self, other: &Self) -> bool {
+        self.vendor.is_none() || other.vendor.is_none() || self.vendor == other.vendor
+    }
+
+    fn names_same(&self, other: &Self) -> bool {
+        self.name == other.name && self.vendor_agrees(other)
+    }
+
+    pub(super) fn same_model(&self, other: &Self) -> bool {
+        self.names_same(other) && self.version == other.version
     }
 
     pub(super) fn covers(&self, other: &Self) -> bool {
-        self.name == other.name
+        self.names_same(other)
             && (self.version.is_none() || other.version.is_none() || self.version == other.version)
     }
 
     pub(super) fn clears_refusal(&self, recorded: &Self) -> bool {
-        self.name == recorded.name
+        self.names_same(recorded)
             && (self.version == recorded.version || recorded.version.is_none())
     }
 }
@@ -233,7 +248,7 @@ impl ParsedModel {
             };
         };
         let mut children = shown_words(&self.family);
-        let (shown_series, line) = if is_declared_line(series) {
+        let (shown_series, line) = if line_home(series).is_some() {
             (None, Some(series.to_owned()))
         } else {
             let lines = series_lines(series);
@@ -292,15 +307,19 @@ impl ParsedModel {
     }
 
     pub(super) fn match_key(&self) -> Option<ModelMatchKey> {
-        let name = if !self.family.is_empty() {
-            self.family.join(" ").to_ascii_lowercase()
-        } else if let Some(series) = self.series.as_deref() {
-            series.to_ascii_lowercase()
-        } else {
-            self.verbatim.as_deref()?.to_ascii_lowercase()
+        let family = self.family.join(" ");
+        let (vendor, name) = match self.series.as_deref() {
+            Some(series) if family.is_empty() => (None, series.to_owned()),
+            Some(series) => match line_home(series) {
+                Some(home) => (Some(home), format!("{series} {family}")),
+                None => (Some(series), family),
+            },
+            None if family.is_empty() => (None, self.verbatim.clone()?),
+            None => (None, family),
         };
         (!name.is_empty()).then(|| ModelMatchKey {
-            name,
+            vendor: vendor.map(str::to_ascii_lowercase),
+            name: name.to_ascii_lowercase(),
             version: self.version.as_deref().map(str::to_ascii_lowercase),
         })
     }
@@ -578,16 +597,17 @@ fn series_lines(series: &str) -> &'static [&'static str] {
     home_series_spec(series).map_or(&[], |spec| spec.launch.definitions.line_names)
 }
 
-fn is_declared_line(word: &str) -> bool {
-    super::registry::BUILTINS.iter().any(|definition| {
-        definition
-            .spec()
-            .launch
-            .definitions
-            .line_names
-            .iter()
-            .any(|line| line.eq_ignore_ascii_case(word))
-    })
+fn line_home(word: &str) -> Option<&'static str> {
+    super::registry::BUILTINS
+        .iter()
+        .map(|definition| &definition.spec().launch.definitions)
+        .find(|definitions| {
+            definitions
+                .line_names
+                .iter()
+                .any(|line| line.eq_ignore_ascii_case(word))
+        })?
+        .home_series
 }
 
 fn shown_words(family: &[String]) -> Vec<String> {
