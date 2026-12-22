@@ -729,20 +729,20 @@ fn claude_slot_credits_subagent_transcript_effort() {
             ModelStat {
                 tokens_per_sec: None,
                 model: Some("child-model".to_owned()),
-                tokens: TokenSplit {
+                tokens: EffortTokens {
                     input: 20,
                     output: 2,
-                    ..TokenSplit::default()
+                    ..EffortTokens::default()
                 },
                 cost_usd: Some(2.0),
             },
             ModelStat {
                 tokens_per_sec: None,
                 model: None,
-                tokens: TokenSplit {
+                tokens: EffortTokens {
                     input: 10,
                     output: 1,
-                    ..TokenSplit::default()
+                    ..EffortTokens::default()
                 },
                 cost_usd: Some(1.0),
             },
@@ -869,20 +869,20 @@ fn launched_child_effort_folds_into_the_parent_seat() {
             ModelStat {
                 tokens_per_sec: None,
                 model: Some("child-model".to_owned()),
-                tokens: TokenSplit {
+                tokens: EffortTokens {
                     input: 20,
                     output: 2,
-                    ..TokenSplit::default()
+                    ..EffortTokens::default()
                 },
                 cost_usd: Some(2.0),
             },
             ModelStat {
                 tokens_per_sec: None,
                 model: Some("parent-model".to_owned()),
-                tokens: TokenSplit {
+                tokens: EffortTokens {
                     input: 10,
                     output: 1,
-                    ..TokenSplit::default()
+                    ..EffortTokens::default()
                 },
                 cost_usd: Some(1.0),
             },
@@ -1043,10 +1043,10 @@ fn model_stats_orders_by_cost_tokens_and_model_id_with_unknowns_last() {
             (
                 model.map(ToOwned::to_owned),
                 spending::SlotEffort {
-                    tokens: TokenSplit {
+                    tokens: EffortTokens {
                         input,
                         cache_read,
-                        ..TokenSplit::default()
+                        ..EffortTokens::default()
                     },
                     cost_usd,
                     ..spending::SlotEffort::default()
@@ -1208,9 +1208,9 @@ fn model_stats_merges_empty_ids_and_omits_rows_without_effort() {
             (
                 model.map(ToOwned::to_owned),
                 spending::SlotEffort {
-                    tokens: TokenSplit {
+                    tokens: EffortTokens {
                         input,
-                        ..TokenSplit::default()
+                        ..EffortTokens::default()
                     },
                     cost_usd,
                     timed_ms: 1_000,
@@ -1225,7 +1225,7 @@ fn model_stats_merges_empty_ids_and_omits_rows_without_effort() {
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].model.as_deref(), Some("cost-only"));
     assert_eq!(rows[0].cost_usd, Some(0.5));
-    assert_eq!(rows[0].tokens, TokenSplit::default());
+    assert_eq!(rows[0].tokens, EffortTokens::default());
     assert_eq!(rows[1].model, None);
     assert_eq!(rows[1].cost_usd, Some(0.25));
     assert_eq!(rows[1].tokens.input, 35);
@@ -1752,7 +1752,7 @@ fn agents_without_a_recorded_contribution_are_omitted() {
     assert_eq!(durable.active_secs, None);
     assert_eq!(durable.tool_calls, 0);
     assert_eq!(durable.compactions, 0);
-    assert_eq!(durable.tokens, TokenSplit::default());
+    assert_eq!(durable.tokens, EffortTokens::default());
     assert_eq!(durable.cost_usd, None);
 
     let refs = agents.iter().collect::<Vec<_>>();

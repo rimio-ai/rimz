@@ -18,9 +18,8 @@ use serde::Serialize;
 use crate::ids::{AgentKind, AgentSessionId, LaneName, PaneId};
 use crate::transcript::{EntryOrigin, TranscriptEntry, TranscriptKind};
 
-use super::{AgentState, pricing, spending};
-
-pub use super::spending::EffortTokens as TokenSplit;
+use super::spending::{self, EffortTokens};
+use super::{AgentState, pricing};
 
 const ATTRIBUTION_SCHEMA: u8 = 10;
 const SUBAGENT_TYPE_MAX_CHARS: usize = 24;
@@ -154,7 +153,7 @@ pub struct AttributionMember {
     pub tool_calls: u64,
     pub compactions: u32,
     pub messages: MessageCounts,
-    pub tokens: TokenSplit,
+    pub tokens: EffortTokens,
     pub cost_usd: Option<f64>,
     pub subagents: Vec<SubagentStat>,
     pub models: Vec<ModelStat>,
@@ -167,7 +166,7 @@ impl AttributionMember {
             || self.tool_calls > 0
             || self.compactions > 0
             || self.messages != MessageCounts::default()
-            || self.tokens != TokenSplit::default()
+            || self.tokens != EffortTokens::default()
             || self.cost_usd.is_some()
             || !self.subagents.is_empty()
     }
@@ -192,7 +191,7 @@ pub struct SubagentStat {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ModelStat {
     pub model: Option<String>,
-    pub tokens: TokenSplit,
+    pub tokens: EffortTokens,
     pub cost_usd: Option<f64>,
     pub tokens_per_sec: Option<u64>,
 }
@@ -208,7 +207,7 @@ pub struct EffortTotals {
     pub tool_calls: u64,
     pub compactions: u32,
     pub messages: MessageCounts,
-    pub tokens: TokenSplit,
+    pub tokens: EffortTokens,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -454,17 +453,23 @@ impl<'a> LaunchRoots<'a> {
     }
 }
 
-fn fold<'a>(agents: &[&'a AgentState]) -> Vec<(SlotKey, Vec<&'a AgentState>)> {
-    let roots = LaunchRoots::new(agents);
+fn group_slots<'a>(
+    keyed: impl IntoIterator<Item = (SlotKey, &'a AgentState)>,
+) -> Vec<(SlotKey, Vec<&'a AgentState>)> {
     let mut slots = HashMap::<SlotKey, Vec<&AgentState>>::new();
-    for &agent in agents {
-        slots.entry(roots.slot(agent)).or_default().push(agent);
+    for (key, agent) in keyed {
+        slots.entry(key).or_default().push(agent);
     }
     let mut slots = slots.into_iter().collect::<Vec<_>>();
     for (_, records) in &mut slots {
         records.sort_by_key(|agent| (agent.registered_at, agent.last_activity));
     }
     slots
+}
+
+fn fold<'a>(agents: &[&'a AgentState]) -> Vec<(SlotKey, Vec<&'a AgentState>)> {
+    let roots = LaunchRoots::new(agents);
+    group_slots(agents.iter().map(|&agent| (roots.slot(agent), agent)))
 }
 
 /// Fold each pane-backed child record into the durable seat that launched it.
@@ -484,38 +489,28 @@ fn fold_seats<'a>(
                 || branch.is_none_or(|branch| agent.worktree_branches.contains(branch))
         })
         .partition(|agent| agent.is_launched_child());
-    let mut slots = fold(&parents).into_iter().collect::<HashMap<_, _>>();
     let parent_roots = LaunchRoots::new(&parents);
     let child_roots = LaunchRoots::new(&children);
-    for child in children {
-        let parent = parents
-            .iter()
-            .copied()
-            .find(|parent| is_launched_child_of(child, parent));
-        let key = match parent {
-            Some(parent) => parent_roots.slot(parent),
+    let keyed_parents = parents
+        .iter()
+        .map(|&parent| (parent_roots.slot(parent), parent));
+    let keyed_children = children.iter().map(|&child| {
+        let key = match parents.iter().find(|&&parent| child.parent_is(parent)) {
+            Some(&parent) => parent_roots.slot(parent),
             None => {
                 let mut key = child_roots.slot(child);
                 key.slot = Slot::Orphan(Box::new(key.slot));
                 key
             }
         };
-        slots.entry(key).or_default().push(child);
-    }
-    let mut slots = slots.into_iter().collect::<Vec<_>>();
-    for (_, records) in &mut slots {
-        records.sort_by_key(|agent| (agent.registered_at, agent.last_activity));
-    }
-    slots
+        (key, child)
+    });
+    group_slots(keyed_parents.chain(keyed_children))
 }
 
 /// A swap's reservation before it binds, or after it failed unbound: no session of the launch.
 fn is_unstood_swap(agent: &AgentState) -> bool {
     agent.epoch > 0 && !agent.stands()
-}
-
-fn is_launched_child_of(child: &AgentState, parent: &AgentState) -> bool {
-    child.is_launched_child() && child.parent_is(parent)
 }
 
 /// Lifetime records for one seat, including pane-backed children it launched.
@@ -891,7 +886,7 @@ fn subagent_type(task: Option<&str>) -> Option<String> {
 fn model_stats(models: BTreeMap<Option<String>, spending::SlotEffort>) -> Vec<ModelStat> {
     let mut grouped = BTreeMap::<Option<String>, spending::SlotEffort>::new();
     for (model, effort) in models {
-        if effort.tokens == TokenSplit::default() && effort.cost_usd.is_none() {
+        if effort.tokens == EffortTokens::default() && effort.cost_usd.is_none() {
             continue;
         }
         let total = grouped
