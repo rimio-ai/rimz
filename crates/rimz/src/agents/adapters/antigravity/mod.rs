@@ -886,6 +886,9 @@ impl crate::agents::capabilities::LaunchCapability for AntigravityAdapter {
         request: ModelAliasRequest<'_>,
         _source: Option<&mut dyn ModelCatalogSource>,
     ) -> Option<ModelAliasResolution> {
+        if !self.is_model_alias(request.alias) {
+            return None;
+        }
         let entry = MODELS.iter().find(|entry| entry.name == request.alias)?;
         Some(ModelAliasResolution {
             id: entry.id.to_owned(),
