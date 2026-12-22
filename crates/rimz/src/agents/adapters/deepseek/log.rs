@@ -1096,10 +1096,7 @@ fn parse_tool_arguments(arguments: Option<&Value>) -> Option<Cow<'_, Value>> {
 
 fn parse_ask_user_question_detail(arguments: Option<&Value>) -> Option<String> {
     let args = parse_tool_arguments(arguments)?;
-    let questions = crate::agents::question::questions_with_header_fallback(
-        args.as_ref(),
-        crate::agents::question::PreviewPolicy::None,
-    )?;
+    let questions = crate::agents::question::questions_with_header_fallback(args.as_ref())?;
     let (detail, _) = crate::agents::question::summary(&questions, questions.len(), None, None);
     detail
 }

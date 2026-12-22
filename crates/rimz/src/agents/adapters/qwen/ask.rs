@@ -18,5 +18,5 @@ pub(super) fn plan_body(tool_name: &str, input: &Value) -> Option<String> {
     if tool_name != "exit_plan_mode" {
         return None;
     }
-    super::super::question::normalize_plan_body(input.get("plan")?.as_str()?)
+    super::super::non_empty_trimmed(input.get("plan")?.as_str()?)
 }

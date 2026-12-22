@@ -45,18 +45,8 @@ struct OptionWire {
     preview: Option<Value>,
 }
 
-pub(super) fn decode(
-    input: &Value,
-    preview_policy: PreviewPolicy,
-) -> Option<Vec<NormalizedQuestion>> {
-    decode_inner(input, preview_policy, false)
-}
-
-pub(super) fn decode_with_header_fallback(
-    input: &Value,
-    preview_policy: PreviewPolicy,
-) -> Option<Vec<NormalizedQuestion>> {
-    decode_inner(input, preview_policy, true)
+pub(super) fn decode_with_header_fallback(input: &Value) -> Option<Vec<NormalizedQuestion>> {
+    decode_inner(input, PreviewPolicy::None, true)
 }
 
 fn decode_inner(
@@ -96,11 +86,8 @@ fn decode_container_string(value: &mut Value) {
     }
 }
 
-pub(super) fn questions_with_header_fallback(
-    input: &Value,
-    preview_policy: PreviewPolicy,
-) -> Option<Vec<AskQuestion>> {
-    decode_with_header_fallback(input, preview_policy).map(|questions| {
+pub(super) fn questions_with_header_fallback(input: &Value) -> Option<Vec<AskQuestion>> {
+    decode_with_header_fallback(input).map(|questions| {
         questions
             .into_iter()
             .map(|question| question.question)
@@ -109,7 +96,7 @@ pub(super) fn questions_with_header_fallback(
 }
 
 pub(super) fn questions(input: &Value, preview_policy: PreviewPolicy) -> Option<Vec<AskQuestion>> {
-    decode(input, preview_policy).map(|questions| {
+    decode_inner(input, preview_policy, false).map(|questions| {
         questions
             .into_iter()
             .map(|question| question.question)
@@ -136,10 +123,6 @@ const PLAN_PREAMBLE: &str = "Requesting plan approval:\n\n";
 
 pub(super) const PLAN_EXCERPT_CHARS: usize = 160;
 
-pub(super) fn normalize_plan_body(plan: &str) -> Option<String> {
-    non_empty(Some(plan))
-}
-
 pub(super) fn plan_excerpt(plan: &str) -> Option<String> {
     let collapsed = super::single_line_description(plan)?;
     if collapsed.chars().count() <= PLAN_EXCERPT_CHARS {
@@ -162,7 +145,7 @@ pub(super) fn strip_plan_preamble(question: &str) -> Option<&str> {
 }
 
 pub(super) fn plan_question(plan: &str, options: Vec<AskOption>) -> Option<Vec<AskQuestion>> {
-    let plan = normalize_plan_body(plan)?;
+    let plan = super::non_empty_trimmed(plan)?;
     Some(vec![AskQuestion {
         question: format!("{PLAN_PREAMBLE}{plan}"),
         options,
@@ -197,14 +180,11 @@ const PERMISSION_TARGETS: [(&str, TargetKind); 8] = [
 /// Longest permission summary after the tool name, in characters.
 const PERMISSION_SUMMARY_CHARS: usize = 160;
 
-pub(super) fn extract_tool_target(input: &Value, cwd: Option<&Path>) -> Option<String> {
-    if input.is_null() || input.as_object().is_some_and(|fields| fields.is_empty()) {
-        return None;
-    }
+fn extract_tool_target(input: &Value, cwd: Option<&Path>) -> Option<String> {
     permission_target(input, cwd).map(|summary| bounded_summary(&summary))
 }
 
-pub(super) fn tool_name_and_target(
+fn tool_name_and_target(
     name: Option<&str>,
     input: Option<&Value>,
     cwd: Option<&Path>,
@@ -214,7 +194,7 @@ pub(super) fn tool_name_and_target(
     Some(crate::agent_activity::ToolUse { name, target })
 }
 
-pub(super) fn join_tool_targets(targets: &[String]) -> Option<String> {
+fn join_tool_targets(targets: &[String]) -> Option<String> {
     let joined = targets
         .iter()
         .filter_map(|entry| super::single_line_description(entry))
@@ -263,7 +243,10 @@ impl crate::agent_activity::ToolUse {
 /// the call acts on, or the input's compact JSON when no field in
 /// [`PERMISSION_TARGETS`] holds a nonblank string.
 pub(super) fn permission_detail(payload: &Value) -> Option<String> {
-    let tool = non_empty(payload.get("tool_name").and_then(Value::as_str))?;
+    let tool = payload
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .and_then(super::non_empty_trimmed)?;
     let Some(input) = payload.get("tool_input").filter(|input| {
         !input.is_null() && input.as_object().is_none_or(|fields| !fields.is_empty())
     }) else {
@@ -320,11 +303,20 @@ fn normalize(
     preview_policy: PreviewPolicy,
     header_fallback: bool,
 ) -> Option<NormalizedQuestion> {
-    let question_text = non_empty(question.question.as_deref()).or_else(|| {
-        header_fallback
-            .then(|| non_empty(question.header.as_deref()))
-            .flatten()
-    })?;
+    let question_text = question
+        .question
+        .as_deref()
+        .and_then(super::non_empty_trimmed)
+        .or_else(|| {
+            header_fallback
+                .then(|| {
+                    question
+                        .header
+                        .as_deref()
+                        .and_then(super::non_empty_trimmed)
+                })
+                .flatten()
+        })?;
     let has_option_previews = question
         .options
         .iter()
@@ -334,14 +326,17 @@ fn normalize(
         .into_iter()
         .filter_map(|option| {
             Some(AskOption {
-                label: non_empty(option.label.as_deref())?,
-                description: non_empty(option.description.as_deref()),
+                label: option.label.as_deref().and_then(super::non_empty_trimmed)?,
+                description: option
+                    .description
+                    .as_deref()
+                    .and_then(super::non_empty_trimmed),
                 caution: None,
             })
         })
         .collect();
     Some(NormalizedQuestion {
-        native_id: non_empty(question.id.as_deref()),
+        native_id: question.id.as_deref().and_then(super::non_empty_trimmed),
         question: AskQuestion {
             question: question_text,
             options,
@@ -361,11 +356,6 @@ impl PreviewPolicy {
                 .is_some_and(|preview| !preview.is_empty()),
         }
     }
-}
-
-fn non_empty(text: Option<&str>) -> Option<String> {
-    let text = text?.trim();
-    (!text.is_empty()).then(|| text.to_owned())
 }
 
 #[cfg(test)]
@@ -475,7 +465,7 @@ mod tests {
             ]
         });
 
-        let any = decode_with_header_fallback(&input, PreviewPolicy::AnyValue).expect("questions");
+        let any = decode_inner(&input, PreviewPolicy::AnyValue, true).expect("questions");
         assert_eq!(any.len(), 3);
         assert_eq!(any[0].native_id.as_deref(), Some("first"));
         assert_eq!(any[0].question.options.len(), 1);
@@ -490,11 +480,10 @@ mod tests {
                 .all(|question| question.question.has_option_previews)
         );
 
-        let strings = questions_with_header_fallback(&input, PreviewPolicy::NonEmptyString)
-            .expect("questions");
-        assert!(strings[0].has_option_previews);
-        assert!(!strings[1].has_option_previews);
-        assert!(!strings[2].has_option_previews);
+        let strings = decode_inner(&input, PreviewPolicy::NonEmptyString, true).expect("questions");
+        assert!(strings[0].question.has_option_previews);
+        assert!(!strings[1].question.has_option_previews);
+        assert!(!strings[2].question.has_option_previews);
         assert_eq!(questions(&input, PreviewPolicy::None).unwrap().len(), 2);
         assert!(questions(&json!({"questions": []}), PreviewPolicy::None).is_none());
     }
@@ -504,7 +493,7 @@ mod tests {
         let input = json!({"questions": [{
             "question": "Pick?", "options": [{"label": "A"}], "multiSelect": true
         }]});
-        let expected = decode(&input, PreviewPolicy::None);
+        let expected = decode_inner(&input, PreviewPolicy::None, false);
         for pointer in [
             "/questions",
             "/questions/0",
@@ -514,14 +503,18 @@ mod tests {
             let mut encoded = input.clone();
             let value = encoded.pointer_mut(pointer).unwrap();
             *value = Value::String(value.to_string());
-            assert_eq!(decode(&encoded, PreviewPolicy::None), expected, "{pointer}");
+            assert_eq!(
+                decode_inner(&encoded, PreviewPolicy::None, false),
+                expected,
+                "{pointer}"
+            );
         }
         let nested = json!({"questions": serde_json::to_string(&vec![
             json!({"question": "Pick?", "options": serde_json::to_string(&vec![
                 json!({"label": "A"}).to_string()
             ]).unwrap(), "multiSelect": true}).to_string()
         ]).unwrap()});
-        assert_eq!(decode(&nested, PreviewPolicy::None), expected);
+        assert_eq!(decode_inner(&nested, PreviewPolicy::None, false), expected);
     }
 
     #[test]
@@ -537,13 +530,16 @@ mod tests {
                 let mut encoded = input.clone();
                 *encoded.pointer_mut(pointer).unwrap() = json!(invalid);
                 assert_eq!(
-                    decode(&encoded, PreviewPolicy::None),
+                    decode_inner(&encoded, PreviewPolicy::None, false),
                     None,
                     "{pointer}: {invalid}"
                 );
             }
         }
-        assert_eq!(decode(&json!(input.to_string()), PreviewPolicy::None), None);
+        assert_eq!(
+            decode_inner(&json!(input.to_string()), PreviewPolicy::None, false),
+            None
+        );
     }
 
     #[test]
