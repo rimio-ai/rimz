@@ -372,9 +372,7 @@ fn undeclared_canonical_events_still_ingest() {
             .is_some()
     );
     assert!(matches!(
-        adapter
-            .spec()
-            .concern_coverage(IntegrationConcern::RichContext),
+        adapter.spec().coverage.get(IntegrationConcern::RichContext),
         ConcernCoverage::Unsupported { .. }
     ));
 }
@@ -469,7 +467,8 @@ fn derives_complete_coverage_tables() {
         });
     assert_eq!(lifecycle, [10, 1, 0]);
     assert!(
-        spec.concern_coverage(IntegrationConcern::RichContext)
+        spec.coverage
+            .get(IntegrationConcern::RichContext)
             .is_wired()
     );
     assert!(!spec.has_wired_hook_install());
@@ -481,7 +480,8 @@ fn derives_complete_coverage_tables() {
     );
     match minimal
         .spec()
-        .concern_coverage(IntegrationConcern::TurnLifecycle)
+        .coverage
+        .get(IntegrationConcern::TurnLifecycle)
     {
         ConcernCoverage::Unsupported { reason } => assert_eq!(reason, expected_minimal),
         other => panic!("expected unsupported turn_lifecycle, got {other:?}"),
@@ -496,7 +496,8 @@ fn derives_complete_coverage_tables() {
     );
     match start_only
         .spec()
-        .concern_coverage(IntegrationConcern::TurnLifecycle)
+        .coverage
+        .get(IntegrationConcern::TurnLifecycle)
     {
         ConcernCoverage::Unsupported { reason } => assert_eq!(reason, expected_start_only),
         other => panic!("expected unsupported turn_lifecycle, got {other:?}"),

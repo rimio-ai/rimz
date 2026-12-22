@@ -69,7 +69,6 @@ static COPILOT_DESCRIPTOR: AgentSpec = AgentSpec {
     },
     plan_label: PlanLabel::Prefixed { prefix: "Copilot" },
     plan_capacities: None,
-    sub_providers: &[],
     expected_windows: &[],
     tools: ToolClassification {
         input_key: None,

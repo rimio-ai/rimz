@@ -358,7 +358,7 @@ fn native_hooks_decode_session_turn_tool_and_stop() {
     let definition = agent.spec();
     assert!(definition.has_wired_hook_install());
     assert!(matches!(
-        definition.concern_coverage(IntegrationConcern::TurnLifecycle),
+        definition.coverage.get(IntegrationConcern::TurnLifecycle),
         ConcernCoverage::Wired { .. }
     ));
 

@@ -187,7 +187,6 @@ fn pi_with_deliver(deliver: Option<DeliverRecipes>) -> AgentDefinition {
         },
         plan_label: crate::agents::definition::PlanLabel::TitleCaseOnly,
         plan_capacities: None,
-        sub_providers: base.sub_providers,
         expected_windows: base.expected_windows,
         tools: crate::agents::definition::ToolClassification {
             input_key: base.tools.input_key,
@@ -701,9 +700,7 @@ fn adapters_without_a_manual_compaction_command_declare_compaction_unsupported()
         }
         assert!(
             matches!(
-                adapter
-                    .spec()
-                    .concern_coverage(IntegrationConcern::Compaction),
+                adapter.spec().coverage.get(IntegrationConcern::Compaction),
                 ConcernCoverage::Unsupported { .. }
             ),
             "missing compact command for {}",
@@ -798,18 +795,6 @@ fn compact_reminder_lets_a_finishing_agent_rest() {
         compact_reminder(true),
         "Your context is getting high. If this turn finishes your work, just finish and rest. Otherwise, take a pause and write down what is left to do, then compact yourself: run `mcp(self_compact)` and end your turn."
     );
-}
-
-#[test]
-fn sub_providers_are_unique() {
-    let mut providers: Vec<_> = BUILTINS
-        .iter()
-        .flat_map(|adapter| adapter.spec().sub_providers)
-        .collect();
-    providers.sort_unstable();
-    let before = providers.len();
-    providers.dedup();
-    assert_eq!(providers.len(), before, "sub provider claimed twice");
 }
 
 #[test]

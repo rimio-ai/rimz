@@ -937,7 +937,6 @@ fn spec_with_process_names(process_names: &'static [&'static str]) -> super::Age
         },
         plan_label: super::PlanLabel::TitleCaseOnly,
         plan_capacities: None,
-        sub_providers: base.sub_providers,
         expected_windows: base.expected_windows,
         tools: super::ToolClassification {
             input_key: base.tools.input_key,

@@ -37,7 +37,6 @@ static MUSE_DESCRIPTOR: AgentSpec = AgentSpec {
     },
     plan_label: PlanLabel::Prefixed { prefix: "Muse" },
     plan_capacities: None,
-    sub_providers: &[],
     expected_windows: &[],
     tools: ToolClassification {
         input_key: None,
