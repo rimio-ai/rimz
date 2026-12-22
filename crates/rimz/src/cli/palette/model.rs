@@ -4346,9 +4346,19 @@ impl PaletteState {
             let actual_skip = editable.len() - nav_text.len();
             actual_skip + scrolled_click_byte_offset(nav_text, hit.text_x, hit.scroll, click_x)
         };
-        let next_cursor = prefix_len + offset_in_editable;
-        let changed = self.input_mode != InputMode::Typing || self.cursor != next_cursor;
+        let (next_query, next_cursor) = if self.mode() == Mode::New
+            && let Some(rest) = options_without_profile(editable)
+            && offset_in_editable <= rest.as_ptr() as usize - editable.as_ptr() as usize
+        {
+            (format!("+ {rest}"), 1)
+        } else {
+            (self.query.clone(), prefix_len + offset_in_editable)
+        };
+        let changed = self.input_mode != InputMode::Typing
+            || self.cursor != next_cursor
+            || self.query != next_query;
         self.input_mode = InputMode::Typing;
+        self.query = next_query;
         self.cursor = next_cursor;
         changed
     }
@@ -8250,9 +8260,21 @@ impl PaletteState {
         self.preview_trigger = PreviewTrigger::PickerHighlight;
     }
 
-    fn commit_raw_query(&mut self, updated_raw: String, removal_notice: Option<Notice>) {
+    fn commit_raw_query(&mut self, mut updated_raw: String, removal_notice: Option<Notice>) {
+        let options_without_profile = if updated_raw.trim().is_empty() {
+            updated_raw.clear();
+            false
+        } else if let Some(rest) = options_without_profile(&updated_raw) {
+            updated_raw = format!(" {rest}");
+            true
+        } else {
+            false
+        };
         let new_query = format!("+{updated_raw}");
         if new_query == self.query {
+            if options_without_profile {
+                self.cursor = 1;
+            }
             self.notice = removal_notice;
             self.notice_owner = None;
             return;
@@ -8261,7 +8283,9 @@ impl PaletteState {
         let old_raw = self.query.strip_prefix('+').unwrap_or("");
         let (old_filter, _) = split_new_query(old_raw);
         let (new_filter, _) = split_new_query(&updated_raw);
-        let mut new_cursor = if old_filter.is_empty() && !new_filter.is_empty() {
+        let mut new_cursor = if options_without_profile {
+            1
+        } else if old_filter.is_empty() && !new_filter.is_empty() {
             let filter_end =
                 new_filter.as_ptr() as usize - updated_raw.as_ptr() as usize + new_filter.len();
             1 + filter_end
@@ -11120,7 +11144,14 @@ impl PaletteState {
             self.save_current_tab_snapshot();
         }
         self.tab_memory.clear(Mode::New);
+        let front_cursor = seed_query
+            .strip_prefix('+')
+            .and_then(options_without_profile)
+            .is_some();
         self.set_query(seed_query);
+        if front_cursor {
+            self.cursor = 1.min(self.query.len());
+        }
         self.prefer_team_on_new = prefer_team;
         self.select_first_team_if_preferred();
     }
@@ -13587,6 +13618,11 @@ fn typed_override_replaces_recent_model(
     !spellings
         .into_iter()
         .any(|spelling| spelling.to_ascii_lowercase().starts_with(&lowered))
+}
+
+fn options_without_profile(raw: &str) -> Option<&str> {
+    let (filter, rest) = split_new_query(raw);
+    (filter.is_empty() && !rest.is_empty()).then_some(rest)
 }
 
 fn adjust_raw_cursor_after_rewrite(old_raw: &str, new_raw: &str, cursor: usize) -> usize {

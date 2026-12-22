@@ -6177,3 +6177,94 @@ fn below_minimum_size_ignores_keys_and_paste_keeps_esc_and_ctrl_c_and_preserves_
     assert_eq!(loading_state.query, "+");
     assert!(loading_state.launch_state().is_loading());
 }
+
+#[test]
+fn click_at_or_left_of_first_option_with_no_profile_places_cursor_before_space() {
+    let t0 = Instant::now();
+
+    let mut typing_end = fixture_state("new.profiles");
+    typing_end.set_query("+ --new-pane".to_owned());
+    assert_eq!(typing_end.cursor, "+ --new-pane".len());
+    let buf = fixtures::render_state_buffer(&mut typing_end, 100, 30, true);
+    let (flag_x, _) = find_text_cell_on_row(&buf, 1, "--new-pane").expect("flag token");
+    assert_eq!(
+        send_left_click(&mut typing_end, flag_x, 1, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        typing_end.cursor, 1,
+        "clicking the first flag with no profile must put cursor before the leading space"
+    );
+    typing_end.handle_key(KeyCode::Char('b'), KeyModifiers::NONE, 10);
+    assert_eq!(typing_end.query, "+b --new-pane");
+
+    let mut typing_front = fixture_state("new.profiles");
+    typing_front.set_query("+ --new-pane".to_owned());
+    typing_front.cursor = 1;
+    let buf_front = fixtures::render_state_buffer(&mut typing_front, 100, 30, true);
+    let (flag_x_front, _) = find_text_cell_on_row(&buf_front, 1, "--new-pane").expect("flag");
+    assert_eq!(
+        send_left_click(
+            &mut typing_front,
+            flag_x_front,
+            1,
+            t0 + Duration::from_millis(50)
+        ),
+        None
+    );
+    assert_eq!(typing_front.cursor, 1);
+    assert_eq!(
+        send_left_click(
+            &mut typing_front,
+            flag_x_front + 1,
+            1,
+            t0 + Duration::from_millis(100),
+        ),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        typing_front.cursor, 3,
+        "clicking inside the flag past its first character must move cursor there"
+    );
+
+    let mut nav = fixture_state("new.profiles");
+    nav.seed_new_worktree();
+    nav.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(nav.input_mode, InputMode::Navigating);
+    let nav_buf = fixtures::render_state_buffer(&mut nav, 100, 30, true);
+    let (dash_x, _) = find_text_cell_on_row(&nav_buf, 1, "-w").expect("-w flag");
+    assert_eq!(
+        send_left_click(&mut nav, dash_x, 1, t0 + Duration::from_millis(150)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(nav.input_mode, InputMode::Typing);
+    assert_eq!(nav.cursor, 1);
+    nav.handle_key(KeyCode::Char('d'), KeyModifiers::NONE, 10);
+    assert_eq!(nav.query, "+d -w --from-trunk");
+
+    let mut no_space = fixture_state("new.profiles");
+    no_space.set_query("+--new-pane".to_owned());
+    let no_space_buf = fixtures::render_state_buffer(&mut no_space, 100, 30, true);
+    let (dash_x, _) = find_text_cell_on_row(&no_space_buf, 1, "--new-pane").expect("flag");
+    assert_eq!(
+        send_left_click(&mut no_space, dash_x, 1, t0 + Duration::from_millis(200)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(no_space.query, "+ --new-pane");
+    assert_eq!(no_space.cursor, 1);
+    for ch in "debugger".chars() {
+        no_space.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    assert_eq!(no_space.query, "+debugger --new-pane");
+
+    let mut pasted = fixture_state("new.profiles");
+    pasted.set_query("+rimz agents launch --new-pane".to_owned());
+    let pasted_buf = fixtures::render_state_buffer(&mut pasted, 100, 30, true);
+    let (pasted_x, _) = find_text_cell_on_row(&pasted_buf, 1, "--new-pane").expect("flag");
+    assert_eq!(
+        send_left_click(&mut pasted, pasted_x, 1, t0 + Duration::from_millis(250)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(pasted.query, "+ --new-pane");
+    assert_eq!(pasted.cursor, 1);
+}

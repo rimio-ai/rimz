@@ -9021,7 +9021,7 @@ fn picker_and_field_commit_tracks_rewritten_token_cursor() {
     empty_append.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     press_text(&mut empty_append, "neon");
     empty_append.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
-    assert_eq!(empty_append.query, "+--model neon");
+    assert_eq!(empty_append.query, "+ --model neon");
     assert_eq!(empty_append.cursor, 1);
 
     let mut seeded = picker_test_state(opener.clone(), FoldedHistory::default());
@@ -45335,4 +45335,161 @@ fn keys_first_frame_shows_applied_keys_record_while_other_tabs_read_it_in_backgr
         Some("key:reload"),
         "Keys arrival with selection at top must stay on key:reload"
     );
+}
+
+#[test]
+fn new_options_without_profile_keep_leading_space_and_front_cursor() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+
+    let mut open_pick = picker_test_state(opener.clone(), FoldedHistory::default());
+    open_pick.selected = 1;
+    for _ in 0..4 {
+        open_pick.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    press_text(&mut open_pick, "beside");
+    open_pick.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(open_pick.query, "+ --new-pane");
+    assert_eq!(open_pick.cursor, 1);
+    press_text(&mut open_pick, "conductor");
+    assert_eq!(open_pick.query, "+conductor --new-pane");
+    assert_eq!(open_pick.entries().len(), 1);
+    assert_eq!(
+        open_pick.footer(),
+        "$ rimz agents launch conductor --new-pane"
+    );
+
+    let mut clear_last = picker_test_state(opener.clone(), FoldedHistory::default());
+    clear_last.selected = 1;
+    clear_last.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut clear_last, "neon");
+    clear_last.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(clear_last.query, "+ --model neon");
+    assert_eq!(clear_last.cursor, 1);
+    clear_last.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut clear_last, "opus");
+    clear_last.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(clear_last.query, "+");
+    assert_eq!(clear_last.cursor, 1);
+
+    let mut text_fields = picker_test_state(opener.clone(), FoldedHistory::default());
+    text_fields.selected = 1;
+    text_fields.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    text_fields.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut text_fields, "lead");
+    text_fields.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(text_fields.query, "+ -n lead");
+    assert_eq!(text_fields.cursor, 1);
+    text_fields.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut text_fields, "fix it");
+    text_fields.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(text_fields.query, "+ -n lead --prompt 'fix it'");
+    assert_eq!(text_fields.cursor, 1);
+
+    for (cmd, expected_query, expected_cursor) in [
+        (">agents launch -w engine-dedup", "+ -w engine-dedup", 1),
+        (
+            ">agents launch brainstormer -w engine-dedup",
+            "+ brainstormer -w engine-dedup",
+            "+ brainstormer -w engine-dedup".len(),
+        ),
+    ] {
+        let mut cmd_seed =
+            PaletteState::new(Mode::Commands, None, "rimz-7552").with_launch(setup());
+        cmd_seed.with_command_keymap(fixture_rimz_keymap(""));
+        cmd_seed.with_command_history(Vec::new());
+        cmd_seed.refresh(Vec::new(), true);
+        cmd_seed.set_query(cmd.to_owned());
+        assert_eq!(
+            cmd_seed.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+            KeyOutcome::Continue
+        );
+        assert_eq!(cmd_seed.mode(), Mode::New);
+        assert_eq!(cmd_seed.query, expected_query);
+        assert_eq!(cmd_seed.cursor, expected_cursor);
+    }
+
+    let mut repick = picker_test_state(opener.clone(), FoldedHistory::default());
+    repick.set_query("+ --new-pane".to_owned());
+    assert_eq!(repick.cursor, "+ --new-pane".len());
+    repick.selected = 1;
+    for _ in 0..4 {
+        repick.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    repick.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(repick.query, "+ --new-pane");
+    assert_eq!(
+        repick.cursor, 1,
+        "re-picking the same option with cursor at end must move cursor to front"
+    );
+    press_text(&mut repick, "conductor");
+    assert_eq!(repick.query, "+conductor --new-pane");
+
+    let mut pasted = picker_test_state(opener.clone(), FoldedHistory::default());
+    pasted.set_query("+rimz agents launch".to_owned());
+    pasted.selected = 1;
+    for _ in 0..4 {
+        pasted.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    press_text(&mut pasted, "beside");
+    pasted.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(pasted.query, "+ --new-pane");
+    assert_eq!(pasted.cursor, 1);
+    press_text(&mut pasted, "conductor");
+    assert_eq!(pasted.query, "+conductor --new-pane");
+
+    let recent_key = rimz::config::CombinationKey::new(rimz::config::CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        effort: Some("high".to_owned()),
+        ..rimz::config::CombinationFields::default()
+    })
+    .unwrap();
+    let recent_history = FoldedHistory {
+        pins: Vec::new(),
+        recents: vec![RecentRow {
+            key: recent_key.clone(),
+            member_keys: vec![recent_key],
+            pinned: false,
+            stats: None,
+        }],
+        load_notice: None,
+        config_path: String::new(),
+    };
+    let mut recent_pick = picker_test_state(opener.clone(), recent_history);
+    assert_eq!(recent_pick.selected, 0);
+    assert!(matches!(
+        recent_pick.entries()[0].new_row,
+        Some(NewRowRef::Recent(0))
+    ));
+    for _ in 0..4 {
+        recent_pick.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    press_text(&mut recent_pick, "beside");
+    recent_pick.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(recent_pick.query, "+ --new-pane");
+    assert_eq!(recent_pick.cursor, 1);
+    press_text(&mut recent_pick, "conductor");
+    assert_eq!(recent_pick.query, "+conductor --new-pane");
+
+    let mut team_setup = picker_test_state(opener.clone(), FoldedHistory::default())
+        .launch_setup()
+        .unwrap()
+        .clone();
+    team_setup.teams = vec![forge_team_spec()];
+    let mut team_pick = PaletteState::new(Mode::New, opener, "room").with_launch(team_setup);
+    team_pick.refresh(picker_test_cards(), true);
+    let team_idx = team_pick
+        .entries()
+        .iter()
+        .position(|e| matches!(e.new_row, Some(NewRowRef::Team(_))))
+        .expect("team row");
+    team_pick.selected = team_idx;
+    team_pick.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    team_pick.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut team_pick, "stay");
+    team_pick.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(team_pick.query, "+ --bg");
+    assert_eq!(team_pick.cursor, 1);
+    press_text(&mut team_pick, "forge");
+    assert_eq!(team_pick.query, "+forge --bg");
 }
