@@ -213,9 +213,9 @@ pub use support_levels::{
 use tools::ToolErr;
 pub(crate) use tools::keeps_model;
 pub(crate) use tools::{
-    Contest, RimzClaim, ToolNotice, canonical_tool_name, contest, definition_defaults,
-    native_claim, native_tool, pinned_definition_defaults, render_launch_tool_args,
-    render_tool_args, system_prompt_appends, tools_required, tools_ride_prompt,
+    Contest, RimzClaim, ToolNotice, canonical_tool_name, contest, default_effort, native_claim,
+    native_tool, pinned_default_effort, render_launch_tool_args, render_tool_args,
+    system_prompt_appends, tools_required, tools_ride_prompt,
 };
 pub use tools::{
     ToolSet, applied_tools, definition_model_kind, runs_other_providers_models,

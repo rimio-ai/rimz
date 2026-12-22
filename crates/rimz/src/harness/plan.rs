@@ -2503,13 +2503,13 @@ pub(crate) fn finalize_agent_cell(
                 .to_owned()
         });
         if matches!(cell.tuning.effort, Some(TuningSource::BuiltIn)) {
-            let defaults = match (cell.launch.model.as_deref(), model.as_deref()) {
+            let effort = match (cell.launch.model.as_deref(), model.as_deref()) {
                 (Some(name), Some(pinned)) => {
-                    crate::agents::pinned_definition_defaults(&cell.kind, name, pinned)
+                    crate::agents::pinned_default_effort(&cell.kind, name, pinned)
                 }
-                _ => crate::agents::definition_defaults(&cell.kind, None),
+                _ => crate::agents::default_effort(&cell.kind, None),
             };
-            cell.launch.effort = defaults.effort.map(str::to_owned);
+            cell.launch.effort = effort.map(str::to_owned);
         }
         for field in normalize_cell_preset(cell, adapter, model.as_deref()) {
             warnings.push(LaunchFinalizeWarning::SkippedField {

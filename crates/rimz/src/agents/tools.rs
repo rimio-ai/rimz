@@ -146,11 +146,6 @@ impl ToolSet {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DefinitionDefaults {
-    pub effort: Option<&'static str>,
-}
-
 fn definitions(kind: &str) -> DefinitionSpec {
     spec_by_kind(kind).map_or(DefinitionSpec::EMPTY, |spec| spec.launch.definitions)
 }
@@ -222,31 +217,23 @@ pub fn definition_model_kind(model: &str) -> Option<&'static str> {
         .map(|definition| definition.spec().kind)
 }
 
-pub(crate) fn definition_defaults(kind: &str, requested_model: Option<&str>) -> DefinitionDefaults {
-    spec_by_kind(kind).map_or(DefinitionDefaults { effort: None }, |spec| {
-        defaults_for_launch(&spec.launch, requested_model, None)
-    })
+pub(crate) fn default_effort(kind: &str, requested_model: Option<&str>) -> Option<&'static str> {
+    spec_by_kind(kind).and_then(|spec| defaults_for_launch(&spec.launch, requested_model, None))
 }
 
 /// The defaults for `pinned`, the id a machine pin maps `name` to. On a kind with a kind-wide
 /// effort, an id the catalog does not list keeps `name`'s own effort.
-pub(crate) fn pinned_definition_defaults(
-    kind: &str,
-    name: &str,
-    pinned: &str,
-) -> DefinitionDefaults {
-    spec_by_kind(kind).map_or(DefinitionDefaults { effort: None }, |spec| {
-        defaults_for_launch(&spec.launch, Some(pinned), Some(name))
-    })
+pub(crate) fn pinned_default_effort(kind: &str, name: &str, pinned: &str) -> Option<&'static str> {
+    spec_by_kind(kind).and_then(|spec| defaults_for_launch(&spec.launch, Some(pinned), Some(name)))
 }
 
 fn defaults_for_launch(
     launch: &super::LaunchSpec,
     requested_model: Option<&str>,
     pinned_from: Option<&str>,
-) -> DefinitionDefaults {
+) -> Option<&'static str> {
     let spec = launch.definitions;
-    let effort = requested_model
+    requested_model
         .map(|model| match pinned_from {
             Some(name)
                 if spec.effort.is_some() && find_definition_model(spec.models, model).is_none() =>
@@ -262,8 +249,7 @@ fn defaults_for_launch(
             launch
                 .preset_arg_matcher(super::PresetField::Effort)
                 .is_some()
-        });
-    DefinitionDefaults { effort }
+        })
 }
 
 pub(crate) fn tools_required(kind: &str) -> bool {

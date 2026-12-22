@@ -491,8 +491,9 @@ impl ResolvedProfile {
         if !self.kind_defaults || self.launch.effort.is_some() {
             return;
         }
-        let defaults = crate::agents::definition_defaults(&self.kind, self.launch.model.as_deref());
-        self.launch.effort = defaults.effort.map(str::to_owned);
+        self.launch.effort =
+            crate::agents::default_effort(&self.kind, self.launch.model.as_deref())
+                .map(str::to_owned);
         self.sources.effort = self.launch.effort.as_ref().map(|_| TuningSource::BuiltIn);
     }
 

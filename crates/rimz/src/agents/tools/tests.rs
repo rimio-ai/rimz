@@ -436,7 +436,7 @@ fn model_catalog_and_defaults() {
         "gemini-pro-orchestrator",
         "gemini-pro-orchestrator-argon",
     ] {
-        assert_eq!(definition_defaults("antigravity", Some(id)).effort, None);
+        assert_eq!(default_effort("antigravity", Some(id)), None);
         assert!(
             definitions("antigravity")
                 .models
@@ -455,7 +455,7 @@ fn model_catalog_and_defaults() {
     ] {
         for model in [name, id] {
             assert_eq!(
-                definition_defaults("antigravity", Some(model)).effort,
+                default_effort("antigravity", Some(model)),
                 Some("high"),
                 "{model}"
             );
@@ -473,10 +473,10 @@ fn model_catalog_and_defaults() {
         Some("gemini-x"),
         None,
     ] {
-        assert_eq!(definition_defaults("antigravity", model).effort, None);
+        assert_eq!(default_effort("antigravity", model), None);
     }
     for model in [Some("grok-4.7"), Some("grok-x"), None] {
-        assert_eq!(definition_defaults("grok", model).effort, None);
+        assert_eq!(default_effort("grok", model), None);
     }
     for (alias, id) in [
         ("astra", "gpt-6-astra"),
@@ -492,27 +492,14 @@ fn model_catalog_and_defaults() {
         );
         assert_eq!(definition_model_kind(id), Some("codex"));
     }
-    assert_eq!(
-        definition_defaults("claude", Some("fable")),
-        DefinitionDefaults {
-            effort: Some("high")
-        }
-    );
-    assert_eq!(
-        definition_defaults("codex", Some("astra")),
-        DefinitionDefaults {
-            effort: Some("xhigh")
-        }
-    );
-    assert_eq!(definition_defaults("pi", None).effort, Some("xhigh"));
-    assert_eq!(
-        definition_defaults("unregistered", None),
-        DefinitionDefaults { effort: None }
-    );
+    assert_eq!(default_effort("claude", Some("fable")), Some("high"));
+    assert_eq!(default_effort("codex", Some("astra")), Some("xhigh"));
+    assert_eq!(default_effort("pi", None), Some("xhigh"));
+    assert_eq!(default_effort("unregistered", None), None);
 }
 
 #[test]
-fn definition_defaults_strip_bracketed_variants() {
+fn default_effort_strips_bracketed_variants() {
     let cases = [
         ("antigravity", Some("neon[1m]"), Some("high")),
         ("antigravity", Some("neon[1m][fast]"), Some("high")),
@@ -524,15 +511,15 @@ fn definition_defaults_strip_bracketed_variants() {
     ];
     let actual: Vec<_> = cases
         .iter()
-        .map(|&(kind, model, _)| (kind, model, definition_defaults(kind, model).effort))
+        .map(|&(kind, model, _)| (kind, model, default_effort(kind, model)))
         .collect();
     assert_eq!(actual, cases);
     assert_eq!(
-        pinned_definition_defaults("claude", "my-fable", "fable[1m]").effort,
+        pinned_default_effort("claude", "my-fable", "fable[1m]"),
         Some("high")
     );
     assert_eq!(
-        pinned_definition_defaults("antigravity", "my-neon", "gemini-4-neon[1m][fast]").effort,
+        pinned_default_effort("antigravity", "my-neon", "gemini-4-neon[1m][fast]"),
         Some("high")
     );
 }
@@ -549,15 +536,7 @@ fn definition_effort_defaults_require_a_matcher() {
     let unsupported = defaults_for_launch(&launch, None, None);
     launch.presets.effort = Some(super::super::StaticPresetMatcher::Flag(&["--effort"]));
     let supported = defaults_for_launch(&launch, None, None);
-    assert_eq!(
-        [unsupported, supported],
-        [
-            DefinitionDefaults { effort: None },
-            DefinitionDefaults {
-                effort: Some("xhigh"),
-            },
-        ]
-    );
+    assert_eq!([unsupported, supported], [None, Some("xhigh")]);
 }
 
 /// Every kind whose tools list renders the native question tool is one whose questions RimZ sees.
