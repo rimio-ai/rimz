@@ -626,6 +626,8 @@ impl ProviderAccountBinding {
         (!account_key.trim().is_empty()).then_some(Self { scope, account_key })
     }
 
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "testkit"))]
     pub fn scope(&self) -> &ProviderAccountScope {
         &self.scope
     }
@@ -705,7 +707,6 @@ impl AccountUsageIdentity {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProviderCapacity {
     pub(crate) windows: Vec<RateLimitWindow>,
-    pacing_max_mins: Option<u32>,
     refusals: BTreeMap<String, ModelRefusal>,
 }
 
@@ -728,16 +729,13 @@ impl ProviderCapacity {
         }
         Some(Self {
             windows: windows.unwrap_or_default(),
-            pacing_max_mins: None,
             refusals,
         })
     }
 
     /// Read capacity only when the cache belongs to this exact provider
-    /// account. Bound Qwen pacing uses its sliding 5-hour/7-day windows while
-    /// all authoritative windows remain available to the exhaustion gate.
-    /// Windows from before the login's identity floor are left out, as in
-    /// [`Self::read`].
+    /// account. Windows from before the login's identity floor are left out,
+    /// as in [`Self::read`].
     fn read_bound(
         runtime: &RuntimePaths,
         key: &LoginKey,
@@ -757,7 +755,6 @@ impl ProviderCapacity {
                     .clone(),
                 identity_floor_ms(runtime, key),
             ),
-            pacing_max_mins: Some(7 * 24 * 60),
             refusals: BTreeMap::new(),
         })
     }
@@ -791,7 +788,6 @@ impl ProviderCapacity {
                         key.login,
                         Self {
                             windows: since_floor(entry.limits.windows, floor_ms),
-                            pacing_max_mins: None,
                             refusals,
                         },
                     )
@@ -815,7 +811,6 @@ impl ProviderCapacity {
     pub fn from_windows(windows: Vec<RateLimitWindow>) -> Self {
         Self {
             windows,
-            pacing_max_mins: None,
             refusals: BTreeMap::new(),
         }
     }
@@ -946,7 +941,7 @@ impl ProviderCapacity {
                 clock: None,
             });
         }
-        let projected = self.window_of_span(span, now)?;
+        let projected = raw.clone().projected_at(now);
         let lapsed = raw.resets_at.is_some_and(|reset| reset <= now);
         let clock = if lapsed {
             Some(WindowClock::Lapsed)
@@ -1217,10 +1212,7 @@ impl ProviderCapacity {
 
     fn duration_windows(&self) -> impl Iterator<Item = &RateLimitWindow> {
         self.windows.iter().filter(|window| {
-            window.scope.is_none()
-                && window.duration_mins.is_some_and(|mins| {
-                    mins > 0 && self.pacing_max_mins.is_none_or(|maximum| mins <= maximum)
-                })
+            window.scope.is_none() && window.duration_mins.is_some_and(|mins| mins > 0)
         })
     }
 
@@ -1301,7 +1293,7 @@ fn since_floor(mut windows: Vec<RateLimitWindow>, floor_ms: Option<u64>) -> Vec<
 }
 
 fn entry_matches_binding(entry: &RateLimitCacheEntry, binding: &ProviderAccountBinding) -> bool {
-    &entry.scope == binding.scope() && entry.account_key.as_deref() == Some(binding.account_key())
+    entry.scope == binding.scope && entry.account_key.as_deref() == Some(binding.account_key())
 }
 
 #[doc(hidden)]
