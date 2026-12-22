@@ -490,7 +490,8 @@ fn claude_host_serving(
     enabled: bool,
     liveness: crate::agents::runtime_control::RuntimeControlLiveness,
 ) -> bool {
-    pane_present && !(enabled && liveness.is_down())
+    pane_present
+        && !(enabled && liveness == crate::agents::runtime_control::RuntimeControlLiveness::Down)
 }
 
 impl RemoteControlServerHealth {

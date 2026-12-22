@@ -438,9 +438,7 @@ pub fn reconcile(
             shared: login.shares_history(),
             lock: &crate::disk::paths::account_lock(login.kind()),
             account: &account,
-            daemon_writes: &|| {
-                super::runtime_control::writes_history(login.kind().as_str(), &login.env(ambient))
-            },
+            daemon_writes: &|| adapter.runtime_control_writes_history(&login.env(ambient)),
         },
         other_live_agents,
     )

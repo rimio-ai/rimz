@@ -137,30 +137,20 @@ fn snapshot_returns_each_host_state_and_ready_claude_argv() {
 #[test]
 fn readiness_names_blocked_installed_hosts_and_their_fixes() {
     let skipped = ReadinessSnapshot::from_states(
-        RuntimeControlReadiness::Uninstalled(RuntimeControlIssue::new(
-            "claude",
-            "uninstalled",
-            crate::blocker::Blocker::new("Claude is not installed"),
+        RuntimeControlReadiness::Uninstalled(crate::blocker::Blocker::new(
+            "Claude is not installed",
         )),
-        RuntimeControlReadiness::Uninstalled(RuntimeControlIssue::new(
-            "codex",
-            "standalone_missing",
-            crate::blocker::Blocker::new("Codex standalone is missing"),
+        RuntimeControlReadiness::Uninstalled(crate::blocker::Blocker::new(
+            "Codex standalone is missing",
         )),
     );
     assert_eq!(skipped.start_gate(), Ok(()));
 
-    let issue = RuntimeControlIssue::new(
-        "claude",
-        "blocked",
-        crate::blocker::Blocker::new("Claude is too old"),
-    );
+    let issue = crate::blocker::Blocker::new("Claude is too old");
     let blocked = ReadinessSnapshot::from_states(
         RuntimeControlReadiness::Blocked(issue.clone()),
-        RuntimeControlReadiness::Uninstalled(RuntimeControlIssue::new(
-            "codex",
-            "standalone_missing",
-            crate::blocker::Blocker::new("Codex standalone is missing"),
+        RuntimeControlReadiness::Uninstalled(crate::blocker::Blocker::new(
+            "Codex standalone is missing",
         )),
     );
     let block = blocked.start_gate().unwrap_err();
@@ -177,11 +167,7 @@ fn readiness_names_blocked_installed_hosts_and_their_fixes() {
 
     let both = ReadinessSnapshot::from_states(
         RuntimeControlReadiness::Blocked(issue),
-        RuntimeControlReadiness::Blocked(RuntimeControlIssue::new(
-            "codex",
-            "account_unavailable",
-            crate::blocker::Blocker::new("Account unavailable"),
-        )),
+        RuntimeControlReadiness::Blocked(crate::blocker::Blocker::new("Account unavailable")),
     );
     assert_eq!(
         both.start_gate().unwrap_err().host,
@@ -201,8 +187,7 @@ fn readiness_names_blocked_installed_hosts_and_their_fixes() {
 fn blocked_toggle_error_prints_the_blocker_text_once() {
     let blocker = crate::blocker::Blocker::new("Claude is too old");
     let expected = blocker.to_string();
-    let error: anyhow::Error =
-        ToggleErr::from(RuntimeControlIssue::new("claude", "blocked", blocker)).into();
+    let error: anyhow::Error = ToggleErr::from(blocker).into();
     assert_eq!(
         crate::utils::distinct_error_messages(&error),
         vec![expected]

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use crate::agents::runtime_control::{RuntimeControlIssue, RuntimeControlReadiness};
+use crate::agents::runtime_control::RuntimeControlReadiness;
 use crate::agents::version::{CliVersion, probe_cli_version};
 
 use super::install::{claude_settings_path, read_existing_json};
@@ -506,11 +506,9 @@ pub fn readiness(
         return RuntimeControlReadiness::Disabled;
     }
     if crate::utils::env::which("claude").is_err() {
-        return RuntimeControlReadiness::Uninstalled(RuntimeControlIssue::new(
-            "claude",
-            "uninstalled",
+        return RuntimeControlReadiness::Uninstalled(
             Issue::Uninstalled.blocker(Path::new(FALLBACK_SETTINGS_PATH), login_env),
-        ));
+        );
     }
     let (settings_path, settings) = read_rc_settings(login_env);
     let version = (!settings.disable_remote_control)
@@ -537,11 +535,7 @@ pub fn readiness(
         Ok(host_argv) => RuntimeControlReadiness::Ready {
             host_argv: Some(host_argv_with_login(host_argv, login_env)),
         },
-        Err(issue) => RuntimeControlReadiness::Blocked(RuntimeControlIssue::new(
-            "claude",
-            "blocked",
-            issue.blocker(&settings_path, login_env),
-        )),
+        Err(issue) => RuntimeControlReadiness::Blocked(issue.blocker(&settings_path, login_env)),
     }
 }
 

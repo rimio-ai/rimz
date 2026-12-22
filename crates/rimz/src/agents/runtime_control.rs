@@ -7,8 +7,8 @@ use std::path::PathBuf;
 pub enum RuntimeControlReadiness {
     Disabled,
     Ready { host_argv: Option<Vec<String>> },
-    Uninstalled(RuntimeControlIssue),
-    Blocked(RuntimeControlIssue),
+    Uninstalled(crate::blocker::Blocker),
+    Blocked(crate::blocker::Blocker),
 }
 
 /// What a host's own records say about the process serving one project root.
@@ -20,13 +20,6 @@ pub enum RuntimeControlLiveness {
     Unknown,
     Down,
     Up,
-}
-
-impl RuntimeControlLiveness {
-    /// Whether the host recorded evidence that it stopped serving.
-    pub(crate) const fn is_down(self) -> bool {
-        matches!(self, Self::Down)
-    }
 }
 
 /// What a provider daemon under one login's home holds that writes that
@@ -41,39 +34,6 @@ pub enum DaemonSessions {
     Unknown,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RuntimeControlIssue {
-    kind: &'static str,
-    code: &'static str,
-    pub(crate) blocker: crate::blocker::Blocker,
-}
-
-impl RuntimeControlIssue {
-    pub(crate) fn new(
-        kind: &'static str,
-        code: &'static str,
-        blocker: crate::blocker::Blocker,
-    ) -> Self {
-        Self {
-            kind,
-            code,
-            blocker,
-        }
-    }
-}
-
-impl std::fmt::Display for RuntimeControlIssue {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.blocker.fmt(formatter)
-    }
-}
-
-impl std::error::Error for RuntimeControlIssue {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.blocker)
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 #[error("{kind} runtime-control transition failed: {message}")]
 pub struct RuntimeControlError {
@@ -82,7 +42,7 @@ pub struct RuntimeControlError {
 }
 
 impl RuntimeControlError {
-    pub(crate) fn new(kind: &'static str, error: impl std::fmt::Display) -> Self {
+    pub(super) fn new(kind: &'static str, error: impl std::fmt::Display) -> Self {
         Self {
             kind,
             message: error.to_string(),
@@ -141,14 +101,6 @@ pub(crate) fn updater_advisory(kind: &str, login_env: &BTreeMap<String, String>)
     super::find_definition(kind)?.runtime_control_advisory(login_env)
 }
 
-/// The live sessions a daemon of `kind` holds under this login's home, each a
-/// writer of that home's history.
-pub(crate) fn writes_history(kind: &str, login_env: &BTreeMap<String, String>) -> DaemonSessions {
-    super::find_definition(kind).map_or(DaemonSessions::Clear, |definition| {
-        definition.runtime_control_writes_history(login_env)
-    })
-}
-
 pub(crate) fn wiring_input_path(
     kind: &str,
     login_env: &BTreeMap<String, String>,
@@ -159,7 +111,7 @@ pub(crate) fn wiring_input_path(
 /// Ceiling on one realtime provider account-usage read. A stale socket costs
 /// little before the caller falls back to its cached reading.
 #[cfg(test)]
-pub const MAX_REALTIME_ACCOUNT_USAGE_DURATION: std::time::Duration =
+pub(crate) const MAX_REALTIME_ACCOUNT_USAGE_DURATION: std::time::Duration =
     std::time::Duration::from_secs(10);
 
 /// The binary [`serve_broker`] hosts, when its provider is installed. `None`
