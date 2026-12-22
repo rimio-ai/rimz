@@ -586,3 +586,60 @@ fn active_provider_resolves_only_after_valid_nonempty_auth() {
     assert_eq!(account.plan.as_deref(), Some("OpenAI API Key"));
     assert_eq!(RESOLVER_CALLS.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn opencode_2_5_1_credential_metadata_account_id_sets_account_id_without_changing_pi() {
+    let body = serde_json::json!({
+        "opencode": {
+            "type": "oauth",
+            "methodID": "device",
+            "access": "tok-opencode-sample",
+            "refresh": "ref-opencode-sample",
+            "expires": future_ms(),
+            "metadata": {
+                "server": "https://opencode.ai/console",
+                "accountID": "usr_sample_1",
+                "email": "sample-user",
+                "orgID": "wrk_sample_1",
+                "orgName": "Sample Org"
+            }
+        },
+        "openai": {
+            "type": "oauth",
+            "access": "tok-openai-sample",
+            "expires": future_ms(),
+            "accountId": "acct-top-level",
+            "metadata": {
+                "accountID": "   "
+            }
+        }
+    });
+
+    let mut opencode = config(Adapter::OpenCode, Some("opencode"), b"open");
+    let oc_body = body.clone();
+    opencode.load_credentials = Box::new(move || Credentials {
+        stamp: Some(42),
+        entries: Ok(serde_json::from_value(oc_body.clone()).unwrap()),
+    });
+    let AccountProbe::Found(oc_account) = probe_account(&opencode) else {
+        panic!("OpenCode Console credential should select an account")
+    };
+    assert_eq!(oc_account.account_id.as_deref(), Some("usr_sample_1"));
+    assert_eq!(
+        oc_account.credentials["opencode"].account_id.as_deref(),
+        Some("usr_sample_1")
+    );
+    assert_eq!(oc_account.credentials["openai"].account_id, None);
+
+    let mut pi = config(Adapter::Pi, Some("opencode"), b"pi");
+    pi.load_credentials = Box::new(move || Credentials {
+        stamp: Some(42),
+        entries: Ok(serde_json::from_value(body.clone()).unwrap()),
+    });
+    let AccountProbe::Found(pi_account) = probe_account(&pi) else {
+        panic!("Pi credential should select an account")
+    };
+    assert_eq!(pi_account.account_id, None);
+    assert_eq!(pi_account.credentials["opencode"].account_id, None);
+    assert_eq!(pi_account.credentials["openai"].account_id, None);
+}

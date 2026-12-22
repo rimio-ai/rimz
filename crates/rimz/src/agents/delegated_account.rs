@@ -209,7 +209,12 @@ fn credential_account(
         .then(|| oauth_scope(config.adapter, provider))
         .flatten()
         .unwrap_or_default();
+    let account_id = (config.adapter == Adapter::OpenCode)
+        .then_some(credential.metadata.account_id.as_deref())
+        .flatten()
+        .and_then(super::non_empty_trimmed);
     AgentAccount {
+        account_id,
         account_key: (kind == Some("oauth"))
             .then(|| credential_account_key(config, &scope, credential))
             .flatten(),
