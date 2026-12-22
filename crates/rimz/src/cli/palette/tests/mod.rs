@@ -38526,11 +38526,11 @@ fn act_runner_progress_cancel_and_unified_failure_notice() {
     );
 
     assert!(
-        !state.tick_act(Duration::from_millis(80), 1, false),
+        !state.tick_act(Duration::from_millis(80), 1),
         "act footer must stay hidden under 150ms"
     );
     assert!(!state.act_running().expect("act").is_visible());
-    assert!(state.tick_act(Duration::from_secs(3), 2, false));
+    assert!(state.tick_act(Duration::from_secs(3), 2));
     assert!(state.act_running().expect("act").is_visible());
 
     let running_frame =
@@ -38592,6 +38592,120 @@ fn act_runner_progress_cancel_and_unified_failure_notice() {
     );
     state.finish_act(super::output::ActOutcome::Success);
     assert!(state.closed);
+}
+
+#[test]
+fn act_success_after_esc_keeps_palette_open_for_action_reload_and_setting_write() {
+    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    state.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|s| {
+                let value = if s.key == "room.style" {
+                    CurrentValue::Set("rimz".to_owned())
+                } else {
+                    CurrentValue::Unset
+                };
+                (s, value)
+            })
+            .collect(),
+    );
+
+    state.begin_act(
+        &[
+            "agents".to_owned(),
+            "restart".to_owned(),
+            "@witty-lens#main".to_owned(),
+        ],
+        "agents restart".to_owned(),
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::CancelAct
+    );
+    let _ = state.tick_act(Duration::from_millis(200), 1);
+    state.finish_act(super::output::ActOutcome::Success);
+    assert!(
+        !state.closed,
+        "action finishing after Esc must keep the palette open"
+    );
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "agents restart finished before esc could cancel it".to_owned(),
+        })
+    );
+
+    state.open_setting_picker_for_test("keys.keymap");
+    for ch in "vim".chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    let KeyOutcome::RunSettingWrite {
+        setting,
+        display_value,
+        is_unset,
+        ..
+    } = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("keymap vim must emit RunSettingWrite");
+    };
+    state.begin_setting_write(super::settings::PendingSettingWrite {
+        setting,
+        display_value,
+        is_unset,
+    });
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::CancelAct
+    );
+    let _ = state.tick_act(Duration::from_millis(200), 1);
+    state.finish_act(super::output::ActOutcome::Success);
+    assert!(!state.closed);
+    assert!(state.setting_picker().is_none());
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Success,
+            text: "Keymap vim · open rooms rebind on reload".to_owned(),
+        }),
+        "setting write finishing after Esc must keep its own confirmation path"
+    );
+    assert!(
+        state.entries().iter().any(|e| e.id == "setting:reload"),
+        "setting write must still offer reload row"
+    );
+
+    state.begin_reload_act();
+    state.begin_act(&["reload".to_owned()], "reload".to_owned());
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::CancelAct
+    );
+    state.finish_act(super::output::ActOutcome::Success);
+    assert!(
+        !state.closed,
+        "reload finishing after Esc must keep the palette open"
+    );
+    assert!(
+        !state.entries().iter().any(|e| e.id == "setting:reload"),
+        "reload finishing after Esc must still clear the pending reload row"
+    );
+    assert!(
+        state.take_room_keys_reload_needed(),
+        "reload finishing after Esc must still refresh room keys"
+    );
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "reload finished before esc could cancel it".to_owned(),
+        })
+    );
 }
 
 #[test]
@@ -41363,7 +41477,7 @@ fn round6_p4_unified_running_footers_delay_150ms_elapsed_2s_and_cancel_hint() {
         &["agents".into(), "restart".into(), "@witty-lens#main".into()],
         "agents restart".to_owned(),
     );
-    let _ = act.tick_act(Duration::from_millis(1500), 1, false);
+    let _ = act.tick_act(Duration::from_millis(1500), 1);
     let act_1500 = footer_row(&mut act, 60, 16);
     assert!(
         act_1500.contains("agents restart")
@@ -41371,7 +41485,7 @@ fn round6_p4_unified_running_footers_delay_150ms_elapsed_2s_and_cancel_hint() {
             && act_1500.contains("esc cancel"),
         "act footer must not show seconds before 2s: {act_1500:?}"
     );
-    let _ = act.tick_act(Duration::from_secs(2), 2, false);
+    let _ = act.tick_act(Duration::from_secs(2), 2);
     let act_2s = footer_row(&mut act, 60, 16);
     assert!(
         act_2s.contains("· 2s") && act_2s.contains("esc cancel"),

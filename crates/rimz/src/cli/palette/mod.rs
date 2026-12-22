@@ -1637,12 +1637,8 @@ fn run_terminal_loop(
         }
         if let Some(running) = running_act.as_ref() {
             match running.poll() {
-                ActPoll::Running {
-                    elapsed,
-                    frame,
-                    canceling,
-                } => {
-                    driver.mark_dirty(state.tick_act(elapsed, frame, canceling));
+                ActPoll::Running { elapsed, frame } => {
+                    driver.mark_dirty(state.tick_act(elapsed, frame));
                 }
                 ActPoll::Done(outcome) => {
                     running_act = None;

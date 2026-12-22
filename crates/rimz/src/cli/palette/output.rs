@@ -753,11 +753,7 @@ impl ActOutcome {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ActPoll {
-    Running {
-        elapsed: Duration,
-        frame: usize,
-        canceling: bool,
-    },
+    Running { elapsed: Duration, frame: usize },
     Done(ActOutcome),
 }
 
@@ -1046,11 +1042,7 @@ impl RunningAct {
         }
         let elapsed = out.elapsed();
         let frame = (elapsed.as_millis() / SPINNER_TICK.as_millis()) as usize;
-        ActPoll::Running {
-            elapsed,
-            frame,
-            canceling: out.is_canceling(),
-        }
+        ActPoll::Running { elapsed, frame }
     }
 }
 
