@@ -1765,25 +1765,27 @@ fn session_end_policy_follows_native_catalog_event() {
         let definition = adapter.spec();
         let conformance = adapter.conformance();
         let samples = &conformance.classification;
-        let decoded_ends = |event: &str| {
-            samples
-                .iter()
-                .find(|sample| sample.event_name == event)
-                .is_some_and(|sample| {
-                    adapter
-                        .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
-                        .expect("catalog payload decodes")
-                        .ends_session()
-                })
+        let ends = |sample: &ClassificationSample| {
+            adapter
+                .decode_hook(sample.event_name, &sample.payload, &BTreeMap::new())
+                .expect("catalog payload decodes")
+                .ends_session()
         };
         match definition.lifecycle_hooks.ended {
-            HookCoverage::Native { event } => assert!(
-                decoded_ends(event),
-                "{} must end on {event}",
-                definition.kind
-            ),
+            HookCoverage::Native { event } => {
+                let ended: Vec<_> = samples
+                    .iter()
+                    .filter(|sample| sample.event_name == event)
+                    .map(ends)
+                    .collect();
+                assert!(
+                    !ended.is_empty() && !ended.contains(&false),
+                    "{} must end on every {event} sample: {ended:?}",
+                    definition.kind
+                );
+            }
             HookCoverage::Derived { .. } | HookCoverage::Absent { .. } => assert!(
-                !samples.iter().any(|sample| decoded_ends(sample.event_name)),
+                !samples.iter().any(ends),
                 "{} derived/absent end must stay false",
                 definition.kind
             ),
