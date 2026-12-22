@@ -97,7 +97,10 @@ fn title_with_parents(seat: Seat<'_>, agents: &[AgentState], remaining: u8) -> P
     let parent_kind = seat.parent_kind.unwrap_or(seat.kind);
     let Some(parent) = agents
         .iter()
-        .filter(|agent| &agent.kind == parent_kind && agent.answers_to(parent_id))
+        .filter(|agent| {
+            agent.launch_id.as_ref() == Some(parent_id)
+                || (&agent.kind == parent_kind && agent.answers_to(parent_id))
+        })
         .min_by_key(|agent| agent.ended_at.is_some())
     else {
         return own;
@@ -328,6 +331,22 @@ mod tests {
         assert_eq!(
             title(Seat::from(&child), &[parent]).as_str(),
             "claude subagent (@gold-tower)"
+        );
+    }
+
+    #[test]
+    fn a_parent_that_moved_to_another_provider_still_heads_its_child() {
+        let mut ended = agent("claude", "old", "brave-fox", Some("coder"));
+        ended.launch_id = Some("launch".into());
+        ended.ended_at = Some(Timestamp::UNIX_EPOCH);
+        let mut live = agent("codex", "new", "brave-fox", Some("builder"));
+        live.launch_id = Some("launch".into());
+        let mut child = agent("claude", "child", "gold-tower", None);
+        child.parent_agent_id = Some("launch".into());
+        child.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+        assert_eq!(
+            title(Seat::from(&child), &[ended, live]).as_str(),
+            "builder (@brave-fox) › claude subagent (@gold-tower)"
         );
     }
 
