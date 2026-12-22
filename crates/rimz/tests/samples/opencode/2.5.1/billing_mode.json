@@ -1,0 +1,103 @@
+{
+  "adapter": "opencode",
+  "version": "2.5.1",
+  "scenario": "billing_mode",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-storage-and-credentials); anomalyco/opencode v2.5.1 (commit d98c6c183c72d0f9aa66108721b2a27c04936df2: credential DDL packages/core/src/database/schema.gen.ts, API-key value {\"type\":\"key\",\"key\":...} packages/core/src/integration.ts::connection.key, and Console OAuth value packages/core/src/plugin/provider/opencode.ts::credential) paired with captured 2.5.1 session_created hook shape. Keys, tokens, account ids, and org ids are placeholders.",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "d8e8a83d8cf6098e",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_created",
+        "payload": {
+          "hook_event_name": "session_created",
+          "session_id": "ses_sample_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "agent_version": "2.5.1",
+          "model": "deepseek-v4.1-flash-free",
+          "effort": "low",
+          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_window": 200000,
+          "context_capacity": 200000
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 200,
+      "channel": {
+        "type": "sqlite",
+        "root": "home",
+        "path": ".local/share/opencode/opencode.db",
+        "tables": {
+          "credential": {
+            "ddl": "CREATE TABLE `credential` (\n          `id` text PRIMARY KEY,\n          `integration_id` text,\n          `label` text NOT NULL,\n          `value` text NOT NULL,\n          `connector_id` text,\n          `method_id` text,\n          `active` integer,\n          `time_created` integer NOT NULL,\n          `time_updated` integer NOT NULL\n        )",
+            "rows": [
+              {
+                "active": 1,
+                "id": "cred_sample_key",
+                "integration_id": "opencode",
+                "label": "",
+                "time_created": 1797033600000,
+                "time_updated": 1797033600200,
+                "value": {
+                  "type": "key"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 1000,
+      "account_metered": false
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "sqlite",
+        "root": "home",
+        "path": ".local/share/opencode/opencode.db",
+        "tables": {
+          "credential": {
+            "ddl": "CREATE TABLE `credential` (\n          `id` text PRIMARY KEY,\n          `integration_id` text,\n          `label` text NOT NULL,\n          `value` text NOT NULL,\n          `connector_id` text,\n          `method_id` text,\n          `active` integer,\n          `time_created` integer NOT NULL,\n          `time_updated` integer NOT NULL\n        )",
+            "rows": [
+              {
+                "active": 1,
+                "id": "cred_sample_oauth",
+                "integration_id": "opencode",
+                "label": "",
+                "time_created": 1797033602000,
+                "time_updated": 1797033602000,
+                "value": {
+                  "type": "oauth",
+                  "access": "tok-opencode-sample",
+                  "refresh": "ref-opencode-sample",
+                  "expires": 1797037200000,
+                  "metadata": {
+                    "accountID": "acct_sample_1",
+                    "orgID": "org_sample_1"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 3000,
+      "account_metered": true
+    }
+  ]
+}
