@@ -1,0 +1,72 @@
+{
+  "adapter": "claude",
+  "version": "2.1.345",
+  "scenario": "billing_mode",
+  "provenance": "synthetic",
+  "citation": "docs/externals/agent-adapter/claude-reference.md (#auth-surface, #hooks-rimz-wires); api_key_helper auth-status output and exit code 0 from the 2026-12-11 Claude Code 2.1.345 isolated-home capture; auth-status key layout from Claude Code 2.1.345 linux-x64 binary (sha256 ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6, SHAPE 130248252/130248336) and subscriptionType value \"pro\" from @anthropic-ai/claude-agent-sdk 0.3.345 (tarball sha256 bff7cd850854d7f696b312d969ec26f6b8651c17dd443df50b22e2ab669952c7, package/sdk.d.ts). Unverified at 2.1.345: authMethod value \"claude.ai\" and exit code 0 for a claude.ai login (2.1.310 bundle).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "683df2a124779b21",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000038001",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "SessionStart",
+          "source": "startup"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "subprocess",
+          "program": "claude",
+          "args": [
+            "auth",
+            "status"
+          ],
+          "exit_code": 0,
+          "stdout": "{\"loggedIn\":true,\"authMethod\":\"api_key_helper\"}",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 1000,
+      "account_metered": false
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "subprocess",
+          "program": "claude",
+          "args": [
+            "auth",
+            "status"
+          ],
+          "exit_code": 0,
+          "stdout": "{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"subscriptionType\":\"pro\"}",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 3000,
+      "account_metered": true
+    }
+  ]
+}

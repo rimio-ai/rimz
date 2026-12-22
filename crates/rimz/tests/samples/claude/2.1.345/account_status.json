@@ -1,0 +1,78 @@
+{
+  "adapter": "claude",
+  "version": "2.1.345",
+  "scenario": "account_status",
+  "provenance": "synthetic",
+  "citation": "docs/externals/agent-adapter/claude-reference.md (#auth-surface, #credentials, #oauth-usage-endpoint, #plans); grounded in Claude Code 2.1.345 linux-x64 binary (sha256 ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6: auth-status SHAPE 130248252/130248336, claudeAiOauth SHAPE 128062580, 20x rateLimitTier check CODE 267043983 against default_claude_max_20x, usage safeParse CODE 180664712) and @anthropic-ai/claude-agent-sdk 0.3.345 (tarball sha256 bff7cd850854d7f696b312d969ec26f6b8651c17dd443df50b22e2ab669952c7: package/sdk.d.ts subscription_type and five_hour/seven_day window types). Unverified at 2.1.345: authMethod value \"claude.ai\" and exit code 0 for a claude.ai login (2.1.310 bundle), expiresAt millisecond unit (2.1.270 binary), and the /api/oauth/usage?cedar_ember=1 query without skip_spend=1 (2026-09-26/2026-11-01 captures). Tokens are placeholders.",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "64fe8e20f068ea95",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "root": "provider_home",
+        "path": ".credentials.json",
+        "content": "{\"claudeAiOauth\":{\"accessToken\":\"t\",\"refreshToken\":\"ref-claude-sample\",\"expiresAt\":1797037200000,\"scopes\":[\"user:profile\"],\"rateLimitTier\":\"default_claude_max_20x\"}}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "subprocess",
+          "program": "claude",
+          "args": [
+            "auth",
+            "status"
+          ],
+          "exit_code": 0,
+          "stdout": "{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"subscriptionType\":\"max\"}",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "http",
+          "url": "https://api.anthropic.com/api/oauth/usage?cedar_ember=1",
+          "status": 200,
+          "body": "{\"five_hour\":{\"utilization\":34,\"resets_at\":\"2026-12-12T03:00:00Z\"},\"seven_day\":{\"utilization\":62,\"resets_at\":\"2026-12-17T00:00:00Z\"}}"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 10000,
+      "account_plan": {
+        "tier": "max_20x",
+        "label": "Claude Max 20x"
+      },
+      "account_windows": [
+        {
+          "duration_mins": 300,
+          "used_percentage": 34,
+          "resets_at_offset_ms": 10800000
+        },
+        {
+          "duration_mins": 10080,
+          "used_percentage": 62,
+          "resets_at_offset_ms": 432000000
+        }
+      ],
+      "account_capacity": {
+        "key": "ultra",
+        "units": 1000,
+        "unit": "claude_pro_week_percent"
+      }
+    }
+  ]
+}

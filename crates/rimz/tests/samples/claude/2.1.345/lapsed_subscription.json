@@ -1,0 +1,64 @@
+{
+  "adapter": "claude",
+  "version": "2.1.345",
+  "scenario": "lapsed_subscription",
+  "provenance": "synthetic",
+  "citation": "docs/externals/agent-adapter/claude-reference.md (#auth-surface, #credentials, #oauth-usage-endpoint); HTTP 403 and serverErrorCode \"oauth_not_allowed_for_organization\" plus the message string from Claude Code 2.1.345 linux-x64 binary (sha256 ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6: CODE 190517633-190517708, string literal offset 104590007, claudeAiOauth SHAPE 128062580); the JSON error body path error.details.error_code from the 2026-10-10 local curl capture against a lapsed account recorded in claude-reference.md. Unverified at 2.1.345: the 403 body path and how the usage request treats 403 at 2.1.345, authMethod value \"claude.ai\" and exit code 0 (2.1.310 bundle), expiresAt millisecond unit (2.1.270 binary), and /api/oauth/usage?cedar_ember=1 without skip_spend=1. Tokens are placeholders.",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "cd04762bac168ea1",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "root": "provider_home",
+        "path": ".credentials.json",
+        "content": "{\"claudeAiOauth\":{\"accessToken\":\"t\",\"refreshToken\":\"ref-claude-lapsed\",\"expiresAt\":1797037200000,\"scopes\":[\"user:profile\"]}}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "subprocess",
+          "program": "claude",
+          "args": [
+            "auth",
+            "status"
+          ],
+          "exit_code": 0,
+          "stdout": "{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"subscriptionType\":\"max\"}",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "http",
+          "url": "https://api.anthropic.com/api/oauth/usage?cedar_ember=1",
+          "status": 403,
+          "body": "{\"error\":{\"details\":{\"error_code\":\"oauth_not_allowed_for_organization\"}}}"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 10000,
+      "account_login": {
+        "status": "logged_in",
+        "panel_present": true,
+        "panel_logged_in": true
+      },
+      "account_entitlement": "lapsed",
+      "account_windows": []
+    }
+  ]
+}

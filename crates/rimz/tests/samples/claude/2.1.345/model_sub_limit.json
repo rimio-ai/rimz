@@ -1,0 +1,78 @@
+{
+  "adapter": "claude",
+  "version": "2.1.345",
+  "scenario": "model_sub_limit",
+  "provenance": "synthetic",
+  "citation": "docs/externals/agent-adapter/claude-reference.md (#auth-surface, #credentials, #oauth-usage-endpoint); limits[] weekly_scoped row schema (kind, group, percent, resets_at, scope.model.display_name, severity, is_active) and five_hour/seven_day window types from @anthropic-ai/claude-agent-sdk 0.3.345 (tarball sha256 bff7cd850854d7f696b312d969ec26f6b8651c17dd443df50b22e2ab669952c7, package/sdk.d.ts:7396-7437, 4899-4989) and Claude Code 2.1.345 linux-x64 binary (sha256 ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6: limits SHAPE 126086668, weekly_scoped read CODE 180391964, claudeAiOauth SHAPE 128062580). Unverified at 2.1.345: authMethod value \"claude.ai\" and exit code 0 (2.1.310 bundle), expiresAt millisecond unit (2.1.270 binary), and /api/oauth/usage?cedar_ember=1 without skip_spend=1 (2026-09-26/2026-11-01 captures). Tokens are placeholders.",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "f8803a2d667679c8",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "root": "provider_home",
+        "path": ".credentials.json",
+        "content": "{\"claudeAiOauth\":{\"accessToken\":\"t\",\"refreshToken\":\"ref-claude-model-sub\",\"expiresAt\":1797037200000,\"scopes\":[\"user:profile\"]}}"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "subprocess",
+          "program": "claude",
+          "args": [
+            "auth",
+            "status"
+          ],
+          "exit_code": 0,
+          "stdout": "{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"subscriptionType\":\"max\"}",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "http",
+          "url": "https://api.anthropic.com/api/oauth/usage?cedar_ember=1",
+          "status": 200,
+          "body": "{\"five_hour\":{\"utilization\":34,\"resets_at\":\"2026-12-12T03:00:00Z\"},\"seven_day\":{\"utilization\":62,\"resets_at\":\"2026-12-17T00:00:00Z\"},\"limits\":[{\"kind\":\"weekly_scoped\",\"percent\":58,\"resets_at\":\"2026-12-17T00:00:00Z\",\"scope\":{\"model\":{\"display_name\":\"Sonnet\"}}}]}"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 10000,
+      "account_windows": [
+        {
+          "duration_mins": 300,
+          "used_percentage": 34,
+          "resets_at_offset_ms": 10800000
+        },
+        {
+          "duration_mins": 10080,
+          "used_percentage": 62,
+          "resets_at_offset_ms": 432000000
+        },
+        {
+          "duration_mins": 10080,
+          "scope": {
+            "id": "model:sonnet",
+            "label": "Sonnet"
+          },
+          "used_percentage": 58,
+          "resets_at_offset_ms": 432000000
+        }
+      ]
+    }
+  ]
+}

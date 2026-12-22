@@ -478,7 +478,7 @@ mod tests {
                 "orgId":"00000000-0000-0000-0000-000000000001"
             }),
             serde_json::json!({
-                "loggedIn":true,"authMethod":"gateway","email":"work@example.test",
+                "loggedIn":true,"authMethod":"third_party","apiProvider":"gateway","email":"work@example.test",
                 "orgId":"00000000-0000-0000-0000-000000000001"
             }),
         ]

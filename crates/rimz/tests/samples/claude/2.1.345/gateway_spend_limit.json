@@ -1,0 +1,74 @@
+{
+  "adapter": "claude",
+  "version": "2.1.345",
+  "scenario": "gateway_spend_limit",
+  "provenance": "synthetic",
+  "citation": "docs/externals/agent-adapter/claude-reference.md (#auth-surface, #field-reference, #hooks-rimz-wires); statusline rate_limits.spend_limit keys (used_percentage, resets_at) and 0-100 rounding from Claude Code 2.1.345 linux-x64 binary (sha256 ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6: CODE 185393235-185395661, SHAPE 126255596, embedded claude-code.d.ts); gateway auth-status shape {\"loggedIn\":true,\"authMethod\":\"third_party\",\"apiProvider\":\"gateway\"} and exit code loggedIn ? 0 : 1 from @anthropic-ai/claude-code-linux-x64 2.1.310 (package/claude sha256 b73676430af12f97316a798b8371f81d640f90a58bdcb8f3ce56a835bb47df56, bytes 265702248-265704600). Unverified at 2.1.345: gateway authMethod \"third_party\", apiProvider \"gateway\", and exit code 0 (2.1.310 bundle), the exact condition populating overage/spend_limit, and the Unix-second unit of resets_at (inferred from statusline docs and ms*1000 read at offset 228722973).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "db6d74759d162a45",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000038002",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "SessionStart",
+          "source": "startup"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "subprocess",
+          "program": "claude",
+          "args": [
+            "auth",
+            "status"
+          ],
+          "exit_code": 0,
+          "stdout": "{\"loggedIn\":true,\"authMethod\":\"third_party\"}",
+          "stderr": ""
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000038002",
+          "rate_limits": {
+            "spend_limit": {
+              "used_percentage": 74,
+              "resets_at": 1797120000
+            }
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 2000,
+      "account_windows": [
+        {
+          "scope": {
+            "id": "spend",
+            "label": "$"
+          },
+          "used_percentage": 74,
+          "resets_at_offset_ms": 86400000
+        }
+      ]
+    }
+  ]
+}
