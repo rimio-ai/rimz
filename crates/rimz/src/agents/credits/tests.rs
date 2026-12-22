@@ -451,6 +451,30 @@ fn oauth_get_and_post_share_redirect_status_retry_and_body_limits() {
 }
 
 #[test]
+fn a_cache_write_moves_a_legacy_scoped_reading_out_of_the_login_map() {
+    let login: LoginKey = "pi@default".parse().unwrap();
+    let scope = ProviderAccountScope::sub_provider("anthropic", "oauth");
+    let scoped = AccountUsageKey::new(login.clone(), scope.clone());
+    let legacy = ProviderCreditsEntry {
+        scope,
+        extra_credits: Some(ExtraCredits::known(None, Some(5.0), None)),
+        ..Default::default()
+    };
+    for (written, left_in_logins) in [
+        (scoped.clone(), None),
+        (login.clone().into(), Some(ProviderCreditsEntry::default())),
+    ] {
+        let mut cache = CreditsCache {
+            logins: BTreeMap::from([(login.clone(), legacy.clone())]),
+            ..Default::default()
+        };
+        cache.entry_mut(&written);
+        assert_eq!(cache.scoped.get(&scoped), Some(&legacy));
+        assert_eq!(cache.logins.get(&login), left_in_logins.as_ref());
+    }
+}
+
+#[test]
 fn extra_credits_wire_preserves_legacy_shapes_and_unlimited() {
     #[derive(Debug, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]

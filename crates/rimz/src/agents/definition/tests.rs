@@ -878,6 +878,8 @@ fn tool_signature_covers_each_reachable_adapter() {
         })),
         None
     );
+    let claude = crate::agents::registry::spec_by_kind("claude").unwrap();
+    assert_eq!(claude.tool_signature(&json!({"tool_name": "Bash"})), None);
 }
 
 #[test]
