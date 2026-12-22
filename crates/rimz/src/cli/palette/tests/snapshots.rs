@@ -46,9 +46,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 248);
+    assert_eq!(FIXTURES.len(), 249);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 248);
+    assert_eq!(unique.len(), 249);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -67,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 333);
+    assert_eq!(expected_pairs.len(), 335);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -425,6 +425,10 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
     let spinner_glyph = crate::cli::spinner::SPINNER_FRAMES[0].to_string();
     for no_color in [false, true] {
         let launching = render_fixture_buffer(fixture("new.launching"), FixtureSize::L, no_color);
+        let launching_esc_l =
+            render_fixture_buffer(fixture("new.launching-esc"), FixtureSize::L, no_color);
+        let launching_esc_s =
+            render_fixture_buffer(fixture("new.launching-esc"), FixtureSize::S, no_color);
         let failed = render_fixture_buffer(fixture("new.launch-failed"), FixtureSize::L, no_color);
         let ask_unmanaged_l =
             render_fixture_buffer(fixture("ask_unmanaged"), FixtureSize::L, no_color);
@@ -499,6 +503,8 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         );
         if no_color {
             assert_all_reset(&launching);
+            assert_all_reset(&launching_esc_l);
+            assert_all_reset(&launching_esc_s);
             assert_all_reset(&failed);
             assert_all_reset(&ask_unmanaged_l);
             assert_all_reset(&ask_unmanaged_s);
@@ -514,6 +520,18 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(launching[(spin_x, 29)].fg, accent);
             let elapsed_x = find_substring_x(&launching, 29, "4s");
             assert_eq!(launching[(elapsed_x, 29)].fg, muted);
+            let esc_notice_l = find_substring_x(
+                &launching_esc_l,
+                28,
+                "still launching; ^c closes and lets it finish",
+            );
+            assert_eq!(launching_esc_l[(esc_notice_l, 28)].fg, muted);
+            let esc_notice_s = find_substring_x(
+                &launching_esc_s,
+                14,
+                "still launching; ^c closes and lets it finish",
+            );
+            assert_eq!(launching_esc_s[(esc_notice_s, 14)].fg, muted);
 
             assert_eq!(failed[(failed_hdr_x, failed_hdr_y)].fg, alarm);
             let fail_notice_x = find_substring_x(&failed, 28, "✗");

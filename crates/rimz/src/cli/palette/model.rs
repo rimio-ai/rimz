@@ -1269,11 +1269,13 @@ pub(super) struct LaunchingStatus {
     pub(super) elapsed: Duration,
     pub(super) frame: usize,
     pub(super) owner: Option<LaunchFailureOwner>,
+    pub(super) esc_pressed: bool,
+    pub(super) declining: bool,
 }
 
 impl LaunchingStatus {
     pub(super) fn is_visible(&self) -> bool {
-        self.elapsed >= super::output::ACT_RUNNING_SHOW_AFTER
+        self.esc_pressed || self.elapsed >= super::output::ACT_RUNNING_SHOW_AFTER
     }
 }
 
@@ -3605,14 +3607,17 @@ impl PaletteState {
         if self.viewport_too_small && !is_too_small_allowed_key(key.code, key.modifiers) {
             return None;
         }
-        let busy_without_ask = self.is_busy_without_ask();
-        let was_checking = self.is_checking();
+        let busy_before = self
+            .is_busy_without_ask()
+            .then(|| (self.is_checking(), self.launch_esc_notice()));
         let ask_before = self
             .launch_ask()
             .map(|ask| (ask.selected, ask.pending_accept_at));
         let outcome = self.handle_key_at(key.code, key.modifiers, page_size, now);
         if outcome == KeyOutcome::Continue {
-            if busy_without_ask && was_checking == self.is_checking() {
+            if let Some(before) = busy_before
+                && (self.is_checking(), self.launch_esc_notice()) == before
+            {
                 return None;
             }
             if let Some(before) = ask_before
@@ -5332,6 +5337,9 @@ impl PaletteState {
         continue_context: Option<(String, Vec<String>)>,
         opened_at: Option<Instant>,
     ) {
+        if let Some(status) = self.launching_status_mut() {
+            status.esc_pressed = false;
+        }
         let profile = self
             .launching_status()
             .map(|status| status.summary.profile.clone())
@@ -5956,6 +5964,39 @@ impl PaletteState {
         }
     }
 
+    fn launching_status_mut(&mut self) -> Option<&mut LaunchingStatus> {
+        match &mut self.launch_exec {
+            LaunchExecState::Launching(status) => Some(status),
+            LaunchExecState::WaitingFocus(wait) => Some(&mut wait.status),
+            _ => None,
+        }
+    }
+
+    fn launch_esc_notice(&self) -> Option<Notice> {
+        if !self.launching_status().is_some_and(|s| s.esc_pressed) {
+            return None;
+        }
+        let text = match &self.launch_exec {
+            LaunchExecState::Launching(status) => match status.summary.verb {
+                LaunchingVerb::Launch if status.summary.splits_pane => {
+                    "still launching; ^c closes and cancels it"
+                }
+                LaunchingVerb::Launch => "still launching; ^c closes and lets it finish",
+                LaunchingVerb::Resume => "still resuming; ^c closes and lets it finish",
+                LaunchingVerb::Reopen => "still reopening; ^c closes and lets it finish",
+                LaunchingVerb::Continue => "still reopening seats; ^c stops after this one",
+            },
+            LaunchExecState::WaitingFocus(_) => {
+                "still finding its pane; ^c closes without going there"
+            }
+            _ => return None,
+        };
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: text.to_owned(),
+        })
+    }
+
     pub(super) fn launch_failure(&self) -> Option<&LaunchFailure> {
         match &self.launch_exec {
             LaunchExecState::Failed(failure) => Some(failure),
@@ -6125,6 +6166,8 @@ impl PaletteState {
             elapsed: Duration::ZERO,
             frame: 0,
             owner,
+            esc_pressed: false,
+            declining: false,
         });
         self.clear_notice();
         self.clear_load_notices();
@@ -6522,6 +6565,8 @@ impl PaletteState {
                         elapsed: Duration::ZERO,
                         frame: 0,
                         owner: None,
+                        esc_pressed: false,
+                        declining: false,
                     }
                 });
                 self.takeover = None;
@@ -7931,6 +7976,14 @@ impl PaletteState {
                 (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => {
                     KeyOutcome::Close
                 }
+                (KeyCode::Esc, _) => {
+                    if let Some(status) = self.launching_status_mut()
+                        && !status.declining
+                    {
+                        status.esc_pressed = true;
+                    }
+                    KeyOutcome::Continue
+                }
                 _ => KeyOutcome::Continue,
             };
         }
@@ -9134,12 +9187,14 @@ impl PaletteState {
 
     fn decline_launch_ask(&mut self) -> KeyOutcome {
         self.takeover = None;
-        if self.launching_status().is_some_and(|status| {
-            matches!(
+        if let Some(status) = self.launching_status_mut()
+            && matches!(
                 status.summary.verb,
                 LaunchingVerb::Continue | LaunchingVerb::Reopen
             )
-        }) {
+        {
+            status.declining = true;
+            status.esc_pressed = false;
             return KeyOutcome::AnswerLaunch(false);
         }
         self.launch_exec = LaunchExecState::Idle;
@@ -9391,6 +9446,7 @@ impl PaletteState {
             place: worktree_name.to_owned(),
             short_place: worktree_name.to_owned(),
             verb: LaunchingVerb::Launch,
+            splits_pane: super::launch::splits_pane(args),
         }
     }
 
@@ -11825,11 +11881,10 @@ impl PaletteState {
         if let Some(view) = self.output_view() {
             return view.start_error_notice();
         }
-        if self.is_launching()
-            || self.is_checking()
-            || self.is_act_running()
-            || self.plan_view().is_some()
-        {
+        if self.is_launching() {
+            return self.launch_esc_notice();
+        }
+        if self.is_checking() || self.is_act_running() || self.plan_view().is_some() {
             return None;
         }
         if let Some(refused) = self.launch_refused() {

@@ -1265,6 +1265,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_new_launching,
     },
     PaletteFixture {
+        name: "new.launching-esc",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_new_launching_esc,
+    },
+    PaletteFixture {
         name: "new.launch-failed",
         sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: true,
@@ -6702,6 +6708,15 @@ fn build_new_launching() -> PaletteState {
         .expect("launching fixture summary");
     state.begin_launch(summary);
     state.tick_launch(Duration::from_secs(4), 0);
+    state
+}
+
+fn build_new_launching_esc() -> PaletteState {
+    let mut state = build_new_launching();
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
     state
 }
 

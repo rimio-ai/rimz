@@ -1430,7 +1430,7 @@ fn render_footer(
 ) {
     if state.launch_ask().is_none()
         && let Some(status) = state.launching_status()
-        && status.is_visible()
+        && (status.is_visible() || state.is_waiting_continue_focus())
     {
         let full = status.summary.footer_text(false);
         let short = status.summary.footer_text(true);
