@@ -1324,7 +1324,7 @@ pub(crate) fn validate_relative_provider_path(relative_path: &str) -> Result<&Pa
         || !has_normal
     {
         return Err(format!(
-            "staged file path `{relative_path}` must stay relative to provider home"
+            "staged file path `{relative_path}` must stay relative to its root"
         ));
     }
     Ok(rel.strip_prefix(".").unwrap_or(rel))
