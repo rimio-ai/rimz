@@ -3567,7 +3567,7 @@ fn wheel_coalescing_while_running_drops_ready_press_instead_of_replaying() {
         KeyCode::Esc,
         KeyModifiers::NONE,
     ));
-    let mut esc_queue = std::collections::VecDeque::from([esc]);
+    let mut esc_queue = std::collections::VecDeque::from([esc.clone()]);
     let esc_outcome = cancel_driver
         .apply_event_with_coalescing(
             Some(wheel_down),
@@ -3576,7 +3576,33 @@ fn wheel_coalescing_while_running_drops_ready_press_instead_of_replaying() {
             || Ok::<Option<Event>, std::io::Error>(esc_queue.pop_front()),
         )
         .expect("coalesce esc during act");
-    assert_eq!(esc_outcome, Some(KeyOutcome::CancelAct));
+    assert_eq!(
+        esc_outcome, None,
+        "lone Esc behind wheel while busy must park for the Esc hold instead of bypassing it"
+    );
+    let mut hold_polls = Vec::new();
+    let held = cancel_driver
+        .next_palette_event(
+            Duration::from_millis(50),
+            cancel_act.drops_tab_select(),
+            || None,
+            |wait| -> std::io::Result<bool> {
+                hold_polls.push(wait);
+                Ok(false)
+            },
+            || unreachable!("hold timed out without a second terminal event"),
+        )
+        .expect("hold queued esc");
+    assert_eq!(hold_polls, vec![Duration::from_millis(30)]);
+    assert_eq!(held, Some(PaletteEvent::Terminal(esc)));
+    assert_eq!(
+        cancel_driver.apply_palette_event_at(
+            held.expect("esc event"),
+            &mut cancel_act,
+            Some(t0 + Duration::from_millis(40)),
+        ),
+        Some(KeyOutcome::CancelAct)
+    );
     assert_eq!(cancel_driver.take_pending_event(), None);
 
     let mut out = fixture_state("output.running");
@@ -4779,9 +4805,10 @@ fn tab_select_datagram_runs_ahead_of_queued_terminal_and_pending_events() {
     for _ in 0..2 {
         let next = driver
             .next_palette_event(
+                Duration::from_millis(50),
                 state.drops_tab_select(),
                 || endpoint.take_latest(),
-                || -> std::io::Result<bool> {
+                |_| -> std::io::Result<bool> {
                     if !sent_during_poll {
                         sent_during_poll = true;
                         tab_select::send(&runtime, &pane_id, Mode::Commands);
@@ -4814,9 +4841,10 @@ fn tab_select_datagram_runs_ahead_of_queued_terminal_and_pending_events() {
     for _ in 0..2 {
         let next = driver
             .next_palette_event(
+                Duration::from_millis(50),
                 state.drops_tab_select(),
                 || endpoint.take_latest(),
-                || -> std::io::Result<bool> { Ok(false) },
+                |_| -> std::io::Result<bool> { Ok(false) },
                 || unreachable!("no terminal read needed for pending/datagram"),
             )
             .expect("poll pending vs datagram");
@@ -4868,9 +4896,10 @@ fn tab_select_queued_while_busy_is_discarded_when_busy_ends() {
             let mut driver = LoopDriver::new(false, t0);
             let idle = driver
                 .next_palette_event(
+                    Duration::from_millis(50),
                     state.drops_tab_select(),
                     || endpoint.take_latest(),
-                    || -> std::io::Result<bool> { Ok(false) },
+                    |_| -> std::io::Result<bool> { Ok(false) },
                     || unreachable!(),
                 )
                 .unwrap();
@@ -4885,9 +4914,10 @@ fn tab_select_queued_while_busy_is_discarded_when_busy_ends() {
 
             let after = driver
                 .next_palette_event(
+                    Duration::from_millis(50),
                     state.drops_tab_select(),
                     || endpoint.take_latest(),
-                    || -> std::io::Result<bool> { Ok(false) },
+                    |_| -> std::io::Result<bool> { Ok(false) },
                     || unreachable!(),
                 )
                 .unwrap();
@@ -5336,6 +5366,28 @@ fn room_prefix_never_answers_the_launch_ask() {
         press_at(&mut state, KeyCode::Esc, KeyModifiers::NONE, at(900)),
         Some(KeyOutcome::Close),
         "Esc after a silent prefix acts as if no prefix had been pressed"
+    );
+
+    state.open_launch_ask_at(
+        LaunchAsk::UnmanagedCheckout {
+            name: "scratch".to_owned(),
+            path: "/tmp/scratch".to_owned(),
+            text: "Create a worktree for scratch?".to_owned(),
+        },
+        &["agents".to_owned(), "launch".to_owned()],
+        Some(t0),
+    );
+    for (code, modifiers, ms) in [
+        (KeyCode::Char('j'), KeyModifiers::NONE, 1000),
+        (KeyCode::Char('b'), KeyModifiers::CONTROL, 1001),
+        (KeyCode::Char('y'), KeyModifiers::NONE, 1002),
+        (KeyCode::Enter, KeyModifiers::NONE, 1003),
+    ] {
+        press_at(&mut state, code, modifiers, at(ms));
+    }
+    assert!(
+        state.launch_ask().is_some(),
+        "a room key inside a key burst must not let its Enter answer yes"
     );
 }
 
@@ -6456,4 +6508,424 @@ fn click_at_or_left_of_first_option_with_no_profile_places_cursor_before_space()
     );
     assert_eq!(pasted.query, "+ --new-pane");
     assert_eq!(pasted.cursor, 1);
+}
+
+#[test]
+fn esc_hold_pairs_alt_chords_and_preserves_other_events() {
+    use ratatui::crossterm::event::KeyEvent;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    let t0 = Instant::now();
+    let esc = Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    let hold_window = Duration::from_millis(30);
+    let main_timeout = Duration::from_millis(50);
+
+    let mut driver = LoopDriver::new(false, t0);
+    let queue = RefCell::new(VecDeque::from([
+        esc.clone(),
+        Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)),
+    ]));
+    let mut polls = Vec::new();
+    let paired = driver
+        .next_palette_event(
+            main_timeout,
+            false,
+            || None,
+            |wait| -> std::io::Result<bool> {
+                polls.push(wait);
+                Ok(!queue.borrow().is_empty())
+            },
+            || Ok(queue.borrow_mut().pop_front().expect("queued event")),
+        )
+        .expect("pair alt+j");
+    assert_eq!(polls, vec![main_timeout, hold_window]);
+    assert_eq!(
+        paired,
+        Some(PaletteEvent::Terminal(Event::Key(KeyEvent::new(
+            KeyCode::Char('j'),
+            KeyModifiers::ALT,
+        ))))
+    );
+    let mut state = with_room_keys(fixture_state("agents.populated"), RIMZ_KEYMAP);
+    assert_eq!(
+        driver.apply_palette_event_at(paired.expect("alt+j"), &mut state, Some(t0)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.query, "");
+    let (notice, _) = notice_and_footer(&mut state, 100, 30);
+    assert!(
+        notice.contains("Alt+j works outside the palette"),
+        "split Alt+j must resolve as Alt+j without closing or typing: {notice:?}"
+    );
+
+    let shift_queue = RefCell::new(VecDeque::from([
+        esc.clone(),
+        Event::Key(KeyEvent::new(KeyCode::Char('J'), KeyModifiers::SHIFT)),
+    ]));
+    let shift_paired = driver
+        .next_palette_event(
+            main_timeout,
+            false,
+            || None,
+            |_| -> std::io::Result<bool> { Ok(!shift_queue.borrow().is_empty()) },
+            || Ok(shift_queue.borrow_mut().pop_front().expect("queued event")),
+        )
+        .expect("pair alt+J");
+    assert_eq!(
+        shift_paired,
+        Some(PaletteEvent::Terminal(Event::Key(KeyEvent::new(
+            KeyCode::Char('J'),
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ))))
+    );
+    assert_eq!(
+        driver.apply_palette_event_at(shift_paired.expect("alt+J"), &mut state, Some(t0)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.query, "");
+    let (shift_notice, _) = notice_and_footer(&mut state, 100, 30);
+    assert!(
+        shift_notice.contains("Alt+J works outside the palette"),
+        "split Esc + Shift+J must resolve as Alt+J: {shift_notice:?}"
+    );
+
+    let tab_queue = RefCell::new(VecDeque::from([
+        esc.clone(),
+        Event::Key(KeyEvent::new(KeyCode::Char('P'), KeyModifiers::SHIFT)),
+    ]));
+    let tab_paired = driver
+        .next_palette_event(
+            main_timeout,
+            false,
+            || None,
+            |_| -> std::io::Result<bool> { Ok(!tab_queue.borrow().is_empty()) },
+            || Ok(tab_queue.borrow_mut().pop_front().expect("queued event")),
+        )
+        .expect("pair alt+P");
+    assert_eq!(
+        driver.apply_palette_event_at(tab_paired.expect("alt+P"), &mut state, Some(t0)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.mode(), Mode::Commands);
+
+    let timeout_queue = RefCell::new(VecDeque::from([esc.clone()]));
+    let mut timeout_polls = Vec::new();
+    let lone = driver
+        .next_palette_event(
+            main_timeout,
+            false,
+            || None,
+            |wait| -> std::io::Result<bool> {
+                timeout_polls.push(wait);
+                Ok(!timeout_queue.borrow().is_empty())
+            },
+            || Ok(timeout_queue.borrow_mut().pop_front().expect("queued esc")),
+        )
+        .expect("lone esc timeout");
+    assert_eq!(timeout_polls, vec![main_timeout, hold_window]);
+    assert_eq!(lone, Some(PaletteEvent::Terminal(esc.clone())));
+    let mut closing = fixture_state("agents.populated");
+    assert_eq!(
+        driver.apply_palette_event_at(lone.expect("lone esc"), &mut closing, Some(t0)),
+        Some(KeyOutcome::Close)
+    );
+
+    let double_esc_queue = RefCell::new(VecDeque::from([
+        esc.clone(),
+        esc.clone(),
+        Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)),
+    ]));
+    let first_esc = driver
+        .next_palette_event(
+            main_timeout,
+            false,
+            || None,
+            |_| -> std::io::Result<bool> { Ok(!double_esc_queue.borrow().is_empty()) },
+            || {
+                Ok(double_esc_queue
+                    .borrow_mut()
+                    .pop_front()
+                    .expect("queued event"))
+            },
+        )
+        .expect("first of two Escs");
+    assert_eq!(first_esc, Some(PaletteEvent::Terminal(esc.clone())));
+    let mut second_polls = Vec::new();
+    let second_paired = driver
+        .next_palette_event(
+            main_timeout,
+            false,
+            || None,
+            |wait| -> std::io::Result<bool> {
+                second_polls.push(wait);
+                Ok(!double_esc_queue.borrow().is_empty())
+            },
+            || Ok(double_esc_queue.borrow_mut().pop_front().expect("queued j")),
+        )
+        .expect("second Esc parked then held");
+    assert_eq!(second_polls, vec![hold_window]);
+    assert_eq!(
+        second_paired,
+        Some(PaletteEvent::Terminal(Event::Key(KeyEvent::new(
+            KeyCode::Char('j'),
+            KeyModifiers::ALT,
+        ))))
+    );
+
+    let mouse = mouse_event(
+        MouseEventKind::Down(MouseButton::Left),
+        4,
+        2,
+        KeyModifiers::NONE,
+    );
+    let paste = Event::Paste("hello".to_owned());
+    let resize = Event::Resize(80, 24);
+    let whole_alt_chord = Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::ALT));
+    for trailing in [mouse, paste, resize, whole_alt_chord] {
+        let q = RefCell::new(VecDeque::from([esc.clone(), trailing.clone()]));
+        let first = driver
+            .next_palette_event(
+                main_timeout,
+                false,
+                || None,
+                |_| -> std::io::Result<bool> { Ok(!q.borrow().is_empty()) },
+                || Ok(q.borrow_mut().pop_front().expect("queued event")),
+            )
+            .expect("esc before an event it cannot pair with");
+        assert_eq!(first, Some(PaletteEvent::Terminal(esc.clone())));
+        let next = driver
+            .next_palette_event(
+                main_timeout,
+                false,
+                || None,
+                |_| -> std::io::Result<bool> { Ok(false) },
+                || unreachable!("parked event must be returned without polling"),
+            )
+            .expect("parked event");
+        assert_eq!(next, Some(PaletteEvent::Terminal(trailing)));
+    }
+}
+
+#[test]
+fn esc_hold_covers_wheel_coalesced_esc_and_ends_paste_burst() {
+    use ratatui::crossterm::event::KeyEvent;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    let t0 = Instant::now();
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), true, false);
+    let esc = Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    let hold_window = Duration::from_millis(30);
+    let main_timeout = Duration::from_millis(50);
+
+    let mut idle = fixture_state("agents.populated");
+    let mut idle_driver = LoopDriver::new(false, t0);
+    let mut term = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).expect("term");
+    let _ = idle_driver
+        .draw_if_dirty_at(&mut term, &mut idle, &theme, Some(t0))
+        .expect("draw idle");
+    let (lx, ly) = wheel_zone_center(&idle, WheelZoneKind::List);
+    let wheel = mouse_event(MouseEventKind::ScrollDown, lx, ly, KeyModifiers::NONE);
+    let mut wheel_queue = VecDeque::from([esc.clone()]);
+    let _ = idle_driver
+        .apply_event_with_coalescing(
+            Some(wheel.clone()),
+            &mut idle,
+            || t0 + Duration::from_millis(5),
+            || Ok::<Option<Event>, std::io::Error>(wheel_queue.pop_front()),
+        )
+        .expect("coalesce idle esc");
+    let idle_after = RefCell::new(VecDeque::from([Event::Key(KeyEvent::new(
+        KeyCode::Char('j'),
+        KeyModifiers::NONE,
+    ))]));
+    let mut idle_polls = Vec::new();
+    let idle_event = idle_driver
+        .next_palette_event(
+            main_timeout,
+            idle.drops_tab_select(),
+            || None,
+            |wait| -> std::io::Result<bool> {
+                idle_polls.push(wait);
+                Ok(!idle_after.borrow().is_empty())
+            },
+            || Ok(idle_after.borrow_mut().pop_front().expect("j")),
+        )
+        .expect("hold wheel-parked esc");
+    assert_eq!(idle_polls, vec![hold_window]);
+    assert_eq!(
+        idle_event,
+        Some(PaletteEvent::Terminal(Event::Key(KeyEvent::new(
+            KeyCode::Char('j'),
+            KeyModifiers::ALT,
+        ))))
+    );
+    assert_eq!(
+        idle_driver.apply_palette_event_at(
+            idle_event.expect("alt+j"),
+            &mut idle,
+            Some(t0 + Duration::from_millis(15)),
+        ),
+        Some(KeyOutcome::Continue)
+    );
+
+    let mut busy = fixture_state("commands.act-running");
+    let mut busy_driver = LoopDriver::new(false, t0);
+    let _ = busy_driver
+        .draw_if_dirty_at(&mut term, &mut busy, &theme, Some(t0))
+        .expect("draw busy");
+    let mut busy_queue = VecDeque::from([esc.clone()]);
+    let busy_wheel_outcome = busy_driver
+        .apply_event_with_coalescing(
+            Some(wheel),
+            &mut busy,
+            || t0 + Duration::from_millis(5),
+            || Ok::<Option<Event>, std::io::Error>(busy_queue.pop_front()),
+        )
+        .expect("coalesce busy esc");
+    assert_eq!(busy_wheel_outcome, None);
+    let busy_after = RefCell::new(VecDeque::from([Event::Key(KeyEvent::new(
+        KeyCode::Char('j'),
+        KeyModifiers::NONE,
+    ))]));
+    let busy_event = busy_driver
+        .next_palette_event(
+            main_timeout,
+            busy.drops_tab_select(),
+            || None,
+            |_| -> std::io::Result<bool> { Ok(!busy_after.borrow().is_empty()) },
+            || Ok(busy_after.borrow_mut().pop_front().expect("j")),
+        )
+        .expect("hold busy wheel-parked esc");
+    assert_eq!(
+        busy_driver.apply_palette_event_at(
+            busy_event.expect("alt+j"),
+            &mut busy,
+            Some(t0 + Duration::from_millis(15)),
+        ),
+        None,
+        "split Alt+j after wheel while busy must not cancel the running action"
+    );
+
+    let mut picker_state = fixture_state("new.profiles");
+    let mut picker_driver = LoopDriver::new(false, t0);
+    let _ = picker_driver
+        .draw_if_dirty_at(&mut term, &mut picker_state, &theme, Some(t0))
+        .expect("draw new");
+    for (idx, ch) in "brain".chars().enumerate() {
+        let _ = picker_driver.apply_event_at(
+            Some(Event::Key(KeyEvent::new(
+                KeyCode::Char(ch),
+                KeyModifiers::NONE,
+            ))),
+            &mut picker_state,
+            Some(t0 + Duration::from_millis(idx as u64 * 20)),
+        );
+    }
+    let _ = picker_driver.apply_event_at(
+        Some(Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))),
+        &mut picker_state,
+        Some(t0 + Duration::from_millis(120)),
+    );
+    assert!(picker_state.field.is_some());
+    let _ = picker_driver.apply_event_at(
+        Some(Event::Key(KeyEvent::new(
+            KeyCode::Char('n'),
+            KeyModifiers::NONE,
+        ))),
+        &mut picker_state,
+        Some(t0 + Duration::from_millis(140)),
+    );
+    let esc_only = RefCell::new(VecDeque::from([esc.clone()]));
+    let held_esc = picker_driver
+        .next_palette_event(
+            main_timeout,
+            picker_state.drops_tab_select(),
+            || None,
+            |_| -> std::io::Result<bool> { Ok(!esc_only.borrow().is_empty()) },
+            || Ok(esc_only.borrow_mut().pop_front().expect("esc")),
+        )
+        .expect("held esc");
+    let _ = picker_driver
+        .apply_event_with_coalescing(
+            match held_esc {
+                Some(PaletteEvent::Terminal(event)) => Some(event),
+                _ => None,
+            },
+            &mut picker_state,
+            || t0 + Duration::from_millis(172),
+            || Ok::<Option<Event>, std::io::Error>(None),
+        )
+        .expect("apply held esc");
+    assert!(
+        picker_state.field.is_none(),
+        "held Esc must cancel the model picker"
+    );
+    let enter_outcome = picker_driver.apply_event_at(
+        Some(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        ))),
+        &mut picker_state,
+        Some(t0 + Duration::from_millis(174)),
+    );
+    assert_eq!(
+        enter_outcome,
+        Some(KeyOutcome::Activate),
+        "Enter 2 ms after a held Esc must activate, not trigger paste burst"
+    );
+    assert!(
+        picker_state.prompt_editor().is_none(),
+        "Enter after a held Esc must not open the prompt editor as a paste burst"
+    );
+
+    let mut prefix_state = with_room_keys(fixture_state("new.profiles"), RIMZ_KEYMAP);
+    let mut prefix_driver = LoopDriver::new(false, t0);
+    let _ = prefix_driver.apply_event_at(
+        Some(Event::Key(KeyEvent::new(
+            KeyCode::Char('b'),
+            KeyModifiers::NONE,
+        ))),
+        &mut prefix_state,
+        Some(t0),
+    );
+    let _ = prefix_driver.apply_event_at(
+        Some(Event::Key(KeyEvent::new(
+            KeyCode::Char('p'),
+            KeyModifiers::ALT,
+        ))),
+        &mut prefix_state,
+        Some(t0 + Duration::from_millis(2)),
+    );
+    assert!(prefix_state.room_prefix_hint().is_some());
+    let prefix_esc_queue = RefCell::new(VecDeque::from([esc]));
+    let prefix_held = prefix_driver
+        .next_palette_event(
+            main_timeout,
+            prefix_state.drops_tab_select(),
+            || None,
+            |_| -> std::io::Result<bool> { Ok(!prefix_esc_queue.borrow().is_empty()) },
+            || Ok(prefix_esc_queue.borrow_mut().pop_front().expect("esc")),
+        )
+        .expect("held esc after prefix");
+    let _ = prefix_driver.apply_palette_event_at(
+        prefix_held.expect("esc"),
+        &mut prefix_state,
+        Some(t0 + Duration::from_millis(34)),
+    );
+    assert!(prefix_state.room_prefix_hint().is_none());
+    let after_prefix_enter = prefix_driver.apply_event_at(
+        Some(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        ))),
+        &mut prefix_state,
+        Some(t0 + Duration::from_millis(36)),
+    );
+    assert_eq!(
+        after_prefix_enter,
+        Some(KeyOutcome::Activate),
+        "Enter right after a held Esc cancels a visible room prefix must not count as a paste burst"
+    );
 }

@@ -33,7 +33,9 @@ use clap::{Args, ValueEnum};
 use jiff::Timestamp;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
-use ratatui::crossterm::event::{self, Event, KeyEventKind, MouseEvent, MouseEventKind};
+use ratatui::crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
+};
 use ratatui::crossterm::terminal::{self, ClearType};
 use ratatui::crossterm::{cursor, execute};
 use rimz::RuntimePaths;
@@ -1090,6 +1092,7 @@ fn reopen_tab(args: &PaletteArgs) -> Option<Mode> {
 }
 
 const MAX_COALESCED_WHEEL_EVENTS: usize = 64;
+const ESC_HOLD_WINDOW: Duration = Duration::from_millis(30);
 
 fn is_wheel_event(event: &Event) -> bool {
     matches!(
@@ -1099,6 +1102,18 @@ fn is_wheel_event(event: &Event) -> bool {
                 | MouseEventKind::ScrollDown
                 | MouseEventKind::ScrollLeft
                 | MouseEventKind::ScrollRight,
+            ..
+        })
+    )
+}
+
+fn is_lone_esc_press(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Key(KeyEvent {
+            code: KeyCode::Esc,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
             ..
         })
     )
@@ -1363,9 +1378,10 @@ impl LoopDriver {
 
     fn next_palette_event<E>(
         &mut self,
+        timeout: Duration,
         dropping_tab_select: bool,
         mut take_tab_select: impl FnMut() -> Option<Mode>,
-        mut poll_terminal: impl FnMut() -> std::result::Result<bool, E>,
+        mut poll_terminal: impl FnMut(Duration) -> std::result::Result<bool, E>,
         mut read_terminal: impl FnMut() -> std::result::Result<Event, E>,
     ) -> std::result::Result<Option<PaletteEvent>, E> {
         if self.was_dropping_tab_select && !dropping_tab_select {
@@ -1375,16 +1391,30 @@ impl LoopDriver {
         if let Some(tab) = take_tab_select() {
             return Ok(Some(PaletteEvent::SelectTab(tab)));
         }
-        if let Some(pending) = self.take_pending_event() {
-            return Ok(Some(PaletteEvent::Terminal(pending)));
+        let event = if let Some(pending) = self.take_pending_event() {
+            pending
+        } else {
+            if !poll_terminal(timeout)? {
+                return Ok(take_tab_select().map(PaletteEvent::SelectTab));
+            }
+            if let Some(tab) = take_tab_select() {
+                return Ok(Some(PaletteEvent::SelectTab(tab)));
+            }
+            read_terminal()?
+        };
+        if is_lone_esc_press(&event) && poll_terminal(ESC_HOLD_WINDOW)? {
+            let next = read_terminal()?;
+            if let Event::Key(mut key) = next
+                && key.kind == KeyEventKind::Press
+                && key.code != KeyCode::Esc
+                && !key.modifiers.contains(KeyModifiers::ALT)
+            {
+                key.modifiers |= KeyModifiers::ALT;
+                return Ok(Some(PaletteEvent::Terminal(Event::Key(key))));
+            }
+            self.pending_event = Some(next);
         }
-        if !poll_terminal()? {
-            return Ok(take_tab_select().map(PaletteEvent::SelectTab));
-        }
-        if let Some(tab) = take_tab_select() {
-            return Ok(Some(PaletteEvent::SelectTab(tab)));
-        }
-        Ok(Some(PaletteEvent::Terminal(read_terminal()?)))
+        Ok(Some(PaletteEvent::Terminal(event)))
     }
 
     fn apply_event_with_coalescing<E>(
@@ -1413,7 +1443,10 @@ impl LoopDriver {
                 }
             } else if matches!(next, Event::Mouse(_)) && state.ignores_non_wheel_mouse() {
                 let _ = self.apply_event_at(Some(next), state, Some(now_fn()));
-            } else if state.is_busy_without_ask() && !matches!(next, Event::Resize(_, _)) {
+            } else if state.is_busy_without_ask()
+                && !matches!(next, Event::Resize(_, _))
+                && !is_lone_esc_press(&next)
+            {
                 let next_outcome = self.apply_event_at(Some(next), state, Some(now_fn()));
                 if next_outcome.is_some() {
                     outcome = next_outcome;
@@ -1894,13 +1927,14 @@ fn run_terminal_loop(
             }
         }
         let next_event = driver.next_palette_event(
+            timeout,
             state.drops_tab_select(),
             || {
                 tab_select_endpoint
                     .as_ref()
                     .and_then(TabSelectEndpoint::take_latest)
             },
-            || event::poll(timeout),
+            event::poll,
             event::read,
         )?;
         let Some(outcome) = (match next_event {
