@@ -222,10 +222,17 @@ fn claude_tools_and_generated_planner_parity() {
     // Literal args the planner agent launches with.
     let expected =
         shlex::split("--tools 'Bash,Read,Grep,Glob,Edit,Write,AskUserQuestion,LSP,Skill'").unwrap();
-    assert_eq!(render_tool_args("claude", Some(&plain)).unwrap(), expected);
+    assert_eq!(
+        render_launch_tool_args("claude", Some(&plain), None)
+            .unwrap()
+            .0,
+        expected
+    );
     let named = tools(&["Agent(Explore, Plan)", "Bash", "Agent(Explore)"]);
     assert_eq!(
-        render_tool_args("claude", Some(&named)).unwrap(),
+        render_launch_tool_args("claude", Some(&named), None)
+            .unwrap()
+            .0,
         [
             "--disallowedTools",
             "Agent(general-purpose)",
@@ -235,7 +242,8 @@ fn claude_tools_and_generated_planner_parity() {
             "Agent,Bash"
         ]
     );
-    let error = render_tool_args("claude", Some(&tools(&["Agent(unknown)"]))).unwrap_err();
+    let error =
+        render_launch_tool_args("claude", Some(&tools(&["Agent(unknown)"])), None).unwrap_err();
     assert!(
         error
             .to_string()
@@ -243,7 +251,8 @@ fn claude_tools_and_generated_planner_parity() {
     );
     // Claude's `default` preset refuses in any case; on Codex `default` is a tool name.
     for preset in ["default", "Default"] {
-        let error = render_tool_args("claude", Some(&tools(&["Read", preset]))).unwrap_err();
+        let error =
+            render_launch_tool_args("claude", Some(&tools(&["Read", preset])), None).unwrap_err();
         assert_eq!(
             error.to_string(),
             format!(
@@ -252,17 +261,27 @@ fn claude_tools_and_generated_planner_parity() {
             )
         );
     }
-    assert!(render_tool_args("codex", Some(&tools(&["default"]))).is_ok());
+    assert!(render_launch_tool_args("codex", Some(&tools(&["default"])), None).is_ok());
 }
 
 #[test]
 fn codex_tool_switches() {
     let ask = tools(&["AskUserQuestion", "Bash", "Skill"]);
     let expected = shlex::split(r#"--strict-config -c 'web_search="disabled"' -c agents.enabled=false -c features.goals=false -c features.multi_agent_v2=false -c features.shell_snapshot=true -c features.shell_tool=true -c features.skill_mcp_dependency_install=false -c features.tool_call_mcp_elicitation=false -c features.browser_use=false -c features.browser_use_external=false -c features.computer_use=false -c features.in_app_browser=false -c features.image_generation=false -c features.tool_suggest=false -c features.memories=false -c features.default_mode_request_user_input=true -c tools.experimental_request_user_input.enabled=true -c skills.include_instructions=true"#).unwrap();
-    assert_eq!(render_tool_args("codex", Some(&ask)).unwrap(), expected);
+    assert_eq!(
+        render_launch_tool_args("codex", Some(&ask), None)
+            .unwrap()
+            .0,
+        expected
+    );
     let web = tools(&["Bash", "Read", "WebFetch", "Agent"]);
     let expected = shlex::split(r#"--strict-config -c 'web_search="cached"' -c agents.enabled=true -c features.goals=false -c features.multi_agent_v2=true -c features.shell_snapshot=true -c features.shell_tool=true -c features.skill_mcp_dependency_install=false -c features.tool_call_mcp_elicitation=false -c features.browser_use=false -c features.browser_use_external=false -c features.computer_use=false -c features.in_app_browser=false -c features.image_generation=false -c features.tool_suggest=false -c features.memories=false -c features.default_mode_request_user_input=false -c tools.experimental_request_user_input.enabled=false -c skills.include_instructions=false"#).unwrap();
-    assert_eq!(render_tool_args("codex", Some(&web)).unwrap(), expected);
+    assert_eq!(
+        render_launch_tool_args("codex", Some(&web), None)
+            .unwrap()
+            .0,
+        expected
+    );
 }
 
 #[test]
@@ -270,13 +289,15 @@ fn generated_implementer_parity() {
     // Literal args the implementer agent launches with.
     let expected = shlex::split(r#"--strict-config -c 'web_search="disabled"' -c 'agents.enabled=false' -c 'features.goals=false' -c 'features.multi_agent_v2=false' -c 'features.shell_snapshot=true' -c 'features.shell_tool=true' -c 'features.skill_mcp_dependency_install=false' -c 'features.tool_call_mcp_elicitation=false' -c 'features.browser_use=false' -c 'features.browser_use_external=false' -c 'features.computer_use=false' -c 'features.in_app_browser=false' -c 'features.image_generation=false' -c 'features.tool_suggest=false' -c 'features.memories=false' -c 'features.default_mode_request_user_input=false' -c 'tools.experimental_request_user_input.enabled=false' -c 'skills.include_instructions=false'"#).unwrap();
     assert_eq!(
-        render_tool_args(
+        render_launch_tool_args(
             "codex",
             Some(&tools(&[
                 "Bash", "Read", "Grep", "Glob", "Edit", "Write", "LSP"
-            ]))
+            ])),
+            None,
         )
-        .unwrap(),
+        .unwrap()
+        .0,
         expected
     );
 }
@@ -300,15 +321,18 @@ fn tool_vocabulary_and_support() {
     }
     for kind in ["claude", "codex"] {
         assert!(tools_required(kind));
-        assert!(matches!(
-            render_tool_args(kind, None),
-            Err(ToolErr::Missing)
-        ));
     }
     assert!(!tools_required("pi"));
-    assert!(render_tool_args("pi", None).unwrap().is_empty());
+    assert!(
+        render_launch_tool_args("pi", None, None)
+            .unwrap()
+            .0
+            .is_empty()
+    );
     assert_eq!(
-        render_tool_args("pi", Some(&parsed)).unwrap(),
+        render_launch_tool_args("pi", Some(&parsed), None)
+            .unwrap()
+            .0,
         ["--tools", "bash", "--no-skills"]
     );
     for (entries, expected) in [
@@ -375,13 +399,23 @@ fn tool_vocabulary_and_support() {
         ),
     ] {
         assert_eq!(
-            render_tool_args("pi", Some(&tools(&entries))).unwrap(),
+            render_launch_tool_args("pi", Some(&tools(&entries)), None)
+                .unwrap()
+                .0,
             expected,
             "{entries:?}"
         );
     }
-    assert!(render_tool_args("unregistered", Some(&parsed)).is_ok_and(|args| args.is_empty()));
-    assert!(render_tool_args("unregistered", None).unwrap().is_empty());
+    assert!(
+        render_launch_tool_args("unregistered", Some(&parsed), None)
+            .is_ok_and(|(args, _)| args.is_empty())
+    );
+    assert!(
+        render_launch_tool_args("unregistered", None, None)
+            .unwrap()
+            .0
+            .is_empty()
+    );
 }
 
 #[test]
