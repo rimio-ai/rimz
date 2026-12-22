@@ -334,6 +334,25 @@ fn root_under_symlinked_home_keeps_one_trust_key_before_and_after_creation() {
     );
 }
 
+#[test]
+fn a_missing_root_resolves_to_the_path_it_has_once_created() {
+    let temp = tempfile::tempdir().unwrap();
+    let canonical = temp.path().canonicalize().unwrap();
+    assert_eq!(
+        resolved_root(&temp.path().join("missing/../home/empty")),
+        canonical.join("home/empty")
+    );
+    let relative = Path::new("no-such-rimz-home/empty");
+    assert_eq!(
+        resolved_root(relative),
+        std::env::current_dir()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+            .join(relative)
+    );
+}
+
 struct GrantFixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
