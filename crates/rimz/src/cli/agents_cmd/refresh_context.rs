@@ -62,7 +62,6 @@ pub(super) fn run(request: LifecycleRefreshRequest) -> Result<()> {
         login_env: &login_env,
         session_id,
         model: request.model.as_deref(),
-        server_url: request.server_url.as_deref(),
         prior: prior.as_ref(),
         pricing_cache_path: &runtime.shared_pricing_table_path(),
         broker_socket: broker_socket.as_deref(),

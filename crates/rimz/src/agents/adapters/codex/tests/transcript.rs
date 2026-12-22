@@ -670,7 +670,6 @@ fn explicit_context_refresh_reads_catalog_even_when_the_rollout_and_app_server_a
         login_env: &fixture.env,
         session_id: "limits-session",
         model: Some("gpt-6.1-sol"),
-        server_url: None,
         prior: Some(&fixture.prior),
         pricing_cache_path: &fixture.pricing,
         broker_socket: None,

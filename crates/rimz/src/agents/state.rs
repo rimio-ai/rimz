@@ -16,12 +16,10 @@ use crate::pane::{PaneRef, RuntimeOwner};
 use super::background_script::BackgroundScript;
 use super::background_shell::{BackgroundShell, BackgroundShellReport};
 use super::context::reading::{
-    ContextFill, JoinedContextReading, RetiredReading, RetiredReadings, filter_sidecar_decoded,
-    join_context_readings,
+    ContextFill, JoinedContextReading, RetiredReading, RetiredReadings, join_context_readings,
 };
 use super::context::{
-    AgentContext, AgentTokenUsage, AgentTurnError, SignIn, TurnErrorClass, TurnSettle,
-    TurnSettleOutcome,
+    AgentContext, AgentTurnError, SignIn, TurnErrorClass, TurnSettle, TurnSettleOutcome,
 };
 use super::hook_types::HookOutput;
 use super::lifecycle::{
@@ -4042,7 +4040,7 @@ impl AgentState {
         let Some(tokens) = context.tokens.as_mut() else {
             return;
         };
-        strip_sidecar_tokens(tokens, observed_at, retired, compacted_unmeasured);
+        tokens.retire_for_display(observed_at, retired, compacted_unmeasured);
     }
 
     pub(crate) fn joined_context_reading(&self) -> Option<JoinedContextReading> {
@@ -4104,7 +4102,7 @@ impl AgentState {
         {
             let observed_at = ctx.observed_at;
             if let Some(tokens) = ctx.tokens.as_mut() {
-                strip_sidecar_tokens(tokens, observed_at, retired, self.compacted_unmeasured);
+                tokens.retire_for_display(observed_at, retired, self.compacted_unmeasured);
             }
         }
         (context, usage)
@@ -4120,28 +4118,6 @@ impl AgentState {
             self.context.as_ref(),
         )
         .compaction
-    }
-}
-
-fn strip_sidecar_tokens(
-    tokens: &mut AgentTokenUsage,
-    observed_at: Timestamp,
-    retired: RetiredReadings,
-    compacted_unmeasured: bool,
-) {
-    let decoded = tokens.decode_reading(observed_at);
-    let filtered = filter_sidecar_decoded(decoded, retired, compacted_unmeasured);
-    match filtered.reading {
-        None => {
-            tokens.clear_reading();
-        }
-        Some(filtered_reading) => {
-            if Some(filtered_reading) != decoded.reading {
-                tokens.write_reading(filtered_reading);
-            } else if decoded.unpaired_call.is_some() && filtered.unpaired_call.is_none() {
-                tokens.clear_unpaired_call();
-            }
-        }
     }
 }
 
