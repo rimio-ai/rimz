@@ -185,9 +185,8 @@ pub struct AccountStamps {
     pub floor_at_ms: Option<u64>,
     /// Whether a probe stated the stored account id, whatever that probe's
     /// instant. A live reading that states another id switches the identity
-    /// only while none did, and so does an older probe: a login whose probe
-    /// cannot read the identity (an agy keyring install) learns it from its
-    /// sessions alone.
+    /// only while none did: a login whose probe cannot read the identity (an
+    /// agy keyring install) learns it from its sessions alone.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub account_id_from_probe: bool,
 }
@@ -231,13 +230,13 @@ fn reading_is_current(stamp: Option<u64>, read_at_ms: u64) -> bool {
 /// floor. A probe that states an account id is authoritative for it whatever
 /// its instant: one stating the stored id marks it probed
 /// (`AccountStamps::account_id_from_probe`), and one stating another id
-/// switches even when older than the stored id, unless a probe stated that
-/// one. A current live reading that states another account id switches the
-/// same way while no probe stated the stored id. Otherwise a live or usage
-/// reading that states another account id, profile owner or usage owner
-/// applies nothing. One that names a credential other than the selected one
-/// only fills that credential's empty plan, unless the reading's usage owner
-/// differs from the credential's own. True when anything changed.
+/// switches even when older than the stored id. A current live reading that
+/// states another account id switches the same way while no probe stated the
+/// stored id. Otherwise a live or usage reading that states another account id,
+/// profile owner or usage owner applies nothing. One that names a credential
+/// other than the selected one only fills that credential's empty plan, unless
+/// the reading's usage owner differs from the credential's own. True when
+/// anything changed.
 pub(crate) fn merge_account_reading(
     account: &mut AgentAccount,
     stamps: &mut AccountStamps,
@@ -274,11 +273,6 @@ pub(crate) fn merge_account_reading(
         {
             return false;
         }
-    } else if other_id
-        && stamps.account_id_from_probe
-        && !reading_is_current(stamps.account_id_at_ms, read_at_ms)
-    {
-        return false;
     }
     let held_facts = stamps.plan_at_ms.is_some()
         || stamps.metered_at_ms.is_some()

@@ -2556,6 +2556,88 @@ fn a_delegated_switch_to_a_planless_credential_drops_the_old_plan() {
 }
 
 #[test]
+fn a_probe_with_an_older_credential_switches_same_scope_login_by_account_id() {
+    let scope = ProviderAccountScope::sub_provider("opencode", "oauth");
+    let first = AgentAccount {
+        scope: scope.clone(),
+        sub_provider: Some("opencode".to_owned()),
+        account_id: Some("acct_channel_a".to_owned()),
+        plan: Some("go".to_owned()),
+        plan_name: Some("Go".to_owned()),
+        metered: Some(true),
+        ..Default::default()
+    };
+    let previous = AccountsCache {
+        logins: BTreeMap::from([(key("opencode"), stamped(first, 2_000))]),
+    };
+    let older_channel = AgentAccount {
+        scope: scope.clone(),
+        sub_provider: Some("opencode".to_owned()),
+        account_id: Some("acct_channel_b".to_owned()),
+        plan: None,
+        metered: Some(true),
+        credentials_updated_at_ms: Some(1_000),
+        ..Default::default()
+    };
+    let merged = probe_merge(
+        &previous,
+        "opencode",
+        AccountProbe::Found(older_channel),
+        3_000,
+    );
+    let account = merged.logins[&key("opencode")].account.clone().unwrap();
+    assert_eq!(
+        (
+            account.account_id.as_deref(),
+            account.plan.as_deref(),
+            account.plan_name.as_deref(),
+            account.metered,
+        ),
+        (Some("acct_channel_b"), None, None, Some(true))
+    );
+}
+
+#[test]
+fn a_probe_with_an_older_credential_switches_provider_scope_by_account_id() {
+    let openai = AgentAccount {
+        scope: ProviderAccountScope::sub_provider("openai", "oauth"),
+        sub_provider: Some("openai".to_owned()),
+        account_id: Some("acct_openai".to_owned()),
+        plan: Some("OpenAI OAuth".to_owned()),
+        metered: Some(true),
+        ..Default::default()
+    };
+    let previous = AccountsCache {
+        logins: BTreeMap::from([(key("opencode"), stamped(openai, 2_000))]),
+    };
+    let older_console = AgentAccount {
+        scope: ProviderAccountScope::sub_provider("opencode", "oauth"),
+        sub_provider: Some("opencode".to_owned()),
+        account_id: Some("acct_console".to_owned()),
+        plan: None,
+        metered: Some(true),
+        credentials_updated_at_ms: Some(1_000),
+        ..Default::default()
+    };
+    let merged = probe_merge(
+        &previous,
+        "opencode",
+        AccountProbe::Found(older_console),
+        3_000,
+    );
+    let account = merged.logins[&key("opencode")].account.clone().unwrap();
+    assert_eq!(
+        (
+            account.sub_provider.as_deref(),
+            account.account_id.as_deref(),
+            account.plan.as_deref(),
+            account.metered,
+        ),
+        (Some("opencode"), Some("acct_console"), None, Some(true))
+    );
+}
+
+#[test]
 fn a_live_session_on_another_account_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = shared_runtime(&dir);
