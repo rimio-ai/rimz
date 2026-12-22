@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::owed::OwedWake;
-use crate::agents::state::{IdleStop, PendingIdleStop, settled_outcome};
+use crate::agents::state::{IdleStop, PendingIdleStop};
 use crate::agents::{AgentState, AgentStatus, TurnPhase};
 use crate::disk::atomic::write_temp_then_rename_cache;
 use crate::ids::{AgentKind, AgentSessionId, PaneId, WorkspaceId};
@@ -107,18 +107,18 @@ pub(super) fn rests(agent: &AgentState, now: Timestamp) -> Result<(), Hold> {
     Ok(())
 }
 
-/// Rest runs from the latest of the request, the turn end, the provider
-/// marker that settled a turn no hook closed, and the session's last event:
-/// a failed compaction returns to rest without a new turn end.
+/// Rest runs from the latest of `not_before`, the turn end, the latest non-ping
+/// rest the provider's records showed with no `Stop`, and the session's last
+/// event: a failed compaction returns to rest without a new turn end.
 pub fn rested_since(agent: &AgentState, not_before: Timestamp) -> Timestamp {
-    let context = agent.context.as_ref();
-    let marker = settled_outcome(agent.status, context, agent.last_activity)
-        .and_then(|_| context?.resting_marker())
-        .map(|settle| settle.at);
-    [agent.turn_ended_at, marker, Some(agent.last_activity)]
-        .into_iter()
-        .flatten()
-        .fold(not_before, Timestamp::max)
+    [
+        agent.turn_ended_at,
+        agent.unstopped_rest(),
+        Some(agent.last_activity),
+    ]
+    .into_iter()
+    .flatten()
+    .fold(not_before, Timestamp::max)
 }
 
 /// The live `rimz subagents` descendants a stop of `agent` closes with it.

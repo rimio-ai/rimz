@@ -755,7 +755,8 @@ fn live_instances(
                         .context_fill()
                         .and_then(rimz::agents::context::reading::ContextFill::display_percent),
                     activity: render::agent_activity_line(agent, card),
-                    last_activity_at: row.map_or(agent.last_activity, |row| row.last_activity),
+                    last_activity_at: row
+                        .map_or_else(|| agent.effective_last_activity(), |row| row.last_activity),
                     idle_since: agent_idle_since(agent, row),
                     cost_usd: effort_by_session
                         .get(&agent.agent_id)

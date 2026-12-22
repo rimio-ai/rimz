@@ -458,11 +458,15 @@ fn project_sub_agent(
     let turn_error_label = verdict.turn_error_label;
     let finished_at = verdict.finished_at;
     let rested_at = verdict.rested_at;
+    let activity = child.effective_last_activity();
+    let lifted = activity > child.last_activity;
     let elapsed_secs = started_at.map(|started| {
-        let until = if child.status == AgentStatus::Running
+        let until = if (child.status == AgentStatus::Running || lifted)
             && !matches!(status, AgentStatus::Success | AgentStatus::Failed)
         {
             now
+        } else if lifted {
+            activity
         } else if child.is_launched_child() && child.status == AgentStatus::Idle {
             rested_at.unwrap_or(child.last_activity)
         } else {
@@ -517,10 +521,10 @@ fn project_sub_agent(
         started_at,
         finished_at,
         rested_at,
-        last_activity: child.last_activity,
+        last_activity: activity,
         quiet_since: {
             let quiet_since = child.quiet_since();
-            (quiet_since > child.last_activity).then_some(quiet_since)
+            (quiet_since > activity).then_some(quiet_since)
         },
         registered_at: child.registered_at,
     }

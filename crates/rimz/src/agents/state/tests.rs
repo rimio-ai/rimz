@@ -4920,3 +4920,315 @@ fn open_ask_plan_excerpt_serde_and_project_display_clears_on_overlays() {
         "delegated wait overlay must clear plan_excerpt"
     );
 }
+
+#[test]
+fn resting_row_with_newer_recorded_request_reads_working_with_request_clock() {
+    let ts = |secs| Timestamp::from_second(secs).unwrap();
+    let now = ts(2_000);
+    let request_at = ts(1_500);
+    let demotion = ParkDemotion::default();
+
+    let mut parked = test_agent(AgentStatus::Running, 1_000);
+    parked.phase = TurnPhase::Parked;
+
+    let mut running_interrupted = test_agent(AgentStatus::Running, 1_000);
+    running_interrupted.context = Some(context_settle(Some(1_100), TurnSettleOutcome::Interrupted));
+
+    let mut waiting_interrupted = test_agent(AgentStatus::Waiting, 1_000);
+    waiting_interrupted.waiting_since = Some(ts(1_000));
+    waiting_interrupted.open_ask = Some(OpenAsk {
+        extra_questions: 0,
+        id: crate::ids::AskId::new(),
+        kind: AskKind::Question,
+        detail: Some("Pick an option".to_owned()),
+        native_key: Some("toolu_ask".to_owned()),
+        granted_mode: None,
+        permission_tool: None,
+        plan_excerpt: None,
+        since: ts(1_000),
+    });
+    waiting_interrupted.context = Some(context_settle(Some(1_100), TurnSettleOutcome::Interrupted));
+
+    let mut running_dropped_rest = test_agent(AgentStatus::Running, 1_000);
+    running_dropped_rest.phase = TurnPhase::Acting;
+    running_dropped_rest.context = Some(AgentContext {
+        unstopped_rest_at: Some(ts(1_100)),
+        ..Default::default()
+    });
+
+    let mut waiting_dropped_rest = waiting_interrupted.clone();
+    waiting_dropped_rest.context = Some(AgentContext {
+        unstopped_rest_at: Some(ts(1_100)),
+        ..Default::default()
+    });
+
+    for (label, mut agent, durable_rest) in [
+        ("idle", test_agent(AgentStatus::Idle, 1_000), true),
+        ("success", test_agent(AgentStatus::Success, 1_000), true),
+        ("parked", parked, true),
+        ("running-interrupted", running_interrupted, false),
+        ("waiting-interrupted", waiting_interrupted.clone(), false),
+        ("running-dropped-rest", running_dropped_rest, false),
+        ("waiting-dropped-rest", waiting_dropped_rest, false),
+    ] {
+        agent.turn_started_at = None;
+        let mut context = agent.context.take().unwrap_or_default();
+        context.recorded_request_at = Some(request_at);
+        agent.context = Some(context);
+
+        assert_eq!(agent.rests_in_lifecycle(), durable_rest, "{label}");
+        assert_eq!(agent.effective_status(now), AgentStatus::Running, "{label}");
+        assert_eq!(
+            agent.rowless_status(&demotion, now),
+            (AgentStatus::Running, TurnPhase::Reasoning),
+            "{label}"
+        );
+        assert_eq!(
+            agent.rowless_card(&demotion, now),
+            (AgentStatus::Running, TurnPhase::Reasoning, None),
+            "{label}"
+        );
+        assert!(agent.holds_open_turn(), "{label}");
+        assert_eq!(agent.quiet_since(), request_at, "{label}");
+        assert!(agent.displayed_turn_error(now).is_none(), "{label}");
+        if matches!(label, "waiting-interrupted" | "waiting-dropped-rest") {
+            assert!(!agent.is_asking(), "{label}");
+            assert!(!agent.is_awaiting_input(), "{label}");
+            assert!(agent.actionable_blocking_ask().is_none(), "{label}");
+            assert!(agent.attention_ask(now).is_none(), "{label}");
+        }
+    }
+
+    let mut waiting_standing_error = waiting_interrupted;
+    waiting_standing_error.mode = None;
+    let mut standing_ctx = context_error(TurnErrorClass::Failed, 1_100);
+    standing_ctx.turn_error.as_mut().unwrap().ended_turn = true;
+    waiting_standing_error.context = Some(standing_ctx);
+    assert!(
+        waiting_standing_error.is_awaiting_input(),
+        "a turn-ending error alone keeps a non-auto row's input reserved"
+    );
+    waiting_standing_error
+        .context
+        .as_mut()
+        .unwrap()
+        .recorded_request_at = Some(request_at);
+    assert_eq!(
+        waiting_standing_error.effective_status(now),
+        AgentStatus::Running,
+        "waiting-standing-error lifted"
+    );
+    assert!(waiting_standing_error.holds_open_turn());
+    assert!(!waiting_standing_error.is_asking());
+    assert!(!waiting_standing_error.is_awaiting_input());
+    assert!(waiting_standing_error.actionable_blocking_ask().is_none());
+    assert!(waiting_standing_error.attention_ask(now).is_none());
+
+    waiting_standing_error.context = Some(AgentContext {
+        unstopped_rest_at: Some(ts(1_100)),
+        recorded_request_at: Some(request_at),
+        ..Default::default()
+    });
+    assert_eq!(
+        waiting_standing_error.effective_status(now),
+        AgentStatus::Running,
+        "waiting-retired-error lifted"
+    );
+    assert!(!waiting_standing_error.is_asking());
+    assert!(!waiting_standing_error.is_awaiting_input());
+    assert!(waiting_standing_error.actionable_blocking_ask().is_none());
+    assert!(waiting_standing_error.attention_ask(now).is_none());
+
+    for (label, status, phase, settle_at) in [
+        ("idle-old-error", AgentStatus::Idle, TurnPhase::Idle, None),
+        (
+            "success-old-error",
+            AgentStatus::Success,
+            TurnPhase::Idle,
+            None,
+        ),
+        (
+            "parked-old-error",
+            AgentStatus::Running,
+            TurnPhase::Parked,
+            None,
+        ),
+        (
+            "running-interrupted-old-error",
+            AgentStatus::Running,
+            TurnPhase::Acting,
+            Some(1_200),
+        ),
+    ] {
+        let mut agent = test_agent(status, 1_000);
+        agent.phase = phase;
+        let mut context = context_error(TurnErrorClass::PausedRateLimit, 1_100);
+        context.settle =
+            settle_at.map(|at| TurnSettle::new(ts(at), TurnSettleOutcome::Interrupted));
+        context.recorded_request_at = Some(request_at);
+        agent.context = Some(context);
+        assert_eq!(agent.effective_status(now), AgentStatus::Running, "{label}");
+        assert!(agent.displayed_turn_error(now).is_none(), "{label}");
+        assert_eq!(
+            agent.rowless_card(&demotion, now),
+            (AgentStatus::Running, TurnPhase::Reasoning, None),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn recorded_request_does_not_lift_bounded_or_ineligible_rows() {
+    fn ts(secs: i64) -> Timestamp {
+        Timestamp::from_second(secs).unwrap()
+    }
+    let request_at = ts(1_500);
+    let now = ts(1_600);
+    let lifted_base = || {
+        let mut agent = test_agent(AgentStatus::Success, 1_000);
+        agent.context = Some(AgentContext {
+            recorded_request_at: Some(request_at),
+            ..Default::default()
+        });
+        agent
+    };
+
+    type Case = (&'static str, fn(&mut AgentState), AgentStatus, bool);
+    let cases: [Case; 13] = [
+        (
+            "equal-activity",
+            |agent| agent.last_activity = ts(1_500),
+            AgentStatus::Success,
+            false,
+        ),
+        (
+            "closed-ping",
+            |agent| {
+                agent.ping_opened_at = Some(ts(1_490));
+                agent.pinged_at = Some(ts(1_500));
+            },
+            AgentStatus::Success,
+            false,
+        ),
+        (
+            "open-ping",
+            |agent| {
+                agent.ping_turn = true;
+                agent.ping_opened_at = Some(ts(1_490));
+            },
+            AgentStatus::Success,
+            false,
+        ),
+        (
+            "esc-standing",
+            |agent| {
+                agent.context.as_mut().unwrap().settle =
+                    Some(TurnSettle::new(ts(1_500), TurnSettleOutcome::Interrupted));
+            },
+            AgentStatus::Success,
+            false,
+        ),
+        (
+            "esc-dropped",
+            |agent| agent.context.as_mut().unwrap().unstopped_rest_at = Some(ts(1_500)),
+            AgentStatus::Success,
+            false,
+        ),
+        (
+            "error-at-request",
+            |agent| {
+                agent.context.as_mut().unwrap().turn_error =
+                    context_error(TurnErrorClass::Failed, 1_500).turn_error;
+            },
+            AgentStatus::Success,
+            false,
+        ),
+        (
+            "ended",
+            |agent| agent.ended_at = Some(ts(1_200)),
+            AgentStatus::Success,
+            false,
+        ),
+        (
+            "frozen",
+            |agent| {
+                agent.hibernation = Some(Hibernation {
+                    frozen_at: ts(1_200),
+                    step: 0,
+                    reclaimed_bytes: 0,
+                    wake_error: None,
+                    unloaded_at: None,
+                });
+            },
+            AgentStatus::Success,
+            false,
+        ),
+        (
+            "unloaded",
+            |agent| {
+                agent.hibernation = Some(Hibernation {
+                    frozen_at: ts(1_200),
+                    step: 0,
+                    reclaimed_bytes: 0,
+                    wake_error: None,
+                    unloaded_at: Some(ts(1_300)),
+                });
+            },
+            AgentStatus::Success,
+            false,
+        ),
+        (
+            "unloading",
+            |agent| agent.unload_transition = true,
+            AgentStatus::Success,
+            false,
+        ),
+        (
+            "failed",
+            |agent| agent.status = AgentStatus::Failed,
+            AgentStatus::Failed,
+            false,
+        ),
+        (
+            "open-waiting",
+            |agent| {
+                agent.status = AgentStatus::Waiting;
+                agent.waiting_since = Some(ts(1_000));
+            },
+            AgentStatus::Waiting,
+            true,
+        ),
+        (
+            "budget-parked",
+            |agent| {
+                agent.budget_park = Some(BudgetPark {
+                    cap_usd: 5.0,
+                    spend_usd: 5.25,
+                    window: BudgetWindow::Session,
+                    at: ts(1_000),
+                    scope: BudgetScope::Agent,
+                    account_kind: None,
+                    resets_at: None,
+                    reset_window: None,
+                });
+            },
+            AgentStatus::Paused,
+            false,
+        ),
+    ];
+
+    for (label, mutate, expected_status, expected_open) in cases {
+        let mut agent = lifted_base();
+        mutate(&mut agent);
+        assert_eq!(agent.effective_status(now), expected_status, "{label}");
+        assert_eq!(agent.holds_open_turn(), expected_open, "{label}");
+        if label == "open-waiting" {
+            assert!(agent.is_awaiting_input(), "{label}");
+        }
+        if label == "frozen" {
+            agent.hibernation = None;
+            assert_eq!(agent.effective_status(now), AgentStatus::Running, "thawed");
+            assert!(agent.holds_open_turn(), "thawed");
+        }
+    }
+}

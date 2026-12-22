@@ -29,7 +29,7 @@ pub(super) fn fold_same_pane_activity_onto_bound_row(
                     .as_ref()
                     .is_some_and(|fork_pane| fork_pane.pane_id == pane.pane_id)
         }) {
-            row.last_activity = row.last_activity.max(fork.last_activity);
+            row.last_activity = row.last_activity.max(fork.effective_last_activity());
         }
     }
 }

@@ -214,6 +214,46 @@ fn message_fanout_rows_keep_recorded_status_and_distinct_addresses() {
 }
 
 #[test]
+fn ambiguity_rows_use_lifted_request_clock_for_age_and_order() {
+    let now = Timestamp::now();
+    let snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
+        rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/repo")),
+        Vec::new(),
+        now,
+    );
+    let mut lifted = rimz::testkit::agent_state("claude", "lifted", now);
+    lifted.status = rimz::agents::AgentStatus::Success;
+    lifted.last_activity = now - std::time::Duration::from_secs(3600);
+    lifted.context = Some(rimz::agents::AgentContext {
+        recorded_request_at: Some(now - std::time::Duration::from_secs(10)),
+        ..Default::default()
+    });
+    let mut running = rimz::testkit::agent_state("claude", "running", now);
+    running.status = rimz::agents::AgentStatus::Running;
+    running.last_activity = now - std::time::Duration::from_secs(600);
+    let matches = [
+        rimz::message::dispatch::FanoutMatch {
+            address: "@running".to_owned(),
+            agent: Some(running),
+        },
+        rimz::message::dispatch::FanoutMatch {
+            address: "@lifted".to_owned(),
+            agent: Some(lifted),
+        },
+    ];
+    let error = AmbiguousAgents::from_matches("@claude", &matches, false, &snapshot).into();
+    let argv = ["rimz", "message", "@claude", "hi"].map(str::to_owned);
+    let output = strip(|out| write_report_with_args(out, &error, &argv));
+    let rows = output
+        .lines()
+        .filter(|line| line.trim_start().starts_with("rimz message "))
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 2, "{output}");
+    assert!(rows[0].contains("@lifted"), "{output}");
+    assert!(!rows[0].contains("1h"), "{output}");
+}
+
+#[test]
 fn headerless_tables_align_rows_without_padding_absent_options() {
     let mut table = Table::new(["LONG NAME", "LONG TARGET", "OPTIONS"])
         .without_headers()

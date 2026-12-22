@@ -2265,3 +2265,94 @@ fn a_ping_at_rest_moves_only_the_ping_stamps() {
         )
     );
 }
+
+#[test]
+fn stop_for_unrecorded_turn_rests_row_at_the_stop() {
+    let at = |secs: i64| Timestamp::from_second(epoch().as_second() + secs).unwrap();
+    let event = |offset: i64, event_name: &str, signal: serde_json::Value| {
+        raw_lifecycle_at(
+            "claude",
+            offset,
+            json!({
+                "agent_id": "root", "event_name": event_name, "signal": signal,
+            }),
+        )
+    };
+    let clean_stop =
+        json!({"signal": "turn_ended", "errored": false, "parked_on_background": false});
+    let parked_stop =
+        json!({"signal": "turn_ended", "errored": false, "parked_on_background": true});
+
+    for (label, rest_event) in [
+        ("success", event(30, "Stop", clean_stop.clone())),
+        (
+            "idle",
+            event(30, "Interrupt", json!({"signal": "turn_interrupted"})),
+        ),
+        ("parked", event(30, "Stop", parked_stop)),
+    ] {
+        let mut events = vec![
+            event(10, "SessionStart", json!({"signal": "registered"})),
+            event(20, "UserPromptSubmit", json!({"signal": "turn_started"})),
+            rest_event,
+        ];
+        let mut before = reduce_agent_states(&events).remove(0);
+        before.attach_context(Some(crate::agents::AgentContext {
+            recorded_request_at: Some(at(40)),
+            ..Default::default()
+        }));
+        assert_eq!(
+            before.effective_status(at(45)),
+            AgentStatus::Running,
+            "{label} before stop"
+        );
+        assert!(before.holds_open_turn(), "{label} before stop");
+        assert_eq!(before.quiet_since(), at(40), "{label} before stop");
+
+        before.apply_activity(&crate::agent_activity::AgentActivity {
+            kind: before.kind.clone(),
+            agent_id: before.agent_id.clone(),
+            at: at(45),
+            tool_at: None,
+            repeat: None,
+            running_tool: None,
+            running_tool_at: None,
+        });
+        assert_eq!(before.last_activity, at(30), "{label} after heartbeat");
+        assert_eq!(
+            before.effective_status(at(46)),
+            AgentStatus::Running,
+            "{label} after heartbeat"
+        );
+        assert!(before.holds_open_turn(), "{label} after heartbeat");
+        assert_eq!(before.quiet_since(), at(40), "{label} after heartbeat");
+
+        events.push(event(50, "Stop", clean_stop.clone()));
+        let mut after = reduce_agent_states(&events).remove(0);
+        assert_eq!(
+            (
+                after.status,
+                after.phase,
+                after.last_activity,
+                after.turn_ended_at
+            ),
+            (AgentStatus::Success, TurnPhase::Idle, at(50), Some(at(50))),
+            "{label} fold after stop"
+        );
+        after.attach_context(Some(crate::agents::AgentContext {
+            recorded_request_at: Some(at(40)),
+            ..Default::default()
+        }));
+        assert_eq!(
+            after.effective_status(at(55)),
+            AgentStatus::Success,
+            "{label} after stop"
+        );
+        assert!(!after.holds_open_turn(), "{label} after stop");
+        assert_eq!(
+            crate::harness::idle_stop::rested_since(&after, at(0)),
+            at(50),
+            "{label} rest clock after stop"
+        );
+    }
+}

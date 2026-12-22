@@ -427,12 +427,14 @@ fn agent_rank_facts(
     windows: AttentionWindows,
     attention_at_ms: Option<i64>,
 ) -> RankFacts<'_> {
-    let status = if agent.status == AgentStatus::Waiting {
+    let last_activity = agent.effective_last_activity();
+    let lifted = last_activity > agent.last_activity;
+    let status = if agent.status == AgentStatus::Waiting || lifted {
         agent.effective_status(now)
     } else {
         agent.status
     };
-    let age_secs = score::age_secs(now, agent.last_activity);
+    let age_secs = score::age_secs(now, last_activity);
     let (inactive, archived, score) = score::attention_facts(Some(status), age_secs, windows);
     RankFacts {
         is_process: false,
@@ -441,7 +443,7 @@ fn agent_rank_facts(
         status: Some(status),
         score,
         attention_at_ms,
-        last_activity: agent.last_activity,
+        last_activity,
         registered_at: agent.registered_at,
         pane_ordinal: agent_ordinal(agent),
         launch_ordinal: Some(agent.launch_ordinal),

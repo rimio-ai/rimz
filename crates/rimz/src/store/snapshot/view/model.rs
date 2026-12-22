@@ -15,7 +15,7 @@ use crate::theme::{Palette, Tone};
 
 /// The card's displayed idle origin, or real activity for a rowless child.
 pub fn agent_idle_since(agent: &AgentState, row: Option<&SidebarRow>) -> jiff::Timestamp {
-    row.map_or(agent.last_activity, SidebarRow::idle_since)
+    row.map_or_else(|| agent.effective_last_activity(), SidebarRow::idle_since)
 }
 
 /// The displayed status and phase: card first, then child, then rowless demotion.
@@ -223,7 +223,8 @@ pub fn needs_you(
             (since, clock, Some(NeedsYouAsk::Kind(ask.kind)))
         }
         None => {
-            let last_activity = row.map_or(agent.last_activity, |row| row.last_activity);
+            let last_activity =
+                row.map_or_else(|| agent.effective_last_activity(), |row| row.last_activity);
             let ask = (status == AgentStatus::Waiting
                 && crate::agents::settled_outcome(
                     agent.status,

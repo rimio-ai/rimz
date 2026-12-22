@@ -1326,9 +1326,9 @@ fn the_cold_check_under_the_pane_lock_reads_the_recorded_request() {
         };
         let now = jiff::Timestamp::now();
         let recorded = if record_later {
-            // A retried request: the record lands after the hook estimate, a turn two lifetimes
-            // ago, so the estimate is cold before the ping starts and the record is warm for a
-            // lifetime after it.
+            // A retried request: the record lands after the hook estimate, a turn opening two
+            // lifetimes ago and closing at `now`, so the estimate is cold before the ping starts
+            // and the record is warm for a lifetime after it.
             let turn = now - 2 * ttl;
             fixture.lifecycle_at(LifecycleSignal::TurnStarted { turn_id: None }, None, turn);
             fixture.lifecycle_at(
@@ -1338,7 +1338,7 @@ fn the_cold_check_under_the_pane_lock_reads_the_recorded_request() {
                     turn_id: None,
                 },
                 None,
-                turn,
+                now,
             );
             fixture.record_request(now);
             now

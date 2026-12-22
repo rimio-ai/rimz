@@ -482,3 +482,23 @@ fn a_request_landing_past_the_stall_window_reads_running() {
         "a kind that records no request keeps the stall clock"
     );
 }
+
+#[test]
+fn lifted_resting_row_never_raises_no_request_alert() {
+    for turn_started in [None, Some(ago(300))] {
+        let mut agent = records_request_starts(
+            agent("claude", "root", AgentStatus::Success, 0)
+                .worktree("/repo/main")
+                .active_ago(200),
+        );
+        agent.turn_started_at = turn_started;
+        agent.context.as_mut().unwrap().recorded_request_at = Some(ago(30));
+        let snapshot = room_with_agent_panes(vec![agent]);
+        let projected = row(&snapshot, "root");
+        assert_eq!(
+            (projected.status(), projected.turn_error_label()),
+            (Some(AgentStatus::Running), None),
+            "turn_started={turn_started:?}"
+        );
+    }
+}

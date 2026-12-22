@@ -2687,3 +2687,42 @@ fn seat_policy_memo_reloads_on_workflow_file_edit_grant_and_revoke() {
     );
     assert_eq!(revoked.horizon(&scout, &[], &harness), None);
 }
+
+#[test]
+fn newer_recorded_request_suppresses_keep_warm_and_sleeping_pings() {
+    let config = HarnessConfig::default();
+    let horizon = Some(Duration::from_secs(7200));
+    let now = ts(3560);
+    for status in [AgentStatus::Idle, AgentStatus::Success] {
+        let mut agent = sleeping();
+        agent.status = status;
+        agent.last_activity = ts(10);
+        agent.context = Some(crate::agents::AgentContext {
+            recorded_request_at: Some(ts(20)),
+            ..Default::default()
+        });
+        assert!(
+            !should_keepalive(&agent, &config, None, now),
+            "{status:?} sleeping with newer recorded request"
+        );
+        agent.pending_waits.clear();
+        let holding = holds(&agent, horizon, &config, now);
+        assert_eq!(holding, None, "{status:?} hold with newer recorded request");
+        assert!(
+            !should_keepalive(&agent, &config, holding, now),
+            "{status:?} keep-warm with newer recorded request"
+        );
+        agent.context = None;
+        let holding = holds(&agent, horizon, &config, now);
+        assert_eq!(holding, horizon, "{status:?} hold without recorded request");
+        assert!(
+            should_keepalive(&agent, &config, holding, now),
+            "{status:?} keep-warm without recorded request"
+        );
+        agent.pending_waits = sleeping().pending_waits;
+        assert!(
+            should_keepalive(&agent, &config, None, now),
+            "{status:?} sleeping without recorded request"
+        );
+    }
+}
