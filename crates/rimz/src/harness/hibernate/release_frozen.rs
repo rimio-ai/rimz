@@ -31,7 +31,7 @@ pub(super) fn release_frozen_returning_stripped(
 }
 
 pub fn release_frozen_if_legacy(paths: &StatePaths) -> Result<ReleaseReport, ReleaseFrozenErr> {
-    if !crate::store::hibernate::read_with_legacy(paths).1 {
+    if !crate::store::hibernate::read_with_legacy(paths).is_some_and(|(_, has_legacy)| has_legacy) {
         return Ok(ReleaseReport::default());
     }
     release_frozen(paths)

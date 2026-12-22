@@ -57,9 +57,30 @@ pub struct ReconcileReport {
     pub withdrawn: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WakeCause {
+    Key,
+    Focus,
+    Message,
+    Command,
+    MissingRecord,
+}
+
+impl WakeCause {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Key => "key",
+            Self::Focus => "focus",
+            Self::Message => "message",
+            Self::Command => "command",
+            Self::MissingRecord => "missing_record",
+        }
+    }
+}
+
 enum WakeTrigger<'a> {
-    Sync,
-    Helper {
+    Sync(WakeCause),
+    Focus {
         requested_at_ms: Option<u64>,
         ready: &'a mut dyn FnMut() -> bool,
     },
@@ -72,6 +93,7 @@ enum WakeMode {
 }
 
 const FOCUS_DWELL_MS: u64 = 1_000;
+const UNREADABLE_WAKE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 trait Clock {
     fn elapsed_ms(&self) -> u64;
@@ -134,7 +156,7 @@ fn wake_focus_with(
         runtime,
         &request.pane_id,
         crate::disk::lock::LOCK_TIMEOUT,
-        WakeTrigger::Helper {
+        WakeTrigger::Focus {
             requested_at_ms: request.requested_at_ms,
             ready: &mut ready,
         },
@@ -180,11 +202,12 @@ pub fn wake_request(
     )
 }
 
-pub fn wake_pane(store: &Store, pane: &PaneId) -> Result<Woken, HibernateErr> {
+pub fn wake_pane(store: &Store, pane: &PaneId, cause: WakeCause) -> Result<Woken, HibernateErr> {
     wake_pane_with_timeout(
         store.paths(),
         store.runtime_paths(),
         pane,
+        cause,
         crate::disk::lock::LOCK_TIMEOUT,
     )
 }
@@ -195,7 +218,13 @@ pub fn wake_pane_at(paths: &crate::StatePaths, pane: &PaneId) -> Result<Woken, H
     }
     let runtime =
         crate::RuntimePaths::for_workspace(paths.workspace_id.clone()).map_err(StoreErr::from)?;
-    wake_pane_with_timeout(paths, &runtime, pane, crate::disk::lock::LOCK_TIMEOUT)
+    wake_pane_with_timeout(
+        paths,
+        &runtime,
+        pane,
+        WakeCause::Command,
+        crate::disk::lock::LOCK_TIMEOUT,
+    )
 }
 
 pub(crate) fn ensure_loaded_pane(store: &Store, pane: &PaneId) -> Result<bool, HibernateErr> {
@@ -205,7 +234,7 @@ pub(crate) fn ensure_loaded_pane(store: &Store, pane: &PaneId) -> Result<bool, H
             store.runtime_paths(),
             pane,
             crate::disk::lock::LOCK_TIMEOUT,
-            WakeTrigger::Sync,
+            WakeTrigger::Sync(WakeCause::Command),
             WakeMode::CheckLoaded,
         )?,
         Woken::Resuming { .. }
@@ -244,7 +273,8 @@ pub(crate) fn withdraw_pane_for_close_in(
         Err(crate::disk::lock::LockErr::Timeout { .. }) => None,
         Err(error) => return Err(StoreErr::from(error).into()),
     };
-    let (entries, has_legacy) = crate::store::hibernate::read_with_legacy(paths);
+    let (entries, has_legacy) =
+        crate::store::hibernate::read_with_legacy(paths).unwrap_or_default();
     let entries: Vec<_> = entries
         .into_iter()
         .filter(|entry| &entry.pane_id == pane && entry.stage() == Stage::Hibernating)
@@ -272,6 +302,7 @@ pub(super) fn wake_pane_with_timeout(
     paths: &crate::StatePaths,
     runtime: &crate::RuntimePaths,
     pane: &PaneId,
+    cause: WakeCause,
     timeout: std::time::Duration,
 ) -> Result<Woken, HibernateErr> {
     wake_with(
@@ -279,7 +310,7 @@ pub(super) fn wake_pane_with_timeout(
         runtime,
         pane,
         timeout,
-        WakeTrigger::Sync,
+        WakeTrigger::Sync(cause),
         WakeMode::Resume,
     )
 }
@@ -305,10 +336,10 @@ fn wake_with(
         return Ok(Woken::NotHibernating);
     }
     let lock_path = paths.lock_path("hibernate.lock");
-    let _guard = match crate::disk::lock::WorkspaceLock::acquire_with_timeout(&lock_path, timeout) {
+    let guard = match crate::disk::lock::WorkspaceLock::acquire_with_timeout(&lock_path, timeout) {
         Ok(guard) => guard,
         Err(crate::disk::lock::LockErr::Timeout { .. }) => {
-            if let WakeTrigger::Helper { ready, .. } = &mut trigger
+            if let WakeTrigger::Focus { ready, .. } = &mut trigger
                 && !ready()
             {
                 return Ok(Woken::NotHibernating);
@@ -317,7 +348,15 @@ fn wake_with(
         }
         Err(error) => return Err(StoreErr::from(error).into()),
     };
-    let (all_entries, has_legacy) = crate::store::hibernate::read_with_legacy(paths);
+    let Some((all_entries, has_legacy)) = crate::store::hibernate::read_with_legacy(paths) else {
+        if let WakeTrigger::Focus { ready, .. } = &mut trigger
+            && !ready()
+        {
+            return Ok(Woken::NotHibernating);
+        }
+        drop(guard);
+        return Ok(wake_unreadable(runtime, pane, mode));
+    };
     let stripped = if has_legacy {
         release_frozen::release_frozen_returning_stripped(paths, Some(runtime))?
             .1
@@ -356,7 +395,7 @@ fn wake_with(
             });
         }
     }
-    if matches!(trigger, WakeTrigger::Sync) {
+    if matches!(trigger, WakeTrigger::Sync(_)) {
         crate::disk::atomic::write_temp_then_rename_cache(
             &wake_stamp_path(runtime, Some(pane)),
             &WakeStamp::Sync(jiff::Timestamp::now()),
@@ -375,8 +414,8 @@ fn wake_with(
         return Ok(Woken::NotHibernating);
     }
     let dwelt = match &mut trigger {
-        WakeTrigger::Sync => false,
-        WakeTrigger::Helper { ready, .. } => {
+        WakeTrigger::Sync(_) => false,
+        WakeTrigger::Focus { ready, .. } => {
             if !ready() {
                 return Ok(Woken::NotHibernating);
             }
@@ -389,11 +428,11 @@ fn wake_with(
         let woken_at = jiff::Timestamp::now();
         let wake_ms = started.elapsed().as_millis() as u64;
         let (trigger_name, focus_to_wake_ms) = match &trigger {
-            WakeTrigger::Sync => ("sync", None),
-            WakeTrigger::Helper {
+            WakeTrigger::Sync(cause) => (cause.as_str(), None),
+            WakeTrigger::Focus {
                 requested_at_ms, ..
             } => (
-                "helper",
+                WakeCause::Focus.as_str(),
                 requested_at_ms.map(|requested| {
                     (woken_at.as_millisecond().max(0) as u64).saturating_sub(requested)
                 }),
@@ -436,6 +475,24 @@ fn wake_with(
     Ok(result)
 }
 
+fn wake_unreadable(runtime: &crate::RuntimePaths, pane: &PaneId, mode: WakeMode) -> Woken {
+    let deadline = std::time::Instant::now() + UNREADABLE_WAKE_WAIT;
+    let nudged =
+        mode == WakeMode::Resume && nudge_wrapper_control_socket(runtime, pane, b'w').is_ok();
+    loop {
+        if let Some(pending) = active_wake_pending(runtime, pane, None, jiff::Timestamp::now()) {
+            return Woken::Resuming {
+                kind: pending.kind,
+                agent_id: pending.agent_id,
+            };
+        }
+        if !nudged || std::time::Instant::now() >= deadline {
+            return Woken::NotHibernating;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 fn wake_workspace_unlocked(
     paths: &crate::StatePaths,
     runtime: &crate::RuntimePaths,
@@ -450,7 +507,8 @@ fn wake_workspace_unlocked(
         &wake_stamp_path(runtime, None),
         &jiff::Timestamp::now(),
     )?;
-    let (all_entries, has_legacy) = crate::store::hibernate::read_with_legacy(paths);
+    let (all_entries, has_legacy) =
+        crate::store::hibernate::read_with_legacy(paths).unwrap_or_default();
     let stripped = if has_legacy {
         release_frozen::release_frozen_returning_stripped(paths, Some(runtime))?
             .1
@@ -592,6 +650,34 @@ fn reconcile_entries(
     Ok(report)
 }
 
+pub fn record_hold_wake(
+    paths: &crate::StatePaths,
+    runtime: &crate::RuntimePaths,
+    entry: &crate::store::hibernate::Entry,
+    cause: WakeCause,
+    input_bytes: Option<usize>,
+) {
+    if active_wake_pending(runtime, &entry.pane_id, None, jiff::Timestamp::now()).is_some() {
+        return;
+    }
+    crate::diag::hibernate::record(
+        paths,
+        &entry.pane_id,
+        &entry.kind,
+        &entry.agent_id,
+        crate::diag::hibernate::WakeEvent {
+            since: entry.since,
+            reclaimed_bytes: entry.reclaimed_bytes,
+            trigger: cause.as_str(),
+            input_bytes,
+            wake_ms: 0,
+            focus_to_wake_ms: None,
+            dwell: None,
+            error: entry.wake_error.as_deref(),
+        },
+    );
+}
+
 fn record_wake(
     paths: &crate::StatePaths,
     entry: &crate::store::hibernate::Entry,
@@ -609,6 +695,7 @@ fn record_wake(
             since: entry.since,
             reclaimed_bytes: entry.reclaimed_bytes,
             trigger,
+            input_bytes: None,
             wake_ms,
             focus_to_wake_ms,
             dwell,

@@ -1,6 +1,8 @@
 use super::*;
 mod duty;
 #[cfg(unix)]
+mod hold_input;
+#[cfg(unix)]
 mod hold_screen;
 mod supervisor;
 use crate::cli::{require_existing_store, worktree};

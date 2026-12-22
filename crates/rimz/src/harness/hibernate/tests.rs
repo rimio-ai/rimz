@@ -459,6 +459,7 @@ fn sync_waking_restarts_grace_for_a_queued_helper_and_recorded_pane() {
             store.paths(),
             store.runtime_paths(),
             &pane,
+            super::WakeCause::Command,
             std::time::Duration::ZERO,
         )
         .unwrap();

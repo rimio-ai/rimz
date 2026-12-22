@@ -1719,4 +1719,219 @@ mod hibernate_hold_tests {
             "SIGWINCH pipe must trigger an immediate resize redraw with updated winsize"
         );
     }
+
+    #[test]
+    fn hold_loop_ignores_terminal_reports_and_wakes_on_key_next_to_report() {
+        let (_dir, paths, runtime, pane, kind, agent_id, sock) = hold_fixture();
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let (sig_rx, _sig_tx) = UnixStream::pair().unwrap();
+        sig_rx.set_nonblocking(true).unwrap();
+
+        let (tick_tx, tick_rx) = std::sync::mpsc::channel();
+        let mut master = std::fs::File::from(pty.master);
+        let driver = std::thread::spawn(move || {
+            master.write_all(b"\x1b[?997;1n").unwrap();
+            master.flush().unwrap();
+            master.write_all(b"\x1b").unwrap();
+            master.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+            master.write_all(b"[?997;2n").unwrap();
+            master.flush().unwrap();
+            master
+                .write_all(b"\x1b[O\x1b[?997;2n\x1b[?997;1n\x1b[?997;2n\x1b[?997;1n")
+                .unwrap();
+            master.flush().unwrap();
+            tick_rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("hold loop must stay asleep through reports and tick");
+            tick_rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("hold loop must stay asleep for a second tick after reports");
+            master.write_all(b"\x1b[?997;1nQXYZ").unwrap();
+            master.flush().unwrap();
+            master
+        });
+
+        let outcome = hold_loop_with(
+            &paths,
+            &runtime,
+            &pane,
+            &kind,
+            &agent_id,
+            &sock,
+            Some(pty.slave.as_fd()),
+            sig_rx.as_fd(),
+            None,
+            Duration::from_millis(40),
+            &mut |_| {
+                let _ = tick_tx.send(());
+            },
+        )
+        .unwrap();
+        let _master = driver.join().unwrap();
+        assert_eq!(outcome, HoldExit::Resume);
+        let log = std::fs::read_to_string(paths.audit_path("hibernate.log.jsonl")).unwrap();
+        assert_eq!(log.lines().count(), 1, "one wake record per wake: {log}");
+        let record: serde_json::Value = serde_json::from_str(log.trim()).unwrap();
+        assert_eq!(record["event"], "wake");
+        assert_eq!(record["trigger"], "key");
+        assert_eq!(record["input_bytes"], 4);
+        assert!(
+            !log.contains("QXYZ") && !log.contains("997"),
+            "wake log must never contain raw terminal input bytes: {log}"
+        );
+    }
+
+    #[test]
+    fn hold_loop_wakes_on_lone_esc_after_hold_deadline() {
+        let (_dir, paths, runtime, pane, kind, agent_id, sock) = hold_fixture();
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let (sig_rx, _sig_tx) = UnixStream::pair().unwrap();
+        sig_rx.set_nonblocking(true).unwrap();
+
+        let mut master = std::fs::File::from(pty.master);
+        let driver = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            master.write_all(b"\x1b").unwrap();
+            master.flush().unwrap();
+            master
+        });
+
+        let outcome = hold_loop_with(
+            &paths,
+            &runtime,
+            &pane,
+            &kind,
+            &agent_id,
+            &sock,
+            Some(pty.slave.as_fd()),
+            sig_rx.as_fd(),
+            None,
+            Duration::from_secs(5),
+            &mut |_| {},
+        )
+        .unwrap();
+        let _master = driver.join().unwrap();
+        assert_eq!(outcome, HoldExit::Resume);
+        let log = std::fs::read_to_string(paths.audit_path("hibernate.log.jsonl")).unwrap();
+        let record: serde_json::Value = serde_json::from_str(log.trim()).unwrap();
+        assert_eq!(record["trigger"], "key");
+        assert_eq!(record["input_bytes"], 1);
+    }
+
+    #[test]
+    fn hold_loop_ignores_unreadable_record_on_poll_and_wakes_on_nudge() {
+        for bad_record in [
+            b"not-json".as_slice(),
+            br#"{"version":2,"entries":[]}"#,
+            br#"{"version":1,"entries":[{"kind":"claude","agent_id":"a","pane_id":"tmux:%5","frozen_at":"1970-01-01T00:00:00Z","reclaimed_bytes":0,"stage":"future"}]}"#,
+        ] {
+            let (_dir, paths, runtime, pane, kind, agent_id, sock) = hold_fixture();
+            std::fs::write(&paths.hibernation, bad_record).unwrap();
+            let (sig_rx, _sig_tx) = UnixStream::pair().unwrap();
+            sig_rx.set_nonblocking(true).unwrap();
+
+            let (tick_tx, tick_rx) = std::sync::mpsc::channel();
+            let sock_path = runtime.wrapper_control_socket_path(&pane);
+            let driver = std::thread::spawn(move || {
+                for _ in 0..3 {
+                    tick_rx
+                        .recv_timeout(Duration::from_secs(3))
+                        .expect("unreadable record must not wake on periodic poll");
+                }
+                let sender = UnixDatagram::unbound().unwrap();
+                sender.send_to(b"w", &sock_path).unwrap();
+            });
+
+            let outcome = hold_loop_with(
+                &paths,
+                &runtime,
+                &pane,
+                &kind,
+                &agent_id,
+                &sock,
+                None,
+                sig_rx.as_fd(),
+                None,
+                Duration::from_millis(25),
+                &mut |_| {
+                    let _ = tick_tx.send(());
+                },
+            )
+            .unwrap();
+            driver.join().unwrap();
+            assert_eq!(outcome, HoldExit::Resume);
+            let log = std::fs::read_to_string(paths.audit_path("hibernate.log.jsonl")).unwrap();
+            assert_eq!(log.lines().count(), 1);
+            let record: serde_json::Value = serde_json::from_str(log.trim()).unwrap();
+            assert_eq!(record["trigger"], "missing_record");
+            assert!(record.get("input_bytes").is_none());
+        }
+    }
+
+    #[test]
+    fn hold_loop_records_missing_record_when_entry_disappears_without_pending_wake() {
+        let (_dir, paths, runtime, pane, kind, agent_id, sock) = hold_fixture();
+        let (sig_rx, _sig_tx) = UnixStream::pair().unwrap();
+        sig_rx.set_nonblocking(true).unwrap();
+        rimz::store::hibernate::withdraw(&paths, &kind, &agent_id).unwrap();
+
+        let outcome = hold_loop_with(
+            &paths,
+            &runtime,
+            &pane,
+            &kind,
+            &agent_id,
+            &sock,
+            None,
+            sig_rx.as_fd(),
+            None,
+            Duration::from_millis(25),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(outcome, HoldExit::Resume);
+        let log = std::fs::read_to_string(paths.audit_path("hibernate.log.jsonl")).unwrap();
+        assert_eq!(log.lines().count(), 1);
+        let record: serde_json::Value = serde_json::from_str(log.trim()).unwrap();
+        assert_eq!(record["trigger"], "missing_record");
+        assert!(record.get("input_bytes").is_none());
+    }
+
+    #[test]
+    fn hold_loop_does_not_duplicate_wake_log_when_pending_wake_already_logged() {
+        let (_dir, paths, runtime, pane, kind, agent_id, sock) = hold_fixture();
+        let (sig_rx, _sig_tx) = UnixStream::pair().unwrap();
+        sig_rx.set_nonblocking(true).unwrap();
+        let pid = std::process::id();
+        rimz::harness::hibernate::record_wake_pending(
+            &runtime,
+            &pane,
+            &kind,
+            &agent_id,
+            Some(pid),
+            rimz::proc::process_start_token(pid),
+        );
+        rimz::store::hibernate::withdraw(&paths, &kind, &agent_id).unwrap();
+
+        let outcome = hold_loop_with(
+            &paths,
+            &runtime,
+            &pane,
+            &kind,
+            &agent_id,
+            &sock,
+            None,
+            sig_rx.as_fd(),
+            None,
+            Duration::from_millis(25),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(outcome, HoldExit::Resume);
+        assert!(
+            !paths.audit_path("hibernate.log.jsonl").exists(),
+            "hold loop must not append a duplicate wake record when WakePending stands"
+        );
+    }
 }

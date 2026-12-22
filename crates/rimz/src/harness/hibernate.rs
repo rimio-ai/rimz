@@ -24,8 +24,9 @@ pub use release_frozen::{
 };
 mod wake;
 pub use wake::{
-    ClosingWithdrawal, PaneWithdrawal, ReconcileReport, Woken, reconcile_at, wake_pane,
-    wake_pane_at, wake_request, withdraw_pane_for_close, withdraw_pane_for_close_at,
+    ClosingWithdrawal, PaneWithdrawal, ReconcileReport, WakeCause, Woken, reconcile_at,
+    record_hold_wake, wake_pane, wake_pane_at, wake_request, withdraw_pane_for_close,
+    withdraw_pane_for_close_at,
 };
 pub(crate) use wake::{ensure_loaded_pane, withdraw_pane_for_close_in};
 pub(super) use wake::{reconcile_keeping_hibernating_at, withdraw_dead_hibernating_at};

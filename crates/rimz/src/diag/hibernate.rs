@@ -11,6 +11,8 @@ pub(crate) struct WakeEvent<'a> {
     pub(crate) since: jiff::Timestamp,
     pub(crate) reclaimed_bytes: u64,
     pub(crate) trigger: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) input_bytes: Option<usize>,
     pub(crate) wake_ms: u64,
     pub(crate) focus_to_wake_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]

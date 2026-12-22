@@ -196,7 +196,11 @@ fn wait_for_resumed_provider(
             }
             WakeReadiness::Hibernating if !woke_hibernating => {
                 woke_hibernating = true;
-                if let Err(source) = crate::harness::hibernate::wake_pane(store, pane) {
+                if let Err(source) = crate::harness::hibernate::wake_pane(
+                    store,
+                    pane,
+                    crate::harness::hibernate::WakeCause::Command,
+                ) {
                     return Err(FindErr::Wake {
                         pane: pane.clone(),
                         source,
@@ -288,7 +292,11 @@ pub fn find(
     find_with(
         mux,
         |mux| read_answer(workspace, store, mux, kind, launch, notices),
-        |pane| match crate::harness::hibernate::wake_pane(store, pane) {
+        |pane| match crate::harness::hibernate::wake_pane(
+            store,
+            pane,
+            crate::harness::hibernate::WakeCause::Command,
+        ) {
             Ok(
                 crate::harness::hibernate::Woken::NotHibernating
                 | crate::harness::hibernate::Woken::Resuming { .. },
@@ -433,7 +441,11 @@ fn open_writer_with(
         read_answer(workspace, store, mux, kind, launch, notices).map_err(FindErr::Read)?;
     let first = first.ok_or(FindErr::Nowhere)?;
     match wake {
-        WriterWake::Wake => match crate::harness::hibernate::wake_pane(store, &first.pane_id) {
+        WriterWake::Wake => match crate::harness::hibernate::wake_pane(
+            store,
+            &first.pane_id,
+            crate::harness::hibernate::WakeCause::Command,
+        ) {
             Ok(crate::harness::hibernate::Woken::NotHibernating) => {}
             Ok(crate::harness::hibernate::Woken::Resuming { kind, agent_id }) => {
                 wait_for_resumed_provider(store, &first.pane_id, &kind, &agent_id)?;

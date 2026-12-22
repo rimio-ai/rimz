@@ -381,7 +381,8 @@ fn hibernate_stop_agent(
     )? {
         return Ok(HibernateOutcome::Refused(hold));
     }
-    let (entries, has_legacy) = crate::store::hibernate::read_with_legacy(store.paths());
+    let (entries, has_legacy) =
+        crate::store::hibernate::read_with_legacy(store.paths()).unwrap_or_default();
     if has_legacy {
         release_frozen::release_frozen(store.paths())?;
     }

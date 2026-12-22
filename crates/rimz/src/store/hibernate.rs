@@ -173,13 +173,19 @@ thread_local! {
     static HIBERNATION_CACHE: ParseCache<CachedRecord> = const { ParseCache::new() };
 }
 
+fn read_wire_checked(paths: &StatePaths) -> Option<Vec<WireEntry>> {
+    match std::fs::read(&paths.hibernation) {
+        Ok(bytes) => serde_json::from_slice::<WireRecord>(&bytes)
+            .ok()
+            .filter(|record| record.version == 1)
+            .map(|record| record.entries),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    }
+}
+
 fn read_wire(paths: &StatePaths) -> Vec<WireEntry> {
-    std::fs::read(&paths.hibernation)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<WireRecord>(&bytes).ok())
-        .filter(|record| record.version == 1)
-        .map(|record| record.entries)
-        .unwrap_or_default()
+    read_wire_checked(paths).unwrap_or_default()
 }
 
 pub fn read(paths: &StatePaths) -> Vec<Entry> {
@@ -192,23 +198,23 @@ pub fn read(paths: &StatePaths) -> Vec<Entry> {
         .collect()
 }
 
-pub fn read_with_legacy(paths: &StatePaths) -> (Vec<Entry>, bool) {
+pub fn read_with_legacy(paths: &StatePaths) -> Option<(Vec<Entry>, bool)> {
     let mut current = Vec::new();
     let mut has_legacy = false;
-    for entry in read_wire(paths) {
+    for entry in read_wire_checked(paths)? {
         match entry {
             WireEntry::Current(entry) => current.push(Entry::from(entry)),
             WireEntry::Legacy(_) => has_legacy = true,
         }
     }
-    (current, has_legacy)
+    Some((current, has_legacy))
 }
 
 pub(crate) fn drop_legacy_entries(
     paths: &StatePaths,
     mut on_stripped: impl FnMut(PaneId, AgentKind, AgentSessionId),
 ) -> Result<usize, HibernateRecordErr> {
-    if !read_with_legacy(paths).1 {
+    if !read_with_legacy(paths).is_some_and(|(_, has_legacy)| has_legacy) {
         return Ok(0);
     }
     let _guard = lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
@@ -428,6 +434,7 @@ mod tests {
                 .unwrap();
         std::fs::write(&paths.hibernation, bytes).unwrap();
         assert!(read(&paths).is_empty());
+        assert_eq!(read_with_legacy(&paths), None);
         let mut unknown_stage = serde_json::to_value(&wire_entry).unwrap();
         unknown_stage["stage"] = serde_json::json!("future");
         std::fs::write(
@@ -437,8 +444,12 @@ mod tests {
         )
         .unwrap();
         assert!(read(&paths).is_empty());
+        assert_eq!(read_with_legacy(&paths), None);
         std::fs::write(&paths.hibernation, "broken").unwrap();
         assert!(read(&paths).is_empty());
+        assert_eq!(read_with_legacy(&paths), None);
+        std::fs::remove_file(&paths.hibernation).unwrap();
+        assert_eq!(read_with_legacy(&paths), Some((Vec::new(), false)));
     }
 
     #[test]
@@ -461,11 +472,11 @@ mod tests {
         std::fs::create_dir_all(paths.hibernation.parent().unwrap()).unwrap();
         std::fs::write(&paths.hibernation, serde_json::to_vec(&legacy).unwrap()).unwrap();
         assert!(read(&paths).is_empty());
-        assert!(read_with_legacy(&paths).1);
+        assert!(read_with_legacy(&paths).is_some_and(|(_, has_legacy)| has_legacy));
 
         let hibernating_entry = entry("hibernating-sess");
         record(&paths, hibernating_entry.clone()).unwrap();
-        let (entries, has_legacy) = read_with_legacy(&paths);
+        let (entries, has_legacy) = read_with_legacy(&paths).unwrap();
         assert!(has_legacy);
         assert_eq!(entries, std::slice::from_ref(&hibernating_entry));
 
@@ -473,7 +484,7 @@ mod tests {
         let dropped = drop_legacy_entries(&paths, |p, k, a| stripped.push((p, k, a))).unwrap();
         assert_eq!(dropped, 1);
         assert!(stripped.is_empty());
-        assert!(!read_with_legacy(&paths).1);
+        assert!(!read_with_legacy(&paths).is_some_and(|(_, has_legacy)| has_legacy));
         assert_eq!(read(&paths), [hibernating_entry]);
 
         let wire: serde_json::Value =
