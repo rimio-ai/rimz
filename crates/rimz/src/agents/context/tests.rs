@@ -2520,7 +2520,7 @@ fn all_zero_split_with_positive_total_is_measured_outside_compaction_on_both_rai
         "output_tokens": 0,
     }))
     .unwrap();
-    assert_eq!(usage.decode_reading(t).reading, Some(sidecar_reading));
+    assert_eq!(usage.reading(), Some(sidecar_reading));
 
     let joined_gap = join_context_readings(None, &usage, RetiredReadings::default(), true)
         .expect("gap estimate");
@@ -2538,7 +2538,7 @@ fn all_zero_split_with_positive_total_is_measured_outside_compaction_on_both_rai
         }))
         .unwrap();
     assert_eq!(
-        explicit_estimate.decode_reading(t).reading,
+        explicit_estimate.reading(),
         Some(ContextReading::post_compaction_estimate(
             Occupancy::tokens(19_359),
             t,
