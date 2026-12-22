@@ -58,7 +58,7 @@ pub fn read_open_ask(
     read_open_ask_at(paths, agent, ask_id, Timestamp::now())
 }
 
-pub(crate) fn read_open_ask_at(
+pub(super) fn read_open_ask_at(
     paths: &StatePaths,
     agent: &AgentState,
     ask_id: Option<&crate::ids::AskId>,
@@ -110,13 +110,7 @@ pub(crate) fn read_open_ask_at(
                     .filter(|entry| entry.id.as_ref() == Some(&open.id))
             };
             entry
-                .map(|entry| {
-                    let context = entry.text.trim();
-                    (
-                        entry.questions,
-                        (!context.is_empty()).then(|| context.to_owned()),
-                    )
-                })
+                .map(|entry| (entry.questions, super::non_empty_trimmed(&entry.text)))
                 .unwrap_or_else(|| (synthetic_questions(&open, adapter), None))
         }
         AskKind::Permission | AskKind::DiffReview => (synthetic_questions(&open, adapter), None),
