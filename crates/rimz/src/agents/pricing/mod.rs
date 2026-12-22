@@ -255,6 +255,9 @@ enum Backing {
     Sqlite(sqlite::Table),
 }
 
+static EMBEDDED_BOOK: LazyLock<PriceBook> =
+    LazyLock::new(|| PriceBook::from_entries(embedded::load()));
+
 struct PriceLayer {
     base: PriceBook,
     transform: Box<dyn Fn(Pricing) -> Pricing + Send + Sync>,
@@ -353,7 +356,9 @@ impl PriceBook {
                     })
                     .min_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(right.1)))
                     .map(|(_, _, price)| *price),
-                Backing::Sqlite(table) => table.fuzzy(&want).ok().flatten(),
+                Backing::Sqlite(table) => table
+                    .fuzzy(&want)
+                    .unwrap_or_else(|_| EMBEDDED_BOOK.price(key)),
             }
         };
         self.fuzzy_cache
@@ -382,7 +387,9 @@ impl PriceBook {
         } else {
             match self.backing.as_ref() {
                 Backing::Memory(entries) => entries.get(key).copied(),
-                Backing::Sqlite(table) => table.exact(key).ok().flatten(),
+                Backing::Sqlite(table) => table
+                    .exact(key)
+                    .unwrap_or_else(|_| EMBEDDED_BOOK.exact_price(key)),
             }
         };
         self.exact_cache
@@ -479,7 +486,7 @@ fn rebuild_table(
 ) -> Result<(), sqlite::TableErr> {
     let mut rows = match book.backing.as_ref() {
         Backing::Memory(_) => seed(),
-        Backing::Sqlite(table) => table.rows()?,
+        Backing::Sqlite(table) => table.rows().unwrap_or_else(|_| seed()),
     };
     if let Some(projection) = projection {
         rows.extend(projection);
