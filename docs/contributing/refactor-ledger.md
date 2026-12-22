@@ -72,7 +72,7 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `agents/jsonc` | holds; landed pass-24b | `de9173133a` | 30 | the only JSONC entry point. |
 | `agents/version` | holds; landed pass-24b; pass-r1-017 | `f28c3a3cb8` | 30 | `check_launch_version_floor` and its types stay `pub` for the binary, and probes return typed versions directly. |
 | `agents/model_display` | holds; landed pass-24b; pass-r1-016 | `19e142599f` | 30 | one model parse and series-aware render behind `display_model_for_kind`; parse and render types crate-internal. |
-| `agents/background_shell` | holds; landed pass-24b | `6f49ccef0` | 30 | report fold at crate reach. |
+| `agents/background` | holds; landed pass-24b | `6f49ccef0` | 30 | report fold at crate reach. |
 | `agents/transcript` | holds | `f28c3a3cb8` | 30 | adapter-neutral transcript vocabulary imported by adapters; `TranscriptPosition::new` pinned by `0022abeca`. |
 | `agents/turns` | holds | `f28c3a3cb8` | 30 | the binary's history command reads `TurnOutcome`. |
 | `agents/skill_links` | holds; landed pass-r1-016 | `19e142599f` | 30 | plan and apply types public; owns host-mode skill symlinks. |

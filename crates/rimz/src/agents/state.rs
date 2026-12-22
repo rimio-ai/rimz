@@ -8,8 +8,7 @@ use crate::agent_activity::{ToolRepeat, ToolUse};
 use crate::ids::{AgentKind, AgentSessionId, AskId, LoginKey, LoginName, MessageId};
 use crate::pane::{PaneRef, RuntimeOwner};
 
-use super::background::{BackgroundShell, BackgroundShellReport};
-use super::background_script::BackgroundScript;
+use super::background::{BackgroundScript, BackgroundShell, BackgroundShellReport};
 use super::context::reading::{
     ContextFill, JoinedContextReading, RetiredReading, RetiredReadings, join_context_readings,
 };

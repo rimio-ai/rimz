@@ -16,7 +16,6 @@ mod agent_file;
 mod answer;
 pub mod attribution;
 mod background;
-mod background_script;
 pub mod capabilities;
 #[cfg(test)]
 mod conformance;
@@ -104,9 +103,9 @@ pub use answer::{
     AnswerErr, AnswerRequest, AnswerStep, OptionRef, PermissionDecision, QuestionAnswer,
     QuestionAnswerErr, QuestionAnswers,
 };
-pub use background::{BackgroundShell, BackgroundShellReport};
-pub use background_script::{
-    BACKGROUND_SCRIPT_SHOWN_AFTER, BackgroundScript, BackgroundScriptReport,
+pub use background::{
+    BACKGROUND_SCRIPT_SHOWN_AFTER, BackgroundScript, BackgroundScriptReport, BackgroundShell,
+    BackgroundShellReport,
 };
 pub use capabilities::ManualSkill;
 use capabilities::ProjectSkills;
