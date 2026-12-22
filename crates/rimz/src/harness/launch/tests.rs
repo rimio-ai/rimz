@@ -2915,11 +2915,14 @@ fn process_compiler_writes_opencode_full_code_mode_on_or_off_and_takes_back_an_o
 #[test]
 fn pi_code_mode_off_joins_the_last_exclusion_list_of_the_final_argv() {
     let project = tempfile::tempdir().expect("project");
-    let lists = |extra: &[&str]| {
+    let argv = |extra: &[&str], prompt: Option<&str>| {
         let mut invocation = team_request("pi");
         invocation.identity.params.code_mode = Some(false);
-        *invocation.action.extra_args_mut() = extra.iter().map(|arg| (*arg).to_owned()).collect();
-        let process = compile_agent_process_with_extra_env(
+        invocation.action = ExecAction::Launch {
+            prompt: prompt.map(str::to_owned),
+            extra_args: extra.iter().map(|arg| (*arg).to_owned()).collect(),
+        };
+        compile_agent_process_with_extra_env(
             None,
             project.path(),
             &invocation,
@@ -2927,9 +2930,11 @@ fn pi_code_mode_off_joins_the_last_exclusion_list_of_the_final_argv() {
             &BTreeMap::new(),
             &LaunchReminders::default(),
         )
-        .expect("process");
-        process
-            .provider_argv
+        .expect("process")
+        .provider_argv
+    };
+    let lists = |extra: &[&str]| {
+        argv(extra, None)
             .windows(2)
             .filter(|part| part[0] == "--exclude-tools" || part[0] == "-xt")
             .map(|part| part[1].clone())
@@ -2943,6 +2948,14 @@ fn pi_code_mode_off_joins_the_last_exclusion_list_of_the_final_argv() {
         ["read", "bash,codemode"]
     );
     assert_eq!(lists(&[]), ["codemode"]);
+    assert_eq!(lists(&["-xt", ""]), ["codemode"]);
+    assert_eq!(lists(&["-xt", "bash", "-xt"]), ["bash,codemode"]);
+    for dangling in [&["-xt"][..], &["-xt", "--exclude-tools"]] {
+        assert_eq!(
+            argv(dangling, Some("inspect"))[1..],
+            ["--exclude-tools", "codemode", "--", "inspect"]
+        );
+    }
 }
 
 #[test]
