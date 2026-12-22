@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 const CATALOG_SOURCE: &str = include_str!("emblems.toml");
 
+pub(super) const EMBLEM_ROWS: usize = 4;
+
 const SHIPPED_LOGOS: &[(&str, &str)] = &[
     ("claude", include_str!("../../logos/claude.svg")),
     ("codex", include_str!("../../logos/codex.svg")),
@@ -97,8 +99,8 @@ fn parse_emblem(kind: &str, value: &toml::Value) -> Emblem {
     };
     let lines = emblem_from(art);
     assert!(
-        lines.len() <= 4,
-        "{kind} emblem has more than the supported four rows"
+        lines.len() <= EMBLEM_ROWS,
+        "{kind} emblem has more than the supported {EMBLEM_ROWS} rows"
     );
     let Some(mask) = tint_mask else {
         return Emblem {
@@ -162,7 +164,7 @@ fn parse_emblem(kind: &str, value: &toml::Value) -> Emblem {
     Emblem { lines, tints }
 }
 
-fn emblem_from(art: &str) -> Vec<String> {
+pub(super) fn emblem_from(art: &str) -> Vec<String> {
     art.trim_matches('\n')
         .lines()
         .map(ToOwned::to_owned)
