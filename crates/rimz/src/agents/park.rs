@@ -94,12 +94,7 @@ impl ParkDemotion {
         status: AgentStatus,
         now: Timestamp,
     ) -> Option<Option<&'a str>> {
-        let resting = match status {
-            AgentStatus::Idle | AgentStatus::Success | AgentStatus::Sleeping => true,
-            AgentStatus::Paused => agent.budget_park.is_none(),
-            _ => false,
-        };
-        if !resting || agent.ended_at.is_some() {
+        if !rests_outside_a_budget_park(agent, status) {
             return None;
         }
         let model = agent.current_model()?;
@@ -167,15 +162,7 @@ impl ParkDemotion {
                 }
             });
         }
-        if agent.ended_at.is_some()
-            || !matches!(
-                status,
-                AgentStatus::Idle
-                    | AgentStatus::Success
-                    | AgentStatus::Sleeping
-                    | AgentStatus::Paused
-            )
-        {
+        if !rests_outside_a_budget_park(agent, status) {
             return None;
         }
         let marker = agent.newest_limit_marker(now)?;
@@ -203,6 +190,15 @@ impl ParkDemotion {
     pub(super) fn window_spent(&self, login: &LoginKey) -> bool {
         self.windows.spent.contains(login)
     }
+}
+
+fn rests_outside_a_budget_park(agent: &AgentState, status: AgentStatus) -> bool {
+    agent.ended_at.is_none()
+        && match status {
+            AgentStatus::Idle | AgentStatus::Success | AgentStatus::Sleeping => true,
+            AgentStatus::Paused => agent.budget_park.is_none(),
+            _ => false,
+        }
 }
 
 fn marker_on(marker: &AgentTurnError, model: &str) -> bool {
