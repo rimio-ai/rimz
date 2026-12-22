@@ -296,9 +296,9 @@ pub(crate) fn render_launch_tool_args(
 }
 
 pub fn applied_tools(kind: &str, tools: &[String]) -> Option<Vec<String>> {
-    let notices = ToolSet::parse(tools)
+    let (_, notices) = ToolSet::parse(tools)
         .and_then(|set| render_launch_tool_args(kind, Some(&set), None))
-        .map_or_else(|_| Vec::new(), |(_, notices)| notices);
+        .ok()?;
     if matches!(definitions(kind).tools, DefinitionTools::Ignored)
         || notices.contains(&ToolNotice::NotApplied)
     {

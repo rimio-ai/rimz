@@ -31,6 +31,25 @@ fn skills_require_a_supplied_applied_tools_list_without_skill() {
 }
 
 #[test]
+fn applied_tools_abstains_when_the_list_cannot_render() {
+    let cases = [
+        ("claude", "Agent(Explore)", true),
+        ("claude", "Agent(unknown)", false),
+        ("claude", "Read(", false),
+        ("opencode", "Read(", false),
+        ("omp", "Read(", false),
+    ];
+    let actual =
+        cases.map(|(kind, entry, _)| (kind, entry, applied_tools(kind, &[entry.to_owned()])));
+    assert_eq!(
+        actual,
+        cases.map(|(kind, entry, applies)| {
+            (kind, entry, applies.then(|| vec![entry.to_owned()]))
+        })
+    );
+}
+
+#[test]
 fn pi_tool_aliases_have_one_portable_spelling() {
     let parsed = tools(&[
         "read",
