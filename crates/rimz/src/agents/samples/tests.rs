@@ -3145,6 +3145,11 @@ fn capture_recipes_name_only_known_scenarios() {
             if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
                 continue;
             }
+            let sample = super::load_sample(&path)
+                .unwrap_or_else(|err| panic!("load corpus sample `{}`: {err}", path.display()));
+            if sample.provenance != Provenance::Captured {
+                continue;
+            }
             let slug = path
                 .file_stem()
                 .and_then(|stem| stem.to_str())
