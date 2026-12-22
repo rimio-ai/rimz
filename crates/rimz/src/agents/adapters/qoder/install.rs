@@ -20,7 +20,7 @@ static SPEC: ManagedJsonHookSpec = ManagedJsonHookSpec {
     legacy_command_marker: "rimz hooks feed --source qoder",
     timeout: 2,
     sync: SyncEncoding::HandlerAsync,
-    status_lines: &[],
+    status_line: None,
     retired_status_lines: &[],
 };
 pub(super) static SOURCE: ManagedSource = ManagedSource::json(&SPEC, settings_path);

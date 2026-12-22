@@ -26,7 +26,7 @@ static SPEC: ManagedJsonHookSpec = ManagedJsonHookSpec {
     legacy_command_marker: RIMZ_HOOK_MARKER,
     timeout: CLAUDE_HOOK_TIMEOUT_SECS,
     sync: SyncEncoding::EntryMarker,
-    status_lines: &[&STATUS_LINE],
+    status_line: Some(&STATUS_LINE),
     retired_status_lines: &[&SUBAGENT_STATUS_LINE],
 };
 
@@ -58,7 +58,7 @@ impl ManagedIntegration for ClaudeManagedIntegration {
         } else {
             rimz_mod::write(&dir)?
         };
-        let mut report = SPEC.install_into_with(&settings, &[entry])?;
+        let mut report = SPEC.install_into(&settings, &[entry])?;
         report.files.extend(written);
         report.plugin_dir = (!blocked).then_some(dir);
         Ok(report)
@@ -72,7 +72,7 @@ impl ManagedIntegration for ClaudeManagedIntegration {
         let dir = rimz_mod::dir(login_env);
         let blocker = mod_policy::blocker(login_env);
         let entry = rimz_mod::env_path(&dir, blocker.is_none())?;
-        let mut preview = SPEC.preview_at_with(&claude_settings_path(login_env)?, &[entry])?;
+        let mut preview = SPEC.preview_at(&claude_settings_path(login_env)?, &[entry])?;
         preview.plugin_dir = Some(match blocker {
             Some(blocker) => ModPlan::Skipped(blocker),
             None => {
@@ -85,7 +85,7 @@ impl ManagedIntegration for ClaudeManagedIntegration {
 
     fn uninstall(&self, login_env: &BTreeMap<String, String>) -> Result<HookUninstallReport> {
         let dir = rimz_mod::dir(login_env);
-        SPEC.uninstall_from_with(
+        SPEC.uninstall_from(
             &claude_settings_path(login_env)?,
             &[rimz_mod::env_path(&dir, false)?],
         )
@@ -107,7 +107,7 @@ impl ManagedIntegration for ClaudeManagedIntegration {
         ) else {
             return MANAGED_SOURCE.managed_artifacts_present(login_env);
         };
-        SPEC.managed_artifacts_at_with(&settings, &[entry])
+        SPEC.managed_artifacts_at(&settings, &[entry])
     }
 
     /// The settings file when its owned hooks, status lines or mod entry differ
@@ -128,10 +128,10 @@ impl ManagedIntegration for ClaudeManagedIntegration {
             return MANAGED_SOURCE.outdated_files(login_env);
         };
         let mut files = Vec::new();
-        if SPEC.outdated_at_with(&settings, &[entry]) {
+        if SPEC.outdated_at(&settings, &[entry]) {
             files.push(settings.clone());
         }
-        if !blocked && SPEC.managed_artifacts_at(&settings) {
+        if !blocked && SPEC.managed_artifacts_at(&settings, &[]) {
             files.extend(rimz_mod::outdated(&dir));
         }
         files
@@ -168,5 +168,5 @@ pub(super) fn claude_settings_path(login_env: &BTreeMap<String, String>) -> Resu
 }
 
 pub(super) fn read_existing_json(path: &Path) -> Result<Map<String, Value>> {
-    SPEC.read_json(path)
+    crate::agents::settings_json::read_json_object("claude", path)
 }
