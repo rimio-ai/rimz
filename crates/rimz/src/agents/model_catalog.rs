@@ -526,6 +526,7 @@ fn finalize_and_sort(
         }
         if let Some(base_idx) = base_indices[idx]
             && work[base_idx].display_tier == entry.display_tier
+            && !std::iter::successors(Some(base_idx), |&at| attached_to[at]).any(|at| at == idx)
         {
             attached_to[idx] = Some(base_idx);
             children.entry(base_idx).or_default().push(idx);
