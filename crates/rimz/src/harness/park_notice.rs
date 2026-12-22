@@ -59,7 +59,7 @@ pub struct ParkNoticeRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LimitReading {
     /// The limit refills at this instant, still ahead: the later of the stop's stated refill and
-    /// the spent windows' resets ([`AgentState::limit_refill`]).
+    /// the spent windows' resets (`AgentState::limit_refill`).
     Refill(Timestamp),
     /// No refill ahead, and the stop's stated refill passed with no reading showing the model
     /// blocked, or quota available in a reading taken after the park began.

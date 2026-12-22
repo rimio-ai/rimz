@@ -480,9 +480,9 @@ pub enum RecordedLogin {
 
 /// The last answer a login check got, and when the check that got it started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KnownLogin {
-    pub login: RecordedLogin,
-    pub at_ms: u64,
+pub(crate) struct KnownLogin {
+    pub(crate) login: RecordedLogin,
+    pub(crate) at_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -498,7 +498,7 @@ impl ProviderRecord {
     /// credentials live sessions run on beside the selected one. A live
     /// credential the inventory does not list shows as a bare entry; a record
     /// with no inventory (an older build's) classifies none.
-    pub fn display_account(&self) -> Option<AgentAccount> {
+    pub(crate) fn display_account(&self) -> Option<AgentAccount> {
         let mut account = self.account.clone()?;
         if account.credentials.is_empty() {
             return Some(account);
@@ -541,7 +541,7 @@ impl ProviderRecord {
     }
 
     /// The last answer a check got, whether or not the latest attempt failed.
-    pub fn known_login(&self) -> Option<KnownLogin> {
+    pub(crate) fn known_login(&self) -> Option<KnownLogin> {
         let login = match ProviderStatus::from_record(Some(self)) {
             ProviderStatus::LoggedIn => RecordedLogin::LoggedIn,
             ProviderStatus::LoggedOut => RecordedLogin::LoggedOut,
@@ -575,7 +575,7 @@ impl ProviderStatus {
     /// What launch routing reads: the latest attempt's answer, or the answer
     /// a failed attempt kept while it is no older than `ACCOUNTS_TTL` at
     /// `now_ms`; older, it is unknown.
-    pub fn at_launch(record: Option<&ProviderRecord>, now_ms: u64) -> Self {
+    pub(crate) fn at_launch(record: Option<&ProviderRecord>, now_ms: u64) -> Self {
         let Some(record) = record.filter(|record| !record.ok) else {
             return Self::from_record(record);
         };
@@ -808,7 +808,7 @@ impl ProviderCapacity {
         capacities
     }
 
-    pub fn from_windows(windows: Vec<RateLimitWindow>) -> Self {
+    pub(crate) fn from_windows(windows: Vec<RateLimitWindow>) -> Self {
         Self {
             windows,
             refusals: BTreeMap::new(),
@@ -817,7 +817,7 @@ impl ProviderCapacity {
 
     /// Read one account's unprojected capacity from an already-loaded rate-limits
     /// cache for `scope`, dropping windows observed before `floor_ms`.
-    pub fn from_rate_limits_cache(
+    pub(crate) fn from_rate_limits_cache(
         rate_limits: &RateLimitsCache,
         key: &LoginKey,
         scope: &ProviderAccountScope,
@@ -852,7 +852,7 @@ impl ProviderCapacity {
     /// a version-less name reads its own entry and every recorded version of its family, and a
     /// versioned name its own entry and its family's version-less one. Among those the standing
     /// record wins, then the newest refusal; the exact entry gets no precedence.
-    pub(crate) fn refusal(&self, model: Option<&str>) -> Option<&ModelRefusal> {
+    pub(super) fn refusal(&self, model: Option<&str>) -> Option<&ModelRefusal> {
         let key = super::model_refusal::parsed_model_key(model?)?;
         self.refusals
             .iter()
@@ -976,7 +976,7 @@ impl ProviderCapacity {
     }
 
     /// RimZ's projected readings of the unscoped 5-hour and 7-day windows at `now`.
-    pub fn window_readings(&self, now: Timestamp) -> ProjectedWindows {
+    pub(crate) fn window_readings(&self, now: Timestamp) -> ProjectedWindows {
         ProjectedWindows {
             five_hour: self.window_reading(WindowSpan::FiveHour, now),
             seven_day: self.window_reading(WindowSpan::SevenDay, now),
@@ -1123,7 +1123,7 @@ impl ProviderCapacity {
     /// crossed between `at` and the read, or a started sliding window that began after `at`
     /// (a fixed period's start is not dated). A marker naming its refill is a quota stop, and a
     /// login with no windows never confirms.
-    pub(crate) fn confirms_refusal(&self, model: &str, marker: &AgentTurnError) -> bool {
+    pub(super) fn confirms_refusal(&self, model: &str, marker: &AgentTurnError) -> bool {
         let at = marker.at;
         let Ok(deadline) = at.checked_add(super::model_refusal::CONFIRM_WINDOW) else {
             return false;
@@ -1232,7 +1232,7 @@ impl super::AgentState {
     /// spent windows in `capacity`
     /// ([`ProviderCapacity::latest_spent_window_reset_for_model`]). A stated refill needs no
     /// usage reading and counts whatever the agent's model, while its stop is displayed.
-    pub fn limit_refill(
+    pub(crate) fn limit_refill(
         &self,
         capacity: Option<&ProviderCapacity>,
         model: Option<&str>,
@@ -1345,7 +1345,7 @@ pub(crate) struct ProjectedWindow {
     /// started, sliding-lapsed, undated, or blocked by a spent longer window.
     pub(crate) resets_at: Option<Timestamp>,
     /// Whether the provider is not enforcing this window.
-    pub(crate) lifted: bool,
+    lifted: bool,
     /// State of this window's own clock, or `None` when lifted or undated/unknown.
     clock: Option<WindowClock>,
 }
@@ -1726,10 +1726,10 @@ impl RedemptionCode {
 }
 
 pub struct ResetCreditOffer {
-    pub capacity: Option<ProviderCapacity>,
-    pub credits: super::ResetCredits,
-    pub extra_credits: Option<super::ExtraCredits>,
-    pub hold: Option<RedeemHold>,
+    pub(crate) capacity: Option<ProviderCapacity>,
+    pub(crate) credits: super::ResetCredits,
+    pub(crate) extra_credits: Option<super::ExtraCredits>,
+    pub(crate) hold: Option<RedeemHold>,
     action: Box<dyn ResetCreditAction>,
 }
 
@@ -1740,7 +1740,7 @@ pub struct RedeemHold {
 }
 
 impl ResetCreditOffer {
-    pub fn new(
+    pub(crate) fn new(
         capacity: Option<ProviderCapacity>,
         credits: super::ResetCredits,
         extra_credits: Option<super::ExtraCredits>,
@@ -1762,15 +1762,15 @@ impl ResetCreditOffer {
     }
 }
 
-pub trait ResetCreditAction: Send {
+pub(crate) trait ResetCreditAction: Send {
     fn consume(self: Box<Self>, request_id: &str) -> Result<ResetCreditResult, String>;
 }
 
-pub struct ResetCreditResult {
-    pub outcome: RedemptionCode,
-    pub windows_reset: i64,
-    pub refreshed: Option<(super::AccountUsageIdentity, super::AccountUsageSnapshot)>,
-    pub refresh_error: Option<String>,
+pub(crate) struct ResetCreditResult {
+    pub(crate) outcome: RedemptionCode,
+    pub(crate) windows_reset: i64,
+    pub(crate) refreshed: Option<(super::AccountUsageIdentity, super::AccountUsageSnapshot)>,
+    pub(crate) refresh_error: Option<String>,
 }
 
 /// Provider-owned reset-credit preparation function taking a login environment.
