@@ -245,7 +245,7 @@ allowed-dependencies = [
     "sock",
     "utils",
 ]
-surface-budget = 376
+surface-budget = 377
 
 [[module]]
 path = "crates/rimz/src/packs"
@@ -635,7 +635,7 @@ surface-budget = 27
 [[module]]
 path = "crates/rimz/src/disk/atomic.rs"
 allowed-dependencies = []
-surface-budget = 31
+surface-budget = 32
 
 [[module]]
 path = "crates/rimz/src/store/gc"

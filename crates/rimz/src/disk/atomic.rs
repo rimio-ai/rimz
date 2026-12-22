@@ -156,6 +156,16 @@ pub(crate) fn write_cache_bytes_atomically(path: &Path, bytes: &[u8]) -> Result<
     })
 }
 
+pub(crate) fn write_cache_bytes_atomically_mode(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+) -> Result<()> {
+    replace_whole_file(path, Fsync::Skip, Some(mode), |writer, tmp| {
+        writer.write_all(bytes).map_err(AtomicErr::io(tmp))
+    })
+}
+
 pub(super) fn copy_cache_atomically(path: &Path, source: &mut impl io::Read) -> Result<()> {
     replace_whole_file(path, Fsync::Skip, None, |writer, tmp| {
         io::copy(source, writer)
