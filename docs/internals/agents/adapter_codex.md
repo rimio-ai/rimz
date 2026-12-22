@@ -287,7 +287,7 @@ The cache never reads the store, so a cwd match alone is not identity proof. The
 
 ## Subagents
 
-A child hook needs a non-empty `agent_id` that differs from the root `session_id`, and `resolve_subagent_identity` quarantines a malformed `SubagentStart` or `SubagentStop` instead of folding it onto the parent. Codex also puts the child's `agent_id` on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PreCompact`, and `PostCompact`, so those signals update the child row and its heartbeat ([model.md](./model.md#subagents)). The hook-reported root stays `parent_agent_id` for every descendant. A non-empty `parent_thread_id` in the rollout header marks the thread non-root and excludes it from root discovery.
+Codex puts the child's `agent_id` on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PreCompact`, and `PostCompact`, so those signals update the child row and its heartbeat ([model.md](./model.md#subagents)). The hook-reported root stays `parent_agent_id` for every descendant. A non-empty `parent_thread_id` in the rollout header marks the thread non-root and excludes it from root discovery.
 
 Child hooks never merge into the root's context or spawn the app-server refresh, so the root session id and rollout cannot contaminate the child. The child's rollout is `agent_transcript_path`, else `transcript_path` when its header id matches the child, else a search by the child's `agent_id`, never by the root id. When the header marks a non-root thread, it supplies the display metadata:
 

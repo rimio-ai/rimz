@@ -1,33 +1,16 @@
-//! Shared root and subagent identity resolution.
-//!
-//! Adapters pass their native id fields through this module so malformed child
-//! payloads quarantine consistently instead of folding onto a parent row.
-
 use serde_json::Value;
 use tracing::{debug, error};
 
 use crate::ids::AgentSessionId;
 
-/// The outcome of resolving a subagent event's identity.
 pub(super) enum SubagentIdentity {
-    /// A usable child id distinct from its parent — the only case that yields a
-    /// child entity.
     Resolved {
         agent_id: AgentSessionId,
         parent_agent_id: AgentSessionId,
     },
-    /// Unusable identity (missing child or parent id, or child == parent). The
-    /// caller emits no observation, so a malformed subagent event can never
-    /// fold onto — and corrupt — its parent's row.
     Quarantined,
 }
 
-/// Resolve a subagent event's identity, requiring a non-empty child id, a
-/// non-empty parent id, and `child != parent`. This is the one place the rule
-/// lives, shared by both adapters; it replaces the unsafe per-adapter
-/// `child_id.or_else(|| parent_id)` fallback that silently keyed a child onto
-/// its parent. A quarantined identity is logged once with the raw payload so
-/// the anomaly is traceable.
 pub(super) fn resolve_subagent_identity(
     kind: &str,
     event_name: &str,
@@ -57,24 +40,11 @@ pub(super) fn resolve_subagent_identity(
     SubagentIdentity::Quarantined
 }
 
-/// The outcome of resolving a non-subagent (root-arm) event's identity.
 pub(super) enum RootIdentity {
-    /// A normal root event: key on the session id, no parent link.
     Root { agent_id: Option<AgentSessionId> },
-    /// The event is stamped with a distinct child `agent_id` — it fired inside
-    /// a subagent. Adapters whose child contract is bracket-grained drop it;
-    /// adapters with typed child progress resolve that identity before calling
-    /// this root-only helper. Folding it onto the parent would advance the
-    /// parent's `last_activity` while it remains blocked.
     ForeignChild,
 }
 
-/// Resolve a non-subagent event's identity. A payload whose `agent_id` is
-/// present, non-empty, and distinct from its `session_id` fired inside a
-/// subagent and is the child's, never the root's — the one place the rule
-/// lives, shared by the adapters whose providers stamp `agent_id` on every
-/// in-subagent payload. A missing or session-equal `agent_id` is a normal root;
-/// quarantine stays `Subagent*`-only.
 pub(super) fn resolve_root_identity(
     kind: &str,
     event_name: &str,
@@ -128,8 +98,6 @@ mod tests {
                 }
             }
         }
-        // A missing child or parent, equal ids, or a blank child all quarantine —
-        // a malformed subagent event can never fold onto its parent's row.
         for (child, parent) in [
             (None, Some("root")),
             (Some("child"), None),
@@ -147,6 +115,48 @@ mod tests {
                     SubagentIdentity::Quarantined
                 ),
                 "child={child:?} parent={parent:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_root_identity_drops_foreign_child_and_keeps_missing_session_root() {
+        for (agent_id, session_id) in [
+            (None, Some("root")),
+            (Some(""), Some("root")),
+            (Some("  "), Some("  root  ")),
+            (Some("root"), Some("root")),
+            (Some(" root "), Some("root")),
+        ] {
+            assert!(
+                matches!(
+                    resolve_root_identity("qoder", "PostToolUse", agent_id, session_id),
+                    RootIdentity::Root { agent_id: Some(ref id) } if id == "root"
+                ),
+                "agent_id={agent_id:?} session_id={session_id:?}",
+            );
+        }
+        for (agent_id, session_id) in [(None, None), (Some(""), Some("  "))] {
+            assert!(
+                matches!(
+                    resolve_root_identity("qoder", "PostToolUse", agent_id, session_id),
+                    RootIdentity::Root { agent_id: None }
+                ),
+                "agent_id={agent_id:?} session_id={session_id:?}",
+            );
+        }
+        for (agent_id, session_id) in [
+            (Some("child"), Some("root")),
+            (Some(" child "), Some("root")),
+            (Some("child"), None),
+            (Some("child"), Some("  ")),
+        ] {
+            assert!(
+                matches!(
+                    resolve_root_identity("qoder", "PostToolUse", agent_id, session_id),
+                    RootIdentity::ForeignChild
+                ),
+                "agent_id={agent_id:?} session_id={session_id:?}",
             );
         }
     }

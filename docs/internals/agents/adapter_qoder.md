@@ -124,7 +124,7 @@ Qoder reports one compaction's end twice: `PostCompact` and `SessionStart` with 
 
 ### Subagents
 
-Child hooks share the parent's `session_id` and add `agent_id` and `agent_type`. Every event routes by `agent_id`, falling back to `session_id`, while its context stays keyed to `session_id` (`HookRouting::split`). `SubagentStart` and `SubagentStop` need a child id and a parent id that are non-empty and distinct, and are quarantined otherwise (`crates/rimz/src/agents/identity.rs::resolve_subagent_identity`). An ordinary hook a child fires carries an `agent_id` that differs from `session_id`, so `crates/rimz/src/agents/identity.rs::resolve_root_identity` drops its lifecycle observation and the root's state is untouched.
+Child hooks share the parent's `session_id` and add `agent_id` and `agent_type`. Every event routes by `agent_id`, falling back to `session_id`, while its context stays keyed to `session_id` (`HookRouting::split`). Qoder resolves subagent brackets and drops ordinary child hooks through the shared identity rules ([model.md](./model.md#subagents)).
 
 A child shows its `agent_type` as its task. `SubagentStop` also decodes `last_assistant_message` as the event's final message. The card has no per-child tokens and no transcript replay.
 
