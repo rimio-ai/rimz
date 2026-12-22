@@ -704,8 +704,6 @@ fn deciding_machine_selection_refuses_unknown_names_and_unsupported_kinds() {
             .unwrap_err()
             .to_string();
         assert!(error.contains("[accounts.use]"), "{error}");
-        // `accounts add` refuses a kind without named accounts, so only a
-        // declarable kind names it, and names it once.
         assert_eq!(
             error
                 .matches(&format!("rimz accounts add {provider} missing"))
@@ -1071,8 +1069,6 @@ fn deepseek_default_health_checks_home_and_plugin_install() {
         .is_ok()
     );
 
-    // Invalid DSH_HOME fails fast with HooksDisabled rather than falling back to ~/.dsh
-    // (both when ~/.dsh is installed and when ~/.dsh or HOME is absent).
     let absent = temp.path().join("absent");
     for (home_dir, bad, label) in [
         (&user, "relative/dsh".to_owned(), "installed relative"),
@@ -1186,7 +1182,6 @@ fn pool_joins_default_and_shared_accounts_and_isolates_the_rest() {
         LoginKey::default_for(kind("claude"))
     );
     assert_eq!(room.pool(&key("claude", "solo")), key("claude", "solo"));
-    // A config that does not load leaves the empty catalog: no login shares.
     let unloaded = LoginCatalog::default();
     assert_eq!(unloaded.pool(&key("claude", "work")), key("claude", "work"));
     let unloaded = RoomLoginSet::new(None, None, BTreeMap::new());
@@ -1224,7 +1219,6 @@ fn a_shared_codex_login_points_its_databases_at_the_default_home() {
             ("CODEX_SQLITE_HOME".to_owned(), "/home/u/.codex".to_owned()),
         ])
     );
-    // A pane born on either declared account exports that account's home.
     for exported in ["/srv/work", "/srv/solo"] {
         let pane = with("CODEX_HOME", exported);
         assert_eq!(
@@ -1236,7 +1230,6 @@ fn a_shared_codex_login_points_its_databases_at_the_default_home() {
             Some("/home/u/.codex")
         );
     }
-    // The user's own default home, and the user's own database home, stand.
     assert_eq!(
         databases(work.env(&with("CODEX_HOME", "/data/codex"))).as_deref(),
         Some("/data/codex")
@@ -1308,9 +1301,6 @@ fn an_antigravity_account_shares_history_by_default_and_isolates_standalone() {
         solo.env(&ambient)
     );
 
-    // Exported login-home key naming a declared account is dropped for default
-    // and standalone launches, and refused by check_exported_home; an exported
-    // standalone home key is likewise dropped when launching a shared account.
     let shared_pane = BTreeMap::from([
         ("HOME".to_owned(), "/home/me".to_owned()),
         (
@@ -1367,8 +1357,6 @@ fn an_antigravity_account_shares_history_by_default_and_isolates_standalone() {
         Some("/srv/elsewhere")
     );
 
-    // A named login never carries the Antigravity key its mode does not set, even when
-    // the ambient value is undeclared (for instance, a removed account from a sibling pane).
     let stale_standalone = BTreeMap::from([
         ("HOME".to_owned(), "/home/me".to_owned()),
         (
@@ -1465,4 +1453,67 @@ fn a_named_grok_account_stays_standalone_and_drops_ambient_grok_auth_path() {
         default_env.get("GROK_AUTH_PATH").map(String::as_str),
         Some("/srv/other/auth.json")
     );
+}
+
+#[test]
+fn birth_login_err_repair_omits_started_as_for_hooks_untrusted() {
+    let untrusted = BirthLoginErr::HooksUntrusted {
+        kind: kind("codex"),
+        name: name("work"),
+        home: Box::new(PathBuf::from("/srv/work")),
+        env_key: Some("CODEX_HOME"),
+        hooks: "rimz".into(),
+        fix: "open codex and trust the hooks".into(),
+        choice: Some("Trust"),
+    };
+    assert_eq!(
+        untrusted.to_string(),
+        "RimZ hooks for codex account `work` at `/srv/work` are untrusted (rimz); open codex and trust the hooks, started as `CODEX_HOME=/srv/work codex`",
+    );
+    assert_eq!(untrusted.repair(), "open codex and trust the hooks");
+
+    let missing_home = BirthLoginErr::MissingHome {
+        kind: kind("codex"),
+        name: name("work"),
+        home: PathBuf::from("/srv/work"),
+    };
+    assert_eq!(missing_home.repair(), "run rimz accounts add codex work");
+
+    let hooks_missing_default = BirthLoginErr::HooksMissing {
+        kind: kind("codex"),
+        name: LoginName::default_login(),
+        home: PathBuf::from("/home/u/.codex"),
+    };
+    assert_eq!(
+        hooks_missing_default.repair(),
+        "run rimz hooks install codex"
+    );
+
+    let hooks_disabled = BirthLoginErr::HooksDisabled {
+        kind: kind("antigravity"),
+        name: name("work"),
+        reason: "plugin disabled".into(),
+        fix: "run `agy plugin enable rimz`".into(),
+    };
+    assert_eq!(hooks_disabled.repair(), "run `agy plugin enable rimz`");
+
+    let login = BirthLoginErr::Login(LoginErr::Unsupported { kind: kind("kimi") });
+    assert_eq!(login.repair(), login.to_string());
+}
+
+#[test]
+fn room_accounts_non_room_account_treats_unconfirmable_default_as_non_room() {
+    let default = ProviderLogin::default_for(kind("codex"));
+    let work = ProviderLogin::named(kind("codex"), name("work"), PathBuf::from("/srv/work"))
+        .expect("codex supports named logins");
+
+    let pinned_work = RoomAccounts::from(RoomLogins::from([(kind("codex"), name("work"))]));
+    assert_eq!(pinned_work.non_room_account(&work), None);
+    assert_eq!(pinned_work.non_room_account(&default), Some(default.name()));
+
+    let unavailable = RoomAccounts::unavailable(RoomLoginErr::Login(LoginErr::Unsupported {
+        kind: kind("codex"),
+    }));
+    assert_eq!(unavailable.non_room_account(&work), Some(work.name()));
+    assert_eq!(unavailable.non_room_account(&default), Some(default.name()));
 }

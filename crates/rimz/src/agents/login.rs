@@ -1,19 +1,3 @@
-//! Provider logins: the resolution of a room's *account* selection into the
-//! environment a provider reads its home from.
-//!
-//! A login is a provider account. `default` is the provider's own native
-//! resolution and carries no path; every other name is a directory the user
-//! declared under `[accounts.<kind>.<name>]`. RimZ never swaps a home in place
-//! and never sets a process-wide variable: a login is expressed only as an
-//! override on top of an ambient environment map. Every provider-home read
-//! (launch, host-side discovery, install, spending) resolves that map through
-//! the adapter's own [`LaunchCapability::config_home`], and for a mounted-login
-//! provider in shared mode, credential readers and mount planning resolve the
-//! account's login directory from that same map through the adapter's own
-//! credential resolution.
-//!
-//! [`LaunchCapability::config_home`]: crate::agents::capabilities::LaunchCapability::config_home
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,7 +6,6 @@ use crate::config::{AccountHistory, AccountsConfig};
 use crate::ids::{AgentKind, LoginKey, LoginName, RoomLogins};
 use crate::utils::path::normalize_path_lexical;
 
-/// Selecting a login that the machine config does not describe.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LoginErr {
     #[error(
@@ -38,7 +21,6 @@ pub enum LoginErr {
     Unsupported { kind: AgentKind },
 }
 
-/// A machine-config `[accounts.<kind>.<name>]` entry RimZ cannot honour.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LoginConfigErr {
     #[error(
@@ -95,13 +77,10 @@ fn render_names(names: &[LoginName]) -> String {
         .join(", ")
 }
 
-/// A resolved account of one provider kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderLogin {
     kind: AgentKind,
     name: LoginName,
-    /// Every declared home of the kind: an exported home override naming one
-    /// is a pane's account, never the provider's own home.
     declared: Arc<[PathBuf]>,
     home: Option<NamedHome>,
 }
@@ -110,14 +89,10 @@ pub struct ProviderLogin {
 struct NamedHome {
     path: PathBuf,
     env_key: &'static str,
-    /// The account keeps only its credentials and reads everything else from
-    /// the provider's own home.
     shared: bool,
 }
 
 impl ProviderLogin {
-    /// The provider's native home.
-    /// Knows no declared homes; use a catalog or [`session_login`] for the native-home rule.
     pub fn default_for(kind: AgentKind) -> Self {
         Self {
             kind,
@@ -127,7 +102,6 @@ impl ProviderLogin {
         }
     }
 
-    /// A declared account launching into `home`.
     pub fn named(kind: AgentKind, name: LoginName, home: PathBuf) -> Result<Self, LoginErr> {
         let env_key = config_home_env_key(&kind)
             .ok_or_else(|| LoginErr::Unsupported { kind: kind.clone() })?;
@@ -155,8 +129,6 @@ impl ProviderLogin {
         LoginKey::new(self.kind.clone(), self.name.clone())
     }
 
-    /// The history pool this login reads and writes, as [`LoginCatalog::pool`]
-    /// answers for its key.
     pub fn pool(&self) -> LoginKey {
         if self.shares_history() {
             LoginKey::default_for(self.kind.clone())
@@ -173,18 +145,14 @@ impl ProviderLogin {
         (!self.is_default()).then(|| self.name.clone())
     }
 
-    /// The declared home, or `None` when the provider resolves its own.
     pub fn home(&self) -> Option<&Path> {
         self.home.as_ref().map(|home| home.path.as_path())
     }
 
-    /// Whether this account shares the `default` account's history.
     pub fn shares_history(&self) -> bool {
         self.home.as_ref().is_some_and(|home| home.shared)
     }
 
-    /// The sessions `adapter` finds for `workspaces` in this login's home,
-    /// each carrying this account.
     pub fn local_sessions(
         &self,
         adapter: &super::AgentDefinition,
@@ -199,7 +167,6 @@ impl ProviderLogin {
         observations
     }
 
-    /// Demanded per-pane sessions in this login's home, each carrying this account.
     pub(crate) fn pane_sessions(
         &self,
         adapter: &super::AgentDefinition,
@@ -216,7 +183,6 @@ impl ProviderLogin {
         observations
     }
 
-    /// Locate an exact session in this account's home and stamp its login.
     pub fn locate_session(
         &self,
         adapter: &super::AgentDefinition,
@@ -230,14 +196,6 @@ impl ProviderLogin {
         found
     }
 
-    /// `ambient`, with this login's overrides applied. For `default`, an
-    /// exported home or login-home key naming a declared account is dropped so
-    /// sibling panes never leak another account's override, while undeclared
-    /// exports keep running. For a named login, the kind's home, login-home,
-    /// and `named_login_unset_env_keys` variables are dropped before applying
-    /// overrides, whatever their ambient value, so neither a stale override
-    /// from another account nor an exported credential path overrides the
-    /// named account's home.
     pub fn env(&self, ambient: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         let mut env = self.native_ambient(ambient);
         let overrides = self.overrides(ambient);
@@ -258,10 +216,6 @@ impl ProviderLogin {
         env
     }
 
-    /// What this login sets on top of `ambient`: its home (or shared login-home
-    /// key for a mounted-login provider), and for a shared account whose
-    /// provider keeps databases beside it, the home those live in. A database
-    /// home the user exported stands.
     pub fn overrides(&self, ambient: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         let Some(home) = &self.home else {
             return BTreeMap::new();
@@ -283,10 +237,6 @@ impl ProviderLogin {
         overrides
     }
 
-    /// `ambient` as the provider's own home reads it: an exported home or
-    /// login-home override that names a declared account's home is dropped,
-    /// since a pane born on that account exports it by design and `default` is
-    /// not that account.
     fn native_ambient(&self, ambient: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         let mut native = ambient.clone();
         if let Some(env_key) = config_home_env_key(&self.kind)
@@ -308,24 +258,14 @@ impl ProviderLogin {
         native
     }
 
-    /// The provider's own home, the base a named account links into.
     pub fn default_home(&self, ambient: &BTreeMap<String, String>) -> Option<PathBuf> {
         Self::default_for(self.kind.clone()).home_dir(&self.native_ambient(ambient))
     }
 
-    /// The directory this login's provider reads its config from, as the
-    /// adapter itself resolves it.
     pub fn home_dir(&self, ambient: &BTreeMap<String, String>) -> Option<PathBuf> {
         crate::agents::find_definition(self.kind.as_str())?.config_home(&self.env(ambient))
     }
 
-    /// Refuses a named account whose home an exported provider variable
-    /// (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`,
-    /// `RIMZ_ANTIGRAVITY_HOME`, `RIMZ_ANTIGRAVITY_LOGIN_HOME`, `GROK_HOME`)
-    /// already names: select named accounts through RimZ instead of exporting
-    /// their homes globally. The catalog cannot check this at load, since a
-    /// room pane on this account exports its home by design; `rimz accounts add`
-    /// and `rimz doctor` ask instead.
     pub fn check_exported_home(
         &self,
         ambient: &BTreeMap<String, String>,
@@ -357,7 +297,6 @@ impl ProviderLogin {
     }
 }
 
-/// Whether `ambient` exports `env_key` so that `kind`'s own home resolves to `home`.
 fn exports_home(
     kind: &AgentKind,
     env_key: &str,
@@ -398,17 +337,12 @@ fn shared_login_home_env_key(kind: &AgentKind) -> Option<&'static str> {
         .flatten()
 }
 
-/// Where RimZ puts an account home the user did not place itself:
-/// `<home>/accounts/<kind>/<name>`. It carries provider credentials and
-/// history, not RimZ data, so nothing in RimZ removes it.
 fn default_named_home(kind: &AgentKind, name: &LoginName) -> PathBuf {
     crate::disk::paths::accounts_dir()
         .join(kind.as_str())
         .join(name.as_str())
 }
 
-/// Every login this machine knows: one `default` per registered kind, plus
-/// every declared account.
 #[derive(Clone, Debug, Default)]
 pub struct LoginCatalog {
     logins: BTreeMap<LoginKey, ProviderLogin>,
@@ -429,7 +363,6 @@ impl LoginCatalog {
         Self::from_config(&accounts)
     }
 
-    /// A partial read-side catalogue and each excluded kind's declaration error.
     pub fn room_view(accounts: &AccountsConfig) -> (Self, BTreeMap<AgentKind, LoginConfigErr>) {
         let mut result = Self::default();
         let mut errors = BTreeMap::new();
@@ -520,8 +453,7 @@ impl LoginCatalog {
                     });
                 }
                 claimed.insert(normalized, name.clone());
-                // Sound: `accounts.named` answers for exactly the kinds whose
-                // adapter declares one home override key.
+                // accounts.named only yields kinds with a single home override env key.
                 let mut login = ProviderLogin::named(kind.clone(), name.clone(), declared_home)
                     .expect("named accounts are configurable only for kinds with a home override");
                 if account.history.effective_for(&kind) != AccountHistory::Standalone
@@ -542,7 +474,6 @@ impl LoginCatalog {
         })
     }
 
-    /// Resolve a machine `[accounts.use]` entry; the error names that source and both fixes.
     pub fn select_machine(
         &self,
         kind: &AgentKind,
@@ -568,7 +499,6 @@ impl LoginCatalog {
         })
     }
 
-    /// The login a kind launches under when the room names `name`.
     pub fn select(&self, kind: &AgentKind, name: &LoginName) -> Result<ProviderLogin, LoginErr> {
         self.logins
             .get(&LoginKey::new(kind.clone(), name.clone()))
@@ -586,9 +516,6 @@ impl LoginCatalog {
             })
     }
 
-    /// `ambient` as `kind`'s own home reads it: an exported home override
-    /// that names a declared account's home is dropped, since a pane born on
-    /// that account exports it by design and `default` is not that account.
     fn native_ambient(
         &self,
         kind: &AgentKind,
@@ -600,21 +527,16 @@ impl LoginCatalog {
             .map_or_else(|| ambient.clone(), |login| login.native_ambient(ambient))
     }
 
-    /// The history pool a login belongs to: `<kind>@default` for the default
-    /// and every shared account of the kind, the login's own key for a
-    /// standalone account and for a name the config does not declare.
     pub fn pool(&self, login: &LoginKey) -> LoginKey {
         self.logins
             .get(login)
             .map_or_else(|| login.clone(), ProviderLogin::pool)
     }
 
-    /// Every login, defaults included, in `<kind>@<name>` order.
     pub fn all(&self) -> impl Iterator<Item = &ProviderLogin> {
         self.logins.values()
     }
 
-    /// The declared names of a kind, `default` first.
     fn names(&self, kind: &AgentKind) -> Vec<LoginName> {
         self.logins
             .values()
@@ -624,8 +546,6 @@ impl LoginCatalog {
     }
 }
 
-/// The command that repairs an account's home: `default` is the provider's
-/// own home, which `rimz hooks install` wires; a named one is re-added.
 pub(super) fn home_fix(kind: &AgentKind, name: &LoginName) -> String {
     if name.is_default() {
         format!("rimz hooks install {kind}")
@@ -640,20 +560,15 @@ fn started_as(env_key: Option<&str>, home: &Path, kind: &AgentKind) -> String {
     })
 }
 
-/// Whether a room can launch into an account, in the words `rimz accounts
-/// list` and `rimz doctor` show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountStatus {
     Ready,
-    /// The home is set up, but no confident login reading is available.
     LoginUnknown,
     HomeMissing,
     HooksMissing,
     HooksUntrusted,
-    /// The provider's own policy keeps RimZ's hooks from running.
     HooksDisabled,
-    /// The home is set up, and the provider reports no login in it.
     LoggedOut,
     Unavailable,
 }
@@ -688,7 +603,6 @@ impl AccountStatus {
     }
 }
 
-/// A room's account selection that cannot be born.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BirthLoginErr {
     #[error(
@@ -740,7 +654,6 @@ pub enum BirthLoginErr {
         kind: AgentKind,
         name: LoginName,
         home: Box<PathBuf>,
-        /// The home override a named account's provider is started with.
         env_key: Option<&'static str>,
         hooks: Box<str>,
         fix: Box<str>,
@@ -756,9 +669,6 @@ pub enum BirthLoginErr {
 }
 
 impl BirthLoginErr {
-    /// A concise repair for listings; configuration errors retain their full
-    /// context. Untrusted hooks name only the action: the listing knows how the
-    /// user should start a named account's provider.
     pub fn repair(&self) -> String {
         match self {
             Self::MissingHome { kind, name, .. } | Self::HooksMissing { kind, name, .. } => {
@@ -771,11 +681,6 @@ impl BirthLoginErr {
 }
 
 impl ProviderLogin {
-    /// Check a named account before a requested room pin or account switch:
-    /// its home must exist and carry trusted RimZ hooks. The default account
-    /// is skipped here, for room birth and account switching only, where it
-    /// keeps the provider's own hook flow that `rimz start` walks; a launch
-    /// runs [`Self::health`] instead.
     pub fn preflight(&self, ambient: &BTreeMap<String, String>) -> Result<(), BirthLoginErr> {
         if self.is_default() {
             return Ok(());
@@ -783,11 +688,6 @@ impl ProviderLogin {
         self.health(ambient)
     }
 
-    /// Whether this account's home is a directory carrying trusted RimZ hooks.
-    /// Interactive launches, relaunches, recovery, and account rows use this
-    /// check, `default` included; supervised preflight checks named accounts.
-    /// Pass the ambient environment; a catalog-issued default drops an exported
-    /// declared account home itself.
     pub fn health(&self, ambient: &BTreeMap<String, String>) -> Result<(), BirthLoginErr> {
         let Some(adapter) = crate::agents::find_definition(&self.kind) else {
             return Ok(());
@@ -854,20 +754,16 @@ impl ProviderLogin {
     }
 }
 
-/// The process environment every login overrides. Pairs that are not UTF-8
-/// cannot name a home the adapters resolve, so they are dropped.
 pub fn ambient_env() -> BTreeMap<String, String> {
     crate::utils::env::snapshot()
 }
 
-/// A provider home's account, its adapter, and its launch environment.
 pub type ProviderHomeLogin = (
     LoginKey,
     &'static super::AgentDefinition,
     BTreeMap<String, String>,
 );
 
-/// Every native and declared home; a refused catalog yields native homes alongside its error.
 pub fn provider_home_logins(
     accounts: &AccountsConfig,
 ) -> (Vec<ProviderHomeLogin>, Option<LoginConfigErr>) {
@@ -892,7 +788,6 @@ pub fn provider_home_logins(
     (logins, config_err)
 }
 
-/// Resolve a session's stamped account; an unstamped session uses the provider's own home.
 pub fn session_login(
     kind: &AgentKind,
     login: Option<&LoginName>,
@@ -907,7 +802,6 @@ pub fn session_login(
     Ok(LoginCatalog::for_kind(accounts, kind)?.select(kind, name)?)
 }
 
-/// Resolve the environment of a session's stamped account.
 pub fn session_login_env(
     kind: &AgentKind,
     login: Option<&LoginName>,
@@ -918,7 +812,6 @@ pub fn session_login_env(
     })
 }
 
-/// Resolving the login a room launches a kind under.
 #[derive(Debug, thiserror::Error)]
 pub enum RoomLoginErr {
     #[error(transparent)]
@@ -948,7 +841,6 @@ impl RoomLoginErr {
     }
 }
 
-/// What decides the account a room launches a kind under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoginSource {
@@ -975,7 +867,6 @@ pub struct RoomAccount {
     pub source: LoginSource,
 }
 
-/// Each kind's launch account or refusal. Failed kinds never become `default`.
 #[derive(Clone, Debug, Default)]
 pub struct RoomAccounts {
     outcomes: BTreeMap<AgentKind, Result<RoomAccount, Arc<RoomLoginErr>>>,
@@ -1001,7 +892,6 @@ impl RoomAccounts {
         }
     }
 
-    /// Kinds carrying an explicit outcome, including refusals.
     pub fn kinds(&self) -> impl Iterator<Item = &AgentKind> {
         self.outcomes.keys()
     }
@@ -1039,8 +929,6 @@ impl RoomAccounts {
         self.account(kind).map(|account| account.name)
     }
 
-    /// Returns `login`'s name when it differs from (or cannot be confirmed against) this room's
-    /// default account for `login.kind()`, so a standalone fix command pins `--account <name>`.
     pub(crate) fn non_room_account<'a>(&self, login: &'a ProviderLogin) -> Option<&'a LoginName> {
         (self.name(login.kind()).ok().as_ref() != Some(login.name())).then_some(login.name())
     }
@@ -1088,7 +976,6 @@ impl From<RoomLogins> for RoomAccounts {
     }
 }
 
-/// Resolve the pin, granted project account item, machine, then provider default per kind.
 pub fn resolve_room_accounts(
     pins: &RoomLogins,
     project_root: &Path,
@@ -1207,8 +1094,6 @@ fn resolve_account_layers(
     }
 }
 
-/// The account of every live root agent, with a pane or without: ended rows
-/// and provider subagents run on no account of their own.
 fn live_login_keys(agents: &[super::AgentState]) -> impl Iterator<Item = LoginKey> + '_ {
     agents
         .iter()
@@ -1216,8 +1101,6 @@ fn live_login_keys(agents: &[super::AgentState]) -> impl Iterator<Item = LoginKe
         .map(super::AgentState::login_key)
 }
 
-/// The room's live accounts. Only an unreadable record fails the whole view. With no record,
-/// `project_root` supplies the prospective room's project layer.
 pub fn room_accounts(
     record: &Path,
     project_root: Option<&Path>,
@@ -1233,30 +1116,20 @@ pub fn room_accounts(
     }
 }
 
-/// The logins a room reads provider state under, resolved once per refresh
-/// pass or fold over one ambient snapshot. A kind whose account cannot be
-/// resolved answers `None`, so callers skip it rather than read another
-/// account's state. Two views answer "which logins": the current one per kind
-/// (`current_keys`, what the dashboard shows) and every one in use
-/// (`keys_in_use`, what producer state is kept for).
 #[derive(Clone, Debug)]
 pub struct RoomLoginSet {
-    /// `None` when the room's record could not be read.
     selection: Option<RoomAccounts>,
-    /// `None` outside a room, where every kind is its provider's own home.
     catalog: Option<LoginCatalog>,
     ambient: BTreeMap<String, String>,
     live_logins: BTreeSet<LoginKey>,
 }
 
 impl RoomLoginSet {
-    /// Include live root agents' stamps alongside the room defaults.
     pub fn with_agents(mut self, agents: &[super::AgentState]) -> Self {
         self.live_logins = live_login_keys(agents).collect();
         self
     }
 
-    /// Resolvable defaults and live stamps for one kind, without duplicates.
     pub(crate) fn in_use(&self, kind: &str) -> Vec<ProviderLogin> {
         let mut logins = BTreeMap::new();
         if let Some(login) = self.default_login(kind) {
@@ -1274,9 +1147,6 @@ impl RoomLoginSet {
         logins.into_values().collect()
     }
 
-    /// Every login of one kind the machine catalog holds, `default` included,
-    /// whether or not this room uses it; none when the account config did not
-    /// load.
     pub fn declared(&self, kind: &str) -> Vec<ProviderLogin> {
         self.catalog
             .iter()
@@ -1286,7 +1156,6 @@ impl RoomLoginSet {
             .collect()
     }
 
-    /// The resolvable logins this room currently uses across all kinds.
     pub(crate) fn keys_in_use(&self) -> BTreeSet<LoginKey> {
         self.kinds()
             .flat_map(|kind| self.in_use(kind.as_str()))
@@ -1294,15 +1163,12 @@ impl RoomLoginSet {
             .collect()
     }
 
-    /// The login each kind launches under in this room; a kind whose account
-    /// does not resolve contributes none.
     pub(crate) fn current_keys(&self) -> BTreeSet<LoginKey> {
         self.kinds()
             .filter_map(|kind| self.default_key(kind.as_str()))
             .collect()
     }
 
-    /// Registered kinds, live agents' kinds, and the kinds the room selects.
     fn kinds(&self) -> impl Iterator<Item = AgentKind> + '_ {
         super::known_kinds()
             .map(AgentKind::new_unchecked)
@@ -1327,7 +1193,6 @@ impl RoomLoginSet {
         }
     }
 
-    /// The recorded room, or a prospective one at `project_root`, under `machine`.
     pub fn resolve(
         record: &Path,
         project_root: Option<&Path>,
@@ -1340,8 +1205,6 @@ impl RoomLoginSet {
         )
     }
 
-    /// The room `runtime` belongs to, under the machine's account config; a
-    /// room whose state paths do not resolve answers no login.
     pub fn for_runtime(runtime: &crate::RuntimePaths) -> Self {
         let Ok(paths) = crate::StatePaths::for_workspace(runtime.workspace_id.clone()) else {
             return Self::new(None, None, ambient_env());
@@ -1353,7 +1216,6 @@ impl RoomLoginSet {
         )
     }
 
-    /// Every kind under its provider's own home, for callers outside a room.
     pub fn native() -> Self {
         Self::new(Some(RoomAccounts::default()), None, ambient_env())
     }
@@ -1380,18 +1242,12 @@ impl RoomLoginSet {
         self.default_login(kind).map(|login| login.key())
     }
 
-    /// The history pool of `login`; its own key when the account config does
-    /// not load.
     pub(crate) fn pool(&self, login: &LoginKey) -> LoginKey {
         self.catalog
             .as_ref()
             .map_or_else(|| login.clone(), |catalog| catalog.pool(login))
     }
 
-    /// The environment `login`'s provider state is read under. With a catalog,
-    /// `default` drops an exported declared account home even when the login
-    /// was built outside the catalog; without one the ambient environment
-    /// passes to the login unchanged.
     pub fn env(&self, login: &ProviderLogin) -> BTreeMap<String, String> {
         if login.is_default()
             && let Some(catalog) = &self.catalog
@@ -1402,8 +1258,6 @@ impl RoomLoginSet {
     }
 }
 
-/// The login the room whose `workspace.json` is `record` launches `kind`
-/// under now, resolving only that kind's account or refusal.
 pub fn room_account(
     record: &Path,
     machine: &crate::config::MachineConfig,
