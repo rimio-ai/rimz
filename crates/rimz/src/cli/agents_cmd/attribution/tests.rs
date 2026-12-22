@@ -29,7 +29,7 @@ fn member(handle: &str, role: Option<&str>, provider: &str, model: &str) -> Attr
             from_teammates: 5,
             to_teammates: 4,
         },
-        tokens: TokenSplit {
+        tokens: EffortTokens {
             input: 1_200,
             output: 800,
             cache_write: 2_000,
@@ -55,7 +55,7 @@ fn member(handle: &str, role: Option<&str>, provider: &str, model: &str) -> Attr
         models: vec![ModelStat {
             tokens_per_sec: Some(67),
             model: Some("claude-opus-4-8".to_owned()),
-            tokens: TokenSplit {
+            tokens: EffortTokens {
                 input: 1_200,
                 output: 800,
                 cache_write: 2_000,
@@ -69,10 +69,10 @@ fn member(handle: &str, role: Option<&str>, provider: &str, model: &str) -> Attr
 fn report() -> Attribution {
     let team_member = member("@planner", Some("plan|ner"), "Claude", "fable`2");
     let mut stray = member("@codex", None, "Codex", "gpt-5.5");
-    stray.tokens = TokenSplit {
+    stray.tokens = EffortTokens {
         input: 300,
         output: 100,
-        ..TokenSplit::default()
+        ..EffortTokens::default()
     };
     stray.models = vec![ModelStat {
         tokens_per_sec: None,
@@ -96,7 +96,7 @@ fn report() -> Attribution {
         },
         tokens: members
             .iter()
-            .fold(TokenSplit::default(), |mut tokens, member| {
+            .fold(EffortTokens::default(), |mut tokens, member| {
                 tokens.add_assign(member.tokens);
                 tokens
             }),
@@ -513,7 +513,7 @@ fn token_labels_name_only_recorded_components() {
         Some("1.2k input, 800 output, 3k cache read")
     );
 
-    sample.tokens = TokenSplit::default();
+    sample.tokens = EffortTokens::default();
     assert_eq!(token_split_label(&sample.tokens), None);
 }
 
@@ -522,9 +522,9 @@ fn renderers_show_unpriced_unknown_model_tokens() {
     let mut report = report();
     report.groups.truncate(1);
     let member = &mut report.groups[0].members[0];
-    member.tokens = TokenSplit {
+    member.tokens = EffortTokens {
         input: 200,
-        ..TokenSplit::default()
+        ..EffortTokens::default()
     };
     member.cost_usd = None;
     member.subagents.clear();
@@ -560,14 +560,14 @@ fn absent_details_are_omitted_without_placeholders() {
     report.groups[0].members[0].tool_calls = 0;
     report.groups[0].members[0].compactions = 0;
     report.groups[0].members[0].messages = MessageCounts::default();
-    report.groups[0].members[0].tokens = TokenSplit::default();
+    report.groups[0].members[0].tokens = EffortTokens::default();
     report.groups[0].members[0].subagents.clear();
     report.groups[0].members[0].models.clear();
     report.models.clear();
     report.groups[0].totals.active_secs = None;
     report.groups[0].totals.cost_usd = None;
     report.groups[0].totals.messages = MessageCounts::default();
-    report.groups[0].totals.tokens = TokenSplit::default();
+    report.groups[0].totals.tokens = EffortTokens::default();
     report.totals = report.groups[0].totals.clone();
 
     let mut panel = anstream::StripStream::new(Vec::new());
@@ -693,7 +693,7 @@ fn kind_member(
     entry.tool_calls = 0;
     entry.compactions = 0;
     entry.messages = MessageCounts::default();
-    entry.tokens = TokenSplit::default();
+    entry.tokens = EffortTokens::default();
     entry.subagents.clear();
     entry.models.clear();
     entry
@@ -789,10 +789,10 @@ fn markdown_folds_members_by_kind_and_merges_fields() {
         from_teammates: 2,
         to_teammates: 1,
     };
-    first_debugger.tokens = TokenSplit {
+    first_debugger.tokens = EffortTokens {
         input: 1_000,
         output: 500,
-        ..TokenSplit::default()
+        ..EffortTokens::default()
     };
     first_debugger.subagents = vec![
         SubagentStat {
@@ -829,7 +829,7 @@ fn markdown_folds_members_by_kind_and_merges_fields() {
         from_teammates: 1,
         to_teammates: 2,
     };
-    second_debugger.tokens = TokenSplit {
+    second_debugger.tokens = EffortTokens {
         input: 500,
         output: 200,
         cache_write: 1_000,

@@ -9,8 +9,9 @@ use super::*;
 use crate::cli::render;
 use rimz::agents::attribution::{
     Attribution, AttributionGroup, AttributionMember, AttributionRequest, AttributionScope,
-    EffortTotals, LaneLifetimes, MessageCounts, ModelStat, SubagentStat, TokenSplit,
+    EffortTotals, LaneLifetimes, MessageCounts, ModelStat, SubagentStat,
 };
+use rimz::agents::spending::EffortTokens;
 
 const REPO_URL: &str = "https://github.com/rimio-ai/rimz";
 const MARKDOWN_MAX_KINDS: usize = 5;
@@ -423,7 +424,7 @@ struct MarkdownKind {
     tool_calls: u64,
     compactions: u32,
     messages: MessageCounts,
-    tokens: TokenSplit,
+    tokens: EffortTokens,
     subagents: Vec<SubagentStat>,
 }
 
@@ -479,7 +480,7 @@ fn fold_markdown_kind(
     let mut tool_calls = 0u64;
     let mut compactions = 0u32;
     let mut messages = MessageCounts::default();
-    let mut tokens = TokenSplit::default();
+    let mut tokens = EffortTokens::default();
     let mut fast = false;
     for member in members {
         active_secs = sum_optional_u64(active_secs, member.active_secs);
@@ -763,7 +764,7 @@ fn model_row_label(stat: &ModelStat) -> String {
     .join(" · ")
 }
 
-fn token_split_label(tokens: &TokenSplit) -> Option<String> {
+fn token_split_label(tokens: &EffortTokens) -> Option<String> {
     [
         (tokens.input, "input"),
         (tokens.output, "output"),
