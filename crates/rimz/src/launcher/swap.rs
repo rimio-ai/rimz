@@ -592,7 +592,7 @@ pub fn with_run(request: ExecRequest, run: &RunRecord) -> ExecRequest {
 }
 
 /// The relaunch pane's identity env, naming the lane the relaunch carries.
-pub fn relaunch_identity_env(
+pub(super) fn relaunch_identity_env(
     workspace: &ResolvedWorkspace,
     cwd: &Path,
     request: &ExecRequest,

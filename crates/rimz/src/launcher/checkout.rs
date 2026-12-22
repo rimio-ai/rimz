@@ -26,7 +26,7 @@ pub fn cross_repo_prompt(room_root: &Path, git_root: &Path) -> (String, &'static
     )
 }
 
-pub fn resolve_launch_checkout(
+pub(super) fn resolve_launch_checkout(
     workspace: &crate::ResolvedWorkspace,
     config: &crate::config::MachineConfig,
     worktree: Option<&str>,
@@ -85,7 +85,7 @@ pub(super) fn open_launch_store(workspace: &crate::ResolvedWorkspace) -> Result<
     Ok(store)
 }
 
-pub fn confirm_cross_repo_worktree(
+pub(super) fn confirm_cross_repo_worktree(
     workspace: &crate::ResolvedWorkspace,
     interaction: &mut dyn Interaction,
 ) -> Result<bool> {
