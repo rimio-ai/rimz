@@ -15,14 +15,9 @@ A built-in provider's transcript parser is its adapter's `spend.rs`, reached thr
 
 ## Live cost coverage
 
-Every card cost carries a [`CostCoverage`](../../../crates/rimz/src/agents/context.rs), and the coverage decides where the number may travel.
+Every card cost carries a `crates/rimz/src/agents/context.rs::CostCoverage`, and the coverage decides where the number may travel (`crates/rimz/src/agents/context.rs::CostCoverage::contributes_to_live_spend`): `Session` may enter live spend and the live budgets, while `CurrentUsage` never leaves the card, because adding up a replace-style, point-in-time figure over time would double-count.
 
-| Coverage | Shape | May enter |
-| --- | --- | --- |
-| `Session` | cumulative | cockpit spend, live agent and room budgets |
-| `CurrentUsage` | replace-style, point-in-time | the card only, because adding it over time would double-count |
-
-`CostCoverage::contributes_to_live_spend` is the gate: only `Session` passes. Droid's cumulative settings counters have `Session` coverage, whether the provider supplied dollars or RimZ priced its token counters. Antigravity's transcript total, folded as the file grows, is `Session` too ([`session_cost_usd`](#session-and-seat-folds)). Both coverages render as ordinary dollars on the card. Neither puts a card cost into provider history, provider or account totals, or account-day budget eligibility: those come from the walk alone.
+Droid's cumulative settings counters have `Session` coverage, whether the provider supplied dollars or RimZ priced its token counters. Antigravity's transcript total, folded as the file grows, is `Session` too ([`session_cost_usd`](#session-and-seat-folds)). Both coverages render as ordinary dollars on the card. Neither puts a card cost into provider history, provider or account totals, or account-day budget eligibility: those come from the walk alone.
 
 The provider panel's live session count is a separate input. The pane projection counts distinct identity-bearing root panes per kind after binding, so two durable conversation rows sharing one pane count once, and a pane with no session yet counts zero. This room-local count never enters `SpendTally`, budgets, account spend, or `rimz stats`.
 
@@ -152,7 +147,7 @@ During a publishing walk, `WALK_CHECKPOINT_INTERVAL` (1 second) checkpoints curs
 
 The long-lived walker memo keeps `(file index, entry index)` locations of dedup winners and one representative row per contested session, keyed by cache generation and signature. A single pass over cached rows finds contested sessions using borrowed component keys, with no per-row string allocation. Aggregation borrows keys during the fold, allocates each output key once per distinct key, and allocates session strings only for the published live-baseline and session-key outputs. An append, truncate, compaction, or file-set change rebuilds the locations once.
 
-In memory, rows share model and tool names through one process-wide table and hold provider IDs as boxed strings. Tool counts retain a single `(name, count)` pair inline and use a sorted boxed slice for multiple names. Before inserting a new name, the table drops names no live handle references. Its retained set is bounded by the distinct names live at the last insertion plus the new name. Cursor state is held as JSON text and decoded on use. Each walk resolves an adapter's pricing check at most once (`crates/rimz/src/agents/capabilities.rs::SpendingCapability::spend_pricing_check`), and the Claude check reads only `pricing_fingerprint` from the raw cursor state text (`crates/rimz/src/agents/adapters/claude/spend.rs::cursor_pricing_fingerprint`), borrowing when JSON allows. None of this in-memory sharing changes what `spending.json` holds. Agent-context sidecars may compact the state's whitespace without changing its value.
+In memory, rows share model and tool names through one process-wide table and hold provider IDs as boxed strings. Tool counts retain a single `(name, count)` pair inline and use a sorted boxed slice for multiple names. Before inserting a new name, the table drops names no live handle references. Its retained set is bounded by the distinct names live at the last insertion plus the new name. Cursor state is held as JSON text and decoded on use. The Claude pricing check reads only `pricing_fingerprint` from the raw cursor state text (`crates/rimz/src/agents/adapters/claude/spend.rs::cursor_pricing_fingerprint`), borrowing when JSON allows. None of this in-memory sharing changes what `spending.json` holds. Agent-context sidecars may compact the state's whitespace without changing its value.
 
 ### Schema versions
 
