@@ -209,7 +209,6 @@ fn auto_approve_mode_spelling_rank_and_adapter_eligibility() {
     }
     assert_eq!(actual, expected);
 
-    // OpenCode's rendered `--auto` for AutoApprove is owned and does not read as a raw flag.
     let opencode = crate::agents::spec_by_kind("opencode").unwrap().launch;
     let mut opencode_args = opencode.permission_args(AutoApprove);
     assert_eq!(opencode_args, ["--auto"]);
@@ -788,7 +787,6 @@ fn descriptor_classifies_mutating_editing_and_blocking_tools() {
     let claude = crate::agents::registry::spec_by_kind("claude").unwrap();
     let effect = |name| claude.tool_effect(&json!({ "tool_name": name }));
     assert_eq!(effect("Edit"), ToolEffect::Editing);
-    // Command runners mutate but do not edit — the reasoning phase survives.
     assert_eq!(effect("Bash"), ToolEffect::Mutating);
     assert_eq!(effect("Read"), ToolEffect::Observed);
     assert_eq!(claude.tool_effect(&json!({})), ToolEffect::Observed);
@@ -1202,7 +1200,6 @@ fn attach_context_cost_merges_price_without_clobbering_non_dollar_metrics() {
     assert_eq!(cost.total_lines_removed, Some(2));
     assert_eq!(loads.load(Ordering::Relaxed), 1);
 
-    // Unpriced model leaves non-dollar metrics intact and adds no dollar total.
     let unpriced = json!({
         "session_id": "copilot-session",
         "model": {"id": "unknown-model"},
@@ -1218,7 +1215,6 @@ fn attach_context_cost_merges_price_without_clobbering_non_dollar_metrics() {
     assert_eq!(unpriced_cost.total_cost_usd, None);
     assert_eq!(unpriced_cost.total_lines_added, Some(3));
 
-    // Adapter without token-priced statusline cost never invokes the lazy price loader.
     let claude = crate::agents::registry::definition_by_kind("claude").unwrap();
     let claude_payload = json!({
         "session_id": "claude-session",
@@ -1252,7 +1248,6 @@ fn attach_model_context_window_seeds_once_and_respects_prior_and_unreadable_stat
         obs
     };
 
-    // Unseen session gets the model's price-book capacity.
     let mut unseen = make_obs(Some(session.clone()), Some("claude-sonnet-4-6"));
     claude.attach_model_context_window(
         &mut unseen,
@@ -1261,7 +1256,6 @@ fn attach_model_context_window_seeds_once_and_respects_prior_and_unreadable_stat
     );
     assert_eq!(unseen.usage.context_window, Some(1_000_000));
 
-    // Known prior row with no established window still gets seeded.
     let mut unset_prior =
         crate::agents::AgentState::stub("claude", "sess-1", crate::agents::AgentStatus::Running);
     unset_prior.usage.context_window = None;
@@ -1273,7 +1267,6 @@ fn attach_model_context_window_seeds_once_and_respects_prior_and_unreadable_stat
     );
     assert_eq!(on_unset.usage.context_window, Some(1_000_000));
 
-    // Known prior row with an established window keeps it and never loads prices.
     let mut established_prior =
         crate::agents::AgentState::stub("claude", "sess-1", crate::agents::AgentStatus::Running);
     established_prior.usage.context_window = Some(200_000);
@@ -1290,7 +1283,6 @@ fn attach_model_context_window_seeds_once_and_respects_prior_and_unreadable_stat
     assert_eq!(on_established.usage.context_window, None);
     assert_eq!(price_calls.load(Ordering::Relaxed), 0);
 
-    // Unreadable prior state fails safe and never loads prices.
     let mut on_unreadable = make_obs(Some(session.clone()), Some("claude-sonnet-4-6"));
     claude.attach_model_context_window(
         &mut on_unreadable,
@@ -1303,7 +1295,6 @@ fn attach_model_context_window_seeds_once_and_respects_prior_and_unreadable_stat
     assert_eq!(on_unreadable.usage.context_window, None);
     assert_eq!(price_calls.load(Ordering::Relaxed), 0);
 
-    // Missing session id, missing model, or already-set observation skips both callbacks.
     let prior_calls = AtomicUsize::new(0);
     for mut obs in [
         make_obs(None, Some("claude-sonnet-4-6")),
@@ -1361,4 +1352,71 @@ fn every_checked_effort_list_ascends_along_the_canonical_scale() {
         checked += 1;
     }
     assert!(checked >= 2, "expected Hermes and Antigravity effort lists");
+}
+
+#[test]
+fn toggle_serializes_as_bool_or_auto_and_accepts_legacy_unset() {
+    use super::Toggle;
+
+    assert_eq!(serde_json::to_value(Toggle::On).unwrap(), json!(true));
+    assert_eq!(serde_json::to_value(Toggle::Off).unwrap(), json!(false));
+    assert_eq!(serde_json::to_value(Toggle::Auto).unwrap(), json!("auto"));
+
+    for (wire, expected) in [
+        (json!(true), Toggle::On),
+        (json!("on"), Toggle::On),
+        (json!("TRUE"), Toggle::On),
+        (json!("yes"), Toggle::On),
+        (json!("y"), Toggle::On),
+        (json!(false), Toggle::Off),
+        (json!("off"), Toggle::Off),
+        (json!("FALSE"), Toggle::Off),
+        (json!("no"), Toggle::Off),
+        (json!("n"), Toggle::Off),
+        (json!("auto"), Toggle::Auto),
+        (json!("unset"), Toggle::Auto),
+        (json!("UNSET"), Toggle::Auto),
+    ] {
+        assert_eq!(
+            serde_json::from_value::<Toggle>(wire.clone()).unwrap(),
+            expected,
+            "{wire}"
+        );
+    }
+    assert!(serde_json::from_value::<Toggle>(json!("sometimes")).is_err());
+}
+
+#[test]
+fn take_fast_settings_prefers_on_before_off() {
+    let claude = crate::agents::spec_by_kind("claude").unwrap().launch;
+    let on = claude.fast_args(true).unwrap();
+    let off = claude.fast_args(false).unwrap();
+
+    for mut argv in [
+        [
+            vec!["--model".to_owned(), "opus".to_owned()],
+            off.clone(),
+            on.clone(),
+        ]
+        .concat(),
+        [
+            vec!["--model".to_owned(), "opus".to_owned()],
+            on,
+            off.clone(),
+        ]
+        .concat(),
+    ] {
+        assert_eq!(claude.take_fast_settings(&mut argv), Some(true));
+        assert_eq!(argv, vec!["--model", "opus"]);
+    }
+
+    let mut only_off = [vec!["--model".to_owned(), "opus".to_owned()], off].concat();
+    assert_eq!(claude.take_fast_settings(&mut only_off), Some(false));
+    assert_eq!(only_off, vec!["--model", "opus"]);
+
+    let codex = crate::agents::spec_by_kind("codex").unwrap().launch;
+    let mut codex_fast = codex.fast_args(true).unwrap();
+    let before = codex_fast.clone();
+    assert_eq!(codex.take_fast_settings(&mut codex_fast), None);
+    assert_eq!(codex_fast, before);
 }
