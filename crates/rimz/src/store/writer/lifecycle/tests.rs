@@ -3277,6 +3277,7 @@ fn hibernation_entry_fences_provider_end_and_owner_restamp_observations() {
                 since: jiff::Timestamp::UNIX_EPOCH,
                 reclaimed_bytes: 0,
                 wake_error: None,
+                wake_retry: None,
                 stage,
                 wrapper_pid: Some(std::process::id()),
                 wrapper_start: None,

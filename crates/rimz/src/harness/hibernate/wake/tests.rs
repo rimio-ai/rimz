@@ -10,6 +10,7 @@ fn hibernating_entry(agent_id: &str, pane: &PaneId) -> Entry {
         pane_id: pane.clone(),
         since: jiff::Timestamp::UNIX_EPOCH,
         wake_error: None,
+        wake_retry: None,
         reclaimed_bytes: 4096,
         stage: Stage::Hibernating,
         wrapper_pid: Some(std::process::id()),
@@ -82,7 +83,7 @@ fn no_op_wake_does_not_create_an_unborn_workspace() {
     let paths =
         crate::StatePaths::for_project_root_under(&dir.path().join("project"), dir.path()).unwrap();
     assert_eq!(
-        wake_pane_at(&paths, &"tmux:%3".parse().unwrap()).unwrap(),
+        wake_pane_at(&paths, &"tmux:%3".parse().unwrap(), WakeCause::Command).unwrap(),
         Woken::NotHibernating
     );
     assert!(
@@ -110,7 +111,7 @@ fn room_without_hibernation_state_is_untouched_by_wake() {
         crate::StatePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
     std::fs::create_dir_all(&paths.root).unwrap();
     assert_eq!(
-        wake_pane_at(&paths, &"tmux:%3".parse().unwrap()).unwrap(),
+        wake_pane_at(&paths, &"tmux:%3".parse().unwrap(), WakeCause::Command).unwrap(),
         Woken::NotHibernating
     );
     assert_eq!(
@@ -861,6 +862,7 @@ fn an_unreadable_record_wakes_a_hold_by_nudge_and_leaves_a_running_pane_alone() 
                 &entry.agent_id,
                 entry.wrapper_pid,
                 entry.wrapper_start.clone(),
+                false,
             );
         });
         wake()
@@ -873,4 +875,97 @@ fn an_unreadable_record_wakes_a_hold_by_nudge_and_leaves_a_running_pane_alone() 
         }
     );
     assert_eq!(std::fs::read(&paths.hibernation).unwrap(), b"not json");
+}
+
+fn refuse(paths: &crate::StatePaths, entry: &Entry, due_in_secs: i64) -> Entry {
+    let mut refused = entry.clone();
+    refused.wake_error = Some("login expired".to_owned());
+    refused.wake_retry = Some(crate::agents::state::WakeRetry {
+        refusals: 2,
+        next_at: jiff::Timestamp::now() + jiff::SignedDuration::from_secs(due_in_secs),
+    });
+    hibernate::record(paths, refused.clone()).unwrap();
+    refused
+}
+
+#[test]
+fn a_refused_wake_holds_focus_and_messages_until_its_next_try() {
+    for locked in [false, true] {
+        for (cause, automatic) in [
+            (WakeCause::Focus, true),
+            (WakeCause::Message, true),
+            (WakeCause::Key, false),
+            (WakeCause::Command, false),
+        ] {
+            for (due_in_secs, wakes) in [(60, !automatic), (-1, true)] {
+                let case = format!("{cause:?} locked={locked} due_in={due_in_secs}");
+                let (_dir, paths, runtime, sock, entry) = fixture();
+                let refused = refuse(&paths, &entry, due_in_secs);
+                let _lock = locked.then(|| {
+                    crate::disk::lock::WorkspaceLock::acquire(&paths.lock_path("hibernate.lock"))
+                        .unwrap()
+                });
+                let woken = wake_pane_with_timeout(
+                    &paths,
+                    &runtime,
+                    &entry.pane_id,
+                    cause,
+                    std::time::Duration::ZERO,
+                )
+                .unwrap();
+                assert_eq!(
+                    woken,
+                    Woken::Resuming {
+                        kind: entry.kind.clone(),
+                        agent_id: entry.agent_id.clone(),
+                    },
+                    "{case}"
+                );
+                let left = if wakes { Vec::new() } else { vec![refused] };
+                assert_eq!(hibernate::read(&paths), left, "{case}");
+                assert_eq!(sock.recv(&mut [0u8; 8]).is_ok(), wakes, "{case}");
+                assert_eq!(
+                    read_wake_pending(&runtime, &entry.pane_id).map(|pending| pending.automatic),
+                    wakes.then_some(automatic),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_focus_helper_waits_for_a_refused_wakes_next_try() {
+    let (_dir, paths, runtime, sock, entry) = fixture();
+    let refused = refuse(&paths, &entry, 60);
+    let request = WakeHelperRequest {
+        workspace_id: paths.workspace_id.clone(),
+        pane_id: entry.pane_id.clone(),
+        requested_at_ms: None,
+    };
+    let focused = || Some(true);
+    let _ = wake_focus_with(&paths, &runtime, &request, || true, focused).unwrap();
+    assert_eq!(hibernate::read(&paths), [refused]);
+    assert!(sock.recv(&mut [0u8; 8]).is_err());
+    refuse(&paths, &entry, -1);
+    let _ = wake_focus_with(&paths, &runtime, &request, || true, focused).unwrap();
+    assert!(hibernate::read(&paths).is_empty());
+    assert!(sock.recv(&mut [0u8; 8]).is_ok());
+}
+
+#[test]
+fn a_hold_keeps_the_cause_of_the_wake_that_withdrew_it_unless_a_key_took_over() {
+    let (_dir, paths, runtime, _sock, entry) = fixture();
+    let _ = wake_pane_with_timeout(
+        &paths,
+        &runtime,
+        &entry.pane_id,
+        WakeCause::Message,
+        std::time::Duration::ZERO,
+    )
+    .unwrap();
+    record_hold_wake(&paths, &runtime, &entry, WakeCause::MissingRecord, None);
+    assert!(wake_is_automatic(&runtime, &entry.pane_id));
+    record_hold_wake(&paths, &runtime, &entry, WakeCause::Key, Some(1));
+    assert!(!wake_is_automatic(&runtime, &entry.pane_id));
 }

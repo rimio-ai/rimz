@@ -164,6 +164,7 @@ fn hibernating_agents_never_receive_cache_pings() {
         since: ts(200),
         reclaimed_bytes: 200,
         wake_error: None,
+        next_wake_at: None,
     });
     assert!(
         !should_keepalive(&agent, &config, None, ts(3540)),

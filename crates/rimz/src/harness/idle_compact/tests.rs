@@ -389,6 +389,7 @@ fn hibernating_seat_is_skipped_by_idle_compaction() {
         since: ts(9_100),
         reclaimed_bytes: 200,
         wake_error: None,
+        next_wake_at: None,
     });
     assert!(
         !due(&hibernating),

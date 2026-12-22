@@ -397,7 +397,7 @@ impl AgentContextRecord {
         self.merge_observed(kind, context, observed_at) || changed
     }
 
-    pub(crate) fn stamped_account(
+    pub(in crate::agents) fn stamped_account(
         &self,
         incoming: Option<AgentAccount>,
         read_at: Timestamp,

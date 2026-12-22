@@ -20,6 +20,7 @@ fn hibernation_preserves_sleeping_in_consumer_tallies_and_ranking() {
         since: ago(30),
         reclaimed_bytes: 200,
         wake_error: None,
+        next_wake_at: None,
     });
     resting.pending_waits = vec![pending_wait()];
     let idle = agent("claude", "idle", AgentStatus::Idle, 1).worktree("/repo/main");

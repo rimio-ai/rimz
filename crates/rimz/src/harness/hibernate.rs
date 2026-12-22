@@ -11,6 +11,7 @@ use crate::{Store, store::StoreErr};
 const FOCUS_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 const TRANSIENT_BACKOFF_INITIAL: std::time::Duration = std::time::Duration::from_secs(60);
 const TRANSIENT_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+const WAKE_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(8 * 60);
 pub(super) const BATCH_LOCK_NAME: &str = "hibernate-batch.lock";
 
 mod execute;
@@ -410,10 +411,13 @@ fn focus_wake_targets(
     let crate::wakeup::events::SidebarEvent::FocusChanged { focused, .. } = event else {
         return Vec::new();
     };
+    let at = crate::utils::time::timestamp_from_unix_ms(now);
     focused
         .iter()
         .filter(|pane| {
-            entries.iter().any(|entry| &entry.pane_id == *pane)
+            entries
+                .iter()
+                .any(|entry| &entry.pane_id == *pane && wake_is_due(entry, WakeCause::Focus, at))
                 && pacing
                     .get(*pane)
                     .is_none_or(|last| now.saturating_sub(*last) >= 2_000)
@@ -803,12 +807,49 @@ impl StageVerdict {
 }
 
 pub(super) fn transient_backoff(attempts: u32) -> std::time::Duration {
+    doubling_backoff(attempts, TRANSIENT_BACKOFF_MAX)
+}
+
+fn doubling_backoff(attempts: u32, max: std::time::Duration) -> std::time::Duration {
     let shift = attempts.saturating_sub(1).min(30);
-    let secs = TRANSIENT_BACKOFF_INITIAL
-        .as_secs()
-        .saturating_mul(1_u64 << shift)
-        .min(TRANSIENT_BACKOFF_MAX.as_secs());
-    std::time::Duration::from_secs(secs)
+    TRANSIENT_BACKOFF_INITIAL
+        .saturating_mul(1_u32 << shift)
+        .min(max)
+}
+
+fn wake_retry_gap(refusals: u32) -> std::time::Duration {
+    #[cfg(feature = "testkit")]
+    if let Some(ms) = crate::utils::env::var("RIMZ_TEST_WAKE_RETRY_GAP_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+    {
+        return std::time::Duration::from_millis(ms);
+    }
+    doubling_backoff(refusals, WAKE_RETRY_MAX)
+}
+
+pub fn refuse_wake(
+    request: &mut super::launch::HibernateHoldRequest,
+    error: String,
+    now: jiff::Timestamp,
+) {
+    let refusals = request
+        .wake_retry
+        .map_or(0, |retry| retry.refusals)
+        .saturating_add(1);
+    request.wake_error = Some(error);
+    request.wake_retry = Some(crate::agents::state::WakeRetry {
+        refusals,
+        next_at: now + wake_retry_gap(refusals),
+    });
+}
+
+fn wake_is_due(
+    entry: &crate::store::hibernate::Entry,
+    cause: WakeCause,
+    now: jiff::Timestamp,
+) -> bool {
+    !cause.is_automatic() || entry.wake_retry.is_none_or(|retry| now >= retry.next_at)
 }
 
 fn wake_stamp_path(runtime: &crate::RuntimePaths, pane: Option<&PaneId>) -> PathBuf {
@@ -965,6 +1006,7 @@ pub(crate) fn project_hibernation(
             since: entry.since,
             reclaimed_bytes: entry.reclaimed_bytes,
             wake_error: entry.wake_error.clone(),
+            next_wake_at: entry.wake_retry.map(|retry| retry.next_at),
         });
         let stopping =
             entry.is_some_and(|entry| entry.stage() == crate::store::hibernate::Stage::Stopping);
@@ -1031,6 +1073,8 @@ pub(crate) struct WakePending {
     pub(crate) wrapper_pid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) wrapper_start: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) automatic: bool,
 }
 
 fn wake_pending_dir(runtime: &crate::RuntimePaths) -> PathBuf {
@@ -1051,6 +1095,7 @@ pub fn record_wake_pending(
     agent_id: &AgentSessionId,
     wrapper_pid: Option<u32>,
     wrapper_start: Option<String>,
+    automatic: bool,
 ) {
     let pending = WakePending {
         kind: kind.clone(),
@@ -1060,6 +1105,7 @@ pub fn record_wake_pending(
         stamped_at: None,
         wrapper_pid,
         wrapper_start,
+        automatic,
     };
     let path = wake_pending_path(runtime, pane);
     if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &pending) {
@@ -1087,6 +1133,7 @@ pub fn stamp_wake_resumed(
         stamped_at: Some(stamped_at),
         wrapper_pid: Some(pid),
         wrapper_start: crate::proc::process_start_token(pid),
+        automatic: false,
     };
     let path = wake_pending_path(runtime, pane);
     if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &pending) {
@@ -1169,6 +1216,10 @@ pub fn clear_wake_pending_for_agent(
             let _ = std::fs::remove_file(&path);
         }
     }
+}
+
+pub fn wake_is_automatic(runtime: &crate::RuntimePaths, pane: &PaneId) -> bool {
+    read_wake_pending(runtime, pane).is_some_and(|pending| pending.automatic)
 }
 
 pub(crate) fn read_wake_pending(

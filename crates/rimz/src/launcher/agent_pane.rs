@@ -295,7 +295,7 @@ pub fn find(
         |pane| match crate::harness::hibernate::wake_pane(
             store,
             pane,
-            crate::harness::hibernate::WakeCause::Command,
+            crate::harness::hibernate::WakeCause::Focus,
         ) {
             Ok(
                 crate::harness::hibernate::Woken::NotHibernating

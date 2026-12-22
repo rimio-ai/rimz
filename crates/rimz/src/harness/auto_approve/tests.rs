@@ -223,6 +223,7 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
         since: due,
         reclaimed_bytes: 0,
         wake_error: None,
+        next_wake_at: None,
     });
     assert_eq!(
         due_permission_ask(&hibernated, None, due, DEFAULT_DELAY),

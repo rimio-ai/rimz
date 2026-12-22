@@ -619,6 +619,7 @@ fn stage_wake_and_all_urgencies_hold_for_hibernating_agent_at_delivery_verdict()
         since: now - jiff::SignedDuration::from_secs(300),
         reclaimed_bytes: 4096,
         wake_error: None,
+        next_wake_at: None,
     });
     let live = snapshot(hibernating.clone(), true, now);
     let stage_wake = message(&hibernating, 1, "stage review").with_sender(
@@ -1716,6 +1717,7 @@ fn explain_and_explain_before_claim_agree_on_stopping_and_resuming_panes() {
             pane_id: pane_id.clone(),
             since: now,
             wake_error: None,
+            wake_retry: None,
             reclaimed_bytes: 0,
             stage: crate::store::hibernate::Stage::Stopping,
             wrapper_pid: Some(std::process::id()),
@@ -1756,6 +1758,7 @@ fn explain_and_explain_before_claim_agree_on_stopping_and_resuming_panes() {
         &receiver.agent_id,
         Some(std::process::id()),
         crate::proc::process_start_token(std::process::id()),
+        false,
     );
     crate::harness::hibernate::project_hibernation(&mut live, store.paths(), store.runtime_paths());
     let plain_resuming = super::explain(

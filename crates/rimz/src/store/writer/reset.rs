@@ -387,6 +387,7 @@ mod tests {
                     pane_id: "tmux:%3".parse().unwrap(),
                     since: Timestamp::UNIX_EPOCH,
                     wake_error: None,
+                    wake_retry: None,
                     reclaimed_bytes: 200,
                     stage: crate::store::hibernate::Stage::Hibernating,
                     wrapper_pid: Some(1234),

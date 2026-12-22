@@ -86,6 +86,7 @@ fn hold_session(state: &crate::StatePaths, session: &str) {
             pane_id: "tmux:%1".parse().unwrap(),
             since: jiff::Timestamp::now(),
             wake_error: None,
+            wake_retry: None,
             reclaimed_bytes: 0,
             stage: crate::store::hibernate::Stage::Hibernating,
             wrapper_pid: None,

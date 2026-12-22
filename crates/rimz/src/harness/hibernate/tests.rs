@@ -53,6 +53,7 @@ fn hibernating_entry(
         pane_id,
         since: at,
         wake_error: None,
+        wake_retry: None,
         reclaimed_bytes,
         stage: crate::store::hibernate::Stage::Hibernating,
         wrapper_pid: Some(std::process::id()),
@@ -397,6 +398,16 @@ fn focus_consumer_wakes_both_backends_and_paces_repeated_events() {
             std::slice::from_ref(&pane)
         );
         assert!(focus_wake_targets(&event, &[], &pacing, 10_000).is_empty());
+        let mut refused = entries.clone();
+        refused[0].wake_retry = Some(crate::agents::state::WakeRetry {
+            refusals: 1,
+            next_at: jiff::Timestamp::from_millisecond(10_001).unwrap(),
+        });
+        assert!(focus_wake_targets(&event, &refused, &pacing, 10_000).is_empty());
+        assert_eq!(
+            focus_wake_targets(&event, &refused, &pacing, 10_001),
+            std::slice::from_ref(&pane)
+        );
         let unfocused = SidebarEvent::FocusChanged {
             focused: vec![],
             unfocused: vec![pane],
@@ -1108,6 +1119,7 @@ fn project_hibernation_marks_stopping_as_transition_and_hibernating_settled() {
                 since,
                 reclaimed_bytes: 4096,
                 wake_error: None,
+                wake_retry: None,
                 stage,
                 wrapper_pid: Some(std::process::id()),
                 wrapper_start: None,
@@ -1161,7 +1173,8 @@ fn hibernate_eligibility_enforces_every_hold_and_resumability_refusal() {
 
     let sock_path = store.runtime_paths().wrapper_control_socket_path(&pane);
     std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
-    let _sock = UnixDatagram::bind(&sock_path).unwrap();
+    let sock = UnixDatagram::bind(&sock_path).unwrap();
+    sock.set_nonblocking(true).unwrap();
 
     let mut base = AgentState::seed(
         AgentKind::new_unchecked("claude"),
@@ -1391,6 +1404,26 @@ fn hibernate_eligibility_enforces_every_hold_and_resumability_refusal() {
         Hold::AlreadyHibernating
     );
     crate::store::hibernate::withdraw(store.paths(), &base.kind, &base.agent_id).unwrap();
+
+    std::fs::write(&store.paths().hibernation, "broken").unwrap();
+    let target = HibernateTarget {
+        agent: &base,
+        pane_id: &pane,
+        root_pid: std::process::id(),
+        focused: false,
+        project_root: &project,
+        label: "@agent",
+        replay_refusal: None,
+    };
+    let unreadable = hibernate_agent(&store, &target, &config, false, || {
+        Ok(Some((base.clone(), false)))
+    });
+    assert!(unreadable.is_err(), "{unreadable:?}");
+    assert!(
+        sock.recv(&mut [0u8; 8]).is_err(),
+        "an unreadable record must refuse before the provider is told to stop"
+    );
+    std::fs::remove_file(&store.paths().hibernation).unwrap();
 
     store
         .queue_message(
@@ -2154,6 +2187,14 @@ fn transient_backoff_doubles_from_initial_and_caps_at_max() {
         .map(|&(attempts, _)| (attempts, transient_backoff(attempts).as_secs()))
         .collect();
     assert_eq!(actual, cases);
+}
+
+#[test]
+fn refused_wakes_wait_one_two_four_then_eight_minutes() {
+    assert_eq!(
+        [1, 2, 3, 4, 5, u32::MAX].map(|refusals| wake_retry_gap(refusals).as_secs() / 60),
+        [1, 2, 4, 8, 8, 8]
+    );
 }
 
 #[test]
@@ -3975,6 +4016,7 @@ fn project_hibernation_leaves_stale_wake_marker_and_producer_prunes_it() {
         stamped_at: None,
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
+        automatic: false,
     };
     let active_marker = WakePending {
         kind: agent_active.kind.clone(),
@@ -3984,6 +4026,7 @@ fn project_hibernation_leaves_stale_wake_marker_and_producer_prunes_it() {
         stamped_at: None,
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
+        automatic: false,
     };
     let stale_path = wake_pending_path(runtime, &pane_stale);
     let active_path = wake_pending_path(runtime, &pane_active);
@@ -4067,6 +4110,7 @@ fn prune_stale_wake_pending_pairs_by_pane_not_session_id() {
         stamped_at: Some(stamped_at),
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
+        automatic: false,
     };
     let stale_replaced_marker = WakePending {
         kind: replacement_occupant.kind.clone(),
@@ -4076,6 +4120,7 @@ fn prune_stale_wake_pending_pairs_by_pane_not_session_id() {
         stamped_at: Some(stamped_at),
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
+        automatic: false,
     };
     let active_path = wake_pending_path(runtime, &pane_active);
     let replaced_path = wake_pending_path(runtime, &pane_replaced);
@@ -4150,6 +4195,7 @@ fn prune_stale_wake_pending_resolves_agent_panes_without_agent_pane_stamp() {
         stamped_at: Some(stamped_at),
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
+        automatic: false,
     };
     let rebound_marker = WakePending {
         kind: live_via_agent_panes.kind.clone(),
@@ -4159,6 +4205,7 @@ fn prune_stale_wake_pending_resolves_agent_panes_without_agent_pane_stamp() {
         stamped_at: Some(stamped_at),
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
+        automatic: false,
     };
     let resumed_path = wake_pending_path(runtime, &pane_resumed);
     let rebound_path = wake_pending_path(runtime, &pane_rebound);
@@ -4240,6 +4287,7 @@ fn prune_stale_wake_pending_resolves_agent_panes_without_agent_pane_stamp() {
         stamped_at: None,
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
+        automatic: false,
     };
     let fresh_race_marker = WakePending {
         requested_at: now,

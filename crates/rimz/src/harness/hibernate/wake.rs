@@ -76,6 +76,10 @@ impl WakeCause {
             Self::MissingRecord => "missing_record",
         }
     }
+
+    pub(super) const fn is_automatic(self) -> bool {
+        matches!(self, Self::Focus | Self::Message)
+    }
 }
 
 enum WakeTrigger<'a> {
@@ -84,6 +88,15 @@ enum WakeTrigger<'a> {
         requested_at_ms: Option<u64>,
         ready: &'a mut dyn FnMut() -> bool,
     },
+}
+
+impl WakeTrigger<'_> {
+    fn cause(&self) -> WakeCause {
+        match self {
+            Self::Sync(cause) => *cause,
+            Self::Focus { .. } => WakeCause::Focus,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,7 +225,11 @@ pub fn wake_pane(store: &Store, pane: &PaneId, cause: WakeCause) -> Result<Woken
     )
 }
 
-pub fn wake_pane_at(paths: &crate::StatePaths, pane: &PaneId) -> Result<Woken, HibernateErr> {
+pub fn wake_pane_at(
+    paths: &crate::StatePaths,
+    pane: &PaneId,
+    cause: WakeCause,
+) -> Result<Woken, HibernateErr> {
     if !paths.lock_path("hibernate.lock").exists() && !paths.hibernation.exists() {
         return Ok(Woken::NotHibernating);
     }
@@ -222,7 +239,7 @@ pub fn wake_pane_at(paths: &crate::StatePaths, pane: &PaneId) -> Result<Woken, H
         paths,
         &runtime,
         pane,
-        WakeCause::Command,
+        cause,
         crate::disk::lock::LOCK_TIMEOUT,
     )
 }
@@ -344,7 +361,15 @@ fn wake_with(
             {
                 return Ok(Woken::NotHibernating);
             }
-            return wake_workspace_unlocked(paths, runtime, pane, &lock_path, started, mode);
+            return wake_workspace_unlocked(
+                paths,
+                runtime,
+                pane,
+                &lock_path,
+                started,
+                trigger.cause(),
+                mode,
+            );
         }
         Err(error) => return Err(StoreErr::from(error).into()),
     };
@@ -395,6 +420,15 @@ fn wake_with(
             });
         }
     }
+    if let Some(refused) = entries
+        .iter()
+        .find(|entry| !wake_is_due(entry, trigger.cause(), jiff::Timestamp::now()))
+    {
+        return Ok(Woken::Resuming {
+            kind: refused.kind.clone(),
+            agent_id: refused.agent_id.clone(),
+        });
+    }
     if matches!(trigger, WakeTrigger::Sync(_)) {
         crate::disk::atomic::write_temp_then_rename_cache(
             &wake_stamp_path(runtime, Some(pane)),
@@ -427,22 +461,19 @@ fn wake_with(
         clear_pane_closing(paths, pane);
         let woken_at = jiff::Timestamp::now();
         let wake_ms = started.elapsed().as_millis() as u64;
-        let (trigger_name, focus_to_wake_ms) = match &trigger {
-            WakeTrigger::Sync(cause) => (cause.as_str(), None),
+        let focus_to_wake_ms = match &trigger {
+            WakeTrigger::Sync(_) => None,
             WakeTrigger::Focus {
                 requested_at_ms, ..
-            } => (
-                WakeCause::Focus.as_str(),
-                requested_at_ms.map(|requested| {
-                    (woken_at.as_millisecond().max(0) as u64).saturating_sub(requested)
-                }),
-            ),
+            } => requested_at_ms.map(|requested| {
+                (woken_at.as_millisecond().max(0) as u64).saturating_sub(requested)
+            }),
         };
         entry.wake_error = None;
         record_wake(
             paths,
             &entry,
-            trigger_name,
+            trigger.cause().as_str(),
             wake_ms,
             focus_to_wake_ms,
             dwelt.then_some("elapsed"),
@@ -462,6 +493,7 @@ fn wake_with(
             &entry.agent_id,
             entry.wrapper_pid,
             entry.wrapper_start.clone(),
+            trigger.cause().is_automatic(),
         );
         crate::store::hibernate::withdraw(paths, &entry.kind, &entry.agent_id)?;
         if let Err(error) = nudge_wrapper_control_socket(runtime, pane, b'w') {
@@ -499,6 +531,7 @@ fn wake_workspace_unlocked(
     pane: &PaneId,
     lock_path: &Path,
     started: std::time::Instant,
+    cause: WakeCause,
     mode: WakeMode,
 ) -> Result<Woken, HibernateErr> {
     use crate::store::hibernate::Stage;
@@ -524,7 +557,10 @@ fn wake_workspace_unlocked(
         if &entry.pane_id != pane {
             continue;
         }
-        if entry.stage() == Stage::Stopping || mode == WakeMode::CheckLoaded {
+        if entry.stage() == Stage::Stopping
+            || mode == WakeMode::CheckLoaded
+            || !wake_is_due(&entry, cause, jiff::Timestamp::now())
+        {
             result = Woken::Resuming {
                 kind: entry.kind,
                 agent_id: entry.agent_id,
@@ -539,6 +575,7 @@ fn wake_workspace_unlocked(
             &entry.agent_id,
             entry.wrapper_pid,
             entry.wrapper_start.clone(),
+            cause.is_automatic(),
         );
         entry.wake_error = None;
         record_wake(paths, &entry, "lock_timeout", wake_ms, None, None);
@@ -657,7 +694,21 @@ pub fn record_hold_wake(
     cause: WakeCause,
     input_bytes: Option<usize>,
 ) {
-    if active_wake_pending(runtime, &entry.pane_id, None, jiff::Timestamp::now()).is_some() {
+    let standing = active_wake_pending(runtime, &entry.pane_id, None, jiff::Timestamp::now())
+        .is_some_and(|pending| pending.kind == entry.kind && pending.agent_id == entry.agent_id);
+    if !standing || cause == WakeCause::Key {
+        let pid = std::process::id();
+        record_wake_pending(
+            runtime,
+            &entry.pane_id,
+            &entry.kind,
+            &entry.agent_id,
+            Some(pid),
+            crate::proc::process_start_token(pid),
+            false,
+        );
+    }
+    if standing {
         return;
     }
     crate::diag::hibernate::record(

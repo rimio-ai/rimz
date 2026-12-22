@@ -13,6 +13,7 @@ fn sample_state() -> HoldState {
         hibernated_age: Some("2h".to_owned()),
         reclaimed: Some("18 MB".to_owned()),
         wake_error: None,
+        next_try: None,
         show_address: "tmux:%9".to_owned(),
     }
 }
@@ -448,6 +449,41 @@ fn wake_failed_short_sizes_prioritize_error_over_details() {
 }
 
 #[test]
+fn a_refused_hold_says_when_it_tries_again_while_the_next_try_is_ahead() {
+    let theme = sample_theme(false);
+    let at = |secs| Timestamp::from_second(secs).unwrap();
+    let pane: PaneId = "tmux:%9".parse().unwrap();
+    let mut request: HibernateHoldRequest = serde_json::from_value(serde_json::json!({
+        "workspace_id": "ws_0123456789abcdef01234567",
+        "session_name": "room",
+        "project_root": "/tmp/proj",
+        "kind": "claude",
+        "agent_id": "sess-1",
+    }))
+    .unwrap();
+    for refusals in 1..=2 {
+        rimz::harness::hibernate::refuse_wake(&mut request, "no login".to_owned(), at(1_000));
+        assert_eq!(request.wake_retry.unwrap().refusals, refusals);
+    }
+    let hint = |now| {
+        let state = HoldState::from_request(&request, &pane, at(now));
+        layout_rest_screen(64, 12, &state, &theme)
+            .lines
+            .last()
+            .unwrap()
+            .plain_text()
+    };
+    let cases = [
+        (1_000, "Trying again in 2m, or press any key."),
+        (1_059, "Trying again in 2m, or press any key."),
+        (1_060, "Trying again in 1m, or press any key."),
+        (1_119, "Trying again in 1m, or press any key."),
+        (1_120, "Press any key to try again."),
+    ];
+    assert_eq!(cases.map(|(now, _)| hint(now)), cases.map(|(_, text)| text));
+}
+
+#[test]
 fn no_color_keeps_bold_and_drops_foreground_color_escapes() {
     let theme = sample_theme(true);
     let mut state = sample_state();
@@ -503,6 +539,7 @@ fn optional_details_and_error_sanitization_are_handled_cleanly() {
         close_pane_on_exit: false,
         attach_on_start: false,
         wake_error: Some("\x1b[31mline one\x1b[0m\nline two\x07".to_owned()),
+        wake_retry: None,
         since: None,
         reclaimed_bytes: 0,
     };
@@ -714,6 +751,7 @@ fn provider_refusal_renders_mockup_format_with_actor_alarm_and_quoted_words_body
         wake_error: Some(
             "Claude (secondary) refused: \"This session is in Code Mode, which isn't available right now: couldn't read your organization's settings or policy\"".to_owned(),
         ),
+        next_try: None,
         show_address: "tmux:%9".to_owned(),
     };
     let layout = layout_rest_screen(80, 14, &state, &theme);

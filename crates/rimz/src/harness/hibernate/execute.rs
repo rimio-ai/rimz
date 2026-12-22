@@ -398,6 +398,7 @@ fn hibernate_stop_agent(
         pane_id: target.pane_id.clone(),
         since: jiff::Timestamp::now(),
         wake_error: None,
+        wake_retry: None,
         reclaimed_bytes: 0,
         stage: Stage::Stopping,
         wrapper_pid,

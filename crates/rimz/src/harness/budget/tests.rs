@@ -1343,6 +1343,7 @@ fn sleeping_agent_is_not_due_for_budget_park_interrupt() {
                 since: now,
                 reclaimed_bytes: 0,
                 wake_error: None,
+                next_wake_at: None,
             });
         }
         let mut snapshot =

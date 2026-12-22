@@ -114,6 +114,7 @@ fn warm_fetch_sidecar_stats_depend_on_unheld_agents_not_hibernating_fleet_size()
                         ),
                         since: now,
                         wake_error: None,
+                        wake_retry: None,
                         reclaimed_bytes: 0,
                         stage: rimz::store::hibernate::Stage::Hibernating,
                         wrapper_pid: None,

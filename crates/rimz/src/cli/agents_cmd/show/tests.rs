@@ -956,6 +956,7 @@ fn activity_shows_hibernation_since_reclaimed_bytes_and_wake_error() {
         since: "1970-01-01T00:10:00Z".parse().unwrap(),
         reclaimed_bytes: 1_048_576,
         wake_error: Some("login expired".to_owned()),
+        next_wake_at: Some("1970-01-01T00:02:00Z".parse().unwrap()),
     });
     let entry = build_entry(
         &rimz::agents::ParkDemotion::default(),
@@ -972,13 +973,17 @@ fn activity_shows_hibernation_since_reclaimed_bytes_and_wake_error() {
     assert_eq!(json["hibernation"]["since"], "1970-01-01T00:10:00Z");
     assert_eq!(json["hibernation"]["reclaimed_bytes"], 1_048_576);
     assert_eq!(json["hibernation"]["wake_error"], "login expired");
+    assert_eq!(json["hibernation"]["next_wake_at"], "1970-01-01T00:02:00Z");
     assert!(json["hibernation"].get("frozen_at").is_none());
     assert!(json["hibernation"].get("unloaded_at").is_none());
     assert!(
         text.contains("hibernating since 1970-01-01T00:10:00Z, 1 MB reclaimed"),
         "{text}"
     );
-    assert!(text.contains(", wake failed: login expired"), "{text}");
+    assert!(
+        text.contains(", wake failed: login expired, trying again in 2m"),
+        "{text}"
+    );
 }
 
 #[test]

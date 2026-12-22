@@ -1033,6 +1033,11 @@ pub(crate) fn age_short(ts: Timestamp, now: Timestamp) -> String {
     rimz::theme::fmt::age_short(ts, now)
 }
 
+pub(crate) fn minutes_until(at: Option<Timestamp>, now: Timestamp) -> Option<String> {
+    let secs = at?.duration_since(now).as_secs_f64();
+    (secs > 0.0).then(|| format!("{}m", (secs / 60.0).ceil()))
+}
+
 /// A burst inside one second has no span worth naming; reporting it as
 /// "over 0s" reads as a broken clock rather than a tight cluster.
 pub(super) fn folded_span(earliest: Timestamp, latest: Timestamp) -> Option<String> {
