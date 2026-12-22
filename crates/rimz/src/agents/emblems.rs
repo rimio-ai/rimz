@@ -43,7 +43,7 @@ pub struct EmblemTint {
 
 /// Resolved provider emblem art and its catalog-defined tint runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Emblem {
+pub(crate) struct Emblem {
     pub lines: Vec<String>,
     pub tints: Vec<EmblemTint>,
 }
@@ -154,8 +154,10 @@ fn parse_emblem(kind: &str, value: &toml::Value) -> Emblem {
             let rgb = color
                 .get("rgb")
                 .and_then(toml::Value::as_str)
-                .map(parse_rgb)
                 .expect("curated emblem tint must carry string `rgb`");
+            // Embedded emblem colors are checked by the module's tests.
+            let rgb = crate::config::parse_hex(rgb)
+                .expect("curated emblem tint `rgb` must use `#rrggbb`");
             tints.push(EmblemTint {
                 row,
                 start,
@@ -175,21 +177,6 @@ fn emblem_from(art: &str) -> Vec<String> {
         .lines()
         .map(ToOwned::to_owned)
         .collect()
-}
-
-fn parse_rgb(value: &str) -> (u8, u8, u8) {
-    let hex = value
-        .strip_prefix('#')
-        .expect("curated emblem tint `rgb` must start with `#`");
-    assert!(
-        hex.len() == 6 && hex.is_ascii(),
-        "curated emblem tint `rgb` must use `#rrggbb`"
-    );
-    let component = |range| {
-        u8::from_str_radix(&hex[range], 16)
-            .expect("curated emblem tint `rgb` must use hexadecimal digits")
-    };
-    (component(0..2), component(2..4), component(4..6))
 }
 
 /// Resolve the emblem for `kind`: definition brand override, curated catalog

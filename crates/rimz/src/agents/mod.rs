@@ -138,7 +138,7 @@ use definition::{
     program_names_kind,
 };
 pub use delegated_account::expects_usage_reading;
-pub use emblems::{Emblem, EmblemTint};
+pub use emblems::EmblemTint;
 pub(crate) use emblems::{emblem_for, shipped_logo};
 pub use folder_trust::{
     FolderTrust, FolderTrustErr, FolderTrustGap, FolderTrustPreview, FolderTrustRow,
