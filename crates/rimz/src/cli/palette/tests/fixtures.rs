@@ -5508,7 +5508,7 @@ fn build_commands_act_running() -> PaletteState {
         "@witty-lens#main".to_owned(),
     ];
     state.begin_act(&args, "agents restart".to_owned());
-    state.tick_act(Duration::from_secs(3), 0, false);
+    state.tick_act(Duration::from_secs(3), 0);
     state
 }
 

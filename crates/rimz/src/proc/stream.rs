@@ -205,7 +205,8 @@ impl StreamOutput<'_> {
         self.outcome().is_none()
     }
 
-    pub fn is_canceling(&self) -> bool {
+    #[cfg(test)]
+    fn is_canceling(&self) -> bool {
         self.shared.canceling.load(Ordering::Acquire) && self.is_running()
     }
 

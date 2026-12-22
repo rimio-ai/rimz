@@ -4846,140 +4846,96 @@ impl PaletteState {
         self.reload_act_in_flight = true;
     }
 
-    pub(super) fn tick_act(&mut self, elapsed: Duration, frame: usize, canceling: bool) -> bool {
+    pub(super) fn tick_act(&mut self, elapsed: Duration, frame: usize) -> bool {
         let Some(act) = self.act_running.as_mut() else {
             return false;
         };
         let was_visible = act.is_visible();
         let prev_frame = act.frame % crate::cli::spinner::SPINNER_FRAMES.len();
         let prev_secs = (act.elapsed >= Duration::from_secs(2)).then_some(act.elapsed.as_secs());
-        let prev_canceling = act.canceling;
         act.elapsed = elapsed;
         act.frame = frame;
-        act.canceling = canceling;
         let is_visible = act.is_visible();
         if !is_visible && !was_visible {
             return false;
         }
         let next_secs = (elapsed >= Duration::from_secs(2)).then_some(elapsed.as_secs());
         was_visible != is_visible
-            || prev_canceling != canceling
             || frame % crate::cli::spinner::SPINNER_FRAMES.len() != prev_frame
             || next_secs != prev_secs
     }
 
     pub(super) fn finish_act(&mut self, outcome: ActOutcome) {
-        let finished_path = self.act_running.take().map(|running| running.command_path);
+        let (finished_path, was_canceling) = match self.act_running.take() {
+            Some(running) => (Some(running.command_path), running.canceling),
+            None => (None, false),
+        };
         let act_owner = self
             .act_running_owner
             .take()
             .unwrap_or_else(|| self.current_launch_owner());
-        if let Some(pending) = self.pending_setting_write.take() {
-            match outcome {
-                ActOutcome::Success => {
-                    self.setting_picker = None;
-                    if self.settings.is_in_memory() {
-                        let next_value = if pending.is_unset {
-                            CurrentValue::Unset
-                        } else {
-                            CurrentValue::Set(pending.display_value.clone())
-                        };
-                        self.settings
-                            .apply_in_memory(pending.setting.key, next_value);
-                    } else {
-                        self.settings.reload_from_disk();
-                    }
-                    if is_theme_key(pending.setting.key) {
-                        self.theme_reload_needed = true;
-                    }
-                    self.reload_saved_keys();
-                    let after = pending
-                        .setting
-                        .after_write(&pending.display_value, self.settings.effective_room_style());
-                    self.set_plain_notice(Notice {
-                        tone: NoticeTone::Success,
-                        text: after.sentence,
-                    });
-                    if self.room_keys_record.is_some() {
-                        let pending_reload = self.is_pending_reload();
-                        if pending_reload && after.offers_reload {
-                            self.in_session_reload_after = Some(pending.setting.key);
-                            self.select_reload_row();
-                        } else if !pending_reload {
-                            self.in_session_pending_reload = false;
-                            self.in_session_reload_after = None;
-                            let len = self.entries().len();
-                            self.selected = self.selected.min(len.saturating_sub(1));
-                            self.scroll = self.scroll.min(len.saturating_sub(1));
-                        }
-                    } else if after.offers_reload {
-                        self.in_session_pending_reload = true;
-                        self.in_session_reload_after = Some(pending.setting.key);
-                        self.select_reload_row();
-                    }
+        let is_setting_write = self.pending_setting_write.is_some();
+        if outcome == ActOutcome::Success
+            && let Some(pending) = self.pending_setting_write.take()
+        {
+            self.setting_picker = None;
+            if self.settings.is_in_memory() {
+                let next_value = if pending.is_unset {
+                    CurrentValue::Unset
+                } else {
+                    CurrentValue::Set(pending.display_value.clone())
+                };
+                self.settings
+                    .apply_in_memory(pending.setting.key, next_value);
+            } else {
+                self.settings.reload_from_disk();
+            }
+            if is_theme_key(pending.setting.key) {
+                self.theme_reload_needed = true;
+            }
+            self.reload_saved_keys();
+            let after = pending
+                .setting
+                .after_write(&pending.display_value, self.settings.effective_room_style());
+            self.set_plain_notice(Notice {
+                tone: NoticeTone::Success,
+                text: after.sentence,
+            });
+            if self.room_keys_record.is_some() {
+                let pending_reload = self.is_pending_reload();
+                if pending_reload && after.offers_reload {
+                    self.in_session_reload_after = Some(pending.setting.key);
+                    self.select_reload_row();
+                } else if !pending_reload {
+                    self.in_session_pending_reload = false;
+                    self.in_session_reload_after = None;
+                    let len = self.entries().len();
+                    self.selected = self.selected.min(len.saturating_sub(1));
+                    self.scroll = self.scroll.min(len.saturating_sub(1));
                 }
-                ActOutcome::Failed { notice } => {
-                    self.set_row_notice_for(
-                        Notice {
-                            tone: NoticeTone::Alarm,
-                            text: notice,
-                        },
-                        act_owner,
-                    );
-                    let entries = self.entries();
-                    self.clear_stale_row_notice(&entries);
-                }
-                ActOutcome::Canceled {
-                    command_path,
-                    killed,
-                } => {
-                    let verb = if killed { "killed" } else { "canceled" };
-                    self.set_row_notice_for(
-                        Notice {
-                            tone: NoticeTone::Muted,
-                            text: format!("{verb} {command_path}"),
-                        },
-                        act_owner,
-                    );
-                    let entries = self.entries();
-                    self.clear_stale_row_notice(&entries);
-                }
+            } else if after.offers_reload {
+                self.in_session_pending_reload = true;
+                self.in_session_reload_after = Some(pending.setting.key);
+                self.select_reload_row();
             }
             return;
         }
-        let finished_reload = std::mem::take(&mut self.reload_act_in_flight)
-            || finished_path.as_deref() == Some("reload");
+        self.pending_setting_write = None;
+        let finished_reload = !is_setting_write
+            && (std::mem::take(&mut self.reload_act_in_flight)
+                || finished_path.as_deref() == Some("reload"));
         let succeeded = outcome == ActOutcome::Success;
-        match outcome {
-            ActOutcome::Success => {
+        let path = finished_path.as_deref().unwrap_or_default();
+        if succeeded {
+            if was_canceling {
+                self.set_plain_notice(outcome.into_notice(path));
+            } else {
                 self.closed = true;
             }
-            ActOutcome::Failed { notice } => {
-                self.set_row_notice_for(
-                    Notice {
-                        tone: NoticeTone::Alarm,
-                        text: notice,
-                    },
-                    act_owner,
-                );
-                let entries = self.entries();
-                self.clear_stale_row_notice(&entries);
-            }
-            ActOutcome::Canceled {
-                command_path,
-                killed,
-            } => {
-                let verb = if killed { "killed" } else { "canceled" };
-                self.set_row_notice_for(
-                    Notice {
-                        tone: NoticeTone::Muted,
-                        text: format!("{verb} {command_path}"),
-                    },
-                    act_owner,
-                );
-                let entries = self.entries();
-                self.clear_stale_row_notice(&entries);
-            }
+        } else {
+            self.set_row_notice_for(outcome.into_notice(path), act_owner);
+            let entries = self.entries();
+            self.clear_stale_row_notice(&entries);
         }
         if finished_reload {
             self.finish_reload_run(succeeded);
