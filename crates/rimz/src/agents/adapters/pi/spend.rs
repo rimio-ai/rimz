@@ -27,11 +27,6 @@
 //!                           "totalTokens": 150,
 //!                           "cost": { "total": 0.042 } } } }
 //! ```
-//!
-//! Cross-file deduplication keys every usage-bearing entry with a non-empty
-//! `id` as `pi:<id_len>:<id>:<timestamp>`, so sessions produced by Pi's
-//! `SessionManager.forkFrom` or `createBranchedSession` count copied entries
-//! once across files while entries without an `id` stay unkeyed.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -41,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use crate::agents::capabilities::LaunchCapability;
 use crate::agents::pricing::{PriceBook, TokenSplit};
 use crate::agents::spending::{
-    CachedEntry, SpendCursor, SpendParse, SpendUpdate, origin_path, price_split,
+    CachedEntry, SpendCursor, SpendParse, SpendUpdate, origin_path, price_split, response_timing,
 };
 
 use crate::agents::transcript_fs::{
@@ -103,6 +98,12 @@ struct PiMessage {
     response_model: Option<String>,
     #[serde(default, deserialize_with = "deserialize_pi_content")]
     content: Vec<PiContentBlock>,
+    #[serde(
+        rename = "durationMs",
+        default,
+        deserialize_with = "deserialize_optional_u64_lossy"
+    )]
+    duration_ms: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_optional_object_lossy")]
     usage: Option<PiUsage>,
 }
@@ -240,7 +241,7 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
         let Ok(entry) = serde_json::from_str::<PiEntry>(line) else {
             continue;
         };
-        let (usage, model, blocks) = match entry.entry_type.as_deref() {
+        let (usage, model, blocks, duration_ms) = match entry.entry_type.as_deref() {
             Some("message") | None => {
                 let Some(message) = entry.message.as_ref() else {
                     continue;
@@ -250,13 +251,14 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
                         message.usage.as_ref(),
                         message.response_model.as_ref().or(message.model.as_ref()),
                         Some(message.content.as_slice()),
+                        message.duration_ms,
                     ),
-                    Some("toolResult") => (message.usage.as_ref(), None, None),
+                    Some("toolResult") => (message.usage.as_ref(), None, None, None),
                     _ => continue,
                 }
             }
-            Some("compaction" | "branch_summary") => (entry.usage.as_ref(), None, None),
-            Some("usage") => (entry.usage.as_ref(), entry.model.as_ref(), None),
+            Some("compaction" | "branch_summary") => (entry.usage.as_ref(), None, None, None),
+            Some("usage") => (entry.usage.as_ref(), entry.model.as_ref(), None, None),
             _ => continue,
         };
         let Some(usage) = usage else { continue };
@@ -306,8 +308,10 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
         if token_total == 0 && cost <= 0.0 {
             continue;
         }
+        let timing = duration_ms.and_then(|ms| response_timing(usage.output.unwrap_or(0), ms));
         let mut cached = CachedEntry {
             model: model.map(|model| model.as_str().into()),
+            timing,
             dedup_key: pi_entry_dedup_key(entry.id.as_deref(), ts),
             ..CachedEntry::new(ts_secs, cost, &split)
         };
@@ -687,5 +691,72 @@ mod tests {
             keyless_dedup.insert(entry);
         }
         assert_eq!(keyless_dedup.into_counted().len(), 4);
+    }
+
+    #[test]
+    fn pi_1_9_1_assistant_duration_ms_produces_response_timing() {
+        use crate::agents::spending::{ResponseTiming, SpendWindow};
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("timed.jsonl");
+        let mut f = std::fs::File::create(&path).unwrap();
+        for line in [
+            r#"{"type":"message","id":"m1","timestamp":"2026-06-02T10:00:00.000Z","message":{"role":"assistant","model":"gpt-5","durationMs":5000,"usage":{"input":100,"output":250,"cost":{"total":0.10}}}}"#,
+            r#"{"type":"message","id":"m2","timestamp":"2026-06-02T10:01:00.000Z","message":{"role":"assistant","model":"gpt-5","durationMs":"2000","usage":{"input":100,"output":100,"cost":{"total":0.05}}}}"#,
+            r#"{"type":"message","id":"m3","timestamp":"2026-06-02T10:02:00.000Z","message":{"role":"assistant","model":"gpt-5","durationMs":201,"usage":{"input":10,"output":100,"cost":{"total":0.01}}}}"#,
+            r#"{"type":"message","id":"m4","timestamp":"2026-06-02T10:03:00.000Z","message":{"role":"assistant","model":"gpt-5","durationMs":300000,"usage":{"input":10,"output":100,"cost":{"total":0.01}}}}"#,
+            r#"{"type":"message","id":"m5","timestamp":"2026-06-02T10:04:00.000Z","message":{"role":"assistant","model":"gpt-5","durationMs":5000,"usage":{"input":10,"output":99,"cost":{"total":0.01}}}}"#,
+            r#"{"type":"message","id":"m6","timestamp":"2026-06-02T10:05:00.000Z","message":{"role":"assistant","model":"gpt-5","durationMs":200,"usage":{"input":10,"output":200,"cost":{"total":0.01}}}}"#,
+            r#"{"type":"message","id":"m7","timestamp":"2026-06-02T10:06:00.000Z","message":{"role":"assistant","model":"gpt-5","durationMs":300001,"usage":{"input":10,"output":200,"cost":{"total":0.01}}}}"#,
+            r#"{"type":"message","id":"m8","timestamp":"2026-06-02T10:07:00.000Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":10,"output":200,"cost":{"total":0.01}}}}"#,
+            r#"{"type":"message","id":"m9","timestamp":"2026-06-02T10:08:00.000Z","message":{"role":"assistant","model":"gpt-5","durationMs":-500,"usage":{"input":10,"output":200,"cost":{"total":0.01}}}}"#,
+            r#"{"type":"message","id":"m10","timestamp":"2026-06-02T10:09:00.000Z","message":{"role":"assistant","model":"gpt-5","durationMs":"bad","usage":{"input":10,"output":200,"cost":{"total":0.01}}}}"#,
+            r#"{"type":"message","id":"m11","timestamp":"2026-06-02T10:10:00.000Z","message":{"role":"assistant","model":"pi-priced-model","durationMs":5000,"usage":{"totalTokens":500}}}"#,
+            r#"{"type":"message","id":"m12","timestamp":"2026-06-02T10:11:00.000Z","message":{"role":"toolResult","durationMs":5000,"usage":{"output":250,"cost":{"total":0.05}}}}"#,
+        ] {
+            writeln!(f, "{line}").unwrap();
+        }
+
+        let entries = parse(&path, None, &prices()).entries;
+        assert_eq!(entries.len(), 12);
+        assert_eq!(
+            entries[0].timing,
+            Some(ResponseTiming {
+                ms: 5_000,
+                output: 250,
+            })
+        );
+        assert_eq!(
+            entries[1].timing,
+            Some(ResponseTiming {
+                ms: 2_000,
+                output: 100,
+            })
+        );
+        assert_eq!(
+            entries[2].timing,
+            Some(ResponseTiming {
+                ms: 201,
+                output: 100,
+            })
+        );
+        assert_eq!(
+            entries[3].timing,
+            Some(ResponseTiming {
+                ms: 300_000,
+                output: 100,
+            })
+        );
+        for (index, entry) in entries[4..].iter().enumerate() {
+            assert_eq!(entry.timing, None, "entry index {}", index + 4);
+        }
+        assert_eq!(entries[10].output, 500);
+
+        let mut window = SpendWindow::default();
+        for timing in entries[0..2].iter().filter_map(|entry| entry.timing) {
+            window.timed_ms += timing.ms;
+            window.timed_output += timing.output;
+        }
+        assert_eq!(window.tokens_per_sec(), Some(50));
     }
 }

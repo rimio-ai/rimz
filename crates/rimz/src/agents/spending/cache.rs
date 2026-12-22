@@ -92,7 +92,9 @@ use super::aggregate::{
 /// v33 moves Grok spend onto 2.0.x `agent-host/sessions/*/usage.json` with session-free
 /// fork dedup keys and full cached-token subtraction, so finalized Grok sessions reparse once.
 /// v34 counts OpenCode `session_part` tool names, so cached OpenCode databases re-parse once.
-pub(crate) const SPENDING_CACHE_VERSION: u32 = 34;
+/// v35 keys Pi forked/branched entries across files and times Pi assistant `durationMs`
+/// responses, so finalized Pi sessions re-parse once.
+pub(crate) const SPENDING_CACHE_VERSION: u32 = 35;
 
 /// Output tokens and elapsed milliseconds for timed responses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
