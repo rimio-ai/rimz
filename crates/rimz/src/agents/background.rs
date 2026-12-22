@@ -1,17 +1,6 @@
-//! Provider-neutral background shells and scripts: a command or code-mode
-//! script an agent launched to keep running past the call that started it.
-//!
-//! An adapter reports what one hook proves as a [`BackgroundShellReport`] or
-//! [`BackgroundScriptReport`] on its lifecycle observation; the rollup folds
-//! reports into the session's durable lists with [`BackgroundShellReport::apply`]
-//! and [`BackgroundScriptReport::apply`]. A script counts as background work
-//! once it has run [`BACKGROUND_SCRIPT_SHOWN_AFTER`] since RimZ first saw it.
-//! Nothing here knows a provider.
-
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
-/// One background shell a session is running.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackgroundShell {
     pub id: String,
@@ -19,26 +8,18 @@ pub struct BackgroundShell {
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// When the provider's own record says the shell started, where the adapter reads one,
-    /// and otherwise when RimZ first saw it.
     pub started_at: Timestamp,
 }
 
-/// What one hook proves about a session's background shells.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum BackgroundShellReport {
-    /// A shell launched; the list gains it.
     Started { shell: BackgroundShell },
-    /// The authoritative list of shells still running; it replaces the list.
     Snapshot { shells: Vec<BackgroundShell> },
-    /// These shells stopped running; the list drops them.
     Finished { ids: Vec<String> },
 }
 
 impl BackgroundShellReport {
-    /// Fold this report onto `shells`. A shell already listed keeps its first
-    /// `started_at`, so a later report never resets its elapsed time.
     pub(crate) fn apply(&self, shells: &mut Vec<BackgroundShell>) {
         match self {
             Self::Started { shell } => {
@@ -67,41 +48,27 @@ impl BackgroundShellReport {
     }
 }
 
-/// How long a script runs, from first sighting, before it shows as background
-/// work: the age at which a code-mode harness lets later scripts run beside one
-/// that has not settled. A script that settles sooner never shows.
 pub const BACKGROUND_SCRIPT_SHOWN_AFTER: SignedDuration = SignedDuration::from_secs(30);
 
-/// One script a session is running.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackgroundScript {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// When RimZ first saw the script, not when the provider started it.
     pub started_at: Timestamp,
-    /// The native key of an ask a call inside a script raised while this one was
-    /// listed. The script waits on that ask while it stays open, so it is not
-    /// running work then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_by: Option<String>,
 }
 
-/// What one hook proves about a session's background scripts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum BackgroundScriptReport {
-    /// A script started; the list gains it.
     Started { script: BackgroundScript },
-    /// This script's result reached the agent; the list drops it.
     Finished { id: String },
-    /// The session runs no script; the list empties.
     NoneRunning,
 }
 
 impl BackgroundScriptReport {
-    /// Fold this report onto `scripts`. A script already listed keeps its
-    /// first sighting, so a repeated start never resets its age.
     pub(crate) fn apply(&self, scripts: &mut Vec<BackgroundScript>) {
         match self {
             Self::Started { script } => {
