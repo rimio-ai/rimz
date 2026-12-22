@@ -1,0 +1,55 @@
+{
+  "adapter": "pi",
+  "version": "1.9.1",
+  "scenario": "outside_rimz_spend",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#session-jsonl); verified at earendil-works/pi@v1.9.1 (commit 85d8aa1104042064da11f68c1f77cbd931dbb769): packages/ai/src/types.ts::{AssistantMessage, Usage}, packages/ai/src/models.ts::calculateCost, and packages/coding-agent/src/core/session-manager.ts::{SessionHeader, SessionMessageEntry, getDefaultSessionDirPath}; a standalone Pi session in /workspace/other without the RimZ extension emits no hooks and persists its session header and assistant usage row under sessions/.",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "773e119befd232ce",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/--workspace-other--/2026-12-12T00-00-00-000Z_00000000-0000-4000-8000-000000000411.jsonl",
+        "rows": [
+          {
+            "type": "message",
+            "timestamp": "2026-12-12T00:00:02.000Z",
+            "message": {
+              "role": "assistant",
+              "provider": "anthropic",
+              "model": "claude-sonnet-4-6",
+              "content": [
+                {
+                  "type": "text"
+                }
+              ],
+              "usage": {
+                "input": 20000,
+                "output": 1000
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "card_present": false,
+      "agent_row_count": 0,
+      "history_outside_rimz": true,
+      "history_stats": {
+        "sessions": 1,
+        "input": 20000,
+        "output": 1000,
+        "cache_write": 0,
+        "cache_read": 0,
+        "cache_hit_pct": 0,
+        "usd_micros": 75000
+      }
+    }
+  ]
+}

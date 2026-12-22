@@ -1,0 +1,408 @@
+{
+  "adapter": "pi",
+  "version": "1.9.1",
+  "scenario": "same_pane_fork",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#extensions, #extension-events, #events-the-adapter-wires, #session-jsonl); verified at earendil-works/pi@v1.9.1 (commit 85d8aa1104042064da11f68c1f77cbd931dbb769): packages/coding-agent/src/core/agent-session-runtime.ts::AgentSessionRuntime::fork (teardownCurrent with reason=fork then createRuntime with session_start reason=fork), packages/coding-agent/src/core/session-manager.ts::{SessionHeader, SessionMessageEntry, SessionManager::createBranchedSession, getDefaultSessionDirPath} (writes parentSession header and copies branch entries keeping id and timestamp), packages/ai/src/types.ts::{AssistantMessage, Usage}, packages/ai/src/models.ts::calculateCost, and crates/rimz/src/agents/adapters/pi/extension.ts (envelope, refreshSessionCosts, session_start, before_agent_start, turn_end, agent_end, agent_settled, session_shutdown handlers).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "789f5921c35c6d7c",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000401",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "before_agent_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "before_agent_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "prompt": "Summarize the module layout.",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000401",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2500,
+      "channel": {
+        "type": "hook",
+        "event": "turn_end",
+        "payload": {
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "turn_end",
+          "input_tokens": 10000,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 500,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000401",
+          "total_cost_usd": 0.0375,
+          "total_tokens": 10500
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2550,
+      "channel": {
+        "type": "hook",
+        "event": "agent_end",
+        "payload": {
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "agent_end",
+          "input_tokens": 10000,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 500,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000401",
+          "stop_reason": "stop",
+          "total_cost_usd": 0.0375,
+          "total_tokens": 10500
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2600,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/--workspace-sample--/2026-12-12T00-00-00-000Z_00000000-0000-4000-8000-000000000401.jsonl",
+        "rows": [
+          {
+            "type": "session",
+            "timestamp": "2026-12-12T00:00:00.000Z",
+            "cwd": "/workspace/sample"
+          },
+          {
+            "type": "message",
+            "id": "ff000001",
+            "timestamp": "2026-12-12T00:00:02.500Z",
+            "message": {
+              "role": "assistant",
+              "provider": "anthropic",
+              "model": "claude-sonnet-4-6",
+              "content": [
+                {
+                  "type": "text"
+                }
+              ],
+              "usage": {
+                "input": 10000,
+                "output": 500
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2600,
+      "channel": {
+        "type": "hook",
+        "event": "agent_settled",
+        "payload": {
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "agent_settled",
+          "input_tokens": 10000,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 500,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000401",
+          "stop_reason": "stop",
+          "total_cost_usd": 0.0375,
+          "total_tokens": 10500
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "row_id": "00000000-0000-4000-8000-000000000401",
+      "agent_row_count": 1
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/--workspace-sample--/2026-12-12T00-00-04-000Z_00000000-0000-4000-8000-000000000402.jsonl",
+        "rows": [
+          {
+            "type": "session",
+            "timestamp": "2026-12-12T00:00:04.000Z",
+            "cwd": "/workspace/sample"
+          },
+          {
+            "type": "message",
+            "id": "ff000001",
+            "timestamp": "2026-12-12T00:00:02.500Z",
+            "message": {
+              "role": "assistant",
+              "provider": "anthropic",
+              "model": "claude-sonnet-4-6",
+              "content": [
+                {
+                  "type": "text"
+                }
+              ],
+              "usage": {
+                "input": 10000,
+                "output": 500
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4050,
+      "channel": {
+        "type": "hook",
+        "event": "session_shutdown",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_shutdown",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000401",
+          "total_tokens": 10500
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4100,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "input_tokens": 10000,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 500,
+          "provider": "anthropic",
+          "reason": "fork",
+          "session_id": "00000000-0000-4000-8000-000000000402",
+          "total_cost_usd": 0.0375,
+          "total_tokens": 10500
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "idle",
+      "row_id": "00000000-0000-4000-8000-000000000402",
+      "agent_row_count": 1
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5000,
+      "channel": {
+        "type": "hook",
+        "event": "before_agent_start",
+        "payload": {
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "before_agent_start",
+          "input_tokens": 10000,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 500,
+          "prompt": "List the public symbols.",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000402",
+          "total_cost_usd": 0.0375,
+          "total_tokens": 10500
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6500,
+      "channel": {
+        "type": "hook",
+        "event": "turn_end",
+        "payload": {
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "turn_end",
+          "input_tokens": 12000,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 600,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000402",
+          "total_cost_usd": 0.0825,
+          "total_tokens": 12600
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6550,
+      "channel": {
+        "type": "hook",
+        "event": "agent_end",
+        "payload": {
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "agent_end",
+          "input_tokens": 12000,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 600,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000402",
+          "stop_reason": "stop",
+          "total_cost_usd": 0.0825,
+          "total_tokens": 12600
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6600,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/--workspace-sample--/2026-12-12T00-00-04-000Z_00000000-0000-4000-8000-000000000402.jsonl",
+        "rows": [
+          {
+            "type": "message",
+            "timestamp": "2026-12-12T00:00:06.500Z",
+            "message": {
+              "role": "assistant",
+              "provider": "anthropic",
+              "model": "claude-sonnet-4-6",
+              "content": [
+                {
+                  "type": "text"
+                }
+              ],
+              "usage": {
+                "input": 12000,
+                "output": 600
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6600,
+      "channel": {
+        "type": "hook",
+        "event": "agent_settled",
+        "payload": {
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "agent_settled",
+          "input_tokens": 12000,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 600,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000402",
+          "stop_reason": "stop",
+          "total_cost_usd": 0.0825,
+          "total_tokens": 12600
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "row_id": "00000000-0000-4000-8000-000000000402",
+      "history_spend_dedup": {
+        "raw_entries": 3,
+        "counted_entries": 2,
+        "raw_tokens": 33600,
+        "counted_tokens": 23100
+      },
+      "history_stats": {
+        "sessions": 2,
+        "input": 22000,
+        "output": 1100,
+        "cache_write": 0,
+        "cache_read": 0,
+        "cache_hit_pct": 0,
+        "usd_micros": 82500
+      }
+    }
+  ]
+}

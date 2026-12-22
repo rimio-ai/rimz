@@ -573,7 +573,7 @@ Mapping from each catalog observation element applicable to Pi to the upstream s
 | `state.hookless_turn_error` | [Session JSONL](#session-jsonl) | untested: not captured |
 | `state.no_request_alert` | no upstream surface ([Session JSONL](#session-jsonl)) | |
 | `state.follows_fresh_clear` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `fresh_clear` |
-| `state.follows_same_pane_fork` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
+| `state.follows_same_pane_fork` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `same_pane_fork` |
 | `state.follows_compact_rotation` | no upstream surface ([Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl)) | |
 | `state.rewind_updates_card` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `conversation_rewind` |
 | `state.model_live_switches` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [CLI and environment](#cli-and-environment) | `model_switch` |
@@ -611,15 +611,15 @@ Mapping from each catalog observation element applicable to Pi to the upstream s
 | `history.details_effort_tokens` | [Session JSONL](#session-jsonl) | `context_fill` |
 | `history.replay_finds_transcript` | [Session JSONL](#session-jsonl) | `context_fill` |
 | `history.replay_readable_messages` | [Session JSONL](#session-jsonl) | untested: reader gap (needs extension transcript_path field) |
-| `history.stats_outside_rimz` | [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `history.spend_project_origin` | [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
+| `history.stats_outside_rimz` | [Session JSONL](#session-jsonl) | `outside_rimz_spend` |
+| `history.spend_project_origin` | [Session JSONL](#session-jsonl) | `spend_project_origin` |
 | `history.historical_input_output` | [Session JSONL](#session-jsonl) | `context_fill` |
 | `history.historical_cache_reads` | [Session JSONL](#session-jsonl) | `context_fill` |
 | `history.historical_cache_writes` | [Session JSONL](#session-jsonl) | untested: reader gap (Pi spend takes provider cost.total as is) |
 | `history.model_spend_dollars` | [Session JSONL](#session-jsonl) | `context_fill` |
 | `history.fast_mode_pricing` | no upstream surface ([Session JSONL](#session-jsonl)) | |
-| `history.spend_dedup` | [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `history.subagent_historical_spend` | [nicobailon `pi-subagents`](#nicobailon-pi-subagents), [tintinweb `@tintinweb/pi-subagents`](#tintinweb-tintinwebpi-subagents), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
+| `history.spend_dedup` | [Session JSONL](#session-jsonl) | `same_pane_fork` |
+| `history.subagent_historical_spend` | [nicobailon `pi-subagents`](#nicobailon-pi-subagents), [tintinweb `@tintinweb/pi-subagents`](#tintinweb-tintinwebpi-subagents), [Session JSONL](#session-jsonl) | untested: reader gap (Pi does not link child session files into session_spend_transcripts or subagent_child_id) |
 | `history.stats_tool_counts` | [Session JSONL](#session-jsonl) | `tool_progress` |
 | `history.model_tokens_per_sec` | [Session JSONL](#session-jsonl) | `context_fill` |
 | `account.provider_login_id` | [Auth file](#auth-file) | untested: no working credential (no OAuth Pi login) |

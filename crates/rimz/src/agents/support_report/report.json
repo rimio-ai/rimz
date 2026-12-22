@@ -5259,7 +5259,7 @@
       ],
       "progress": {
         "state": {
-          "supplied": 24,
+          "supplied": 25,
           "applicable": 43
         },
         "live_figures": {
@@ -5267,7 +5267,7 @@
           "applicable": 15
         },
         "history": {
-          "supplied": 7,
+          "supplied": 10,
           "applicable": 14
         },
         "account": {
@@ -5542,6 +5542,11 @@
               "unmet": []
             },
             {
+              "scenario": "outside_rimz_spend",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "overload_pause",
               "provenance": "source-derived",
               "unmet": []
@@ -5567,6 +5572,11 @@
               "unmet": []
             },
             {
+              "scenario": "same_pane_fork",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "session_startup",
               "provenance": "captured",
               "unmet": []
@@ -5579,6 +5589,11 @@
             {
               "scenario": "signed_out",
               "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "spend_project_origin",
+              "provenance": "source-derived",
               "unmet": []
             },
             {
@@ -5721,7 +5736,9 @@
               "provenance": "captured"
             },
             "state.follows_same_pane_fork": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "same_pane_fork",
+              "provenance": "source-derived"
             },
             "state.follows_compact_rotation": {
               "state": "untested"
@@ -5876,10 +5893,14 @@
               "state": "untested"
             },
             "history.stats_outside_rimz": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "outside_rimz_spend",
+              "provenance": "source-derived"
             },
             "history.spend_project_origin": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "spend_project_origin",
+              "provenance": "source-derived"
             },
             "history.historical_input_output": {
               "state": "observed",
@@ -5903,7 +5924,9 @@
               "state": "untested"
             },
             "history.spend_dedup": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "same_pane_fork",
+              "provenance": "source-derived"
             },
             "history.subagent_historical_spend": {
               "state": "untested"
