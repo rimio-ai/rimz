@@ -301,6 +301,9 @@ fn build_probe_template(witnesses: &[CheckWitness]) -> Checkpoint {
                     effort_subagent_usd_micros: 0,
                 });
             }
+            CheckWitness::PlanBody => {
+                cp.plan_body = Some(crate::agents::samples::CheckpointPlanBody::Absent);
+            }
             _ => {}
         }
     }
@@ -1598,6 +1601,40 @@ mod tests {
         );
         let loaded = corpus_from(&out).unwrap();
         assert_eq!(loaded.len(), 1);
+    }
+
+    #[test]
+    fn a_captured_plan_approval_synthesizes_its_plan_body_checkpoint() {
+        let path = crate::agents::samples::corpus_dir().join("claude/2.1.345/plan_approval.json");
+        let mut sample = crate::agents::samples::load_sample(&path).unwrap();
+        let plan_bodies = |sample: &Sample| {
+            sample
+                .steps
+                .iter()
+                .filter_map(|step| match step {
+                    Step::Checkpoint(checkpoint) => checkpoint.plan_body.clone(),
+                    Step::Input(_) => None,
+                })
+                .filter(|body| {
+                    matches!(
+                        body,
+                        crate::agents::samples::CheckpointPlanBody::Present { .. }
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let recorded = plan_bodies(&sample);
+        assert!(!recorded.is_empty(), "the corpus sample records a plan");
+        sample
+            .steps
+            .retain(|step| !matches!(step, Step::Checkpoint(_)));
+        synthesize_checkpoints(&mut sample).unwrap();
+        let synthesized = plan_bodies(&sample);
+        assert!(!synthesized.is_empty(), "a capture pins the plan it saw");
+        assert!(
+            synthesized.iter().all(|body| recorded.contains(body)),
+            "{synthesized:?}"
+        );
     }
 
     #[test]
