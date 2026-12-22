@@ -1362,6 +1362,10 @@ fn an_antigravity_account_shares_history_by_default_and_isolates_standalone() {
                 login.home().unwrap().display().to_string(),
             )])
         );
+        assert_eq!(
+            login.home.as_ref().map(|home| home.env_key),
+            Some("RIMZ_ANTIGRAVITY_LOGIN_HOME")
+        );
         assert!(
             !login.env(&ambient).contains_key("RIMZ_ANTIGRAVITY_HOME"),
             "{:?}",
