@@ -429,16 +429,30 @@ impl AgentContext {
     pub(in crate::agents) fn post_compaction_estimate_reading(
         &self,
     ) -> Option<reading::ContextReading> {
-        self.tokens
+        self.post_compaction_estimate
             .as_ref()
-            .and_then(AgentTokenUsage::reading)
+            .and_then(|usage| usage.decode_reading(self.observed_at).reading)
             .filter(|reading| reading.is_estimate())
-            .or_else(|| {
-                self.post_compaction_estimate
-                    .as_ref()
-                    .and_then(|usage| usage.decode_reading(self.observed_at).reading)
-                    .filter(|reading| reading.is_estimate())
+    }
+
+    pub(super) fn retire_readings(
+        &mut self,
+        retired: reading::RetiredReadings,
+        compacted_unmeasured: bool,
+        compacted_at: Option<Timestamp>,
+    ) {
+        if let Some(tokens) = self.tokens.as_mut() {
+            tokens.retire_for_display(self.observed_at, retired, compacted_unmeasured);
+        }
+        if self
+            .post_compaction_estimate_reading()
+            .is_some_and(|reading| {
+                compacted_at.is_some_and(|at| reading.observed_at() < at)
+                    && retired.filter_reading(reading).is_none()
             })
+        {
+            self.post_compaction_estimate = None;
+        }
     }
 
     pub(crate) fn set_reading_observed_at(&mut self, observed_at: Timestamp) {

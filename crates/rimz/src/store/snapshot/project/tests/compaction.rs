@@ -1,6 +1,6 @@
 use super::*;
 use crate::agents::context::reading::{
-    CallSplit, ContextFill, ContextReading, RetiredReading, RetiredReadings,
+    CallSplit, ContextFill, ContextReading, Occupancy, RetiredReading, RetiredReadings,
 };
 
 fn lifecycle(source: &str, event_name: &str, signal: serde_json::Value) -> EventEnvelope {
@@ -998,6 +998,41 @@ fn card_after_a_completed_compaction_reads_only_the_fresh_sidecar() {
         }),
         "the fresh sidecar's call is the composition"
     );
+}
+
+#[test]
+fn a_second_compaction_withholds_only_the_first_ones_stale_sidecar_estimate() {
+    let boundary = || serde_json::json!({ "total_tokens": 25_000, "context_window": 200_000 });
+    let mut agent = reduce_agent_states(&[
+        lifecycle_reading("SessionStart", signal("registered"), boundary()),
+        lifecycle_reading("PreCompact", signal("compacting"), boundary()),
+        lifecycle_reading("PostCompact", compaction_ended(Some(false)), boundary()),
+    ])
+    .remove(0);
+    assert_eq!(agent.retired_context_tokens, Some(25_000));
+    let compacted_at = agent.compacted_at.expect("a completed compaction");
+    let before = compacted_at - jiff::SignedDuration::from_secs(1);
+
+    for (estimate, observed_at, shown) in [
+        (25_000, before, None),
+        (25_000, compacted_at, Some(25_000)),
+        (14_786, before, Some(14_786)),
+    ] {
+        let mut context = crate::agents::AgentContext::new("claude", epoch());
+        context.tokens =
+            Some(crate::agents::AgentTokenUsage::default().with_context_window(Some(200_000)));
+        context.post_compaction_estimate = Some(crate::agents::AgentTokenUsage::from_reading(
+            ContextReading::post_compaction_estimate(Occupancy::tokens(estimate), observed_at),
+        ));
+        agent.context = Some(context.clone());
+        let row = row_from_agent(&agent, epoch());
+        assert_eq!(row.context_fill().and_then(ContextFill::tokens), shown);
+
+        agent.attach_context(Some(context));
+        assert_eq!(agent.context_fill().and_then(ContextFill::tokens), shown);
+        let row = row_from_agent(&agent, epoch());
+        assert_eq!(row.context_fill().and_then(ContextFill::tokens), shown);
+    }
 }
 
 /// What Claude reports once the boundary record is on disk: a bare total.

@@ -4033,14 +4033,10 @@ impl AgentState {
         self.context = context;
         let retired = self.effective_retired_reading();
         let compacted_unmeasured = self.compacted_unmeasured;
-        let Some(context) = self.context.as_mut() else {
-            return;
-        };
-        let observed_at = context.observed_at;
-        let Some(tokens) = context.tokens.as_mut() else {
-            return;
-        };
-        tokens.retire_for_display(observed_at, retired, compacted_unmeasured);
+        let compacted_at = self.compacted_at;
+        if let Some(context) = self.context.as_mut() {
+            context.retire_readings(retired, compacted_unmeasured, compacted_at);
+        }
     }
 
     pub(crate) fn joined_context_reading(&self) -> Option<JoinedContextReading> {
@@ -4098,12 +4094,9 @@ impl AgentState {
         }
         let mut context = self.context.clone();
         if !retired.is_empty()
-            && let Some(ctx) = context.as_mut()
+            && let Some(context) = context.as_mut()
         {
-            let observed_at = ctx.observed_at;
-            if let Some(tokens) = ctx.tokens.as_mut() {
-                tokens.retire_for_display(observed_at, retired, self.compacted_unmeasured);
-            }
+            context.retire_readings(retired, self.compacted_unmeasured, self.compacted_at);
         }
         (context, usage)
     }

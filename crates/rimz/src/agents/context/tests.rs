@@ -2547,6 +2547,30 @@ fn all_zero_split_with_positive_total_is_measured_outside_compaction_on_both_rai
 }
 
 #[test]
+fn a_retired_estimate_in_the_sidecar_tokens_stays_out_of_the_join() {
+    use reading::{
+        ContextReading, Occupancy, RetiredReading, RetiredReadings, join_context_readings,
+    };
+
+    let t = Timestamp::UNIX_EPOCH;
+    let mut context = AgentContext::new("codex", t);
+    context.tokens = Some(AgentTokenUsage::from_reading(
+        ContextReading::post_compaction_estimate(Occupancy::tokens(25_000), t),
+    ));
+    let joined = |retired| {
+        let retired = RetiredReading::from_occupancy_tokens(retired).unwrap();
+        join_context_readings(
+            Some(&context),
+            &crate::agents::AgentUsageSummary::default(),
+            RetiredReadings::from_one(retired),
+            true,
+        )
+        .and_then(|joined| joined.occupancy_tokens())
+    };
+    assert_eq!([25_000, 90_000].map(joined), [None, Some(25_000)]);
+}
+
+#[test]
 fn explicit_clear_advances_fence_and_rejects_stale_across_sidecar_ingress() {
     use reading::{CallSplit, ContextReading};
     use record::AgentContextRecord;
