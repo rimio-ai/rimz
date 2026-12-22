@@ -53,8 +53,6 @@ pub(crate) enum ToolNotice {
 pub(crate) enum ToolErr {
     #[error("invalid tool entry `{entry}`: expected a tool name")]
     Invalid { entry: String },
-    #[error("tools are required for this agent kind")]
-    Missing,
     #[error("unknown subagent type `{name}`; known types: {known}")]
     UnknownAgent { name: String, known: String },
     #[error("`{entry}` in `tools:` {reason}")]
@@ -348,20 +346,6 @@ pub(crate) fn keeps_model(kind: &str, model: &str) -> bool {
             .foreign_prefixes
             .iter()
             .any(|(prefix, _)| model.starts_with(prefix))
-}
-
-pub(crate) fn render_tool_args(
-    kind: &str,
-    tools: Option<&ToolSet>,
-) -> Result<Vec<String>, ToolErr> {
-    match (definitions(kind).tools, tools) {
-        (DefinitionTools::Required(render), tools) => render(tools.ok_or(ToolErr::Missing)?, &[]),
-        (DefinitionTools::Optional(render), Some(tools)) => Ok(render(tools, &[]).0),
-        (DefinitionTools::RequiredFile(_), tools) => {
-            tools.map(|_| Vec::new()).ok_or(ToolErr::Missing)
-        }
-        _ => Ok(Vec::new()),
-    }
 }
 
 /// A launch's tool argv, with the kind's code-mode tools or argv when `code_mode` is on, and

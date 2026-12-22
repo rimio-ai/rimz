@@ -1501,8 +1501,8 @@ fn finish_profile(
             None => None,
         },
     };
-    if has_kind && (tools.is_some() || !(profile.kind_base || on_built_in_base)) {
-        agents::render_tool_args(kind, tools.as_ref())
+    if has_kind && let Some(tools) = tools.as_ref() {
+        agents::render_launch_tool_args(kind, Some(tools), None)
             .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
     }
     if fm.idle_compact.is_some() && namespace == "subagents" {
