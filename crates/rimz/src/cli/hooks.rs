@@ -17,7 +17,7 @@ use tracing::{debug, warn};
 use super::{GlobalFlags, open_existing_store};
 use rimz::Store;
 use rimz::agents::{
-    AgentDefinition, AgentHookClass, HookIngressAcceptance, HookIngressDecision, HookOutput,
+    AgentDefinition, AgentHookClass, HookIngressDecision, HookIngressOwner, HookOutput,
     definition_by_kind,
 };
 use rimz::disk::lock::SharedAppendLock;
@@ -224,12 +224,11 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
         }
         Err(err) => return Err(err.into()),
     };
-    let acceptance = match ingress {
-        Some(HookIngressDecision::Accept(acceptance)) => acceptance,
+    let mut ingress_owner = match ingress {
+        Some(HookIngressDecision::Accept(owner)) => owner,
         Some(HookIngressDecision::Ignore(_)) => return Ok(()),
-        None => HookIngressAcceptance::agent(raw_agent_pid),
+        None => HookIngressOwner::agent(raw_agent_pid),
     };
-    let mut ingress_owner = acceptance.owner;
     let scan = |cwd: &Path| sibling_agent_pins(&source, cwd);
     // A daemon's environment is unattributable: it can carry a valid workspace
     // pin for the unrelated room that launched the shared daemon. Daemon-owned

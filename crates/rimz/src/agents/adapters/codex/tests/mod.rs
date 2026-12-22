@@ -8,9 +8,7 @@ use super::*;
 use crate::agents::PermissionMode;
 use crate::agents::capabilities::LaunchArgsRequest;
 use crate::agents::testkit::{EMPTY_ENV, hook_output};
-use crate::agents::{
-    HookIngressAcceptance, HookIngressDecision, HookIngressIgnoreReason, HookIngressOwner,
-};
+use crate::agents::{HookIngressDecision, HookIngressIgnoreReason, HookIngressOwner};
 use std::io::Write;
 use std::path::Path;
 
@@ -168,16 +166,14 @@ fn hook_ingress_ignores_internal_servers_and_normalizes_daemon_owners() {
     );
     assert_eq!(
         hook_ingress_decision(Some(42), false, true),
-        HookIngressDecision::Accept(HookIngressAcceptance {
-            owner: HookIngressOwner {
-                pid: Some(42),
-                kind: crate::pane::RuntimeOwnerKind::Daemon,
-            },
+        HookIngressDecision::Accept(HookIngressOwner {
+            pid: Some(42),
+            kind: crate::pane::RuntimeOwnerKind::Daemon,
         })
     );
     assert_eq!(
         hook_ingress_decision(Some(42), false, false),
-        HookIngressDecision::Accept(HookIngressAcceptance::agent(Some(42)))
+        HookIngressDecision::Accept(HookIngressOwner::agent(Some(42)))
     );
 }
 

@@ -21,8 +21,8 @@ use crate::agents::definition::{
 use crate::agents::hook_types::{HookEventSpec, decode_catalog_hook};
 use crate::agents::payload::decode_or_default;
 use crate::agents::{
-    AgentLifecycleObservation, AgentSpec, AskKind, HookIngressAcceptance, HookIngressDecision,
-    HookIngressIgnoreReason, HookOutput, HookRouting, LifecycleSignal, Result, SanitizedPrompt,
+    AgentLifecycleObservation, AgentSpec, AskKind, HookIngressDecision, HookIngressIgnoreReason,
+    HookIngressOwner, HookOutput, HookRouting, LifecycleSignal, Result, SanitizedPrompt,
 };
 use crate::ids::AgentSessionId;
 
@@ -367,7 +367,7 @@ impl HookCapability for MuseAdapter {
         {
             return HookIngressDecision::Ignore(HookIngressIgnoreReason::MuseChildThread);
         }
-        HookIngressDecision::Accept(HookIngressAcceptance::agent(pid))
+        HookIngressDecision::Accept(HookIngressOwner::agent(pid))
     }
 
     fn decode_hook(

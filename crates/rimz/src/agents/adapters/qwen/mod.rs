@@ -635,7 +635,7 @@ impl crate::agents::capabilities::HookCapability for QwenAdapter {
     }
 
     fn hook_ingress(&self, pid: Option<u32>) -> super::HookIngressDecision {
-        super::HookIngressDecision::Accept(super::HookIngressAcceptance::agent(
+        super::HookIngressDecision::Accept(super::HookIngressOwner::agent(
             pid.and_then(process::hook_owner_pid),
         ))
     }
