@@ -4893,6 +4893,7 @@ fn fill_prompt_unqueued_failure_exits_one_and_wake_failure_warns_and_exits_zero(
             since: jiff::Timestamp::now(),
             reclaimed_bytes: 0,
             wake_error: None,
+            wake_retry: None,
             stage: rimz::store::hibernate::Stage::Hibernating,
             wrapper_pid: Some(env.agent_owner_pid()),
             wrapper_start: rimz::proc::process_start_token(env.agent_owner_pid()),

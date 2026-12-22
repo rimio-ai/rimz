@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::StatePaths;
+use crate::agents::state::WakeRetry;
 use crate::disk::parse_cache::ParseCache;
 use crate::disk::{atomic, lock};
 use crate::ids::{AgentKind, AgentSessionId, PaneId};
@@ -34,6 +35,7 @@ pub struct Entry {
     pub since: Timestamp,
     pub reclaimed_bytes: u64,
     pub wake_error: Option<String>,
+    pub wake_retry: Option<WakeRetry>,
     pub stage: Stage,
     pub wrapper_pid: Option<u32>,
     pub wrapper_start: Option<String>,
@@ -58,6 +60,8 @@ struct WireCurrentEntry {
     reclaimed_bytes: u64,
     #[serde(default)]
     wake_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wake_retry: Option<WakeRetry>,
     stage: Stage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unloaded_at: Option<Timestamp>,
@@ -79,6 +83,7 @@ impl From<Entry> for WireCurrentEntry {
             frozen_at: entry.since,
             reclaimed_bytes: entry.reclaimed_bytes,
             wake_error: entry.wake_error,
+            wake_retry: entry.wake_retry,
             stage: entry.stage,
             unloaded_at,
             wrapper_pid: entry.wrapper_pid,
@@ -96,6 +101,7 @@ impl From<WireCurrentEntry> for Entry {
             since: wire.unloaded_at.unwrap_or(wire.frozen_at),
             reclaimed_bytes: wire.reclaimed_bytes,
             wake_error: wire.wake_error,
+            wake_retry: wire.wake_retry,
             stage: wire.stage,
             wrapper_pid: wire.wrapper_pid,
             wrapper_start: wire.wrapper_start,
@@ -377,6 +383,7 @@ mod tests {
             pane_id: "tmux:%3".parse().unwrap(),
             since: Timestamp::UNIX_EPOCH,
             wake_error: None,
+            wake_retry: None,
             reclaimed_bytes: 200,
             stage: Stage::Hibernating,
             wrapper_pid: Some(4321),
@@ -454,6 +461,26 @@ mod tests {
         assert_eq!(read_with_legacy(&paths), None);
         std::fs::remove_file(&paths.hibernation).unwrap();
         assert_eq!(read_with_legacy(&paths), Some((Vec::new(), false)));
+    }
+
+    #[test]
+    fn a_wake_retry_is_optional_and_an_older_reader_ignores_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            StatePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
+        let mut refused = entry("a");
+        refused.wake_error = Some("auth expired".to_owned());
+        refused.wake_retry = Some(WakeRetry {
+            refusals: 2,
+            next_at: "2026-12-20T09:07:00Z".parse().unwrap(),
+        });
+        record(&paths, refused.clone()).unwrap();
+        assert_eq!(read(&paths), std::slice::from_ref(&refused));
+        let bytes = std::fs::read(&paths.hibernation).unwrap();
+        let older: Record18c9787075 = serde_json::from_slice(&bytes).unwrap();
+        std::fs::write(&paths.hibernation, serde_json::to_vec(&older).unwrap()).unwrap();
+        refused.wake_retry = None;
+        assert_eq!(read(&paths), [refused]);
     }
 
     #[test]
@@ -586,6 +613,7 @@ mod tests {
                     since: t_stop,
                     reclaimed_bytes: 0,
                     wake_error: None,
+                    wake_retry: None,
                     stage: Stage::Stopping,
                     wrapper_pid: Some(4321),
                     wrapper_start: Some("98765".to_owned()),
@@ -597,6 +625,7 @@ mod tests {
                     since: t_hib,
                     reclaimed_bytes: 4096,
                     wake_error: Some("auth expired".to_owned()),
+                    wake_retry: None,
                     stage: Stage::Hibernating,
                     wrapper_pid: Some(4322),
                     wrapper_start: Some("98766".to_owned()),
@@ -622,6 +651,7 @@ mod tests {
                 since: t_stop,
                 reclaimed_bytes: 0,
                 wake_error: None,
+                wake_retry: None,
                 stage: Stage::Stopping,
                 wrapper_pid: Some(4321),
                 wrapper_start: Some("98765".to_owned()),
@@ -637,6 +667,7 @@ mod tests {
                 since: t_hib,
                 reclaimed_bytes: 4096,
                 wake_error: Some("auth expired".to_owned()),
+                wake_retry: None,
                 stage: Stage::Hibernating,
                 wrapper_pid: Some(4322),
                 wrapper_start: Some("98766".to_owned()),

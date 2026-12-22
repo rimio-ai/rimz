@@ -288,6 +288,7 @@ fn card_hibernating_projects_only_hibernating_entries_and_round_trips() {
         since: row_time(),
         reclaimed_bytes: 0,
         wake_error: None,
+        next_wake_at: None,
     });
     let mut waking = AgentState::stub("codex", "waking", AgentStatus::Idle);
     waking.hibernation_transition = true;
@@ -296,6 +297,7 @@ fn card_hibernating_projects_only_hibernating_entries_and_round_trips() {
         since: row_time(),
         reclaimed_bytes: 18 * 1024 * 1024,
         wake_error: None,
+        next_wake_at: None,
     });
     assert!(stopping.is_hibernating());
     assert!(waking.is_hibernating());

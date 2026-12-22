@@ -1363,6 +1363,7 @@ fn reopen_child_succeeds_when_parent_is_hibernated_booked_to_stop_or_mid_turn() 
                         since: Timestamp::now(),
                         reclaimed_bytes: 0,
                         wake_error: None,
+                        wake_retry: None,
                         stage: crate::store::hibernate::Stage::Hibernating,
                         wrapper_pid: None,
                         wrapper_start: None,

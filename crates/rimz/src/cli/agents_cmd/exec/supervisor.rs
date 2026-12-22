@@ -918,6 +918,7 @@ fn run_loop(
                 since: hibernated_at,
                 reclaimed_bytes,
                 wake_error: None,
+                wake_retry: None,
                 wrapper_pid: Some(pid),
                 wrapper_start: rimz::proc::process_start_token(pid),
                 ..entry.clone()
@@ -962,6 +963,7 @@ fn run_loop(
                 close_pane_on_exit: request.close_pane_on_exit,
                 attach_on_start: false,
                 wake_error: None,
+                wake_retry: None,
                 since: Some(hibernated_at),
                 reclaimed_bytes,
             };
@@ -2031,6 +2033,7 @@ fn build_hold_log_entry(
             since: jiff::Timestamp::now(),
             reclaimed_bytes: 0,
             wake_error: None,
+            wake_retry: None,
             stage: rimz::store::hibernate::Stage::Hibernating,
             wrapper_pid: Some(std::process::id()),
             wrapper_start: None,
@@ -2060,17 +2063,6 @@ fn finish_hold_wake(
     rimz::harness::hibernate::record_hold_wake(paths, runtime, &entry, cause, input_bytes);
     if by_key {
         rimz::harness::hibernate::clear_pane_closing(paths, pane);
-    }
-    let pid = std::process::id();
-    rimz::harness::hibernate::record_wake_pending(
-        runtime,
-        pane,
-        kind,
-        agent_id,
-        Some(pid),
-        rimz::proc::process_start_token(pid),
-    );
-    if by_key {
         let _ = rimz::store::hibernate::withdraw(paths, kind, agent_id);
     }
     HoldExit::Resume
@@ -2092,7 +2084,8 @@ pub(super) fn hold_loop_with(
     signal_rx: std::os::fd::BorrowedFd<'_>,
     winch_rx: Option<std::os::fd::BorrowedFd<'_>>,
     poll_interval: Duration,
-    on_tick: &mut dyn FnMut(bool),
+    unrecorded: &mut Option<rimz::store::hibernate::Entry>,
+    on_tick: &mut dyn FnMut(bool, Option<&rimz::store::hibernate::Entry>),
 ) -> Result<HoldExit> {
     use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
     use std::os::fd::AsFd as _;
@@ -2238,14 +2231,14 @@ pub(super) fn hold_loop_with(
         }
         if !nudged && !poll_due {
             if resized {
-                on_tick(true);
+                on_tick(true, last_entry.as_ref());
             }
             continue;
         }
 
         let Some((entries, has_legacy)) = rimz::store::hibernate::read_with_legacy(paths) else {
             if !nudged {
-                on_tick(resized);
+                on_tick(resized, last_entry.as_ref());
                 continue;
             }
             return Ok(finish_hold_wake(
@@ -2265,11 +2258,22 @@ pub(super) fn hold_loop_with(
             own.filter(|entry| entry.stage() == rimz::store::hibernate::Stage::Hibernating)
         {
             last_entry = Some(entry);
-            on_tick(resized);
+            *unrecorded = None;
+            on_tick(resized, last_entry.as_ref());
             continue;
         }
         if rimz::harness::hibernate::is_pane_marked_closing(paths, pane) {
-            on_tick(resized);
+            on_tick(resized, last_entry.as_ref());
+            continue;
+        }
+        if let Some(entry) = unrecorded.as_ref() {
+            match rimz::store::hibernate::record(paths, entry.clone()) {
+                Ok(()) => *unrecorded = None,
+                Err(error) => {
+                    tracing::debug!(%error, "could not write the hibernation entry back");
+                }
+            }
+            on_tick(resized, last_entry.as_ref());
             continue;
         }
         if has_legacy {

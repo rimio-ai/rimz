@@ -391,6 +391,14 @@ pub struct Hibernation {
     pub reclaimed_bytes: u64,
     #[serde(default)]
     pub wake_error: Option<String>,
+    #[serde(default)]
+    pub next_wake_at: Option<Timestamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WakeRetry {
+    pub refusals: u32,
+    pub next_at: Timestamp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

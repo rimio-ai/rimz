@@ -296,6 +296,7 @@ fn retiring_hibernating_session_withdraws_entry_and_marks_closing() {
             pane_id: "tmux:%3".parse().unwrap(),
             since: Timestamp::UNIX_EPOCH,
             wake_error: None,
+            wake_retry: None,
             reclaimed_bytes: 100,
             stage: crate::store::hibernate::Stage::Hibernating,
             wrapper_pid: Some(std::process::id()),

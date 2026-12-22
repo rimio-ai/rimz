@@ -1634,6 +1634,7 @@ fn rebirth_holds_hibernating_agent_in_new_pane_and_wakes_on_message() {
         &rimz::ids::AgentSessionId::from(fx.session_id.as_str()),
         Some(fx.wrapper_pid),
         rimz::proc::process_start_token(fx.wrapper_pid),
+        false,
     );
 
     // Simulate a mux crash: kill the tmux server and wait for the old wrapper to exit.

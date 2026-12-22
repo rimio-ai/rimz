@@ -73,6 +73,7 @@ pub(super) struct HoldState {
     pub(super) hibernated_age: Option<String>,
     pub(super) reclaimed: Option<String>,
     pub(super) wake_error: Option<String>,
+    pub(super) next_try: Option<String>,
     pub(super) show_address: String,
 }
 
@@ -98,6 +99,8 @@ impl HoldState {
             .as_deref()
             .map(sanitize_single_line)
             .filter(|value| !value.is_empty());
+        let next_try =
+            crate::cli::render::minutes_until(request.wake_retry.map(|retry| retry.next_at), now);
         let show_address = own_pane.to_string();
         Self {
             handle,
@@ -105,6 +108,7 @@ impl HoldState {
             hibernated_age,
             reclaimed,
             wake_error,
+            next_try,
             show_address,
         }
     }
@@ -217,6 +221,7 @@ pub(super) fn layout_rest_screen(
             headline,
             details,
             reason,
+            state.next_try.as_deref(),
             &state.show_address,
             max_text_width,
         ),
@@ -641,14 +646,21 @@ fn build_error_block(
     headline: BlockLine,
     details: BlockLine,
     reason: &str,
+    next_try: Option<&str>,
     show_address: &str,
     max_text_width: usize,
 ) -> Vec<BlockLine> {
     let max_rows = usize::from(rows);
-    let retry_spans = [
-        span("Press any key", Style::Body),
-        span(" to try again.", Style::Muted),
-    ];
+    let retry_spans = match next_try {
+        Some(wait) => vec![
+            span(format!("Trying again in {wait}, or "), Style::Muted),
+            span("press any key.", Style::Body),
+        ],
+        None => vec![
+            span("Press any key", Style::Body),
+            span(" to try again.", Style::Muted),
+        ],
+    };
     let (retry, _) = wrap_styled_words(&retry_spans, max_text_width, None);
     let pointer_spans = [span(
         format!("rimz agents show {show_address} shows the whole error"),

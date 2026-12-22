@@ -468,6 +468,7 @@ fn dispatch_decision_holds_every_urgency_for_hibernating_agent() {
         since: now(),
         reclaimed_bytes: 4096,
         wake_error: None,
+        next_wake_at: None,
     });
     let pane = owner_pane("session", None);
     let mut mode = PreparedMode {

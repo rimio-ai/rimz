@@ -19,6 +19,7 @@ fn hibernating_state() -> crate::agents::state::Hibernation {
         since: fixed_now() - Duration::from_secs(7_200),
         reclaimed_bytes: 18 * 1024 * 1024,
         wake_error: None,
+        next_wake_at: None,
     }
 }
 

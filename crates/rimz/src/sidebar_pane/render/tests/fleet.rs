@@ -178,6 +178,7 @@ fn hibernating_fleet_keeps_its_real_status_bucket() {
         since: fixed_now(),
         reclaimed_bytes: 300,
         wake_error: None,
+        next_wake_at: None,
     });
     let screen = snapshot_to_screen(&snapshot_with(vec![sleeper]), 50, 20);
     assert!(screen.lines().nth(5).unwrap().contains("✓ 1"), "{screen}");

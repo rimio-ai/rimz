@@ -3923,6 +3923,7 @@ fn hibernating_entry(
         since,
         reclaimed_bytes,
         wake_error: wake_error.map(str::to_owned),
+        wake_retry: None,
         stage: crate::store::hibernate::Stage::Hibernating,
         wrapper_pid: Some(999_999_999),
         wrapper_start: Some("1".to_owned()),
@@ -3962,6 +3963,7 @@ fn rebirth_recovers_hibernating_flat_root_into_hold_and_clears_old_wake_marker()
         &AgentSessionId::from("hibernating-root"),
         Some(999_999_999),
         Some("1".to_owned()),
+        false,
     );
     let stopping_entry = crate::store::hibernate::Entry {
         kind: AgentKind::new_unchecked("claude"),
@@ -3970,6 +3972,7 @@ fn rebirth_recovers_hibernating_flat_root_into_hold_and_clears_old_wake_marker()
         since,
         reclaimed_bytes: 16_384,
         wake_error: None,
+        wake_retry: None,
         stage: crate::store::hibernate::Stage::Stopping,
         wrapper_pid: Some(999_999_998),
         wrapper_start: Some("1".to_owned()),
@@ -4113,6 +4116,7 @@ fn rebirth_recovers_hibernating_team_seat_into_hold_in_team_layout() {
         &AgentSessionId::from("code-1"),
         Some(999_999_999),
         Some("1".to_owned()),
+        false,
     );
 
     let plan = fixture.inspect_with(&team_machine(), false);

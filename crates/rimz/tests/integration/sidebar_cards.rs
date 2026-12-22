@@ -541,6 +541,7 @@ fn close_of_a_hibernating_card_closes_on_the_card_read_alone() {
             since: jiff::Timestamp::now(),
             reclaimed_bytes: 0,
             wake_error: None,
+            wake_retry: None,
             stage: rimz::store::hibernate::Stage::Hibernating,
             wrapper_pid: None,
             wrapper_start: None,

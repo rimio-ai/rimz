@@ -173,7 +173,11 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
             ) {
                 tracing::debug!(%error, "language-server lease release failed");
             }
-            hold.wake_error = Some(refusal::bounded(&format!("{err:#}")));
+            rimz::harness::hibernate::refuse_wake(
+                &mut hold,
+                refusal::bounded(&format!("{err:#}")),
+                jiff::Timestamp::now(),
+            );
             return return_to_hold(hold, globals);
         }
         // A bound replacement that fails can end an agent whose old session
@@ -3031,8 +3035,9 @@ fn rest_in_hold(
         }
         None => supervisor::ControlSocket::bind(&runtime, &own_pane)?,
     };
+    let mut unrecorded = None;
     if request.attach_on_start && !wake {
-        attach_and_record_hibernating(&paths, &runtime, &own_pane, &request)?;
+        unrecorded = attach_and_record_hibernating(&paths, &runtime, &own_pane, &request);
     }
 
     let (sig_rx, sig_tx) = UnixStream::pair().context("creating hold signal pipe")?;
@@ -3053,8 +3058,10 @@ fn rest_in_hold(
         .context("registering hold SIGWINCH handler")?;
     rimz::child_process::CleanupSignalMask::unblock()?;
     if wake {
-        let Err(error) = exec_woken_agent(&request, &runtime, &mut control_sock, globals);
-        record_failed_wake(&paths, &runtime, &own_pane, &mut request, &error);
+        let automatic = rimz::harness::hibernate::wake_is_automatic(&runtime, &own_pane);
+        let Err(error) =
+            exec_woken_agent(&request, &runtime, &mut control_sock, automatic, globals);
+        unrecorded = record_failed_wake(&paths, &runtime, &own_pane, &mut request, &error);
     }
 
     struct AltScreenGuard {
@@ -3074,6 +3081,7 @@ fn rest_in_hold(
     let mut state =
         hold_screen::HoldState::from_request(&request, &own_pane, jiff::Timestamp::now());
     let mut last_age = state.hibernated_age.clone();
+    let mut last_next_try = state.next_try.clone();
     if stdout_tty {
         let _ =
             hold_screen::write_hold_start(&mut std::io::stdout().lock(), last_size, &state, &theme);
@@ -3094,7 +3102,8 @@ fn rest_in_hold(
             sig_rx.as_fd(),
             Some(winch_rx.as_fd()),
             Duration::from_secs(1),
-            &mut |resized| {
+            &mut unrecorded,
+            &mut |resized, entry| {
                 if !stdout_tty {
                     return;
                 }
@@ -3102,12 +3111,20 @@ fn rest_in_hold(
                 let age = request
                     .since
                     .map(|ts| rimz::theme::fmt::age_short(ts, jiff::Timestamp::now()));
+                let next_try = crate::cli::render::minutes_until(
+                    entry
+                        .map_or(request.wake_retry, |entry| entry.wake_retry)
+                        .map(|retry| retry.next_at),
+                    jiff::Timestamp::now(),
+                );
                 let size_changed = size != last_size;
-                let age_changed = age != last_age;
+                let text_changed = age != last_age || next_try != last_next_try;
                 last_size = size;
                 last_age = age.clone();
-                if (resized || size_changed || age_changed) && size.0 > 0 && size.1 > 0 {
+                last_next_try = next_try.clone();
+                if (resized || size_changed || text_changed) && size.0 > 0 && size.1 > 0 {
                     state.hibernated_age = age;
+                    state.next_try = next_try;
                     let _ = hold_screen::write_rest_frame(
                         &mut std::io::stdout().lock(),
                         size,
@@ -3145,13 +3162,14 @@ fn rest_in_hold(
                     Some(&mut control_sock),
                     true,
                 );
-                record_failed_wake(&paths, &runtime, &own_pane, &mut request, &error);
+                unrecorded = record_failed_wake(&paths, &runtime, &own_pane, &mut request, &error);
                 state = hold_screen::HoldState::from_request(
                     &request,
                     &own_pane,
                     jiff::Timestamp::now(),
                 );
                 last_age = state.hibernated_age.clone();
+                last_next_try = state.next_try.clone();
                 last_size = stdout_tty.then(stdout_winsize).flatten().unwrap_or((0, 0));
                 if stdout_tty {
                     let _ = hold_screen::write_reenter_rest_frame(
@@ -3174,12 +3192,14 @@ fn record_failed_wake(
     own_pane: &rimz::ids::PaneId,
     request: &mut rimz::harness::launch::HibernateHoldRequest,
     error: &anyhow::Error,
-) {
-    request.wake_error = Some(refusal::bounded(&format!("{error:#}")));
+) -> Option<rimz::store::hibernate::Entry> {
+    rimz::harness::hibernate::refuse_wake(
+        request,
+        refusal::bounded(&format!("{error:#}")),
+        jiff::Timestamp::now(),
+    );
     rimz::harness::hibernate::clear_wake_pending(runtime, own_pane);
-    if let Err(error) = record_hibernating_entry(paths, own_pane, request) {
-        tracing::debug!(%error, "could not re-record hibernation hold after wake error");
-    }
+    record_hibernating_entry(paths, own_pane, request)
 }
 
 #[cfg(unix)]
@@ -3187,25 +3207,24 @@ fn record_hibernating_entry(
     paths: &rimz::StatePaths,
     own_pane: &rimz::ids::PaneId,
     request: &rimz::harness::launch::HibernateHoldRequest,
-) -> Result<()> {
-    let now = jiff::Timestamp::now();
+) -> Option<rimz::store::hibernate::Entry> {
     let pid = std::process::id();
     rimz::harness::hibernate::clear_pane_closing(paths, own_pane);
-    rimz::store::hibernate::record(
-        paths,
-        rimz::store::hibernate::Entry {
-            kind: request.kind.clone(),
-            agent_id: request.agent_id.clone(),
-            pane_id: own_pane.clone(),
-            since: request.since.unwrap_or(now),
-            wake_error: request.wake_error.clone(),
-            reclaimed_bytes: request.reclaimed_bytes,
-            stage: rimz::store::hibernate::Stage::Hibernating,
-            wrapper_pid: Some(pid),
-            wrapper_start: rimz::proc::process_start_token(pid),
-        },
-    )?;
-    Ok(())
+    let entry = rimz::store::hibernate::Entry {
+        kind: request.kind.clone(),
+        agent_id: request.agent_id.clone(),
+        pane_id: own_pane.clone(),
+        since: request.since.unwrap_or_else(jiff::Timestamp::now),
+        wake_error: request.wake_error.clone(),
+        wake_retry: request.wake_retry,
+        reclaimed_bytes: request.reclaimed_bytes,
+        stage: rimz::store::hibernate::Stage::Hibernating,
+        wrapper_pid: Some(pid),
+        wrapper_start: rimz::proc::process_start_token(pid),
+    };
+    let error = rimz::store::hibernate::record(paths, entry.clone()).err()?;
+    tracing::warn!(%error, "could not record the hibernating agent; its hold keeps trying");
+    Some(entry)
 }
 
 #[cfg(unix)]
@@ -3214,7 +3233,7 @@ fn attach_and_record_hibernating(
     runtime: &rimz::RuntimePaths,
     own_pane: &rimz::ids::PaneId,
     request: &rimz::harness::launch::HibernateHoldRequest,
-) -> Result<()> {
+) -> Option<rimz::store::hibernate::Entry> {
     if let Some(store) = rimz::Store::open_existing(paths.clone(), runtime.clone()) {
         let login = store
             .audit_rows()
@@ -3255,6 +3274,7 @@ fn exec_woken_agent(
     request: &rimz::harness::launch::HibernateHoldRequest,
     runtime: &rimz::RuntimePaths,
     control_sock: &mut supervisor::ControlSocket,
+    automatic: bool,
     globals: &GlobalFlags,
 ) -> Result<std::convert::Infallible> {
     use std::os::unix::process::CommandExt as _;
@@ -3292,6 +3312,8 @@ fn exec_woken_agent(
         reclaimed_bytes: request.reclaimed_bytes,
         entered_worktree: request.entered_worktree.clone(),
         close_pane_on_exit: request.close_pane_on_exit,
+        wake_retry: request.wake_retry,
+        automatic,
     });
     let binary = rimz::reload::current_reexec_target().unwrap_or_else(rimz::proc::rimz_exe);
     let argv = rimz::harness::launch::exec_argv(&binary, runtime, &exec_request)
@@ -3424,6 +3446,7 @@ fn woken_hold_request(
         close_pane_on_exit: ctx.close_pane_on_exit,
         attach_on_start: true,
         wake_error: None,
+        wake_retry: ctx.wake_retry,
         since: Some(ctx.since),
         reclaimed_bytes: ctx.reclaimed_bytes,
     })
@@ -3449,7 +3472,7 @@ fn hold_after_refused_resume(
     }
     let tail = capture_own_failure_tail(&hold.session_name, globals).map(|(_, tail)| tail);
     terminal.restore();
-    hold.wake_error = Some(refusal::describe(
+    let error = refusal::describe(
         &refusal::actor(
             &hold.kind,
             request.identity.params.login.as_ref(),
@@ -3458,7 +3481,8 @@ fn hold_after_refused_resume(
         tail.as_deref(),
         stdout_winsize().map(|(cols, _)| usize::from(cols)),
         status,
-    ));
+    );
+    rimz::harness::hibernate::refuse_wake(&mut hold, error, jiff::Timestamp::now());
     Some(hold)
 }
 

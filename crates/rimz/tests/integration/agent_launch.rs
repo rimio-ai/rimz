@@ -17414,6 +17414,7 @@ fn legacy_agent_override_diagnostic_emits_only_at_real_launch_and_never_on_secon
         close_pane_on_exit: false,
         attach_on_start: false,
         wake_error: None,
+        wake_retry: None,
         since: None,
         reclaimed_bytes: 0,
     };
@@ -20386,6 +20387,7 @@ fn hibernate_wake_does_not_run_middleware() {
         close_pane_on_exit: false,
         attach_on_start: false,
         wake_error: None,
+        wake_retry: None,
         since: None,
         reclaimed_bytes: 0,
     };

@@ -365,6 +365,7 @@ impl RebirthPlan {
                 close_pane_on_exit: true,
                 attach_on_start: true,
                 wake_error: entry.wake_error.clone(),
+                wake_retry: entry.wake_retry,
                 since: Some(entry.since),
                 reclaimed_bytes: entry.reclaimed_bytes,
             };

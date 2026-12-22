@@ -273,6 +273,7 @@ fn hibernation_preserves_real_status_and_armed_waits() {
             since: Timestamp::from_second(1_200).unwrap(),
             reclaimed_bytes: 200,
             wake_error: None,
+            next_wake_at: None,
         });
         assert_eq!(agent.effective_status(now), status);
         agent.pending_waits.push(PendingWait {
@@ -5221,6 +5222,7 @@ fn recorded_request_does_not_lift_bounded_or_ineligible_rows() {
                     since: ts(1_200),
                     reclaimed_bytes: 0,
                     wake_error: None,
+                    next_wake_at: None,
                 });
             },
             AgentStatus::Success,

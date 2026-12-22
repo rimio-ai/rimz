@@ -1374,6 +1374,7 @@ mod hibernate_hold_tests {
                 since: jiff::Timestamp::UNIX_EPOCH,
                 reclaimed_bytes: 0,
                 wake_error: None,
+                wake_retry: None,
                 stage: rimz::store::hibernate::Stage::Hibernating,
                 wrapper_pid: Some(std::process::id()),
                 wrapper_start: None,
@@ -1410,7 +1411,8 @@ mod hibernate_hold_tests {
             sig_rx.as_fd(),
             None,
             Duration::from_millis(200),
-            &mut |_| {},
+            &mut None,
+            &mut |_, _| {},
         )
         .unwrap();
         let _master = writer.join().unwrap();
@@ -1455,7 +1457,8 @@ mod hibernate_hold_tests {
             sig_rx.as_fd(),
             None,
             Duration::from_millis(200),
-            &mut |_| {},
+            &mut None,
+            &mut |_, _| {},
         )
         .unwrap();
         let _master = writer.join().unwrap();
@@ -1498,7 +1501,8 @@ mod hibernate_hold_tests {
                 sig_rx.as_fd(),
                 None,
                 Duration::from_millis(80),
-                &mut |_| {},
+                &mut None,
+                &mut |_, _| {},
             )
             .unwrap();
             trigger.join().unwrap();
@@ -1546,7 +1550,8 @@ mod hibernate_hold_tests {
             sig_rx.as_fd(),
             None,
             Duration::from_millis(40),
-            &mut |_| {},
+            &mut None,
+            &mut |_, _| {},
         )
         .unwrap();
         assert_eq!(outcome, HoldExit::Resume);
@@ -1585,7 +1590,8 @@ mod hibernate_hold_tests {
             sig_rx.as_fd(),
             None,
             Duration::from_millis(40),
-            &mut |_| {},
+            &mut None,
+            &mut |_, _| {},
         )
         .unwrap();
         let closed_after_signal = signal_sent.load(std::sync::atomic::Ordering::Acquire);
@@ -1699,7 +1705,8 @@ mod hibernate_hold_tests {
             sig_rx.as_fd(),
             Some(winch_rx.as_fd()),
             Duration::from_secs(1),
-            &mut |resized| {
+            &mut None,
+            &mut |resized, _| {
                 if resized {
                     let ws = rustix::termios::tcgetwinsize(&pty.slave).unwrap();
                     observed_resizes.push((ws.ws_col, ws.ws_row));
@@ -1764,7 +1771,8 @@ mod hibernate_hold_tests {
             sig_rx.as_fd(),
             None,
             Duration::from_millis(40),
-            &mut |_| {
+            &mut None,
+            &mut |_, _| {
                 let _ = tick_tx.send(());
             },
         )
@@ -1809,7 +1817,8 @@ mod hibernate_hold_tests {
             sig_rx.as_fd(),
             None,
             Duration::from_secs(5),
-            &mut |_| {},
+            &mut None,
+            &mut |_, _| {},
         )
         .unwrap();
         let _master = driver.join().unwrap();
@@ -1855,7 +1864,8 @@ mod hibernate_hold_tests {
                 sig_rx.as_fd(),
                 None,
                 Duration::from_millis(25),
-                &mut |_| {
+                &mut None,
+                &mut |_, _| {
                     let _ = tick_tx.send(());
                 },
             )
@@ -1888,7 +1898,8 @@ mod hibernate_hold_tests {
             sig_rx.as_fd(),
             None,
             Duration::from_millis(25),
-            &mut |_| {},
+            &mut None,
+            &mut |_, _| {},
         )
         .unwrap();
         assert_eq!(outcome, HoldExit::Resume);
@@ -1897,6 +1908,49 @@ mod hibernate_hold_tests {
         let record: serde_json::Value = serde_json::from_str(log.trim()).unwrap();
         assert_eq!(record["trigger"], "missing_record");
         assert!(record.get("input_bytes").is_none());
+    }
+
+    #[test]
+    fn hold_loop_rests_and_writes_back_an_entry_the_record_refused() {
+        let (_dir, paths, runtime, pane, kind, agent_id, sock) = hold_fixture();
+        let (sig_rx, _sig_tx) = UnixStream::pair().unwrap();
+        sig_rx.set_nonblocking(true).unwrap();
+        let entry = rimz::store::hibernate::read(&paths).remove(0);
+        std::fs::write(&paths.hibernation, "broken").unwrap();
+
+        let mut unrecorded = Some(entry.clone());
+        let mut ticks = 0;
+        let mut written_back = false;
+        let outcome = hold_loop_with(
+            &paths,
+            &runtime,
+            &pane,
+            &kind,
+            &agent_id,
+            &sock,
+            None,
+            sig_rx.as_fd(),
+            None,
+            Duration::from_millis(10),
+            &mut unrecorded,
+            &mut |_, _| {
+                ticks += 1;
+                if ticks == 3 {
+                    std::fs::remove_file(&paths.hibernation).unwrap();
+                }
+                if rimz::store::hibernate::read(&paths) == [entry.clone()] {
+                    written_back = true;
+                    rimz::store::hibernate::withdraw(&paths, &kind, &agent_id).unwrap();
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, HoldExit::Resume);
+        assert!(
+            written_back,
+            "the hold woke instead of writing its entry back"
+        );
+        assert_eq!(unrecorded, None);
     }
 
     #[test]
@@ -1912,6 +1966,7 @@ mod hibernate_hold_tests {
             &agent_id,
             Some(pid),
             rimz::proc::process_start_token(pid),
+            false,
         );
         rimz::store::hibernate::withdraw(&paths, &kind, &agent_id).unwrap();
 
@@ -1926,7 +1981,8 @@ mod hibernate_hold_tests {
             sig_rx.as_fd(),
             None,
             Duration::from_millis(25),
-            &mut |_| {},
+            &mut None,
+            &mut |_, _| {},
         )
         .unwrap();
         assert_eq!(outcome, HoldExit::Resume);

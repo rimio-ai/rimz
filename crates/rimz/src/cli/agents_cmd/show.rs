@@ -629,6 +629,10 @@ pub(super) fn render_activity_section(
             detail.push_str(", wake failed: ");
             detail.push_str(error);
         }
+        if let Some(wait) = crate::cli::render::minutes_until(hibernation.next_wake_at, now) {
+            detail.push_str(", trying again in ");
+            detail.push_str(&wait);
+        }
         kv.push("hibernation", render::cell(detail));
     }
     kv.render(w)?;
@@ -1225,7 +1229,7 @@ pub(super) fn find_straggler_pane_in(
     let _ = rimz::harness::hibernate::wake_pane(
         store,
         &pane_id,
-        rimz::harness::hibernate::WakeCause::Command,
+        rimz::harness::hibernate::WakeCause::Focus,
     )
     .map_err(|err| anyhow::anyhow!("agent {}: {err}; nothing was focused", agent_name(agent)))?;
     let mut reread = match read_hosting(workspace, store, Some(read.mux())) {

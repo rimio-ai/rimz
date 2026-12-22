@@ -339,6 +339,7 @@ fn refresher_keeps_held_fold_context_cached() {
             pane_id: frame.to_pane_refs()[0].pane_id.clone(),
             since: jiff::Timestamp::now(),
             wake_error: None,
+            wake_retry: None,
             reclaimed_bytes: 0,
             stage: rimz::store::hibernate::Stage::Hibernating,
             wrapper_pid: None,
