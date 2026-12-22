@@ -344,7 +344,7 @@ User settings live in `settings.json`. Since [1.0.93](https://github.com/github/
 
 ### Session event log
 
-GitHub documents `events.jsonl` as the per-session event log and publishes no record discriminants, field schema, append guarantee, or compatibility rule. Each line is one JSON record with a top-level `type`, an RFC 3339 `timestamp`, an `id`, and a `data` object. The records below come from 1.0.70 and 1.0.71 captures. The [1.0.83 hook capture](#captured-hook-wire) also observed top-level `agentId` on parent-side subagent and child tool records.
+GitHub documents `events.jsonl` as the per-session event log and publishes no record discriminants, field schema, append guarantee, or compatibility rule. Each line is one JSON record with a top-level `type`, an RFC 3339 `timestamp`, an `id`, and a `data` object. The records below come from 1.0.70 and 1.0.71 captures. The [1.0.83 hook capture](#captured-hook-wire) also observed top-level `agentId` on parent-side subagent and child tool records. Local 1.0.71 and 1.0.83 session files carry it on a child's `assistant.message` records too, and 1.0.83 on the child's `user.message`, always with the ID of a `subagent.started` record in the same file.
 
 | `type` | `data` fields observed |
 | --- | --- |
