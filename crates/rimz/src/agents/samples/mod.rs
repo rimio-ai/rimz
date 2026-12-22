@@ -1327,7 +1327,7 @@ pub(crate) fn validate_relative_provider_path(relative_path: &str) -> Result<&Pa
             "staged file path `{relative_path}` must stay relative to provider home"
         ));
     }
-    Ok(rel)
+    Ok(rel.strip_prefix(".").unwrap_or(rel))
 }
 
 const PROVIDER_FILE_PATH_FIELDS: [&str; 3] =
@@ -1408,9 +1408,12 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                                         "step {index}: `{field}` placeholder must be followed by `/`"
                                     ))
                                 })?;
-                                validate_relative_provider_path(rel).map_err(|reason| {
-                                    SampleErr::Invalid(format!("step {index}: `{field}` {reason}"))
-                                })?;
+                                let rel =
+                                    validate_relative_provider_path(rel).map_err(|reason| {
+                                        SampleErr::Invalid(format!(
+                                            "step {index}: `{field}` {reason}"
+                                        ))
+                                    })?;
                                 if field != MAY_NAME_UNSTAGED_FILE {
                                     referenced.push((index, field, rel));
                                 }
@@ -1423,7 +1426,7 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                     }
                     ChannelInput::Transcript { path, rows }
                     | ChannelInput::SessionFile { path, rows } => {
-                        validate_relative_provider_path(path).map_err(|reason| {
+                        let rel = validate_relative_provider_path(path).map_err(|reason| {
                             SampleErr::Invalid(format!("step {index}: {reason}"))
                         })?;
                         for (row_index, row) in rows.iter().enumerate() {
@@ -1451,7 +1454,7 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                                 )));
                             }
                         }
-                        materialized.insert(path.as_str());
+                        materialized.insert(rel);
                     }
                     ChannelInput::File { root, path, .. } => {
                         let rel = validate_relative_provider_path(path).map_err(|reason| {
@@ -1463,7 +1466,7 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                                     "step {index}: Pi `file` step `{path}` under `sessions/` is rejected; use `session_file` or `transcript` so `parentSession` validation runs"
                                 )));
                             }
-                            materialized.insert(path.as_str());
+                            materialized.insert(rel);
                         }
                     }
                     ChannelInput::Sqlite { root, path, tables } => {
@@ -1476,7 +1479,7 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                                     "step {index}: Pi `sqlite` step `{path}` under `sessions/` is rejected; use `session_file` or `transcript` so `parentSession` validation runs"
                                 )));
                             }
-                            materialized.insert(path.as_str());
+                            materialized.insert(rel);
                         }
                         let conn = rusqlite::Connection::open_in_memory().map_err(|err| {
                             SampleErr::Invalid(format!(
@@ -2060,7 +2063,8 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
     for (index, field, rel) in referenced {
         if !materialized.contains(rel) {
             return Err(SampleErr::Invalid(format!(
-                "step {index}: `{field}` references `{rel}`, which no file step materializes"
+                "step {index}: `{field}` references `{}`, which no file step materializes",
+                rel.display()
             )));
         }
     }
