@@ -536,6 +536,7 @@ fn command_agent_kind_combines_descriptors_with_process_policy() {
             Some("codex"),
         ),
         ("rimz agents exec unknown", None),
+        ("rimz agents exec agy", None),
     ] {
         assert_eq!(command_agent_kind(command), expected, "{command}");
     }

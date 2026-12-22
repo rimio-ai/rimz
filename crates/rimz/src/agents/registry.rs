@@ -467,7 +467,7 @@ fn adapter_for_program(
                 && adapter_matches_program(adapter, program)
         })
         .or_else(|| {
-            (!from_launcher)
+            (!from_launcher && !program.from_exec_wrapper)
                 .then(|| adapter_for_comm(program.program))
                 .flatten()
         })
