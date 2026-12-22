@@ -24,8 +24,8 @@ impl std::ops::Deref for SanitizedPrompt {
 
 pub(super) fn optional_payload_string(payload: &Value, keys: &[&str]) -> Option<String> {
     keys.iter()
-        .find_map(|key| payload.get(*key).and_then(Value::as_str))
-        .filter(|value| !value.is_empty())
+        .filter_map(|key| payload.get(*key).and_then(Value::as_str))
+        .find(|value| !value.is_empty())
         .map(ToOwned::to_owned)
 }
 
@@ -275,6 +275,19 @@ pub(crate) fn sanitize_user_prompt(raw: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_payload_string_reads_past_an_empty_earlier_key() {
+        let payload = serde_json::json!({"worktree_path": "", "cwd": "/x", "blank": ""});
+        assert_eq!(
+            optional_payload_string(&payload, &["worktree_path", "cwd"]).as_deref(),
+            Some("/x")
+        );
+        assert_eq!(
+            optional_payload_string(&payload, &["worktree_path", "blank"]),
+            None
+        );
+    }
 
     #[test]
     fn subagent_fallback_reminder_preserves_the_brief() {
