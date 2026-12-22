@@ -881,6 +881,7 @@ fn prepare_layout_with_clock(
                                 state: store.paths(),
                                 workspace,
                                 machine: &machine_config,
+                                room_accounts: &facts.room_accounts,
                             },
                             fact_memo: None,
                             now: attempt_now,

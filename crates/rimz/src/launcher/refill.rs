@@ -146,6 +146,7 @@ impl OffKernelAttempt<'_> {
                     state: self.start.store.paths(),
                     workspace: self.start.workspace,
                     machine: self.start.machine,
+                    room_accounts: &self.facts.room_accounts,
                 },
                 fact_memo: Some(Rc::clone(&self.fact_memo)),
                 now: self.now,

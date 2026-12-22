@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::Starter;
 use super::seat_resolver::{
-    AccountUnknownReason, ResolveSeatError, ResolvedSeat, SeatReadinessStatus,
+    AccountUnknownReason, ResolveSeatError, ResolvedSeat, RoomSelection, SeatReadinessStatus,
 };
 use crate::agents::{
     AgentState, MiddlewareFieldChange, MiddlewareStamp, MiddlewareValue, TierSkipReason,
@@ -346,6 +346,7 @@ pub(super) struct LaunchFactScope<'a> {
     pub(super) state: &'a crate::StatePaths,
     pub(super) workspace: &'a crate::ResolvedWorkspace,
     pub(super) machine: &'a MachineConfig,
+    pub(super) room_accounts: &'a RoomSelection,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -485,6 +486,16 @@ fn pressure_json(reading: Option<crate::proc::pressure::Pressure>) -> Value {
         "avg10": pressure_number(pressure.avg10),
         "avg60": pressure_number(pressure.avg60),
     })
+}
+
+#[derive(serde::Serialize)]
+struct ContextAccountRow {
+    #[serde(flatten)]
+    cached: crate::sidebar::enrich::accounts::CachedAccountRow,
+    #[serde(flatten)]
+    selection: crate::room::AccountSelection,
+    #[serde(flatten)]
+    live: crate::room::AccountAgents,
 }
 
 pub(super) struct LaunchFactReader<'a> {
@@ -633,25 +644,22 @@ impl<'a> LaunchFactReader<'a> {
 
     fn read_accounts(&self) -> std::result::Result<Value, String> {
         let inventory = self.machine_host.account_agents(self.now);
-        crate::sidebar::enrich::accounts::read_cached_account_rows(
+        let rows: Vec<_> = crate::sidebar::enrich::accounts::read_cached_account_rows(
             self.scope.runtime,
             self.scope.machine,
             self.now,
         )
-        .iter()
-        .map(|row| {
-            let mut value = serde_json::to_value(row)?;
-            let account = serde_json::from_value(value["account"].clone())?;
-            let agents =
-                serde_json::to_value(crate::room::AccountAgents::of(inventory.as_ref(), &account))?;
-            if let (Value::Object(fields), Value::Object(agents)) = (&mut value, agents) {
-                fields.extend(agents);
-            }
-            Ok(value)
+        .into_iter()
+        .map(|cached| ContextAccountRow {
+            selection: crate::room::AccountSelection::of(
+                self.scope.room_accounts.as_ref(),
+                &cached.account,
+            ),
+            live: crate::room::AccountAgents::of(inventory.as_ref(), &cached.account),
+            cached,
         })
-        .collect::<serde_json::Result<Vec<_>>>()
-        .map(Value::Array)
-        .map_err(|err| format!("serializing `ctx.accounts`: {err}"))
+        .collect();
+        serde_json::to_value(rows).map_err(|err| format!("serializing `ctx.accounts`: {err}"))
     }
 
     fn read_agents(&self) -> std::result::Result<Value, String> {
