@@ -1,10 +1,3 @@
-//! Durable Zellij presence-plugin telemetry log.
-//!
-//! The presence plugin runs inside the Zellij server process, so samples written
-//! by its keepalive distinguish plugin WASM linear-memory growth from
-//! Zellij-native RSS growth. The log is diagnostic state: append-only within a
-//! size cap, never read by correctness code.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -15,12 +8,6 @@ use crate::disk::retention::ROTATING_LOG_MAX_BYTES as PLUGIN_PRESENCE_LOG_MAX_BY
 const PLUGIN_PRESENCE_LOG_NAME: &str = "plugin-presence.log.jsonl";
 pub(crate) const WASM_PAGE_BYTES: u64 = 65_536;
 
-/// Why the plugin's most recent wake failed, as the host itself reported it on
-/// stderr before exiting, and the plugin clock reading it happened at.
-///
-/// The stamp arrived with the failure-retention fix; a plugin loaded before it
-/// reports the cause without one. `None` therefore reads as "age unknown" and
-/// keeps such a cause usable, rather than dating it to the epoch and hiding it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct PluginCommandFailure {
     #[serde(default)]
@@ -71,7 +58,6 @@ pub(crate) fn append(state_root: &Path, sample: &PluginPresenceSample) {
     crate::disk::rotating::append(&log_path(state_root), PLUGIN_PRESENCE_LOG_MAX_BYTES, sample);
 }
 
-/// Existing current and rotated telemetry logs, in display order.
 pub fn history_paths(state_root: &Path) -> Vec<PathBuf> {
     let current = log_path(state_root);
     let rotated = crate::disk::rotating::rotated_path(&current);
@@ -155,13 +141,6 @@ fn span_from_samples(
         ),
         topology_failures_delta: option_delta(last.topology_failures, first.topology_failures),
         other_failures_delta: option_delta(last.other_failures, first.other_failures),
-        // The cause has to explain the counters beside it, so it must come from
-        // the span those counters measure: a failure predating the span belongs
-        // to a window this one already recovered from. The plugin retains its
-        // last failure across recoveries, so the newest sample usually carries
-        // it; scanning back covers samples written before the plugin retained.
-        // An unstamped cause comes from a plugin older than the stamp and stays
-        // eligible, since dropping it would lose the only account there is.
         last_failure: samples
             .iter()
             .rev()
@@ -257,10 +236,6 @@ mod tests {
         assert!(generation_span(dir.path(), "other", 7, 100).is_none());
     }
 
-    /// The cause has to describe the same window as the counters printed beside
-    /// it. The plugin retains its last failure across recoveries, so a span that
-    /// recovered long ago still carries one, and printing it would answer a
-    /// question about this hour with an explanation from a previous one.
     #[test]
     fn generation_span_takes_its_cause_from_the_window_its_counters_measure() {
         let dir = tempfile::tempdir().unwrap();
@@ -294,7 +269,6 @@ mod tests {
             })
         };
 
-        // The span runs 1000..1200; the retained cause predates it.
         std::fs::write(
             &current,
             format!(
@@ -312,7 +286,6 @@ mod tests {
             "a cause older than the span explains a window that already closed",
         );
 
-        // A cause raised inside the span is the one the counters are about.
         std::fs::write(
             &current,
             format!(
@@ -328,10 +301,9 @@ mod tests {
                 .last_failure
                 .map(|failure| failure.detail),
             Some("failed at Some(1100)".to_owned()),
+            "a cause raised inside the span is the one the counters are about",
         );
 
-        // A plugin older than the stamp reports no time, and its one account of
-        // the failure stays usable rather than being dated to the epoch.
         std::fs::write(
             &current,
             format!(
@@ -347,6 +319,25 @@ mod tests {
                 .last_failure
                 .map(|failure| failure.detail),
             Some("failed at None".to_owned()),
+            "an unstamped cause from an older plugin stays usable rather than being dated to the epoch",
+        );
+
+        std::fs::write(
+            &current,
+            format!(
+                "{}\n{}\n",
+                sample(1_000, failure(Some(1_000))),
+                sample(1_200, None),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            generation_span(dir.path(), "room", 7, 100)
+                .unwrap()
+                .last_failure
+                .map(|failure| failure.detail),
+            Some("failed at Some(1000)".to_owned()),
+            "a sample from a plugin that did not retain its failure must not hide an earlier cause in the span",
         );
     }
 

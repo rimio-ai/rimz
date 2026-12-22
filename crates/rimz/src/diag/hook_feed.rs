@@ -1,5 +1,3 @@
-//! Machine-level hook feed failures, including failures before room resolution.
-
 use serde::Serialize;
 
 pub fn append(source: &str, event: Option<&str>, error: &str) {

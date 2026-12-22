@@ -1,5 +1,3 @@
-//! Best-effort wake latency, refault samples, and lock-timeout evidence.
-
 use std::path::Path;
 
 use crate::disk::paths::StatePaths;

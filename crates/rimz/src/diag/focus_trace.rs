@@ -1,5 +1,3 @@
-//! Focus publication edges, renderer selection decisions, and cross-tab push handshakes.
-
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
@@ -489,7 +487,6 @@ mod tests {
             assert_eq!(row["instance_id"], serde_json::to_value(&instance).unwrap());
             assert_eq!(row["at_ms"], at_ms);
         }
-        // Same count and focus, different pane identity: this is a roster edge.
         sink.trace_focus_at_ms(
             publication(30),
             HashSet::from([pane("%1"), pane("%3")]),

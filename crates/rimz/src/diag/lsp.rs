@@ -1,5 +1,3 @@
-//! Machine-level language-server refusals, queue timeouts, kills, and crashes.
-
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 

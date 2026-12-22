@@ -1,8 +1,3 @@
-//! Durable workspace diagnostic record schema.
-//!
-//! Diagnostics are evidence, not correctness input. Anomalies, bounded traces,
-//! and fetch-window totals are JSONL entries under the workspace state directory.
-
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -19,8 +14,6 @@ const DIAG_SCHEMA_VERSION: &str = "rimz.diag.v1";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiagEnvelope {
     pub v: String,
-    /// Build id of the writing process ([`crate::build_id`]), so overlapping
-    /// old/new builds are distinguishable in the evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<String>,
     pub workspace_id: WorkspaceId,
@@ -30,8 +23,6 @@ pub struct DiagEnvelope {
     pub at_ms: u64,
     pub severity: DiagSeverity,
     pub event: DiagEvent,
-    /// Suppressed same-identity records since the previous emitted record, plus
-    /// per-kind ceiling drops flushed onto this passing record.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub suppressed_since_last: u32,
 }
@@ -81,7 +72,6 @@ pub enum ViewFitTrigger {
     Jump,
 }
 
-/// The native operation a failed sidebar repair attempted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SidebarRepairStep {
@@ -108,7 +98,6 @@ pub enum SidebarHostUnavailableCause {
     Rejected,
     ReplyUnreadable,
     Lost,
-    /// The supervisor's terminal stopped delivering input while attached.
     InputLost,
 }
 
@@ -153,7 +142,6 @@ pub enum TickLoop {
 #[serde(rename_all = "snake_case")]
 pub enum RendererExitCause {
     SelfCloseEmptyTab,
-    /// Retained for historical records; degraded attachments no longer emit this cause.
     DegradedGaveUp,
 }
 
@@ -363,8 +351,6 @@ pub enum DiagEvent {
         node: String,
         seq: u64,
     },
-    /// One workflow pass ended runs this RimZ cannot continue, or set aside records holding no
-    /// JSON object, releasing their agents as ordinary sessions.
     WorkflowRunsEnded {
         runs: Vec<crate::ids::WorkflowRunId>,
         causes: Vec<String>,
@@ -527,9 +513,7 @@ pub enum DiagEvent {
     },
     TickBudgetBreach {
         tick_loop: TickLoop,
-        /// Consecutive over-budget ticks at emit time.
         over_ticks: u32,
-        /// Values from the tick that emitted this record.
         #[serde(default)]
         last_wall_ms: u64,
         #[serde(default)]
@@ -538,24 +522,19 @@ pub enum DiagEvent {
         last_fold_bytes: u64,
         #[serde(default)]
         last_spawns: u64,
-        /// Worst values observed in the streak.
         wall_ms: u64,
         #[serde(default)]
         mux_wait_ms: u64,
         fold_bytes: u64,
         spawns: u64,
-        /// The declared bounds the sample was judged against.
         budget_wall_ms: u64,
         #[serde(default)]
         budget_mux_wait_ms: u64,
         budget_fold_bytes: u64,
         budget_spawns: u64,
-        /// Unix ms of the streak's first over-budget tick.
         since_ms: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recovered_after_ms: Option<u64>,
-        /// Spawns per refresh step for the streak's worst-spawn pass; sums to
-        /// `spawns`. Only the cache-refresh loop reports it.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         spawns_by_step: BTreeMap<String, u64>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -587,8 +566,6 @@ pub enum DiagEvent {
         tool: String,
         count: u32,
     },
-    /// A live-roster publication that would have dropped `dropped` was not
-    /// written, because the mux did not list this renderer's session.
     LiveRosterHeld {
         dropped: Vec<(AgentKind, AgentSessionId)>,
     },
@@ -876,18 +853,12 @@ pub enum DiagEvent {
         health_failure_streak: u32,
         dropped_msgs: u32,
     },
-    /// A sidebar key action (`dd` close, `:`, `o`/`O`, `.`, reopen, or focus)
-    /// failed: the footer shows only `<action> failed`, while doctor surfaces
-    /// the target and first error line from this record.
     SidebarKeyFailed {
         action: SidebarKeyAction,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
         error: String,
     },
-    /// A remote paste or file upload through `rimz remote upload` failed on the
-    /// host: the sidebar shows `upload failed` for `UPLOAD_FAILED_HOLD`, while
-    /// doctor surfaces the full reason from this record.
     UploadFailed {
         reason: String,
     },
@@ -900,7 +871,6 @@ pub enum DiagEvent {
     },
 }
 
-/// The sidebar key action behind a [`DiagEvent::SidebarKeyFailed`] record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SidebarKeyAction {
@@ -913,7 +883,6 @@ pub enum SidebarKeyAction {
 }
 
 impl SidebarKeyAction {
-    /// Human action words shared by diagnostic summaries and footer chips.
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Close => "close",
@@ -1572,8 +1541,6 @@ impl DiagEvent {
         )
     }
 
-    /// The incident family this event belongs to: sibling variants that
-    /// describe one ongoing incident share a family so the doctor groups them.
     pub fn family(&self) -> &'static str {
         match self {
             Self::GateHold { .. } | Self::GateRelease { .. } => "gate",
@@ -1583,8 +1550,6 @@ impl DiagEvent {
         }
     }
 
-    /// The identity of the incident this event belongs to. Sibling variants
-    /// within a family collapse onto one key so repeats fold into one row.
     pub fn family_key(&self) -> String {
         match self {
             Self::HookDrainerReconnected { .. } | Self::HookDrainerUnreachable { .. } => {
@@ -1622,7 +1587,6 @@ impl DiagEvent {
         }
     }
 
-    /// Captured frame dumps this event points at, for follow-up inspection.
     pub fn evidence_refs(&self) -> Vec<String> {
         match self {
             Self::FrameRejected { frames_ref, .. }
@@ -1633,7 +1597,6 @@ impl DiagEvent {
         }
     }
 
-    /// A one-line human description of what this event records.
     pub fn summary(&self) -> String {
         match self {
             Self::HookDrainerReconnected {
@@ -2390,7 +2353,6 @@ pub struct GroupIdentity {
     pub key: String,
 }
 
-/// Topology proof attached to a pane-count drop while both frames are present.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaneDropEvidence {
     pub prior_panes: usize,
@@ -2423,7 +2385,6 @@ pub struct ManagedPaneEvidence {
     pub agent_kind: AgentKind,
 }
 
-/// Per-row value the frame-stream observer watches for oscillation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WatchedField {
@@ -2434,16 +2395,12 @@ pub enum WatchedField {
     Model,
 }
 
-/// One status histogram bucket as a group declares (or a re-tally finds) it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct StatusCountSig {
     pub status: String,
     pub count: usize,
 }
 
-/// Compact stamp of the committed frame a [`DiagEvent::FrameAnomaly`] was
-/// judged on, plus the un-fused pulled-truth scalars so every record shows
-/// whether the published frame already held the anomaly.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrameStamp {
     pub produced_at_ms: Option<u64>,
@@ -2461,7 +2418,6 @@ pub struct RowPresenceGapEvidence {
     pub pulled_pane_present: Option<bool>,
 }
 
-/// Active pane open/close events at record time.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventsSig {
     pub pane_closed: Vec<EventPaneSig>,
@@ -2474,17 +2430,11 @@ pub struct EventPaneSig {
     pub sent_at_ms: u64,
 }
 
-/// One dashboard figure the frame observer keys. The wire shape and the
-/// `identity` string are durable: records join on them across logs and Doctor
-/// incidents. A key added later is its own `aggregate` tag and no existing
-/// variant gains a field, because a build that predates the key skips a tag it
-/// does not know but would read an unknown field as the older key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "aggregate", rename_all = "snake_case")]
 pub enum AggregateKey {
     CockpitTally,
     WorkspaceTally,
-    /// The trailing-year spend of one login.
     ProviderSpend {
         #[serde(alias = "kind", deserialize_with = "deserialize_aggregate_login")]
         login: crate::ids::LoginKey,
@@ -2493,7 +2443,6 @@ pub enum AggregateKey {
         login: crate::ids::LoginKey,
         period: SpendPeriod,
     },
-    /// The used % of one rate-limit window.
     ProviderMana {
         #[serde(alias = "kind", deserialize_with = "deserialize_aggregate_login")]
         login: crate::ids::LoginKey,
@@ -2514,8 +2463,6 @@ pub enum AggregateKey {
     },
 }
 
-/// A rendered spend window of a provider's tally other than the trailing
-/// year, which [`AggregateKey::ProviderSpend`] keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpendPeriod {
@@ -2534,8 +2481,6 @@ impl SpendPeriod {
     }
 }
 
-/// A reading of one rate-limit window other than its used %, which
-/// [`AggregateKey::ProviderMana`] keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowField {
@@ -2552,9 +2497,6 @@ impl WindowField {
     }
 }
 
-/// A provider panel value outside its spend tally and its windows. A
-/// composite field's value is one string covering everything the panel
-/// renders from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PanelField {
@@ -2632,8 +2574,6 @@ impl AggregateKey {
         }
     }
 
-    /// True for monetary spend tallies, whose trailing-year figure never
-    /// drops to zero in place. Provider mana windows roll to zero normally.
     pub(crate) fn is_spend_tally(&self) -> bool {
         matches!(
             self,
@@ -2656,7 +2596,6 @@ fn mana_identity(
     format!("provider_mana:{login}:{duration}")
 }
 
-/// Why a clicked card moved between paints, in detector priority order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClickedRowDisplacementCause {
@@ -2679,8 +2618,6 @@ impl ClickedRowDisplacementCause {
     }
 }
 
-/// What the stream or painted-geometry observer judged anomalous; stream
-/// detectors live in [`crate::sidebar::observe`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "detector", rename_all = "snake_case")]
 pub enum AnomalyKind {
@@ -2732,8 +2669,6 @@ pub enum AnomalyKind {
         from: String,
         pulled: Option<String>,
     },
-    /// A figure that only moves forward stepped back. `pulled` is the pulled
-    /// figure at the step, absent when the pull had none.
     AggregateBackstep {
         aggregate: AggregateKey,
         from: String,
@@ -2822,10 +2757,6 @@ impl AnomalyKind {
         }
     }
 
-    /// The row/pane/group identity an anomaly is about. It composes
-    /// [`DiagEvent::identity_key`], which the sink rate limit and Doctor's
-    /// incident fold both key on; detectors with whole-frame scope have no
-    /// subject.
     fn subject(&self) -> Option<Cow<'_, str>> {
         match self {
             Self::ClickedRowDisplaced { row_id, cause, .. } => {

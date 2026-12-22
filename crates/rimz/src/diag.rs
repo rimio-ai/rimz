@@ -1,8 +1,3 @@
-//! Durable anomaly diagnostics for workspace state.
-//!
-//! The log is a human/debugging surface: producer and renderer code append
-//! typed JSONL records, while correctness continues to read store/cache truth.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,10 +23,6 @@ pub mod record;
 
 const DIAG_LOG_NAME: &str = "diag.log.jsonl";
 const DIAG_FRAMES_DIR: &str = "diag-frames";
-/// The one diagnostics rate-limit window, applied per [`DiagEvent::identity_key`]
-/// so per-tick repeats on one subject collapse into periodic records carrying
-/// their suppressed count while a fault on a different subject reports now.
-/// `DIAG_KIND_CEILING` bounds each kind's total within the same window.
 const DIAG_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(30);
 const DIAG_KIND_CEILING: u32 = 120;
 static DIAG_FRAME_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -84,8 +75,6 @@ struct KindWindow {
 }
 
 impl Limiter {
-    /// Returns `Some(suppressed_since_last)` when `key` may emit now; `None`
-    /// when the emission is suppressed.
     fn allow(&mut self, key: &str, kind: &str, at_ms: u64) -> Option<u32> {
         let window_ms = DIAG_RATE_LIMIT_WINDOW.as_millis() as u64;
         self.gc(at_ms, window_ms, key);
@@ -272,10 +261,6 @@ impl DiagSink {
         inner.append(event, at_ms, suppressed_since_last);
     }
 
-    /// Append a notification trace record to the sibling `notify.log.jsonl`.
-    /// Reuses this sink's workspace identity and plumbing; the trace stream is
-    /// never rate-limited, so every notification, bell decision, and unread
-    /// transition lands.
     pub(crate) fn trace_notify(&self, event: NotifyTraceEvent) {
         self.trace_notify_at_ms(event, crate::utils::time::unix_now_ms());
     }

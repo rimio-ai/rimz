@@ -547,16 +547,16 @@ fn provider_key_vocabulary_keeps_prior_shapes_and_round_trips_new_ones() {
         );
     }
 
-    // A field an older build would have ignored is never how a key is told
-    // apart: the year and used-% variants reject nothing but carry no member
-    // a reader could miss.
     for wire in [
         r#"{"aggregate":"provider_spend","login":"claude@default","period":"week"}"#,
         r#"{"aggregate":"provider_mana","login":"claude@default","duration_mins":300,"field":"lifted"}"#,
     ] {
         let key: AggregateKey = serde_json::from_str(wire).unwrap();
         let json = serde_json::to_value(&key).unwrap();
-        assert!(json.get("period").is_none() && json.get("field").is_none());
+        assert!(
+            json.get("period").is_none() && json.get("field").is_none(),
+            "a field an older build would ignore never distinguishes a key; year and used-% variants carry no distinguishing member: {wire}"
+        );
     }
 }
 
@@ -1864,14 +1864,17 @@ fn legacy_agent_override_discarded_round_trips_as_info_and_keys_per_agent() {
     assert!(decoded.summary().contains("bright-otter"));
     assert!(decoded.summary().contains("reviewer"));
 
-    // Distinct legacy agents discarding the same profile name must not suppress one another.
     let other_agent = DiagEvent::LegacyAgentOverrideDiscarded {
         agent_kind: AgentKind::new_unchecked("claude"),
         agent_id: Some("sess-2".into()),
         agent_name: Some("quiet-fox".into()),
         discarded: "reviewer".into(),
     };
-    assert_ne!(decoded.identity_key(), other_agent.identity_key());
+    assert_ne!(
+        decoded.identity_key(),
+        other_agent.identity_key(),
+        "distinct legacy agents discarding the same profile name must not suppress one another"
+    );
 }
 
 #[test]
