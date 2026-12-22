@@ -8,9 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::agents::runtime_control::{
-    self, RuntimeControlError, RuntimeControlIssue, RuntimeControlReadiness,
-};
+use crate::agents::runtime_control::{self, RuntimeControlError, RuntimeControlReadiness};
 use crate::config::{AccountsConfig, RemoteControlConfig};
 use crate::disk::paths::StatePaths;
 use crate::ids::{AgentKind, LoginKey};
@@ -154,11 +152,7 @@ impl ReadinessSnapshot {
                 project_root,
             ),
             Err(error) if config.enabled_for(host.kind()) => {
-                RuntimeControlReadiness::Blocked(RuntimeControlIssue::new(
-                    host.kind(),
-                    "account_unavailable",
-                    crate::blocker::Blocker::new(error.to_string()),
-                ))
+                RuntimeControlReadiness::Blocked(crate::blocker::Blocker::new(error.to_string()))
             }
             Err(_) => RuntimeControlReadiness::Disabled,
         };
@@ -215,9 +209,9 @@ impl ReadinessSnapshot {
 
     /// Skip uninstalled providers and refuse the first installed-provider block.
     pub fn start_gate(&self) -> Result<(), StartBlock> {
-        self.blocked_host().map_err(|(host, issue)| StartBlock {
+        self.blocked_host().map_err(|(host, blocker)| StartBlock {
             host,
-            blocker: issue.blocker.with_fix(
+            blocker: blocker.with_fix(
                 format!("Turn {} remote control off for good", host.kind()),
                 Some(format!(
                     "rimz config set remote_control.{} false",
@@ -228,10 +222,10 @@ impl ReadinessSnapshot {
         })
     }
 
-    fn blocked_host(&self) -> Result<(), (RemoteControlHost, RuntimeControlIssue)> {
+    fn blocked_host(&self) -> Result<(), (RemoteControlHost, crate::blocker::Blocker)> {
         for host in [RemoteControlHost::Codex, RemoteControlHost::Claude] {
-            if let RuntimeControlReadiness::Blocked(issue) = self.for_host(host) {
-                return Err((host, issue.clone()));
+            if let RuntimeControlReadiness::Blocked(blocker) = self.for_host(host) {
+                return Err((host, blocker.clone()));
             }
         }
         Ok(())
@@ -266,18 +260,18 @@ pub fn prepare_hosts(config: &RemoteControlConfig, envs: &HostLoginEnvs) {
 /// Gate turning one host on before the config records it. Seeding runs first because the request to
 /// enable is the intent a host's own precondition needs; judging the pre-transition state would
 /// refuse the very configuration the toggle is about to create.
-pub fn preflight_enable(host: RemoteControlHost) -> Result<(), RuntimeControlIssue> {
+pub fn preflight_enable(host: RemoteControlHost) -> Result<(), crate::blocker::Blocker> {
     let login_env = crate::agents::ambient_env();
     runtime_control::prepare(host.kind(), true, &login_env);
     ReadinessSnapshot::probe_transition(host)
         .blocked_host()
-        .map_err(|(_, issue)| issue)
+        .map_err(|(_, blocker)| blocker)
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ToggleErr {
     #[error(transparent)]
-    Blocked(#[from] RuntimeControlIssue),
+    Blocked(#[from] crate::blocker::Blocker),
     #[error(transparent)]
     Edit(#[from] crate::config::ConfigEditErr),
     #[error("loading the updated per-machine config: {0}")]

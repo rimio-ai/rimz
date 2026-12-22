@@ -1,5 +1,5 @@
 use super::*;
-use crate::agents::runtime_control::{RuntimeControlIssue, RuntimeControlReadiness};
+use crate::agents::runtime_control::RuntimeControlReadiness;
 use crate::ids::MuxName;
 use std::path::PathBuf;
 
@@ -582,10 +582,8 @@ fn daemons_view_spec_orders_the_ungated_broker_then_claude_and_omits_empty_tab()
 
     assert!(
         spec(
-            RuntimeControlReadiness::Uninstalled(RuntimeControlIssue::new(
-                "claude",
-                "uninstalled",
-                crate::blocker::Blocker::new("Claude is not installed"),
+            RuntimeControlReadiness::Uninstalled(crate::blocker::Blocker::new(
+                "Claude is not installed"
             )),
             false,
         )

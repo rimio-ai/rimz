@@ -128,17 +128,15 @@ pub fn readiness(
     enabled: bool,
     login_env: &BTreeMap<String, String>,
 ) -> crate::agents::runtime_control::RuntimeControlReadiness {
-    use crate::agents::runtime_control::{RuntimeControlIssue, RuntimeControlReadiness};
+    use crate::agents::runtime_control::RuntimeControlReadiness;
 
     if !enabled {
         RuntimeControlReadiness::Disabled
     } else if managed_bin(login_env).is_some() {
         RuntimeControlReadiness::Ready { host_argv: None }
     } else {
-        RuntimeControlReadiness::Uninstalled(RuntimeControlIssue::new(
-            "codex",
-            "standalone_missing",
-            crate::blocker::Blocker::new(managed_missing_guidance()),
+        RuntimeControlReadiness::Uninstalled(crate::blocker::Blocker::new(
+            managed_missing_guidance(),
         ))
     }
 }
