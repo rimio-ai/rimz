@@ -1078,6 +1078,51 @@ fn v2_precedence_and_contradiction_errors() {
             && err.contains("request_starts_unrecorded"),
         "unexpected unsupported contradiction error: {err}"
     );
+
+    let no_surface_observed = [ObservationElement::new(
+        "state.turn_starts",
+        "S7",
+        Area::State,
+        "Test contradiction against no_surface.",
+    )
+    .no_surface(&["claude"])
+    .with_check("turn_starts", &[CheckWitness::Status(AgentStatus::Running)])];
+    let err = build_report_with_elements(&loaded, &no_surface_observed)
+        .expect_err("observing a no_surface element must fail build_report");
+    assert!(
+        err.contains("claude")
+            && err.contains("2.1.296")
+            && err.contains("state.turn_starts")
+            && err.contains("no_surface"),
+        "unexpected no_surface contradiction error: {err}"
+    );
+
+    let no_surface_unobserved = [ObservationElement::new(
+        "state.no_surface_unobserved",
+        "T2",
+        Area::State,
+        "Unobserved no_surface stays untested in outcomes and progress.",
+    )
+    .no_surface(&["claude"])];
+    let unobserved_report = build_report_with_elements(&loaded, &no_surface_unobserved)
+        .expect("unobserved no_surface element builds");
+    assert_eq!(
+        *find_outcome(
+            &unobserved_report,
+            "claude",
+            "2.1.296",
+            "state.no_surface_unobserved"
+        ),
+        ElementOutcome::Untested
+    );
+    assert_eq!(
+        find_adapter(&unobserved_report, "claude")
+            .summary
+            .progress
+            .state
+            .applicable,
+        1
+    );
 }
 
 fn shift_json_date_strings(

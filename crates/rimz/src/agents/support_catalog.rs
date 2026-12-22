@@ -3,7 +3,8 @@ use serde::{Serialize, Serializer};
 
 use super::action_report::{ActionFamily, ActionVariant};
 use super::definition::{
-    AgentSpec, CardValue, ProviderPanelValue, RequestStartRecord, SubAgentValue, ValueClass,
+    AgentSpec, CardValue, ProviderPanelValue, RealtimeCostReconciliation, RequestStartRecord,
+    SubAgentValue, ValueClass,
 };
 use super::lifecycle::{AskKind, SubagentOutcome, TurnPhase};
 use super::samples::{
@@ -1371,11 +1372,13 @@ pub(super) enum ObservationUnsupportedReason {
     NoBackgroundScripts,
     NoLiveContext,
     NoAccountLoginSurface,
+    NoCompactionObservation,
+    NoRealtimeCost,
 }
 
 impl ObservationUnsupportedReason {
     #[cfg(test)]
-    pub(super) const ALL: [Self; 23] = [
+    pub(super) const ALL: [Self; 25] = [
         Self::RequestStartsUnrecorded,
         Self::NoToolInputKey,
         Self::NoDaemonHookedSessions,
@@ -1399,6 +1402,8 @@ impl ObservationUnsupportedReason {
         Self::NoBackgroundScripts,
         Self::NoLiveContext,
         Self::NoAccountLoginSurface,
+        Self::NoCompactionObservation,
+        Self::NoRealtimeCost,
     ];
 
     pub(super) const fn id(self) -> &'static str {
@@ -1426,6 +1431,8 @@ impl ObservationUnsupportedReason {
             Self::NoBackgroundScripts => "no_background_scripts",
             Self::NoLiveContext => "no_live_context",
             Self::NoAccountLoginSurface => "no_account_login_surface",
+            Self::NoCompactionObservation => "no_compaction_observation",
+            Self::NoRealtimeCost => "no_realtime_cost",
         }
     }
 
@@ -1470,6 +1477,11 @@ impl ObservationUnsupportedReason {
             Self::NoAccountLoginSurface => {
                 !spec.may_supply(ValueClass::Panel(ProviderPanelValue::Plan))
             }
+            Self::NoCompactionObservation => !spec.capabilities.observes_compaction,
+            Self::NoRealtimeCost => matches!(
+                spec.capabilities.realtime_cost_reconciliation,
+                RealtimeCostReconciliation::None
+            ),
         }
     }
 }
@@ -1480,6 +1492,7 @@ pub(super) struct ObservationElement {
     pub(super) row: &'static str,
     pub(super) area: Area,
     pub(super) applicability: Applicability,
+    pub(super) no_surface: &'static [&'static str],
     pub(super) predicate: &'static str,
     pub(super) check: Option<ElementCheck>,
     pub(super) not_replay_provable: Option<NotReplayProvableReason>,
@@ -1498,6 +1511,7 @@ impl ObservationElement {
             row,
             area,
             applicability: Applicability::Always,
+            no_surface: &[],
             predicate,
             check: None,
             not_replay_provable: None,
@@ -1508,6 +1522,15 @@ impl ObservationElement {
     pub(super) const fn except(mut self, kinds: &'static [&'static str]) -> Self {
         self.applicability = Applicability::Except(kinds);
         self
+    }
+
+    pub(super) const fn no_surface(mut self, kinds: &'static [&'static str]) -> Self {
+        self.no_surface = kinds;
+        self
+    }
+
+    pub(super) fn has_no_surface(&self, kind: &str) -> bool {
+        self.no_surface.contains(&kind)
     }
 
     pub(super) const fn with_check(
@@ -1635,6 +1658,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::State,
         "A projected card (SidebarRow with AgentCard::status idle and non-provisional SidebarRow::id) appears before the first prompt.",
     )
+    .no_surface(&["codex", "antigravity"])
     .with_check(
         "session_startup",
         &[CheckWitness::Status(AgentStatus::Idle), CheckWitness::RowId],
@@ -1652,6 +1676,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::State,
         "Projected card (SidebarRow::id and SidebarRow::pane) attaches to the resumed provider session before a new prompt.",
     )
+    .no_surface(&["codex"])
     .with_check(
         "resume_session",
         &[
@@ -1811,7 +1836,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::State,
         "Projected card compaction flag (AgentCard::compacting) becomes true when manual compaction starts.",
     )
-    .with_check("manual_compact", &[CheckWitness::Compacting(true)]),
+    .with_check("manual_compact", &[CheckWitness::Compacting(true)])
+    .unsupported_if(ObservationUnsupportedReason::NoCompactionObservation),
     ObservationElement::new(
         "state.compaction_finishes",
         "S26",
@@ -1821,13 +1847,15 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     .with_check(
         "manual_compact",
         &[CheckWitness::Compacting(false), CheckWitness::CompactionCount],
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoCompactionObservation),
     ObservationElement::new(
         "state.clean_session_exit",
         "S29",
         Area::State,
         "Clean session exit removes the session's AgentCard from the projected live SidebarSnapshot rows.",
     )
+    .no_surface(&["antigravity"])
     .with_check(
         "clean_exit",
         &[
@@ -1849,6 +1877,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::State,
         "Projected card status (AgentCard::status) becomes failed or paused with AgentCard::turn_error_label from context turn_error when no Stop hook arrived.",
     )
+    .no_surface(&["opencode", "antigravity", "grok"])
     .with_check(
         "hookless_turn_error",
         &[
@@ -2158,7 +2187,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::LiveFigures,
         "Projected card context (AgentCard::context.tokens.session_usage) maintains cumulative session token totals.",
     )
-    .with_check("context_fill", &[CheckWitness::SessionUsage]),
+    .with_check("context_fill", &[CheckWitness::SessionUsage])
+    .unsupported_if(ObservationUnsupportedReason::NoLiveContext),
     ObservationElement::new(
         "live_figures.session_cache_hit",
         "F12",
@@ -2193,7 +2223,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::LiveFigures,
         "Projected card cost (AgentCard::cost_usd) reports cumulative session dollars while the turn is still running.",
     )
-    .with_check("context_fill", &[CheckWitness::RunningSessionCost]),
+    .with_check("context_fill", &[CheckWitness::RunningSessionCost])
+    .unsupported_if(ObservationUnsupportedReason::NoRealtimeCost),
     ObservationElement::new(
         "live_figures.default_window_fill",
         "C29",
@@ -2313,6 +2344,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::plan) and rimz accounts (ProviderReport::{plan, plan_label}) show the subscription plan tier and name.",
     )
+    .no_surface(&["deepseek"])
     .with_check("account_status", &[CheckWitness::AccountPlan])
     .unsupported_if(ObservationUnsupportedReason::NoAccountLoginSurface),
     ObservationElement::new(
@@ -2321,6 +2353,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::metered) and rimz accounts (ProviderReport::metered) distinguish subscription metering from API-key billing.",
     )
+    .no_surface(&["deepseek"])
     .with_check(
         "billing_mode",
         &[
@@ -2342,6 +2375,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts (ProviderReport::windows) expose the 5-hour RateLimitWindow usage and reset time.",
     )
+    .no_surface(&["grok", "deepseek"])
     .with_check("account_status", &[CheckWitness::AccountFiveHourWindow]),
     ObservationElement::new(
         "account.weekly_window",
@@ -2349,6 +2383,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts (ProviderReport::windows) expose the weekly RateLimitWindow usage and reset time.",
     )
+    .no_surface(&["deepseek"])
     .with_check("account_status", &[CheckWitness::AccountWeeklyWindow]),
     ObservationElement::new(
         "account.other_duration_windows",
@@ -2356,6 +2391,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts carry timed RateLimitWindow entries for monthly or other non-standard durations.",
     )
+    .no_surface(&["claude", "deepseek"])
     .with_check(
         "other_rate_window",
         &[CheckWitness::AccountOtherDurationWindow],
@@ -2398,6 +2434,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::entitlement) and rimz accounts (ProviderReport::entitlement) report Entitlement::Lapsed separately from signed-out status.",
     )
+    .no_surface(&["antigravity", "grok", "deepseek"])
     .with_check(
         "lapsed_subscription",
         &[CheckWitness::AccountLapsedSubscription],
@@ -2422,6 +2459,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Asks,
         "Projected card status (AgentCard::status) becomes waiting when a tool permission ask blocks the turn.",
     )
+    .no_surface(&["pi"])
     .with_check(
         "permission_waiting",
         &[CheckWitness::Status(AgentStatus::Waiting)],
@@ -2480,6 +2518,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Asks,
         "A plan-approval prompt sets AgentCard::status to waiting and appears in rimz asks with kind plan_approval.",
     )
+    .no_surface(&["pi"])
     .with_check(
         "plan_approval",
         &[CheckWitness::WaitingWithListedBlockingAsk(
@@ -2812,6 +2851,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Subagents,
         "Parent card projects AgentCard::status running with AgentCard::phase parked when TurnEnded parks on running background work.",
     )
+    .no_surface(&["codex", "pi"])
     .with_check("parent_parked_child", &[CheckWitness::ParentParkedRunning]),
     ObservationElement::new(
         "subagents.parked_parent_settles",
@@ -2819,6 +2859,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Subagents,
         "A parked parent card leaves AgentCard::phase parked to resume active work or settle out of running when background work finishes.",
     )
+    .no_surface(&["codex", "pi"])
     .with_check("parent_parked_child", &[CheckWitness::ParentLeftParked]),
     ObservationElement::new(
         "subagents.background_shells_listed",
@@ -2826,6 +2867,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Subagents,
         "Projected card background shells (AgentCard::background_shells) list each running command with its label and started_at timestamp.",
     )
+    .no_surface(&["pi"])
     .with_check("background_shells", &[CheckWitness::BackgroundShellListed])
     .unsupported_if(ObservationUnsupportedReason::NoBackgroundShells),
     ObservationElement::new(
@@ -2834,6 +2876,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Subagents,
         "Exiting or killed background commands are removed from AgentCard::background_shells on Finished or authoritative Snapshot reports.",
     )
+    .no_surface(&["pi"])
     .with_check("background_shells", &[CheckWitness::BackgroundShellRemoved])
     .unsupported_if(ObservationUnsupportedReason::NoBackgroundShells),
     ObservationElement::new(
