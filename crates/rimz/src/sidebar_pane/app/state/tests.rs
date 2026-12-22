@@ -63,7 +63,9 @@ fn notification_trace_events(root: &std::path::Path) -> Vec<crate::diag::notify:
     };
     text.lines()
         .map(|line| {
-            serde_json::from_str::<crate::diag::notify::NotifyTraceEnvelope>(line)
+            serde_json::from_str::<crate::diag::TraceEnvelope<crate::diag::notify::NotifyTraceEvent>>(
+                line,
+            )
                 .expect("notification trace envelope")
                 .event
         })

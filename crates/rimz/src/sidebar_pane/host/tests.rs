@@ -608,7 +608,8 @@ fn attachment_diagnostics_name_the_renderer_and_share_the_limiter() {
     );
     eventually("the renderer commits the frame-backed baseline", || {
         std::fs::read_to_string(&trace).unwrap_or_default().lines().any(|line| {
-            let record: crate::diag::notify::NotifyTraceEnvelope = serde_json::from_str(line).unwrap();
+            let record: crate::diag::TraceEnvelope<crate::diag::notify::NotifyTraceEvent> =
+                serde_json::from_str(line).unwrap();
             matches!(record.event, crate::diag::notify::NotifyTraceEvent::BellRing { suppressed: Some(ref reason), .. } if reason == "pane_not_in_view")
         })
     });

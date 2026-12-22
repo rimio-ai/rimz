@@ -8,51 +8,12 @@
 //! [`super::DiagSink`], which already carries the workspace identity to
 //! every emission site.
 
-use std::path::Path;
-
 use serde::{Deserialize, Serialize};
 
-use crate::disk::retention::ROTATING_LOG_MAX_BYTES as NOTIFY_LOG_MAX_BYTES;
-use crate::ids::{AgentKind, AgentSessionId, PaneId, SidebarInstanceId, WorkspaceId};
+use crate::ids::{AgentKind, AgentSessionId, PaneId};
 
-const NOTIFY_TRACE_SCHEMA_VERSION: &str = "rimz.notify_trace.v1";
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct NotifyTraceEnvelope {
-    pub v: String,
-    /// Build id of the writing process, so overlapping old/new builds stay
-    /// distinguishable in the evidence.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub build: Option<String>,
-    pub workspace_id: WorkspaceId,
-    pub session_name: String,
-    /// The sidebar renderer that wrote the record; absent on producer-side rows
-    /// emitted outside a renderer instance.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instance_id: Option<SidebarInstanceId>,
-    pub at_ms: u64,
-    pub event: NotifyTraceEvent,
-}
-
-impl NotifyTraceEnvelope {
-    pub(super) fn new(
-        workspace_id: WorkspaceId,
-        session_name: String,
-        instance_id: Option<SidebarInstanceId>,
-        at_ms: u64,
-        event: NotifyTraceEvent,
-    ) -> Self {
-        Self {
-            v: NOTIFY_TRACE_SCHEMA_VERSION.to_owned(),
-            build: crate::build_id::current().map(str::to_owned),
-            workspace_id,
-            session_name,
-            instance_id,
-            at_ms,
-            event,
-        }
-    }
-}
+pub(super) const SCHEMA_VERSION: &str = "rimz.notify_trace.v1";
+pub(super) const LOG_NAME: &str = "notify.log.jsonl";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -132,20 +93,6 @@ pub struct TraceAgent {
     pub pane_id: Option<PaneId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_status: Option<String>,
-}
-
-const NOTIFY_LOG_NAME: &str = "notify.log.jsonl";
-
-pub(super) fn append(state_root: &Path, record: &NotifyTraceEnvelope) {
-    crate::disk::rotating::append(
-        &crate::StatePaths::class_path(
-            state_root,
-            crate::disk::paths::Class::Audit,
-            NOTIFY_LOG_NAME,
-        ),
-        NOTIFY_LOG_MAX_BYTES,
-        record,
-    );
 }
 
 #[cfg(test)]
