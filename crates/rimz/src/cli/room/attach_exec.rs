@@ -182,7 +182,7 @@ pub(super) fn run_attach_action(
                                     session_name,
                                     None,
                                 )
-                                .emit_unlimited(event);
+                                .emit(event);
                             }
                         },
                     )
@@ -254,15 +254,16 @@ fn reap_remote_zellij_predecessors(
     });
     let degraded = !outcome.settled;
     if let Some(workspace_id) = workspace_id {
-        rimz::diag::DiagSink::for_workspace(workspace_id.clone(), session_name, None)
-            .emit_unlimited(rimz::diag::record::DiagEvent::ClientReaped {
+        rimz::diag::DiagSink::for_workspace(workspace_id.clone(), session_name, None).emit(
+            rimz::diag::record::DiagEvent::ClientReaped {
                 killed_pids: outcome.killed_pids,
                 pre_clients: outcome.pre_clients,
                 post_clients: outcome.post_clients,
                 settled: outcome.settled,
                 timed_out: outcome.timed_out,
                 errors: outcome.errors,
-            });
+            },
+        );
     }
     if degraded {
         let mut stderr = std::io::stderr().lock();

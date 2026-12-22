@@ -68,11 +68,7 @@ pub(super) struct FetchDiagnostics<'a> {
 
 pub(super) fn emit_diagnostics(diag: &crate::diag::DiagSink, diagnostics: Vec<DiagEvent>) {
     for event in diagnostics {
-        if matches!(event, DiagEvent::HealthAlert { .. }) {
-            diag.emit_unlimited(event);
-        } else {
-            diag.emit(event);
-        }
+        diag.emit(event);
     }
 }
 

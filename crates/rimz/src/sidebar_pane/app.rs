@@ -143,7 +143,7 @@ pub(super) fn install_panic_diagnostic_hook(diag: crate::diag::DiagSink) {
             prior(info);
             return;
         }
-        diag.emit_unlimited(crate::diag::record::DiagEvent::RendererPanic {
+        diag.emit(crate::diag::record::DiagEvent::RendererPanic {
             message: panic_payload_message(info.payload(), "renderer panicked"),
             backtrace: Some(std::backtrace::Backtrace::force_capture().to_string()),
         });

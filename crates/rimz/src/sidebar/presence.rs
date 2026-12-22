@@ -725,7 +725,7 @@ fn record_topology_write_rejected(
             &incoming.session_name,
             None,
         )
-        .emit_unlimited(DiagEvent::TopologyWriteRejected {
+        .emit(DiagEvent::TopologyWriteRejected {
             plugin_id,
             loaded_at_ms,
             accepted_plugin_id,

@@ -1940,3 +1940,23 @@ fn loop_project_tasks_failed_summary_escapes_control_chars_and_newlines() {
         "{summary}"
     );
 }
+
+#[test]
+fn each_occurrence_kinds_skip_the_identity_limit() {
+    for wire in [
+        r#"{"kind":"client_reaped","killed_pids":[],"settled":true,"timed_out":false}"#,
+        r#"{"kind":"client_reattached","attempt":1,"exit_code":1,"elapsed_ms":1,"zellij_version":"0.43.0"}"#,
+        r#"{"kind":"fetch_cycle_stats","interval_ms":1,"cycles":1,"content_reductions":1,"unchanged_reductions":1,"fold_ms":1,"backstop_cycles":1,"deadline_cycles":1,"normal_request_cycles":1,"fresh_panes_request_cycles":1,"hard_refresh_request_cycles":1,"unwatched_cycles":1}"#,
+        r#"{"kind":"health_alert","reason":"stale","since_ms":1}"#,
+        r#"{"kind":"hidden_views_fitted","trigger":"sweep","target_cols":1,"target_rows":1,"fitted":1,"failed":0}"#,
+        r#"{"kind":"renderer_exit","cause":"self_close_empty_tab"}"#,
+        r#"{"kind":"renderer_panic","message":"boom"}"#,
+        r#"{"kind":"sidebar_width_intent","trigger":"wider","own_cols":1,"base_cols":1,"step_exact":true,"verdict":"accepted"}"#,
+        r#"{"kind":"sidebar_width_nudge","trigger":"retarget","from_cols":1,"target_cols":2}"#,
+        r#"{"kind":"sidebar_width_settle","settled_cols":1,"outcome":"reached-tolerance"}"#,
+        r#"{"kind":"topology_write_rejected","plugin_id":1,"loaded_at_ms":1,"accepted_plugin_id":2,"accepted_loaded_at_ms":2,"rejected_count":1}"#,
+    ] {
+        let event: DiagEvent = serde_json::from_str(wire).unwrap();
+        assert!(event.skips_identity_limit(), "{wire}");
+    }
+}

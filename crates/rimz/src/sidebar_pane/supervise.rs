@@ -930,7 +930,7 @@ fn record_self_close_rejected(diag: &crate::diag::DiagSink, siblings: usize, rea
 }
 
 fn record_confirmed_self_close(diag: &crate::diag::DiagSink) {
-    diag.emit_unlimited(DiagEvent::RendererExit {
+    diag.emit(DiagEvent::RendererExit {
         cause: crate::diag::record::RendererExitCause::SelfCloseEmptyTab,
     });
 }
