@@ -1,0 +1,187 @@
+{
+  "adapter": "pi",
+  "version": "1.9.1",
+  "scenario": "manual_compact",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#extensions, #extension-events, #events-the-adapter-wires, #session-jsonl); verified at earendil-works/pi@v1.9.1 (commit 85d8aa1104042064da11f68c1f77cbd931dbb769): packages/coding-agent/src/core/agent-session.ts::{AgentSession::compact, AgentSession::getContextUsage (returns null tokens and percent right after compaction)}, packages/coding-agent/src/core/extensions/types.ts::{SessionBeforeCompactEvent, SessionCompactEvent}, packages/coding-agent/src/core/compaction/compaction.ts::compact (returns the summary usage the entry carries), packages/coding-agent/src/core/session-manager.ts::CompactionEntry, and crates/rimz/src/agents/adapters/pi/extension.ts (envelope, session_start, before_agent_start, turn_end, agent_end, agent_settled, session_before_compact, session_compact handlers).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "52b3f3309d255002",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000108",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "before_agent_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "before_agent_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "prompt": "Analyze the repository.",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000108",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "turn_end",
+        "payload": {
+          "cache_read_input_tokens": 60000,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "turn_end",
+          "input_tokens": 120000,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 2000,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000108",
+          "total_cost_usd": 0.408,
+          "total_tokens": 182000
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2050,
+      "channel": {
+        "type": "hook",
+        "event": "agent_end",
+        "payload": {
+          "cache_read_input_tokens": 60000,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "agent_end",
+          "input_tokens": 120000,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 2000,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000108",
+          "stop_reason": "stop",
+          "total_cost_usd": 0.408,
+          "total_tokens": 182000
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2100,
+      "channel": {
+        "type": "hook",
+        "event": "agent_settled",
+        "payload": {
+          "cache_read_input_tokens": 60000,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "agent_settled",
+          "input_tokens": 120000,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 2000,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000108",
+          "stop_reason": "stop",
+          "total_cost_usd": 0.408,
+          "total_tokens": 182000
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3000,
+      "channel": {
+        "type": "hook",
+        "event": "session_before_compact",
+        "payload": {
+          "cache_read_input_tokens": 60000,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_before_compact",
+          "input_tokens": 120000,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 2000,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000108",
+          "total_cost_usd": 0.408,
+          "total_tokens": 182000
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "compacting": true
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4000,
+      "channel": {
+        "type": "hook",
+        "event": "session_compact",
+        "payload": {
+          "compaction_reason": "manual",
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_compact",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000108",
+          "total_cost_usd": 0.7305
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "compacting": false,
+      "compaction_count": 1
+    }
+  ]
+}

@@ -1,0 +1,147 @@
+{
+  "adapter": "pi",
+  "version": "1.9.1",
+  "scenario": "usage_limit_pause",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#events-the-adapter-wires, #session-jsonl); verified at earendil-works/pi@v1.9.1 (commit 85d8aa1104042064da11f68c1f77cbd931dbb769): packages/ai/src/api/openai-codex-responses.ts::{parseErrorResponse, stream} (ChatGPT usage-limit friendlyMessage on HTTP 429 or usage_limit_reached), packages/ai/catalog/providers/openai-codex.ts (gpt-5.6-sol 272000 window), packages/coding-agent/src/core/agent-session.ts::AgentSession::_emitAgentSettled, packages/coding-agent/src/core/compaction/compaction.ts::estimateContextTokens (turn_end total_tokens skips a failed reply and estimates the context, 1345 as the captured turn_error turn recorded), and crates/rimz/src/agents/adapters/pi/extension.ts (envelope, session_start, before_agent_start, after_provider_response, turn_end, agent_end, agent_settled handlers).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "a2628c94b8a74c76",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_window": 272000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "gpt-5.6-sol",
+          "model_provider": "openai-codex",
+          "provider": "openai-codex",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000104",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "before_agent_start",
+        "payload": {
+          "context_window": 272000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "before_agent_start",
+          "model": "gpt-5.6-sol",
+          "model_provider": "openai-codex",
+          "prompt": "Summarize the diff.",
+          "provider": "openai-codex",
+          "session_id": "00000000-0000-4000-8000-000000000104",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1900,
+      "channel": {
+        "type": "hook",
+        "event": "after_provider_response",
+        "payload": {
+          "context_window": 272000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "after_provider_response",
+          "model": "gpt-5.6-sol",
+          "model_provider": "openai-codex",
+          "provider": "openai-codex",
+          "session_id": "00000000-0000-4000-8000-000000000104",
+          "total_tokens": 1345
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1920,
+      "channel": {
+        "type": "hook",
+        "event": "turn_end",
+        "payload": {
+          "context_window": 272000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "turn_end",
+          "model": "gpt-5.6-sol",
+          "model_provider": "openai-codex",
+          "provider": "openai-codex",
+          "session_id": "00000000-0000-4000-8000-000000000104",
+          "total_tokens": 1345
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1950,
+      "channel": {
+        "type": "hook",
+        "event": "agent_end",
+        "payload": {
+          "context_window": 272000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "error_message": "Y",
+          "fast": false,
+          "hook_event_name": "agent_end",
+          "model": "gpt-5.6-sol",
+          "model_provider": "openai-codex",
+          "provider": "openai-codex",
+          "session_id": "00000000-0000-4000-8000-000000000104",
+          "stop_reason": "error",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "agent_settled",
+        "payload": {
+          "context_window": 272000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "error_message": "You have hit your ChatGPT usage limit (plus plan). Try again in ~30 min.",
+          "fast": false,
+          "hook_event_name": "agent_settled",
+          "model": "gpt-5.6-sol",
+          "model_provider": "openai-codex",
+          "provider": "openai-codex",
+          "session_id": "00000000-0000-4000-8000-000000000104",
+          "stop_reason": "error",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "paused",
+      "turn_error_label": "You have hit your ChatGPT usage limit (plus plan). Try again in ~30 min."
+    }
+  ]
+}

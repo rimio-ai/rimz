@@ -1,0 +1,257 @@
+{
+  "adapter": "pi",
+  "version": "1.9.1",
+  "scenario": "overload_pause",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#events-the-adapter-wires, #session-jsonl); verified at earendil-works/pi@v1.9.1 (commit 85d8aa1104042064da11f68c1f77cbd931dbb769): packages/ai/src/api/bedrock-converse-stream.ts::{BEDROCK_ERROR_PREFIXES, formatBedrockError} (ServiceUnavailableException formatted as Service unavailable: The service is temporarily unavailable., pinned in packages/ai/test/retry.test.ts), packages/ai/test/bedrock-error-metadata.test.ts (amazon-bedrock us.anthropic.claude-opus-4-8), packages/ai/src/utils/retry.ts::{isRetryableAssistantError, retryDelayMs} (matches Service unavailable and doubles the delay), packages/coding-agent/src/core/settings-defaults.ts::SETTINGS_DEFAULTS (3 retries from 2000 ms), packages/coding-agent/src/core/agent-session.ts::AgentSession::{_prepareRetry, _handlePostAgentRun, _emitAgentSettled} (four attempts in one run, 2, 4 and 8 s apart, then one settle), packages/coding-agent/src/core/compaction/compaction.ts::estimateContextTokens (turn_end total_tokens skips a failed reply and estimates the context, 1345 as the captured turn_error turn recorded), and crates/rimz/src/agents/adapters/pi/extension.ts (envelope, session_start, before_agent_start, turn_end, agent_end, agent_settled handlers).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "b92f2e386ec6ac0c",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "us.anthropic.claude-opus-4-8",
+          "model_provider": "amazon-bedrock",
+          "provider": "amazon-bedrock",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000105",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "before_agent_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "before_agent_start",
+          "model": "us.anthropic.claude-opus-4-8",
+          "model_provider": "amazon-bedrock",
+          "prompt": "Check build health.",
+          "provider": "amazon-bedrock",
+          "session_id": "00000000-0000-4000-8000-000000000105",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1920,
+      "channel": {
+        "type": "hook",
+        "event": "turn_end",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "turn_end",
+          "model": "us.anthropic.claude-opus-4-8",
+          "model_provider": "amazon-bedrock",
+          "provider": "amazon-bedrock",
+          "session_id": "00000000-0000-4000-8000-000000000105",
+          "total_tokens": 1345
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1950,
+      "channel": {
+        "type": "hook",
+        "event": "agent_end",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "error_message": "S",
+          "fast": false,
+          "hook_event_name": "agent_end",
+          "model": "us.anthropic.claude-opus-4-8",
+          "model_provider": "amazon-bedrock",
+          "provider": "amazon-bedrock",
+          "session_id": "00000000-0000-4000-8000-000000000105",
+          "stop_reason": "error",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4870,
+      "channel": {
+        "type": "hook",
+        "event": "turn_end",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "turn_end",
+          "model": "us.anthropic.claude-opus-4-8",
+          "model_provider": "amazon-bedrock",
+          "provider": "amazon-bedrock",
+          "session_id": "00000000-0000-4000-8000-000000000105",
+          "total_tokens": 1345
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4900,
+      "channel": {
+        "type": "hook",
+        "event": "agent_end",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "error_message": "S",
+          "fast": false,
+          "hook_event_name": "agent_end",
+          "model": "us.anthropic.claude-opus-4-8",
+          "model_provider": "amazon-bedrock",
+          "provider": "amazon-bedrock",
+          "session_id": "00000000-0000-4000-8000-000000000105",
+          "stop_reason": "error",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 9820,
+      "channel": {
+        "type": "hook",
+        "event": "turn_end",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "turn_end",
+          "model": "us.anthropic.claude-opus-4-8",
+          "model_provider": "amazon-bedrock",
+          "provider": "amazon-bedrock",
+          "session_id": "00000000-0000-4000-8000-000000000105",
+          "total_tokens": 1345
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 9850,
+      "channel": {
+        "type": "hook",
+        "event": "agent_end",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "error_message": "S",
+          "fast": false,
+          "hook_event_name": "agent_end",
+          "model": "us.anthropic.claude-opus-4-8",
+          "model_provider": "amazon-bedrock",
+          "provider": "amazon-bedrock",
+          "session_id": "00000000-0000-4000-8000-000000000105",
+          "stop_reason": "error",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 18770,
+      "channel": {
+        "type": "hook",
+        "event": "turn_end",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "turn_end",
+          "model": "us.anthropic.claude-opus-4-8",
+          "model_provider": "amazon-bedrock",
+          "provider": "amazon-bedrock",
+          "session_id": "00000000-0000-4000-8000-000000000105",
+          "total_tokens": 1345
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 18800,
+      "channel": {
+        "type": "hook",
+        "event": "agent_end",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "error_message": "S",
+          "fast": false,
+          "hook_event_name": "agent_end",
+          "model": "us.anthropic.claude-opus-4-8",
+          "model_provider": "amazon-bedrock",
+          "provider": "amazon-bedrock",
+          "session_id": "00000000-0000-4000-8000-000000000105",
+          "stop_reason": "error",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 18850,
+      "channel": {
+        "type": "hook",
+        "event": "agent_settled",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "error_message": "Service unavailable: The service is temporarily unavailable.",
+          "fast": false,
+          "hook_event_name": "agent_settled",
+          "model": "us.anthropic.claude-opus-4-8",
+          "model_provider": "amazon-bedrock",
+          "provider": "amazon-bedrock",
+          "session_id": "00000000-0000-4000-8000-000000000105",
+          "stop_reason": "error",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "paused",
+      "turn_error_label": "Service unavailable: The service is temporarily unavailable."
+    }
+  ]
+}
