@@ -62,6 +62,89 @@ fn permission_settlement_defaults_and_maps_each_kind() {
 }
 
 #[test]
+fn durable_mode_codecs_write_auto_approve_as_a_flag_beside_auto() {
+    use super::PermissionMode::{self, Ask, Auto, AutoApprove, Plan, Yolo};
+
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Optional {
+        #[serde(flatten, with = "super::durable_opt_mode")]
+        value: Option<PermissionMode>,
+    }
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Required {
+        #[serde(flatten, with = "super::durable_permission_mode")]
+        value: PermissionMode,
+    }
+
+    for (mode, optional, required) in [
+        (
+            AutoApprove,
+            json!({"mode": "auto", "auto_approve": true}),
+            json!({"permission_mode": "auto", "auto_approve": true}),
+        ),
+        (
+            Auto,
+            json!({"mode": "auto"}),
+            json!({"permission_mode": "auto"}),
+        ),
+        (
+            Ask,
+            json!({"mode": "ask"}),
+            json!({"permission_mode": "ask"}),
+        ),
+        (
+            Plan,
+            json!({"mode": "plan"}),
+            json!({"permission_mode": "plan"}),
+        ),
+        (
+            Yolo,
+            json!({"mode": "yolo"}),
+            json!({"permission_mode": "yolo"}),
+        ),
+    ] {
+        let value = Optional { value: Some(mode) };
+        assert_eq!(serde_json::to_value(&value).unwrap(), optional);
+        assert_eq!(serde_json::from_value::<Optional>(optional).unwrap(), value);
+        let value = Required { value: mode };
+        assert_eq!(serde_json::to_value(&value).unwrap(), required);
+        assert_eq!(serde_json::from_value::<Required>(required).unwrap(), value);
+    }
+
+    let absent = Optional { value: None };
+    assert_eq!(serde_json::to_value(&absent).unwrap(), json!({}));
+    for (wire, value) in [
+        (json!({}), None),
+        (json!({"auto_approve": true}), Some(AutoApprove)),
+        (
+            json!({"mode": "auto-approve", "auto_approve": true}),
+            Some(AutoApprove),
+        ),
+        (json!({"mode": "yolo", "auto_approve": true}), Some(Yolo)),
+    ] {
+        assert_eq!(
+            serde_json::from_value::<Optional>(wire).unwrap(),
+            Optional { value }
+        );
+    }
+    for (wire, value) in [
+        (
+            json!({"permission_mode": "auto-approve", "auto_approve": true}),
+            AutoApprove,
+        ),
+        (
+            json!({"permission_mode": "yolo", "auto_approve": true}),
+            Yolo,
+        ),
+    ] {
+        assert_eq!(
+            serde_json::from_value::<Required>(wire).unwrap(),
+            Required { value }
+        );
+    }
+}
+
+#[test]
 fn auto_approve_mode_spelling_rank_and_adapter_eligibility() {
     use super::PermissionMode::{Ask, Auto, AutoApprove, Plan, Yolo};
 

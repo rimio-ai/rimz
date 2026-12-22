@@ -227,6 +227,27 @@ fn account_probe_uses_login_auth_and_session_roots() {
 }
 
 #[test]
+fn oauth_account_key_hashes_the_refresh_token_under_the_pi_domain() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("auth.json"),
+        r#"{"anthropic":{"type":"oauth","refresh":"pin-refresh","access":"a","expires":4102444800000}}"#,
+    )
+    .unwrap();
+    let env = BTreeMap::from([(
+        "PI_CODING_AGENT_DIR".into(),
+        temp.path().to_string_lossy().into_owned(),
+    )]);
+    let crate::agents::account::AccountProbe::Found(account) = PiAdapter.probe_account(&env) else {
+        panic!("one OAuth credential must select an account");
+    };
+    assert_eq!(
+        account.credentials["anthropic"].account_key.as_deref(),
+        Some("1670a2394787bbe643bf9d3a62e82120bf8b978bee3e239ef059aa0b018addec")
+    );
+}
+
+#[test]
 fn usage_probe_uses_login_auth_and_session_roots() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(
