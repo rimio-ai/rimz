@@ -729,7 +729,7 @@ fn host_skills_merge_settings_once_and_use_directory_names() {
             &mut Vec::new(),
         )
         .unwrap();
-    let crate::agents::skills::HostSkillPlan::Applied { unlisted, .. } = plan else {
+    let Some(crate::agents::skills::HostSkillPlan::Applied { unlisted, .. }) = plan else {
         panic!("missing host skill plan")
     };
     assert_eq!(

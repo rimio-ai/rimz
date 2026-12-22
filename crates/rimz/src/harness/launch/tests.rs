@@ -1689,7 +1689,7 @@ fn a_grant_withholds_the_rimz_skills_it_leaves_out_from_the_host_view() {
         settings: Some((runtime.prompt_dir(), login_env.clone())),
         ..Default::default()
     };
-    let compile = |kind: &str, grant: bool| {
+    let compile = |kind: &str, grant: &[&str]| {
         let mut invocation = request(
             kind,
             ExecAction::Launch {
@@ -1697,7 +1697,8 @@ fn a_grant_withholds_the_rimz_skills_it_leaves_out_from_the_host_view() {
                 extra_args: Vec::new(),
             },
         );
-        invocation.rimz_capabilities = grant.then(|| vec!["rimz-lsp".parse().unwrap()]);
+        invocation.rimz_capabilities =
+            (!grant.is_empty()).then(|| grant.iter().map(|name| name.parse().unwrap()).collect());
         compile_agent_process_with_extra_env(
             Some(&runtime),
             project.path(),
@@ -1708,8 +1709,9 @@ fn a_grant_withholds_the_rimz_skills_it_leaves_out_from_the_host_view() {
         )
     };
     let mut actual = Vec::new();
+    let grants: [&[&str]; 3] = [&[], &["rimz-lsp"], &["rimz-lsp", "rimz-watch"]];
     for kind in ["claude", "codex", "amp"] {
-        for grant in [false, true] {
+        for grant in grants {
             let view = match compile(kind, grant).unwrap().host_skills {
                 Some(crate::agents::skills::HostSkillPlan::Applied { unlisted, .. }) => {
                     serde_json::to_value(unlisted).unwrap()
@@ -1719,21 +1721,35 @@ fn a_grant_withholds_the_rimz_skills_it_leaves_out_from_the_host_view() {
                 }
                 None => serde_json::Value::Null,
             };
-            actual.push((format!("{kind} grant={grant}"), view));
+            actual.push((format!("{kind} grant={grant:?}"), view));
         }
     }
     let null = serde_json::Value::Null;
     let wait = serde_json::json!(["rimz-watch"]);
+    let unenforced = serde_json::json!("unenforced");
     assert_eq!(
         actual,
         [
-            ("claude grant=false".to_owned(), null.clone()),
-            ("claude grant=true".to_owned(), wait.clone()),
-            ("codex grant=false".to_owned(), null.clone()),
-            ("codex grant=true".to_owned(), wait),
-            ("amp grant=false".to_owned(), null),
-            ("amp grant=true".to_owned(), serde_json::json!("unenforced")),
-        ]
+            ("claude grant=[]".to_owned(), null.clone()),
+            (r#"claude grant=["rimz-lsp"]"#.to_owned(), wait.clone()),
+            (
+                r#"claude grant=["rimz-lsp", "rimz-watch"]"#.to_owned(),
+                null.clone()
+            ),
+            ("codex grant=[]".to_owned(), null.clone()),
+            (r#"codex grant=["rimz-lsp"]"#.to_owned(), wait),
+            (
+                r#"codex grant=["rimz-lsp", "rimz-watch"]"#.to_owned(),
+                null.clone()
+            ),
+            ("amp grant=[]".to_owned(), null),
+            (r#"amp grant=["rimz-lsp"]"#.to_owned(), unenforced.clone()),
+            (
+                r#"amp grant=["rimz-lsp", "rimz-watch"]"#.to_owned(),
+                unenforced
+            ),
+        ],
+        "a grant that leaves nothing out renders no switch, so no switch is reported"
     );
     std::fs::create_dir_all(project.path().join(".claude")).unwrap();
     std::fs::write(project.path().join(".claude/skills"), "not a directory\n").unwrap();
@@ -1766,8 +1782,8 @@ fn a_grant_withholds_the_rimz_skills_it_leaves_out_from_the_host_view() {
     assert!(unlisted.to_string().contains("rimz-message"), "{unlisted}");
     std::fs::create_dir_all(project.path().join(".claude")).unwrap();
     std::fs::write(project.path().join(".claude/skills"), "not a directory\n").unwrap();
-    assert!(compile("claude", false).unwrap().host_skills.is_none());
-    let error = compile("claude", true).unwrap_err().to_string();
+    assert!(compile("claude", &[]).unwrap().host_skills.is_none());
+    let error = compile("claude", &["rimz-lsp"]).unwrap_err().to_string();
     assert!(error.starts_with("reading skills at "), "{error}");
     let preflight = compile_agent_process_with_extra_env(
         Some(&runtime),

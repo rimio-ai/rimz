@@ -1777,7 +1777,7 @@ fn compile_agent_process_in(
         }) {
             Ok((plan, artifact)) => {
                 *action.extra_args_mut() = args;
-                (Some(plan), artifact)
+                (plan, artifact)
             }
             Err(error) if listed.is_none() && grant.is_none() => {
                 tracing::debug!(
