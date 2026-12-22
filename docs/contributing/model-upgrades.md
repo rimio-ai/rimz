@@ -27,7 +27,11 @@ agy knows no short names, so RimZ launches each from the `MODELS` table in [`ada
 
 1. Add an entry for a new short name, or move an existing one to a new base ID deliberately: the short name, the base ID (never an effort-suffixed one), `max_effort` (the highest level the model takes, where `max` launches), and its built-in `display_tier` (Orchestrator entries leave `display_tier: None`, keeping them untiered). A new short name that names a line, never a tier word such as `flash`, is also declared as [Line names](#line-names-for-every-provider) describes.
 2. Confirm the model takes `high`, the default effort every `gemini` entry carries. A model that refuses `--effort` (the Orchestrator IDs) is an `orchestrator` entry instead: its ID as its name, no effort, and `takes_effort: false`, so no launch sends one. A seat whose effort the model refuses fails at every launch. The levels a model takes are found by running `agy --model <id> --effort <level>` in a probe home ([probes](./probes.md)).
-3. Update the Antigravity rows in `model_catalog_and_defaults` in [`agents/tools/tests.rs`](../../crates/rimz/src/agents/tools/tests.rs) and the roster sentence under [Chains and defaults](../reference/definitions.md#chains-and-defaults).
+3. Update the Antigravity rows in `model_catalog_and_defaults` in [`agents/tools/tests.rs`](../../crates/rimz/src/agents/tools/tests.rs), the built-in rows in `default_config_assigns_tiers_sources_and_group_order` and the effort levels in `effort_authority_matches_each_provider_contract` in [`agents/model_catalog/tests.rs`](../../crates/rimz/src/agents/model_catalog/tests.rs), and the alias and pin cases in `antigravity_short_names_launch_their_catalog_id_and_pins_win` in [`harness/launch_plan/tests.rs`](../../crates/rimz/src/harness/launch_plan/tests.rs).
+4. Update the roster sentence under [Chains and defaults](../reference/definitions.md#chains-and-defaults).
+5. Refresh the palette's model-picker snapshots ([What stays as it is](#what-stays-as-it-is)).
+
+Run `cargo xtask test 'agents::tools'`, `cargo xtask test 'agents::model_catalog'`, `cargo xtask test 'harness::launch_plan'`, `cargo xtask test 'harness::spec'`, and `cargo xtask test 'config::definitions'`, then `cargo xtask docs-links`.
 
 ## Pi: fast-capable models
 
@@ -57,3 +61,5 @@ Two cases need an edit, both in `crates/rimz/src/agents/pricing/`:
 ## What stays as it is
 
 Test fixtures and insta snapshots that name older models (`claude-opus-4-8`, `gpt-5.6-sol`) exercise the mechanism, not the current lineup. Leave them.
+
+The exception is the palette's model-picker snapshots. `fixture_catalog` in [`cli/palette/tests/fixtures.rs`](../../crates/rimz/src/cli/palette/tests/fixtures.rs) builds the live `ModelCatalog`, so adding or removing a built-in `DefinitionSpec::models` entry, for any provider, moves the picker's rows and counts. Refresh them with `INSTA_UPDATE=always cargo xtask test --name cli::palette::tests::snapshots::fixture_buffer_snapshots` and read the diff.
