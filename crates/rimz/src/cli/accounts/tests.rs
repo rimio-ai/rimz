@@ -801,11 +801,15 @@ fn list_marks_unknown_agent_counts_and_undeclared_selections() {
     assert_eq!(json["agents"], serde_json::Value::Null);
     assert_eq!(json["agent_states"], serde_json::Value::Null);
     assert_eq!(json["windows"], serde_json::json!([]));
+    let refusal = format!(
+        "unknown codex account `gone` selected by [accounts.use] in {}; configured: default; run `rimz accounts add codex gone` or `rimz accounts use --global codex default`",
+        MachineConfig::config_path().display()
+    );
     for row in &rows {
         let json = serde_json::to_value(row).unwrap();
         if row.kind.as_str() == "codex" {
             assert_eq!(json["active_source"], serde_json::Value::Null);
-            assert!(json["active_error"].as_str().unwrap().contains("gone"));
+            assert_eq!(json["active_error"], refusal.as_str());
         } else {
             assert_eq!(json["active_source"], "provider");
             assert_eq!(json["active_error"], serde_json::Value::Null);
