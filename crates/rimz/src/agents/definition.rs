@@ -1952,6 +1952,17 @@ pub struct Capabilities {
     pub(in crate::agents) observations: DecoderObservations,
 }
 
+#[cfg(feature = "testkit")]
+impl Capabilities {
+    pub(crate) const fn observes_native_child_lifecycle(&self) -> bool {
+        self.observations.native_child_lifecycle
+    }
+
+    pub(crate) const fn observes_question_ask(&self) -> bool {
+        self.observations.question_ask
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::agents) struct DecoderObservations {
     pub(in crate::agents) pre_tool_activity: bool,

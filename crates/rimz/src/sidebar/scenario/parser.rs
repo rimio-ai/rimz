@@ -475,6 +475,11 @@ fn reachable(
                 == RealtimeCostReconciliation::None
         }
         IntegrationConcern::Answer => !definition.answer_actions().supports_any(),
+        IntegrationConcern::Subagents => !definition
+            .spec()
+            .capabilities
+            .observes_native_child_lifecycle(),
+        IntegrationConcern::UserQuestion => !definition.spec().capabilities.observes_question_ask(),
         concern => matches!(
             definition.concern_coverage(concern),
             ConcernCoverage::Unsupported { .. }
