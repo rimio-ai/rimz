@@ -17,13 +17,15 @@ fn normalize(bytes: &[u8]) -> Vec<u8> {
     let mut normalized = bytes.to_vec();
     let mut state = State::Normal;
     let mut last_significant = None;
+    let mut trailing_comma = None;
     let mut index = 0;
 
     while index < bytes.len() {
         match state {
             State::Normal => match bytes[index] {
                 b'"' => {
-                    last_significant = Some(index);
+                    last_significant = Some(b'"');
+                    trailing_comma = None;
                     state = State::String { escaped: false };
                     index += 1;
                 }
@@ -40,15 +42,17 @@ fn normalize(bytes: &[u8]) -> Vec<u8> {
                     index += 2;
                 }
                 b'}' | b']' => {
-                    if let Some(comma) = last_significant.filter(|&last| bytes[last] == b',') {
+                    if let Some(comma) = trailing_comma.take() {
                         normalized[comma] = b' ';
                     }
-                    last_significant = Some(index);
+                    last_significant = Some(bytes[index]);
                     index += 1;
                 }
                 byte if byte.is_ascii_whitespace() => index += 1,
-                _ => {
-                    last_significant = Some(index);
+                byte => {
+                    let ends_a_value = !matches!(last_significant, None | Some(b'{' | b'[' | b','));
+                    trailing_comma = (byte == b',' && ends_a_value).then_some(index);
+                    last_significant = Some(byte);
                     index += 1;
                 }
             },
@@ -148,7 +152,12 @@ mod tests {
 
     #[test]
     fn malformed_json_and_unterminated_comments_still_error() {
-        assert!(from_slice::<serde_json::Value>(br#"{"value": [1,,]}"#).is_err());
+        for input in ["[1,,]", "{,}", "[,]", "[ /* none */ , ]", r#"{"a": [,]}"#] {
+            assert!(
+                from_slice::<serde_json::Value>(input.as_bytes()).is_err(),
+                "{input}"
+            );
+        }
         assert!(from_slice::<serde_json::Value>(br#"{"value": 1} /* open"#).is_err());
         assert!(from_slice::<serde_json::Value>(br#"{"value": 1} /*"#).is_err());
     }
