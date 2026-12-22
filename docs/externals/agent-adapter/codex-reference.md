@@ -732,7 +732,7 @@ A child rollout header sets `parent_thread_id`, `source.subagent`, `agent_nickna
 
 Unified-exec shell calls (`exec_command` / `write_stdin`) yield to background when a command outlasts `yield_time_ms`, writing `Process running with session ID <id>` in rollout `response_item` `function_call_output` and `Process exited with code <code>` on completion ([`core/src/tools/context.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/tools/context.rs)). `PostToolUse` is suppressed while `process_id` is set and fires only when the process exits (`ExecCommandToolOutput::post_tool_use_response`). Experimental app-server methods `thread/backgroundTerminals/{list,clean,terminate}` and TUI `/ps` and `/stop` expose active background terminals (`item_id`, `process_id`, `command`, `cwd`; [`app-server-protocol/src/protocol/common.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/app-server-protocol/src/protocol/common.rs), [`tui/src/slash_command.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/tui/src/slash_command.rs)).
 
-Code-mode cells (`exec` and `wait` custom tools in [`core/src/tools/code_mode/`](https://github.com/openai/codex/tree/rust-v0.177.1/codex-rs/core/src/tools/code_mode)) write rollout `response_item` `custom_tool_call` (`name: "exec"`) and `custom_tool_call_output` headers `Script running with cell ID <id>`, `Script completed`, `Script failed`, or `Script terminated` (`core/src/tools/code_mode/mod.rs`, `output.rs`). Neither `exec` (`ToolPayload::Custom`, skipped by `CoreToolRuntime::pre_tool_use_payload` in [`core/src/tools/registry.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/tools/registry.rs)) nor `wait` ([`core/src/tools/code_mode/wait_handler.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/tools/code_mode/wait_handler.rs)) fires `PreToolUse` or `PostToolUse` hooks. Nested tool calls invoked from inside a code-mode cell run through normal tool dispatch with `parent_tool_use_id` and `PermissionRequest` hooks.
+Code-mode cells (`exec` and `wait` custom tools in [`core/src/tools/code_mode/`](https://github.com/openai/codex/tree/rust-v0.177.1/codex-rs/core/src/tools/code_mode)) write rollout `response_item` `custom_tool_call` (`name: "exec"`) and `custom_tool_call_output` headers `Script running with cell ID <id>`, `Script completed`, `Script failed`, or `Script terminated` (`core/src/tools/code_mode/mod.rs`, `output.rs`). Neither `exec` (`ToolPayload::Custom`, skipped by `CoreToolRuntime::pre_tool_use_payload` in [`core/src/tools/registry.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/tools/registry.rs)) nor `wait` ([`core/src/tools/code_mode/wait_handler.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/tools/code_mode/wait_handler.rs)) fires `PreToolUse` or `PostToolUse` hooks. Nested tool calls invoked from inside a code-mode cell run through normal tool dispatch with `parent_tool_use_id` and `PermissionRequest` hooks. Each runs in its own task under the step that advertised it (`CodeModeDispatchBroker::start_turn_worker`, `core/src/tools/code_mode/delegate.rs`), and a turn that ends normally terminates no cell, so a call can finish after `Stop` and its `PostToolUse` then carries the ended turn's `turn_id`.
 
 ## Plans
 
@@ -851,51 +851,51 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | --- | --- | --- |
 | `state.card_before_first_prompt` | no upstream surface (`SessionStart` is queued until the first turn and a fresh thread's rollout is deferred until its first durable append, so a TUI session fires no hook and writes no record before the first prompt: [`core/src/session/turn.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/session/turn.rs), [`rollout/src/recorder.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/rollout/src/recorder.rs); only an app-server client can list the loaded thread earlier, through [`thread/loaded/list`](#read-methods)) | |
 | `state.hand_started_session` | [Rollout files](#rollout-files), [Events](#events) | |
-| `state.resumed_session_attaches` | [Launch prompt, resume, and fork](#launch-prompt-resume-and-fork), [Rollout files](#rollout-files) | untested: login ruling |
+| `state.resumed_session_attaches` | no upstream surface (`SessionStart` with `source: "resume"` is queued until the first turn and the only row a resume can write before a prompt is `thread_settings_applied`, when the effective settings changed, on the rollout RimZ already knows (`Session::record_initial_history`, [`core/src/session/mod.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/session/mod.rs)): [`core/src/session/session.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/session/session.rs), [`core/src/session/turn.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/session/turn.rs)) | |
 | `state.daemon_session_tracked` | [App-server daemon](#app-server-daemon), [Read methods](#read-methods) | |
 | `state.turn_starts` | [Events](#events), [Rollout records](#rollout-records) | `turn_starts` |
 | `state.prompt_shown` | [Events](#events), [Rollout records](#rollout-records) | `turn_starts` |
-| `state.mid_turn_description_updates` | [Events](#events), [Method index](#method-index) | untested: login ruling |
+| `state.mid_turn_description_updates` | [Events](#events), [Method index](#method-index) | `mid_turn_steer` |
 | `state.turn_ends` | [Events](#events), [Rollout records](#rollout-records) | `turn_ends` |
-| `state.turn_error_label` | [Rollout records](#rollout-records), [Method index](#method-index) | untested: login ruling |
-| `state.turn_limit_outcome` | [Rollout records](#rollout-records) | untested: login ruling |
-| `state.denial_vs_interrupt` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
-| `state.pre_tool_activity` | [Events](#events), [Tool names](#tool-names) | untested: login ruling |
-| `state.current_tool` | [Events](#events), [Tool names](#tool-names) | untested: login ruling |
-| `state.tool_call_counted` | [Events](#events), [Tool names](#tool-names) | untested: login ruling |
-| `state.tool_loop_warning` | [Events](#events), [Tool names](#tool-names) | untested: login ruling |
-| `state.tool_effect_phase` | [Tool names](#tool-names), [Events](#events) | untested: login ruling |
-| `state.manual_compact_starts` | [Events](#events) | untested: login ruling |
-| `state.compaction_finishes` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
-| `state.clean_session_exit` | [Events](#events) | untested: login ruling |
+| `state.turn_error_label` | [Rollout records](#rollout-records), [Method index](#method-index) | `turn_error` |
+| `state.turn_limit_outcome` | [Rollout records](#rollout-records) | `turn_limit` |
+| `state.denial_vs_interrupt` | [Events](#events), [Rollout records](#rollout-records) | `denial_vs_interrupt` |
+| `state.pre_tool_activity` | [Events](#events), [Tool names](#tool-names) | untested: reader gap (PreToolUse omits progress and plain observed ToolUsed is dropped) |
+| `state.current_tool` | [Events](#events), [Tool names](#tool-names) | `pre_tool_progress` |
+| `state.tool_call_counted` | [Events](#events), [Tool names](#tool-names) | `tool_progress` |
+| `state.tool_loop_warning` | [Events](#events), [Tool names](#tool-names) | `tool_loop` |
+| `state.tool_effect_phase` | [Tool names](#tool-names), [Events](#events) | `tool_progress` |
+| `state.manual_compact_starts` | [Events](#events) | `manual_compact` |
+| `state.compaction_finishes` | [Events](#events), [Rollout records](#rollout-records) | `manual_compact` |
+| `state.clean_session_exit` | [Events](#events) | untested: reader gap (SessionEnd fires on idle unload as well as exit and RimZ deliberately leaves it unwired) |
 | `state.closed_daemon_reaped` | [Read methods](#read-methods) | |
-| `state.hookless_turn_error` | [Rollout records](#rollout-records) | untested: login ruling |
+| `state.hookless_turn_error` | [Rollout records](#rollout-records) | `hookless_turn_error` |
 | `state.no_request_alert` | [Events](#events) | untested: reader gap |
-| `state.follows_fresh_clear` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
-| `state.follows_same_pane_fork` | [Events](#events), [Launch prompt, resume, and fork](#launch-prompt-resume-and-fork), [Rollout records](#rollout-records) | untested: login ruling |
+| `state.follows_fresh_clear` | [Events](#events), [Rollout records](#rollout-records) | `fresh_clear` |
+| `state.follows_same_pane_fork` | [Events](#events), [Launch prompt, resume, and fork](#launch-prompt-resume-and-fork), [Rollout records](#rollout-records) | `same_pane_fork` |
 | `state.follows_compact_rotation` | no upstream surface (compaction runs in place on the same session id: [`core/src/compact.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/compact.rs)) | |
-| `state.rewind_updates_card` | [Rollout files](#rollout-files), [Method index](#method-index) | untested: login ruling |
-| `state.model_live_switches` | [Common input](#common-input), [Rollout records](#rollout-records) | untested: login ruling |
+| `state.rewind_updates_card` | [Rollout files](#rollout-files), [Method index](#method-index) | `conversation_rewind` |
+| `state.model_live_switches` | [Common input](#common-input), [Rollout records](#rollout-records) | `model_switch` |
 | `state.reasoning_effort` | [Rollout records](#rollout-records), [Read methods](#read-methods) | `turn_ends` |
 | `state.thinking_label` | no upstream surface (reasoning uses named `ReasoningEffort` levels without a separate boolean thinking toggle: [`protocol/src/openai_models.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/openai_models.rs)) | |
-| `state.fast_mode_live` | [CLI config overrides](#cli-config-overrides), [Rollout records](#rollout-records) | untested: login ruling |
-| `state.session_title_description` | [Session index](#session-index), [Read methods](#read-methods) | untested: login ruling |
-| `state.usage_limit_pauses` | [Rollout records](#rollout-records), [Method index](#method-index) | untested: login ruling |
-| `state.overload_pauses` | [Rollout records](#rollout-records), [Method index](#method-index) | untested: login ruling |
-| `state.late_tool_ignored` | [Common input](#common-input), [Events](#events) | untested: login ruling |
-| `state.editing_phase` | [Tool names](#tool-names), [Events](#events) | untested: login ruling |
-| `state.non_edit_progress` | [Tool names](#tool-names), [Events](#events) | untested: login ruling |
-| `state.hookless_review_settles` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
-| `state.manual_compact_releases` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
+| `state.fast_mode_live` | [CLI config overrides](#cli-config-overrides), [Rollout records](#rollout-records) | `fast_mode_toggle` |
+| `state.session_title_description` | [Session index](#session-index), [Read methods](#read-methods) | `session_title` |
+| `state.usage_limit_pauses` | [Rollout records](#rollout-records), [Method index](#method-index) | `usage_limit_pause` |
+| `state.overload_pauses` | [Rollout records](#rollout-records), [Method index](#method-index) | `overload_pause` |
+| `state.late_tool_ignored` | [Common input](#common-input), [Events](#events) | `late_tool_after_stop` |
+| `state.editing_phase` | [Tool names](#tool-names), [Events](#events) | `tool_progress` |
+| `state.non_edit_progress` | [Tool names](#tool-names), [Events](#events) | `tool_progress` |
+| `state.hookless_review_settles` | [Events](#events), [Rollout records](#rollout-records) | untested: reader gap (review turns end with null last_agent_message on task_complete, which RimZ reads as a dead turn) |
+| `state.manual_compact_releases` | [Events](#events), [Rollout records](#rollout-records) | `manual_compact` |
 | `state.safety_outage_pauses` | no upstream surface (no retryable safety-classifier no-verdict outage error pauses a turn: [`protocol/src/codex_error_info.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/codex_error_info.rs)) | |
-| `state.side_question_isolated` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
+| `state.side_question_isolated` | [Events](#events), [Rollout records](#rollout-records) | untested: reader gap (installed SessionStart matcher drops fork and rollout header ignores attached_thread and tui_side_chat) |
 | `state.live_permission_mode` | no upstream surface ([Events](#events), [Rollout records](#rollout-records)) | |
 | `state.session_end_reason` | no upstream surface ([Events](#events), [Rollout records](#rollout-records)) | |
 | `state.request_retry` | `stream_error` wire events are not persisted to rollout files and hooks do not carry them ([Events](#events), [Rollout records](#rollout-records)) | untested: reader gap (decoder follow-up) |
 | `live_figures.context_fill` | [Rollout records](#rollout-records), [Read methods](#read-methods) | `context_fill` |
 | `live_figures.context_window_size` | [Rollout records](#rollout-records) | `context_fill` |
 | `live_figures.compaction_point_scale` | [CLI config overrides](#cli-config-overrides), [Rollout records](#rollout-records) | `context_fill` |
-| `live_figures.post_compaction_estimate` | [Rollout records](#rollout-records) | untested: login ruling |
+| `live_figures.post_compaction_estimate` | [Rollout records](#rollout-records) | `manual_compact` |
 | `live_figures.latest_fresh_input` | [Rollout records](#rollout-records) | `context_fill` |
 | `live_figures.latest_output_tokens` | [Rollout records](#rollout-records) | `context_fill` |
 | `live_figures.latest_cache_read` | [Rollout records](#rollout-records) | `context_fill` |
@@ -909,7 +909,7 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | `live_figures.default_window_fill` | no upstream surface (`task_started` and `token_count` report per-model `model_context_window` with no single provider-wide fallback window: [`protocol/src/protocol.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/protocol.rs)) | |
 | `history.details_effort_tokens` | [Rollout records](#rollout-records) | `context_fill` |
 | `history.replay_finds_transcript` | [Rollout files](#rollout-files) | `context_fill` |
-| `history.replay_readable_messages` | [Rollout records](#rollout-records) | untested: login ruling |
+| `history.replay_readable_messages` | [Rollout records](#rollout-records) | `tool_progress` |
 | `history.stats_outside_rimz` | [Rollout files](#rollout-files) | untested: login ruling |
 | `history.spend_project_origin` | [Rollout records](#rollout-records) | untested: login ruling |
 | `history.historical_input_output` | [Rollout records](#rollout-records) | `context_fill` |
@@ -919,7 +919,7 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | `history.fast_mode_pricing` | [CLI config overrides](#cli-config-overrides), [Rollout records](#rollout-records) | untested: login ruling |
 | `history.spend_dedup` | [Rollout records](#rollout-records) | untested: login ruling |
 | `history.subagent_historical_spend` | [Rollout files](#rollout-files), [Rollout records](#rollout-records), [Subagents](#subagents) | untested: login ruling |
-| `history.stats_tool_counts` | [Rollout files](#rollout-files), [Rollout records](#rollout-records) | untested: login ruling |
+| `history.stats_tool_counts` | [Rollout files](#rollout-files), [Rollout records](#rollout-records) | `tool_progress` |
 | `history.model_tokens_per_sec` | [Rollout records](#rollout-records) | untested: login ruling |
 | `account.provider_login_id` | [`auth.json`](#authjson), [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods) | untested: login ruling |
 | `account.subscription_plan` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Plans](#plans) | untested: login ruling |
@@ -983,4 +983,4 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | `subagents.child_compaction_count` | [Common input](#common-input), [Events](#events) | untested: login ruling |
 | `subagents.child_clears_parent_wait` | no upstream surface (`PermissionRequest` has no `tool_use_id`, child permissions carry `agent_id` rather than a parent-keyed ask, and `request_user_input` is root-only: [`hooks/src/schema.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/hooks/src/schema.rs), [`core/src/tools/handlers/request_user_input.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/tools/handlers/request_user_input.rs)) | |
 | `subagents.child_reported_outcome` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: login ruling |
-| `control.interrupt_confirmed` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
+| `control.interrupt_confirmed` | [Events](#events), [Rollout records](#rollout-records) | `denial_vs_interrupt` |

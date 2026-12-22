@@ -1,0 +1,95 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "pre_tool_progress",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #tool-names); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, PreToolUseCommandInput}, codex-rs/core/src/hook_runtime.rs::{inspect_pending_input, run_pre_tool_use_hooks, hook_permission_mode}, codex-rs/core/src/tools/registry.rs::{ToolRegistry::dispatch_any_with_state, apply_pre_tool_use} (fires PreToolUse before executing a nested exec_command tool call), codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs::ExecCommandHandler::pre_tool_use_payload (maps exec_command to HookToolName::bash() \"Bash\" with tool_input { command }), codex-rs/core/src/tools/code_mode/delegate.rs::CodeModeCellDelegate::invoke_tool, codex-rs/protocol/src/protocol.rs::{SessionMeta, EventMsg::TurnStarted, TurnStartedEvent, TurnContextItem}, codex-rs/rollout/src/rollout_file_name.rs::RolloutFileName, and codex-rs/models-manager/models.json (gpt-6.2-sol, tool_mode code_mode_only). Initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Checkpoint 1 pins last_activity_offset_ms at 0 alongside current_tool because CODEX_HOOKS omits progress on PreToolUse and the store writer drops unnamed observed ToolUsed on a running root turn. Before minimization by `cargo xtask sample-trim`, the initial session_file step also contained turn_context ahead of UserPromptSubmit.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "6a894c9b60f0f2a1",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000011.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000011",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000011",
+          "turn_id": "turn-0012",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000011.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Check the repository status."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "last_activity_offset_ms": 0,
+      "current_tool": {
+        "state": "absent"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000011",
+          "turn_id": "turn-0012",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000011.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PreToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "Bash",
+          "tool_input": {
+            "command": "git status -sb"
+          },
+          "tool_use_id": "exec-000006"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "last_activity_offset_ms": 0,
+      "current_tool": {
+        "state": "present",
+        "name": "Bash",
+        "target": "git status -sb"
+      }
+    }
+  ]
+}

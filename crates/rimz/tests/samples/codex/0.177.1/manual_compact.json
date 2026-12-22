@@ -1,0 +1,221 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "manual_compact",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #rollout-records); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/app-server/src/request_processors/thread_processor.rs::thread_compact_start_inner submits Op::Compact to codex-rs/core/src/session/handlers.rs::compact, which calls Session::abort_all_tasks(TurnAbortReason::Replaced) before spawning CompactTask; codex-rs/core/src/tasks/mod.rs::Session::handle_task_abort skips Interrupt hooks on TurnAbortReason::Replaced and persists event_msg turn_aborted (reason replaced); codex-rs/core/src/tasks/compact.rs::CompactTask::run emits task_started and runs manual compaction through codex-rs/core/src/compact_remote_v2.rs::{run_remote_compact_task, run_remote_compact_task_inner} for OpenAI models (RemoteCompactionSupport::V2; local fallback is codex-rs/core/src/compact.rs::run_compact_task_inner), firing PreCompact (trigger manual), replacing history via codex-rs/core/src/compact_remote_v2_installation.rs::run_compaction and codex-rs/core/src/session/mod.rs::Session::replace_compacted_history (compacted, turn_context, thread_settings_applied), emitting a zero-split token_count estimate via codex-rs/core/src/session/mod.rs::Session::recompute_token_usage, persisting item_completed ContextCompaction, and firing PostCompact (trigger manual) ahead of codex-rs/core/src/tasks/mod.rs::Session::on_task_finished writing task_complete (last_agent_message null); codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, PreCompactCommandInput, PostCompactCommandInput}; codex-rs/protocol/src/protocol.rs::{SessionMeta, TurnStartedEvent, TurnAbortedEvent, TurnAbortReason::Replaced, TurnContextItem, ThreadSettingsAppliedEvent, TokenCountEvent, TurnCompleteEvent}; codex-rs/history/src/lib.rs::CompactedItem; codex-rs/protocol/src/items.rs::ContextCompactionItem; and codex-rs/models-manager/models.json (gpt-6.2-sol, context_window 500000, effective 95% window 475000, auto-compact at 90% raw 450000). Initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, the session_file step at offset 2000 held event_msg turn_aborted (replaced) and task_started (turn-0016), PreCompact carried trigger manual, and the session_file step at offset 3000 also held compacted, turn_context, and item_completed ContextCompaction.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "dbd1b58abe1348cb",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000014.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000014",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "turn_context",
+            "payload": {
+              "cwd": "/workspace/sample",
+              "model": "g"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000014",
+          "turn_id": "turn-0015",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000014.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Review the full history and prepare a summary."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000014.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:01.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "token_count",
+              "info": {
+                "total_token_usage": {
+                  "input_tokens": 45000,
+                  "cached_input_tokens": 18000,
+                  "output_tokens": 2500,
+                  "reasoning_output_tokens": 500,
+                  "total_tokens": 47500
+                },
+                "last_token_usage": {
+                  "input_tokens": 45000,
+                  "cached_input_tokens": 18000,
+                  "cache_write_input_tokens": 0,
+                  "output_tokens": 2500,
+                  "reasoning_output_tokens": 500,
+                  "total_tokens": 47500
+                },
+                "model_context_window": 475000
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "context_fill_pct": 9,
+      "compacting": false
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000014.jsonl",
+        "rows": []
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "PreCompact",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000014",
+          "turn_id": "turn-0016",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000014.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PreCompact",
+          "model": "gpt-6.2-sol"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "compacting": true
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000014.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:03.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "thread_settings_applied"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:03.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "token_count",
+              "info": {
+                "total_token_usage": {
+                  "input_tokens": 45000,
+                  "cached_input_tokens": 18000,
+                  "output_tokens": 2500,
+                  "reasoning_output_tokens": 500,
+                  "total_tokens": 47500
+                },
+                "last_token_usage": {
+                  "input_tokens": 0,
+                  "cached_input_tokens": 0,
+                  "output_tokens": 0,
+                  "reasoning_output_tokens": 0,
+                  "total_tokens": 18000
+                },
+                "model_context_window": 475000
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4000,
+      "channel": {
+        "type": "hook",
+        "event": "PostCompact",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000014",
+          "turn_id": "turn-0016",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000014.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PostCompact",
+          "model": "gpt-6.2-sol",
+          "trigger": "manual"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000014.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:04.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_complete"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "idle",
+      "compacting": false,
+      "compaction_count": 1,
+      "post_compaction_estimate": {
+        "compacted_unmeasured": true,
+        "total_tokens": 18000,
+        "estimated_percent_bps": 400
+      }
+    }
+  ]
+}

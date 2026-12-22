@@ -1,0 +1,163 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "conversation_rewind",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #rollout-files, #rollout-records); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/thread-store/src/local/revert_thread.rs::revert and codex-rs/rollout/src/rollout_file_name.rs::RolloutFileName::render write a replacement rollout file named rollout-<ts>-<thread_id>_<rollout_id>.jsonl keeping the same session_meta.id; codex-rs/app-server/src/request_processors/thread_processor.rs::reload_paginated_thread reloads the reverted rollout and queues SessionStart (source resume) ahead of the next turn's UserPromptSubmit; codex-rs/hooks/src/schema.rs::{SessionStartCommandInput, UserPromptSubmitCommandInput, StopCommandInput}; codex-rs/core/src/hook_runtime.rs::{run_pending_session_start_hooks, inspect_pending_input, run_turn_stop_hooks, hook_permission_mode}; codex-rs/core/src/session/turn.rs::{run_turn, TurnCompletionHooks::run_stop} and codex-rs/core/src/tasks/mod.rs::Session::on_task_finished (Stop precedes task_complete); codex-rs/protocol/src/protocol.rs::{SessionMeta, EventMsg::TurnStarted, TurnContextItem, EventMsg::TurnComplete}; and codex-rs/models-manager/models.json (gpt-6.2-sol, effective 95% window 475000). The initial turn's SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, both rollout session_file steps also contained turn_context, and the SessionStart hook carried source resume.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "c5bab3e6f68e557f",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000019.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000019",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000019",
+          "turn_id": "turn-0021",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000019.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Rewrite the config loader."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000019",
+          "turn_id": "turn-0021",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000019.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "Stop",
+          "model": "gpt-6.2-sol"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000019.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:01.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_complete",
+              "last_agent_message": "R"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "row_id": "019b0000-0000-7000-8000-000000000019",
+      "agent_row_count": 1,
+      "prompt": "Rewrite the config loader."
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-02-019b0000-0000-7000-8000-000000000019_019b0000-0000-7000-8000-000000000020.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:02.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000019",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:02.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000019",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-02-019b0000-0000-7000-8000-000000000019_019b0000-0000-7000-8000-000000000020.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "SessionStart",
+          "model": "gpt-6.2-sol"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000019",
+          "turn_id": "turn-0022",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-02-019b0000-0000-7000-8000-000000000019_019b0000-0000-7000-8000-000000000020.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Keep the existing config loader and add validation only."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "row_id": "019b0000-0000-7000-8000-000000000019",
+      "agent_row_count": 1,
+      "prompt": "Keep the existing config loader and add validation only."
+    }
+  ]
+}
