@@ -496,12 +496,10 @@ fn adapter_for_comm(comm: &str) -> Option<&'static AgentDefinition> {
     if crate::proc::command::is_launcher(comm) {
         return None;
     }
-    let mut matches = all_definitions().filter(|adapter| {
+    all_definitions().find(|adapter| {
         let definition = adapter.spec();
         definition.ambiguous_bin_identity(comm).is_none() && definition.runs_as(comm)
-    });
-    let adapter = matches.next()?;
-    matches.next().is_none().then_some(adapter)
+    })
 }
 
 pub(crate) fn room_env(runtime: &crate::disk::paths::RuntimePaths) -> BTreeMap<String, String> {

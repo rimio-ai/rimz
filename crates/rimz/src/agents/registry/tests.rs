@@ -1324,6 +1324,32 @@ fn runtime_runs_tier_model_skips_unowned_on_single_provider_harnesses() {
 }
 
 #[test]
+fn a_shared_process_name_stays_with_the_built_in_then_the_first_plugin() {
+    let manifest = |kind: &str| {
+        format!(
+            "protocol = 1\nkind = \"{kind}\"\ndisplay-name = \"{kind}\"\nprocess-names = [\"codex\", \"sharedbot\"]\nemits = [\"session_start\"]\nsetup-doc = \"README.md\"\n"
+        )
+    };
+    let _plugins = overlay_test_plugins(&[
+        ("bbbot", manifest("bbbot").as_str()),
+        ("aabot", manifest("aabot").as_str()),
+    ]);
+    for (command, comm, expected) in [
+        ("codex", None, "codex"),
+        ("/usr/local/bin/codex resume", None, "codex"),
+        ("", Some("codex"), "codex"),
+        ("sharedbot", None, "aabot"),
+        ("", Some("sharedbot"), "aabot"),
+    ] {
+        assert_eq!(
+            command_agent_kind_with_comm(command, comm),
+            Some(expected),
+            "{command} {comm:?}"
+        );
+    }
+}
+
+#[test]
 fn test_plugin_overlay_scopes_to_thread_and_drops_cleanly() {
     assert!(find_definition("testbot").is_none());
     assert!(spec_by_kind("minimalbot").is_none());

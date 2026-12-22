@@ -181,7 +181,7 @@ Keys are kebab-case. RimZ ignores keys it does not recognise in every table, so 
 | `protocol` | yes | Must be `1`. |
 | `kind` | yes | The agent's name in `rimz agents <kind>`, profiles, and addresses. Lowercase letters, digits, and `-`, starting and ending with a letter or digit. Must equal the bundle directory name and differ from every built-in kind and every other plugin. `fallback` is reserved for prompt-cache configuration. |
 | `display-name` | yes | Name shown in the sidebar and reports. Must not be empty. |
-| `process-names` | yes | Process names RimZ matches to find the agent running in a pane. At least one, none blank, no duplicates. |
+| `process-names` | yes | Process names RimZ matches to find the agent running in a pane. At least one, none blank, no duplicates. A name that a built-in agent also uses stays with the built-in agent, and a name that two plugins list goes to the plugin whose `kind` sorts first. |
 | `emits` | yes | The canonical events the shim sends, from [Events](#events). Must include `session_start`, which creates the session. No duplicates or unknown names. |
 | `setup-doc` | yes | Path to the hook installation guide, relative to the bundle. The file must exist. |
 
