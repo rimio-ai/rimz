@@ -3797,11 +3797,11 @@
           "applicable": 14
         },
         "asks": {
-          "supplied": 10,
+          "supplied": 21,
           "applicable": 29
         },
         "subagents": {
-          "supplied": 0,
+          "supplied": 9,
           "applicable": 23
         },
         "control": {
@@ -3987,7 +3987,27 @@
               "unmet": []
             },
             {
+              "scenario": "ask_answered",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "auto_review_permission",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "billing_mode",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "child_compaction",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "child_permission",
               "provenance": "source-derived",
               "unmet": []
             },
@@ -4008,6 +4028,11 @@
             },
             {
               "scenario": "denial_vs_interrupt",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "edit_permission",
               "provenance": "source-derived",
               "unmet": []
             },
@@ -4052,6 +4077,21 @@
               "unmet": []
             },
             {
+              "scenario": "multi_question",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "native_subagent",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "network_permission",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "other_rate_window",
               "provenance": "source-derived",
               "unmet": []
@@ -4072,12 +4112,27 @@
               "unmet": []
             },
             {
+              "scenario": "plan_approval",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "pre_tool_progress",
               "provenance": "source-derived",
               "unmet": []
             },
             {
               "scenario": "question_waiting",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "queued_questions",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "resume_clears_ask",
               "provenance": "source-derived",
               "unmet": []
             },
@@ -4529,7 +4584,9 @@
               "provenance": "source-derived"
             },
             "asks.waiting_clears": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "ask_answered",
+              "provenance": "source-derived"
             },
             "asks.permission_waiting": {
               "state": "observed",
@@ -4542,16 +4599,24 @@
               "provenance": "source-derived"
             },
             "asks.edit_permission_listed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "edit_permission",
+              "provenance": "source-derived"
             },
             "asks.network_permission_listed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "network_permission",
+              "provenance": "source-derived"
             },
             "asks.auto_review_settles": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "auto_review_permission",
+              "provenance": "source-derived"
             },
             "asks.plan_approval_waiting": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "plan_approval",
+              "provenance": "source-derived"
             },
             "asks.question_waiting": {
               "state": "observed",
@@ -4570,10 +4635,14 @@
               "state": "untested"
             },
             "asks.extra_questions_count": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "multi_question",
+              "provenance": "source-derived"
             },
             "asks.queued_questions_listed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "queued_questions",
+              "provenance": "source-derived"
             },
             "asks.plain_reply_not_ask": {
               "state": "observed",
@@ -4584,7 +4653,9 @@
               "state": "untested"
             },
             "asks.pane_answers_recorded": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "ask_answered",
+              "provenance": "source-derived"
             },
             "asks.error_retires_ask": {
               "state": "untested"
@@ -4593,10 +4664,14 @@
               "state": "untested"
             },
             "asks.resume_clears_stale_ask": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "resume_clears_ask",
+              "provenance": "source-derived"
             },
             "asks.child_permission_attributed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "child_permission",
+              "provenance": "source-derived"
             },
             "asks.child_question_ask_id": {
               "state": "untested"
@@ -4620,31 +4695,45 @@
               "provenance": "source-derived"
             },
             "asks.plan_body": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "plan_approval",
+              "provenance": "source-derived"
             },
             "subagents.child_appears_at_start": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "source-derived"
             },
             "subagents.child_settles_on_stop": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "source-derived"
             },
             "subagents.interrupted_child_stops": {
               "state": "untested"
             },
             "subagents.child_name_or_type": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "source-derived"
             },
             "subagents.child_task_description": {
               "state": "untested"
             },
             "subagents.child_model": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "source-derived"
             },
             "subagents.child_effort": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "source-derived"
             },
             "subagents.child_own_tokens": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "source-derived"
             },
             "subagents.child_lifecycle_states": {
               "state": "untested"
@@ -4653,10 +4742,14 @@
               "state": "untested"
             },
             "subagents.child_tool_credit": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "source-derived"
             },
             "subagents.child_compacting_isolated": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "child_compaction",
+              "provenance": "source-derived"
             },
             "subagents.replayed_turn_deduped": {
               "state": "untested"
@@ -4687,7 +4780,9 @@
               "state": "untested"
             },
             "subagents.child_compaction_count": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "child_compaction",
+              "provenance": "source-derived"
             },
             "subagents.child_clears_parent_wait": {
               "state": "untested"

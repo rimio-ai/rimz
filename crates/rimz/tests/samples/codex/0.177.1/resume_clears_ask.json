@@ -1,0 +1,125 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "resume_clears_ask",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #launch-prompt-resume-and-fork); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, PreToolUseCommandInput, SessionStartCommandInput}, codex-rs/core/src/hook_runtime.rs::{inspect_pending_input, run_pre_tool_use_hooks, run_pending_session_start_hooks, hook_permission_mode}, codex-rs/core/src/tools/handlers/request_user_input.rs::RequestUserInputHandler::handle_call, codex-rs/tools/src/tool_config.rs::request_user_input_available_modes, and codex-rs/core/src/tools/handlers/request_user_input_spec.rs::request_user_input_unavailable_message (waits only in ModeKind::Plan or with Feature::DefaultModeRequestUserInput enabled), codex-rs/core/src/session/session.rs (InitialHistory::Resumed queues SessionStart with source resume for the same thread id without forked_from_id), codex-rs/core/src/session/turn.rs::run_turn (runs run_pending_session_start_hooks before the resumed turn's UserPromptSubmit), codex-rs/protocol/src/protocol.rs::{SessionMeta, EventMsg::TurnStarted, TurnContextItem}, and codex-rs/models-manager/models.json (gpt-6.2-sol). The initial turn's SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, the initial session_file step held turn_context, PreToolUse carried question header, and hook payloads carried permission_mode default.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "b394d90b376c85bd",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000038.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000038",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000038",
+          "turn_id": "turn-0042",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000038.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Pick the release channel."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000038",
+          "turn_id": "turn-0042",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000038.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PreToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "request_user_input",
+          "tool_use_id": "call_sample_000012",
+          "tool_input": {
+            "questions": [
+              {
+                "id": "channel",
+                "question": "Pick a channel?",
+                "options": [
+                  {
+                    "label": "Stable (Recommended)",
+                    "description": "Standard release."
+                  },
+                  {
+                    "label": "Beta",
+                    "description": "Preview release."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting",
+      "open_ask": {
+        "state": "present",
+        "kind": "question",
+        "ordinal": 1
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5000,
+      "channel": {
+        "type": "hook",
+        "event": "SessionStart",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000038",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000038.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "SessionStart",
+          "model": "gpt-6.2-sol",
+          "source": "resume"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "idle",
+      "open_ask": {
+        "state": "absent"
+      },
+      "open_ask_event": "retired_resume"
+    }
+  ]
+}

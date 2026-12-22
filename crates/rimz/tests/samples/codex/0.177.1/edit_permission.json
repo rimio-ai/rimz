@@ -1,0 +1,88 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "edit_permission",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #tool-names); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, PreToolUseCommandInput, PermissionRequestCommandInput}, codex-rs/core/src/hook_runtime.rs::{inspect_pending_input, run_pre_tool_use_hooks, run_permission_request_hooks, hook_permission_mode}, codex-rs/core/src/tools/registry.rs::{ToolRegistry::dispatch_any_with_state, apply_pre_tool_use} (orders PreToolUse before tool approval and PermissionRequest), codex-rs/core/src/tools/handlers/apply_patch.rs::ApplyPatchHandler::pre_tool_use_payload, codex-rs/core/src/tools/approvals.rs::ApprovalAction::permission_request_payload (ApplyPatch arm sets tool_name apply_patch and tool_input command to the patch text), codex-rs/core/src/tools/hook_names.rs::HookToolName::apply_patch, codex-rs/apply-patch/src/parser.rs (valid patch hunk without bare hunk-header marker), and codex-rs/models-manager/models.json (gpt-6.2-sol). Initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, PreToolUse carried tool_input.command with the patch text and hook payloads carried permission_mode default.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "fe00599186eb3b53",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000032",
+          "turn_id": "turn-0036",
+          "transcript_path": null,
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Update notes.txt with the release note."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000032",
+          "turn_id": "turn-0036",
+          "transcript_path": null,
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PreToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "apply_patch",
+          "tool_use_id": "exec-000011",
+          "tool_input": {}
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "PermissionRequest",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000032",
+          "turn_id": "turn-0036",
+          "transcript_path": null,
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PermissionRequest",
+          "model": "gpt-6.2-sol",
+          "tool_name": "apply_patch",
+          "tool_input": {
+            "command": "*** Begin Patch\n*** Update File: notes.txt\n-draft\n+ready\n*** End Patch"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting",
+      "open_ask": {
+        "state": "present",
+        "kind": "permission",
+        "ordinal": 1
+      },
+      "listed_asks": [
+        {
+          "ordinal": 1,
+          "kind": "permission",
+          "delivery": "blocking"
+        }
+      ]
+    }
+  ]
+}

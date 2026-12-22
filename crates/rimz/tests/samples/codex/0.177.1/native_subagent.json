@@ -1,0 +1,258 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "native_subagent",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #rollout-records, #subagents); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, SubagentStartCommandInput, PreToolUseCommandInput, PostToolUseCommandInput, SubagentStopCommandInput}, codex-rs/core/src/hook_runtime.rs::{run_pending_session_start_hooks, run_pre_tool_use_hooks, run_post_tool_use_hooks, run_turn_stop_hooks, thread_spawn_subagent_hook_context, hook_permission_mode} (SubagentStart carries child transcript_path; SubagentStop carries parent transcript_path and child agent_transcript_path), codex-rs/core/src/session/turn.rs::{run_turn, try_run_sampling_request, TurnCompletionHooks::run_stop} (writes turn_context ahead of run_pending_session_start_hooks, calls record_reasoning_effort_override after SubagentStart and accepted input, drains request 1 tools before emitting request 1's token_count, emits request 2's cumulative token_count after the final assistant message, and runs SubagentStop before task_complete), codex-rs/core/src/session/reasoning_effort.rs::Session::record_reasoning_effort_override (writes harness-authored configuration_update when startup prewarm has not pinned the matching effort; see codex-rs/core/src/session/startup_prewarm.rs), codex-rs/core/src/session/mod.rs::Session::send_token_count_event, codex-rs/core/src/tasks/mod.rs::Session::on_task_finished (writes child task_complete after SubagentStop), codex-rs/core/src/thread_spawn.rs::prepare, codex-rs/core/src/agent/control/spawn.rs::LocalAgentControl::spawn_agent_internal, codex-rs/core/src/agent/control.rs::LocalAgentControl::{prepare_thread_spawn, prepare_agent_metadata} (always reserves an agent_nickname from codex-rs/core/assets/agent/agent_names.txt), codex-rs/rollout/src/recorder.rs::RolloutRecorder::new_inner (copies agent_nickname onto SessionMeta and SubAgentSource::ThreadSpawn), codex-rs/protocol/src/protocol.rs::{SessionMeta, SessionSource::SubAgent, SubAgentSource::ThreadSpawn, TurnContextItem, EventMsg::TokenCount, EventMsg::TurnComplete}, codex-rs/protocol/src/models.rs::ResponseItem::ConfigurationUpdate, and codex-rs/models-manager/models.json (gpt-6.2-sol, default_reasoning_level low, multi_agent_version v2). The parent's initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, both initial session_file steps held turn_context, the child session_meta carried session_id, parent_thread_id, thread_source, agent_nickname (Hypatia), agent_path, agent_role, and multi_agent_version, the child hooks carried agent_type explorer, request 1 emitted token_count after PostToolUse (a session_file step at offset 3500), request 2 wrote the final assistant message ahead of its cumulative token_count, SubagentStop carried agent_transcript_path and last_assistant_message, and child event_msg task_complete followed SubagentStop.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "de5b98950d799a5c",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000041.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000041",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000041",
+          "turn_id": "turn-0045",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000041.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Delegate counting notes.txt lines to an explorer subagent."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-01-019b0000-0000-7000-8000-000000000042.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:01.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000042",
+              "cwd": "/workspace/sample",
+              "source": {
+                "subagent": {
+                  "thread_spawn": {
+                    "parent_thread_id": "019b0000-0000-7000-8000-000000000041",
+                    "depth": 1,
+                    "agent_path": "/root/inspect_notes",
+                    "agent_nickname": "Hypatia",
+                    "agent_role": "explorer"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:01.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "SubagentStart",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000041",
+          "turn_id": "turn-0046",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-01-019b0000-0000-7000-8000-000000000042.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "SubagentStart",
+          "model": "gpt-6.2-sol",
+          "agent_id": "019b0000-0000-7000-8000-000000000042"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1500,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-01-019b0000-0000-7000-8000-000000000042.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:01.500Z",
+            "type": "response_item",
+            "payload": {
+              "type": "configuration_update",
+              "reasoning": {
+                "effort": "low"
+              }
+            },
+            "metadata": {
+              "harness_authored_configuration": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000041",
+          "turn_id": "turn-0046",
+          "agent_id": "019b0000-0000-7000-8000-000000000042",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-01-019b0000-0000-7000-8000-000000000042.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PreToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "Bash",
+          "tool_use_id": "exec-000015",
+          "tool_input": {}
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3000,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000041",
+          "turn_id": "turn-0046",
+          "agent_id": "019b0000-0000-7000-8000-000000000042",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-01-019b0000-0000-7000-8000-000000000042.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PostToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "Bash",
+          "tool_use_id": "exec-000015",
+          "tool_input": {}
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "tool_calls": {},
+      "child_tool_calls": {
+        "Bash": 1
+      },
+      "sub_agents": [
+        {
+          "id": "019b0000-0000-7000-8000-000000000042",
+          "provider_native": true,
+          "name": "Hypatia",
+          "model": "gpt-6.2-sol",
+          "effort": "low",
+          "status": "running",
+          "phase": "reasoning",
+          "last_activity_offset_ms": 3000
+        }
+      ]
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-01-019b0000-0000-7000-8000-000000000042.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:04.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "token_count",
+              "info": {
+                "last_token_usage": {
+                  "input_tokens": 2100,
+                  "cached_input_tokens": 1400,
+                  "output_tokens": 80,
+                  "total_tokens": 2180
+                },
+                "total_token_usage": {
+                  "input_tokens": 3900,
+                  "cached_input_tokens": 1800,
+                  "output_tokens": 140,
+                  "total_tokens": 4040
+                },
+                "model_context_window": 475000
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4000,
+      "channel": {
+        "type": "hook",
+        "event": "SubagentStop",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000041",
+          "turn_id": "turn-0046",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000041.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "SubagentStop",
+          "model": "gpt-6.2-sol",
+          "agent_id": "019b0000-0000-7000-8000-000000000042"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "sub_agents": [
+        {
+          "id": "019b0000-0000-7000-8000-000000000042",
+          "provider_native": true,
+          "name": "Hypatia",
+          "model": "gpt-6.2-sol",
+          "effort": "low",
+          "tokens": {
+            "kind": "window",
+            "count": 2100
+          },
+          "status": "success"
+        }
+      ]
+    }
+  ]
+}

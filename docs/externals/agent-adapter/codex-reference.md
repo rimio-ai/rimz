@@ -934,53 +934,53 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | `account.weekly_allowance_size` | [Plans](#plans), [ChatGPT usage endpoints](#chatgpt-usage-endpoints) | `account_status` |
 | `account.lapsed_subscription` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods) | untested: not captured (no usage-endpoint lapsed-entitlement reply is shown at rust-v0.177.1 and oauth_usage maps 401 or 403 to NoCredentials) |
 | `account.credential_change_isolation` | [`auth.json`](#authjson), [ChatGPT usage endpoints](#chatgpt-usage-endpoints) | `credential_switch` |
-| `asks.waiting_clears` | [Events](#events), [Questions and plan approval](#questions-and-plan-approval) | untested: login ruling |
+| `asks.waiting_clears` | [Events](#events), [Questions and plan approval](#questions-and-plan-approval) | `ask_answered` |
 | `asks.permission_waiting` | [Events](#events), [Permission profiles and approval review](#permission-profiles-and-approval-review) | `permission_waiting` |
 | `asks.shell_permission_listed` | [Events](#events), [Tool names](#tool-names) | `permission_waiting` |
-| `asks.edit_permission_listed` | [Events](#events), [Tool names](#tool-names) | untested: login ruling |
-| `asks.network_permission_listed` | [Events](#events), [Permission profiles and approval review](#permission-profiles-and-approval-review) | untested: login ruling |
-| `asks.auto_review_settles` | [Permission profiles and approval review](#permission-profiles-and-approval-review), [Events](#events), [Code mode and background terminals](#code-mode-and-background-terminals) | untested: login ruling |
-| `asks.plan_approval_waiting` | [Questions and plan approval](#questions-and-plan-approval) | untested: login ruling |
+| `asks.edit_permission_listed` | [Events](#events), [Tool names](#tool-names) | `edit_permission` |
+| `asks.network_permission_listed` | [Events](#events), [Permission profiles and approval review](#permission-profiles-and-approval-review) | `network_permission` |
+| `asks.auto_review_settles` | [Permission profiles and approval review](#permission-profiles-and-approval-review), [Events](#events), [Code mode and background terminals](#code-mode-and-background-terminals) | `auto_review_permission` |
+| `asks.plan_approval_waiting` | [Questions and plan approval](#questions-and-plan-approval) | `plan_approval` |
 | `asks.question_waiting` | [Questions and plan approval](#questions-and-plan-approval), [Events](#events) | `question_waiting` |
 | `asks.question_context_shown` | [Questions and plan approval](#questions-and-plan-approval), [Rollout records](#rollout-records) | untested: reader gap (decode_hook sets final_message only on Stop, not from the rollout tail on request_user_input PreToolUse) |
 | `asks.question_options_shown` | [Questions and plan approval](#questions-and-plan-approval) | `question_waiting` |
 | `asks.multi_select_marked` | no upstream surface (`RequestUserInputQuestion` has mutually exclusive choices and no `multiSelect` field: [`protocol/src/request_user_input.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/request_user_input.rs)) | |
-| `asks.extra_questions_count` | [Questions and plan approval](#questions-and-plan-approval) | untested: login ruling |
-| `asks.queued_questions_listed` | [Questions and plan approval](#questions-and-plan-approval), [Async questions (observed on 0.158.0)](#async-questions-observed-on-01580) | untested: login ruling |
+| `asks.extra_questions_count` | [Questions and plan approval](#questions-and-plan-approval) | `multi_question` |
+| `asks.queued_questions_listed` | [Questions and plan approval](#questions-and-plan-approval), [Async questions (observed on 0.158.0)](#async-questions-observed-on-01580) | `queued_questions` |
 | `asks.plain_reply_not_ask` | [Events](#events), [Rollout records](#rollout-records) | `turn_ends` |
-| `asks.unrelated_tool_keeps_ask` | [Events](#events), [Permission profiles and approval review](#permission-profiles-and-approval-review) | untested: login ruling |
-| `asks.pane_answers_recorded` | [Questions and plan approval](#questions-and-plan-approval), [Tool names](#tool-names) | untested: login ruling |
-| `asks.error_retires_ask` | [Rollout records](#rollout-records), [Events](#events) | untested: login ruling |
+| `asks.unrelated_tool_keeps_ask` | [Events](#events), [Permission profiles and approval review](#permission-profiles-and-approval-review) | untested: reader gap (map_codex_lifecycle_signal sets native_key to None on asks and PostToolUse) |
+| `asks.pane_answers_recorded` | [Questions and plan approval](#questions-and-plan-approval), [Tool names](#tool-names) | `ask_answered` |
+| `asks.error_retires_ask` | [Rollout records](#rollout-records), [Events](#events) | untested: reader gap (errored turns emit no Stop hook and task_complete error releases wait only in projection) |
 | `asks.parked_keeps_ask` | no upstream surface (`Stop` carries no parked-on-background turn-end state: [`hooks/src/schema.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/hooks/src/schema.rs)) | |
-| `asks.resume_clears_stale_ask` | [Events](#events), [Launch prompt, resume, and fork](#launch-prompt-resume-and-fork) | untested: login ruling |
-| `asks.child_permission_attributed` | [Common input](#common-input), [Events](#events), [Subagents](#subagents) | untested: login ruling |
+| `asks.resume_clears_stale_ask` | [Events](#events), [Launch prompt, resume, and fork](#launch-prompt-resume-and-fork) | `resume_clears_ask` |
+| `asks.child_permission_attributed` | [Common input](#common-input), [Events](#events), [Subagents](#subagents) | `child_permission` |
 | `asks.child_question_ask_id` | no upstream surface (`request_user_input` and `request_user_input_async` are restricted to root threads: [`core/src/tools/handlers/request_user_input.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/tools/handlers/request_user_input.rs)) | |
 | `asks.untrusted_folder_guidance` | [Project directory trust](#project-directory-trust) | `untrusted_folder` |
 | `asks.hook_trust_consent` | [Trust state](#trust-state) | `untrusted_hooks` |
 | `asks.detail_free_question_waits` | no upstream surface (`request_user_input` requires structured `questions` with `id`, `header`, `question`, and `options`, and Codex has no `Notification` elicitation hook: [`core/src/tools/handlers/request_user_input_spec.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/tools/handlers/request_user_input_spec.rs)) | |
 | `asks.permission_tool` | `PermissionRequest` `tool_name` and `tool_input` ([Events](#events), [Permission profiles and approval review](#permission-profiles-and-approval-review)) | `permission_waiting` |
-| `asks.plan_body` | rollout `Plan` item text paired with `Stop` ([Questions and plan approval](#questions-and-plan-approval), [Rollout records](#rollout-records)) | untested: login ruling |
-| `subagents.child_appears_at_start` | [Events](#events), [Subagents](#subagents) | untested: login ruling |
-| `subagents.child_settles_on_stop` | [Events](#events), [Subagents](#subagents) | untested: login ruling |
-| `subagents.interrupted_child_stops` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: login ruling |
-| `subagents.child_name_or_type` | [Events](#events), [Rollout records](#rollout-records), [Subagents](#subagents) | untested: login ruling |
-| `subagents.child_task_description` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: login ruling |
-| `subagents.child_model` | [Common input](#common-input), [Rollout records](#rollout-records), [Subagents](#subagents) | untested: login ruling |
-| `subagents.child_effort` | [Rollout records](#rollout-records), [Subagents](#subagents) | untested: login ruling |
-| `subagents.child_own_tokens` | [Rollout records](#rollout-records), [Subagents](#subagents) | untested: login ruling |
+| `asks.plan_body` | rollout `Plan` item text paired with `Stop` ([Questions and plan approval](#questions-and-plan-approval), [Rollout records](#rollout-records)) | `plan_approval` |
+| `subagents.child_appears_at_start` | [Events](#events), [Subagents](#subagents) | `native_subagent` |
+| `subagents.child_settles_on_stop` | [Events](#events), [Subagents](#subagents) | `native_subagent` |
+| `subagents.interrupted_child_stops` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: reader gap (run_turn_interrupt_hooks skips subagents and RimZ reads no hookless child turn_aborted) |
+| `subagents.child_name_or_type` | [Events](#events), [Rollout records](#rollout-records), [Subagents](#subagents) | `native_subagent` |
+| `subagents.child_task_description` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: reader gap (Codex adapter never sets observation description from spawn_agent or child input) |
+| `subagents.child_model` | [Common input](#common-input), [Rollout records](#rollout-records), [Subagents](#subagents) | `native_subagent` |
+| `subagents.child_effort` | [Rollout records](#rollout-records), [Subagents](#subagents) | `native_subagent` |
+| `subagents.child_own_tokens` | [Rollout records](#rollout-records), [Subagents](#subagents) | `native_subagent` |
 | `subagents.child_lifecycle_states` | no upstream surface (child hooks cover working, waiting, compacting, and finished, with no parked-on-background state: [`hooks/src/schema.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/hooks/src/schema.rs)) | |
-| `subagents.child_stop_outcome` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: login ruling |
-| `subagents.child_tool_credit` | [Common input](#common-input), [Events](#events) | untested: login ruling |
-| `subagents.child_compacting_isolated` | [Common input](#common-input), [Events](#events) | untested: login ruling |
-| `subagents.replayed_turn_deduped` | [Rollout records](#rollout-records), [Subagents](#subagents) | untested: login ruling |
-| `subagents.child_dollar_cost` | [Rollout records](#rollout-records), [Subagents](#subagents) | untested: login ruling |
+| `subagents.child_stop_outcome` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: reader gap (failed child turns emit no SubagentStop hook so task_complete error goes unread) |
+| `subagents.child_tool_credit` | [Common input](#common-input), [Events](#events) | `native_subagent` |
+| `subagents.child_compacting_isolated` | [Common input](#common-input), [Events](#events) | `child_compaction` |
+| `subagents.replayed_turn_deduped` | [Rollout records](#rollout-records), [Subagents](#subagents) | untested: reader gap (CodexAdapter has no session_spend_transcripts override and paginated forks drop parent usage) |
+| `subagents.child_dollar_cost` | [Rollout records](#rollout-records), [Subagents](#subagents) | untested: reader gap (Codex adapter does not compute per-child dollar cost from child rollouts) |
 | `subagents.parent_parked_on_child` | no upstream surface (`Stop` has no parked-on-background state and child completion delivers `InterAgentCommunication` with `trigger_turn: false`: [`hooks/src/schema.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/hooks/src/schema.rs), [`core/src/agent/control/completion.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/agent/control/completion.rs)) | |
 | `subagents.parked_parent_settles` | no upstream surface (no parked-on-background parent turn state: [`hooks/src/schema.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/hooks/src/schema.rs), [`core/src/agent/control/completion.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/agent/control/completion.rs)) | |
-| `subagents.background_shells_listed` | [Code mode and background terminals](#code-mode-and-background-terminals), [Method index](#method-index) | untested: login ruling |
-| `subagents.background_shell_removed` | [Code mode and background terminals](#code-mode-and-background-terminals), [Method index](#method-index) | untested: login ruling |
-| `subagents.background_script_shown` | [Code mode and background terminals](#code-mode-and-background-terminals) | untested: login ruling |
-| `subagents.heading_count_and_cost` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: login ruling |
-| `subagents.child_compaction_count` | [Common input](#common-input), [Events](#events) | untested: login ruling |
+| `subagents.background_shells_listed` | [Code mode and background terminals](#code-mode-and-background-terminals), [Method index](#method-index) | untested: reader gap (Codex adapter leaves background_shells unsupported and reads no unified-exec session list) |
+| `subagents.background_shell_removed` | [Code mode and background terminals](#code-mode-and-background-terminals), [Method index](#method-index) | untested: reader gap (Codex adapter leaves background_shells unsupported and reads no unified-exec exit) |
+| `subagents.background_script_shown` | [Code mode and background terminals](#code-mode-and-background-terminals) | untested: reader gap (Codex adapter leaves background_scripts unsupported and tracks no long-running code-mode cells) |
+| `subagents.heading_count_and_cost` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: reader gap (Codex adapter writes no subagent_cost_usd for the heading total) |
+| `subagents.child_compaction_count` | [Common input](#common-input), [Events](#events) | `child_compaction` |
 | `subagents.child_clears_parent_wait` | no upstream surface (`PermissionRequest` has no `tool_use_id`, child permissions carry `agent_id` rather than a parent-keyed ask, and `request_user_input` is root-only: [`hooks/src/schema.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/hooks/src/schema.rs), [`core/src/tools/handlers/request_user_input.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/tools/handlers/request_user_input.rs)) | |
-| `subagents.child_reported_outcome` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: login ruling |
+| `subagents.child_reported_outcome` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: reader gap (run_turn_interrupt_hooks skips subagents and task_complete lands after SubagentStop) |
 | `control.interrupt_confirmed` | [Events](#events), [Rollout records](#rollout-records) | `denial_vs_interrupt` |

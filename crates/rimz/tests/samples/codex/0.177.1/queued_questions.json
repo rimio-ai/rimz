@@ -1,0 +1,96 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "queued_questions",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #questions-and-plan-approval, #async-questions-observed-on-01580); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, PreToolUseCommandInput, PostToolUseCommandInput}, codex-rs/core/src/hook_runtime.rs::{inspect_pending_input, run_pre_tool_use_hooks, run_post_tool_use_hooks, hook_permission_mode}, codex-rs/core/src/tools/registry.rs::{ToolRegistry::dispatch_any_with_state, apply_pre_tool_use, apply_post_tool_use, function_post_tool_use_payload, function_hook_tool_name} (keeps flat tool_name request_user_input_async and serializes the single-text body as a JSON string), codex-rs/core/src/tools/handlers/request_user_input_async.rs::RequestUserInputAsyncHandler::handle (returns {\"accepted\":true} after emitting an async AgentMessage item), codex-rs/core/src/tools/spec_plan.rs::add_core_utility_tools, and codex-rs/models-manager/models.json (gpt-6.2-sol declares request_user_input_async in experimental_supported_tools). Initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, PreToolUse carried tool_input.questions and hook payloads carried permission_mode default.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "da92283d386973b8",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000037",
+          "turn_id": "turn-0041",
+          "transcript_path": null,
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Audit the module and ask formatting preferences asynchronously."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000037",
+          "turn_id": "turn-0041",
+          "transcript_path": null,
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PreToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "request_user_input_async",
+          "tool_use_id": "call_sample_000011",
+          "tool_input": {}
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000037",
+          "turn_id": "turn-0041",
+          "transcript_path": null,
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PostToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "request_user_input_async",
+          "tool_use_id": "call_sample_000011",
+          "tool_input": {
+            "questions": [
+              {
+                "title": "Which summary format do you prefer?",
+                "options": [
+                  "Bullets",
+                  "Short paragraph"
+                ]
+              }
+            ]
+          },
+          "tool_response": "{\"accepted\":true}"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "queued_asks": [
+        {
+          "ordinal": 1,
+          "detail": "Which summary format do you prefer?"
+        }
+      ],
+      "listed_asks": [
+        {
+          "ordinal": 1,
+          "kind": "question",
+          "delivery": "async",
+          "detail": "Which summary format do you prefer?"
+        }
+      ]
+    }
+  ]
+}
