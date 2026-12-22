@@ -272,6 +272,21 @@ fn model_aliases_round_trip_with_config_set() {
             .is_err()
     );
 
+    for quoted in ["\"xenon[1m]\"", "'xenon[1m]'"] {
+        let err = editor
+            .set(&format!("models.antigravity.{quoted}.effort"), "low")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("quote mark") && err.contains("`models.antigravity.xenon[1m]`"),
+            "{err}"
+        );
+    }
+    editor
+        .set("models.antigravity.xenon[1m].effort", "low")
+        .unwrap();
+    editor.unset("models.antigravity.xenon[1m].effort").unwrap();
+
     editor.unset("models.antigravity.xenon.effort").unwrap();
     assert!(matches!(
         editor.get(Some("models.antigravity.xenon.effort")),
