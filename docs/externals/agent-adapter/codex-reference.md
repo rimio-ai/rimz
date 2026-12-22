@@ -899,41 +899,41 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | `live_figures.latest_fresh_input` | [Rollout records](#rollout-records) | `context_fill` |
 | `live_figures.latest_output_tokens` | [Rollout records](#rollout-records) | `context_fill` |
 | `live_figures.latest_cache_read` | [Rollout records](#rollout-records) | `context_fill` |
-| `live_figures.latest_cache_write` | [Rollout records](#rollout-records) | untested: login ruling |
+| `live_figures.latest_cache_write` | [Rollout records](#rollout-records) | `context_fill` |
 | `live_figures.session_token_totals` | [Rollout records](#rollout-records) | `context_fill` |
 | `live_figures.session_cache_hit` | [Rollout records](#rollout-records) | `context_fill` |
 | `live_figures.prompt_cache_countdown` | no upstream surface (`PromptCacheTtl` is a turn-request option only; hooks, rollouts, and app-server emit no cache expiry ceiling: [`protocol/src/turn_input.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/turn_input.rs)) | |
 | `live_figures.session_elapsed_times` | no upstream surface (rollouts record per-turn `duration_ms` and `time_to_first_token_ms`, with no cumulative session wall or API duration counters: [`protocol/src/protocol.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/protocol.rs)) | |
-| `live_figures.session_lines_changed` | no upstream surface (`FileChange` items and `turn/diff/updated` carry diffs with no `total_lines_added` or `total_lines_removed` counts: [`protocol/src/items.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/items.rs)) | |
-| `live_figures.live_session_cost` | [Rollout records](#rollout-records), [Read methods](#read-methods) | untested: login ruling |
+| `live_figures.session_lines_changed` | [Rollout records](#rollout-records) | untested: reader gap (rollouts persist item_completed FileChange and patch_apply_end diffs but RimZ does not count added or removed lines) |
+| `live_figures.live_session_cost` | [Rollout records](#rollout-records), [Read methods](#read-methods) | `context_fill` |
 | `live_figures.default_window_fill` | no upstream surface (`task_started` and `token_count` report per-model `model_context_window` with no single provider-wide fallback window: [`protocol/src/protocol.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/protocol.rs)) | |
 | `history.details_effort_tokens` | [Rollout records](#rollout-records) | `context_fill` |
 | `history.replay_finds_transcript` | [Rollout files](#rollout-files) | `context_fill` |
 | `history.replay_readable_messages` | [Rollout records](#rollout-records) | `tool_progress` |
-| `history.stats_outside_rimz` | [Rollout files](#rollout-files) | untested: login ruling |
-| `history.spend_project_origin` | [Rollout records](#rollout-records) | untested: login ruling |
+| `history.stats_outside_rimz` | [Rollout files](#rollout-files) | `outside_rimz_spend` |
+| `history.spend_project_origin` | [Rollout records](#rollout-records) | `spend_project_origin` |
 | `history.historical_input_output` | [Rollout records](#rollout-records) | `context_fill` |
 | `history.historical_cache_reads` | [Rollout records](#rollout-records) | `context_fill` |
-| `history.historical_cache_writes` | [Rollout records](#rollout-records) | untested: login ruling |
-| `history.model_spend_dollars` | [Rollout records](#rollout-records) | untested: login ruling |
-| `history.fast_mode_pricing` | [CLI config overrides](#cli-config-overrides), [Rollout records](#rollout-records) | untested: login ruling |
-| `history.spend_dedup` | [Rollout records](#rollout-records) | untested: login ruling |
-| `history.subagent_historical_spend` | [Rollout files](#rollout-files), [Rollout records](#rollout-records), [Subagents](#subagents) | untested: login ruling |
+| `history.historical_cache_writes` | [Rollout records](#rollout-records) | `context_fill` |
+| `history.model_spend_dollars` | [Rollout records](#rollout-records) | `context_fill` |
+| `history.fast_mode_pricing` | [CLI config overrides](#cli-config-overrides), [Rollout records](#rollout-records) | `fast_mode_toggle` |
+| `history.spend_dedup` | [Rollout records](#rollout-records) | untested: no trigger (paginated forks reference parent history, archive moves files, and copied forks restamp every line via write_rollout_item so no duplicate timestamped key arises) |
+| `history.subagent_historical_spend` | [Rollout files](#rollout-files), [Rollout records](#rollout-records), [Subagents](#subagents) | untested: reader gap (CodexAdapter has no session_spend_transcripts override and effort fold does not attribute child rollouts) |
 | `history.stats_tool_counts` | [Rollout files](#rollout-files), [Rollout records](#rollout-records) | `tool_progress` |
-| `history.model_tokens_per_sec` | [Rollout records](#rollout-records) | untested: login ruling |
-| `account.provider_login_id` | [`auth.json`](#authjson), [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods) | untested: login ruling |
-| `account.subscription_plan` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Plans](#plans) | untested: login ruling |
-| `account.billing_mode` | [`auth.json`](#authjson), [Login status](#login-status) | untested: login ruling |
-| `account.signed_out_status` | [`auth.json`](#authjson), [Login status](#login-status) | untested: login ruling |
-| `account.five_hour_window` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | untested: login ruling |
-| `account.weekly_window` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | untested: login ruling |
-| `account.other_duration_windows` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | untested: login ruling |
-| `account.model_sub_limit` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | untested: login ruling |
-| `account.extra_credits` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | untested: login ruling |
-| `account.gateway_spend_limit` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods) | untested: login ruling |
-| `account.weekly_allowance_size` | [Plans](#plans), [ChatGPT usage endpoints](#chatgpt-usage-endpoints) | untested: login ruling |
-| `account.lapsed_subscription` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods) | untested: login ruling |
-| `account.credential_change_isolation` | [`auth.json`](#authjson), [ChatGPT usage endpoints](#chatgpt-usage-endpoints) | untested: login ruling |
+| `history.model_tokens_per_sec` | [Rollout records](#rollout-records) | `context_fill` |
+| `account.provider_login_id` | [`auth.json`](#authjson), [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods) | `account_status` |
+| `account.subscription_plan` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Plans](#plans) | `account_status` |
+| `account.billing_mode` | [`auth.json`](#authjson), [Login status](#login-status) | `billing_mode` |
+| `account.signed_out_status` | [`auth.json`](#authjson), [Login status](#login-status) | `signed_out` |
+| `account.five_hour_window` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | `account_status` |
+| `account.weekly_window` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | `account_status` |
+| `account.other_duration_windows` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | `other_rate_window` |
+| `account.model_sub_limit` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | untested: reader gap (UsageWire ignores additional_rate_limits on RateLimitStatusPayload) |
+| `account.extra_credits` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | `extra_credits` |
+| `account.gateway_spend_limit` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods) | untested: reader gap (UsageWire ignores spend_control on RateLimitStatusPayload) |
+| `account.weekly_allowance_size` | [Plans](#plans), [ChatGPT usage endpoints](#chatgpt-usage-endpoints) | `account_status` |
+| `account.lapsed_subscription` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods) | untested: not captured (no usage-endpoint lapsed-entitlement reply is shown at rust-v0.177.1 and oauth_usage maps 401 or 403 to NoCredentials) |
+| `account.credential_change_isolation` | [`auth.json`](#authjson), [ChatGPT usage endpoints](#chatgpt-usage-endpoints) | `credential_switch` |
 | `asks.waiting_clears` | [Events](#events), [Questions and plan approval](#questions-and-plan-approval) | untested: login ruling |
 | `asks.permission_waiting` | [Events](#events), [Permission profiles and approval review](#permission-profiles-and-approval-review) | `permission_waiting` |
 | `asks.shell_permission_listed` | [Events](#events), [Tool names](#tool-names) | `permission_waiting` |
@@ -955,8 +955,8 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | `asks.resume_clears_stale_ask` | [Events](#events), [Launch prompt, resume, and fork](#launch-prompt-resume-and-fork) | untested: login ruling |
 | `asks.child_permission_attributed` | [Common input](#common-input), [Events](#events), [Subagents](#subagents) | untested: login ruling |
 | `asks.child_question_ask_id` | no upstream surface (`request_user_input` and `request_user_input_async` are restricted to root threads: [`core/src/tools/handlers/request_user_input.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/tools/handlers/request_user_input.rs)) | |
-| `asks.untrusted_folder_guidance` | [Project directory trust](#project-directory-trust) | untested: no trigger (declining folder trust writes no untrusted trust_level) |
-| `asks.hook_trust_consent` | [Trust state](#trust-state) | untested: login ruling |
+| `asks.untrusted_folder_guidance` | [Project directory trust](#project-directory-trust) | `untrusted_folder` |
+| `asks.hook_trust_consent` | [Trust state](#trust-state) | `untrusted_hooks` |
 | `asks.detail_free_question_waits` | no upstream surface (`request_user_input` requires structured `questions` with `id`, `header`, `question`, and `options`, and Codex has no `Notification` elicitation hook: [`core/src/tools/handlers/request_user_input_spec.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/tools/handlers/request_user_input_spec.rs)) | |
 | `asks.permission_tool` | `PermissionRequest` `tool_name` and `tool_input` ([Events](#events), [Permission profiles and approval review](#permission-profiles-and-approval-review)) | `permission_waiting` |
 | `asks.plan_body` | rollout `Plan` item text paired with `Stop` ([Questions and plan approval](#questions-and-plan-approval), [Rollout records](#rollout-records)) | untested: login ruling |

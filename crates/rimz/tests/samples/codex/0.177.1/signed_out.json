@@ -1,0 +1,110 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "signed_out",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#login-status, #events, #rollout-records); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/cli/src/login.rs::run_login_status (writes \"Logged in using ChatGPT\" to stderr with exit code 0 when signed in under ChatGPT mode, and \"Not logged in\" to stderr with exit code 1 when no credentials exist), codex-rs/hooks/src/schema.rs::UserPromptSubmitCommandInput, codex-rs/core/src/session/turn.rs::{run_turn, run_hooks_and_record_input_entries}, codex-rs/protocol/src/protocol.rs::{SessionMeta, EventMsg::TurnStarted, TurnContextItem}, codex-rs/rollout/src/rollout_file_name.rs::RolloutFileName, and codex-rs/models-manager/models.json (gpt-6.2-sol, effective 95% window 475000). No auth.json is staged so RimZ falls back to the keyring CLI status probe; cross-checked signed-out stderr and exit code against a login-free 0.177.1 recording. Initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, the initial session_file step also contained turn_context ahead of UserPromptSubmit and login status stderr carried trailing newlines.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "2009e68d42a5b555",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000030.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000030",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000030",
+          "turn_id": "turn-0034",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000030.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Check login status."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "subprocess",
+          "program": "codex",
+          "args": [
+            "login",
+            "status"
+          ],
+          "exit_code": 0,
+          "stdout": "",
+          "stderr": "Logged in using ChatGPT"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 1000,
+      "account_login": {
+        "status": "logged_in",
+        "panel_present": true,
+        "panel_logged_in": true
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1500,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "subprocess",
+          "program": "codex",
+          "args": [
+            "login",
+            "status"
+          ],
+          "exit_code": 1,
+          "stdout": "",
+          "stderr": "Not logged in"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 2000,
+      "account_login": {
+        "status": "logged_out",
+        "panel_present": true,
+        "panel_logged_in": false
+      }
+    }
+  ]
+}

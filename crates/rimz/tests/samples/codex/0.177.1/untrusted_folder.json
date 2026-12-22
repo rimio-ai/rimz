@@ -1,0 +1,39 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "untrusted_folder",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#project-directory-trust); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/config/src/loader/mod.rs::project_trust_key (default project_root_markers checks .git) and codex-rs/core/src/config/mod.rs::set_project_trust_level_inner (records trust under [projects.\"<path>\"] trust_level in config.toml; when /workspace/sample is absent on a Git workspace, directory trust is undecided). Before minimization by `cargo xtask sample-trim`, .git/HEAD held ref: refs/heads/main and config.toml held [projects.\"/workspace/other\"] trust_level = \"trusted\".",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "4fbc787e046a7ef0",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "root": "workspace",
+        "path": ".git/HEAD",
+        "content": ""
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "root": "provider_home",
+        "path": "config.toml",
+        "content": ""
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "folder_trust": {
+        "state": "undecided",
+        "answer_location": "/workspace/sample"
+      }
+    }
+  ]
+}

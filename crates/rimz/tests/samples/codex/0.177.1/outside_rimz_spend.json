@@ -1,0 +1,69 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "outside_rimz_spend",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#rollout-files, #rollout-records); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/history/src/lib.rs::RolloutLine, codex-rs/history/src/rollout_payload.rs::RolloutItemWire, codex-rs/protocol/src/protocol.rs::{SessionMeta, EventMsg::TurnStarted, TurnStartedEvent, TurnContextItem, EventMsg::TokenCount, TokenCountEvent, TokenUsageInfo, TokenUsage, EventMsg::TurnComplete}, codex-rs/core/src/session/mod.rs::Session::send_token_count_event, codex-rs/rollout/src/recorder.rs::{RolloutRecorder::new_inner, write_session_meta}, codex-rs/rollout/src/rollout_file_name.rs::RolloutFileName, and codex-rs/models-manager/models.json (gpt-6.2-sol, effective 95% window 475000). A standalone session in /workspace/elsewhere writes only its rollout file under sessions/ with no RimZ hook events; prices come from the verbatim gpt-6.2-sol row in crates/rimz/tests/support-report/prices.json. Before minimization by `cargo xtask sample-trim`, the rollout also contained session_meta, task_started, task_complete, and zero cache_write_input_tokens.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "c2527d0386999546",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000026.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "turn_context",
+            "payload": {
+              "cwd": "/workspace/elsewhere",
+              "model": "gpt-6.2-sol"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:01.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "token_count",
+              "info": {
+                "total_token_usage": {
+                  "input_tokens": 10000,
+                  "cached_input_tokens": 4000,
+                  "output_tokens": 1000,
+                  "reasoning_output_tokens": 200,
+                  "total_tokens": 11000
+                },
+                "last_token_usage": {
+                  "input_tokens": 10000,
+                  "cached_input_tokens": 4000,
+                  "output_tokens": 1000,
+                  "reasoning_output_tokens": 200,
+                  "total_tokens": 11000
+                },
+                "model_context_window": 475000
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "card_present": false,
+      "agent_row_count": 0,
+      "history_outside_rimz": true,
+      "history_stats": {
+        "sessions": 1,
+        "input": 6000,
+        "output": 1000,
+        "cache_write": 0,
+        "cache_read": 4000,
+        "cache_hit_pct": 40,
+        "usd_micros": 22400
+      }
+    }
+  ]
+}

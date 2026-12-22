@@ -3,10 +3,10 @@
   "version": "0.177.1",
   "scenario": "fast_mode_toggle",
   "provenance": "source-derived",
-  "citation": "docs/externals/agent-adapter/codex-reference.md (#cli-config-overrides, #events, #rollout-records); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/protocol/src/config_types.rs::{ServiceTier::request_value, SERVICE_TIER_DEFAULT_REQUEST_VALUE} (ServiceTier::Fast serializes as \"priority\", standard as \"default\"), codex-rs/core/src/session/thread_settings.rs::applied_event and codex-rs/tui/src/chatwidget/service_tiers.rs (toggling /fast while idle writes event_msg thread_settings_applied with payload.thread_settings.service_tier without firing a hook), codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, StopCommandInput}, codex-rs/core/src/session/turn.rs::{run_turn, TurnCompletionHooks::run_stop} and codex-rs/core/src/tasks/mod.rs::Session::on_task_finished (Stop precedes task_complete), codex-rs/protocol/src/protocol.rs::{SessionMeta, EventMsg::TurnStarted, TurnContextItem, ThreadSettingsAppliedEvent, ThreadSettingsSnapshot, EventMsg::TurnComplete}, codex-rs/rollout/src/rollout_file_name.rs::RolloutFileName, and codex-rs/models-manager/models.json (gpt-6.2-sol, effective 95% window 475000). Before minimization by `cargo xtask sample-trim`, the initial session_file step also contained turn_context ahead of UserPromptSubmit.",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#cli-config-overrides, #events, #rollout-records); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/protocol/src/config_types.rs::{ServiceTier::request_value, SERVICE_TIER_DEFAULT_REQUEST_VALUE} (ServiceTier::Fast serializes as \"priority\", standard as \"default\"), codex-rs/core/src/session/thread_settings.rs::emit_applied and codex-rs/tui/src/chatwidget/service_tiers.rs (toggling /fast while idle writes event_msg thread_settings_applied with payload.thread_settings.service_tier without firing a hook), codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, StopCommandInput}, codex-rs/core/src/session/mod.rs::Session::send_token_count_event, codex-rs/core/src/session/turn.rs::{run_turn, TurnCompletionHooks::run_stop} and codex-rs/core/src/tasks/mod.rs::Session::on_task_finished (token_count precedes Stop, which precedes task_complete), codex-rs/protocol/src/protocol.rs::{SessionMeta, EventMsg::TurnStarted, TurnContextItem, ThreadSettingsAppliedEvent, ThreadSettingsSnapshot, EventMsg::TokenCount, TokenCountEvent, TokenUsageInfo, TokenUsage, RateLimitSnapshot, RateLimitWindow, CreditsSnapshot, EventMsg::TurnComplete}, codex-rs/protocol/src/account.rs::PlanType::Plus, codex-rs/rollout/src/rollout_file_name.rs::RolloutFileName, and codex-rs/models-manager/models.json (gpt-6.2-sol, effective 95% window 475000, service_tiers priority). Prices come from the verbatim gpt-6.2-sol row in crates/rimz/tests/support-report/prices.json, with plan-allowance rate_limits pricing the priority turn at 2.5x. Initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, each turn also staged task_started, turn_context, and full RateLimitSnapshot windows with plan_type \"plus\" (trimmed to \"p\" on the priority turn).",
   "clock_epoch": "2026-12-11T12:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "452fe9ebb7f376cf",
+  "trim_stamp": "4c51487351cce42b",
   "steps": [
     {
       "kind": "input",
@@ -34,6 +34,14 @@
           },
           {
             "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "turn_context",
+            "payload": {
+              "cwd": "/workspace/sample",
+              "model": "gpt-6.2-sol"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
             "type": "event_msg",
             "payload": {
               "type": "thread_settings_applied"
@@ -57,6 +65,41 @@
           "model": "gpt-6.2-sol",
           "prompt": "List the public exports."
         }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 800,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000022.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.800Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "token_count",
+              "info": {
+                "total_token_usage": {
+                  "input_tokens": 10000,
+                  "cached_input_tokens": 4000,
+                  "output_tokens": 1000,
+                  "reasoning_output_tokens": 200,
+                  "total_tokens": 11000
+                },
+                "last_token_usage": {
+                  "input_tokens": 10000,
+                  "cached_input_tokens": 4000,
+                  "cache_write_input_tokens": 0,
+                  "output_tokens": 1000,
+                  "reasoning_output_tokens": 200,
+                  "total_tokens": 11000
+                },
+                "model_context_window": 475000
+              }
+            }
+          }
+        ]
       }
     },
     {
@@ -127,11 +170,100 @@
       "kind": "input",
       "offset_ms": 3000,
       "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000022",
+          "turn_id": "turn-0029",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000022.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Summarize the CLI options."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3800,
+      "channel": {
         "type": "session_file",
         "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000022.jsonl",
         "rows": [
           {
-            "timestamp": "2026-12-11T12:00:03.000Z",
+            "timestamp": "2026-12-11T12:00:03.800Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "token_count",
+              "info": {
+                "total_token_usage": {
+                  "input_tokens": 20000,
+                  "cached_input_tokens": 8000,
+                  "output_tokens": 2000,
+                  "reasoning_output_tokens": 400,
+                  "total_tokens": 22000
+                },
+                "last_token_usage": {
+                  "input_tokens": 10000,
+                  "cached_input_tokens": 4000,
+                  "cache_write_input_tokens": 0,
+                  "output_tokens": 1000,
+                  "reasoning_output_tokens": 200,
+                  "total_tokens": 11000
+                },
+                "model_context_window": 475000
+              },
+              "rate_limits": {
+                "plan_type": "p"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4000,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000022",
+          "turn_id": "turn-0029",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000022.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "Stop",
+          "model": "gpt-6.2-sol"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000022.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:04.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_complete",
+              "last_agent_message": "S"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000022.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:05.000Z",
             "type": "event_msg",
             "payload": {
               "type": "thread_settings_applied"
@@ -143,7 +275,14 @@
     {
       "kind": "checkpoint",
       "status": "success",
-      "fast": false
+      "fast": false,
+      "history_fast_pricing": {
+        "fast_entries": 1,
+        "standard_entries": 1,
+        "fast_usd_micros": 56000,
+        "fast_as_standard_usd_micros": 22400,
+        "standard_usd_micros": 22400
+      }
     }
   ]
 }
