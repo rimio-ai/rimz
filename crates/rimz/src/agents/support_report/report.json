@@ -5279,7 +5279,7 @@
           "applicable": 29
         },
         "subagents": {
-          "supplied": 0,
+          "supplied": 12,
           "applicable": 23
         },
         "control": {
@@ -5472,6 +5472,16 @@
               "unmet": []
             },
             {
+              "scenario": "child_compaction",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "child_stop_outcome",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "clean_exit",
               "provenance": "captured",
               "unmet": []
@@ -5507,6 +5517,11 @@
               "unmet": []
             },
             {
+              "scenario": "interrupted_subagent",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "manual_compact",
               "provenance": "source-derived",
               "unmet": []
@@ -5518,6 +5533,11 @@
             },
             {
               "scenario": "multi_question",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "native_subagent",
               "provenance": "source-derived",
               "unmet": []
             },
@@ -6046,40 +6066,60 @@
               "reason": "no_plan_body"
             },
             "subagents.child_appears_at_start": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "source-derived"
             },
             "subagents.child_settles_on_stop": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "source-derived"
             },
             "subagents.interrupted_child_stops": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "interrupted_subagent",
+              "provenance": "source-derived"
             },
             "subagents.child_name_or_type": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "source-derived"
             },
             "subagents.child_task_description": {
               "state": "untested"
             },
             "subagents.child_model": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "source-derived"
             },
             "subagents.child_effort": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "source-derived"
             },
             "subagents.child_own_tokens": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "source-derived"
             },
             "subagents.child_lifecycle_states": {
               "state": "untested"
             },
             "subagents.child_stop_outcome": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "child_stop_outcome",
+              "provenance": "source-derived"
             },
             "subagents.child_tool_credit": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "native_subagent",
+              "provenance": "source-derived"
             },
             "subagents.child_compacting_isolated": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "child_compaction",
+              "provenance": "source-derived"
             },
             "subagents.replayed_turn_deduped": {
               "state": "untested"
@@ -6110,13 +6150,17 @@
               "state": "untested"
             },
             "subagents.child_compaction_count": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "child_compaction",
+              "provenance": "source-derived"
             },
             "subagents.child_clears_parent_wait": {
               "state": "untested"
             },
             "subagents.child_reported_outcome": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "interrupted_subagent",
+              "provenance": "source-derived"
             },
             "control.interrupt_confirmed": {
               "state": "observed",

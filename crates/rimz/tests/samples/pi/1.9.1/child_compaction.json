@@ -1,0 +1,178 @@
+{
+  "adapter": "pi",
+  "version": "1.9.1",
+  "scenario": "child_compaction",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#extension-events, #events-the-adapter-wires, #tintinweb-tintinwebpi-subagents); verified at earendil-works/pi@v1.9.1 (commit 85d8aa1104042064da11f68c1f77cbd931dbb769): packages/coding-agent/src/core/agent-session.ts::AgentSession::_runAutoCompaction, packages/coding-agent/src/core/extensions/types.ts::{SessionBeforeCompactEvent, SessionCompactEvent}, @tintinweb/pi-subagents@0.26.3: src/agent-runner.ts::runAgent, and crates/rimz/src/agents/adapters/pi/extension.ts (feedChildStart, session_start, before_agent_start, session_before_compact, session_compact handlers).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "a34b2d7ba2068b6d",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000320",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "hook",
+        "event": "before_agent_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "before_agent_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "prompt": "Delegate large repository scan to worker.",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000320",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "subagent_started",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hook_event_name": "subagent_started",
+          "session_id": "00000000-0000-4000-8000-000000000320",
+          "subagent_id": "00000000-0000-4000-8000-000000000321",
+          "subagent_label": "worker#33333333"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1050,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "hook_event_name": "session_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000321",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1500,
+      "channel": {
+        "type": "hook",
+        "event": "before_agent_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "hook_event_name": "before_agent_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "prompt": "Audit all modules.",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000321",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2500,
+      "channel": {
+        "type": "hook",
+        "event": "session_before_compact",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "hook_event_name": "session_before_compact",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000321",
+          "total_tokens": 990000
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "compacting": false,
+      "sub_agents": [
+        {
+          "id": "00000000-0000-4000-8000-000000000321",
+          "provider_native": true,
+          "name": "Audit all modules.",
+          "status": "running",
+          "phase": "reasoning",
+          "compacting": true
+        }
+      ]
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3500,
+      "channel": {
+        "type": "hook",
+        "event": "session_compact",
+        "payload": {
+          "compaction_reason": "threshold",
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "hook_event_name": "session_compact",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000321"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "compacting": false,
+      "sub_agents": [
+        {
+          "id": "00000000-0000-4000-8000-000000000321",
+          "provider_native": true,
+          "name": "Audit all modules.",
+          "status": "running",
+          "phase": "reasoning",
+          "compacting": false,
+          "compaction_count": 1
+        }
+      ]
+    }
+  ]
+}
