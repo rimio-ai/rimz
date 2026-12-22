@@ -711,6 +711,43 @@ fn equal_length_same_second_replacements_invalidate_the_memo_and_fingerprint() {
 }
 
 #[test]
+fn unreadable_prices_fall_back_to_the_embedded_snapshot_until_a_refresh_repairs_them() {
+    let (_root, runtime) = isolated_runtime();
+    let path = runtime.shared_pricing_table_path();
+    testkit::seed_cache_at(
+        &path,
+        r#"{"gpt-5":{"input_cost_per_token":9.0,"output_cost_per_token":9.0}}"#,
+    );
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE prices")
+        .unwrap();
+    let damaged = cached_book(&path);
+    let embedded_price = embedded::load().get("gpt-5").copied();
+    assert_eq!(damaged.exact_price("gpt-5"), embedded_price);
+    assert_eq!(damaged.price("gpt-5-via-proxy"), embedded_price);
+
+    let repaired = load_for_spending_with(
+        &runtime,
+        &BTreeSet::new(),
+        || REFRESH_TTL_SECS + RETRY_BACKOFF_SECS + 1,
+        false,
+        || {
+            embedded::parse(
+                r#"{"repair-seed":{"input_cost_per_token":4.0,"output_cost_per_token":5.0}}"#,
+            )
+        },
+        || Some(include_str!("tests/fixtures/litellm.json").to_owned()),
+        || Some(include_str!("tests/fixtures/models-dev.json").to_owned()),
+    );
+    assert_eq!(
+        repaired.price("repair-seed").map(|price| price.input),
+        Some(4.0)
+    );
+    assert_sqlite(&path);
+}
+
+#[test]
 fn unusable_files_have_no_fingerprint_and_are_rebuilt_from_the_seed() {
     let mut fingerprints = Vec::new();
     let mut repaired = Vec::new();
