@@ -1,26 +1,18 @@
-//! Provider-neutral typed answer requests, per-kind adapter capabilities, and
-//! pane-action recipes.
-
 use super::definition::AgentDefinition;
 use super::lifecycle::AskKind;
 use crate::pane::keys::NamedKey;
 use crate::transcript::{AskOption, AskQuestion};
 
-/// Semantic decision for a blocking permission prompt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PermissionDecision {
-    /// Approve the current tool call once.
     Allow,
 }
 
-/// Semantic decision for a blocking plan-approval prompt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlanDecision {
-    /// Approve the plan through the single action the adapter offers.
     Approve,
 }
 
-/// Backend-neutral pane action emitted when answering a native ask.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AnswerStep {
     Text(String),
@@ -28,23 +20,18 @@ pub enum AnswerStep {
     Paste(String),
 }
 
-/// Static pane action inside a constant menu-decision recipe.
 #[derive(Clone, Copy)]
 pub(super) enum StaticAnswerStep {
     Text(&'static str),
     Key(NamedKey),
 }
 
-/// Static option metadata displayed for an adapter's offered menu decision.
 pub(super) struct DecisionOption {
     pub(super) label: &'static str,
     pub(super) description: Option<&'static str>,
     pub(super) caution: Option<&'static str>,
 }
 
-/// One semantic menu decision an adapter offers from the shell, pairing the
-/// presented option with its constant key recipe and the actions kept in the
-/// native pane.
 pub(super) struct DecisionOffer<D: Copy + 'static> {
     pub(super) decision: D,
     pub(super) option: DecisionOption,
@@ -72,10 +59,6 @@ impl<D: Copy + 'static> DecisionOffer<D> {
     }
 }
 
-/// Validated reference to one option of an open ask's [`AskQuestion`].
-///
-/// Only minted from that question's options, so its position is always in
-/// bounds for that question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OptionRef<'a> {
     index: usize,
@@ -83,25 +66,20 @@ pub struct OptionRef<'a> {
 }
 
 impl<'a> OptionRef<'a> {
-    /// Mint a reference to zero-based option `index` on `question`, returning
-    /// `None` when `index` is out of range.
     pub fn from_question(question: &'a AskQuestion, index: usize) -> Option<Self> {
         let option = question.options.get(index)?;
         Some(Self { index, option })
     }
 
-    /// Zero-based position in the owning question's option list.
     pub(super) fn index(&self) -> usize {
         self.index
     }
 
-    /// Option metadata for this pick.
     pub fn option(&self) -> &'a AskOption {
         self.option
     }
 }
 
-/// Why a candidate question answer could not be bound to its open ask.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum QuestionAnswerErr {
     #[error("question list cannot be empty")]
@@ -122,11 +100,6 @@ pub enum QuestionAnswerErr {
     MultipleOnSingleSelect,
 }
 
-/// One validated answer bound to a specific [`AskQuestion`].
-///
-/// Enforces option ownership, non-blank text, at least one pick or text, no
-/// duplicate picks (preserving caller order), and at most one pick when the
-/// question is single-select.
 #[derive(Debug, PartialEq, Eq)]
 pub struct QuestionAnswer<'a> {
     question: &'a AskQuestion,
@@ -135,7 +108,6 @@ pub struct QuestionAnswer<'a> {
 }
 
 impl<'a> QuestionAnswer<'a> {
-    /// Validate and bind `picks` and optional `text` to `question`.
     pub fn new(
         question: &'a AskQuestion,
         picks: Vec<OptionRef<'a>>,
@@ -172,32 +144,25 @@ impl<'a> QuestionAnswer<'a> {
         })
     }
 
-    /// Question this answer is bound to.
     pub fn question(&self) -> &'a AskQuestion {
         self.question
     }
 
-    /// Validated picks in caller order.
     pub fn picks(&self) -> &[OptionRef<'a>] {
         &self.picks
     }
 
-    /// Validated non-blank free-text answer, if supplied.
     pub fn text(&self) -> Option<&str> {
         self.text.as_deref()
     }
 }
 
-/// Non-empty, count-checked question answers bound one-to-one to an open ask's
-/// questions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QuestionAnswers<'a> {
     answers: &'a [QuestionAnswer<'a>],
 }
 
 impl<'a> QuestionAnswers<'a> {
-    /// Bind `answers` positionally to `questions`, rejecting an empty question
-    /// list, a count mismatch, or an answer bound to a different question.
     pub fn new(
         questions: &'a [AskQuestion],
         answers: &'a [QuestionAnswer<'a>],
@@ -224,8 +189,6 @@ impl<'a> QuestionAnswers<'a> {
     }
 }
 
-/// Typed answer request crossing the adapter boundary, one variant per
-/// shell-answerable [`AskKind`] (excluding pane-only [`AskKind::DiffReview`]).
 #[derive(Clone, Copy, Debug)]
 pub enum AnswerRequest<'a> {
     Permission(PermissionDecision),
@@ -233,25 +196,19 @@ pub enum AnswerRequest<'a> {
     Question(QuestionAnswers<'a>),
 }
 
-/// Typed failure when planning an [`AnswerRequest`] for an adapter.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AnswerErr {
-    /// The adapter offers no shell answer for this ask kind or decision.
     #[error("{kind} does not support answering {} asks", ask_kind.short_label())]
     Unsupported {
         kind: &'static str,
         ask_kind: AskKind,
     },
-    /// The adapter answers this ask kind, but refuses this request shape.
     #[error("{0}")]
     Invalid(String),
 }
 
-/// Pure planner mapping validated question answers to native pane actions.
 pub(super) type QuestionPlanner = fn(QuestionAnswers<'_>) -> Result<Vec<AnswerStep>, String>;
 
-/// Per-kind shell answer capability declared by an adapter. `None` marks a
-/// kind as unsupported.
 #[derive(Clone, Copy)]
 pub struct AnswerActions {
     pub(super) permission: Option<&'static DecisionOffer<PermissionDecision>>,
@@ -275,7 +232,6 @@ impl AnswerActions {
         }
     }
 
-    /// Whether the adapter answers at least one ask kind from the shell.
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn supports_any(&self) -> bool {
         self.permission.is_some() || self.plan_approval.is_some() || self.question.is_some()
@@ -303,14 +259,12 @@ impl AnswerActions {
         }
     }
 
-    /// Resolve a selected permission option label to its semantic decision.
     pub fn permission_decision(&self, label: &str) -> Option<PermissionDecision> {
         self.permission
             .filter(|offer| offer.option.label.eq_ignore_ascii_case(label))
             .map(|offer| offer.decision)
     }
 
-    /// Resolve a selected plan-approval option label to its semantic decision.
     pub fn plan_decision(&self, label: &str) -> Option<PlanDecision> {
         self.plan_approval
             .filter(|offer| offer.option.label.eq_ignore_ascii_case(label))
@@ -349,7 +303,6 @@ impl AnswerActions {
 }
 
 impl AgentDefinition {
-    /// Plan a typed [`AnswerRequest`] into native pane actions for this agent.
     pub fn plan_answer(&self, request: &AnswerRequest<'_>) -> Result<Vec<AnswerStep>, AnswerErr> {
         self.answer_actions().plan(self.spec().kind, request)
     }
@@ -404,7 +357,6 @@ mod tests {
         );
         let p0 = OptionRef::from_question(&single, 0).unwrap();
         let p1 = OptionRef::from_question(&single, 1).unwrap();
-        // Duplicate check fires before single-select cardinality check.
         assert_eq!(
             QuestionAnswer::new(&single, vec![p0, p0], None),
             Err(QuestionAnswerErr::DuplicatePick)
