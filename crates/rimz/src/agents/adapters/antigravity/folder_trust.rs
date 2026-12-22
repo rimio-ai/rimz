@@ -22,7 +22,6 @@ const TRUSTED: &str = "trustedWorkspaces";
 /// The login's saved settings, read as agy reads them.
 struct Saved {
     original: Option<String>,
-    root: Map<String, Value>,
     entries: Vec<String>,
     allow: Vec<String>,
 }
@@ -59,7 +58,8 @@ pub(super) fn folder_trust(
     if cover(cwd, linked.as_ref(), &saved.entries) != Cover::Untrusted {
         return FolderTrust::Decided;
     }
-    let grant = preview(saved, &key).map_err(|err| format!("repair `{}`: {err}", path.display()));
+    let grant =
+        preview(saved.original, &key).map_err(|err| format!("repair `{}`: {err}", path.display()));
     FolderTrust::Undecided(FolderTrustGap { path, key, grant })
 }
 
@@ -137,7 +137,6 @@ fn read(login_env: &BTreeMap<String, String>) -> Result<(PathBuf, Saved), (PathB
             };
             Ok(Saved {
                 original,
-                root,
                 entries,
                 allow,
             })
@@ -177,8 +176,11 @@ fn cover(cwd: &Path, linked: Option<&LinkedWorktree>, entries: &[String]) -> Cov
     }
 }
 
-fn preview(saved: Saved, key: &Path) -> Result<FolderTrustPreview, String> {
-    let mut root = saved.root;
+fn preview(original: Option<String>, key: &Path) -> Result<FolderTrustPreview, String> {
+    let text = original.as_deref().unwrap_or("{}");
+    let mut root: Map<String, Value> =
+        serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))
+            .map_err(|err| format!("invalid JSON: {err}"))?;
     root.entry(TRUSTED)
         .or_insert_with(|| Value::Array(Vec::new()))
         .as_array_mut()
@@ -186,7 +188,7 @@ fn preview(saved: Saved, key: &Path) -> Result<FolderTrustPreview, String> {
         .push(Value::String(key.display().to_string()));
     let candidate = crate::agents::settings_json::render_json("antigravity", &root)
         .map_err(|err| err.to_string())?;
-    Ok(FolderTrustPreview::new(saved.original, candidate))
+    Ok(FolderTrustPreview::new(original, candidate))
 }
 
 fn canonical(path: &Path) -> PathBuf {
