@@ -616,6 +616,44 @@ fn host_unknown_skill_searched_roots_follow_inventory_order() {
 }
 
 #[test]
+fn a_frontmatter_marker_is_the_top_level_key_a_skill_view_rewrites() {
+    let temp = tempfile::tempdir().unwrap();
+    let marked = |block: &str| {
+        std::fs::write(
+            temp.path().join("SKILL.md"),
+            format!("---\n{block}\n---\nbody\n"),
+        )
+        .unwrap();
+        is_user_only(
+            temp.path(),
+            crate::agents::ManualSkill::Frontmatter,
+            |path| std::fs::read_to_string(path),
+        )
+        .unwrap()
+    };
+    let user_only = [
+        "disable-model-invocation: true",
+        "disable-model-invocation:   true  ",
+        "  name: demo\n  disable-model-invocation: true",
+        "\"disable-model-invocation\": true",
+        "'disable-model-invocation' : true",
+        "disable-model-invocation: true # for people",
+        "description: colons: are accepted\ndisable-model-invocation: true",
+    ];
+    let callable = [
+        "name: demo",
+        "disable-model-invocation: false",
+        "disable-model-invocation: true#not-a-comment",
+        "# disable-model-invocation: true",
+        "metadata:\n  disable-model-invocation: true",
+        "description: |\n  disable-model-invocation: true",
+        "  description: |\n    disable-model-invocation: true\n  name: demo",
+    ];
+    assert_eq!(user_only.map(marked), [true; 7]);
+    assert_eq!(callable.map(marked), [false; 7]);
+}
+
+#[test]
 fn project_tier_user_only_ignores_unreadable_or_invalid_markers() {
     let temp = tempfile::tempdir().unwrap();
     let claude = crate::agents::registry::definition_by_kind("claude").unwrap();

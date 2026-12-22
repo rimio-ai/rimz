@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::agents::ManualSkill;
+use crate::agents::skills::{indentation, mapping_key, meaningful, quoted_end};
 
 use super::{SandboxErr, SkipReason};
 
@@ -475,45 +476,6 @@ fn rewrite(
     Ok(())
 }
 
-fn mapping_key(line: &str) -> Option<(&str, &str)> {
-    let line = line.trim_matches([' ', '\t', '\r', '\n']);
-    let (key, value) = if line.starts_with(['\'', '"']) {
-        let end = quoted_end(line)?;
-        let key = &line[1..end - 1];
-        let value = line[end..]
-            .trim_start_matches([' ', '\t'])
-            .strip_prefix(':')?;
-        (key, value)
-    } else {
-        let (key, value) = line.split_once(':')?;
-        (key.trim_matches([' ', '\t']), value)
-    };
-    if key.contains('\\') || (!value.is_empty() && !value.starts_with([' ', '\t', '\r', '\n'])) {
-        return None;
-    }
-    Some((key, value.trim_matches([' ', '\t', '\r', '\n'])))
-}
-
-fn quoted_end(text: &str) -> Option<usize> {
-    let quote = text.as_bytes()[0];
-    let mut bytes = text.bytes().enumerate().skip(1).peekable();
-    while let Some((index, byte)) = bytes.next() {
-        if quote == b'"' && byte == b'\\' {
-            bytes.next();
-            continue;
-        }
-        if byte != quote {
-            continue;
-        }
-        if quote == b'\'' && bytes.peek().is_some_and(|(_, next)| *next == quote) {
-            bytes.next();
-            continue;
-        }
-        return Some(index + 1);
-    }
-    None
-}
-
 fn flow_closes_on_line(node: &str) -> bool {
     let bytes = node.as_bytes();
     let mut brackets = Vec::new();
@@ -620,14 +582,6 @@ fn validate_lines(text: &str) -> Result<(), &'static str> {
         }
     }
     Ok(())
-}
-
-fn meaningful(line: &str) -> bool {
-    !line.trim().is_empty() && !line.trim_start().starts_with('#')
-}
-
-fn indentation(line: &str) -> &str {
-    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
 }
 
 fn frontmatter_user_only(text: &str) -> Result<String, &'static str> {

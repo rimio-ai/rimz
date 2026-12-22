@@ -794,10 +794,7 @@ where
                         path: error.path,
                         message: error.message,
                     })?;
-            Ok(block.lines().any(|line| {
-                line.strip_prefix("disable-model-invocation:")
-                    .is_some_and(|value| value.trim() == "true")
-            }))
+            Ok(block_is_user_only(block))
         }
         crate::agents::ManualSkill::OpenAiPolicy => {
             let policy_path = skill_dir.join("agents/openai.yaml");
@@ -829,6 +826,68 @@ where
             }
         }
     }
+}
+
+fn block_is_user_only(block: &str) -> bool {
+    let mut lines = block.lines().filter(|line| meaningful(line)).peekable();
+    let top = lines.peek().map_or("", |line| indentation(line));
+    lines
+        .filter(|line| indentation(line) == top)
+        .filter_map(mapping_key)
+        .any(|(key, value)| {
+            key == "disable-model-invocation"
+                && value.strip_prefix("true").is_some_and(|rest| {
+                    rest.is_empty()
+                        || (rest.starts_with([' ', '\t']) && rest.trim_start().starts_with('#'))
+                })
+        })
+}
+
+pub(crate) fn mapping_key(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim_matches([' ', '\t', '\r', '\n']);
+    let (key, value) = if line.starts_with(['\'', '"']) {
+        let end = quoted_end(line)?;
+        let key = &line[1..end - 1];
+        let value = line[end..]
+            .trim_start_matches([' ', '\t'])
+            .strip_prefix(':')?;
+        (key, value)
+    } else {
+        let (key, value) = line.split_once(':')?;
+        (key.trim_matches([' ', '\t']), value)
+    };
+    if key.contains('\\') || (!value.is_empty() && !value.starts_with([' ', '\t', '\r', '\n'])) {
+        return None;
+    }
+    Some((key, value.trim_matches([' ', '\t', '\r', '\n'])))
+}
+
+pub(crate) fn quoted_end(text: &str) -> Option<usize> {
+    let quote = text.as_bytes()[0];
+    let mut bytes = text.bytes().enumerate().skip(1).peekable();
+    while let Some((index, byte)) = bytes.next() {
+        if quote == b'"' && byte == b'\\' {
+            bytes.next();
+            continue;
+        }
+        if byte != quote {
+            continue;
+        }
+        if quote == b'\'' && bytes.peek().is_some_and(|(_, next)| *next == quote) {
+            bytes.next();
+            continue;
+        }
+        return Some(index + 1);
+    }
+    None
+}
+
+pub(crate) fn meaningful(line: &str) -> bool {
+    !line.trim().is_empty() && !line.trim_start().starts_with('#')
+}
+
+pub(crate) fn indentation(line: &str) -> &str {
+    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
 }
 
 pub(crate) fn is_model_callable_on_disk(
