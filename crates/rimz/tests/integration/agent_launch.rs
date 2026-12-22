@@ -234,6 +234,50 @@ fn empty_dir_interactive_claude_grants_undecided_account() {
 
 #[cfg(unix)]
 #[test]
+fn a_refused_name_leaves_no_empty_dir_and_no_folder_grant() {
+    let env = Env::new();
+    env.install_agent_hooks("claude");
+    env.record(&env.project_root);
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "researcher",
+        "description: Research\nharness: claude\ntools: [Read]\nisolation: host\nempty-dir: true",
+        "",
+    );
+    let shim = crate::common::write_failing_agent_shim(&env, "claude", 1);
+    let workspace = env.resolve_workspace(&env.project_root);
+    let output = env
+        .rimz()
+        .args(["--mux", "zellij", "agents", "researcher", "--name=-foo"])
+        .args(["--bg", "--new-tab"])
+        .env("PATH", path_with_front(&shim))
+        .env("SHELL", write_fake_login_shell(&env, "rimz-test-sh", &[]))
+        .env("ZELLIJ_PANE_ID", "1")
+        .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env(
+            "RIMZ_TEST_ZELLIJ_LOG",
+            env.home_root.join("empty-launch.log"),
+        )
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .bounded_output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("start it with a letter or a number"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("trusted the empty folder"), "{stderr}");
+    assert!(!env.store().paths().empty_agent_dir("-foo").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn empty_dir_batch_ignores_with_notice() {
     assert_empty_dir_launch("codex", true, false, false);
 }

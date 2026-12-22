@@ -258,7 +258,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1616
+surface-budget = 1617
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -728,7 +728,7 @@ allowed-dependencies = [
     # Short warning summaries format reset clocks in the shared vocabulary.
     "theme::fmt",
 ]
-surface-budget = 71
+surface-budget = 72
 
 [[module]]
 path = "crates/rimz/src/harness/resume.rs"

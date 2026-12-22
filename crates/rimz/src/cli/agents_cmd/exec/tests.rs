@@ -1913,56 +1913,61 @@ fn exec_argv_round_trips_identity_actions_and_bindings() {
         "--launch-id requires --agent-name"
     );
 
-    let mut stored_resume = minimal_exec_request(
-        "claude",
-        ExecAction::Resume {
-            session_id: "sess-legacy-leader".to_owned(),
-            extra_args: Vec::new(),
-        },
-    );
-    stored_resume.identity.launch_id = Some("launch_legacy".to_owned());
-    stored_resume.identity.name = Some("leader".to_owned());
-    stored_resume.identity.name_explicit = true;
-    let resumed_leader = exec_launch_identity(&stored_resume)
-        .expect("resuming a stored agent named leader must succeed")
-        .expect("resumed identity");
-    assert_eq!(resumed_leader.name, "leader");
-
-    let mut stored_swap = minimal_exec_request(
-        "claude",
-        ExecAction::Launch {
-            prompt: None,
-            extra_args: Vec::new(),
-        },
-    );
-    stored_swap.identity.launch_id = Some("launch_swap".to_owned());
-    stored_swap.identity.name = Some("leader".to_owned());
-    stored_swap.identity.params.epoch = Some(1);
-    let swapped_leader = exec_launch_identity(&stored_swap)
-        .expect("swapping a stored agent named leader must succeed")
-        .expect("swapped identity");
-    assert_eq!(swapped_leader.name, "leader");
-
-    for action in [
-        ExecAction::Launch {
-            prompt: None,
-            extra_args: Vec::new(),
-        },
-        ExecAction::Fork {
-            session_id: "sess-source".to_owned(),
-            extra_args: Vec::new(),
-        },
+    for (name, refusal) in [
+        ("leader", "@leader"),
+        ("-foo", "start it with a letter or a number"),
     ] {
-        let mut fresh = minimal_exec_request("claude", action);
-        fresh.identity.launch_id = Some("launch_fresh".to_owned());
-        fresh.identity.name = Some("leader".to_owned());
-        let err = exec_launch_identity(&fresh)
-            .expect_err("fresh launch or fork with name leader must refuse")
-            .to_string();
-        assert!(err.contains("@leader"), "{err}");
+        let mut stored_resume = minimal_exec_request(
+            "claude",
+            ExecAction::Resume {
+                session_id: "sess-legacy".to_owned(),
+                extra_args: Vec::new(),
+            },
+        );
+        stored_resume.identity.launch_id = Some("launch_legacy".to_owned());
+        stored_resume.identity.name = Some(name.to_owned());
+        stored_resume.identity.name_explicit = true;
+        let resumed = exec_launch_identity(&stored_resume)
+            .expect("resuming a stored agent must succeed")
+            .expect("resumed identity");
+        assert_eq!(resumed.name, name);
+
+        let mut stored_swap = minimal_exec_request(
+            "claude",
+            ExecAction::Launch {
+                prompt: None,
+                extra_args: Vec::new(),
+            },
+        );
+        stored_swap.identity.launch_id = Some("launch_swap".to_owned());
+        stored_swap.identity.name = Some(name.to_owned());
+        stored_swap.identity.params.epoch = Some(1);
+        let swapped = exec_launch_identity(&stored_swap)
+            .expect("swapping a stored agent must succeed")
+            .expect("swapped identity");
+        assert_eq!(swapped.name, name);
+
+        for action in [
+            ExecAction::Launch {
+                prompt: None,
+                extra_args: Vec::new(),
+            },
+            ExecAction::Fork {
+                session_id: "sess-source".to_owned(),
+                extra_args: Vec::new(),
+            },
+        ] {
+            let mut fresh = minimal_exec_request("claude", action);
+            fresh.identity.launch_id = Some("launch_fresh".to_owned());
+            fresh.identity.name = Some(name.to_owned());
+            let err = exec_launch_identity(&fresh)
+                .expect_err("a fresh launch or fork must refuse the name")
+                .to_string();
+            assert!(err.contains(refusal), "{err}");
+        }
     }
 
-    for invalid in ["bad name", "rimz"] {
+    for invalid in ["bad name", "-bad name", "rimz"] {
         let mut bad_resume = minimal_exec_request(
             "claude",
             ExecAction::Resume {

@@ -2129,6 +2129,9 @@ fn prepare_empty_dir(
     request: EmptyDirRequest,
     interaction: &mut dyn Interaction,
 ) -> Result<Option<crate::agents::empty_dir::Prepared>> {
+    if let Some(name) = requested {
+        crate::harness::plan::validate_agent_name(name)?;
+    }
     let decision = crate::agents::empty_dir::decide(
         paths,
         agents,
