@@ -193,6 +193,25 @@ mod transaction_tests {
     use std::os::unix::fs::symlink;
 
     #[test]
+    fn read_json_object_reads_a_missing_file_as_empty_and_reports_a_directory_as_install_io() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            read_json_object("claude", &dir.path().join("settings.json"))
+                .unwrap()
+                .is_empty()
+        );
+
+        let error = read_json_object("claude", dir.path()).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                AgentErr::InstallIo { agent: "claude", path, .. } if path == dir.path()
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
     fn second_write_failure_restores_first_file_exactly() {
         let dir = tempfile::tempdir().unwrap();
         let first_path = dir.path().join("hooks.json");
