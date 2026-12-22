@@ -470,6 +470,8 @@ OpenRouter negative placeholder prices become zero, including router models such
 
 Pi exposes no plan tier, weekly allowance capacity, gateway USD spend-limit endpoint, quota, or usage endpoint of its own. For HTTP response metadata (such as rate-limit headers) an extension receives the `status` and `headers` of [`after_provider_response`](#events-the-adapter-wires), alongside raw parsed stream frames on [`provider_stream_event`](#event-index). How RimZ derives balance windows from those headers and the stored OAuth tokens is in [adapter_pi.md → Account and balance](../../internals/agents/adapter_pi.md#account-and-balance).
 
+When `auth.json` holds an `openai-codex` OAuth credential (`packages/ai/src/auth/oauth/openai-codex.ts`, `credentialsFromToken`, writing `access`, `refresh`, `expires`, and `accountId`), RimZ queries the ChatGPT usage endpoint documented in [codex-reference.md → ChatGPT usage endpoints](./codex-reference.md#chatgpt-usage-endpoints). The request URL and response schema are declared in `openai/codex@rust-v0.177.1` at [`backend-client/src/client.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/backend-client/src/client.rs) (`PathStyle::from_base_url`), [`backend-client/src/client/rate_limit_resets.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/backend-client/src/client/rate_limit_resets.rs) (`Client::rate_limit_status_url`), [`backend-client/src/types.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/backend-client/src/types.rs) (`RateLimitStatusWithResetCredits`), and the OpenAPI model definitions [`rate_limit_status_payload.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/codex-backend-openapi-models/src/models/rate_limit_status_payload.rs) (`RateLimitStatusPayload`), [`rate_limit_status_details.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/codex-backend-openapi-models/src/models/rate_limit_status_details.rs) (`RateLimitStatusDetails`), [`rate_limit_window_snapshot.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/codex-backend-openapi-models/src/models/rate_limit_window_snapshot.rs) (`RateLimitWindowSnapshot`), and [`credit_status_details.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/codex-backend-openapi-models/src/models/credit_status_details.rs) (`CreditStatusDetails`).
+
 ## CLI and environment
 
 These are the flags a launch or resume plan uses; `pi --help` lists the rest.
@@ -556,7 +558,7 @@ Mapping from each catalog observation element applicable to Pi to the upstream s
 | `state.daemon_session_tracked` | no upstream surface ([Upstream scope](#upstream-scope), [CLI and environment](#cli-and-environment)) | |
 | `state.turn_starts` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires) | `turn_starts` |
 | `state.prompt_shown` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires) | `turn_starts` |
-| `state.mid_turn_description_updates` | [Events the adapter wires](#events-the-adapter-wires), [Event index](#event-index) | untested: not captured |
+| `state.mid_turn_description_updates` | [Events the adapter wires](#events-the-adapter-wires), [Event index](#event-index) | untested: reader gap (needs extension input event field for steered prompts) |
 | `state.turn_ends` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `turn_ends` |
 | `state.turn_error_label` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `turn_error` |
 | `state.turn_limit_outcome` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl), [Headless modes](#headless-modes) | `turn_limit` |
@@ -570,7 +572,7 @@ Mapping from each catalog observation element applicable to Pi to the upstream s
 | `state.compaction_finishes` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `manual_compact` |
 | `state.clean_session_exit` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires) | `clean_exit` |
 | `state.closed_daemon_reaped` | no upstream surface ([Upstream scope](#upstream-scope), [CLI and environment](#cli-and-environment)) | |
-| `state.hookless_turn_error` | [Session JSONL](#session-jsonl) | untested: not captured |
+| `state.hookless_turn_error` | [Session JSONL](#session-jsonl) | untested: reader gap (Pi has no transcript error reader) |
 | `state.no_request_alert` | no upstream surface ([Session JSONL](#session-jsonl)) | |
 | `state.follows_fresh_clear` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `fresh_clear` |
 | `state.follows_same_pane_fork` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `same_pane_fork` |
@@ -622,19 +624,19 @@ Mapping from each catalog observation element applicable to Pi to the upstream s
 | `history.subagent_historical_spend` | [nicobailon `pi-subagents`](#nicobailon-pi-subagents), [tintinweb `@tintinweb/pi-subagents`](#tintinweb-tintinwebpi-subagents), [Session JSONL](#session-jsonl) | untested: reader gap (Pi does not link child session files into session_spend_transcripts or subagent_child_id) |
 | `history.stats_tool_counts` | [Session JSONL](#session-jsonl) | `tool_progress` |
 | `history.model_tokens_per_sec` | [Session JSONL](#session-jsonl) | `context_fill` |
-| `account.provider_login_id` | [Auth file](#auth-file) | untested: no working credential (no OAuth Pi login) |
-| `account.subscription_plan` | [Auth file](#auth-file), [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (no OAuth Pi login) |
-| `account.billing_mode` | [Auth file](#auth-file) | untested: no working credential (no OAuth Pi login) |
+| `account.provider_login_id` | [Auth file](#auth-file) | untested: reader gap (shared delegated_account credential_account never sets account_id) |
+| `account.subscription_plan` | [Auth file](#auth-file), [Events the adapter wires](#events-the-adapter-wires) | untested: reader gap (shared account code names the credential type and never reads the usage body's plan_type) |
+| `account.billing_mode` | [Auth file](#auth-file) | `billing_mode` |
 | `account.signed_out_status` | [Auth file](#auth-file), [Events the adapter wires](#events-the-adapter-wires) | `signed_out` |
-| `account.five_hour_window` | [Auth file](#auth-file), [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (no OAuth Pi login) |
-| `account.weekly_window` | [Auth file](#auth-file), [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (no OAuth Pi login) |
-| `account.other_duration_windows` | [Auth file](#auth-file), [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (no OAuth Pi login) |
-| `account.model_sub_limit` | [Auth file](#auth-file), [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (no OAuth Pi login) |
-| `account.extra_credits` | [Auth file](#auth-file), [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (no OAuth Pi login) |
+| `account.five_hour_window` | [Auth file](#auth-file), [Events the adapter wires](#events-the-adapter-wires) | `account_status` |
+| `account.weekly_window` | [Auth file](#auth-file), [Events the adapter wires](#events-the-adapter-wires) | `account_status` |
+| `account.other_duration_windows` | [Auth file](#auth-file), [Events the adapter wires](#events-the-adapter-wires) | `other_rate_window` |
+| `account.model_sub_limit` | [Auth file](#auth-file), [Events the adapter wires](#events-the-adapter-wires) | untested: reader gap (Codex reader drops additional_rate_limits and Anthropic usage body has no tagged upstream schema) |
+| `account.extra_credits` | [Auth file](#auth-file), [Events the adapter wires](#events-the-adapter-wires) | `extra_credits` |
 | `account.gateway_spend_limit` | no upstream surface ([Auth file](#auth-file)) | |
 | `account.weekly_allowance_size` | no upstream surface ([Auth file](#auth-file)) | |
-| `account.lapsed_subscription` | [Auth file](#auth-file), [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (no OAuth Pi login) |
-| `account.credential_change_isolation` | [Auth file](#auth-file) | untested: no working credential (no OAuth Pi login) |
+| `account.lapsed_subscription` | [Auth file](#auth-file), [Events the adapter wires](#events-the-adapter-wires) | untested: reader gap (shared account code never builds Entitlement::Lapsed for Pi) |
+| `account.credential_change_isolation` | [Auth file](#auth-file) | `credential_switch` |
 | `asks.waiting_clears` | [Events the adapter wires](#events-the-adapter-wires), [Extension UI prompt events](#extension-ui-prompt-events), [`rpiv-ask-user-question` questionnaire](#rpiv-ask-user-question-questionnaire) | `ask_answered` |
 | `asks.permission_waiting` | no upstream surface ([Extensions](#extensions), [security.md](https://github.com/earendil-works/pi/blob/v1.9.1/packages/coding-agent/docs/security.md)) | |
 | `asks.shell_permission_listed` | no upstream surface ([Extensions](#extensions), [security.md](https://github.com/earendil-works/pi/blob/v1.9.1/packages/coding-agent/docs/security.md)) | |
