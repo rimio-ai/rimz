@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  Ctrl+b ? after ↻ reload · opens the Keys tab
- opens the Keys tab                     ⏎ open  esc for j/k
+ opens the Keys tab                       ⏎ open  esc close

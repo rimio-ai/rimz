@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  ⇥ [name]
- $ rimz loop logs                               esc for j/k
+ $ rimz loop logs                                esc cancel

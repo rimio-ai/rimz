@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz pane focus @work-b                                     ⏎ go to pane  ⇥ actions  esc for j/k
+ $ rimz pane focus @work-b                                       ⏎ go to pane  ⇥ actions  esc close

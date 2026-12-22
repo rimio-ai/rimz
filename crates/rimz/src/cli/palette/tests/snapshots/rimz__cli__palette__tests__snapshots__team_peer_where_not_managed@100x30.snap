@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz teams launch peer -w old-spike                  ⏎ launch  ⇥ options  ⇧⇥ prompt  esc for j/k
+ $ rimz teams launch peer -w old-spike                    ⏎ launch  ⇥ options  ⇧⇥ prompt  esc close

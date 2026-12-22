@@ -46,9 +46,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 255);
+    assert_eq!(FIXTURES.len(), 248);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 255);
+    assert_eq!(unique.len(), 248);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -67,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 343);
+    assert_eq!(expected_pairs.len(), 333);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -221,38 +221,6 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
                 assert_eq!(buf[(x, y)].fg, accent, "{name}");
                 assert_eq!(buf[(x, y)].bg, selection_bg, "{name}");
             }
-        }
-    }
-
-    // 4. Nav badge `j/k`, hidden cursor, and dimmed query while navigating.
-    for no_color in [false, true] {
-        let buf = render_fixture_buffer(fixture("agents.nav"), FixtureSize::L, no_color);
-        if no_color {
-            assert_all_reset(&buf);
-        }
-        assert!(!row_text(&buf, 1).contains('█'));
-        let badge_x = find_substring_x(&buf, 1, "j/k");
-        assert!(buf[(badge_x, 1)].modifier.contains(Modifier::BOLD));
-        if !no_color {
-            assert_eq!(buf[(badge_x, 1)].fg, accent);
-        }
-
-        let nav_filtered =
-            render_fixture_buffer(fixture("agents.nav-filtered"), FixtureSize::L, no_color);
-        if no_color {
-            assert_all_reset(&nav_filtered);
-        }
-        assert!(!row_text(&nav_filtered, 1).contains('█'));
-        let nf_badge_x = find_substring_x(&nav_filtered, 1, "j/k");
-        let nf_query_x = find_substring_x(&nav_filtered, 1, "palette");
-        assert!(
-            nav_filtered[(nf_badge_x, 1)]
-                .modifier
-                .contains(Modifier::BOLD)
-        );
-        if !no_color {
-            assert_eq!(nav_filtered[(nf_badge_x, 1)].fg, accent);
-            assert_eq!(nav_filtered[(nf_query_x, 1)].fg, muted);
         }
     }
 

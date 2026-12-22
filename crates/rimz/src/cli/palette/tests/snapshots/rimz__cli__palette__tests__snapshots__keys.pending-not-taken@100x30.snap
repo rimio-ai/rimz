@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   J        Next worktree    sidebar walk next --worktree  │
   K        Previous worktree       sidebar walk prev --… ↓│
  ⚠ this room did not take the new keys · ↻ reload retries · rimz doctor
- $ rimz reload                                                                   ⏎ run  esc for j/k
+ $ rimz reload                                                                     ⏎ run  esc close

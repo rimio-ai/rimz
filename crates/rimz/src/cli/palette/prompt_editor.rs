@@ -6,7 +6,7 @@ use rimz::prompt_history::PromptEntry;
 use rimz::tui::text_area::{TextArea, TextAreaStyle};
 use unicode_width::UnicodeWidthStr;
 
-use super::model::{InputMode, PaletteState};
+use super::model::PaletteState;
 use super::mouse::{FrameHits, ListRowHit, RowHitId};
 use super::ui::{PaletteTheme, put_char, put_str, put_truncated, render_scroll_gutter};
 
@@ -20,7 +20,6 @@ pub(super) enum PromptHistoryCursor {
 pub(super) struct PromptEditorState {
     pub(super) area: TextArea,
     pub(super) touched: bool,
-    pub(super) return_input_mode: InputMode,
     pub(super) history_cursor: Option<PromptHistoryCursor>,
     pub(super) unsent_draft: String,
     pub(super) pending_ctrl_x: bool,
@@ -82,11 +81,10 @@ pub(super) fn matching_history_indices(entries: &[PromptEntry], filter: &str) ->
 }
 
 impl PromptEditorState {
-    pub(super) fn new(initial: &str, return_input_mode: InputMode) -> Self {
+    pub(super) fn new(initial: &str) -> Self {
         Self {
             area: TextArea::with_text(initial),
             touched: false,
-            return_input_mode,
             history_cursor: None,
             unsent_draft: String::new(),
             pending_ctrl_x: false,

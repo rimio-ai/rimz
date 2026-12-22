@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
  ⚠ this room still has the old keys: ↻ reload applies these
- opens the Keys tab                                                             ⏎ open  esc for j/k
+ opens the Keys tab                                                               ⏎ open  esc close

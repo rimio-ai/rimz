@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   remote ports         Show automatic port forwards for…  │
   remote add …         Save a named remote target        ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents restart @level-kernel#root                       ⏎ restart  ⇥ arguments  esc for j/k
+ $ rimz agents restart @level-kernel#root                         ⏎ restart  ⇥ arguments  esc close

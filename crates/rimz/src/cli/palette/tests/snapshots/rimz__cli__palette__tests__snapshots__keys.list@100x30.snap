@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   /        Agents palette                        palette  │
   Alt+p    Commands palette                      palette ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- opens the Agents tab                                                           ⏎ open  esc for j/k
+ opens the Agents tab                                                             ⏎ open  esc close

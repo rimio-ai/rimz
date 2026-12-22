@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
  ↩ account-facts ✓ #2140                        ✓ merged  │
  ○ @hardy-badge    codex   ralph usable               2d  │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz pane focus @witty-lens                                 ⏎ go to pane  ⇥ actions  esc for j/k
+ $ rimz pane focus @witty-lens                                   ⏎ go to pane  ⇥ actions  esc close

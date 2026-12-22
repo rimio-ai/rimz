@@ -57,10 +57,9 @@ use crate::cli::palette::launch::{
     Tree, classify_continue_reason, load_teams,
 };
 use crate::cli::palette::model::{
-    AskChoice, Candidate, CatalogLoadApply, ClosedRow, ClosedState, InputMode, KeyOutcome,
-    LaunchChildOutcome, PaletteDraft, PaletteState, PreviewApplyOutcome, RevalidationDecision,
-    RoomRoster, RowAgeClock, candidates, rest_inbox_key, room_roster_with_root_at,
-    status_head_from_str,
+    AskChoice, Candidate, CatalogLoadApply, ClosedRow, ClosedState, KeyOutcome, LaunchChildOutcome,
+    PaletteDraft, PaletteState, PreviewApplyOutcome, RevalidationDecision, RoomRoster, RowAgeClock,
+    candidates, rest_inbox_key, room_roster_with_root_at, status_head_from_str,
 };
 use crate::cli::palette::mouse::{FormRowTarget, HitTarget, RowHitId};
 use crate::cli::palette::new_draft::{PreviewOutcome, PreviewResult};
@@ -258,18 +257,6 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_agents_hidden_field,
     },
     PaletteFixture {
-        name: "agents.nav",
-        sizes: &[FixtureSize::L, FixtureSize::S],
-        isolated_home: false,
-        build: build_agents_nav,
-    },
-    PaletteFixture {
-        name: "agents.nav-filtered",
-        sizes: &[FixtureSize::L, FixtureSize::S],
-        isolated_home: false,
-        build: build_agents_nav_filtered,
-    },
-    PaletteFixture {
         name: "agents.scrolled",
         sizes: &[FixtureSize::L],
         isolated_home: false,
@@ -316,12 +303,6 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::L],
         isolated_home: false,
         build: build_agents_inbox_permission,
-    },
-    PaletteFixture {
-        name: "agents.inbox-nav",
-        sizes: &[FixtureSize::S],
-        isolated_home: false,
-        build: build_agents_inbox_nav,
     },
     PaletteFixture {
         name: "agents.inbox-none",
@@ -556,12 +537,6 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::L],
         isolated_home: false,
         build: build_commands_read_error,
-    },
-    PaletteFixture {
-        name: "commands.nav",
-        sizes: &[FixtureSize::S],
-        isolated_home: false,
-        build: build_commands_nav,
     },
     PaletteFixture {
         name: "commands.catalog",
@@ -1050,12 +1025,6 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_new_picker_model,
     },
     PaletteFixture {
-        name: "new.picker-model-nav",
-        sizes: &[FixtureSize::S],
-        isolated_home: false,
-        build: build_new_picker_model_nav,
-    },
-    PaletteFixture {
         name: "new.picker-model-filtered",
         sizes: &[FixtureSize::L],
         isolated_home: false,
@@ -1132,12 +1101,6 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::L, FixtureSize::S, FixtureSize::M],
         isolated_home: false,
         build: build_new_where,
-    },
-    PaletteFixture {
-        name: "new.where-nav",
-        sizes: &[FixtureSize::S],
-        isolated_home: false,
-        build: build_new_where_nav,
     },
     PaletteFixture {
         name: "new.where-new-worktree",
@@ -1240,12 +1203,6 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::L],
         isolated_home: false,
         build: build_new_desc_match,
-    },
-    PaletteFixture {
-        name: "new.nav",
-        sizes: &[FixtureSize::L, FixtureSize::S],
-        isolated_home: true,
-        build: build_new_nav,
     },
     PaletteFixture {
         name: "new.no-match",
@@ -3026,20 +2983,6 @@ fn build_agents_hidden_field() -> PaletteState {
     state
 }
 
-fn build_agents_nav() -> PaletteState {
-    let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), SESSION);
-    state.refresh(room16(), true);
-    state.selected = 4; // @early-flare
-    state.input_mode = InputMode::Navigating;
-    state
-}
-
-fn build_agents_nav_filtered() -> PaletteState {
-    let mut state = build_agents_filtered();
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state
-}
-
 fn build_agents_scrolled() -> PaletteState {
     let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), SESSION);
     state.refresh(room31(), true);
@@ -3705,12 +3648,6 @@ fn build_agents_inbox() -> PaletteState {
 fn build_agents_inbox_permission() -> PaletteState {
     let mut state = build_agents_inbox();
     select_label(&mut state, "@level-kernel");
-    state
-}
-
-fn build_agents_inbox_nav() -> PaletteState {
-    let mut state = build_agents_inbox_permission();
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     state
 }
 
@@ -5067,17 +5004,6 @@ fn build_commands_read_error() -> PaletteState {
     state
 }
 
-fn build_commands_nav() -> PaletteState {
-    let now = fixture_now();
-    let mut state = PaletteState::new(Mode::Commands, Some(pane(2)), SESSION);
-    state.refresh(room16(), true);
-    state.tick_ages(now);
-    state.with_command_keymap(fixture_commands_keymap());
-    select_label(&mut state, "pane capture");
-    state.input_mode = InputMode::Navigating;
-    state
-}
-
 fn build_commands_catalog() -> PaletteState {
     let now = inbox_fixture_now();
     commands_state_m5(
@@ -6285,12 +6211,6 @@ fn build_new_picker_model() -> PaletteState {
     state
 }
 
-fn build_new_picker_model_nav() -> PaletteState {
-    let mut state = build_new_picker_model();
-    press_key(&mut state, KeyCode::Esc, KeyModifiers::NONE);
-    state
-}
-
 fn build_new_picker_model_filtered() -> PaletteState {
     let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain");
@@ -6428,12 +6348,6 @@ fn build_new_where() -> PaletteState {
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
-    state
-}
-
-fn build_new_where_nav() -> PaletteState {
-    let mut state = build_new_where();
-    press_key(&mut state, KeyCode::Esc, KeyModifiers::NONE);
     state
 }
 
@@ -6655,12 +6569,6 @@ fn build_new_filtered() -> PaletteState {
 fn build_new_desc_match() -> PaletteState {
     let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "cron");
-    state
-}
-
-fn build_new_nav() -> PaletteState {
-    let mut state = build_new_recents();
-    press_key(&mut state, KeyCode::Esc, KeyModifiers::NONE);
     state
 }
 

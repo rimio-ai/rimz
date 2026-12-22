@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
   Ctrl+b   Prefix mode                                mode
  PREFIX                                       Ctrl+b, then ↓
  ↻ this room is taking the new keys…
- opens the New tab                      ⏎ open  esc for j/k
+ opens the New tab                        ⏎ open  esc close

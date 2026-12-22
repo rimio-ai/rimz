@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
    ci-testkit-split                                       │
    claude-account-home                                   ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz teams launch forge -w                                  ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k
+ $ rimz teams launch forge -w                                   ⏎ pick  ⇥ next  ⇧⇥ back  esc cancel

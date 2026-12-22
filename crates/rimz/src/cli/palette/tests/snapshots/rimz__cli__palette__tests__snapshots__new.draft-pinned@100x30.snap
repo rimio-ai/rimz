@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
  pinned brainstormer · neon · high
- $ rimz agents launch brainstormer --model neon            ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s unpin
+ $ rimz agents launch brainstormer --model neon  ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s unpin  esc close

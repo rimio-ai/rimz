@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
  CLOSED                                                3  │
 ▶– @reviewer       claude  review palette seams PR    2h ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents resume @rev-019a --bg                               ⏎ reopen  ⇥ actions  esc for j/k
+ $ rimz agents resume @rev-019a --bg                                 ⏎ reopen  ⇥ actions  esc close

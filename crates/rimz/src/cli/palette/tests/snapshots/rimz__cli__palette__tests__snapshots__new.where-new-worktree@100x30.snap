@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
    claude-plan                                            │
    palette-frame                                         ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch brainstormer --model neon -w --from-trunk             ⏎ pick  ⇥ next  ⇧⇥ back
+ $ rimz agents launch brainstormer --model neon -w --from-trunk  ⏎ pick  ⇥ next  ⇧⇥ back  esc cancel

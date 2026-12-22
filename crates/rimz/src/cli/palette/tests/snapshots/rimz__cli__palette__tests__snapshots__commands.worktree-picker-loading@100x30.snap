@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
    scroll-17                                              │
    scroll-18                                             ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz worktree merge lane-closed                             ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k
+ $ rimz worktree merge lane-closed                              ⏎ pick  ⇥ next  ⇧⇥ back  esc cancel

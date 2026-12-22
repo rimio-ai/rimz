@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
  ⚠ neom is not a model RimZ knows: did you mean neon? Enter uses it as written
- $ rimz agents launch brainstormer --model neom                ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k
+ $ rimz agents launch brainstormer --model neom                 ⏎ pick  ⇥ next  ⇧⇥ back  esc cancel

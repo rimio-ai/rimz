@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
   Ctrl+b   Prefix mode                                mode
   Alt+u    rimz pane send @coder#probe hi           custom ↓
  ⚠ Alt+ü (normal): not a chord · +1 more: rimz keys
- opens the New tab                      ⏎ open  esc for j/k
+ opens the New tab                        ⏎ open  esc close

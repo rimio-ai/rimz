@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   web url              Print the current workspace's we…  │
   web share            Share one live room as an unauth… ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz config set theme.style ‹style›                                        ⏎ choose  esc for j/k
+ $ rimz config set theme.style ‹style›                                          ⏎ choose  esc close

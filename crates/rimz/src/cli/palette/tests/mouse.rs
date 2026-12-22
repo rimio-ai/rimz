@@ -31,8 +31,8 @@ use super::super::launch::{
     ContinueStopKind, FoldedHistory, SeatOutcomeKind,
 };
 use super::super::model::{
-    AskChoice, CatalogLoadApply, ClosedState, InputMode, KeyOutcome, LaunchChildOutcome, Notice,
-    NoticeTone, PaletteEvent, PaletteState, RefusalOption, RoomRoster, room_roster_with_root_at,
+    AskChoice, CatalogLoadApply, ClosedState, KeyOutcome, LaunchChildOutcome, Notice, NoticeTone,
+    PaletteEvent, PaletteState, RefusalOption, RoomRoster, room_roster_with_root_at,
 };
 use super::super::mouse::{BreadcrumbTarget, FormRowTarget, HitTarget, RowHitId, WheelZoneKind};
 use super::super::new_draft::{LaunchingSummary, PreviewTrigger};
@@ -1115,7 +1115,6 @@ fn single_click_selects_clears_notice_and_inert_clicks_preserve_notice() {
         "single click on an unselected row must select it and never activate"
     );
     assert_eq!(state.entries()[state.selected].id, third_id);
-    assert_eq!(state.input_mode, InputMode::Typing);
     assert!(
         state.notice.is_none(),
         "P13: selecting a different row by click must clear transient notice"
@@ -1917,7 +1916,6 @@ fn tab_clicks_preserve_per_tab_memory_and_respect_fresh_paths() {
     );
     assert_eq!(state.mode(), Mode::Cards);
     assert_eq!(state.query, "");
-    assert_eq!(state.input_mode, InputMode::Typing);
 
     let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
     let (nx, ny) = tab_center(&state, Mode::New);
@@ -2046,7 +2044,6 @@ fn breadcrumb_clicks_step_back_cleanly_across_surfaces() {
     let mut picker = fixture_state("new.picker-model");
     let original_query = picker.query.clone();
     let _ = picker.handle_key_at(KeyCode::Down, KeyModifiers::NONE, 10, None);
-    assert_eq!(picker.input_mode, InputMode::Typing);
     let _ = fixtures::render_state_buffer(&mut picker, 100, 30, true);
     let (bx, by) = crumb_center(&picker, BreadcrumbTarget::CloseNewField);
     assert_eq!(
@@ -2055,7 +2052,7 @@ fn breadcrumb_clicks_step_back_cleanly_across_surfaces() {
     );
     assert!(
         picker.field.is_none(),
-        "breadcrumb click closes New picker in one click even from Typing"
+        "breadcrumb click closes New picker in one click"
     );
     assert_eq!(picker.query, original_query);
 
@@ -2136,29 +2133,26 @@ fn breadcrumb_clicks_step_back_cleanly_across_surfaces() {
 fn input_field_modifiers_releases_drags_and_busy_states() {
     let t0 = Instant::now();
 
-    let mut nav = fixture_state("agents.nav");
-    let _ = fixtures::render_state_buffer(&mut nav, 100, 30, true);
-    let input_rect = nav.frame_hits().input_field.expect("input field rect").rect;
-    assert_eq!(nav.input_mode, InputMode::Navigating);
+    let mut state = fixture_state("agents.populated");
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let input_rect = state
+        .frame_hits()
+        .input_field
+        .expect("input field rect")
+        .rect;
     assert_eq!(
-        send_left_click(&mut nav, input_rect.x + 1, input_rect.y, t0),
-        Some(KeyOutcome::Continue)
-    );
-    assert_eq!(nav.input_mode, InputMode::Typing);
-    assert_eq!(nav.cursor, nav.query.len());
-    assert_eq!(
-        send_left_click(&mut nav, input_rect.x + 1, input_rect.y, t0),
+        send_left_click(&mut state, input_rect.x + 1, input_rect.y, t0),
         None
     );
 
-    let (x1, y1) = row_center(&nav, 1);
+    let (x1, y1) = row_center(&state, 1);
     for mods in [
         KeyModifiers::CONTROL,
         KeyModifiers::ALT,
         KeyModifiers::SHIFT,
     ] {
         assert_eq!(
-            nav.handle_event(
+            state.handle_event(
                 mouse_event(MouseEventKind::Down(MouseButton::Left), x1, y1, mods),
                 10,
                 Some(t0),
@@ -2167,7 +2161,7 @@ fn input_field_modifiers_releases_drags_and_busy_states() {
             "modified click {mods:?} must be ignored"
         );
         assert_eq!(
-            nav.handle_event(
+            state.handle_event(
                 mouse_event(MouseEventKind::ScrollDown, x1, y1, mods),
                 10,
                 Some(t0),
@@ -2183,7 +2177,7 @@ fn input_field_modifiers_releases_drags_and_busy_states() {
         MouseEventKind::Down(MouseButton::Middle),
     ] {
         assert_eq!(
-            nav.handle_event(mouse_event(kind, x1, y1, KeyModifiers::NONE), 10, Some(t0)),
+            state.handle_event(mouse_event(kind, x1, y1, KeyModifiers::NONE), 10, Some(t0)),
             None,
             "event {kind:?} must be ignored"
         );
@@ -5137,7 +5131,7 @@ fn room_keys_the_palette_does_not_act_on_are_consumed_with_a_notice() {
     let (notice, footer) = notice_and_footer(&mut state, 100, 30);
     assert_eq!(notice, " Alt+p z works outside the palette");
     assert!(
-        footer.ends_with("⏎ go to pane  ⇥ actions  esc for j/k"),
+        footer.ends_with("⏎ go to pane  ⇥ actions  esc close"),
         "{footer:?}"
     );
     type_keys(&mut state, "x");
@@ -5177,10 +5171,9 @@ fn room_prefix_cancels_on_esc_paste_and_click_without_side_effects() {
         press(&mut state, KeyCode::Esc, KeyModifiers::NONE),
         Some(KeyOutcome::Continue)
     );
-    assert_eq!(
-        state.input_mode,
-        InputMode::Typing,
-        "Esc cancels the prefix without entering navigation"
+    assert!(
+        state.room_prefix_hint().is_none(),
+        "Esc cancels the prefix without closing"
     );
     let (notice, _) = notice_and_footer(&mut state, 100, 30);
     assert!(!notice.contains("then"), "{notice:?}");
@@ -5717,7 +5710,6 @@ fn input_line_click_places_cursor_at_clicked_cell_and_preserves_non_movable_fiel
         send_left_click(&mut state, a_x, y, t0),
         Some(KeyOutcome::Continue)
     );
-    assert_eq!(state.input_mode, InputMode::Typing);
     assert_eq!(state.cursor, 0, "click on first char must put cursor at 0");
 
     let buf_after_zero = fixtures::render_state_buffer(&mut state, 100, 30, true);
@@ -5760,23 +5752,6 @@ fn input_line_click_places_cursor_at_clicked_cell_and_preserves_non_movable_fiel
         "clicking past end of query must place cursor at end"
     );
 
-    assert_eq!(
-        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
-        KeyOutcome::Continue
-    );
-    assert_eq!(state.input_mode, InputMode::Navigating);
-    let nav_buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
-    let (b_x, _) = find_text_cell_on_row(&nav_buf, 1, "beta").expect("beta in nav mode");
-    assert_eq!(
-        send_left_click(&mut state, b_x, y, t0 + Duration::from_millis(250)),
-        Some(KeyOutcome::Continue)
-    );
-    assert_eq!(state.input_mode, InputMode::Typing);
-    assert_eq!(
-        state.cursor, 6,
-        "clicking in navigating mode must enter typing and place cursor at clicked cell"
-    );
-
     let mut new_state = fixture_state("new.profiles");
     new_state.set_query("+brain --model neon".to_owned());
     let new_buf = fixtures::render_state_buffer(&mut new_state, 100, 30, true);
@@ -5801,24 +5776,17 @@ fn input_line_click_places_cursor_at_clicked_cell_and_preserves_non_movable_fiel
         "clicking sigil must clamp cursor to start of editable text after prefix"
     );
 
-    let mut wt_nav = fixture_state("new.profiles");
-    wt_nav.seed_new_worktree();
-    assert_eq!(wt_nav.query, "+ -w --from-trunk");
-    assert_eq!(wt_nav.cursor, 1);
-    wt_nav.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(wt_nav.input_mode, InputMode::Navigating);
-    let wt_buf = fixtures::render_state_buffer(&mut wt_nav, 100, 30, true);
+    let mut wt = fixture_state("new.profiles");
+    wt.seed_new_worktree();
+    assert_eq!(wt.query, "+ -w --from-trunk");
+    assert_eq!(wt.cursor, 1);
+    let wt_buf = fixtures::render_state_buffer(&mut wt, 100, 30, true);
     let (f_x, _) = find_text_cell_on_row(&wt_buf, 1, "from-trunk").expect("from-trunk");
     assert_eq!(
-        send_left_click(&mut wt_nav, f_x, 1, t0 + Duration::from_millis(400)),
+        send_left_click(&mut wt, f_x, 1, t0 + Duration::from_millis(400)),
         Some(KeyOutcome::Continue)
     );
-    assert_eq!(wt_nav.input_mode, InputMode::Typing);
-    assert_eq!(
-        wt_nav.cursor,
-        "+ -w --".len(),
-        "navigating click with trimmed leading space must account for skipped space"
-    );
+    assert_eq!(wt.cursor, "+ -w --".len());
 
     let mut wide = fixture_state("agents.populated");
     wide.set_query("漢a字b".to_owned());
@@ -5930,20 +5898,13 @@ fn input_line_click_places_cursor_at_clicked_cell_and_preserves_non_movable_fiel
     let mut picker = fixture_state("new.profiles");
     picker.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     assert!(picker.field.is_some());
-    picker.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(picker.input_mode, InputMode::Navigating);
     let picker_buf = fixtures::render_state_buffer(&mut picker, 100, 30, true);
+    assert!(picker.frame_hits().input_field.is_none());
     let (col_x, _) = find_text_cell_on_row(&picker_buf, 1, "model:").expect("model crumb");
-    assert_eq!(
-        send_left_click(&mut picker, col_x + 7, 1, t0 + Duration::from_millis(600)),
-        Some(KeyOutcome::Continue)
-    );
-    assert_eq!(picker.input_mode, InputMode::Typing);
-    let _ = fixtures::render_state_buffer(&mut picker, 100, 30, true);
     assert_eq!(
         send_left_click(&mut picker, col_x + 7, 1, t0 + Duration::from_millis(650)),
         None,
-        "non-movable picker field click while typing keeps no-op behaviour"
+        "non-movable picker field click keeps no-op behaviour"
     );
 }
 
@@ -5957,7 +5918,6 @@ fn below_minimum_size_ignores_keys_and_paste_keeps_esc_and_ctrl_c_and_preserves_
     let before_selected = state.selected;
     let before_query = state.query.clone();
     let before_cursor = state.cursor;
-    let before_mode = state.input_mode;
 
     for (w, h) in [(31u16, 8u16), (32, 7), (30, 6)] {
         let mut driver = LoopDriver::new(false, t0);
@@ -6031,10 +5991,6 @@ fn below_minimum_size_ignores_keys_and_paste_keeps_esc_and_ctrl_c_and_preserves_
             state.selected, before_selected,
             "size {w}x{h} changed selection"
         );
-        assert_eq!(
-            state.input_mode, before_mode,
-            "size {w}x{h} changed input_mode"
-        );
         assert!(state.card_actions().is_none());
         assert_eq!(state.notice, None);
     }
@@ -6074,19 +6030,6 @@ fn below_minimum_size_ignores_keys_and_paste_keeps_esc_and_ctrl_c_and_preserves_
     assert_eq!(
         esc_state.handle_event(
             Event::Key(ratatui::crossterm::event::KeyEvent::new(
-                KeyCode::Esc,
-                KeyModifiers::NONE,
-            )),
-            10,
-            Some(t0),
-        ),
-        Some(KeyOutcome::Continue),
-        "first Esc below 32x8 acts as today (enters Navigating)"
-    );
-    assert_eq!(esc_state.input_mode, InputMode::Navigating);
-    assert_eq!(
-        esc_state.handle_event(
-            Event::Key(ratatui::crossterm::event::KeyEvent::new(
                 KeyCode::Char('j'),
                 KeyModifiers::NONE,
             )),
@@ -6094,7 +6037,7 @@ fn below_minimum_size_ignores_keys_and_paste_keeps_esc_and_ctrl_c_and_preserves_
             Some(t0),
         ),
         None,
-        "navigating j must still be ignored below 32x8"
+        "j must still be ignored below 32x8"
     );
     assert_eq!(
         esc_state.handle_event(
@@ -6106,7 +6049,7 @@ fn below_minimum_size_ignores_keys_and_paste_keeps_esc_and_ctrl_c_and_preserves_
             Some(t0),
         ),
         Some(KeyOutcome::Close),
-        "second Esc below 32x8 acts as today (closes palette)"
+        "one Esc below 32x8 must close the palette"
     );
 
     let mut ctrl_c_state = fixture_state("agents.populated");
@@ -6226,21 +6169,6 @@ fn click_at_or_left_of_first_option_with_no_profile_places_cursor_before_space()
         typing_front.cursor, 3,
         "clicking inside the flag past its first character must move cursor there"
     );
-
-    let mut nav = fixture_state("new.profiles");
-    nav.seed_new_worktree();
-    nav.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(nav.input_mode, InputMode::Navigating);
-    let nav_buf = fixtures::render_state_buffer(&mut nav, 100, 30, true);
-    let (dash_x, _) = find_text_cell_on_row(&nav_buf, 1, "-w").expect("-w flag");
-    assert_eq!(
-        send_left_click(&mut nav, dash_x, 1, t0 + Duration::from_millis(150)),
-        Some(KeyOutcome::Continue)
-    );
-    assert_eq!(nav.input_mode, InputMode::Typing);
-    assert_eq!(nav.cursor, 1);
-    nav.handle_key(KeyCode::Char('d'), KeyModifiers::NONE, 10);
-    assert_eq!(nav.query, "+d -w --from-trunk");
 
     let mut no_space = fixture_state("new.profiles");
     no_space.set_query("+--new-pane".to_owned());

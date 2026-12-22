@@ -2571,13 +2571,6 @@ fn same_card(previous: &[Candidate], cards: &[Candidate], id: &str) -> Option<St
         .map(|card| card.id.clone())
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum InputMode {
-    #[default]
-    Typing,
-    Navigating,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PaletteEvent {
     Terminal(Event),
@@ -3008,7 +3001,6 @@ struct BurstAnchor {
     cursor: usize,
     selected: usize,
     scroll: usize,
-    input_mode: InputMode,
     inserted_len: usize,
 }
 
@@ -3179,7 +3171,6 @@ pub(super) struct PaletteState {
     pub(super) selected: usize,
     pub(super) scroll: usize,
     pub(super) input_scroll: usize,
-    pub(super) input_mode: InputMode,
     pub(super) notice: Option<Notice>,
     notice_owner: Option<LaunchFailureOwner>,
     history_load_notice: Option<String>,
@@ -3323,7 +3314,6 @@ impl PaletteState {
             selected: 0,
             scroll: 0,
             input_scroll: 0,
-            input_mode: InputMode::Typing,
             notice: None,
             notice_owner: None,
             history_load_notice: None,
@@ -3825,18 +3815,11 @@ impl PaletteState {
             return false;
         }
 
-        let committed = if let Some(return_mode) =
-            self.prompt_editor().map(|editor| editor.return_input_mode)
-        {
+        let committed = if self.prompt_editor().is_some() {
             let prev_query = self.query.clone();
             self.commit_prompt_editor();
             self.takeover = None;
-            let next_mode = if target.is_text() {
-                InputMode::Typing
-            } else {
-                return_mode
-            };
-            Some((return_mode, next_mode, self.query != prev_query))
+            Some(self.query != prev_query)
         } else if let Some(active) = self.field.clone() {
             let prev_query = self.query.clone();
             if active.kind.is_text() {
@@ -3844,18 +3827,7 @@ impl PaletteState {
             } else if active.touched {
                 let _ = self.commit_active_picker_choice();
             }
-            let next_mode = if target.is_text() {
-                InputMode::Typing
-            } else if active.kind.is_text() {
-                active.return_input_mode
-            } else {
-                self.input_mode
-            };
-            Some((
-                active.return_input_mode,
-                next_mode,
-                self.query != prev_query,
-            ))
+            Some(self.query != prev_query)
         } else {
             None
         };
@@ -3865,12 +3837,11 @@ impl PaletteState {
             .resolve_committed_new_draft(&entries)
             .is_some_and(|draft| target.is_available(&draft.summary));
         match committed {
-            Some((return_mode, next_mode, committed_change)) => {
+            Some(committed_change) => {
                 if available {
-                    self.open_field(target, return_mode, next_mode);
+                    self.open_field(target);
                 } else {
                     self.field = None;
-                    self.input_mode = return_mode;
                 }
                 if committed_change {
                     self.preview_trigger = PreviewTrigger::Immediate;
@@ -3882,12 +3853,7 @@ impl PaletteState {
                 if !available {
                     return false;
                 }
-                let next_mode = if target.is_text() {
-                    InputMode::Typing
-                } else {
-                    self.input_mode
-                };
-                self.open_field(target, self.input_mode, next_mode);
+                self.open_field(target);
                 self.clear_transient_notice(true);
                 true
             }
@@ -3915,22 +3881,14 @@ impl PaletteState {
             if !form.field_ids().contains(&target_id) {
                 self.command_field = None;
                 self.clear_command_field_pending();
-                self.input_mode = active.return_input_mode;
                 self.clear_transient_notice(false);
                 return true;
             }
-            let next_mode = if active.is_text_editor() {
-                active.return_input_mode
-            } else {
-                self.input_mode
-            };
             self.open_command_field_by_id(
                 active.entry,
                 target_id,
                 next_args,
                 active.original_query,
-                active.return_input_mode,
-                next_mode,
                 now,
             );
             return true;
@@ -3956,15 +3914,7 @@ impl PaletteState {
         if !form.field_ids().contains(&target_id) {
             return false;
         }
-        self.open_command_field_by_id(
-            cat_entry,
-            target_id,
-            base_args,
-            self.query.clone(),
-            self.input_mode,
-            self.input_mode,
-            now,
-        );
+        self.open_command_field_by_id(cat_entry, target_id, base_args, self.query.clone(), now);
         true
     }
 
@@ -3995,12 +3945,7 @@ impl PaletteState {
                     return false;
                 };
                 let first = FormField::first(&base.summary);
-                let next_mode = if first.is_text() {
-                    InputMode::Typing
-                } else {
-                    self.input_mode
-                };
-                self.open_field(first, self.input_mode, next_mode);
+                self.open_field(first);
                 self.clear_transient_notice(true);
                 true
             }
@@ -4358,7 +4303,7 @@ impl PaletteState {
                         let entries = self.entries();
                         let base = self.resolve_committed_new_draft(&entries)?;
                         let first = FormField::first(&base.summary);
-                        self.open_field(first, self.input_mode, self.input_mode);
+                        self.open_field(first);
                         Some(KeyOutcome::Continue)
                     }
                     Mode::Commands => {
@@ -4479,13 +4424,6 @@ impl PaletteState {
     }
 
     fn handle_input_field_click(&mut self, hit: InputFieldHit, click_x: u16) -> bool {
-        if self.setting_picker.is_some() || self.command_field.is_some() || self.field.is_some() {
-            if self.input_mode == InputMode::Navigating {
-                self.input_mode = InputMode::Typing;
-                return true;
-            }
-            return false;
-        }
         if self.takeover.is_some() {
             return false;
         }
@@ -4500,17 +4438,8 @@ impl PaletteState {
                 let after_col = usize::from(click_x - cursor_x - 1);
                 before.len() + rimz::tui::text_area::byte_offset_for_column(after, after_col)
             }
-        } else if hit.nav_trimmed_leading_space && click_x < hit.text_x && hit.scroll == 0 {
-            0
         } else {
-            let nav_skip = usize::from(hit.nav_trimmed_leading_space).min(editable.len());
-            let nav_text = if editable.is_char_boundary(nav_skip) {
-                &editable[nav_skip..]
-            } else {
-                editable
-            };
-            let actual_skip = editable.len() - nav_text.len();
-            actual_skip + scrolled_click_byte_offset(nav_text, hit.text_x, hit.scroll, click_x)
+            scrolled_click_byte_offset(editable, hit.text_x, hit.scroll, click_x)
         };
         let (next_query, next_cursor) = if self.mode() == Mode::New
             && let Some(rest) = options_without_profile(editable)
@@ -4520,20 +4449,16 @@ impl PaletteState {
         } else {
             (self.query.clone(), prefix_len + offset_in_editable)
         };
-        let changed = self.input_mode != InputMode::Typing
-            || self.cursor != next_cursor
-            || self.query != next_query;
-        self.input_mode = InputMode::Typing;
+        let changed = self.cursor != next_cursor || self.query != next_query;
         self.query = next_query;
         self.cursor = next_cursor;
         changed
     }
 
     fn close_setting_picker(&mut self) -> bool {
-        let Some(active) = self.setting_picker.take() else {
+        if self.setting_picker.take().is_none() {
             return false;
-        };
-        self.input_mode = active.return_input_mode;
+        }
         self.clear_transient_notice(false);
         true
     }
@@ -4551,7 +4476,6 @@ impl PaletteState {
             self.commit_command_args_to_query(active.entry, &updated);
         }
         self.clear_command_field_pending();
-        self.input_mode = active.return_input_mode;
         if clear_notice {
             self.clear_transient_notice(false);
         }
@@ -4565,11 +4489,7 @@ impl PaletteState {
         if active_kind.is_text() {
             self.commit_active_text_field();
         }
-        let return_mode = self
-            .field
-            .take()
-            .map_or(InputMode::Typing, |f| f.return_input_mode);
-        self.input_mode = return_mode;
+        self.field = None;
         if !active_kind.is_text() {
             self.preview_trigger = PreviewTrigger::ListSelection;
             self.clear_transient_notice(true);
@@ -4581,31 +4501,25 @@ impl PaletteState {
         if !matches!(self.takeover, Some(BodyTakeover::CardActions(_))) {
             return false;
         }
-        if let Some(BodyTakeover::CardActions(actions)) = self.takeover.take() {
-            self.input_mode = actions.return_input_mode;
-        }
+        self.takeover = None;
         self.clear_notice();
         true
     }
 
     fn close_plan(&mut self) -> bool {
-        let Some(return_mode) = self.plan_view().map(|plan| plan.return_input_mode) else {
+        if self.plan_view().is_none() {
             return false;
-        };
-        self.close_takeover();
-        if self.field.is_none() {
-            self.input_mode = return_mode;
         }
+        self.close_takeover();
         true
     }
 
     fn close_prompt_editor(&mut self) -> bool {
-        let Some(return_mode) = self.prompt_editor().map(|editor| editor.return_input_mode) else {
+        if self.prompt_editor().is_none() {
             return false;
-        };
+        }
         self.commit_prompt_editor();
         self.takeover = None;
-        self.input_mode = return_mode;
         true
     }
 
@@ -4643,19 +4557,10 @@ impl PaletteState {
                 {
                     return false;
                 }
-                let return_mode = match self.takeover.take() {
-                    Some(BodyTakeover::Output(view)) => match view.origin {
-                        OutputOrigin::CardActions(actions) => Some(actions.return_input_mode),
-                        _ => None,
-                    },
-                    other => {
-                        self.takeover = other;
-                        return false;
-                    }
-                };
-                if let Some(mode) = return_mode {
-                    self.input_mode = mode;
+                if !matches!(self.takeover, Some(BodyTakeover::Output(_))) {
+                    return false;
                 }
+                self.takeover = None;
                 self.clear_notice();
                 true
             }
@@ -4716,7 +4621,6 @@ impl PaletteState {
                 selected_id,
                 scroll: self.scroll,
                 input_scroll: self.input_scroll,
-                input_mode: self.input_mode,
                 repeat_args: self.repeat_args.clone(),
                 prefer_team_on_new: self.prefer_team_on_new,
                 seeded_room_checkout: self.seeded_room_checkout,
@@ -4746,7 +4650,6 @@ impl PaletteState {
             self.query = snap.query;
             self.cursor = snap.cursor.min(self.query.len());
             self.input_scroll = snap.input_scroll;
-            self.input_mode = snap.input_mode;
             self.repeat_args = snap.repeat_args;
             self.prefer_team_on_new = snap.prefer_team_on_new;
             self.seeded_room_checkout = snap.seeded_room_checkout;
@@ -4776,7 +4679,6 @@ impl PaletteState {
         } else {
             self.query = target.prefix().to_owned();
             self.cursor = self.query.len();
-            self.input_mode = InputMode::Typing;
             self.scroll = 0;
             self.input_scroll = 0;
             self.repeat_args = None;
@@ -4977,11 +4879,7 @@ impl PaletteState {
         if let Some(pending) = self.pending_setting_write.take() {
             match outcome {
                 ActOutcome::Success => {
-                    let return_input_mode = self
-                        .setting_picker
-                        .take()
-                        .map_or(InputMode::Typing, |picker| picker.return_input_mode);
-                    self.input_mode = return_input_mode;
+                    self.setting_picker = None;
                     if self.settings.is_in_memory() {
                         let next_value = if pending.is_unset {
                             CurrentValue::Unset
@@ -5635,10 +5533,6 @@ impl PaletteState {
             prompt_bytes,
             preview_error_detail: draft.preview_error_detail,
         };
-        let return_input_mode = self
-            .prompt_editor()
-            .map(|editor| editor.return_input_mode)
-            .unwrap_or(self.input_mode);
         self.commit_prompt_editor();
         if let Some(is_text) = self.field.as_ref().map(|active| active.kind.is_text()) {
             if is_text {
@@ -5654,7 +5548,6 @@ impl PaletteState {
         self.takeover = Some(BodyTakeover::Plan(Box::new(PlanViewState::loading(
             target.clone(),
             now,
-            return_input_mode,
         ))));
         Some(target)
     }
@@ -6435,7 +6328,6 @@ impl PaletteState {
         }
         self.query = draft.query;
         self.cursor = clamp_char_boundary(&self.query, draft.cursor);
-        self.input_mode = InputMode::Typing;
         self.new_baseline = "+".to_owned();
         self.seeded_room_checkout = draft.seeded_room_checkout;
         self.initial_selection_pending = false;
@@ -6754,7 +6646,6 @@ impl PaletteState {
         self.query = "+ -w --from-trunk".to_owned();
         self.cursor = 1;
         self.input_scroll = 0;
-        self.input_mode = InputMode::Typing;
         self.reset_new_draft_baseline(self.query.clone());
     }
 
@@ -6992,9 +6883,6 @@ impl PaletteState {
             }
             self.clear_stale_launch_failure(&entries);
             self.clear_stale_row_notice(&entries);
-        }
-        if self.is_direct_esc_close() {
-            self.input_mode = InputMode::Typing;
         }
     }
 
@@ -7538,7 +7426,7 @@ impl PaletteState {
                     {
                         Some(Ok(self.live_action_target(live)))
                     } else if matches!(self.closed_state, ClosedState::Ready(_)) {
-                        Some(Err((row.display_handle(), actions.return_input_mode)))
+                        Some(Err(row.display_handle()))
                     } else {
                         None
                     }
@@ -7566,18 +7454,14 @@ impl PaletteState {
                     actions.update_target(updated);
                 }
             }
-            Some(Err((label, return_input_mode))) => {
+            Some(Err(label)) => {
                 self.takeover = None;
-                self.input_mode = return_input_mode;
                 self.set_plain_notice(Notice {
                     tone: NoticeTone::Warn,
                     text: format!("{label} left the room"),
                 });
             }
             None => {}
-        }
-        if self.is_direct_esc_close() {
-            self.input_mode = InputMode::Typing;
         }
         self.clear_stale_launch_failure(&entries);
         self.clear_stale_row_notice(&entries);
@@ -7908,16 +7792,6 @@ impl PaletteState {
         self.is_selected_pinned_with_draft(draft.as_ref())
     }
 
-    pub(super) fn is_direct_esc_close(&self) -> bool {
-        match self.mode() {
-            Mode::Cards => {
-                !matches!(self.room_state, RoomState::Published) || !self.has_agents_rows()
-            }
-            Mode::Commands | Mode::Keys => false,
-            Mode::New => !matches!(self.launch, LaunchDataState::Ready(_)),
-        }
-    }
-
     #[cfg(test)]
     pub(super) fn handle_key(
         &mut self,
@@ -7984,7 +7858,6 @@ impl PaletteState {
             picker.filter.push_str(&flat);
             picker.selected = None;
             picker.scroll = 0;
-            self.input_mode = InputMode::Typing;
             self.clear_transient_notice(false);
             return;
         }
@@ -8000,7 +7873,6 @@ impl PaletteState {
                 active.selected = None;
                 active.scroll = 0;
             }
-            self.input_mode = InputMode::Typing;
             self.clear_transient_notice(false);
             return;
         }
@@ -8016,7 +7888,6 @@ impl PaletteState {
                 active.selected = None;
                 active.scroll = 0;
             }
-            self.input_mode = InputMode::Typing;
             self.preview_trigger = if is_text {
                 PreviewTrigger::QueryIdle
             } else {
@@ -8036,7 +7907,7 @@ impl PaletteState {
             let entries = self.entries();
             if let Some(base) = self.resolve_committed_new_draft(&entries) {
                 let existing = base.summary.prompt.as_deref().unwrap_or("");
-                let mut editor = PromptEditorState::new(existing, self.input_mode);
+                let mut editor = PromptEditorState::new(existing);
                 if editor.area.is_empty() {
                     editor.area.set_text(trimmed);
                 } else {
@@ -8045,7 +7916,6 @@ impl PaletteState {
                 }
                 editor.touched = true;
                 self.field = None;
-                self.input_mode = InputMode::Typing;
                 self.takeover = Some(BodyTakeover::PromptEditor(Box::new(editor)));
                 self.preview_trigger = PreviewTrigger::QueryIdle;
                 let lines = trimmed.split('\n').count();
@@ -8066,7 +7936,6 @@ impl PaletteState {
         let mut query = self.query.clone();
         let pos = self.cursor.min(query.len());
         query.insert_str(pos, &flat);
-        self.input_mode = InputMode::Typing;
         let end = pos + flat.len();
         self.apply_query_edit(query, end, QueryEditSource::Typed(pos..end));
     }
@@ -8188,7 +8057,6 @@ impl PaletteState {
                     picker.selected = None;
                     picker.scroll = 0;
                 }
-                self.input_mode = InputMode::Typing;
                 self.clear_transient_notice(false);
                 return KeyOutcome::Continue;
             }
@@ -8204,7 +8072,6 @@ impl PaletteState {
                         active.selected = None;
                         active.scroll = 0;
                     }
-                    self.input_mode = InputMode::Typing;
                     self.clear_transient_notice(false);
                 }
                 return KeyOutcome::Continue;
@@ -8221,7 +8088,6 @@ impl PaletteState {
                         active.selected = None;
                         active.scroll = 0;
                     }
-                    self.input_mode = InputMode::Typing;
                     self.preview_trigger = if is_text {
                         PreviewTrigger::QueryIdle
                     } else {
@@ -8238,13 +8104,13 @@ impl PaletteState {
         }
         match (code, modifiers) {
             (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
-            (KeyCode::Esc, _) => self.handle_esc(),
+            (KeyCode::Esc, _) => KeyOutcome::Close,
             (KeyCode::Tab, _) => {
                 if self.mode() == Mode::New {
                     let entries = self.entries();
                     if let Some(base) = self.resolve_committed_new_draft(&entries) {
                         let first = FormField::first(&base.summary);
-                        self.open_field(first, self.input_mode, self.input_mode);
+                        self.open_field(first);
                     }
                 } else if self.mode() == Mode::Cards {
                     self.open_card_actions();
@@ -8281,7 +8147,7 @@ impl PaletteState {
             }
             (KeyCode::BackTab, _) => {
                 if self.mode() == Mode::New {
-                    self.open_field(FormField::Prompt, self.input_mode, InputMode::Typing);
+                    self.open_field(FormField::Prompt);
                 } else if self.mode() == Mode::Commands {
                     self.open_command_field_from_list(false, now);
                 }
@@ -8351,41 +8217,16 @@ impl PaletteState {
                 .unwrap_or(KeyOutcome::Continue),
             (KeyCode::Backspace, _) => {
                 self.burst_anchor = None;
-                self.input_mode = InputMode::Typing;
                 self.backspace();
                 KeyOutcome::Continue
             }
             (KeyCode::Char(character), mods)
                 if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
-                if self.input_mode == InputMode::Navigating {
-                    match character {
-                        'j' => {
-                            self.burst_anchor = None;
-                            self.move_selection(1);
-                        }
-                        'k' => {
-                            self.burst_anchor = None;
-                            self.move_selection(-1);
-                        }
-                        '/' => {
-                            self.burst_anchor = None;
-                            self.input_mode = InputMode::Typing;
-                        }
-                        other => {
-                            if now.is_some() {
-                                self.record_burst_char(other, in_burst);
-                            }
-                            self.input_mode = InputMode::Typing;
-                            self.type_char(other);
-                        }
-                    }
-                } else {
-                    if now.is_some() {
-                        self.record_burst_char(character, in_burst);
-                    }
-                    self.type_char(character);
+                if now.is_some() {
+                    self.record_burst_char(character, in_burst);
                 }
+                self.type_char(character);
                 KeyOutcome::Continue
             }
             _ => {
@@ -8569,7 +8410,6 @@ impl PaletteState {
                 cursor: self.cursor,
                 selected: self.selected,
                 scroll: self.scroll,
-                input_mode: self.input_mode,
                 inserted_len: ch.len_utf8(),
             });
         } else if let Some(anchor) = self.burst_anchor.as_mut() {
@@ -8580,7 +8420,6 @@ impl PaletteState {
     fn handle_list_burst_enter(&mut self) -> KeyOutcome {
         if self.mode() != Mode::New {
             self.burst_anchor = None;
-            self.input_mode = InputMode::Typing;
             self.type_char(' ');
             return KeyOutcome::Continue;
         }
@@ -8589,7 +8428,6 @@ impl PaletteState {
         let saved_selected = self.selected;
         let saved_scroll = self.scroll;
         let mut prefix = String::new();
-        let mut return_mode = self.input_mode;
         if let Some(anchor) = self.burst_anchor.take() {
             let start = anchor.cursor;
             let end = start.saturating_add(anchor.inserted_len);
@@ -8604,8 +8442,6 @@ impl PaletteState {
                 self.cursor = anchor.cursor;
                 self.selected = anchor.selected;
                 self.scroll = anchor.scroll;
-                self.input_mode = anchor.input_mode;
-                return_mode = anchor.input_mode;
             }
         }
         let entries = self.entries();
@@ -8614,12 +8450,11 @@ impl PaletteState {
             self.cursor = saved_cursor;
             self.selected = saved_selected;
             self.scroll = saved_scroll;
-            self.input_mode = InputMode::Typing;
             self.type_char(' ');
             return KeyOutcome::Continue;
         };
         let existing = base.summary.prompt.as_deref().unwrap_or("");
-        let mut editor = PromptEditorState::new(existing, return_mode);
+        let mut editor = PromptEditorState::new(existing);
         if editor.area.is_empty() {
             editor.area.set_text(format!("{prefix}\n"));
         } else {
@@ -8629,7 +8464,6 @@ impl PaletteState {
         }
         editor.touched = true;
         self.field = None;
-        self.input_mode = InputMode::Typing;
         self.takeover = Some(BodyTakeover::PromptEditor(Box::new(editor)));
         self.preview_trigger = PreviewTrigger::QueryIdle;
         self.burst_capture = Some(BurstCapture {
@@ -8643,12 +8477,7 @@ impl PaletteState {
         KeyOutcome::Continue
     }
 
-    fn open_field(
-        &mut self,
-        kind: FormField,
-        return_input_mode: InputMode,
-        target_input_mode: InputMode,
-    ) {
+    fn open_field(&mut self, kind: FormField) {
         let entries = self.entries();
         let Some(base) = self.resolve_committed_new_draft(&entries) else {
             return;
@@ -8661,9 +8490,8 @@ impl PaletteState {
         .unwrap_or_default();
         if kind == FormField::Prompt {
             self.field = None;
-            self.input_mode = InputMode::Typing;
             self.takeover = Some(BodyTakeover::PromptEditor(Box::new(
-                PromptEditorState::new(&initial_text, return_input_mode),
+                PromptEditorState::new(&initial_text),
             )));
             self.preview_trigger = PreviewTrigger::QueryIdle;
             return;
@@ -8673,7 +8501,6 @@ impl PaletteState {
             text: initial_text,
             selected: None,
             scroll: 0,
-            return_input_mode,
             touched: false,
         };
         if !kind.is_text()
@@ -8687,11 +8514,6 @@ impl PaletteState {
         {
             active.selected = Some(checked_choice);
         }
-        self.input_mode = if kind.is_text() {
-            InputMode::Typing
-        } else {
-            target_input_mode
-        };
         self.field = Some(active);
         self.preview_trigger = PreviewTrigger::PickerHighlight;
     }
@@ -8780,10 +8602,9 @@ impl PaletteState {
     }
 
     fn cycle_prompt_editor(&mut self, forward: bool) {
-        let Some(return_input_mode) = self.prompt_editor().map(|editor| editor.return_input_mode)
-        else {
+        if self.prompt_editor().is_none() {
             return;
-        };
+        }
         let prev_query = self.query.clone();
         self.commit_prompt_editor();
         self.takeover = None;
@@ -8794,12 +8615,7 @@ impl PaletteState {
             return;
         };
         let next_kind = FormField::Prompt.step(forward, &updated.summary);
-        let next_mode = if next_kind.is_text() {
-            InputMode::Typing
-        } else {
-            return_input_mode
-        };
-        self.open_field(next_kind, return_input_mode, next_mode);
+        self.open_field(next_kind);
         if committed_change {
             self.preview_trigger = PreviewTrigger::Immediate;
         }
@@ -9331,14 +9147,7 @@ impl PaletteState {
             return;
         };
         let next_kind = active.kind.step(forward, &updated.summary);
-        let next_mode = if next_kind.is_text() {
-            InputMode::Typing
-        } else if active.kind.is_text() {
-            active.return_input_mode
-        } else {
-            self.input_mode
-        };
-        self.open_field(next_kind, active.return_input_mode, next_mode);
+        self.open_field(next_kind);
         if committed_change {
             self.preview_trigger = PreviewTrigger::Immediate;
         }
@@ -9658,7 +9467,6 @@ impl PaletteState {
         }
         self.takeover = Some(BodyTakeover::CardActions(Box::new(CardActionsState::open(
             target,
-            self.input_mode,
         ))));
     }
 
@@ -9771,7 +9579,6 @@ impl PaletteState {
         self.selected = 0;
         self.scroll = 0;
         self.input_scroll = 0;
-        self.input_mode = InputMode::Typing;
         self.preview_trigger = PreviewTrigger::QueryIdle;
         self.reset_new_draft_baseline(self.query.clone());
     }
@@ -9807,7 +9614,7 @@ impl PaletteState {
             return;
         };
         if let OutputOrigin::CardActions(mut actions) = view.origin {
-            let mut disappeared: Option<(String, InputMode)> = None;
+            let mut disappeared: Option<String> = None;
             let read_error = matches!(self.room_state, RoomState::ReadError(_));
             match &actions.target {
                 ActionTarget::LiveCard { card, .. } => {
@@ -9815,7 +9622,7 @@ impl PaletteState {
                         let target = self.live_action_target(updated);
                         actions.update_target(target);
                     } else if !read_error {
-                        disappeared = Some((card.label.clone(), actions.return_input_mode));
+                        disappeared = Some(card.label.clone());
                     }
                 }
                 ActionTarget::RowlessGroup(group) => {
@@ -9827,14 +9634,12 @@ impl PaletteState {
                         actions
                             .update_target(ActionTarget::RowlessGroup(Box::new(updated.clone())));
                     } else if !read_error {
-                        disappeared =
-                            Some((format!("#{}", group.label), actions.return_input_mode));
+                        disappeared = Some(format!("#{}", group.label));
                     }
                 }
                 ActionTarget::Closed { .. } => {}
             }
-            if let Some((label, return_mode)) = disappeared {
-                self.input_mode = return_mode;
+            if let Some(label) = disappeared {
                 self.set_plain_notice(Notice {
                     tone: NoticeTone::Warn,
                     text: format!("{label} left the room"),
@@ -9861,8 +9666,6 @@ impl PaletteState {
                     first_id,
                     form_args,
                     self.query.clone(),
-                    self.input_mode,
-                    self.input_mode,
                     now,
                 );
             }
@@ -10187,12 +9990,7 @@ impl PaletteState {
                 KeyOutcome::Continue
             }
             (KeyCode::Esc, _) => {
-                match self.input_mode {
-                    InputMode::Typing => self.input_mode = InputMode::Navigating,
-                    InputMode::Navigating => {
-                        self.close_new_field();
-                    }
-                }
+                self.close_new_field();
                 KeyOutcome::Continue
             }
             (KeyCode::Backspace, _) => {
@@ -10200,7 +9998,6 @@ impl PaletteState {
                 if empty_filter {
                     self.close_new_field();
                 } else {
-                    self.input_mode = InputMode::Typing;
                     if let Some(active) = self.field.as_mut() {
                         active.text.pop();
                         active.selected = None;
@@ -10212,7 +10009,6 @@ impl PaletteState {
                 KeyOutcome::Continue
             }
             (KeyCode::Char('u'), mods) if mods.contains(KeyModifiers::CONTROL) => {
-                self.input_mode = InputMode::Typing;
                 if let Some(active) = self.field.as_mut() {
                     active.text.clear();
                     active.selected = None;
@@ -10236,19 +10032,6 @@ impl PaletteState {
             (KeyCode::Char(ch), mods)
                 if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
-                if self.input_mode == InputMode::Navigating {
-                    match ch {
-                        'j' => {
-                            self.move_picker_selection(1);
-                            return KeyOutcome::Continue;
-                        }
-                        'k' => {
-                            self.move_picker_selection(-1);
-                            return KeyOutcome::Continue;
-                        }
-                        _ => self.input_mode = InputMode::Typing,
-                    }
-                }
                 if let Some(active) = self.field.as_mut() {
                     active.text.push(ch);
                     active.selected = None;
@@ -10265,11 +10048,7 @@ impl PaletteState {
 
     fn activate_selected_new_picker(&mut self) -> Option<KeyOutcome> {
         if self.commit_active_picker_choice() {
-            let return_mode = self
-                .field
-                .take()
-                .map_or(InputMode::Typing, |f| f.return_input_mode);
-            self.input_mode = return_mode;
+            self.field = None;
             Some(KeyOutcome::Continue)
         } else {
             None
@@ -10755,9 +10534,8 @@ impl PaletteState {
 
     fn open_setting_picker(&mut self, setting: &'static QuickSetting, return_mode: Mode) {
         let current = self.settings.value_of(setting.key);
-        let picker = SettingPickerState::open(setting, current, return_mode, self.input_mode);
+        let picker = SettingPickerState::open(setting, current, return_mode);
         self.setting_picker = Some(picker);
-        self.input_mode = InputMode::Typing;
         self.clear_transient_notice(false);
     }
 
@@ -10787,7 +10565,6 @@ impl PaletteState {
         let row = view.selected_row()?;
         if row.is_current {
             self.setting_picker = None;
-            self.input_mode = active.return_input_mode;
             self.set_plain_notice(Notice {
                 tone: NoticeTone::Muted,
                 text: "unchanged".to_owned(),
@@ -10845,19 +10622,13 @@ impl PaletteState {
                 KeyOutcome::Continue
             }
             (KeyCode::Esc, _) => {
-                match self.input_mode {
-                    InputMode::Typing => self.input_mode = InputMode::Navigating,
-                    InputMode::Navigating => {
-                        self.close_setting_picker();
-                    }
-                }
+                self.close_setting_picker();
                 KeyOutcome::Continue
             }
             (KeyCode::Backspace, _) => {
                 if active.filter.is_empty() {
                     self.close_setting_picker();
                 } else {
-                    self.input_mode = InputMode::Typing;
                     if let Some(picker) = self.setting_picker.as_mut() {
                         picker.filter.pop();
                         picker.selected = None;
@@ -10868,7 +10639,6 @@ impl PaletteState {
                 KeyOutcome::Continue
             }
             (KeyCode::Char('u'), mods) if mods.contains(KeyModifiers::CONTROL) => {
-                self.input_mode = InputMode::Typing;
                 if let Some(picker) = self.setting_picker.as_mut() {
                     picker.filter.clear();
                     picker.selected = None;
@@ -10883,45 +10653,6 @@ impl PaletteState {
             (KeyCode::Char(ch), mods)
                 if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
-                if self.input_mode == InputMode::Navigating {
-                    match ch {
-                        'j' => {
-                            self.move_setting_picker_selection(1);
-                        }
-                        'k' => {
-                            self.move_setting_picker_selection(-1);
-                        }
-                        'g' => {
-                            if let Some(view) = self.resolve_setting_picker()
-                                && let Some(first) = view.rows.first()
-                                && let Some(picker) = self.setting_picker.as_mut()
-                            {
-                                picker.selected = Some(first.value.clone());
-                                picker.scroll = 0;
-                            }
-                            self.clear_transient_notice(false);
-                        }
-                        'G' => {
-                            if let Some(view) = self.resolve_setting_picker()
-                                && let Some(last) = view.rows.last()
-                                && let Some(picker) = self.setting_picker.as_mut()
-                            {
-                                picker.selected = Some(last.value.clone());
-                            }
-                            self.clear_transient_notice(false);
-                        }
-                        '/' => {
-                            self.input_mode = InputMode::Typing;
-                            return KeyOutcome::Continue;
-                        }
-                        _ => {
-                            self.input_mode = InputMode::Typing;
-                        }
-                    }
-                    if self.input_mode == InputMode::Navigating {
-                        return KeyOutcome::Continue;
-                    }
-                }
                 if let Some(picker) = self.setting_picker.as_mut() {
                     picker.filter.push(ch);
                     picker.selected = None;
@@ -11237,7 +10968,6 @@ impl PaletteState {
         if let Some(field) = self.command_field.as_mut() {
             if matches!(state, CompleterLoadState::Failed(_)) {
                 field.force_text_fallback = true;
-                self.input_mode = InputMode::Typing;
             }
             field.completer_state = state;
         }
@@ -11348,7 +11078,6 @@ impl PaletteState {
             Err(err) => {
                 field.completer_state = CompleterLoadState::Failed(err);
                 field.force_text_fallback = true;
-                self.input_mode = InputMode::Typing;
             }
         }
         if let Some(checked_id) = self.checked_command_picker_id()
@@ -11697,15 +11426,7 @@ impl PaletteState {
         let Some(field_id) = chosen else {
             return;
         };
-        self.open_command_field_by_id(
-            cat_entry,
-            field_id,
-            base_args,
-            self.query.clone(),
-            self.input_mode,
-            self.input_mode,
-            now,
-        );
+        self.open_command_field_by_id(cat_entry, field_id, base_args, self.query.clone(), now);
     }
 
     fn open_command_missing_required(
@@ -11720,33 +11441,19 @@ impl PaletteState {
             CommandFormFieldId::Arg(arg_id.to_owned()),
             base_args,
             self.query.clone(),
-            self.input_mode,
-            InputMode::Typing,
             now,
         );
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "opens a command argument field with its catalog entry, argv, query, and return mode"
-    )]
     fn open_command_field_by_id(
         &mut self,
         entry: &'static crate::cli::catalog::CatalogEntry,
         field_id: CommandFormFieldId,
         base_args: Vec<String>,
         original_query: String,
-        return_input_mode: InputMode,
-        target_input_mode: InputMode,
         now: Option<Instant>,
     ) {
-        let mut field = CommandFieldState::open(
-            entry,
-            field_id,
-            base_args,
-            original_query,
-            return_input_mode,
-        );
+        let mut field = CommandFieldState::open(entry, field_id, base_args, original_query);
         if let Some(completer) = field.completer_id() {
             self.command_completer_seq = self.command_completer_seq.wrapping_add(1).max(1);
             let req_id = self.command_completer_seq;
@@ -11769,11 +11476,6 @@ impl PaletteState {
         {
             active.selected = Some(checked_id);
         }
-        self.input_mode = if is_text {
-            InputMode::Typing
-        } else {
-            target_input_mode
-        };
         self.clear_transient_notice(false);
     }
 
@@ -11818,7 +11520,6 @@ impl PaletteState {
         if matches!(active.kind, CommandPickerKind::Flags) {
             self.command_field = None;
             self.clear_command_field_pending();
-            self.input_mode = active.return_input_mode;
             return Some(KeyOutcome::Continue);
         }
         let picker = self.resolve_command_picker_view(&active);
@@ -11830,8 +11531,6 @@ impl PaletteState {
                 CommandFormFieldId::Arg(arg_id),
                 active.base_args,
                 active.original_query,
-                active.return_input_mode,
-                InputMode::Typing,
                 now,
             );
             return Some(KeyOutcome::Continue);
@@ -11842,14 +11541,12 @@ impl PaletteState {
                 field.text.clear();
                 field.touched = false;
             }
-            self.input_mode = InputMode::Typing;
             return Some(KeyOutcome::Continue);
         }
         let updated = preview_args_for_field(&active, &picker);
         self.commit_command_args_to_query(active.entry, &updated);
         self.command_field = None;
         self.clear_command_field_pending();
-        self.input_mode = active.return_input_mode;
         Some(KeyOutcome::Continue)
     }
 
@@ -11893,7 +11590,6 @@ impl PaletteState {
         if ids.is_empty() {
             self.command_field = None;
             self.clear_command_field_pending();
-            self.input_mode = active.return_input_mode;
             return;
         }
         let current_pos = ids
@@ -11906,20 +11602,7 @@ impl PaletteState {
             (current_pos + ids.len() - 1) % ids.len()
         };
         let next_id = ids[next_pos].clone();
-        let next_mode = if active.is_text_editor() {
-            active.return_input_mode
-        } else {
-            self.input_mode
-        };
-        self.open_command_field_by_id(
-            active.entry,
-            next_id,
-            next_args,
-            active.original_query,
-            active.return_input_mode,
-            next_mode,
-            now,
-        );
+        self.open_command_field_by_id(active.entry, next_id, next_args, active.original_query, now);
     }
 
     fn handle_command_field_key(
@@ -11950,7 +11633,6 @@ impl PaletteState {
                             field.scroll = 0;
                             field.touched = false;
                         }
-                        self.input_mode = InputMode::Typing;
                         return KeyOutcome::Continue;
                     }
                     self.close_command_field(false);
@@ -11973,7 +11655,6 @@ impl PaletteState {
                     }
                     self.command_field = None;
                     self.clear_command_field_pending();
-                    self.input_mode = active.return_input_mode;
                     KeyOutcome::Continue
                 }
                 (KeyCode::Backspace, _) => {
@@ -12068,19 +11749,13 @@ impl PaletteState {
                 KeyOutcome::Continue
             }
             (KeyCode::Esc, _) => {
-                match self.input_mode {
-                    InputMode::Typing => self.input_mode = InputMode::Navigating,
-                    InputMode::Navigating => {
-                        self.close_command_field(true);
-                    }
-                }
+                self.close_command_field(true);
                 KeyOutcome::Continue
             }
             (KeyCode::Backspace, _) => {
                 if active.text.is_empty() {
                     self.close_command_field(true);
                 } else {
-                    self.input_mode = InputMode::Typing;
                     if let Some(field) = self.command_field.as_mut() {
                         field.text.pop();
                         field.selected = None;
@@ -12091,7 +11766,6 @@ impl PaletteState {
                 KeyOutcome::Continue
             }
             (KeyCode::Char('u'), mods) if mods.contains(KeyModifiers::CONTROL) => {
-                self.input_mode = InputMode::Typing;
                 if let Some(field) = self.command_field.as_mut() {
                     field.text.clear();
                     field.selected = None;
@@ -12114,35 +11788,13 @@ impl PaletteState {
             (KeyCode::Char(ch), mods)
                 if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
-                if self.input_mode == InputMode::Navigating {
-                    match ch {
-                        'j' => {
-                            self.move_command_picker_selection(1);
-                        }
-                        'k' => {
-                            self.move_command_picker_selection(-1);
-                        }
-                        '/' => self.input_mode = InputMode::Typing,
-                        other => {
-                            self.input_mode = InputMode::Typing;
-                            if let Some(field) = self.command_field.as_mut() {
-                                field.text.push(other);
-                                field.selected = None;
-                                field.scroll = 0;
-                                field.touched = true;
-                            }
-                            self.clear_transient_notice(false);
-                        }
-                    }
-                } else {
-                    if let Some(field) = self.command_field.as_mut() {
-                        field.text.push(ch);
-                        field.selected = None;
-                        field.scroll = 0;
-                        field.touched = true;
-                    }
-                    self.clear_transient_notice(false);
+                if let Some(field) = self.command_field.as_mut() {
+                    field.text.push(ch);
+                    field.selected = None;
+                    field.scroll = 0;
+                    field.touched = true;
                 }
+                self.clear_transient_notice(false);
                 KeyOutcome::Continue
             }
             _ => KeyOutcome::Continue,
@@ -12185,21 +11837,7 @@ impl PaletteState {
         }
     }
 
-    fn handle_esc(&mut self) -> KeyOutcome {
-        if self.is_direct_esc_close() {
-            return KeyOutcome::Close;
-        }
-        match self.input_mode {
-            InputMode::Typing => {
-                self.input_mode = InputMode::Navigating;
-                KeyOutcome::Continue
-            }
-            InputMode::Navigating => KeyOutcome::Close,
-        }
-    }
-
     fn clear_field(&mut self) {
-        self.input_mode = InputMode::Typing;
         let prefix = self.mode().prefix().to_owned();
         if self.query != prefix {
             self.set_query(prefix);
@@ -13440,7 +13078,7 @@ impl PaletteState {
                     } else if let Some(updated) = self.closed_by_session(session).cloned() {
                         Some(Ok(self.closed_action_target(updated)))
                     } else if !read_error {
-                        Some(Err((row.display_handle(), actions.return_input_mode)))
+                        Some(Err(row.display_handle()))
                     } else {
                         None
                     }
@@ -13452,7 +13090,7 @@ impl PaletteState {
                     {
                         Some(Ok(self.live_action_target(updated)))
                     } else if !read_error {
-                        Some(Err((card.label.clone(), actions.return_input_mode)))
+                        Some(Err(card.label.clone()))
                     } else {
                         None
                     }
@@ -13466,10 +13104,7 @@ impl PaletteState {
                     {
                         Some(Ok(ActionTarget::RowlessGroup(Box::new(updated))))
                     } else if !read_error {
-                        Some(Err((
-                            format!("#{}", group.label),
-                            actions.return_input_mode,
-                        )))
+                        Some(Err(format!("#{}", group.label)))
                     } else {
                         None
                     }
@@ -13485,16 +13120,12 @@ impl PaletteState {
                 None => {}
             }
         }
-        if let Some((label, return_input_mode)) = disappeared {
+        if let Some(label) = disappeared {
             self.takeover = None;
-            self.input_mode = return_input_mode;
             self.set_plain_notice(Notice {
                 tone: NoticeTone::Warn,
                 text: format!("{label} left the room"),
             });
-        }
-        if self.is_direct_esc_close() {
-            self.input_mode = InputMode::Typing;
         }
         self.clear_stale_launch_failure(&entries);
         self.clear_stale_row_notice(&entries);

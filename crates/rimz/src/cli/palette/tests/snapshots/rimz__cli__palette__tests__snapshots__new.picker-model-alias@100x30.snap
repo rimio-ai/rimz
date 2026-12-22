@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch brainstormer --model neon                ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k
+ $ rimz agents launch brainstormer --model neon                 ⏎ pick  ⇥ next  ⇧⇥ back  esc cancel

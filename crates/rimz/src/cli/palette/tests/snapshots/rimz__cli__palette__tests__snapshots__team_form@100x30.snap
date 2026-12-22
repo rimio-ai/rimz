@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz teams launch forge                     ⏎ launch  ⇥ options  ⇧⇥ prompt  ^o plan  esc for j/k
+ $ rimz teams launch forge                       ⏎ launch  ⇥ options  ⇧⇥ prompt  ^o plan  esc close

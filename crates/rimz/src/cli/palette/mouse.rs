@@ -8,7 +8,7 @@ use super::Mode;
 use super::actions::TargetActionKind;
 use super::command_form::{CommandFormFieldId, CommandPickerOptionId};
 use super::launch::ContinueSeatId;
-use super::model::{AskChoice, InputMode, PaletteDraft, RefusalOption};
+use super::model::{AskChoice, PaletteDraft, RefusalOption};
 use super::output::OutputViewState;
 use super::picker::{FormField, PickerChoice};
 use super::prompt_editor::PromptHistoryId;
@@ -35,7 +35,6 @@ pub(super) struct TabSnapshot {
     pub(super) selected_id: Option<String>,
     pub(super) scroll: usize,
     pub(super) input_scroll: usize,
-    pub(super) input_mode: InputMode,
     pub(super) repeat_args: Option<Vec<String>>,
     pub(super) prefer_team_on_new: bool,
     pub(super) seeded_room_checkout: bool,
@@ -172,19 +171,6 @@ pub(super) struct InputFieldHit {
     pub(super) text_x: u16,
     pub(super) cursor_x: Option<u16>,
     pub(super) scroll: usize,
-    pub(super) nav_trimmed_leading_space: bool,
-}
-
-impl InputFieldHit {
-    pub(super) fn plain(rect: Rect) -> Self {
-        Self {
-            rect,
-            text_x: rect.x,
-            cursor_x: None,
-            scroll: 0,
-            nav_trimmed_leading_space: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

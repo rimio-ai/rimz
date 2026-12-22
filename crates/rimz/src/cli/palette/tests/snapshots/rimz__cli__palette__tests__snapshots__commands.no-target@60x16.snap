@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
   Pets                 off · default
   Room style           native · default                    ↓
  shows its output here · used 4 times, last 1d ago
- $ rimz doctor      ⏎ show output  ⇥ arguments  esc for j/k
+ $ rimz doctor        ⏎ show output  ⇥ arguments  esc close

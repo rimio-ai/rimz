@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   web url              Print the current workspace's we…  │
   web share            Share one live room as an unauth… ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz doctor                                   ⏎ show output  ⇥ arguments  esc for j/k  ^x forget
+ $ rimz doctor                                     ⏎ show output  ⇥ arguments  esc close  ^x forget

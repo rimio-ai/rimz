@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
    hydrogen        antigravity · hydrogen · xhigh         │
    luna            codex · luna · xhigh                  ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch brainstormer --model neon  ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin  esc for j/k
+ $ rimz agents launch brainstormer --model neon   ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin  esc close

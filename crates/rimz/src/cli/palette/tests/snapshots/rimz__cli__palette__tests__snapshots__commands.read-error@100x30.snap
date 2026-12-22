@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   pane bandwidth       Measure which panes write the mo…  │
 ▶ sidebar walk next    Next card                   Alt+j ↓│
  ✗ reading the room: snapshots/latest.json: unexpected end of file at line 1 column 4096
- $ rimz sidebar walk next --session-name rimz-7552                  ⏎ run  ⇥ arguments  esc for j/k
+ $ rimz sidebar walk next --session-name rimz-7552                    ⏎ run  ⇥ arguments  esc close

@@ -14,7 +14,7 @@ use crate::cli::agents_cmd::draft::quote_word;
 use crate::cli::spinner::SPINNER_FRAMES;
 
 use super::launch::{PendingLaunch, provider_brand_key, provider_supports_fast};
-use super::model::{InputMode, command_line};
+use super::model::command_line;
 use super::new_draft::{PREVIEW_FRESH_MAX_AGE, PreviewKey, PreviewRequest};
 use super::ui::{
     PaletteTheme, ScrollState, StyledSeg, put_char, put_styled_segments, put_truncated,
@@ -232,11 +232,10 @@ pub(super) struct PlanViewState {
     pub(super) scroll: ScrollState,
     pub(super) last_total_lines: usize,
     pub(super) last_viewport_height: usize,
-    pub(super) return_input_mode: InputMode,
 }
 
 impl PlanViewState {
-    pub(super) fn loading(target: PlanTarget, now: Instant, return_input_mode: InputMode) -> Self {
+    pub(super) fn loading(target: PlanTarget, now: Instant) -> Self {
         Self {
             target,
             load: PlanLoadState::Loading {
@@ -246,7 +245,6 @@ impl PlanViewState {
             scroll: ScrollState::default(),
             last_total_lines: 0,
             last_viewport_height: 0,
-            return_input_mode,
         }
     }
 

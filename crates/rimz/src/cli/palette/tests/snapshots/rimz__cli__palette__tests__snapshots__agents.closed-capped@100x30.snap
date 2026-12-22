@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
  CLOSED                                         10 of 37  │
 ▶– @closed-agent-… claude  task batch 1               2h ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents resume @closed-sess-01 --bg                         ⏎ reopen  ⇥ actions  esc for j/k
+ $ rimz agents resume @closed-sess-01 --bg                           ⏎ reopen  ⇥ actions  esc close

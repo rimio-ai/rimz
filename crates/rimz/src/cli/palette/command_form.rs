@@ -13,7 +13,7 @@ use super::commands::{
     command_args_with_session, effective_run_for_args, first_pinned_room_flag,
     strip_room_flags_for_entry,
 };
-use super::model::{Candidate, FooterCommand, InputMode, RoomGroup, RowStatusHead, command_line};
+use super::model::{Candidate, FooterCommand, RoomGroup, RowStatusHead, command_line};
 use super::new_draft::{FormSegment, FormTone};
 use super::score::{FieldKind, match_field};
 use crate::cli::agents_cmd::draft::{lex_spanned, quote_word};
@@ -1668,7 +1668,6 @@ pub(super) struct CommandFieldState {
     pub(super) text: String,
     pub(super) selected: Option<CommandPickerOptionId>,
     pub(super) scroll: usize,
-    pub(super) return_input_mode: InputMode,
     pub(super) base_args: Vec<String>,
     pub(super) original_query: String,
     pub(super) completer_state: CompleterLoadState,
@@ -1685,7 +1684,6 @@ impl CommandFieldState {
         field_id: CommandFormFieldId,
         base_args: Vec<String>,
         original_query: String,
-        return_input_mode: InputMode,
     ) -> Self {
         let extracted = extract_arg_values(entry, &base_args);
         let (kind, initial_text) = match &field_id {
@@ -1714,7 +1712,6 @@ impl CommandFieldState {
             text: initial_text,
             selected: None,
             scroll: 0,
-            return_input_mode,
             base_args,
             original_query,
             completer_state: CompleterLoadState::Idle,

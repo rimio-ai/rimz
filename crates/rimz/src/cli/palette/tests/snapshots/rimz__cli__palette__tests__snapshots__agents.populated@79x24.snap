@@ -25,4 +25,4 @@ expression: buffer_text(&buffer)
  ○ @open-river     claude  stage the file split
  ⑂ compact-strand #2149                                                       ↓
  ⢿ working · #root · branch main
- $ rimz pane focus @level-kernel#root     ⏎ go to pane  ⇥ actions  esc for j/k
+ $ rimz pane focus @level-kernel#root       ⏎ go to pane  ⇥ actions  esc close

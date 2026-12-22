@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
  ⚠ preview failed: account cache unreadable · ⏎ still launches
- $ rimz agents launch brainstormer     ⏎ launch  ⇥ options  ⇧⇥ prompt  ^o plan  ^s pin  esc for j/k
+ $ rimz agents launch brainstormer       ⏎ launch  ⇥ options  ⇧⇥ prompt  ^o plan  ^s pin  esc close

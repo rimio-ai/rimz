@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
   Room style           rimz
   Keymap               rimz · default                      ↓
  forgot stats --window week
- $ rimz doctor      ⏎ show output  ⇥ arguments  esc for j/k
+ $ rimz doctor        ⏎ show output  ⇥ arguments  esc close

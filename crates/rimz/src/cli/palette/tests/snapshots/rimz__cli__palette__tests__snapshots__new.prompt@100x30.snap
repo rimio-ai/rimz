@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch brainstormer -w engine-dedup --prompt 'mak…'  ⏎ launch  ^j newline  ^g editor
+ $ rimz agents launch brainstormer -w engine-dedup --prompt 'make…'  ⏎ launch  ^j newline  esc done

@@ -1174,13 +1174,7 @@ fn palette_popup_reopen_switches_float_without_touching_in_terminal_palette() {
     assert_eq!(floats[0].id, pal.id);
 
     client.send(b"\x1b");
-    wait_floating_popup(
-        &client,
-        |popup| popup.contains("esc close"),
-        "first Esc enters navigating in floating palette",
-    );
-    client.send(b"\x1b");
-    wait_floating_popup_hidden(&client, "second Esc closes floating palette");
+    wait_floating_popup_hidden(&client, "Esc closes floating palette");
     poll_until(
         Duration::from_secs(15),
         || Ok(live_palette_pids(&session)),

@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
    perf            antigravity · neon · xhigh             │
    pi              pi                                    ↓│
  ⚠ pin 2 in ~/.rimz/config.toml: no profile "brainstromer"
- $ rimz agents launch coder        ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s unpin  esc for j/k  ^x forget
+ $ rimz agents launch coder          ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s unpin  esc close  ^x forget

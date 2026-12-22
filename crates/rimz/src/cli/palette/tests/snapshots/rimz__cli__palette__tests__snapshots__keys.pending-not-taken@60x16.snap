@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
   Alt+1…9  Terminal tab 1 to 9              tab terminal N
   Ctrl+b   Prefix mode                                mode ↓
  ⚠ this room did not take… · ↻ reload retries · rimz doctor
- $ rimz reload                           ⏎ run  esc for j/k
+ $ rimz reload                             ⏎ run  esc close

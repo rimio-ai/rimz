@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  custom · normal mode
- $ rimz worktree list            ⏎ show output  esc for j/k
+ $ rimz worktree list              ⏎ show output  esc close

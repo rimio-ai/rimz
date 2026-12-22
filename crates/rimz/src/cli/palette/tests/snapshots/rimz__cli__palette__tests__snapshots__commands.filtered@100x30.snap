@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   list                 …running, or stopped within 24h    │
   workflow show …      …of its steps                     ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz stats --window week                      ⏎ show output  ⇥ arguments  esc for j/k  ^x forget
+ $ rimz stats --window week                        ⏎ show output  ⇥ arguments  esc close  ^x forget

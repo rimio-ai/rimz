@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
  ✗ --modle is not a launch flag: did you mean --model?
- $ rimz agents launch brainstormer --modle neon                 fix the flag to launch  esc for j/k
+ $ rimz agents launch brainstormer --modle neon                   fix the flag to launch  esc close

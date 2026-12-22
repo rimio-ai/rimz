@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
  Alt+p z works outside the palette
- $ rimz pane focus @fail-agent#lane-fail                       ⏎ go to pane  ⇥ actions  esc for j/k
+ $ rimz pane focus @fail-agent#lane-fail                         ⏎ go to pane  ⇥ actions  esc close

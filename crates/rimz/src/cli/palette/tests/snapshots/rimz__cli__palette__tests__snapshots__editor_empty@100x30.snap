@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch brainstormer --model astra        ⏎ launch  ^j newline  ^g editor  ^r history
+ $ rimz agents launch brainstormer --model astra          ⏎ launch  ^j newline  esc done  ^g editor

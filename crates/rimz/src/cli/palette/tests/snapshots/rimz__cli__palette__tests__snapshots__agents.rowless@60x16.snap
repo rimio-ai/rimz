@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
  ⑂ compact-strand ✕ #2149                                ↯
 ▶  no agents · ⏎ new agent here                            ↓
  #compact-strand · PR #2149 conflicts · CI failing
- opens New in compact-strand  ⏎ open  ⇥ actions  esc for j/k
+ opens New in compact-strand   ⏎ open  ⇥ actions  esc close
