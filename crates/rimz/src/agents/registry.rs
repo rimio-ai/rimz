@@ -455,6 +455,9 @@ pub(crate) fn command_agent_kind_candidate(command: &str) -> Option<&'static str
 fn adapter_for_program(
     program: crate::proc::command::EffectiveProgram<'_>,
 ) -> Option<&'static AgentDefinition> {
+    if crate::proc::command::is_launcher(program.program) {
+        return None;
+    }
     let label = crate::proc::command::basename(program.program);
     let from_launcher = program.program != program.root_program
         && crate::proc::command::is_launcher(program.root_program);
