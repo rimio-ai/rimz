@@ -104,43 +104,41 @@ pub(super) fn apply_bridge(
 fn read(login_env: &BTreeMap<String, String>) -> Result<(PathBuf, Saved), (PathBuf, String)> {
     let path = super::install::settings_path(login_env)
         .map_err(|err| (PathBuf::new(), err.to_string()))?;
-    let saved = crate::agents::locate::read_optional_file("antigravity", &path)
-        .map_err(|err| err.to_string())
-        .and_then(|original| {
-            let text = original.as_deref().unwrap_or("{}");
-            let value = crate::agents::jsonc::from_slice(text.as_bytes())
-                .map_err(|err| format!("invalid JSON: {err}"))?;
-            let Value::Object(root) = value else {
-                return Err("expected a JSON object".to_owned());
-            };
-            let entries = match root.get(TRUSTED) {
+    let saved = crate::agents::folder_trust::read_trust_file(&path).and_then(|original| {
+        let text = original.as_deref().unwrap_or("{}");
+        let value = crate::agents::jsonc::from_slice(text.as_bytes())
+            .map_err(|err| format!("invalid JSON: {err}"))?;
+        let Value::Object(root) = value else {
+            return Err("expected a JSON object".to_owned());
+        };
+        let entries = match root.get(TRUSTED) {
+            None => Vec::new(),
+            Some(Value::Array(entries)) => entries
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            Some(_) => return Err(format!("expected {TRUSTED} to be an array")),
+        };
+        let allow = match root.get("permissions") {
+            None => Vec::new(),
+            Some(Value::Object(permissions)) => match permissions.get("allow") {
                 None => Vec::new(),
                 Some(Value::Array(entries)) => entries
                     .iter()
                     .filter_map(Value::as_str)
                     .map(str::to_owned)
                     .collect(),
-                Some(_) => return Err(format!("expected {TRUSTED} to be an array")),
-            };
-            let allow = match root.get("permissions") {
-                None => Vec::new(),
-                Some(Value::Object(permissions)) => match permissions.get("allow") {
-                    None => Vec::new(),
-                    Some(Value::Array(entries)) => entries
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect(),
-                    Some(_) => return Err("expected permissions.allow to be an array".to_owned()),
-                },
-                Some(_) => return Err("expected permissions to be an object".to_owned()),
-            };
-            Ok(Saved {
-                original,
-                entries,
-                allow,
-            })
-        });
+                Some(_) => return Err("expected permissions.allow to be an array".to_owned()),
+            },
+            Some(_) => return Err("expected permissions to be an object".to_owned()),
+        };
+        Ok(Saved {
+            original,
+            entries,
+            allow,
+        })
+    });
     match saved {
         Ok(saved) => Ok((path, saved)),
         Err(err) => {

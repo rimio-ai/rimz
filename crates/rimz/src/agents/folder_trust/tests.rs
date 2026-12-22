@@ -50,6 +50,40 @@ fn empty_dir_fix_keeps_non_grantable_reason_and_prompt() {
 }
 
 #[test]
+fn an_unreadable_trust_file_is_reported_without_naming_hooks() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let cwd = home.join("project");
+    std::fs::create_dir(&cwd).unwrap();
+    let file = |name: &str| home.join(name).display().to_string();
+    let env = BTreeMap::from([
+        ("HOME".into(), home.display().to_string()),
+        ("RIMZ_CODEX_CONFIG".into(), file("codex.toml")),
+        ("RIMZ_CLAUDE_GLOBAL_CONFIG".into(), file("claude.json")),
+    ]);
+    for (kind, path) in [
+        ("antigravity", ".gemini/antigravity-cli/settings.json"),
+        ("claude", "claude.json"),
+        ("codex", "codex.toml"),
+        ("grok", ".grok/trusted_folders.toml"),
+        ("qoder", ".qoder/settings.json"),
+    ] {
+        std::fs::create_dir_all(home.join(path)).unwrap();
+        let trust = crate::agents::definition_by_kind(kind)
+            .unwrap()
+            .folder_trust(&cwd, None, &env);
+        let Some(FolderTrust::Undecided(gap)) = trust else {
+            panic!("{kind}: expected a gap, got {trust:?}");
+        };
+        let reason = gap.grant.unwrap_err();
+        assert!(
+            reason.contains(&file(path)) && !reason.contains("hooks"),
+            "{kind}: {reason}"
+        );
+    }
+}
+
+#[test]
 fn empty_dir_launch_refusal_names_the_machine_wide_grant() {
     if std::env::var_os("RIMZ_TEST_LAUNCH_DIR_LINKED_HOME").is_none() {
         let dir = tempfile::tempdir().unwrap();
