@@ -124,7 +124,7 @@ fn merged(reports: &[ProviderReport], now: Timestamp) -> Vec<AccountRow> {
             start_command: None,
             status: AccountStatus::Ready,
             entitlement: report.entitlement,
-            active: false,
+            selection: AccountSelection::default(),
             default_for: Scopes::default(),
             live: AccountAgents::default(),
             auto_redeem: None,
@@ -167,7 +167,7 @@ fn merged(reports: &[ProviderReport], now: Timestamp) -> Vec<AccountRow> {
 
 fn mark_standing(reports: &mut [AccountRow], standing: &AccountStanding) {
     for report in reports {
-        report.active = standing.active(&report.kind).as_ref() == Some(&report.account.name);
+        report.selection = standing.selection(&report.account);
         report.default_for = standing.scopes(&report.kind, &report.account.name);
         report.machine_default = report.default_for.contains(Scope::NewRooms);
     }
@@ -918,7 +918,7 @@ fn undeclared_or_unread_selections_mark_no_report_active() {
         .insert(AgentKind::new_unchecked("claude"), "gone".parse().unwrap());
     for standing in [
         AccountStanding::machine_only(&machine),
-        AccountStanding::unread(&MachineConfig::default()),
+        AccountStanding::unread(&MachineConfig::default(), String::new()),
     ] {
         let mut reports = assemble_reports(
             &logins,
@@ -928,7 +928,10 @@ fn undeclared_or_unread_selections_mark_no_report_active() {
             None,
         );
         mark_standing(&mut reports, &standing);
-        assert!(reports.iter().all(|report| !report.active), "{standing:?}");
+        assert!(
+            reports.iter().all(|report| !report.selection.active),
+            "{standing:?}"
+        );
     }
 }
 
@@ -984,7 +987,7 @@ fn named_accounts_carry_their_own_spend_and_default_never_reads_kind_wide() {
         &mut reports,
         &AccountStanding::machine_only(&machine_using("claude", "work")),
     );
-    assert!(!reports[0].active && reports[1].active);
+    assert!(!reports[0].selection.active && reports[1].selection.active);
     let json = serde_json::to_value(&reports).unwrap();
     assert_eq!(json[0]["default_for"], serde_json::json!([]));
     assert_eq!(json[1]["default_for"], serde_json::json!(["new_rooms"]));
@@ -1235,7 +1238,7 @@ fn overview_separates_readings_healthy_logins_and_unchecked_providers() {
     let mut reading = panel("copilot");
     reading.windows = vec![window(60, 30, Some(1_800), now)];
     let mut reports = group("copilot", vec![("default", reading)]);
-    reports[0].active = true;
+    reports[0].selection.active = true;
     let mut other_panel = panel("opencode");
     other_panel.spending = Some(std::sync::Arc::new(week(1.25)));
     let mut other = group("opencode", vec![("default", other_panel)]);
@@ -1335,9 +1338,9 @@ fn only_multiple_accounts_contribute_markers_and_the_legend() {
         "codex",
         vec![("default", panel("codex")), ("work", panel("codex"))],
     );
-    reports[0].active = true;
+    reports[0].selection.active = true;
     let mut single = group("copilot", vec![("default", panel("copilot"))]);
-    single[0].active = true;
+    single[0].selection.active = true;
     single[0].windows = vec![AccountWindowView::new(
         window(60, 30, Some(1_800), now),
         now,
@@ -1630,7 +1633,7 @@ fn table_window_cells_show_what_is_left() {
         "codex",
         vec![("default", default_panel), ("team", team_panel)],
     );
-    reports[0].active = true;
+    reports[0].selection.active = true;
 
     let text = overview(&reports, now, &BTreeMap::new(), false);
     let lines: Vec<&str> = text.lines().collect();
@@ -1716,7 +1719,7 @@ fn new_rooms_default_is_marked_unless_the_row_is_the_active_one() {
 
     mark_standing(
         &mut reports,
-        &AccountStanding::unread(&machine_using("codex", "team")),
+        &AccountStanding::unread(&machine_using("codex", "team"), String::new()),
     );
     assert_eq!(marks(&reports), [" ", "○"], "unread layers mark no launch");
     for text in [
@@ -1729,7 +1732,7 @@ fn new_rooms_default_is_marked_unless_the_row_is_the_active_one() {
             "{text}"
         );
     }
-    reports[0].active = true;
+    reports[0].selection.active = true;
     assert_eq!(marks(&reports), ["●", "○"]);
     for text in [
         overview(&reports, now, &BTreeMap::new(), false),
@@ -1950,7 +1953,7 @@ fn low_account_prints_facts_without_advice() {
         "codex",
         vec![("default", with_usage(92)), ("team", with_usage(5))],
     );
-    reports[0].active = true;
+    reports[0].selection.active = true;
     let text = overview(
         &reports,
         now,
@@ -2368,7 +2371,7 @@ fn heading_prefers_active_version_and_detail_dates_missing_readings() {
         "claude",
         vec![("default", panel("claude")), ("work", active)],
     );
-    reports[1].active = true;
+    reports[1].selection.active = true;
     let text = overview(&reports, now, &BTreeMap::new(), true);
     assert!(text.starts_with("Claude · v9.9.9"), "{text}");
     assert!(text.contains("no reading since 2023-11-14"), "{text}");

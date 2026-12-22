@@ -36,7 +36,7 @@ fn standing(
         ..config
     };
     AccountStanding {
-        accounts: Some(crate::agents::RoomAccounts::from_layers(
+        accounts: Ok(crate::agents::RoomAccounts::from_layers(
             &recorded.unwrap_or_default(),
             project,
             &config,
@@ -231,10 +231,21 @@ fn an_unread_position_has_no_active_account_but_keeps_machine_scopes() {
             .unwrap(),
         ..Default::default()
     };
-    let unread = AccountStanding::unread(&machine);
+    let unread = AccountStanding::unread(&machine, "no room record".to_owned());
     for kind_name in ["claude", "codex"] {
         assert_eq!(unread.active(&kind(kind_name)), None);
         assert_eq!(unread.deciding(&kind(kind_name)), None);
+        assert_eq!(
+            unread.selection(&LoginKey {
+                kind: kind(kind_name),
+                name: name("default"),
+            }),
+            AccountSelection {
+                active: false,
+                active_source: None,
+                active_error: Some("no room record".to_owned()),
+            }
+        );
     }
     assert_eq!(
         unread.scopes(&kind("claude"), &name("work")).label(),

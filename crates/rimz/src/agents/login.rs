@@ -952,7 +952,8 @@ impl RoomLoginErr {
 }
 
 /// What decides the account a room launches a kind under.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LoginSource {
     Pinned,
     Project,

@@ -76,7 +76,7 @@ pub enum Deciding {
 /// machine declares.
 #[derive(Debug)]
 pub struct AccountStanding {
-    accounts: Option<crate::agents::RoomAccounts>,
+    accounts: Result<crate::agents::RoomAccounts, String>,
     machine: RoomLogins,
 }
 
@@ -87,7 +87,7 @@ impl AccountStanding {
         let accounts =
             crate::agents::room_accounts(&state.workspace_record, Some(project_root), machine)?;
         Ok(Self {
-            accounts: Some(accounts),
+            accounts: Ok(accounts),
             machine: machine.accounts.use_accounts.clone(),
         })
     }
@@ -95,27 +95,31 @@ impl AccountStanding {
     /// The standing with no room and no project: the machine layer alone.
     pub fn machine_only(machine: &MachineConfig) -> Self {
         Self {
-            accounts: Some(crate::agents::RoomAccounts::machine(machine)),
+            accounts: Ok(crate::agents::RoomAccounts::machine(machine)),
             machine: machine.accounts.use_accounts.clone(),
         }
     }
 
     /// An unreadable position has no active account; machine scopes remain known.
-    pub fn unread(machine: &MachineConfig) -> Self {
+    pub fn unread(machine: &MachineConfig, error: String) -> Self {
         Self {
-            accounts: None,
+            accounts: Err(error),
             machine: machine.accounts.use_accounts.clone(),
         }
     }
 
     /// The kind's current account, or none when that kind cannot launch here.
     pub fn active(&self, kind: &AgentKind) -> Option<LoginName> {
-        self.accounts.as_ref()?.name(kind).ok()
+        self.accounts.as_ref().ok()?.name(kind).ok()
+    }
+
+    pub fn selection(&self, account: &LoginKey) -> AccountSelection {
+        AccountSelection::of(self.accounts.as_ref(), account)
     }
 
     /// The layer a launch of this kind follows.
     pub fn deciding(&self, kind: &AgentKind) -> Option<Deciding> {
-        Some(match self.accounts.as_ref()?.source(kind).ok()? {
+        Some(match self.accounts.as_ref().ok()?.source(kind).ok()? {
             crate::agents::LoginSource::Pinned => Deciding::Room,
             crate::agents::LoginSource::Project => Deciding::Project,
             crate::agents::LoginSource::Machine | crate::agents::LoginSource::Provider => {
@@ -130,6 +134,7 @@ impl AccountStanding {
         if self
             .accounts
             .as_ref()
+            .ok()
             .and_then(|accounts| accounts.pin(kind))
             == Some(name)
         {
@@ -138,6 +143,7 @@ impl AccountStanding {
         if self
             .accounts
             .as_ref()
+            .ok()
             .and_then(crate::agents::RoomAccounts::project)
             .and_then(|project| project.applied(kind))
             == Some(name)
@@ -155,11 +161,13 @@ impl AccountStanding {
         let pins = self
             .accounts
             .as_ref()
+            .ok()
             .map(crate::agents::RoomAccounts::pinned_names)
             .unwrap_or_default();
         let project = self
             .accounts
             .as_ref()
+            .ok()
             .and_then(crate::agents::RoomAccounts::project)
             .into_iter()
             .flat_map(crate::trust::ProjectLogins::applied_entries);
@@ -177,7 +185,7 @@ impl AccountStanding {
 
     /// The kind-specific refusals, without hiding other kinds' active accounts.
     pub fn blocked(&self) -> Option<String> {
-        let accounts = self.accounts.as_ref()?;
+        let accounts = self.accounts.as_ref().ok()?;
         let mut problems: BTreeSet<_> = crate::agents::known_kinds()
             .filter_map(|kind| {
                 accounts
@@ -245,6 +253,40 @@ pub struct AwakeAgent {
 pub struct LoginLiveAgents {
     pub counts: AgentStateCounts,
     pub awake: Vec<AwakeAgent>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct AccountSelection {
+    pub active: bool,
+    pub active_source: Option<crate::agents::LoginSource>,
+    pub active_error: Option<String>,
+}
+
+impl AccountSelection {
+    pub(crate) fn of(
+        accounts: Result<&crate::agents::RoomAccounts, impl std::fmt::Display>,
+        account: &LoginKey,
+    ) -> Self {
+        let selected = accounts
+            .map_err(|error| error.to_string())
+            .and_then(|accounts| {
+                accounts
+                    .account(&account.kind)
+                    .map_err(|error| error.to_string())
+            });
+        match selected {
+            Ok(selected) if selected.name == account.name => Self {
+                active: true,
+                active_source: Some(selected.source),
+                active_error: None,
+            },
+            Ok(_) => Self::default(),
+            Err(error) => Self {
+                active_error: Some(error),
+                ..Self::default()
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]

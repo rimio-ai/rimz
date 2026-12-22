@@ -958,6 +958,8 @@ fn invalid_kind_report(doctor: bool) {
     );
     if !doctor {
         assert_eq!(default["active"], false);
+        assert_eq!(default["active_source"], Value::Null);
+        assert_eq!(default["active_error"], Value::Null);
         let human = succeeded(&accounts(&env, &["list", "--all"]));
         assert!(human.contains("Other providers"), "{human}");
         assert!(
@@ -1384,6 +1386,9 @@ fn room_account_switch_changes_only_the_room_default() {
     };
     let rows = in_room();
     assert_eq!(row(&rows, "work")["active"], true);
+    assert_eq!(row(&rows, "work")["active_source"], "pinned");
+    assert_eq!(row(&rows, "work")["active_error"], Value::Null);
+    assert_eq!(row(&rows, "default")["active_source"], Value::Null);
     assert_eq!(
         row(&rows, "work")["default_for"],
         json!(["this_room", "new_rooms"])
@@ -1399,6 +1404,7 @@ fn room_account_switch_changes_only_the_room_default() {
     std::fs::create_dir(&elsewhere).unwrap();
     let rows = claude_rows(env.rimz().current_dir(&elsewhere));
     assert_eq!(row(&rows, "default")["active"], true);
+    assert_eq!(row(&rows, "default")["active_source"], "provider");
     assert_eq!(row(&rows, "work")["active"], false);
     assert_eq!(row(&rows, "work")["default_for"], json!([]));
 }
@@ -1825,6 +1831,8 @@ fn accounts_add_creates_a_hooked_home_and_remove_forgets_only_the_entry() {
             "login_at": null,
             "entitlement": "ok",
             "active": false,
+            "active_source": null,
+            "active_error": null,
             "default_for": [],
             "agents": 0,
             "agent_states": {"running": 0, "waiting": 0, "idle": 0, "hibernated": 0},
@@ -2371,6 +2379,7 @@ fn accounts_remove_warns_only_for_rooms_pinning_the_account() {
         .find(|row| row["kind"] == "claude" && row["account"] == "claude@work")
         .unwrap();
     assert_eq!(work["active"], true);
+    assert_eq!(work["active_source"], "project");
     assert_eq!(work["default_for"], json!(["this_project"]));
 
     let pinned = env.resolve_workspace(&env.project_root);
@@ -2440,6 +2449,7 @@ fn machine_account_switch_and_removal_preserve_declared_accounts() {
         .find(|row| row["account"] == "claude@work")
         .unwrap();
     assert_eq!(work["machine_default"], true);
+    assert_eq!(work["active_source"], "machine");
     let removed = succeeded(&accounts(&env, &["remove", "claude", "work"]));
     assert!(
         removed.contains("new rooms") && removed.contains("default"),

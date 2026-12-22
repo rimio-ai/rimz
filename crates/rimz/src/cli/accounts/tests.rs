@@ -793,7 +793,7 @@ fn list_marks_unknown_agent_counts_and_undeclared_selections() {
         .find(|row| row.account.name.as_str() == "gone")
         .unwrap();
     assert_eq!(gone.status, AccountStatus::Unavailable);
-    assert!(!gone.active);
+    assert!(!gone.selection.active);
     assert!(gone.default_for.contains(Scope::NewRooms));
     assert!(text.contains("○  gone"), "{text}");
     assert!(text.contains("○ new rooms"), "{text}");
@@ -801,6 +801,16 @@ fn list_marks_unknown_agent_counts_and_undeclared_selections() {
     assert_eq!(json["agents"], serde_json::Value::Null);
     assert_eq!(json["agent_states"], serde_json::Value::Null);
     assert_eq!(json["windows"], serde_json::json!([]));
+    for row in &rows {
+        let json = serde_json::to_value(row).unwrap();
+        if row.kind.as_str() == "codex" {
+            assert_eq!(json["active_source"], serde_json::Value::Null);
+            assert!(json["active_error"].as_str().unwrap().contains("gone"));
+        } else {
+            assert_eq!(json["active_source"], "provider");
+            assert_eq!(json["active_error"], serde_json::Value::Null);
+        }
+    }
 }
 #[test]
 fn markers_and_legend_name_the_layer_that_decides() {
@@ -810,7 +820,7 @@ fn markers_and_legend_name_the_layer_that_decides() {
     let standing = AccountStanding::machine_only(&machine);
     let mut rows = rows_at(&machine, &standing, None, &BTreeMap::new());
     for row in &mut rows {
-        row.active = row.account.name.is_default();
+        row.selection.active = row.account.name.is_default();
     }
     let room = text(
         &rows,
@@ -831,7 +841,7 @@ fn markers_and_legend_name_the_layer_that_decides() {
         "{project}"
     );
     for row in &mut rows {
-        row.active = row.machine_default;
+        row.selection.active = row.machine_default;
     }
     let project = text(
         &rows,
@@ -841,10 +851,15 @@ fn markers_and_legend_name_the_layer_that_decides() {
     assert!(!project.contains('○'), "{project}");
     let unread = rows_at(
         &machine,
-        &AccountStanding::unread(&machine),
+        &AccountStanding::unread(&machine, "no room record".to_owned()),
         None,
         &BTreeMap::new(),
     );
+    for row in &unread {
+        let json = serde_json::to_value(row).unwrap();
+        assert_eq!(json["active_source"], serde_json::Value::Null);
+        assert_eq!(json["active_error"], "no room record");
+    }
     let unread = text(&unread, &[], None);
     assert!(!unread.contains('●'), "{unread}");
     assert!(unread.contains("○ new rooms"), "{unread}");
@@ -1230,7 +1245,7 @@ fn populate_quota_weeks_summarizes_active_and_spent_and_skips_ready_or_unobserve
         );
     }
 
-    let standing = AccountStanding::unread(&config);
+    let standing = AccountStanding::unread(&config, String::new());
     let mut rows = account_rows(
         &config,
         &catalog,
