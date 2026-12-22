@@ -58,15 +58,19 @@ fn base_rates_own_cache_defaults_and_explicitness() {
 }
 
 #[test]
+fn token_split_is_empty_ignores_fast_flag() {
+    assert!(TokenSplit::default().fast(true).is_empty());
+    assert!(!TokenSplit::new(1, 0).is_empty());
+}
+
+#[test]
 fn price_lookup_handles_exact_fuzzy_embedded_and_unknown_boundaries() {
     for book in books(BOOK_JSON) {
         assert!((book.price("gpt-5").unwrap().input - 1.25e-6).abs() < 1e-18);
 
-        // The dated key is longer than the bare key, so it wins.
         let p = book.price("claude-sonnet-4-20250514-via-bedrock").unwrap();
         assert!((p.input - 3e-6).abs() < 1e-18);
 
-        // A purely numeric version bump must not borrow the base rate.
         assert!(book.price("gpt-5-9").is_none());
         assert!(book.price("totally-unknown-model").is_none());
     }
@@ -103,8 +107,6 @@ fn scoped_rows_do_not_price_bare_other_provider_or_shorter_ids() {
 #[test]
 fn fuzzy_memo_is_transparent_and_survives_a_clone() {
     for book in books(BOOK_JSON) {
-        // Repeated fuzzy lookups (hit then cached) stay identical, and a cached
-        // miss keeps reading as a miss rather than flipping to a stale hit.
         let first = book.price("claude-sonnet-4-20250514-via-bedrock").unwrap();
         let second = book.price("claude-sonnet-4-20250514-via-bedrock").unwrap();
         assert_eq!(first, second);
@@ -112,8 +114,6 @@ fn fuzzy_memo_is_transparent_and_survives_a_clone() {
         assert!(book.price("totally-unknown-model").is_none());
         assert!(book.price("totally-unknown-model").is_none());
 
-        // A clone shares entries, so a fuzzy lookup on it resolves the same way
-        // whether or not the original primed the memo first.
         let clone = book.clone();
         assert_eq!(
             clone.price("claude-sonnet-4-20250514-via-bedrock").unwrap(),
@@ -231,7 +231,6 @@ fn refresh_policy_covers_offline_empty_fresh_and_recent_failures() {
     };
     assert!(!should_refresh(&cache, now, now, false, &BTreeSet::new()));
 
-    // Data is stale (never fetched) but we just attempted: back off.
     assert!(!should_refresh(&cache, 0, now, false, &BTreeSet::new()));
 }
 
@@ -390,7 +389,6 @@ fn runtime_refresh_projects_both_sources_and_keeps_the_last_good_table() {
     assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
     assert!(Arc::ptr_eq(&first, &book));
 
-    // A LiteLLM outage skips the models.dev download.
     let skipped = Cell::new(0);
     load_for_spending_with(
         &runtime,

@@ -974,7 +974,6 @@ fn accepts_and_validates_file_probe_response_and_account_checkpoints() {
         parse_value(&doc).expect("valid file, probe_response, and account checkpoint parse");
     assert_eq!(sample.steps.len(), 4);
 
-    // A `file` step satisfies a `{{provider_home}}/...` reference in a hook payload.
     let mut file_join = valid_sample_json();
     file_join["steps"] = json!([
         {

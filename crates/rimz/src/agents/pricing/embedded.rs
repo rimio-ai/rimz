@@ -1,12 +1,3 @@
-//! Fresh-install seed and shared parser for upstream pricing projections.
-//!
-//! `build.rs` gzips the generated, compact LiteLLM-shaped snapshot into
-//! `OUT_DIR/litellm-pricing.json.gz`; it is included as compressed bytes here.
-//! The same [`parse`] turns a LiteLLM-shaped document into a price table,
-//! including 200k tiers, cache defaults, and fast multipliers, so the runtime
-//! refresh and the embedded snapshot share one parser.
-//! A usable shared table replaces the snapshot entirely, without layering.
-
 use std::collections::HashMap;
 use std::io::Read;
 
@@ -15,11 +6,9 @@ use serde_json::Value;
 
 use super::{Pricing, overrides};
 
-/// The compacted LiteLLM snapshot, embedded at build time by `build.rs`.
 const BUILD_TIME_PRICING_JSON_GZ: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/litellm-pricing.json.gz"));
 
-/// Parse the embedded snapshot into a model→price table.
 pub(super) fn load() -> HashMap<String, Pricing> {
     let mut json = String::new();
     if GzDecoder::new(BUILD_TIME_PRICING_JSON_GZ)
@@ -31,14 +20,6 @@ pub(super) fn load() -> HashMap<String, Pricing> {
     parse(&json)
 }
 
-/// Parse a LiteLLM-shaped pricing document.
-///
-/// Each top-level key is a model id; its object carries per-token costs. An
-/// entry is kept only when both input and output per-token costs are present,
-/// mirroring the upstream schema's required fields. A missing cache-create or
-/// cache-read cost takes the model's declared ratio against input where
-/// [`overrides`] states one, and otherwise the ccusage defaults: 1.25× input
-/// and 0.1× input.
 pub(super) fn parse(json: &str) -> HashMap<String, Pricing> {
     let mut out = HashMap::new();
     let Ok(Value::Object(models)) = serde_json::from_str::<Value>(json) else {
@@ -95,8 +76,6 @@ mod tests {
 
     #[test]
     fn embedded_snapshot_decompresses() {
-        // A fresh clone may have no generated snapshot yet, in which case
-        // build.rs embeds `{}`. The assertion here guards the gzip boundary.
         let table = load();
         assert!(table.values().all(|price| {
             price.input.is_finite()

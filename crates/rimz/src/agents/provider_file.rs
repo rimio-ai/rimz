@@ -1,25 +1,15 @@
-//! Atomic provider-file writes and removals that preserve shared settings links.
-
 use std::path::{Path, PathBuf};
 
 use crate::disk::atomic;
 
-/// Atomically replace the resolved target of `path` at `mode` with fsync, for
-/// user or provider settings.
 pub(super) fn write_bytes_mode(path: &Path, bytes: &[u8], mode: u32) -> atomic::Result<()> {
     atomic::write_bytes_atomically_mode(&resolve_write_path(path)?, bytes, mode)
 }
 
-/// Atomically replace the resolved target of `path` with fsync, for user or
-/// provider settings. Preserves the permission bits of an existing target file;
-/// a newly created file uses the process umask.
 pub(super) fn write_bytes(path: &Path, bytes: &[u8]) -> atomic::Result<()> {
     write_bytes_with_create_mode(path, bytes, None)
 }
 
-/// Atomically replace the resolved target of `path` with fsync, for user or
-/// provider settings. Preserves the permission bits of an existing target file;
-/// a newly created file uses `create_mode` when given, else the process umask.
 pub(super) fn write_bytes_with_create_mode(
     path: &Path,
     bytes: &[u8],
@@ -32,15 +22,10 @@ pub(super) fn write_bytes_with_create_mode(
     }
 }
 
-/// Atomically replace the resolved target of `path` without fsync, for
-/// re-renderable provider artifacts outside the durable-record table and for
-/// bulk upkeep.
 pub(super) fn write_cache_bytes(path: &Path, bytes: &[u8]) -> atomic::Result<()> {
     atomic::write_cache_bytes_atomically(&resolve_write_path(path)?, bytes)
 }
 
-/// Remove the resolved target of `path`, leaving every symlink in the chain
-/// intact. A missing target succeeds as a no-op.
 pub(super) fn remove_file(path: &Path) -> atomic::Result<()> {
     let target = resolve_write_path(path)?;
     match std::fs::remove_file(&target) {
@@ -53,10 +38,6 @@ pub(super) fn remove_file(path: &Path) -> atomic::Result<()> {
     }
 }
 
-/// Ensure `path` exists as a regular file, creating an empty `0600` file
-/// (and its parent directories) only when absent. Leaves an existing regular
-/// file untouched (never overwriting one created concurrently) and refuses any
-/// non-regular entry (symlink, directory, etc.).
 pub(crate) fn create_empty_if_absent(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
@@ -275,19 +256,16 @@ mod tests {
         assert_eq!(fs::read_link(&first).unwrap(), Path::new("second"));
         assert_eq!(fs::read_link(&second).unwrap(), Path::new("target"));
 
-        // Removing again through the now-dangling chain is a no-op and preserves both links.
         remove_file(&first).unwrap();
         assert_eq!(fs::read_link(&first).unwrap(), Path::new("second"));
         assert_eq!(fs::read_link(&second).unwrap(), Path::new("target"));
 
-        // Ordinary files and absent paths still work directly.
         let plain = dir.path().join("plain");
         fs::write(&plain, b"plain").unwrap();
         remove_file(&plain).unwrap();
         assert!(!plain.exists());
         remove_file(&plain).unwrap();
 
-        // A symlink cycle errors without unlinking either link.
         let cycle_a = dir.path().join("cycle-a");
         let cycle_b = dir.path().join("cycle-b");
         symlink("cycle-b", &cycle_a).unwrap();
@@ -311,7 +289,6 @@ mod tests {
         assert_eq!(meta.len(), 0);
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
 
-        // Existing regular file keeps its bytes and mode (never overwritten).
         fs::write(&nested, b"keep-me").unwrap();
         fs::set_permissions(&nested, fs::Permissions::from_mode(0o640)).unwrap();
         create_empty_if_absent(&nested).unwrap();
@@ -321,19 +298,16 @@ mod tests {
             0o640
         );
 
-        // Symlink to an existing regular file is refused.
         let sym_existing = dir.path().join("sym-existing");
         symlink(&nested, &sym_existing).unwrap();
         let err = create_empty_if_absent(&sym_existing).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err}");
 
-        // Dangling symlink is refused.
         let sym_dangling = dir.path().join("sym-dangling");
         symlink(dir.path().join("does-not-exist"), &sym_dangling).unwrap();
         let err = create_empty_if_absent(&sym_dangling).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err}");
 
-        // Directory is refused.
         let as_dir = dir.path().join("as-dir");
         fs::create_dir(&as_dir).unwrap();
         let err = create_empty_if_absent(&as_dir).unwrap_err();

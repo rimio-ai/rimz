@@ -1,10 +1,3 @@
-//! Typed registry of adapter sample scenario slugs and capture recipes.
-//!
-//! Single home for valid scenario slugs, what the operator does in the provider to capture each
-//! scenario, and the native events a capture is expected to record. Which catalog elements each
-//! scenario checks lives solely on [`crate::agents::support_catalog::OBSERVATION_ELEMENTS`].
-
-/// Capture recipe for one named adapter sample scenario.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ScenarioSpec {
     pub slug: &'static str,
@@ -12,10 +5,7 @@ pub(crate) struct ScenarioSpec {
     pub expected_native_events: &'static str,
 }
 
-/// Every valid sample scenario slug, in canonical order (core Usable scenarios first, then area
-/// scenarios in catalog order).
 pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
-    // Core Usable scenarios (existing corpus slugs)
     ScenarioSpec {
         slug: "turn_starts",
         provider_action: "Send one user prompt that opens a turn and capture before the reply finishes.",
@@ -41,7 +31,6 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
         provider_action: "Run two turns in one session so the first creates prompt cache and the second hits it, capturing mid-turn context/cost telemetry while running and the saved session transcript at turn end.",
         expected_native_events: "Turn openers, statusline context_window/cost pushes or local session/rollout token_count and timed response records carrying window size, input/output/cache split, session totals, elapsed durations, live cost, and model pricing rows.",
     },
-    // State scenarios
     ScenarioSpec {
         slug: "session_startup",
         provider_action: "Start a fresh interactive session and wait before typing the first prompt.",
@@ -182,13 +171,11 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
         provider_action: "Return a retryable overload error (e.g. HTTP 503 with Retry-After) for the first model request so the provider schedules a retry, then succeed on the retried request.",
         expected_native_events: "Turn opener followed by a provider retry schedule event (e.g. OpenCode session_retry carrying retry_attempt and retry_wait_ms) surfacing AgentCard::request_retry and CardDescription::Retrying while running without a turn error, then retry clear and clean turn completion settling to status=success.",
     },
-    // LiveFigures scenarios
     ScenarioSpec {
         slug: "default_window_fill",
         provider_action: "Start a turn on an adapter that declares default_context_window and capture token occupancy before the provider emits any context window size.",
         expected_native_events: "Turn opener plus a token-usage reading (lifecycle usage, statusline, or transcript row) carrying nonzero token counts with context_window_size omitted so AgentSpec::default_context_window supplies the denominator.",
     },
-    // History scenarios
     ScenarioSpec {
         slug: "outside_rimz_spend",
         provider_action: "Run a standalone turn directly in the provider CLI outside RimZ (no RimZ hooks, statusline, mod, or session registration) in a working directory other than the sample workspace and capture the saved native session transcript or store file.",
@@ -199,7 +186,6 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
         provider_action: "Run one turn inside the target workspace/worktree and a second turn in a different workspace directory under the same provider home, capturing both native transcripts.",
         expected_native_events: "Two native session transcripts under the same provider home carrying distinct cwd/project origin metadata (in-scope vs out-of-scope) for WorkspaceSpendingCache attribution.",
     },
-    // Account scenarios
     ScenarioSpec {
         slug: "account_status",
         provider_action: "Run a session on an active subscription login and record the provider's local auth/credentials files, CLI auth status or account-usage probe responses, and statusline telemetry.",
@@ -245,7 +231,6 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
         provider_action: "Record credentials and unexpired rate-limit telemetry under one account identity, then replace the credentials with a second account identity under the same login home, checkpointing before any fresh usage probe succeeds and confirming any late stale old-key reading after a new probe stays excluded.",
         expected_native_events: "Earlier checkpoint from first identity's `file` credentials and `probe_response` (or `statusline`) carrying unexpired RateLimitWindow readings, followed by replacement `file` credentials and auth `probe_response` for a distinct `account_key` at a checkpoint with no fresh usage probe where at least one earlier window's `(duration_mins, scope)` slot is empty, and no distinct-key later checkpoint carrying any unexpired reading from an earlier identity.",
     },
-    // Asks scenarios
     ScenarioSpec {
         slug: "ask_answered",
         provider_action: "Trigger a native blocking question (or permission prompt), hold at waiting, then answer it in the provider pane and let the turn resume.",
@@ -326,7 +311,6 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
         provider_action: "Trigger a native question wait whose hook or notification omits structured question text and options (such as a bare elicitation dialog or detail-free question signal).",
         expected_native_events: "Turn opener followed by a question AwaitingInput signal with no structured ask_detail (e.g. Grok Notification elicitation_dialog, bare PreToolUse question without tool_input.questions) moving AgentCard::status to Waiting with ask_detail=None, checkpointed while waiting asserting status=waiting, open_ask=present (kind=question), and ask_detail_present=false.",
     },
-    // Subagents scenarios
     ScenarioSpec {
         slug: "native_subagent",
         provider_action: "Spawn one typed native subagent (with a task description, model, and effort) that executes at least one tool call distinct from any parent tool and finishes cleanly, capturing parent/child hooks, mod reports if emitted, and both transcripts.",
