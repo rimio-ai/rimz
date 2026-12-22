@@ -226,8 +226,6 @@ fn stop_on_resting_plan_becomes_plan_approval_with_detail() {
         concat!(
             r##"{"timestamp":"2026-07-13T10:00:01Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-plan","item":{"type":"Plan","text":"# Ship\n\nImplement it."}}}"##,
             "\n",
-            r#"{"timestamp":"2026-07-13T10:00:03Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-plan","last_agent_message":"Codex says:"}}"#,
-            "\n",
         ),
     )
     .unwrap();
@@ -1550,16 +1548,7 @@ fn stop_plan_proposal_emits_full_plan_body_and_bounded_signal_excerpt() {
             "item": { "type": "Plan", "text": full_plan }
         }
     });
-    let done = serde_json::json!({
-        "timestamp": "2026-07-13T10:00:03Z",
-        "type": "event_msg",
-        "payload": {
-            "type": "task_complete",
-            "turn_id": "turn-plan",
-            "last_agent_message": "Codex says:"
-        }
-    });
-    std::fs::write(&path, format!("{record}\n{done}\n")).unwrap();
+    std::fs::write(&path, format!("{record}\n")).unwrap();
     let payload = json!({
         "session_id": "sess-plan",
         "turn_id": "turn-plan",
@@ -1647,4 +1636,146 @@ fn subagent_stop_maps_child_rollout_terminal_outcomes() {
         );
         assert_eq!(stop.subagent_outcome, expected_outcome, "{name}");
     }
+}
+
+#[test]
+fn codex_0_177_1_stop_reads_same_turn_plan_before_task_complete_and_ignores_earlier_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        (
+            "upstream_order_before_task_complete",
+            "turn-plan",
+            concat!(
+                r#"{"timestamp":"2026-12-11T12:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-plan","model_context_window":475000}}"#,
+                "\n",
+                r#"{"timestamp":"2026-12-11T12:00:00Z","type":"turn_context","payload":{"turn_id":"turn-plan","model":"gpt-6.2-sol","collaboration_mode":{"mode":"plan"}}}"#,
+                "\n",
+                r#"{"timestamp":"2026-12-11T12:00:01Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-plan","item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"Plan the rollout."}]}}}"#,
+                "\n",
+                r##"{"timestamp":"2026-12-11T12:00:02Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-plan","item":{"type":"Plan","id":"turn-plan-plan","text":"# Plan\n\n1. Update reader.\n2. Verify replay."}}}"##,
+                "\n",
+                r#"{"timestamp":"2026-12-11T12:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"<proposed_plan>\n# Plan\n\n1. Update reader.\n2. Verify replay.\n</proposed_plan>"}]}}"#,
+                "\n",
+                r#"{"timestamp":"2026-12-11T12:00:03Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":120,"cached_input_tokens":20,"output_tokens":40,"total_tokens":160},"total_token_usage":{"input_tokens":120,"cached_input_tokens":20,"output_tokens":40,"total_tokens":160},"model_context_window":475000}}}"#,
+                "\n",
+            ),
+            (
+                true,
+                Some("# Plan\n\n1. Update reader.\n2. Verify replay."),
+                Some("# Plan 1. Update reader. 2. Verify replay."),
+            ),
+        ),
+        (
+            "raced_task_complete_already_on_disk",
+            "turn-plan",
+            concat!(
+                r##"{"timestamp":"2026-12-11T12:00:02Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-plan","item":{"type":"Plan","id":"turn-plan-plan","text":"# Ship\n\nImplement it."}}}"##,
+                "\n",
+                r#"{"timestamp":"2026-12-11T12:00:03Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-plan","last_agent_message":"Ready to implement."}}"#,
+                "\n",
+            ),
+            (
+                true,
+                Some("# Ship\n\nImplement it."),
+                Some("# Ship Implement it."),
+            ),
+        ),
+        (
+            "earlier_turn_plan_ignored_on_later_turn_stop",
+            "turn-2",
+            concat!(
+                r##"{"timestamp":"2026-12-11T12:00:02Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-1","item":{"type":"Plan","id":"turn-1-plan","text":"# Old Plan\n\nDo not raise."}}}"##,
+                "\n",
+                r#"{"timestamp":"2026-12-11T12:00:03Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1","last_agent_message":"Old plan."}}"#,
+                "\n",
+                r#"{"timestamp":"2026-12-11T12:00:10Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-2","model_context_window":475000}}"#,
+                "\n",
+                r#"{"timestamp":"2026-12-11T12:00:11Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-2","item":{"type":"UserMessage","id":"u2","content":[{"type":"text","text":"Now run tests."}]}}}"#,
+                "\n",
+                r#"{"timestamp":"2026-12-11T12:00:12Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-2","item":{"type":"AgentMessage","id":"a2","content":[{"type":"Text","text":"All tests passed."}]}}}"#,
+                "\n",
+            ),
+            (false, None, None),
+        ),
+        (
+            "earlier_turn_plan_at_tail_ignored_when_stop_names_new_turn",
+            "turn-2",
+            concat!(
+                r##"{"timestamp":"2026-12-11T12:00:02Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-1","item":{"type":"Plan","id":"turn-1-plan","text":"# Old Plan\n\nStill at tail."}}}"##,
+                "\n",
+                r#"{"timestamp":"2026-12-11T12:00:03Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1","last_agent_message":"Old plan."}}"#,
+                "\n",
+            ),
+            (false, None, None),
+        ),
+        (
+            "plan_followed_by_mid_turn_steer_ignored",
+            "turn-plan",
+            concat!(
+                r##"{"timestamp":"2026-12-11T12:00:02Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-plan","item":{"type":"Plan","id":"turn-plan-plan","text":"# Superseded Plan"}}}"##,
+                "\n",
+                r#"{"timestamp":"2026-12-11T12:00:03Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-plan","item":{"type":"UserMessage","id":"u2","content":[{"type":"text","text":"Skip the plan and answer directly."}]}}}"#,
+                "\n",
+                r#"{"timestamp":"2026-12-11T12:00:04Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-plan","item":{"type":"AgentMessage","id":"a2","content":[{"type":"Text","text":"Direct answer."}]}}}"#,
+                "\n",
+            ),
+            (false, None, None),
+        ),
+        (
+            "plan_followed_by_turn_aborted_ignored",
+            "turn-plan",
+            concat!(
+                r##"{"timestamp":"2026-12-11T12:00:02Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-plan","item":{"type":"Plan","id":"turn-plan-plan","text":"# Dead Plan"}}}"##,
+                "\n",
+                r#"{"timestamp":"2026-12-11T12:00:03Z","type":"event_msg","payload":{"type":"turn_aborted","turn_id":"turn-plan","reason":"interrupted"}}"#,
+                "\n",
+            ),
+            (false, None, None),
+        ),
+        (
+            "plan_followed_by_errored_task_complete_ignored",
+            "turn-plan",
+            concat!(
+                r##"{"timestamp":"2026-12-11T12:00:02Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-plan","item":{"type":"Plan","id":"turn-plan-plan","text":"# Dead Plan"}}}"##,
+                "\n",
+                r#"{"timestamp":"2026-12-11T12:00:03Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-plan","last_agent_message":null,"error":{"message":"You've hit your usage limit.","codex_error_info":"usage_limit_exceeded"}}}"#,
+                "\n",
+            ),
+            (false, None, None),
+        ),
+    ];
+
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for (name, turn_id, body, want) in cases {
+        let path = dir.path().join(format!("rollout-{name}.jsonl"));
+        std::fs::write(&path, body).unwrap();
+        let mut output = hook_output(
+            &CodexAdapter,
+            "Stop",
+            &json!({
+                "session_id": format!("sess-{name}"),
+                "turn_id": turn_id,
+                "transcript_path": path,
+                "last_assistant_message": "Codex says:"
+            }),
+        );
+        let plan_body = output.plan_body().map(str::to_owned);
+        let (is_plan_ask, plan_excerpt) = match output.take_lifecycle().unwrap().signal {
+            LifecycleSignal::AwaitingInput {
+                kind: AskKind::PlanApproval,
+                plan_excerpt,
+                ..
+            } => (true, plan_excerpt),
+            _ => (false, None),
+        };
+        actual.push((name, is_plan_ask, plan_body, plan_excerpt));
+        expected.push((
+            name,
+            want.0,
+            want.1.map(str::to_owned),
+            want.2.map(str::to_owned),
+        ));
+    }
+    assert_eq!(actual, expected);
 }

@@ -481,8 +481,6 @@ fn write_codex_plan_rollout(env: &Env) -> std::path::PathBuf {
         concat!(
             r##"{"timestamp":"2026-07-13T10:00:01Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-plan","item":{"type":"Plan","text":"# Plan\n\nShip safely."}}}"##,
             "\n",
-            r#"{"timestamp":"2026-07-13T10:00:03Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-plan","last_agent_message":"Codex says:"}}"#,
-            "\n",
         ),
     )
     .expect("write Codex plan rollout");

@@ -738,19 +738,18 @@ fn completed_turn_fallback(task: &CodexTaskComplete<'_>, at: Timestamp) -> Resti
 
 fn plan_proposal_from_record(
     record: &RolloutRecord<'_>,
-    completed_turn_id: &str,
-    at: Timestamp,
+    turn_id: &str,
+    completed_at: Option<Timestamp>,
 ) -> Option<PlanProposal> {
     let RolloutKind::ItemCompleted(item) = &record.kind else {
         return None;
     };
-    if item.turn_id.as_deref() != Some(completed_turn_id) {
+    if item.turn_id.as_deref() != Some(turn_id) {
         return None;
     }
-    item.plan_text
-        .as_deref()
-        .and_then(non_empty_text)
-        .map(|text| PlanProposal { text, at })
+    let text = item.plan_text.as_deref().and_then(non_empty_text)?;
+    let at = completed_at.or_else(|| record.event_timestamp())?;
+    Some(PlanProposal { text, at })
 }
 
 fn terminal_outcome_from_record(record: &RolloutRecord<'_>) -> Option<Option<RestingTurnOutcome>> {
@@ -1006,9 +1005,10 @@ impl LastUsage {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum TranscriptScanNeed {
+pub(super) enum TranscriptScanNeed<'a> {
     UsageOnly,
     UsageAndOutcome,
+    StoppedTurn(&'a str),
 }
 
 #[derive(Default)]
@@ -1017,7 +1017,7 @@ enum OutcomeScan {
     Searching,
     SeekingPlan {
         turn_id: String,
-        at: Timestamp,
+        at: Option<Timestamp>,
         fallback: Option<RestingTurnOutcome>,
     },
     Resolved(Option<RestingTurnOutcome>),
@@ -1055,7 +1055,7 @@ impl TranscriptScan {
             && self.latest_window.is_some()
     }
 
-    fn complete(&self, need: TranscriptScanNeed) -> bool {
+    fn complete(&self, need: TranscriptScanNeed<'_>) -> bool {
         self.usage_complete()
             && (need == TranscriptScanNeed::UsageOnly
                 || matches!(self.outcome, OutcomeScan::Resolved(_))
@@ -1109,8 +1109,15 @@ impl TranscriptScan {
     }
 }
 
-pub(super) fn scan_transcript_tail(text: &str, need: TranscriptScanNeed) -> TranscriptScan {
+pub(super) fn scan_transcript_tail(text: &str, need: TranscriptScanNeed<'_>) -> TranscriptScan {
     let mut scan = TranscriptScan::default();
+    if let TranscriptScanNeed::StoppedTurn(turn_id) = need {
+        scan.outcome = OutcomeScan::SeekingPlan {
+            turn_id: turn_id.to_owned(),
+            at: None,
+            fallback: None,
+        };
+    }
     for line in text.lines().rev() {
         let line = line.trim();
         if line.is_empty() {
@@ -1139,7 +1146,7 @@ pub(super) fn scan_transcript_tail(text: &str, need: TranscriptScanNeed) -> Tran
 fn scan_transcript_record(
     record: &RolloutRecord<'_>,
     scan: &mut TranscriptScan,
-    need: TranscriptScanNeed,
+    need: TranscriptScanNeed<'_>,
 ) {
     match &record.kind {
         RolloutKind::TurnContext(context) => {
@@ -1203,7 +1210,7 @@ fn scan_transcript_record(
         };
         scan.latest_window = window.filter(|window| *window > 0);
     }
-    if need == TranscriptScanNeed::UsageAndOutcome {
+    if need != TranscriptScanNeed::UsageOnly {
         scan_outcome_record(record, &mut scan.outcome);
         scan_raw_error_record(record, &mut scan.raw_error);
     }
@@ -1246,7 +1253,7 @@ fn scan_outcome_record(record: &RolloutRecord<'_>, state: &mut OutcomeScan) {
             };
             *state = OutcomeScan::SeekingPlan {
                 turn_id,
-                at,
+                at: Some(at),
                 fallback: outcome,
             };
         }
@@ -1255,7 +1262,16 @@ fn scan_outcome_record(record: &RolloutRecord<'_>, state: &mut OutcomeScan) {
             at,
             fallback,
         } => {
-            if matches!(record.kind, RolloutKind::TaskComplete(_)) {
+            let left_plan = match &record.kind {
+                RolloutKind::TaskComplete(task) => {
+                    task.error_field_present || task.turn_id.as_deref() != Some(&**turn_id)
+                }
+                RolloutKind::TaskStarted { .. }
+                | RolloutKind::TurnAborted
+                | RolloutKind::UserMessage => true,
+                _ => false,
+            };
+            if left_plan {
                 *state = OutcomeScan::Resolved(fallback.take());
                 return;
             }

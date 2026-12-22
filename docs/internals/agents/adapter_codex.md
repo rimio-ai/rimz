@@ -34,7 +34,7 @@ Every hook runs `RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex`, and 
 | `UserPromptSubmit` | none | `TurnStarted`; a root prompt's reply can carry the [Environment block](../harness/fleet.md#environment-at-prompt-submit) as `hookSpecificOutput.additionalContext` beside `hookEventName` |
 | `SubagentStart` | `.*` | `SubagentStarted` |
 | `SubagentStop` | `.*` | `SubagentStopped { errored }` |
-| `Stop` | none | `AwaitingInput { PlanApproval }` when the rollout rests on a plan, otherwise `TurnEnded { errored, parked_on_background: false, turn_id }` |
+| `Stop` | none | `AwaitingInput { PlanApproval }` when the turn's rollout holds a completed `Plan` item, otherwise `TurnEnded { errored, parked_on_background: false, turn_id }` |
 | `Interrupt` | none | `TurnInterrupted { turn_id }` |
 | `PermissionRequest` | `.*` | `AwaitingInput { Permission }` |
 | `PreToolUse`, tool `request_user_input` | `.*` | `AwaitingInput { Question }` |
@@ -58,7 +58,7 @@ The hooks are a progress signal, not an enforcement boundary. Upstream routes sh
 
 ### Turn endings
 
-On `Stop` and `SubagentStop`, `decode_hook` scans the rollout tail once with [`scan_transcript_tail`](../../../crates/rimz/src/agents/adapters/codex/transcript.rs). An explicit rollout error record, or an error flag in the stop payload, marks the signal errored, so a provider-killed turn never ends as success. The same scan decides whether `Stop` rests on a plan ([plan-approval marker](#plan-approval-marker)), and maps `SubagentStop`'s `subagent_outcome` (`Failed` when errored, `Cancelled` on `turn_aborted`, `Succeeded` on a clean `task_complete` with a final message, and `None` when absent or messageless).
+On `Stop` and `SubagentStop`, `decode_hook` scans the rollout tail once with [`scan_transcript_tail`](../../../crates/rimz/src/agents/adapters/codex/transcript.rs). An explicit rollout error record, or an error flag in the stop payload, marks the signal errored, so a provider-killed turn never ends as success. The same scan decides whether `Stop`'s turn produced a plan ([plan-approval marker](#plan-approval-marker)), and maps `SubagentStop`'s `subagent_outcome` (`Failed` when errored, `Cancelled` on `turn_aborted`, `Succeeded` on a clean `task_complete` with a final message, and `None` when absent or messageless).
 
 `Stop` forwards Codex's `turn_id`, as `Interrupt`, `PreToolUse`, and `PostToolUse` do. The rollup records the closed turn id on a turn end or interruption and ignores a trailing tool from that turn, so a late `PostToolUse` cannot reopen the rested root. A tool with a different or absent id still reconciles an idle or successful row to running; `UserPromptSubmit` remains id-less. `Interrupt` fires only for a root turn. A Codex version without that hook ignores the installed key, and the rollout's [interruption marker](#turn-interruption-marker) settles its turns.
 
@@ -71,7 +71,7 @@ Codex takes text into a running turn with Enter and queues it behind the turn wi
 | Permission | `PermissionRequest` | the agent's next activity, a newer turn-ending error, or the asking Code Mode cell finishing for a recorded Auto or Auto-approve row ([waiting and asks](./model.md#waiting-and-asks)) | unsupported (`AskRoute::Pane`); refused with exit 3 and a pane focus command (`AskCommands::pane_refusal`: "can only be answered in its pane: rimz agents focus ...") |
 | Question | `PreToolUse` for `request_user_input`, with question ids, headings, labels, and descriptions parsed into options | `PostToolUse` for the same tool, carrying the id-keyed answers | one option per question: Down to the option, then Enter, which advances to the next question and submits after the last |
 | Async question | an accepted `PostToolUse` for `request_user_input_async`; one ask per title, with optional string options | a `UserPromptSubmit` reply envelope that names the question; an ordinary prompt or a turn close clears all | refused with a pane pointer; answer in Codex's question editor with Shift+Left |
-| Plan approval | `Stop` resting on a rollout plan | `UserPromptSubmit`, which records the submitted prompt (capped at 1000 characters) as the answer | the single option `implement`: Enter on the default "Yes, implement this plan" row, which also switches Codex from Plan mode to Default mode |
+| Plan approval | `Stop` whose turn holds a rollout `Plan` item | `UserPromptSubmit`, which records the submitted prompt (capped at 1000 characters) as the answer | the single option `implement`: Enter on the default "Yes, implement this plan" row, which also switches Codex from Plan mode to Default mode |
 
 [`ask.rs`](../../../crates/rimz/src/agents/adapters/codex/ask.rs) drives blocking questions verified against Codex 0.144.3 and decodes async questions observed on 0.158.0. Multi-select questions, blocking free-text and "other" options, plan refinement text, and alternate plan actions stay in the pane. `update_plan` is a todo tracker and opens no ask. Leaving Plan mode with Shift+Tab without submitting a prompt leaves the plan ask open until the next hook.
 
@@ -379,9 +379,9 @@ The stat gate skips an unchanged rollout, so a marker lands only after the rollo
 
 #### Plan-approval marker
 
-Codex Plan mode ends a planning turn with an `item_completed` record whose item is a non-empty `Plan`, followed by a clean `task_complete` for the same `turn_id`. The plan body is not in `last_agent_message`. On `Stop`, that shape replaces `TurnEnded` with `AwaitingInput { PlanApproval }`, so the ask feed records the plan and a supervised `-p` run waits instead of completing with an empty result.
+Codex Plan mode emits an `item_completed` record whose item is a non-empty `Plan` for the active `turn_id`, fires `Stop` with the same `turn_id`, and writes `task_complete` after `Stop` finishes. The plan body is not in `last_assistant_message` or `last_agent_message`. On `Stop`, `scan_transcript_tail` searches back for that turn's `Plan` item without waiting for `task_complete`, and a match replaces `TurnEnded` with `AwaitingInput { PlanApproval }`, so the ask feed records the plan and a supervised `-p` run waits instead of completing with an empty result. The search ends at the turn's `task_started`, at a user message (a steer after the plan clears Codex's own prompt), at another turn's `task_complete`, or at an abort or errored `task_complete` (rows that land after `Stop` when `Stop` is read late).
 
-When `Stop` was missed, the local refresh stamps `settle` as `PlanProposed`. A `running` row then displays `waiting`, which keeps message delivery away from the plan prompt. The marker creates no durable ask.
+When `Stop` was missed, the local refresh stamps `settle` as `PlanProposed` once a clean `task_complete` lands for the same `turn_id`. A `running` row then displays `waiting`, which keeps message delivery away from the plan prompt. The marker creates no durable ask.
 
 #### Turn-death marker
 
