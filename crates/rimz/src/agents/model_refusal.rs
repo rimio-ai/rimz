@@ -28,34 +28,34 @@ use crate::ids::LoginKey;
 /// refusal; a read past it may postdate a reset that explains the marker. A read inside it whose
 /// window renewed after the marker postdates such a reset too, and confirms nothing
 /// ([`ProviderCapacity::confirms_refusal`]).
-pub(crate) const CONFIRM_WINDOW: jiff::SignedDuration = jiff::SignedDuration::from_mins(10);
+pub(super) const CONFIRM_WINDOW: jiff::SignedDuration = jiff::SignedDuration::from_mins(10);
 
 /// One model's refusal on one login.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ModelRefusal {
+pub(crate) struct ModelRefusal {
     /// The newest limit marker the refusal was recorded or raised from.
-    pub refused_at: Timestamp,
+    pub(crate) refused_at: Timestamp,
     /// The start of the newest clean turn on this model and login after a refusal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub succeeded_at: Option<Timestamp>,
+    pub(crate) succeeded_at: Option<Timestamp>,
     /// The provider's own sentence, from the marker that last raised `refused_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
+    pub(crate) label: Option<String>,
 }
 
 impl ModelRefusal {
     /// Whether no clean turn has started since the newest refusal.
-    pub fn stands(&self) -> bool {
+    pub(crate) fn stands(&self) -> bool {
         self.succeeded_at
             .is_none_or(|succeeded| self.refused_at >= succeeded)
     }
 }
 
-/// Every recorded refusal, by login and then by [`model_key`].
+/// Every recorded refusal, by login and then by `model_key`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ModelRefusals {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) logins: BTreeMap<LoginKey, BTreeMap<String, ModelRefusal>>,
+    pub(super) logins: BTreeMap<LoginKey, BTreeMap<String, ModelRefusal>>,
 }
 
 impl ModelRefusals {
@@ -126,7 +126,7 @@ impl ModelRefusals {
     /// stored one writes nothing. Matches an existing record sharing the same
     /// parsed matching key so two spellings (`claude 4.8 opus`, `opus 4.8`)
     /// stay one record.
-    pub(crate) fn raise_refused(
+    pub(super) fn raise_refused(
         &mut self,
         login: &LoginKey,
         model_key: &str,
@@ -172,7 +172,7 @@ impl ModelRefusals {
     /// its family's version-less key (a record a bare alias raised), to
     /// `started`, a clean turn's start after the refusal. Returns whether
     /// anything changed.
-    pub(crate) fn raise_succeeded(
+    pub(super) fn raise_succeeded(
         &mut self,
         login: &LoginKey,
         model_key: &str,
@@ -228,7 +228,7 @@ pub(super) fn parsed_model_key(model: &str) -> Option<super::model_display::Mode
 /// id, then the lowercased `series version family` (or family/verbatim name
 /// when unseriesed) from [`super::model_display::ParsedModel::refusal_key`],
 /// which re-parses to the same matching key.
-pub fn model_key(model: &str) -> String {
+pub(super) fn model_key(model: &str) -> String {
     super::model_display::ParsedModel::parse(super::account::launch_model_id(model.trim()))
         .refusal_key()
 }
@@ -238,7 +238,7 @@ impl AgentState {
     /// when it is a limit, or, on a row at rest (raw idle, success or sleeping), a limit marker
     /// at or after the row's last ping open and after its last activity, as a refused keep-warm
     /// ping leaves it.
-    pub(crate) fn newest_limit_marker(&self, now: Timestamp) -> Option<&AgentTurnError> {
+    pub(super) fn newest_limit_marker(&self, now: Timestamp) -> Option<&AgentTurnError> {
         if let Some((class, marker)) = self.displayed_turn_error(now) {
             return class.is_limit().then_some(marker);
         }
