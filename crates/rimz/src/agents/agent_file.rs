@@ -1,58 +1,34 @@
-//! Provider agent files: a fresh launch's composed system prompt, launch reminder, tools, and
-//! MCP servers written into a file the provider selects by name. The adapter renders the file
-//! ([`LaunchCapability::agent_file`](super::capabilities::LaunchCapability::agent_file)); this
-//! module publishes it and prunes the old ones beside it.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// A file older than this is pruned when a launch publishes beside it. A startup retry
-/// replays argv without publishing, and a provider can reread the file after `/clear`.
 const PRUNE_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// Prefix bytes passed to [`SiblingMigrator::skip_prefix`] before reading the full sibling.
 const MIGRATE_PREFIX_LEN: usize = 512;
 
-/// What an adapter renders an agent file from.
 pub struct AgentFileInput<'a> {
     pub profile: Option<&'a str>,
     pub prompt: &'a str,
     pub reminder: &'a str,
-    /// The definition's tools as canonical base names; `None` when it lists none.
     pub tools: Option<&'a [String]>,
     pub native_subagents: bool,
-    /// Whether the provider keeps its own question tool: false on a launched subagent or a
-    /// team seat beside the leader, true on every other launch.
     pub native_ask: bool,
-    /// The launch env, where the launched provider resolves its home.
     pub env: &'a BTreeMap<String, String>,
-    /// RimZ's MCP server when the launch hands it over, and the `mcps` list over the user's
-    /// own servers, which a provider whose agent file names its servers applies there.
     pub mcp: super::capabilities::McpLaunch<'a>,
 }
 
-/// In-place transform applied to a surviving `rimz-*.md` regular file beside a published
-/// agent file.
 #[derive(Clone, Copy)]
 pub(super) struct SiblingMigrator {
-    /// Fast check over the first [`MIGRATE_PREFIX_LEN`] bytes; returns `true` when the file
-    /// needs no migration without reading its remainder.
     pub skip_prefix: fn(&[u8]) -> bool,
-    /// Full-file transform; returns `Some(rewritten)` only when the file changes.
     pub rewrite: fn(&[u8]) -> Option<Vec<u8>>,
 }
 
-/// A planned agent file: where it goes, the name the provider selects it by, and its bytes.
 #[derive(Clone)]
 pub struct AgentFile {
     pub path: PathBuf,
     pub name: String,
     pub bytes: Vec<u8>,
-    /// Each mark of the launch's `mcps` list the file cannot apply.
     pub unapplied: Vec<super::capabilities::UnappliedMark>,
-    /// Optional transform applied to surviving `rimz-*.md` regular files beside `path` during
-    /// [`Self::publish`].
     pub(super) migrate_sibling: Option<SiblingMigrator>,
 }
 
@@ -75,8 +51,6 @@ impl AgentFile {
     }
 }
 
-/// Directory-only upkeep (prune stale `rimz-*.md` files and migrate surviving siblings) for a
-/// launch or hook install that publishes no new [`AgentFile`].
 pub struct AgentFileMaintenance {
     pub(super) dir: PathBuf,
     pub(super) migrate_sibling: Option<SiblingMigrator>,
@@ -88,7 +62,6 @@ impl AgentFileMaintenance {
     }
 }
 
-/// Why the provider could not read a planned agent file, and the command that fixes it.
 #[derive(Debug, thiserror::Error)]
 #[error("{reason}; run `{fix}`")]
 pub struct AgentFileRefusal {
@@ -315,7 +288,6 @@ mod tests {
             .modified()
             .unwrap();
 
-        // Keep the current published file unmigrated to prove `&file.path` is skipped.
         let file = AgentFile {
             path: plugin.join("agents/rimz-current-111111111111.md"),
             name: "rimz-current-111111111111".to_owned(),
