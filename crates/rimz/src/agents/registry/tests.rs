@@ -456,7 +456,7 @@ fn compact_command_carries_the_brief_for_the_agent_seat() {
 }
 
 #[test]
-fn registry_resolves_kinds_and_sub_providers_without_collisions() {
+fn registry_resolves_kinds_without_collisions() {
     // Every kind round-trips through resolution, an unknown kind errors, and
     // no two adapters claim the same kind.
     for adapter in BUILTINS {
