@@ -268,16 +268,26 @@ fn host_apply_in(
     checkout: &Path,
     chain: Option<&SkillChain>,
 ) -> Result<HostSkillPlan, LaunchSettingsErr> {
+    let provider = tempfile::tempdir().unwrap();
+    host_apply_with(kind, listed, provider.path(), checkout, chain)
+}
+
+fn host_apply_with(
+    kind: &str,
+    listed: &[&str],
+    provider: &Path,
+    checkout: &Path,
+    chain: Option<&SkillChain>,
+) -> Result<HostSkillPlan, LaunchSettingsErr> {
     let adapter = crate::agents::find_definition(kind).unwrap();
     let listed: Vec<SkillName> = listed.iter().map(|name| name.parse().unwrap()).collect();
-    let provider = tempfile::tempdir().unwrap();
     let artifacts = tempfile::tempdir().unwrap();
     adapter
         .spec()
         .host_skills
         .apply(
             (Some(&listed), &[], None),
-            Some(provider.path()),
+            Some(provider),
             Some(&ProjectTier::new(checkout.to_owned(), adapter)),
             chain,
             (artifacts.path(), artifacts.path()),
@@ -573,4 +583,40 @@ fn launch_callable_ignores_unlisted_capabilities_in_grant() {
     assert!(launch_callable(None, &[], Some(&grant), "rimz-lsp"));
     assert!(!launch_callable(None, &[], Some(&grant), "rimz-blackboard"));
     assert!(!launch_callable(None, &[], Some(&grant), "rimz-submit"));
+}
+
+#[test]
+fn host_unknown_skill_searched_roots_follow_inventory_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let provider = temp.path().join("provider");
+    let home = temp.path().join("rimz");
+    std::fs::create_dir_all(&provider).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let chain = SkillChain::from_home(&home);
+    let checkout = project_checkout(&[]);
+    for (kind, native) in [("claude", ".claude/skills"), ("codex", ".agents/skills")] {
+        let Err(LaunchSettingsErr::Skills(SkillErr::UnknownSkill { name, roots })) =
+            host_apply_with(kind, &["absent"], &provider, checkout.path(), Some(&chain))
+        else {
+            panic!("an absent name is unknown to {kind}");
+        };
+        assert_eq!(name.as_str(), "absent");
+        let mut expected = vec![provider.clone(), checkout.path().join(native)];
+        expected.extend(chain.roots());
+        assert_eq!(roots, expected, "{kind}");
+    }
+    let claude_native = checkout.path().join(".claude/skills");
+    std::fs::create_dir_all(&claude_native).unwrap();
+    let Err(LaunchSettingsErr::Skills(SkillErr::UnknownSkill { roots, .. })) = host_apply_with(
+        "claude",
+        &["absent"],
+        &claude_native,
+        checkout.path(),
+        Some(&chain),
+    ) else {
+        panic!("an absent name is unknown to claude");
+    };
+    let mut deduped = vec![claude_native];
+    deduped.extend(chain.roots());
+    assert_eq!(roots, deduped);
 }

@@ -5835,3 +5835,52 @@ fn preflight_resolves_definition_env_refuses_invalid_keys_and_drops_inherited_ke
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn scoped_unknown_skill_lists_its_searched_roots_in_order() {
+    use crate::agents::skills::{ProjectTier, SkillChain};
+    use crate::config::SkillName;
+    use crate::sandbox::SandboxErr;
+
+    let temp = tempfile::tempdir().unwrap();
+    let provider = temp.path().join("provider");
+    let checkout = temp.path().join("checkout");
+    let home = temp.path().join("rimz");
+    std::fs::create_dir_all(&provider).unwrap();
+    std::fs::create_dir_all(&checkout).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let chain = SkillChain::from_home(&home);
+    let listed: Vec<SkillName> = vec!["absent".parse().unwrap()];
+
+    let claude = ProjectTier::new(
+        checkout.clone(),
+        crate::agents::find_definition("claude").unwrap(),
+    );
+    let Err(SandboxErr::UnknownSkill { name, roots }) =
+        scoped_listed_skill(&provider, &claude, Some(&chain), &listed)
+    else {
+        panic!("an absent name is unknown to claude");
+    };
+    assert_eq!(name, "absent");
+    let mut expected_claude = vec![
+        provider.clone(),
+        checkout.join(".agents/skills"),
+        checkout.join(".claude/skills"),
+    ];
+    expected_claude.extend(chain.roots());
+    assert_eq!(roots, expected_claude);
+
+    let codex = ProjectTier::new(
+        checkout.clone(),
+        crate::agents::find_definition("codex").unwrap(),
+    );
+    let Err(SandboxErr::UnknownSkill { name, roots }) =
+        scoped_listed_skill(&provider, &codex, Some(&chain), &listed)
+    else {
+        panic!("an absent name is unknown to codex");
+    };
+    assert_eq!(name, "absent");
+    let mut expected_codex = vec![provider, checkout.join(".agents/skills")];
+    expected_codex.extend(chain.roots());
+    assert_eq!(roots, expected_codex);
+}
