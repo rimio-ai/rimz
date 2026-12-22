@@ -609,3 +609,80 @@ fn hibernating_badge_closing_stale_densities_nerd_font_override_and_no_color() {
         "{screen}"
     );
 }
+
+#[test]
+fn refused_wake_card_leads_with_the_failed_glyph_and_names_the_reason() {
+    let mut refused = perf_agent(true);
+    refused.hibernation.as_mut().unwrap().wake_error = Some("login expired".to_owned());
+    let snapshot = snapshot_with(vec![refused.clone()]);
+    let mut failed = perf_agent(false);
+    failed.status = AgentStatus::Failed;
+    let failed_snapshot = snapshot_with(vec![failed]);
+    let theme = Theme::fixed(false);
+
+    let lines = group_lines_at_width(&snapshot, &theme, usize::MAX, 56);
+    let identity = &lines[1];
+    let failed_glyph = crate::sidebar_pane::render::labels::role_glyph(
+        &theme,
+        crate::config::AnimationRole::Failed,
+        0,
+    );
+    assert!(
+        identity
+            .to_string()
+            .contains(&format!("{failed_glyph} perf {UNICODE_SNOWFLAKE}")),
+        "{identity}"
+    );
+    let lead = |line: &Line<'static>| {
+        line.spans
+            .iter()
+            .find(|span| span.content.trim() == failed_glyph)
+            .expect("failed lead glyph")
+            .style
+            .fg
+    };
+    let failed_line = identity_line_of(&failed_snapshot, &theme, usize::MAX, 56);
+    assert_eq!(lead(identity), lead(&failed_line));
+    let texts = line_texts(&lines);
+    assert!(
+        texts.iter().any(|line| line.contains("login expired")),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|line| line.contains("perf analyze")),
+        "{texts:?}"
+    );
+    let row = snapshot.rows().next().unwrap();
+    assert_eq!(row.status(), Some(AgentStatus::Idle));
+    let screen = snapshot_to_screen(&snapshot, 56, 15);
+    assert!(screen.lines().nth(5).unwrap().contains("○ 1"), "{screen}");
+
+    let mut stale = snapshot.clone();
+    {
+        let row = stale.rows_mut().next().unwrap();
+        row.last_activity = fixed_now() - Duration::from_secs(3 * 86_400);
+        row.unread = false;
+        row.as_agent_mut().unwrap().status = AgentStatus::Success;
+    }
+    let stale_lines = group_lines_at_width(&stale, &theme, usize::MAX, 56);
+    assert_eq!(stale_lines.len(), 2, "header plus single stale line");
+    assert!(
+        stale_lines[1].to_string().contains(&format!(
+            "{failed_glyph} perf {UNICODE_SNOWFLAKE} · login expired"
+        )),
+        "{}",
+        stale_lines[1]
+    );
+
+    refused.prompt = None;
+    refused.task = None;
+    refused.context = None;
+    let fresh = snapshot_with(vec![refused]);
+    let fresh_lines = line_texts(&group_lines_at_width(&fresh, &theme, usize::MAX, 56));
+    assert!(
+        fresh_lines
+            .iter()
+            .any(|line| line.contains("login expired")),
+        "{fresh_lines:?}"
+    );
+}

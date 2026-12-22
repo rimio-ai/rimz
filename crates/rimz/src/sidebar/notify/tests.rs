@@ -49,6 +49,46 @@ fn self_raised_attention_opens_after_a_receipt_during_its_armed_turn() {
 }
 
 #[test]
+fn a_refused_wake_opens_no_unread_episode_and_notifies_nobody() {
+    use crate::sidebar::read_marks::ReadMarks;
+    use crate::sidebar::unread::UnreadEpisodes;
+    for status in [AgentStatus::Idle, AgentStatus::Success] {
+        let mut resting = agent("resting", status, false);
+        resting.hibernation = Some(crate::agents::state::Hibernation {
+            since: resting.last_activity,
+            reclaimed_bytes: 0,
+            wake_error: None,
+            next_wake_at: None,
+        });
+        let read = ReadMarks::from_entries([(
+            "resting".into(),
+            (resting.last_activity + Duration::from_secs(1)).as_millisecond(),
+        )]);
+        let mut episodes = UnreadEpisodes::default();
+        let mut notifications = NotificationState::default();
+        let mut observe = |state: &AgentState, now_ms: u64| {
+            let mut snapshot = snapshot(vec![state.clone()]);
+            let opened = episodes.reconcile(&mut snapshot, &read, false).opened;
+            let sent = notifications.evaluate(&snapshot, &opened, &prefs(), now_ms);
+            let row = &snapshot.worktree_groups[0].rows[0];
+            (
+                opened.len(),
+                sent.len(),
+                row.unread,
+                row.as_agent().unwrap().wake_error.clone(),
+            )
+        };
+        assert_eq!(observe(&resting, 1_000_000), (0, 0, false, None));
+        resting.hibernation.as_mut().unwrap().wake_error = Some("login expired".to_owned());
+        assert_eq!(
+            observe(&resting, 2_000_000),
+            (0, 0, false, Some("login expired".to_owned())),
+            "{status:?}"
+        );
+    }
+}
+
+#[test]
 fn deferred_raised_attention_notifies_after_a_read_before_clean_rest() {
     use crate::agents::state::{RaisedAsk, RaisedAskState};
     use crate::sidebar::read_marks::ReadMarks;

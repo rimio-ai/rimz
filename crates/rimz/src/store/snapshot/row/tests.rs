@@ -321,6 +321,35 @@ fn card_hibernating_projects_only_hibernating_entries_and_round_trips() {
 }
 
 #[test]
+fn card_wake_error_projects_only_while_the_refused_agent_rests() {
+    let mut refused = AgentState::stub("codex", "refused", AgentStatus::Idle);
+    refused.hibernation = Some(crate::agents::state::Hibernation {
+        since: row_time(),
+        reclaimed_bytes: 0,
+        wake_error: Some("login expired\nrun codex login".to_owned()),
+        next_wake_at: Some(row_time()),
+    });
+    let card = AgentCard::from_agent(&refused, row_time());
+    assert_eq!(
+        card.wake_error.as_deref(),
+        Some("login expired run codex login")
+    );
+    assert_eq!(card.status, AgentStatus::Idle);
+    let json = serde_json::to_value(&card).unwrap();
+    assert_eq!(serde_json::from_value::<AgentCard>(json).unwrap(), card);
+
+    refused.hibernation_transition = true;
+    let waking = AgentCard::from_agent(&refused, row_time());
+    assert_eq!(waking.wake_error, None);
+    assert!(
+        serde_json::to_value(waking)
+            .unwrap()
+            .get("wake_error")
+            .is_none()
+    );
+}
+
+#[test]
 fn card_fast_projects_live_precedence_and_omits_standard() {
     let mut agent = AgentState::stub("codex", "session", AgentStatus::Idle);
     agent.record = Some(Box::new(crate::agents::LaunchRecord {
