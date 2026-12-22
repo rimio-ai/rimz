@@ -64,12 +64,6 @@ struct Inner {
     focus_edges: Mutex<focus_trace::Edges>,
 }
 
-#[derive(Clone, Copy)]
-enum Admission {
-    Identity,
-    KindOnly,
-}
-
 #[derive(Clone, Debug)]
 struct Limiter {
     window: Duration,
@@ -267,18 +261,6 @@ impl DiagSink {
     }
 
     pub(crate) fn emit_at_ms(&self, event: DiagEvent, at_ms: u64) {
-        self.emit_admitted(event, at_ms, Admission::Identity);
-    }
-
-    pub fn emit_unlimited(&self, event: DiagEvent) {
-        self.emit_admitted(
-            event,
-            crate::utils::time::unix_now_ms(),
-            Admission::KindOnly,
-        );
-    }
-
-    fn emit_admitted(&self, event: DiagEvent, at_ms: u64, admission: Admission) {
         let Some(inner) = self.inner.as_ref() else {
             return;
         };
@@ -287,9 +269,10 @@ impl DiagSink {
             inner.append(event, at_ms, 0);
             return;
         };
-        let admitted = match admission {
-            Admission::Identity => limiter.allow(&event.identity_key(), kind, at_ms),
-            Admission::KindOnly => limiter.allow_kind_only(kind, at_ms),
+        let admitted = if event.skips_identity_limit() {
+            limiter.allow_kind_only(kind, at_ms)
+        } else {
+            limiter.allow(&event.identity_key(), kind, at_ms)
         };
         drop(limiter);
         let Some(suppressed_since_last) = admitted else {
@@ -529,7 +512,7 @@ mod tests {
         sink.emit_at_ms(duplicate_pane("window"), 32_000);
         sink.emit_at_ms(duplicate_pane("window"), 63_000);
         for _ in 0..(DIAG_KIND_CEILING + 1) {
-            sink.emit_unlimited(DiagEvent::RendererPanic {
+            sink.emit(DiagEvent::RendererPanic {
                 message: "boom".to_owned(),
                 backtrace: None,
             });

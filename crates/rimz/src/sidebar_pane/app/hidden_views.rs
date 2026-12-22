@@ -342,7 +342,7 @@ fn emit(diag: &DiagSink, summary: Summary, trigger: ViewFitTrigger) {
     if summary.fitted + summary.failed + summary.skipped == 0 {
         return;
     }
-    diag.emit_unlimited(DiagEvent::HiddenViewsFitted {
+    diag.emit(DiagEvent::HiddenViewsFitted {
         trigger,
         target_cols: summary.target.cols,
         target_rows: summary.target.rows,

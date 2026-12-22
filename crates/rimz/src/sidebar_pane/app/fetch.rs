@@ -1020,7 +1020,7 @@ impl FetchWorker {
             .views
             .clone();
         if let Some(event) = self.window.finish(&views, Instant::now()) {
-            self.diag.emit_unlimited(event);
+            self.diag.emit(event);
         }
     }
 

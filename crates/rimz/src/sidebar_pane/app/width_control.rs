@@ -652,7 +652,7 @@ impl WidthController {
                 }
             }
         }
-        diag.emit_unlimited(crate::diag::record::DiagEvent::SidebarWidthIntent {
+        diag.emit(crate::diag::record::DiagEvent::SidebarWidthIntent {
             trigger: match burst.dir {
                 WidthAdjust::Narrower => SidebarWidthIntentTrigger::Narrower,
                 WidthAdjust::Wider => SidebarWidthIntentTrigger::Wider,
@@ -692,7 +692,7 @@ impl WidthController {
         while let Some(transition) = self.convergence.take_trace() {
             match transition {
                 WidthTransition::StepIssued { from, target } => {
-                    diag.emit_unlimited(crate::diag::record::DiagEvent::SidebarWidthNudge {
+                    diag.emit(crate::diag::record::DiagEvent::SidebarWidthNudge {
                         trigger,
                         view_cols: self.current_view_cols.unwrap_or(0),
                         from_cols: from,
@@ -702,13 +702,13 @@ impl WidthController {
                 WidthTransition::FeedbackLearned {
                     settled,
                     learned_step,
-                } => diag.emit_unlimited(crate::diag::record::DiagEvent::SidebarWidthSettle {
+                } => diag.emit(crate::diag::record::DiagEvent::SidebarWidthSettle {
                     settled_cols: settled,
                     learned_step: Some(learned_step),
                     outcome: SidebarWidthSettleOutcome::FeedbackLearned,
                 }),
                 WidthTransition::LateFeedback { settled } => {
-                    diag.emit_unlimited(crate::diag::record::DiagEvent::SidebarWidthSettle {
+                    diag.emit(crate::diag::record::DiagEvent::SidebarWidthSettle {
                         settled_cols: settled,
                         learned_step: None,
                         outcome: SidebarWidthSettleOutcome::LateFeedback,
@@ -727,7 +727,7 @@ impl WidthController {
                         WidthIdleReason::StepBudget => SidebarWidthSettleOutcome::StepBudget,
                         WidthIdleReason::FullscreenHeld => continue,
                     };
-                    diag.emit_unlimited(crate::diag::record::DiagEvent::SidebarWidthSettle {
+                    diag.emit(crate::diag::record::DiagEvent::SidebarWidthSettle {
                         settled_cols: at,
                         learned_step: None,
                         outcome,
@@ -1064,7 +1064,7 @@ impl WidthController {
                 Some(SidebarWidthIntentVerdict::RejectedUnproven)
             };
             if let Some(verdict) = verdict {
-                diag.emit_unlimited(crate::diag::record::DiagEvent::SidebarWidthIntent {
+                diag.emit(crate::diag::record::DiagEvent::SidebarWidthIntent {
                     trigger: SidebarWidthIntentTrigger::MouseAdopt,
                     own_cols: measured_cols,
                     base_cols,
@@ -1093,7 +1093,7 @@ impl WidthController {
                 }
             };
         let target = self.render_target(target, view_cols);
-        diag.emit_unlimited(crate::diag::record::DiagEvent::SidebarWidthIntent {
+        diag.emit(crate::diag::record::DiagEvent::SidebarWidthIntent {
             trigger: SidebarWidthIntentTrigger::MouseAdopt,
             own_cols: measured_cols,
             base_cols,

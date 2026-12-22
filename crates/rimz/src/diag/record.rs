@@ -1555,6 +1555,23 @@ impl DiagEvent {
         }
     }
 
+    pub(super) fn skips_identity_limit(&self) -> bool {
+        matches!(
+            self,
+            Self::HealthAlert { .. }
+                | Self::RendererPanic { .. }
+                | Self::RendererExit { .. }
+                | Self::ClientReaped { .. }
+                | Self::ClientReattached { .. }
+                | Self::TopologyWriteRejected { .. }
+                | Self::HiddenViewsFitted { .. }
+                | Self::FetchCycleStats { .. }
+                | Self::SidebarWidthIntent { .. }
+                | Self::SidebarWidthNudge { .. }
+                | Self::SidebarWidthSettle { .. }
+        )
+    }
+
     /// The incident family this event belongs to: sibling variants that
     /// describe one ongoing incident share a family so the doctor groups them.
     pub fn family(&self) -> &'static str {
