@@ -180,6 +180,9 @@ pub enum DeliveryVerdict {
     },
     ResumeUnrecovered,
     ProviderStarting,
+    WakeRefused {
+        next_at: Timestamp,
+    },
     AskWaiting,
     PaneHeld,
     NoPane,
@@ -218,6 +221,7 @@ impl DeliveryVerdict {
             Self::NoPane
             | Self::NotHosted { .. }
             | Self::ProviderStarting
+            | Self::WakeRefused { .. }
             | Self::ResumeUnrecovered
             | Self::AskWaiting
             | Self::PaneHeld
@@ -235,6 +239,13 @@ impl DeliveryVerdict {
         }
     }
 
+    fn held_until(&self) -> Option<Timestamp> {
+        match self {
+            Self::TypingHeld { until: at } | Self::WakeRefused { next_at: at } => Some(*at),
+            _ => None,
+        }
+    }
+
     pub(super) fn reason(&self) -> String {
         match self {
             Self::TypingHeld { until } => {
@@ -243,6 +254,9 @@ impl DeliveryVerdict {
             Self::NoPane => NO_LIVE_PANE.to_owned(),
             Self::NotHosted { blocker } => blocker.clone(),
             Self::ProviderStarting => "provider is starting".to_owned(),
+            Self::WakeRefused { next_at } => {
+                format!("hibernating after a refused wake; tried again at {next_at}")
+            }
             Self::ResumeUnrecovered => "resuming".to_owned(),
             Self::AskWaiting => "waiting on input in its pane".to_owned(),
             Self::PaneHeld => "pane held after a provider error ended its turn".to_owned(),
@@ -1051,10 +1065,7 @@ pub fn sweep(
                     now,
                 )?;
             }
-            let held_until = match &verdict {
-                Some(DeliveryVerdict::TypingHeld { until }) => Some(*until),
-                _ => None,
-            };
+            let held_until = verdict.as_ref().and_then(DeliveryVerdict::held_until);
             let blocker = match verdict {
                 Some(DeliveryVerdict::NoPane) => BlockerUpdate::Set(NO_LIVE_PANE),
                 Some(DeliveryVerdict::NotHosted { ref blocker }) => BlockerUpdate::Set(blocker),
@@ -1248,7 +1259,7 @@ impl DeliveryCheck {
             };
         }
         if self.gate.provider_start_pending {
-            return DeliveryVerdict::ProviderStarting;
+            return self.gate.provider_wait();
         }
         if self.gate.resume_recovered == Some(false) {
             return DeliveryVerdict::ResumeUnrecovered;
@@ -1327,6 +1338,17 @@ pub struct GateCheck {
     pub open: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_recovered: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_wake_at: Option<Timestamp>,
+}
+
+impl GateCheck {
+    fn provider_wait(&self) -> DeliveryVerdict {
+        self.next_wake_at
+            .map_or(DeliveryVerdict::ProviderStarting, |next_at| {
+                DeliveryVerdict::WakeRefused { next_at }
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1542,6 +1564,7 @@ fn evaluate_delivery<'a>(
             compacting,
             open,
             resume_recovered,
+            next_wake_at: agent.and_then(|agent| agent.wake_refused_until(now)),
         },
         hold,
         ask: AskCheck {
@@ -1746,7 +1769,7 @@ fn delivery_candidate<'a>(
             .agent
             .is_some_and(|agent| super::provider_start_pending(agent, policy.kind(), false, now))
     {
-        return Candidacy::Refused(DeliveryVerdict::ProviderStarting);
+        return Candidacy::Refused(check.gate.provider_wait());
     }
     if (check.ask.waiting || check.register_by.is_some())
         && !matches!(

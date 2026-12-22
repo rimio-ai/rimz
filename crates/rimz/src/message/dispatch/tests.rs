@@ -511,6 +511,29 @@ fn dispatch_decision_holds_every_urgency_for_hibernating_agent() {
             );
         }
     }
+
+    let next_at = now() + jiff::SignedDuration::from_mins(2);
+    let mut target = target;
+    target
+        .agent
+        .as_mut()
+        .and_then(|agent| agent.hibernation.as_mut())
+        .unwrap()
+        .next_wake_at = Some(next_at);
+    let snapshot = snapshot_with_panes(
+        target.agent.iter().cloned().collect(),
+        target.pane.iter().cloned().collect(),
+    );
+    for kind in [DeliveryKind::Boundary, DeliveryKind::Steer] {
+        mode.kind = kind;
+        assert_eq!(
+            dispatch_decision(&snapshot, &[], &target, &mode, now()),
+            DispatchDecision::Parked {
+                reason: Some(ParkReason::WakeRefused { next_at }),
+            },
+            "a refused receiver must name its next try for {kind:?}"
+        );
+    }
 }
 
 #[test]

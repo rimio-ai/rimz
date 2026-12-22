@@ -655,6 +655,49 @@ fn stage_wake_and_all_urgencies_hold_for_hibernating_agent_at_delivery_verdict()
     }
 }
 
+#[test]
+fn a_refused_wake_holds_every_urgency_until_its_next_try() {
+    let now = Timestamp::from_second(10_000).unwrap();
+    let next_at = now + jiff::SignedDuration::from_mins(2);
+    let mut refused = agent("session", AgentStatus::Success);
+    refused.hibernation = Some(crate::agents::state::Hibernation {
+        since: now,
+        reclaimed_bytes: 4096,
+        wake_error: Some("login expired".to_owned()),
+        next_wake_at: Some(next_at),
+    });
+    let live = snapshot(refused.clone(), true, now);
+    let queued = message(&refused, 1, "wake up");
+    for policy in [
+        DeliveryPolicy::Boundary,
+        DeliveryPolicy::Steer { force: true },
+        DeliveryPolicy::Interrupt { force: true },
+    ] {
+        for (at, expected) in [
+            (now, DeliveryVerdict::WakeRefused { next_at }),
+            (next_at, DeliveryVerdict::ProviderStarting),
+        ] {
+            let candidacy = delivery_candidate(
+                std::slice::from_ref(&queued),
+                &live,
+                &queued.message_id,
+                policy,
+                at,
+            );
+            assert!(
+                matches!(&candidacy, Candidacy::Refused(verdict) if *verdict == expected),
+                "{policy:?} at {at}"
+            );
+        }
+    }
+    assert_eq!(
+        DeliveryVerdict::WakeRefused { next_at }.held_until(),
+        Some(next_at),
+        "the sweep looks again at the next try"
+    );
+    assert_eq!(DeliveryVerdict::ProviderStarting.held_until(), None);
+}
+
 use crate::agents::AgentState;
 use crate::ids::WorkspaceId;
 use crate::store::snapshot::PaneAgent;
@@ -1383,6 +1426,7 @@ fn ready_check() -> DeliveryCheck {
             compacting: false,
             open: true,
             resume_recovered: None,
+            next_wake_at: None,
         },
         hold: None,
         ask: AskCheck {

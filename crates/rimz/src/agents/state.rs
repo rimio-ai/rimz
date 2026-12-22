@@ -2064,6 +2064,13 @@ impl AgentState {
         self.hibernation_transition || self.hibernation.is_some()
     }
 
+    pub(crate) fn wake_refused_until(&self, now: Timestamp) -> Option<Timestamp> {
+        self.hibernation
+            .as_ref()?
+            .next_wake_at
+            .filter(|next| *next > now)
+    }
+
     pub fn is_provider_subagent(&self) -> bool {
         self.parent_agent_id.is_some() && self.launch_depth.is_none()
     }

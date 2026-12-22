@@ -135,6 +135,9 @@ pub(super) fn push_queued_message(
         deliver::DeliveryReport::Refused(deliver::DeliveryVerdict::ProviderStarting) => {
             Some(rimz::message::dispatch::ParkReason::ProviderStarting)
         }
+        deliver::DeliveryReport::Refused(deliver::DeliveryVerdict::WakeRefused { next_at }) => {
+            Some(rimz::message::dispatch::ParkReason::WakeRefused { next_at: *next_at })
+        }
         deliver::DeliveryReport::InterruptWithheld { cause, pressed } => {
             Some(rimz::message::dispatch::ParkReason::InterruptWithheld {
                 cause,
