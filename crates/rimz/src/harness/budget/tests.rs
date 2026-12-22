@@ -1317,6 +1317,74 @@ fn fleet_enforcement_arms_resume_after_interrupting_a_running_agent() {
 }
 
 #[test]
+fn sleeping_agent_is_not_due_for_budget_park_interrupt() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let workspace_id = crate::ids::WorkspaceId::from_project_root(dir.path());
+    let runtime = RuntimePaths::under(workspace_id.clone(), dir.path()).expect("runtime");
+    runtime.ensure_dirs().expect("runtime dirs");
+    let config: MachineConfig =
+        toml::from_str("timezone = \"UTC\"\n[harness]\nbudget = \"5/day\"\n").expect("config");
+    let now: Timestamp = "2026-06-02T12:00:00Z".parse().expect("timestamp");
+    let cutoff = local_day_start(now, &TimeZone::UTC)
+        .expect("day cutoff")
+        .as_second() as u64;
+
+    for unload_transition in [false, true] {
+        let mut sleeping = agent(0.0, AgentStatus::Running, Some(now));
+        sleeping.agent_id = if unload_transition {
+            "resuming".into()
+        } else {
+            "unloaded".into()
+        };
+        if unload_transition {
+            sleeping.unload_transition = true;
+        } else {
+            sleeping.hibernation = Some(crate::agents::state::Hibernation {
+                frozen_at: now,
+                reclaimed_bytes: 0,
+                wake_error: None,
+                unloaded_at: Some(now),
+            });
+        }
+        let mut snapshot =
+            SidebarSnapshot::build_with_agents(workspace_id.clone(), vec![sleeping.clone()], now);
+        snapshot.fleet_day_spend_usd = Some(6.0);
+        snapshot.fleet_day_spend_epoch_secs = Some(cutoff);
+        snapshot.agent_panes = vec![crate::store::snapshot::PaneAgent {
+            checkout: None,
+            root_lane: false,
+            lane: None,
+            kind: sleeping.kind.clone(),
+            kind_ordinal: sleeping.kind_ordinal,
+            name: sleeping.name.clone(),
+            name_explicit: sleeping.name_explicit,
+            profile: sleeping.profile.clone(),
+            role: sleeping.role.clone(),
+            channel: sleeping.channel.clone(),
+            agent_id: Some(sleeping.agent_id.clone()),
+            pane_id: PaneId::from_parts(crate::MuxName::Tmux, "%1"),
+            pane_pid: None,
+            worktree_path: None,
+            worktree_branch: None,
+        }]
+        .into();
+
+        enforce(
+            |_| false,
+            &snapshot,
+            &runtime,
+            None,
+            &config,
+            Some((6.0, cutoff)),
+        );
+        assert!(
+            !scope_interrupted(&read_scope_state(&runtime), &sleeping),
+            "unload_transition={unload_transition}"
+        );
+    }
+}
+
+#[test]
 fn interrupt_retry_is_throttled_for_two_minutes() {
     let at = Timestamp::from_second(1_000).expect("timestamp");
     assert!(!interrupt_due(

@@ -590,6 +590,52 @@ fn budget_park_presses_and_settles_only_in_the_pane_the_lookup_answers() {
     }
 }
 
+#[test]
+fn budget_park_skips_sleeping_agent_without_waking_it() {
+    let env = Env::new();
+    planner_with_swap(&env);
+    let pane = PaneId::from_parts(MuxName::Zellij, OLD);
+    let store = env.store();
+    let entry = rimz::store::hibernate::Entry {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "sess-old".into(),
+        pane_id: pane.clone(),
+        scope: std::path::PathBuf::new(),
+        provider_pid: 0,
+        frozen_at: jiff::Timestamp::now(),
+        reclaimed_bytes: 0,
+        wake_error: None,
+        stage: rimz::store::hibernate::Stage::Unloaded,
+        unloaded_at: Some(jiff::Timestamp::now()),
+        wrapper_pid: Some(std::process::id()),
+        wrapper_start: None,
+    };
+    rimz::store::hibernate::record(store.paths(), entry.clone()).unwrap();
+
+    let request = rimz::harness::budget::BudgetParkRequest {
+        workspace_id: env.workspace_id.clone(),
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "sess-old".into(),
+        pane_id: pane,
+        at_cost: Some(1.0),
+    };
+    let output = acting(&env, &[3, 4])
+        .env("RIMZ_TEST_HIBERNATE_WAKE_TIMEOUT_MS", "200")
+        .args(rimz::child_process::agent_helper_argv(
+            "budget-park",
+            &request,
+        ))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        rimz::store::hibernate::read(store.paths()),
+        vec![entry],
+        "budget-park must leave the hibernation entry intact"
+    );
+    assert_eq!(typed(&env), Vec::<String>::new(), "{:#?}", trace(&env));
+}
+
 /// Session `session` of `@planner`'s launch registers in zellij `pane`, with an owner of its
 /// own: a provider that cleared its conversation, or a session that moved panes.
 fn register_in(env: &Env, session: &str, pane: &str) {

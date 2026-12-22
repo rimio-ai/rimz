@@ -1429,7 +1429,9 @@ fn park_interrupt_due(
         .into_iter()
         .flatten()
         .max();
-    agent.status == AgentStatus::Running && interrupt_due(last_interrupt, ctx.now)
+    agent.status == AgentStatus::Running
+        && !agent.is_unloaded()
+        && interrupt_due(last_interrupt, ctx.now)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
