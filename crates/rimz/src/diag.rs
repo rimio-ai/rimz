@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,7 +24,6 @@ const DIAG_LOG_NAME: &str = "diag.log.jsonl";
 const DIAG_FRAMES_DIR: &str = "diag-frames";
 const DIAG_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(30);
 const DIAG_KIND_CEILING: u32 = 120;
-static DIAG_FRAME_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct TraceEnvelope<E> {
@@ -290,8 +288,8 @@ impl DiagSink {
             tracing::debug!(path = %dir.display(), error = %err, "diagnostic frame dir unavailable");
             return None;
         }
-        let sequence = DIAG_FRAME_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let file_name = format!("frame.{at_ms}.{sequence}.{kind}.json");
+        let nonce = uuid::Uuid::now_v7().simple();
+        let file_name = format!("frame.{at_ms}.{nonce}.{kind}.json");
         let path = dir.join(&file_name);
         let record = serde_json::json!({
             "prior": prior,
@@ -712,5 +710,81 @@ mod tests {
         }
         kept.sort_unstable();
         assert_eq!(kept, (0..10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn frame_capture_keeps_distinct_files_across_processes() {
+        const STATE_ENV: &str = "RIMZ_TEST_FRAME_CAPTURE_STATE";
+        const TAG_ENV: &str = "RIMZ_TEST_FRAME_CAPTURE_TAG";
+        const REF_ENV: &str = "RIMZ_TEST_FRAME_CAPTURE_REF";
+
+        if let Some(state_root) = std::env::var_os(STATE_ENV) {
+            let tag: u64 = std::env::var(TAG_ENV)
+                .expect("capture tag")
+                .parse()
+                .expect("numeric capture tag");
+            let ref_path = PathBuf::from(std::env::var_os(REF_ENV).expect("capture ref path"));
+            let capture_sink = sink(Path::new(&state_root));
+            let file_name = capture_sink
+                .capture_frame_pair("drop", &tag, &(tag + 100), 42)
+                .expect("capture file name");
+            std::fs::write(ref_path, file_name).expect("write capture ref");
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut refs = Vec::new();
+        for tag in [1_u64, 2] {
+            let ref_path = dir.path().join(format!("ref-{tag}.txt"));
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "diag::tests::frame_capture_keeps_distinct_files_across_processes",
+                    "--nocapture",
+                ])
+                .env(STATE_ENV, dir.path())
+                .env(TAG_ENV, tag.to_string())
+                .env(REF_ENV, &ref_path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "child capture {tag} failed: stdout={} stderr={}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            refs.push(std::fs::read_to_string(ref_path).unwrap());
+        }
+
+        let [first, second] = refs.as_slice() else {
+            unreachable!("two child captures ran");
+        };
+        let frames_dir = frames_dir_under(dir.path());
+        assert_ne!(
+            first, second,
+            "captures from separate processes must not share a file name"
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(
+                &std::fs::read_to_string(frames_dir.join(first)).unwrap()
+            )
+            .unwrap(),
+            serde_json::json!({ "prior": 1, "offending": 101 }),
+            "first capture ({first}) was overwritten"
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(
+                &std::fs::read_to_string(frames_dir.join(second)).unwrap()
+            )
+            .unwrap(),
+            serde_json::json!({ "prior": 2, "offending": 102 }),
+            "second capture ({second}) lost its payload"
+        );
+        let entries: Vec<_> = std::fs::read_dir(&frames_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(entries.len(), 2, "expected two capture files: {entries:?}");
     }
 }
