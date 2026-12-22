@@ -368,9 +368,6 @@ impl HookOutput {
         }
         let agent_id = self.event_agent_id()?;
 
-        let open_ask = crate::transcript::latest_open_ask_at(paths, &ctx.kind, agent_id, ctx.at)
-            .ok()
-            .flatten();
         let ask_id = ctx
             .cleared_ask_id
             .or_else(|| {
@@ -397,7 +394,18 @@ impl HookOutput {
         }
         let awaiting = ctx.waiting_cleared
             || ctx.state.is_some_and(super::AgentState::is_awaiting_input)
-            || open_ask.is_some();
+            || match crate::transcript::latest_open_ask_at(paths, &ctx.kind, agent_id, ctx.at) {
+                Ok(ask) => ask.is_some(),
+                Err(err) => {
+                    tracing::warn!(
+                        kind = %ctx.kind,
+                        agent_id = %agent_id,
+                        error = %err,
+                        "could not read transcript log for an open ask; dropping the native answer"
+                    );
+                    false
+                }
+            };
         if !awaiting {
             return None;
         }
