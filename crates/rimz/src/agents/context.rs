@@ -1,18 +1,3 @@
-//! Agent-agnostic, session-scoped context enrichment.
-//!
-//! [`AgentContext`] is the normalized shape for the rich, high-frequency
-//! per-session data an agent publishes out of band — Claude's statusline,
-//! Codex's rollout tail plus app-server metadata, and future provider surfaces.
-//! It is sidecar enrichment, not durable store truth. Most fields are
-//! render-only; turn-error, turn-settle, permission-settle, and native-attention
-//! markers also feed the shared status projection so read paths agree about
-//! hookless state. Each agent integration produces it from its own transport or local refresh via
-//! [`super::AgentDefinition`]; lifecycle hooks also keep the current turn's
-//! confirmed message openers here so an agent-authored send can retain exact
-//! reply causality. Storage ([`crate::store::agent_context`]) and the snapshot
-//! fold-in stay transport-agnostic; provider-specific wire fields normalize
-//! into these shared slots before either layer sees them.
-
 use std::path::Path;
 
 use jiff::{SignedDuration, Timestamp};
@@ -109,7 +94,6 @@ pub enum LivePermissionMode {
     Yolo,
 }
 
-/// Retention of the newest request that wrote prompt-cache tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CacheWriteRetention {
     #[serde(rename = "5m")]
@@ -120,7 +104,6 @@ pub enum CacheWriteRetention {
     Unsplit,
 }
 
-/// Billing classification used for provider prompt-cache defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SignIn {
@@ -129,7 +112,6 @@ pub enum SignIn {
 }
 
 impl SignIn {
-    /// The sign-in key used by prompt-cache settings and static-policy labels.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Subscription => "subscription",
@@ -138,22 +120,14 @@ impl SignIn {
     }
 }
 
-/// A prompt cache's static lifetime, as an adapter declares it or `[harness.prompt_cache_ttl]`
-/// sets it. Only [`Self::For`] gives RimZ a clock to time pings, idle compaction, hand-off
-/// withdrawal, and the card's countdown against. Under the other two the card alone gets a
-/// display-only assumed hour (`CacheClock::assumed`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptCacheLifetime {
-    /// No lifetime to time against: the cache is absent, or expires on no clock RimZ can predict.
     Off,
-    /// The cache never goes cold.
     Infinite,
-    /// The cache goes cold this long after the agent's last request.
     For(std::time::Duration),
 }
 
 impl PromptCacheLifetime {
-    /// Finite lifetime span, or `None` for [`Self::Off`] and [`Self::Infinite`].
     pub const fn span(self) -> Option<std::time::Duration> {
         match self {
             Self::For(duration) => Some(duration),
@@ -174,23 +148,12 @@ impl std::fmt::Display for PromptCacheLifetime {
     }
 }
 
-/// One rich-context reading paired with the provider session that owns it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContextObservation {
     pub agent_id: AgentSessionId,
     pub context: AgentContext,
-    /// The provider reports its foreground turn idle with no tracked background
-    /// tasks or pending confirmation (native subagents may still be running):
-    /// the statusline feed appends a rest report (`PROVIDER_REST_EVENT`) that
-    /// the hook drainer decides in log order, interrupting an open turn,
-    /// finishing a parked turn when the report also rules out live native
-    /// subagents, and emptying listed background shells when newer than the
-    /// row's last activity.
     pub provider_at_rest: bool,
     pub provider_permission_pending: Option<bool>,
-    /// This observation read its provider's turn-error source (for example, a
-    /// readable transcript tail), so `context.turn_error == None` clears a
-    /// stored marker instead of keeping it.
     pub turn_error_observed: bool,
     pub request_retry_observed: bool,
     pub permission_mode_observed: bool,
@@ -211,11 +174,6 @@ impl ContextObservation {
     }
 }
 
-/// Cache identity for account facts exposed by an agent adapter.
-///
-/// Most agents authenticate one provider per agent kind. Multi-provider agents
-/// use `SubProvider` so a provider or region switch cannot reuse another
-/// account's usage reading.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProviderAccountScope {
@@ -247,44 +205,23 @@ impl ProviderAccountScope {
     }
 }
 
-/// Rich per-session enrichment that has no first-class home on
-/// [`crate::agents::AgentState`]. Attached whole as `AgentState.context` and
-/// dropped whole when the session ends. The record is identity-free — the
-/// session it belongs to is the key it is filed under, never a field here, so
-/// the two cannot drift. Overlapping scalars (`model`, `effort`) are carried
-/// too: the statusline reports them more precisely than the transcript tail,
-/// and a future renderer can prefer them for display.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentContext {
-    /// Which agent kind produced this record. Stamped from the ingest `--source`
-    /// tag or merge path, not parsed from provider payload content.
     pub source: String,
-    /// Human-readable session or provider thread name. Claude fills this from
-    /// the user-set session name (`--name` / `/rename`); Codex fills it from
-    /// its local session index and app-server thread `name`. Absent until named,
-    /// so a renderer prefers it over the task definition only when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_name: Option<String>,
-    /// Short provider-owned thread summary. Codex fills this from app-server
-    /// `thread/read` / `thread/list` `preview`, and Kimi uses the `state.json`
-    /// title. Renderers use it for the activity description when no session
-    /// name is present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_preview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_display_name: Option<String>,
-    /// Provider of the session's selected model (`ctx.model.provider` on Pi), separate from the
-    /// physical provider that answered (`sub_provider`) when a virtual router answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
-    /// Backing provider credential key last reported by a delegated session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// The provider's live fast-mode reading; absent until observed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -305,15 +242,8 @@ pub struct AgentContext {
     pub cost: Option<AgentCost>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_cache_write: Option<CacheWriteRetention>,
-    /// The provider's own record of the main conversation's latest request, read from its
-    /// transcript (Claude's `api-request` entries). `AgentState::last_request_at` prefers it
-    /// while no newer request input has landed since, and falls back to the hook estimate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded_request_at: Option<Timestamp>,
-    /// The latest rest with no `Stop` that the provider's own records showed, kept past the
-    /// markers that showed it: a later prompt clears an interruption or a turn-ending error,
-    /// and a statusline reading replaces the context without them. See
-    /// [`latest_unstopped_rest`](Self::latest_unstopped_rest).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unstopped_rest_at: Option<Timestamp>,
     #[serde(
@@ -325,74 +255,29 @@ pub struct AgentContext {
     pub post_compaction_estimate: Option<AgentTokenUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<AgentTokenUsage>,
-    /// Local catalog facts; retained across rich refreshes and ignored after a model switch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_context_limits: Option<ModelContextLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limits: Option<AgentRateLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<AgentPullRequest>,
-    /// The provider account/plan this session authenticates against. Account-
-    /// scoped, not session-scoped, so the sidebar's provider dashboard reads it
-    /// from the freshest session of each kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<AgentAccount>,
-    /// Messages whose confirmed delivery opened the current turn. Lifecycle
-    /// hooks replace this on every turn start; enqueue reads it to preserve
-    /// exact inter-agent reply causality.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turn_opened_by: Vec<MessageId>,
-    /// A turn that died on a provider API error, detected from a provider hook
-    /// or transcript/rollout tail. Status-projection marker: the projection
-    /// reads it to refine a falsely-`running` row, a `waiting` row whose turn
-    /// ended, or a same-turn `failed` row into `paused`/`failed` with the
-    /// provider's reason. The marker itself never reaches the event log. It
-    /// self-clears once a newer hook event advances `last_activity` past
-    /// [`AgentTurnError::at`], or once the rollup's `turn_started_at` proves
-    /// the marker belongs to a prior turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_error: Option<AgentTurnError>,
-    /// How the current turn came to rest when it fired no `Stop` hook to
-    /// record its end. Status-projection marker like
-    /// [`turn_error`](Self::turn_error) and self-clearing the same way: the
-    /// projection settles a falsely-active row to the outcome's status while
-    /// the marker postdates `last_activity`, and a newer prompt advancing
-    /// `last_activity` past it drops the row back to its lifecycle status.
-    /// It never reaches the event log; effective-status consumers can use it
-    /// to complete a turn wait, unlike supervised runs' durable run records.
-    /// Before storing a settle from a new source, audit every reader of
-    /// `AgentContext::settle`: `AgentState::soft_compact_in_flight` reads it
-    /// without `settled_outcome`, so an `Interrupted` settle on a resting row
-    /// withdraws an owed compaction continue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settle: Option<TurnSettle>,
-    /// The asking Code Mode cell's terminal result, keyed to the permission ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_settle: Option<PermissionSettle>,
-    /// Observation `last_activity` of an open local-session `Waiting`
-    /// observation recorded by the sidebar producer (`record_wait_observed`).
-    /// Omitted when absent, preserved across non-producer sidecar writes
-    /// unless a write clears a waiting settle, and cleared at release writes;
-    /// readers see it as a `NativeWait` resting marker while it postdates any
-    /// stored `settle` (`Self::resting_marker`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_observed_at: Option<Timestamp>,
-    /// Latest hookless wait-release timestamp stamped by
-    /// [`crate::store::agent_context::update_record`]: either the observation
-    /// time of a sidecar write that ended a waiting settle (`NativeWait` or
-    /// `PlanProposed`), or the sidebar producer's pass time when a watched
-    /// local-session `Waiting` observation ended (`record_wait_release`).
-    /// Both release paths clear `wait_observed_at` in the same write. Carried
-    /// monotonically across writes and read by `quiet_since` to restart the
-    /// shared silence clock when a wait clears without a hook.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_released_at: Option<Timestamp>,
-    /// When the producer observed this record. Snapshot liveness comes from
-    /// the rollup row; a sidecar without a surviving row is not joined.
     pub observed_at: Timestamp,
 }
 
-/// Provider catalog facts for one model, independent of the session's reported window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelContextLimits {
     pub model: String,
@@ -404,40 +289,21 @@ pub struct ModelContextLimits {
     pub own_compact_limit: Option<u64>,
 }
 
-/// Why a turn came to rest without a `Stop` hook to record its end. A provider
-/// tail yields at most one resting outcome per turn, so the outcomes are
-/// mutually exclusive and travel as one marker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnSettleOutcome {
-    /// The turn finished cleanly — Codex's `/review` runs in review mode and
-    /// closes on a `task_complete` without a `Stop`. Settles a running row to
-    /// `success` instead of letting the stall window misread a finished review
-    /// as failed.
     Complete,
-    /// A completed planning turn rests on the provider's native plan selector.
-    /// Settles a running row to `waiting`.
     PlanProposed,
-    /// A provider status channel, validated local transcript, or producer-recorded
-    /// local-session wait observation (`AgentContext::wait_observed_at`) reports a
-    /// native input dialog. Settles a running row to `waiting` as a display-only
-    /// attention edge: it creates no durable ask and the provider pane remains
-    /// the answer surface.
     NativeWait,
-    /// The turn was interrupted with no result — Codex writes `turn_aborted`
-    /// for `/clear` mid-turn and Esc. Settles a running or waiting row to
-    /// `idle`, including a native ask that Esc cancelled without a hook.
     Interrupted,
 }
 
-/// One resting-turn marker: the outcome and the instant the provider proved it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnSettle {
     pub at: Timestamp,
     pub outcome: TurnSettleOutcome,
 }
 
-/// Proof that the cell asking for permission finished after that ask arrived.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionSettle {
     pub ask_since: Timestamp,
@@ -445,7 +311,6 @@ pub struct PermissionSettle {
 }
 
 impl PermissionSettle {
-    /// Whether this proof closes the ask that arrived at `since`.
     pub(super) fn answers(self, since: Timestamp) -> bool {
         self.ask_since == since && self.at > since
     }
@@ -529,12 +394,6 @@ impl AgentContext {
         }
     }
 
-    /// The latest instant the provider's own records showed the main turn at rest with no
-    /// `Stop`: an interruption or completion marker, or a turn-error marker (Claude, the one
-    /// kind recording request starts, writes one only as its turn ends: an API error's death
-    /// certificate or a turn-ending denial), or the stored one those markers left behind. A
-    /// request record before it belongs to a turn already over, so it never counts for a
-    /// later prompt that restamps a turn the fold still reads open.
     pub fn latest_unstopped_rest(&self) -> Option<Timestamp> {
         let settled = self
             .settle
@@ -549,8 +408,6 @@ impl AgentContext {
         self.unstopped_rest_at.max(settled).max(errored)
     }
 
-    /// Whether the stored settle marker is a waiting outcome (`NativeWait` or
-    /// `PlanProposed`).
     pub(crate) fn has_waiting_settle(&self) -> bool {
         self.settle.is_some_and(|settle| {
             matches!(
@@ -560,10 +417,6 @@ impl AgentContext {
         })
     }
 
-    /// The resting-turn marker a reader sees: `NativeWait` at
-    /// `wait_observed_at` when `settle` is absent or earlier than it,
-    /// otherwise the stored `settle`. `wait_released_at` takes no part here:
-    /// releases clear `wait_observed_at` at the write.
     pub(crate) fn resting_marker(&self) -> Option<TurnSettle> {
         if let Some(observed_at) = self.wait_observed_at
             && self.settle.is_none_or(|settle| settle.at < observed_at)
@@ -595,52 +448,30 @@ impl AgentContext {
     }
 }
 
-/// What an out-of-band context refresh is handed to work from. The caller has
-/// already resolved the runtime and read the prior sidecar, so the adapter only
-/// reads its own provider source.
 pub struct SessionContextInput<'a> {
-    /// The env the provider home resolves from; the ambient env for the default account.
     pub login_env: &'a std::collections::BTreeMap<String, String>,
-    /// The provider's own session id, the key the sidecar is filed under.
     pub session_id: &'a str,
-    /// The session's current model id, when the launcher knows one.
     pub model: Option<&'a str>,
-    /// The sidecar as last written, so an adapter can throttle its expensive
-    /// read and diff against what is already stored.
     pub prior: Option<&'a record::AgentContextRecord>,
-    /// The shared price book, for adapters that fold cost while refreshing.
     pub pricing_cache_path: &'a Path,
-    /// This session's warm broker socket, for adapters that host one.
     pub broker_socket: Option<&'a Path>,
 }
 
-/// The write intent one out-of-band refresh produced. Read-only: the adapter
-/// performs no store I/O, and the caller owns every write and the sidebar
-/// wakeup.
 #[derive(Default)]
 pub struct SessionContextRefresh {
-    /// Local-source intent, applied through `merge_local_context`.
     pub local: Option<LocalContextRefresh>,
-    /// A rich out-of-band reading, folded onto the record through
-    /// [`ContextCapability::merge_session_context`](super::capabilities::ContextCapability::merge_session_context).
     pub observed: Option<AgentContext>,
-    /// Provider account usage read during the same pass, with the identity of
-    /// the credentials it was read under.
     pub realtime_usage: Option<(
         crate::agents::AccountUsageIdentity,
         crate::AccountUsageSnapshot,
     )>,
 }
 
-/// Explicit update for one optional local-context field.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum FieldPatch<T> {
-    /// Preserve the value already stored by another producer.
     #[default]
     Keep,
-    /// Replace the stored value.
     Set(T),
-    /// Remove the stored value.
     Clear,
 }
 
@@ -674,21 +505,14 @@ impl<T> FieldPatch<T> {
     }
 }
 
-/// Merge policy for token readings from a machine-local source.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum LocalTokenPatch {
-    /// Preserve the stored token reading.
     #[default]
     Keep,
-    /// Accept a new gauge unless it carries no occupancy, preserving an
-    /// established gauge and its exact provider-reported window in that case;
-    /// merge cumulative session counters independently of current occupancy.
     PreserveEstablished(Option<AgentTokenUsage>),
-    /// Replace current-call occupancy while retaining monotonic session totals.
     ReplaceCurrentPreservingSession(Option<AgentTokenUsage>),
 }
 
-/// Fields one local transcript, rollout, or telemetry refresh may update.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LocalContextPatch {
     pub session_name: FieldPatch<String>,
@@ -706,14 +530,7 @@ pub struct LocalContextPatch {
     pub turn_error: FieldPatch<AgentTurnError>,
     pub settle: FieldPatch<TurnSettle>,
     pub permission_settle: FieldPatch<PermissionSettle>,
-    /// A `Set` turn error or settle lands only when its `at` is newer than the
-    /// stored marker's: for a source that rereads markers another producer may
-    /// already have stamped later (Claude's `StopFailure` is stamped at decode).
     pub markers_advance: bool,
-    /// Model fields (`model_id`, `model_display_name`, `effort`) apply only
-    /// while no rich-context push (`AgentContextRecord::rich_observed_at`) has
-    /// landed on the record: once a statusline reports for the session, it
-    /// owns the model and this local patch leaves those fields alone.
     pub model_yields_to_rich: bool,
 }
 
@@ -1063,114 +880,62 @@ fn preserve_cached_context_window(
     incoming.context_window_size = Some(prior_context_window);
 }
 
-/// Round and clamp a reported percentage to the `0..=100` gauge range.
 pub(super) fn clamp_pct(value: Option<f64>) -> Option<u8> {
     value
         .filter(|value| value.is_finite())
         .map(|value| value.round().clamp(0.0, 100.0) as u8)
 }
 
-/// Resume state for exact, incremental pricing of one child's transcript.
-/// A content-anchor mismatch restarts the fold; legacy cursors resume unverified.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SubagentUsageCursor {
-    /// Newest assistant request's token split, retained across incremental
-    /// folds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_call: Option<super::AgentUsageSummary>,
-    /// Provider transcript this cursor resumes. A path change resets the fold.
     pub transcript_path: String,
-    /// Byte offset just past the last complete JSONL record consumed.
     pub offset: u64,
-    /// CRC-32 of up to 4 KiB immediately before the nonzero byte offset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<u32>,
-    /// Newest non-synthetic `message.model` consumed from the child transcript,
-    /// retained across incremental folds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Cumulative per-request-priced cost for every consumed child request.
     pub cost_usd: f64,
-    /// At least one priceable request had no price, so the cumulative figure is
-    /// incomplete and must not be displayed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub unpriced: bool,
-    /// Fingerprint of every price source used for this cursor. A changed
-    /// fingerprint forces one full replay so both healed and changed rates
-    /// apply to the cumulative figure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub book_fingerprint: Option<String>,
-    /// Last keyed request, retained across statusline ticks so a contiguous
-    /// duplicate can replace its earlier, less complete record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_request: Option<PricedRequest>,
 }
 
 impl SubagentUsageCursor {
-    /// Exact cumulative cost, hidden whenever any consumed request was unpriced.
     pub fn display_cost(&self) -> Option<f64> {
         (!self.unpriced).then_some(self.cost_usd)
     }
 }
 
-/// One request retained for the child-transcript duplicate replacement guard.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PricedRequest {
-    /// `message.id`, a NUL separator, and `requestId`.
     pub key: String,
     pub cost_usd: f64,
     pub token_total: u64,
-    /// Whether the request carried Claude's fast/priority pricing marker.
     #[serde(default, skip_serializing_if = "is_false")]
     pub has_speed: bool,
 }
 
-/// Per-subagent enrichment a paneless child cannot publish for itself. RimZ's
-/// Claude mod reports each listed child's `type`, `model`, `effort`,
-/// `description`, and `startTime`; RimZ also harvests the newest request's
-/// token split from the child transcript so the expanded card paints what the
-/// child is doing, what it has spent, and how long it has run. Identity-free
-/// like [`AgentContext`] — the child it belongs to is the `(kind, agent_id)`
-/// key it is filed under, never a field here. A provider without a child mod
-/// feed simply has no record and the card degrades to its lifecycle row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SubagentContext {
-    /// Newest assistant request's four components from the child transcript,
-    /// for window occupancy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<super::AgentUsageSummary>,
-    /// The agent's type label (`Explore`, `review`, …) from the child entry's
-    /// `type` field. Folds onto `AgentState.task` when the lifecycle events
-    /// never provided one — the common case for fork agents that carry no
-    /// `agent_type`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_type: Option<String>,
-    /// Child-transcript model enrichment. Folds onto `AgentState.model` only
-    /// when the lifecycle bracket never established one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Reasoning effort from the child report. Folds only while lifecycle
-    /// metadata has not established the child's effort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// What the parent asked this child to do (the Task tool's `description`).
-    /// Painted after the child's type on the first row; absent before the first
-    /// mod report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Exact cumulative per-request-priced child cost, when the provider exposes
-    /// a dedicated transcript and every priceable request resolved. Display-only:
-    /// parent/session spend already includes child requests, so this is never
-    /// added to a group or provider total.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
-    /// When the child began, from `startTime`. The card derives elapsed work as
-    /// `(running ? now : last_activity) − started_at`. Absent when the upstream
-    /// value is missing or unparseable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<Timestamp>,
-    /// When the producer observed this record. Snapshot liveness comes from
-    /// the rollup row; a sidecar without a surviving row is not joined.
     pub observed_at: Timestamp,
 }
 
@@ -1186,111 +951,58 @@ impl SubagentContext {
     }
 }
 
-/// One child's enrichment paired with the `agent_id` it belongs to — the
-/// adapter's output for a single reported child, before the store stamps the
-/// `kind` it is filed under. A mod report lists every child, so one observation
-/// maps to one sidecar write keyed by `(kind, agent_id)`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubagentObservation {
     pub agent_id: String,
     pub context: SubagentContext,
 }
 
-/// One report of a provider mod RimZ installs, as the adapter reads it: the
-/// session it came from, the versions it checks in with, one observation per
-/// child its agent list carries, and the session's own readings and markers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModReport {
     pub session_id: String,
     pub mod_version: String,
     pub provider_version: Option<String>,
     pub subagents: Vec<SubagentObservation>,
-    /// The session's sparse reading: context, rate windows, cost, version and a
-    /// step's model and split from the mod; fast mode, any resting-turn marker
-    /// and a model and split the mod lacks from the transcript it names.
     pub context: AgentContext,
-    /// The report's usage carried a context window.
     pub readings: bool,
-    /// A tool-call or turn-end report whose transcript the scan could read.
     pub turn_report: bool,
 }
 
-/// The provider account/plan a session authenticates against. The dashboard
-/// reads account-level facts from the freshest session or the login probe,
-/// never paints them per row. Delegated clients also carry each backing
-/// credential's classification.
-/// Source-agnostic: Codex fills it from the app-server `account/rateLimits/read`
-/// plan type, Claude from `claude auth status` and a bound live profile answer.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentAccount {
-    /// A short-lived classification awaiting the deciding session's provider.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub provisional: bool,
-    /// Listed backing credentials, classified independently without nesting.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub credentials: std::collections::BTreeMap<String, AgentAccount>,
-    /// Opaque usage owner for the selected backing credential, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_key: Option<String>,
-    /// Opaque profile owner binding; never a display or diagnostic identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_fingerprint: Option<String>,
-    /// Provider and variant identity used by account-usage caches. Kind-wide is
-    /// omitted so snapshots written before this field remain byte-compatible.
     #[serde(default, skip_serializing_if = "ProviderAccountScope::is_kind_wide")]
     pub scope: ProviderAccountScope,
-    /// Plan/subscription tier (`max`, `team`, `pro`), including adapter-normalized
-    /// subtiers (`max_5x`, `max_20x`); display names stay separate from this identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
-    /// Provider-supplied human plan name from an owner- and saved-plan-bound profile
-    /// answer. Labels prefer it to the tier vocabulary; it never supplies a missing plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_name: Option<String>,
-    /// Provider-native account identifier when an integration exposes one.
-    /// Display remains provider-specific; this stable value primarily keys
-    /// account switches and machine-readable diagnostics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
-    /// Whether the account is metered by rate-limit windows. `Some(false)` marks
-    /// an unmetered (API-key) account, which the dashboard paints as an
-    /// "infinite power" bar instead of a draining budget; `None` is unknown, and
-    /// the dashboard infers metering from whether rate-limit windows are present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metered: Option<bool>,
-    /// The agent binary's version: the newest of the out-of-band probe's reading
-    /// and the `agent_version` live sessions reported, merged into the stored
-    /// record. The panel header and the display-only provider capability badges
-    /// read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// The raw subscription-provider id the account runs on, for a
-    /// multi-provider client (Pi's `auth.json` keys: `anthropic`, `openai`).
-    /// Single-provider probes leave it `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_provider: Option<String>,
-    /// Credential-file mtime in Unix milliseconds, when the probe reads a
-    /// file. The dashboard uses it as a login-recency signal; subprocess-only
-    /// probes leave it unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credentials_updated_at_ms: Option<u64>,
-    /// When a live session's source read these facts, in Unix milliseconds:
-    /// the context writer stamps it when the account changes, so a later
-    /// refresh that leaves the account alone does not make it look newer.
-    /// The live merge into the login's record orders readings by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_at_ms: Option<u64>,
 }
 
 impl AgentAccount {
-    /// Whether this provisional account has no known backing credential.
     pub fn is_undecided(&self) -> bool {
         self.provisional && self.sub_provider.is_none()
     }
 
-    /// Billing classification for provider prompt-cache defaults: metered
-    /// accounts run on a subscription, unmetered accounts on an API key, and
-    /// unknown metering yields `None`.
     pub(crate) fn sign_in(&self) -> Option<SignIn> {
         self.metered.map(|metered| {
             if metered {
@@ -1325,15 +1037,11 @@ impl std::fmt::Debug for AgentAccount {
     }
 }
 
-/// Temporal coverage for a cost total. Cumulative session totals are additive;
-/// point-in-time current-usage prices stay display-only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CostCoverage {
-    /// A cumulative session total.
     #[default]
     Session,
-    /// A price for replace-style current usage that cannot be added over time.
     CurrentUsage,
 }
 
@@ -1347,7 +1055,6 @@ impl CostCoverage {
     }
 }
 
-/// A USD cost total plus the temporal coverage needed by additive spend policy.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentCost {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1364,10 +1071,6 @@ pub struct AgentCost {
     pub total_lines_removed: Option<u64>,
 }
 
-/// Cumulative token counters for one provider session. Cache creation is
-/// billable input and thinking is generated output; cache reads remain a
-/// separate figure and stay outside the headline total, matching the shared
-/// `◇ ↘ ↗ ◌` token grammar.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSessionUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1444,9 +1147,6 @@ impl AgentSessionUsage {
     }
 }
 
-/// The token breakdown of the most-recent API response. Cache reads dominate a
-/// long session; cache writes spike on fresh file reads; `input_tokens` is the
-/// live, uncached turn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentCurrentUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1460,8 +1160,6 @@ pub struct AgentCurrentUsage {
 }
 
 impl AgentCurrentUsage {
-    /// Whether the breakdown carries no token count at all: every field is
-    /// either absent or explicitly zero.
     pub(super) fn is_zero(&self) -> bool {
         [
             self.input_tokens,
@@ -1474,10 +1172,6 @@ impl AgentCurrentUsage {
     }
 }
 
-/// The rate-limit windows the agent surfaces. Temporal windows carry their own length for labels
-/// and refill projection. Scoped windows retain provider identity: durationless named quotas stand
-/// alone, while model sub-caps carry their parent's duration without becoming account-wide temporal
-/// limits.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentRateLimits {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1485,9 +1179,6 @@ pub struct AgentRateLimits {
 }
 
 impl AgentRateLimits {
-    /// Fill missing observation times without replacing existing stamps.
-    /// Statusline persistence carries the stamp of unchanged best-effort
-    /// content; account usage probes stamp their windows before requesting them.
     pub(crate) fn stamped_at(mut self, observed_at: Timestamp) -> Self {
         for window in &mut self.windows {
             window.observed_at.get_or_insert(observed_at);
@@ -1495,13 +1186,6 @@ impl AgentRateLimits {
         self
     }
 
-    /// Whether this reading's content predates its shortest temporal window's
-    /// reset, so the whole payload is stale even where a longer window remains
-    /// current. A payload with no dated temporal window falls back to its
-    /// earliest dated named quota. This reading-level gate complements the
-    /// per-window content stamps: a longer window can remain unchanged across
-    /// the shortest window's reset. A reading with no dated window remains
-    /// fresh as a last-resort backstop.
     pub(crate) fn content_stale_at(&self, now: Timestamp) -> bool {
         let duration_reset = self
             .windows
@@ -1521,24 +1205,18 @@ impl AgentRateLimits {
     }
 }
 
-/// Provider-defined identity and compact presentation label for a named quota or model sub-cap
-/// (`model:<name>`). The stable `id` participates in fusion and cache identity; `label` is clipped
-/// by the renderer to its fixed three-cell window-label slot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RateLimitWindowScope {
     pub id: String,
     pub label: String,
 }
 
-/// Stable provider-agnostic identity for one rate-limit lane. Existing temporal
-/// windows retain duration identity; named provider quotas use their scope id.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum RateLimitWindowKey {
     Duration(Option<u32>),
     Scope(String),
 }
 
-/// Integer usage in the provider's units, shared across an account's unscoped windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowAmount {
     pub used: u64,
@@ -1547,7 +1225,6 @@ pub struct WindowAmount {
 }
 
 impl WindowAmount {
-    /// Floor the used share; only reaching the cap exhausts the window.
     pub(crate) fn used_percentage(self) -> u8 {
         if self.used >= self.limit {
             return 100;
@@ -1564,50 +1241,22 @@ fn deserialize_window_limit<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RateLimitWindow {
-    /// Optional provider-defined identity for named quotas and model sub-caps. A scope id is
-    /// stable across readings; its label is display-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<RateLimitWindowScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_percentage: Option<u8>,
-    /// Known integer usage and cap, absent when the usage reading is unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<WindowAmount>,
-    /// Reset instant, parsed to a typed timestamp on ingest so renderers format
-    /// a countdown rather than re-parsing a raw value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<Timestamp>,
-    /// The temporal window's length in minutes — its identity when `scope` is
-    /// absent, the source of its bar label, and the roll-forward length once it
-    /// refills while idle. Named quotas leave it absent; model sub-caps carry their parent's
-    /// duration and fold onto its bar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_mins: Option<u32>,
-    /// Content provenance for fusion. For a [`WindowSource::BestEffort`]
-    /// statusline, when this window's unchanged content was first captured,
-    /// a lower bound on when it was last true. A sidecar's first windows use
-    /// the earlier of capture and the verified owner process's start, so an
-    /// in-process session switch cannot freshen replayed content. An unknown
-    /// owner falls back to capture. Replayed content keeps its prior stamp;
-    /// new windows in an already populated sidecar take capture time.
-    /// For a [`WindowSource::Authoritative`] window, a time taken before the
-    /// request that read it: an account usage probe's first attempt, or the
-    /// app-server read for a session sidecar. Reconfirming an unchanged value
-    /// is fresh information.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_at: Option<Timestamp>,
-    /// Where the reading came from, deciding how far the fusion trusts a drop.
     #[serde(default, skip_serializing_if = "WindowSource::is_best_effort")]
     pub source: WindowSource,
-    /// The provider is not enforcing this duration, inferred from an omission
-    /// in an authoritative reading or a response shape without this window.
-    /// The next reading that reports the duration replaces this marker.
     #[serde(default, skip_serializing_if = "is_false")]
     pub lifted: bool,
-    /// The clock runs on a fixed schedule whether or not anything is used, as
-    /// a billing month does, so the window is never
-    /// [`not_started`](Self::not_started). `duration_mins` stays its identity
-    /// and nominal length even when the period runs longer.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fixed_period: bool,
 }
@@ -1616,51 +1265,30 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-/// Where a [`RateLimitWindow`] reading came from, deciding how far the fusion
-/// trusts it. A current official-API reading anchors the window in either
-/// direction; only a later best-effort reading may overlay it, with a refill
-/// requiring confirmation unless the reset timer advances.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowSource {
-    /// Queried from the provider's official usage API (Claude OAuth usage,
-    /// Codex app-server `account/rateLimits/read`). Truth at its `observed_at`:
-    /// it overrides readings observed no later than itself, climb or drop.
     Authoritative,
-    /// Derived from the agent's statusline payload. Current while the agent
-    /// works, but an idle session re-emits a stale payload, so a downward move
-    /// requires a reset-timer advance or a confirmed near-full refill.
     #[default]
     BestEffort,
 }
 
 impl WindowSource {
-    /// Whether this is the default ([`WindowSource::BestEffort`]) — lets serde
-    /// omit the common case and a cold cache deserialize to the safe reading.
     pub(super) fn is_best_effort(&self) -> bool {
         matches!(self, WindowSource::BestEffort)
     }
 
-    /// Whether this reading came from an official-API query.
     pub(crate) fn is_authoritative(&self) -> bool {
         matches!(self, WindowSource::Authoritative)
     }
 }
 
-/// Grace allowed when judging a not-started window: a reset still within this
-/// much of a full window-length out counts as "clock not begun", absorbing the
-/// small skew between the first token and the provider stamping the reset.
 const NOT_STARTED_GRACE: SignedDuration = SignedDuration::from_secs(120);
 
-/// Usage at or below this percentage still represents a fresh provider window.
 const FRESH_WINDOW_USAGE_FLOOR: u8 = 1;
 
-/// Treat the first five percent of a budget window as already elapsed for pace
-/// math. This damps early-window tones and marks the
-/// cutoff below which renderers show no pace number.
 const PACE_ELAPSED_FLOOR: f64 = 0.05;
 
-/// Used share divided by elapsed share, damped during a fresh window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaceReading {
     pub ratio: f64,
@@ -1668,20 +1296,12 @@ pub struct PaceReading {
 }
 
 impl PaceReading {
-    /// Whether the elapsed share is at or past the early-window damping floor.
     pub fn past_floor(self) -> bool {
         self.elapsed_share >= PACE_ELAPSED_FLOOR
     }
 }
 
 impl RateLimitWindow {
-    /// Burn-rate pace for a budget window: used share divided by elapsed share.
-    /// `1.0` means the current spend rate exactly lasts to reset. The first slice
-    /// of a fresh window is floored so a tiny amount of usage does not explode the
-    /// ratio, while the returned elapsed share remains raw for signal gating.
-    /// Overdue reset times clamp to a full elapsed window. A reset at or beyond
-    /// the window's length means a sliding clock has not begun, so there is no
-    /// pace; a fixed period there is in its first slice and reads zero elapsed.
     pub fn pace(&self, now: Timestamp) -> Option<PaceReading> {
         let used_percentage = self.used_percentage?;
         let duration = SignedDuration::from_secs(i64::from(self.duration_mins?) * 60);
@@ -1709,7 +1329,6 @@ impl RateLimitWindow {
         )
     }
 
-    /// Whether this scoped window partitions the unscoped parent's allowance.
     pub(crate) fn sub_cap_of(&self, parent: &Self) -> bool {
         self.scope.is_some()
             && parent.scope.is_none()
@@ -1717,9 +1336,6 @@ impl RateLimitWindow {
             && self.duration_mins == parent.duration_mins
     }
 
-    /// Project dated unscoped windows to `now`, refilling and rolling their reset forward. Scoped
-    /// readings retain provider truth so status consumers can distinguish spent and elapsed quotas;
-    /// display consumers clear expired scoped usage separately.
     pub(crate) fn projected_at(self, now: Timestamp) -> Self {
         match (self.resets_at, self.duration_mins) {
             (Some(resets_at), Some(mins)) if self.scope.is_none() && resets_at <= now => {
@@ -1740,9 +1356,6 @@ impl RateLimitWindow {
         }
     }
 
-    /// The next reset of a window whose reset at `resets_at` has passed. A fixed
-    /// period begins each period at the last one's reset, so it steps from
-    /// `resets_at` by whole periods; a sliding clock restarts from `now`.
     fn rolled_reset(&self, resets_at: Timestamp, mins: u32, now: Timestamp) -> Option<Timestamp> {
         let period = SignedDuration::from_secs(i64::from(mins) * 60);
         let periods_passed = now
@@ -1758,17 +1371,10 @@ impl RateLimitWindow {
         start.checked_add(period).ok()
     }
 
-    /// Whether this window's budget is spent — the provider reports the cap as
-    /// `used_percentage == 100` once the window is exhausted. Display code
-    /// combines this with a per-agent pause certificate or a stalled running
-    /// turn; the spent window alone does not change an agent's row.
     pub fn is_spent(&self) -> bool {
         self.used_percentage.is_some_and(|pct| pct >= 100)
     }
 
-    /// Whether this spent duration window still has a future natural reset.
-    /// Missing and elapsed reset clocks cannot drive redemption or attention
-    /// policy.
     pub(super) fn spent_with_future_reset(&self, now: Timestamp) -> bool {
         self.scope.is_none()
             && self.duration_mins.is_some_and(|mins| mins > 0)
@@ -1776,19 +1382,6 @@ impl RateLimitWindow {
             && self.resets_at.is_some_and(|reset| reset > now)
     }
 
-    /// Whether this window's sliding clock has not begun. These budgets start on
-    /// the first billable token, so until then the provider keeps `resets_at`
-    /// slid ~a full window-length ahead of the reading's `observed_at` (or of
-    /// `now` when the window is unstamped). Once `resets_at <= now`, the reset
-    /// has passed and this returns `false`. Detection keys on that reset
-    /// distance, not a 0% reading — a fresh 5h window still reports ~1% used,
-    /// never 0 — so any usage above the ~1% floor short-circuits to "started"
-    /// regardless of the reset (this also covers a spent window at 100%). An
-    /// absent reset or duration can't be judged this way, so it reads as
-    /// started: a known reading whose countdown is a real one. A
-    /// [`fixed_period`](Self::fixed_period) window, such as a billing month,
-    /// runs whatever the usage and always reads as started. Drives the
-    /// dashboard's no-countdown "ready to start" treatment.
     pub fn not_started(&self, now: Timestamp) -> bool {
         if self.fixed_period || self.used_percentage > Some(FRESH_WINDOW_USAGE_FLOOR) {
             return false;
@@ -1804,10 +1397,6 @@ impl RateLimitWindow {
         reset.duration_since(reference) >= full - NOT_STARTED_GRACE
     }
 
-    /// Whether a known-usage window's clock has not begun: either
-    /// [`not_started`](Self::not_started) or an unscoped reset-less unspent
-    /// placeholder (a known duration with no reset and usage below 100%).
-    /// `lifted` is the caller's to check first.
     pub fn clock_not_begun(&self, now: Timestamp) -> bool {
         self.used_percentage.is_some()
             && (self.not_started(now)
@@ -1817,62 +1406,32 @@ impl RateLimitWindow {
                     && !self.is_spent()))
     }
 
-    /// The budget left in this window as every surface displays it, in
-    /// percent; `None` when usage is unknown. A window whose clock has not
-    /// begun reads full: one that satisfies
-    /// [`clock_not_begun`](Self::clock_not_begun), including Codex's
-    /// placeholder before the first token (an unscoped window that reports
-    /// ≈99% used with a known duration and no reset). A scoped window of that
-    /// shape is a sub-cap and reads its own remainder. `lifted` is the caller's
-    /// to check first.
     pub fn remaining_percentage(&self, now: Timestamp) -> Option<u8> {
         let raw = 100u8.saturating_sub(self.used_percentage?);
         Some(if self.clock_not_begun(now) { 100 } else { raw })
     }
 }
 
-/// What kind of provider API error ended a turn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnErrorClass {
-    /// The turn stopped on a spent rate-limit window. It projects and
-    /// auto-continues from the fused account budget: a recovering subscription
-    /// window parks the row until its reset deadline, independent of one
-    /// paused session's frozen context reading.
     PausedRateLimit,
-    /// The turn stopped on a paid extra-credit/spend cap. It remains resumable
-    /// when the fused account budget still has a recovering subscription mana
-    /// bar; disabled or exhausted extra credits do not make that park terminal.
     PausedSpendLimit,
-    /// The provider was overloaded or returned a transient server error. There
-    /// is no local reset window to wait for, so the row stays paused until a
-    /// newer hook event self-clears it.
     PausedOverloaded,
-    /// The turn ended without machine-readable cause. It renders like a failed
-    /// turn and never arms automatic resume until another evidence channel
-    /// proves a resumable class.
     Unknown,
-    /// The provider refuses this login's subscription access.
     NotEntitled,
-    /// Any other provider API error: actionable failure with the upstream text
-    /// on the card.
     #[default]
     Failed,
 }
 
-/// Cap on provider error text surfaced on the agent card. Upstream messages are
-/// one short line; the cap only guards a pathological entry.
 const TURN_ERROR_LABEL_MAX: usize = 200;
 
-/// The provider error text an agent card shows: trimmed, `None` when blank,
-/// else its first [`TURN_ERROR_LABEL_MAX`] chars.
 pub(in crate::agents) fn cap_turn_error_label(text: &str) -> Option<String> {
     let text = super::payload::non_empty_trimmed(text)?;
     Some(text.chars().take(TURN_ERROR_LABEL_MAX).collect())
 }
 
 impl TurnErrorClass {
-    /// Whether provider capacity paused the turn instead of failing it.
     pub(crate) fn pauses_turn(self) -> bool {
         matches!(
             self,
@@ -1880,7 +1439,6 @@ impl TurnErrorClass {
         )
     }
 
-    /// The class in words, for a surface whose marker carries no provider label.
     pub(crate) fn words(self) -> &'static str {
         match self {
             Self::PausedRateLimit => "rate limit",
@@ -1892,20 +1450,14 @@ impl TurnErrorClass {
         }
     }
 
-    /// Whether the pause follows a resumable rate or spend window.
     pub fn is_limit(self) -> bool {
         matches!(self, Self::PausedRateLimit | Self::PausedSpendLimit)
     }
 
-    /// The class of a provider error: the adapter's `verdict` when its provider gives a
-    /// structured one, else the shared text rule over the error `label`. An adapter passes its
-    /// verdict here and never edits or discards the text rule's answer.
     pub(in crate::agents) fn of_provider_error(verdict: Option<Self>, label: Option<&str>) -> Self {
         verdict.unwrap_or_else(|| Self::classify_label(label))
     }
 
-    /// Classify a capped upstream provider-error label into the display and
-    /// auto-resume bucket shared by every adapter.
     pub(super) fn classify_label(label: Option<&str>) -> Self {
         let Some(label) = label else {
             return Self::Failed;
@@ -1935,16 +1487,11 @@ impl TurnErrorClass {
     }
 }
 
-/// Whether a provider error label names a spend limit, the paused class's own wording: the
-/// Anthropic API's usage cap ([`is_usage_cap_error`]) is none, even when it says "spend limit".
 pub(in crate::agents) fn names_spend_limit(label: &str) -> bool {
     let lower = label.to_ascii_lowercase();
     lower.contains("spend limit") && !is_usage_cap_error(&lower)
 }
 
-/// Whether the text is the Anthropic API's spend cap, which no window refills:
-/// Claude Code's `usage_cap_reached` matcher,
-/// `/reached your specified[\w\s-]*?usage limits/`, over the lowercased text.
 fn is_usage_cap_error(lower: &str) -> bool {
     lower.split("reached your specified").skip(1).any(|suffix| {
         suffix
@@ -1957,9 +1504,6 @@ fn is_usage_cap_error(lower: &str) -> bool {
     })
 }
 
-/// The HTTP status a provider error text reports. The status must immediately
-/// follow a marker so an unrelated URL, source line, or token count cannot cast
-/// a verdict.
 fn http_error_status(lower: &str) -> Option<u16> {
     const MARKERS: [&str; 3] = ["status", "gateway", "error code"];
     for marker in MARKERS {
@@ -2022,63 +1566,26 @@ fn is_transient_server_error(lower: &str) -> bool {
         || lower.contains("network error")
 }
 
-/// A provider API error from a hook payload or local transcript/rollout tail.
-/// The projection compares [`at`](Self::at) against the row's `last_activity`
-/// for live `running` rows and against `turn_started_at` for terminal `failed`
-/// rows, so stale markers from prior turns do not reclassify fresh work. An
-/// [`ended_turn`](Self::ended_turn) marker newer than `last_activity` also
-/// releases a `waiting` row's blocking asks and displays the turn's outcome.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentTurnError {
-    /// Whether this record proves the turn ended, rather than a mid-turn error.
-    /// Older sidecars and unproven provider records leave it false. Codex also
-    /// writes false markers in the middle of a turn, from its rollout
-    /// `turn_error`, `stream_error`, and `error` records, so a false marker
-    /// does not prove the turn is over.
     #[serde(default, skip_serializing_if = "is_false")]
     pub ended_turn: bool,
-    /// The display class for the dead turn. Older sidecars omitted this field;
-    /// deserialize them as [`TurnErrorClass::Failed`] so stale markers remain
-    /// conservative.
     #[serde(default)]
     pub class: TurnErrorClass,
-    /// The transcript wall-clock timestamp of the dead turn's error entry — the
-    /// guard the projection compares against `last_activity`. A clock skew
-    /// fails safe: a suppressed real death still hits the stall window, and a
-    /// stale error can never escalate a row whose activity has moved past it.
     pub at: Timestamp,
-    /// The upstream error text ("API Error: Overloaded"), length-capped by the
-    /// detector. Provider-generated, not user content, but content-ish all the
-    /// same — gate it under a payload-mode content loader when one lands, never
-    /// the timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// The context's model id when this marker first landed: the model the
-    /// provider refused. A later write of the same marker (a statusline push
-    /// after `/model` re-derives it with the new model id) keeps the first stamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// When the limit the stop names refills: the marker's [`at`](Self::at) plus the refill
-    /// span the provider's own stop report states, on the same clock. Absent when the stop
-    /// names no refill that parses, or the sum overflows; only Antigravity's stop decode
-    /// fills it. A marker that names a refill never confirms a model refusal
-    /// (`ProviderCapacity::confirms_refusal`). While the marker is displayed, its refill joins
-    /// the spent windows' resets in [`super::AgentState::limit_refill`], the refill
-    /// auto-continue arms at, a launched child's limit hold reads, and a workflow's limited
-    /// agent reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refill_at: Option<Timestamp>,
 }
 
 impl AgentTurnError {
-    /// Whether `text` is this marker's own error text, as a provider that sends its error as
-    /// the turn's final message gives it.
     pub(crate) fn is_own_text(&self, text: &str) -> bool {
         self.label.is_some() && self.label == cap_turn_error_label(text)
     }
 
-    /// The marker every adapter builds for a provider error seen `at`, before it sets
-    /// [`ended_turn`](Self::ended_turn): classed by [`TurnErrorClass::of_provider_error`].
     pub(in crate::agents) fn classified(
         at: Timestamp,
         label: Option<String>,
@@ -2094,10 +1601,6 @@ impl AgentTurnError {
         }
     }
 
-    /// Stamp an incoming marker with its model: keep the stored marker's stamp
-    /// when it is the same marker or an older one of the same class (`at` no
-    /// later than `prior`'s) and already carries a model, else `model_id`, the
-    /// context's model id at this write.
     fn stamp_model(&mut self, prior: Option<&Self>, model_id: Option<&str>) {
         self.model = match prior {
             Some(prior) if prior.at >= self.at && prior.class == self.class => {
@@ -2108,7 +1611,6 @@ impl AgentTurnError {
     }
 }
 
-/// The pull request the agent associates with the session, when it reports one.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentPullRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
