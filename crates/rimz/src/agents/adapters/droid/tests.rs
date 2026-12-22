@@ -22,6 +22,32 @@ use crate::agents::transcript::TranscriptCursor;
 use crate::agents::{AgentHookClass, AgentStatus, TranscriptPosition, TranscriptRole};
 
 #[test]
+fn the_settings_path_resolves_from_the_login_env() {
+    let resolved = |pairs: &[(&str, &str)]| {
+        let env = pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        droid_settings_path(&env).ok()
+    };
+    assert_eq!(
+        [
+            resolved(&[("HOME", "/login")]),
+            resolved(&[
+                ("HOME", "/login"),
+                ("RIMZ_DROID_SETTINGS", "/override/settings.json"),
+            ]),
+            resolved(&[]),
+        ],
+        [
+            Some(Path::new("/login/.factory/settings.json").to_owned()),
+            Some(Path::new("/override/settings.json").to_owned()),
+            None,
+        ]
+    );
+}
+
+#[test]
 fn deadline_context_reply_matches_native_post_tool_contract() {
     let (post, other) = crate::agents::testkit::deadline_context_replies("droid", "PostToolUse");
     insta::assert_json_snapshot!(post, @r#"

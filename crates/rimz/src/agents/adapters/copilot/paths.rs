@@ -16,19 +16,19 @@ pub(super) fn copilot_home() -> Option<PathBuf> {
     )
 }
 
-pub(super) fn hooks_path(_login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
+pub(super) fn hooks_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
     hooks_path_from(
-        crate::utils::env::var_os("RIMZ_COPILOT_HOOKS").as_deref(),
-        crate::utils::env::var_os("COPILOT_HOME").as_deref(),
-        crate::utils::env::var_os("HOME").as_deref(),
+        login_env.get("RIMZ_COPILOT_HOOKS").map(OsStr::new),
+        login_env.get("COPILOT_HOME").map(OsStr::new),
+        login_env.get("HOME").map(OsStr::new),
     )
 }
 
-pub(super) fn settings_path() -> Result<PathBuf> {
+pub(super) fn settings_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
     settings_path_from(
-        crate::utils::env::var_os("RIMZ_COPILOT_SETTINGS").as_deref(),
-        crate::utils::env::var_os("COPILOT_HOME").as_deref(),
-        crate::utils::env::var_os("HOME").as_deref(),
+        login_env.get("RIMZ_COPILOT_SETTINGS").map(OsStr::new),
+        login_env.get("COPILOT_HOME").map(OsStr::new),
+        login_env.get("HOME").map(OsStr::new),
     )
 }
 

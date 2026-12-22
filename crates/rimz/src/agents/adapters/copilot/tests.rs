@@ -19,6 +19,42 @@ fn deadline_context_reply_matches_native_post_tool_contract() {
 }
 
 #[test]
+fn wiring_paths_resolve_from_the_login_env() {
+    let wired = |pairs: &[(&str, &str)]| {
+        let env: BTreeMap<String, String> = pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        CopilotAdapter
+            .managed_integration()
+            .unwrap()
+            .wiring_input_paths(CopilotAdapter.spec(), &env)
+    };
+    let paths = |hooks: &str, settings: &str| [hooks, settings].map(PathBuf::from).to_vec();
+    assert_eq!(
+        [
+            wired(&[("HOME", "/login")]),
+            wired(&[("HOME", "/login"), ("COPILOT_HOME", "/work")]),
+            wired(&[
+                ("COPILOT_HOME", "/work"),
+                ("RIMZ_COPILOT_HOOKS", "/override/hooks.json"),
+                ("RIMZ_COPILOT_SETTINGS", "/override/settings.json"),
+            ]),
+            wired(&[]),
+        ],
+        [
+            paths(
+                "/login/.copilot/hooks/rimz.json",
+                "/login/.copilot/settings.json"
+            ),
+            paths("/work/hooks/rimz.json", "/work/settings.json"),
+            paths("/override/hooks.json", "/override/settings.json"),
+            Vec::new(),
+        ]
+    );
+}
+
+#[test]
 fn version_parser_ignores_the_copilot_update_notice() {
     assert_eq!(
         CopilotAdapter

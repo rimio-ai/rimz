@@ -55,7 +55,7 @@ The neutral reply is empty stdout with exit status zero, so Droid's own UI keeps
 
 ### Install
 
-`MANAGED_SOURCE` merges one block per event in `DROID_HOOKS` into the `hooks` key of `~/.factory/settings.json`. The events are `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Notification`, `Stop`, `PreCompact`, and `SessionEnd`. `RIMZ_DROID_SETTINGS`, when non-empty, replaces the whole path, and without it an unset `HOME` fails the install.
+`MANAGED_SOURCE` merges one block per event in `DROID_HOOKS` into the `hooks` key of `~/.factory/settings.json`. The events are `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Notification`, `Stop`, `PreCompact`, and `SessionEnd`. The path resolves from the caller's login environment: `RIMZ_DROID_SETTINGS`, when non-empty, replaces it whole, and without it an unset `HOME` fails the install.
 
 Each block runs `RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source droid` with a 2-second timeout and no matcher, so every completed tool reaches the classifier. The command resolves `rimz` through `PATH`, the shared shape of every built-in installer. Droid also loads hooks from `~/.factory/hooks.json` ([hook configuration](../../externals/agent-adapter/droid-reference.md#hook-configuration)), which RimZ neither reads nor writes (see [Known gaps](#known-gaps)).
 
