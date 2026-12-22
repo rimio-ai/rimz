@@ -151,6 +151,21 @@ impl std::fmt::Display for PermissionMode {
     }
 }
 
+fn encode_durable_mode(mode: PermissionMode) -> (PermissionMode, bool) {
+    match mode {
+        PermissionMode::AutoApprove => (PermissionMode::Auto, true),
+        other => (other, false),
+    }
+}
+
+fn decode_durable_mode(mode: PermissionMode, auto_approve: bool) -> PermissionMode {
+    if auto_approve && matches!(mode, PermissionMode::Auto | PermissionMode::AutoApprove) {
+        PermissionMode::AutoApprove
+    } else {
+        mode
+    }
+}
+
 /// Downgrade-safe durable wire codec for `Option<PermissionMode>` fields named `mode`.
 ///
 /// Writes `AutoApprove` as `"mode": "auto", "auto_approve": true` so older four-mode binaries
@@ -158,7 +173,7 @@ impl std::fmt::Display for PermissionMode {
 /// `Auto` instead of dropping events to `Other` or failing unversioned carryover reads. All
 /// other modes keep their exact existing wire keys with no `auto_approve` key.
 pub(crate) mod durable_opt_mode {
-    use super::PermissionMode;
+    use super::{PermissionMode, decode_durable_mode, encode_durable_mode};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     #[derive(Serialize, Deserialize)]
@@ -173,33 +188,22 @@ pub(crate) mod durable_opt_mode {
         value: &Option<PermissionMode>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        let wire = match *value {
-            Some(PermissionMode::AutoApprove) => Wire {
-                mode: Some(PermissionMode::Auto),
-                auto_approve: true,
-            },
-            mode => Wire {
-                mode,
-                auto_approve: false,
-            },
-        };
-        wire.serialize(serializer)
+        let (mode, auto_approve) = value
+            .map(encode_durable_mode)
+            .map_or((None, false), |(mode, auto_approve)| {
+                (Some(mode), auto_approve)
+            });
+        Wire { mode, auto_approve }.serialize(serializer)
     }
 
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Option<PermissionMode>, D::Error> {
         let wire = Wire::deserialize(deserializer)?;
-        if wire.auto_approve
-            && matches!(
-                wire.mode,
-                None | Some(PermissionMode::Auto | PermissionMode::AutoApprove)
-            )
-        {
-            Ok(Some(PermissionMode::AutoApprove))
-        } else {
-            Ok(wire.mode)
-        }
+        Ok(wire
+            .mode
+            .map(|mode| decode_durable_mode(mode, wire.auto_approve))
+            .or_else(|| wire.auto_approve.then_some(PermissionMode::AutoApprove)))
     }
 }
 
@@ -209,7 +213,7 @@ pub(crate) mod durable_opt_mode {
 /// four-mode binaries still decode `owned/runs/<run_id>.json` as `Auto` instead of failing
 /// run listing.
 pub(crate) mod durable_permission_mode {
-    use super::PermissionMode;
+    use super::{PermissionMode, decode_durable_mode, encode_durable_mode};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     #[derive(Serialize, Deserialize)]
@@ -223,33 +227,19 @@ pub(crate) mod durable_permission_mode {
         value: &PermissionMode,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        let wire = match *value {
-            PermissionMode::AutoApprove => Wire {
-                permission_mode: PermissionMode::Auto,
-                auto_approve: true,
-            },
-            permission_mode => Wire {
-                permission_mode,
-                auto_approve: false,
-            },
-        };
-        wire.serialize(serializer)
+        let (permission_mode, auto_approve) = encode_durable_mode(*value);
+        Wire {
+            permission_mode,
+            auto_approve,
+        }
+        .serialize(serializer)
     }
 
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<PermissionMode, D::Error> {
         let wire = Wire::deserialize(deserializer)?;
-        if wire.auto_approve
-            && matches!(
-                wire.permission_mode,
-                PermissionMode::Auto | PermissionMode::AutoApprove
-            )
-        {
-            Ok(PermissionMode::AutoApprove)
-        } else {
-            Ok(wire.permission_mode)
-        }
+        Ok(decode_durable_mode(wire.permission_mode, wire.auto_approve))
     }
 }
 
