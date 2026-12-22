@@ -14,6 +14,8 @@ pub enum HibernateRecordErr {
     Lock(#[from] lock::LockErr),
     #[error(transparent)]
     Atomic(#[from] atomic::AtomicErr),
+    #[error("the hibernation record {} exists but cannot be read, so it was left unchanged", path.display())]
+    Unreadable { path: PathBuf },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,7 +292,9 @@ fn update(
     replacement: Option<Entry>,
 ) -> Result<bool, HibernateRecordErr> {
     let _guard = lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
-    let mut entries = read_wire(paths);
+    let mut entries = read_wire_checked(paths).ok_or_else(|| HibernateRecordErr::Unreadable {
+        path: paths.hibernation.clone(),
+    })?;
     let before = entries.len();
     entries.retain(|entry| match entry {
         WireEntry::Current(entry) => entry.kind != *kind || entry.agent_id != *agent_id,
@@ -450,6 +454,28 @@ mod tests {
         assert_eq!(read_with_legacy(&paths), None);
         std::fs::remove_file(&paths.hibernation).unwrap();
         assert_eq!(read_with_legacy(&paths), Some((Vec::new(), false)));
+    }
+
+    #[test]
+    fn a_record_that_exists_but_cannot_be_read_is_never_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            StatePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
+        record(&paths, entry("a")).unwrap();
+        for bytes in ["broken", r#"{"version":2,"entries":[]}"#] {
+            std::fs::write(&paths.hibernation, bytes).unwrap();
+            let error = record(&paths, entry("b")).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&paths.hibernation.display().to_string()),
+                "{error}"
+            );
+            assert_eq!(std::fs::read_to_string(&paths.hibernation).unwrap(), bytes);
+        }
+        std::fs::remove_file(&paths.hibernation).unwrap();
+        record(&paths, entry("b")).unwrap();
+        assert_eq!(read(&paths), [entry("b")]);
     }
 
     #[test]
