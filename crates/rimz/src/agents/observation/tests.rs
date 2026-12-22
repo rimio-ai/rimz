@@ -900,6 +900,56 @@ fn shared_transcript_ask_and_answer_entry_decisions_cover_blocking_queued_and_na
 }
 
 #[test]
+fn a_native_answer_reads_the_transcript_only_without_other_proof_and_reports_a_failed_read() {
+    use crate::agents::{
+        AgentHookClass, ClassifiedHook, HookOutput, HookRouting, NativeAnswerContext,
+    };
+    use crate::transcript::AskAnswer;
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = crate::StatePaths::for_project_root_under(dir.path(), dir.path()).unwrap();
+    let at: jiff::Timestamp = "2026-06-01T12:00:00Z".parse().unwrap();
+    std::fs::create_dir_all(paths.transcript_dir.join("2026-06-01.jsonl")).unwrap();
+    let mut decoded = HookOutput::new(ClassifiedHook {
+        event_name: "PostToolUse".to_owned(),
+        class: AgentHookClass::Lifecycle,
+        ask_kind: None,
+    });
+    decoded.set_routing(HookRouting::session(Some("session".into())));
+    decoded.set_native_answers(Some(vec![AskAnswer {
+        question: Some("Deploy?".to_owned()),
+        chosen: vec!["Yes".to_owned()],
+        note: None,
+    }]));
+    for waiting_cleared in [true, false] {
+        let log = dir.path().join("warnings.log");
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(std::sync::Mutex::new(std::fs::File::create(&log).unwrap()))
+            .finish();
+        let entry = tracing::subscriber::with_default(subscriber, || {
+            decoded.native_answer_entry(
+                &paths,
+                NativeAnswerContext {
+                    kind: crate::ids::AgentKind::new_unchecked("claude"),
+                    at,
+                    state: None,
+                    waiting_cleared,
+                    cleared_ask_id: None,
+                    require_ask_id: false,
+                },
+                |_| false,
+            )
+        });
+        assert_eq!(entry.is_some(), waiting_cleared);
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap().contains("open ask"),
+            !waiting_cleared
+        );
+    }
+}
+
+#[test]
 fn correlate_subagent_reuses_native_parent_and_respects_launched_and_pane_root_rules() {
     use std::collections::BTreeMap;
 
