@@ -118,7 +118,7 @@ fn classifies_native_asks_and_lifecycle_events() {
             extra_questions: 0,
             kind: AskKind::Permission,
             ask_id: None,
-            detail: None,
+            detail: Some("bash".to_owned()),
             native_key: None,
             granted_mode: None,
             permission_tool: Some(crate::agent_activity::ToolUse {
@@ -1430,14 +1430,14 @@ fn awaiting_input_channels_stay_event_specific() {
         [
             (
                 AskKind::Question,
-                None,
+                Some("First?".to_owned()),
                 None,
                 vec!["First?\nSecond?".to_owned()],
                 Some("First?\nSecond?".to_owned())
             ),
             (
                 AskKind::Permission,
-                None,
+                Some("ask_user".to_owned()),
                 Some("ask_user:f5179f8b3f478bbe".to_owned()),
                 vec![],
                 Some("ask_user".to_owned())
