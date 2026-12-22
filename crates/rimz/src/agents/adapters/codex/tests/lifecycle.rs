@@ -243,11 +243,11 @@ fn stop_on_resting_plan_becomes_plan_approval_with_detail() {
             extra_questions: 0,
             kind: AskKind::PlanApproval,
             ask_id: None,
-            detail: None,
+            detail: Some("Requesting plan approval:".to_owned()),
             native_key: None,
             granted_mode: None,
             permission_tool: None,
-            plan_excerpt: None,
+            plan_excerpt: Some("# Ship Implement it.".to_owned()),
         }
     );
     let mut output = hook_output(&CodexAdapter, "Stop", &payload);

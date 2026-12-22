@@ -87,7 +87,7 @@ fn questionnaire_opens_only_with_ui_and_closes_on_tool_end() {
             extra_questions: 0,
             kind: AskKind::Question,
             ask_id: None,
-            detail: None,
+            detail: Some("Which route?".to_owned()),
             native_key: Some("ask-call".to_owned()),
             granted_mode: None,
             permission_tool: None,

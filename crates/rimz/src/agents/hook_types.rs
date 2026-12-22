@@ -267,48 +267,66 @@ impl HookOutput {
     }
 
     pub(crate) fn take_lifecycle(&mut self) -> Option<AgentLifecycleObservation> {
+        let observation = self.remove_lifecycle()?;
+        if observation.agent_id.is_some()
+            && observation.agent_id.as_ref() != self.routing.event_agent_id()
+        {
+            self.routing.event = EventRouting::Override(observation.agent_id.clone());
+        }
+        if observation.worktree_path.is_some() {
+            self.routing
+                .worktree_path
+                .clone_from(&observation.worktree_path);
+        }
+        Some(*observation)
+    }
+
+    fn remove_lifecycle(&mut self) -> Option<Box<AgentLifecycleObservation>> {
         let index = self
             .event
             .facts
             .iter()
             .position(|fact| matches!(fact, CanonicalHookFact::Lifecycle(_)))?;
         match self.event.facts.remove(index) {
-            CanonicalHookFact::Lifecycle(mut observation) => {
-                if let LifecycleSignal::AwaitingInput {
-                    kind,
-                    detail,
-                    extra_questions,
-                    plan_excerpt,
-                    ..
-                } = &mut observation.signal
-                {
-                    let (questions, total_questions, fallback) = self
-                        .event
-                        .facts
-                        .iter()
-                        .find_map(|fact| match fact {
-                            CanonicalHookFact::Ask {
-                                questions,
-                                total_questions,
-                                detail,
-                            } => Some((questions.as_slice(), *total_questions, detail.as_deref())),
-                            _ => None,
-                        })
-                        .unwrap_or_default();
-                    (*detail, *extra_questions) = super::question::summary(
-                        questions,
-                        total_questions,
-                        detail.as_deref(),
-                        fallback,
-                    );
-                    if *kind == AskKind::PlanApproval && plan_excerpt.is_none() {
-                        *plan_excerpt = self.plan_body().and_then(super::question::plan_excerpt);
-                    }
-                }
-                Some(*observation)
-            }
+            CanonicalHookFact::Lifecycle(observation) => Some(observation),
             _ => unreachable!("matched lifecycle fact"),
         }
+    }
+
+    fn complete_ask(&mut self) {
+        let Some(mut observation) = self.remove_lifecycle() else {
+            return;
+        };
+        if let LifecycleSignal::AwaitingInput {
+            kind,
+            detail,
+            extra_questions,
+            plan_excerpt,
+            ..
+        } = &mut observation.signal
+        {
+            let (questions, total_questions, fallback) = self
+                .event
+                .facts
+                .iter()
+                .find_map(|fact| match fact {
+                    CanonicalHookFact::Ask {
+                        questions,
+                        total_questions,
+                        detail,
+                    } => Some((questions.as_slice(), *total_questions, detail.as_deref())),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            (*detail, *extra_questions) =
+                super::question::summary(questions, total_questions, detail.as_deref(), fallback);
+            if *kind == AskKind::PlanApproval && plan_excerpt.is_none() {
+                *plan_excerpt = self.plan_body().and_then(super::question::plan_excerpt);
+            }
+        }
+        self.event
+            .facts
+            .push(CanonicalHookFact::Lifecycle(observation));
     }
 
     pub(crate) fn questions(&self) -> &[AskQuestion] {
@@ -561,6 +579,7 @@ impl HookOutput {
                 detail,
             }),
         );
+        self.complete_ask();
     }
 
     pub(super) fn set_native_answers(&mut self, answers: Option<Vec<AskAnswer>>) {
@@ -583,6 +602,7 @@ impl HookOutput {
             |fact| matches!(fact, CanonicalHookFact::PlanBody(_)),
             normalized.map(CanonicalHookFact::PlanBody),
         );
+        self.complete_ask();
     }
 
     pub(super) fn set_turn_error(&mut self, error: Option<AgentTurnError>) {
@@ -638,6 +658,7 @@ impl HookOutput {
             |fact| matches!(fact, CanonicalHookFact::Lifecycle(_)),
             Some(CanonicalHookFact::Lifecycle(Box::new(observation))),
         );
+        self.complete_ask();
     }
 
     #[cfg(any(test, feature = "testkit"))]
@@ -648,6 +669,7 @@ impl HookOutput {
         }) {
             update(observation);
         }
+        self.complete_ask();
     }
 
     pub(super) fn set_policy(&mut self, progress: bool, session_ended: bool) {
@@ -1138,6 +1160,55 @@ mod tests {
         );
         assert_eq!(decoded.worktree_path(), Some("/child/worktree"));
         assert_eq!(decoded.routing().server_url(), Some("http://localhost"));
+
+        decoded.take_lifecycle().unwrap();
+        assert_eq!(
+            decoded.event_agent_id().map(AgentSessionId::as_str),
+            Some("child")
+        );
+        assert_eq!(
+            decoded.context_agent_id().map(AgentSessionId::as_str),
+            Some("root-context")
+        );
+        assert_eq!(decoded.worktree_path(), Some("/child/worktree"));
+    }
+
+    #[test]
+    fn an_awaiting_observation_reads_the_same_before_and_after_it_is_taken() {
+        let mut decoded = HookOutput::new(ClassifiedHook {
+            class: AgentHookClass::AwaitingUser,
+            ask_kind: Some(AskKind::PlanApproval),
+            event_name: "PermissionRequest".to_owned(),
+        });
+        decoded.attach_lifecycle(AgentLifecycleObservation::new(
+            Some("session".into()),
+            LifecycleSignal::AwaitingInput {
+                kind: AskKind::PlanApproval,
+                detail: None,
+                ask_id: None,
+                native_key: None,
+                extra_questions: 0,
+                granted_mode: None,
+                permission_tool: None,
+                plan_excerpt: None,
+            },
+        ));
+        decoded.set_plan_body(Some("Ship it".to_owned()));
+        let question = |text: &str| AskQuestion {
+            question: text.to_owned(),
+            options: Vec::new(),
+            multi_select: false,
+            has_option_previews: false,
+        };
+        decoded.set_ask(vec![question("Approve?\nPlan"), question("When?")], None);
+        let read = decoded.lifecycle().cloned().unwrap();
+        assert!(matches!(
+            &read.signal,
+            LifecycleSignal::AwaitingInput { detail, extra_questions: 1, plan_excerpt, .. }
+                if detail.as_deref() == Some("Approve?")
+                    && plan_excerpt.as_deref() == Some("Ship it")
+        ));
+        assert_eq!(decoded.take_lifecycle(), Some(read));
     }
 
     #[test]
