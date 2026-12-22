@@ -174,6 +174,13 @@ fn parse_and_render_cover_design_examples_and_traps() {
         ),
         ("us.amazon.nova-pro-v1:0", None, Some("Nova"), "Nova Pro"),
         (
+            "claude-opus.preview",
+            None,
+            Some("Claude"),
+            "Claude Opus.preview",
+        ),
+        ("qwen-coder.gguf", None, Some("Qwen"), "Qwen Coder.gguf"),
+        (
             "qwen3-coder-30b-a2.5b-instruct",
             None,
             Some("Qwen"),
