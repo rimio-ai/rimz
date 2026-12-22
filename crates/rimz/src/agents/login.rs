@@ -337,6 +337,14 @@ fn shared_login_home_env_key(kind: &AgentKind) -> Option<&'static str> {
         .flatten()
 }
 
+fn expand_tilde(raw: &Path, home: Option<&Path>) -> PathBuf {
+    match (home, raw.strip_prefix("~")) {
+        (Some(home), Ok(rest)) if rest.as_os_str().is_empty() => home.to_owned(),
+        (Some(home), Ok(rest)) => home.join(rest),
+        _ => raw.to_owned(),
+    }
+}
+
 fn default_named_home(kind: &AgentKind, name: &LoginName) -> PathBuf {
     crate::disk::paths::accounts_dir()
         .join(kind.as_str())
@@ -415,8 +423,8 @@ impl LoginCatalog {
                 }
                 let declared_home = account
                     .home
-                    .clone()
-                    .map(|home| crate::agents::transcript_fs::expand_tilde(&home.to_string_lossy()))
+                    .as_deref()
+                    .map(|declared| expand_tilde(declared, home))
                     .unwrap_or_else(|| default_named_home(&kind, name));
                 if !declared_home.is_absolute() {
                     return Err(LoginConfigErr::RelativeHome {

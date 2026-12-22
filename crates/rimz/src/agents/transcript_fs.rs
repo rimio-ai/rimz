@@ -1,22 +1,6 @@
 use std::fs;
 use std::marker::PhantomData;
-use std::path::{Path, PathBuf};
-
-fn home_dir() -> PathBuf {
-    crate::utils::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/"))
-}
-
-pub(crate) fn expand_tilde(raw: &str) -> PathBuf {
-    if raw == "~" {
-        return home_dir();
-    }
-    if let Some(rest) = raw.strip_prefix("~/") {
-        return home_dir().join(rest);
-    }
-    PathBuf::from(raw)
-}
+use std::path::Path;
 
 pub(super) fn bytes_contains(haystack: &[u8], needle: &[u8]) -> bool {
     needle.is_empty() || haystack.windows(needle.len()).any(|w| w == needle)
