@@ -31,7 +31,7 @@ Once a program's captured samples land, its `docs/externals/agent-adapter/<kind>
   - when `report.json` does not observe the element (`untested` or `unsupported`), `untested: <category>` optionally followed by ` (<detail>)`, where `<category>` is one of:
     - `login ruling`: capturing is waiting on a user ruling for which login or account state may be exercised.
     - `no working credential`: capturing requires an active credential or plan unavailable in the capture environment.
-    - `no trigger`: the upstream surface exists, but no reliable capture trigger reproduced it at `tested_version`.
+    - `no trigger`: the upstream surface exists, but no reliable capture trigger reproduced it at `tested_version`. A detail that says the program never does it cites the function that prevents it, read for every way the call can start.
     - `reader gap`: upstream emits the data, but RimZ's adapter does not yet read or key that frame.
     - `not captured`: the surface is reachable and supported, but no checked-in sample at `tested_version` observes it.
 
