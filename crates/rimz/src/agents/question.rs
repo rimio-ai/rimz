@@ -231,19 +231,16 @@ impl crate::agent_activity::ToolUse {
 }
 
 pub(super) fn permission_detail(payload: &Value) -> Option<String> {
-    let tool = payload
-        .get("tool_name")
-        .and_then(Value::as_str)
-        .and_then(super::non_empty_trimmed)?;
+    let tool = crate::agent_activity::ToolUse::from_payload(payload)?;
     let Some(input) = payload.get("tool_input").filter(|input| {
         !input.is_null() && input.as_object().is_none_or(|fields| !fields.is_empty())
     }) else {
-        return Some(tool);
+        return Some(tool.name);
     };
-    let cwd = payload.get("cwd").and_then(Value::as_str).map(Path::new);
-    let summary =
-        extract_tool_target(input, cwd).unwrap_or_else(|| bounded_summary(&input.to_string()));
-    Some(format!("{tool}: {summary}"))
+    let summary = tool
+        .target
+        .unwrap_or_else(|| bounded_summary(&input.to_string()));
+    Some(format!("{}: {summary}", tool.name))
 }
 
 fn permission_target(input: &Value, cwd: Option<&Path>) -> Option<String> {
@@ -551,6 +548,22 @@ mod tests {
         assert_eq!(summary.chars().count(), 160);
         assert!(summary.starts_with("xxx"));
         assert!(summary.ends_with('…'));
+    }
+
+    #[test]
+    fn permission_detail_reads_the_tool_name_and_cwd_like_the_running_tool() {
+        let payload = json!({
+            "tool_name": "Ba\nsh",
+            "tool_input": {"file_path": "/work/tree/a.rs"},
+            "cwd": " /work/tree ",
+        });
+        let tool = crate::agent_activity::ToolUse::from_payload(&payload).unwrap();
+        assert_eq!(tool.target.as_deref(), Some("a.rs"));
+        assert_eq!(
+            permission_detail(&payload),
+            Some(format!("{}: a.rs", tool.name))
+        );
+        assert!(!tool.name.contains('\n'));
     }
 
     #[test]
