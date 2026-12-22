@@ -1,0 +1,194 @@
+{
+  "adapter": "pi",
+  "version": "1.9.1",
+  "scenario": "interrupted_subagent",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#events-the-adapter-wires, #tintinweb-tintinwebpi-subagents, #session-jsonl); verified at earendil-works/pi@v1.9.1 (commit 85d8aa1104042064da11f68c1f77cbd931dbb769): packages/coding-agent/src/core/agent-session.ts::{AgentSession::abort, AgentSession::_emitAgentSettled}, packages/ai/src/api/anthropic-messages.ts::stream (aborted stopReason with errorMessage 'Request was aborted'), @tintinweb/pi-subagents@0.26.3: src/agent-runner.ts::{runAgent, forwardAbortSignal}, and crates/rimz/src/agents/adapters/pi/extension.ts (feedChildStart, feedChildStop, session_start, before_agent_start, agent_end, agent_settled handlers).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "79cf8648ffe61e0b",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000330",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "hook",
+        "event": "before_agent_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "before_agent_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "prompt": "Delegate search to scout and cancel if slow.",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000330",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "subagent_started",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hook_event_name": "subagent_started",
+          "session_id": "00000000-0000-4000-8000-000000000330",
+          "subagent_id": "00000000-0000-4000-8000-000000000331",
+          "subagent_label": "scout#44444444"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1050,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "hook_event_name": "session_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000331",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1500,
+      "channel": {
+        "type": "hook",
+        "event": "before_agent_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "hook_event_name": "before_agent_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "prompt": "Search the whole workspace.",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000331",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2500,
+      "channel": {
+        "type": "hook",
+        "event": "agent_end",
+        "payload": {
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "error_message": "R",
+          "fast": false,
+          "hook_event_name": "agent_end",
+          "input_tokens": 1200,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 0,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000331",
+          "session_name": "scout#44444444",
+          "stop_reason": "aborted",
+          "total_cost_usd": 0.0036,
+          "total_tokens": 1200
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2550,
+      "channel": {
+        "type": "hook",
+        "event": "agent_settled",
+        "payload": {
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "error_message": "R",
+          "hook_event_name": "agent_settled",
+          "input_tokens": 1200,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 0,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000331",
+          "stop_reason": "aborted",
+          "total_tokens": 1200
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2600,
+      "channel": {
+        "type": "hook",
+        "event": "subagent_stopped",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "hook_event_name": "subagent_stopped",
+          "session_id": "00000000-0000-4000-8000-000000000330",
+          "stop_reason": "aborted",
+          "subagent_id": "00000000-0000-4000-8000-000000000331",
+          "subagent_label": "scout#44444444"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "interrupted_native_children": [
+        "00000000-0000-4000-8000-000000000331"
+      ],
+      "sub_agents": [
+        {
+          "id": "00000000-0000-4000-8000-000000000331",
+          "provider_native": true,
+          "name": "scout#44444444",
+          "status": "success",
+          "outcome": "cancelled"
+        }
+      ]
+    }
+  ]
+}
