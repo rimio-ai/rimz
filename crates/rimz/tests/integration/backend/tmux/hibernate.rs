@@ -27,6 +27,7 @@ struct HibernateFixture {
     worktree: PathBuf,
     session_id: String,
     handle: String,
+    _client: Option<AttachedTmuxClient>,
 }
 
 impl HibernateFixture {
@@ -70,6 +71,37 @@ impl HibernateFixture {
                     && entry.wrapper_pid == Some(self.wrapper_pid)
             })?
             .wake_error
+    }
+
+    fn refusals(&self) -> u32 {
+        rimz::store::hibernate::read(self.env.store().paths())
+            .iter()
+            .find(|entry| entry.agent_id.as_str() == self.session_id)
+            .and_then(|entry| entry.wake_retry)
+            .map_or(0, |retry| retry.refusals)
+    }
+
+    fn recoveries(&self) -> Vec<u32> {
+        rimz::harness::assist_log::recent(&self.env.rimz_home().join("logs"), None)
+            .into_iter()
+            .filter_map(|record| match record.assist {
+                rimz::harness::assist_log::Assist::WakeRecovery {
+                    agent_id, refusals, ..
+                } if agent_id.as_str() == self.session_id => Some(refusals),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn focus(&self, pane: &PaneId) {
+        self.server.tmux(&["select-pane", "-t", pane.raw()]);
+    }
+
+    fn assert_recovered_once(&self, refusals: u32) {
+        wait_until("the recovery assist", || !self.recoveries().is_empty());
+        thread::sleep(Duration::from_secs(6));
+        assert_eq!(self.recoveries(), [refusals]);
+        assert!(rimz::store::hibernate::read(self.env.store().paths()).is_empty());
     }
 
     fn assert_stays_asleep(&self, what: &str) {
@@ -147,10 +179,13 @@ struct ShimOptions {
     banner: Option<&'static str>,
     start_provisional: bool,
     own_binary: bool,
+    retried: bool,
 }
 
 const REFUSAL: &str = "This session is in Code Mode, which isn't available right now: \
                        couldn't read your organization's settings or policy";
+
+const RETRY_GAP_MS: &str = "1500";
 
 fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
     if which::which("tmux").is_err() || git_missing() {
@@ -190,22 +225,6 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
         crate::common::trust_codex_hooks(&env);
     }
     let workspace = env.resolve_workspace(&env.project_root);
-    let server = TmuxServer::in_runtime_root(&env.runtime_root);
-    server
-        .backend
-        .ensure_session(&session_opts(
-            &workspace.session_name,
-            workspace.workspace_id.clone(),
-            &workspace.project_root,
-            &workspace.worktree_root,
-            Some((160, 40)),
-        ))
-        .expect("ensure tmux room");
-    let control_pane = PaneId::from_parts(
-        MuxName::Tmux,
-        server.display(&workspace.session_name, "#{pane_id}"),
-    );
-
     let session_id = "native-hibernate-sess-1".to_owned();
     let transcript = env.home_root.join("hibernate-transcript.jsonl");
     std::fs::write(&transcript, "{\"type\":\"assistant\",\"text\":\"ok\"}\n").unwrap();
@@ -378,6 +397,37 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
     std::fs::write(&shim, script).unwrap();
     chmod_executable(&shim);
 
+    let server = TmuxServer::in_runtime_root(&env.runtime_root);
+    let client = if opts.retried {
+        env.rimz()
+            .env("PATH", path_with_front(&agent_bin))
+            .env("RIMZ_MESSAGE_DELIVERY_WINDOW_MS", "3000")
+            .args(["--mux", "tmux", "start", "--no-attach"])
+            .assert_success_within_timeout("start a room with a real producer");
+        Some(AttachedTmuxClient::attach(
+            &server.socket,
+            &workspace.session_name,
+            200,
+            50,
+        ))
+    } else {
+        server
+            .backend
+            .ensure_session(&session_opts(
+                &workspace.session_name,
+                workspace.workspace_id.clone(),
+                &workspace.project_root,
+                &workspace.worktree_root,
+                Some((160, 40)),
+            ))
+            .expect("ensure tmux room");
+        None
+    };
+    let control_pane = PaneId::from_parts(
+        MuxName::Tmux,
+        server.display(&workspace.session_name, "#{pane_id}"),
+    );
+
     let path_str = path_with_front(&agent_bin).to_string_lossy().into_owned();
     for (key, value) in [
         ("RIMZ_HOME", env.rimz_home().display().to_string()),
@@ -459,6 +509,9 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
         format!("PATH={}", path_with_front(&agent_bin).to_string_lossy()),
         format!("RIMZ_BIN={}", env.rimz_bin().display()),
     ];
+    if opts.retried {
+        command.push(format!("RIMZ_TEST_WAKE_RETRY_GAP_MS={RETRY_GAP_MS}"));
+    }
     for (key, value) in opts.wrapper_env {
         command.push(format!("{key}={value}"));
     }
@@ -603,6 +656,7 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
         worktree,
         session_id,
         handle: "@otter".into(),
+        _client: client,
     })
 }
 
@@ -988,7 +1042,7 @@ fn a_report_never_wakes_and_a_refused_key_wake_loses_nothing() {
         wait_until("the words on the pane", || fx.screen().contains(&refusal));
         let screen = fx.screen();
         assert!(screen.contains("otter is hibernating"), "{screen}");
-        assert!(screen.contains("Press any key to try again."), "{screen}");
+        assert!(screen.contains("or press any key."), "{screen}");
         let shown = fx
             .rimz()
             .args(["--mux", "tmux", "agents", "show", "--json", &fx.handle])
@@ -1032,6 +1086,115 @@ fn a_report_never_wakes_and_a_refused_key_wake_loses_nothing() {
             .all(|wake| wake["trigger"] == "key" && wake["input_bytes"] == 1),
         "{log}"
     );
+}
+
+#[test]
+fn a_refused_wake_is_retried_only_while_its_pane_is_focused_and_recovers_by_itself() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
+        complete_turn: true,
+        retried: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    fx.hibernate();
+    std::fs::write(&fx.refuse_file, format!("{REFUSAL}\n")).unwrap();
+
+    fx.focus(&fx.agent_pane);
+    wait_until("a second refusal", || fx.refusals() >= 2);
+    assert_eq!(
+        fx.recoveries(),
+        [] as [u32; 0],
+        "a refused try recovers nothing"
+    );
+
+    fx.focus(&fx.control_pane);
+    thread::sleep(Duration::from_secs(4));
+    let refusals = fx.refusals();
+    std::fs::remove_file(&fx.refuse_file).unwrap();
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!(
+        fx.refusals(),
+        refusals,
+        "an unfocused pane with no message must not be retried"
+    );
+
+    fx.focus(&fx.agent_pane);
+    fx.assert_recovered_once(refusals);
+}
+
+#[test]
+fn a_waiting_message_retries_a_refused_wake_and_is_delivered_once() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
+        complete_turn: true,
+        read_inbox: true,
+        retried: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    fx.hibernate();
+    std::fs::write(&fx.refuse_file, format!("{REFUSAL}\n")).unwrap();
+
+    let token = "retried-wake-payload-7";
+    fx.rimz()
+        .args(["--mux", "tmux", "message", &fx.handle, token])
+        .assert_success_within_timeout("message to a refused agent");
+    wait_until("a second refusal", || fx.refusals() >= 2);
+    let pending = fx.env.store().list_pending_messages().unwrap();
+    assert_eq!(
+        pending
+            .iter()
+            .map(|message| (message.status, message.attempts))
+            .collect::<Vec<_>>(),
+        [(rimz::store::message::MessageStatus::Queued, 0)],
+        "a held message stays queued and uses no attempt"
+    );
+
+    std::fs::remove_file(&fx.refuse_file).unwrap();
+    let inbox = || std::fs::read_to_string(&fx.inbox_log).unwrap_or_default();
+    wait_until("the message to arrive", || inbox().contains(token));
+    wait_until("the recovery assist", || !fx.recoveries().is_empty());
+    let refusals = fx.recoveries()[0];
+    assert!(refusals >= 2, "{refusals}");
+    fx.assert_recovered_once(refusals);
+    assert_eq!(inbox().matches(token).count(), 1, "{}", inbox());
+    assert_eq!(
+        fx.server.display(&fx.workspace.session_name, "#{pane_id}"),
+        fx.control_pane.raw(),
+        "a message wakes the agent without moving the focus"
+    );
+}
+
+#[test]
+fn a_refusal_that_cannot_be_recorded_rests_and_is_written_back_later() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
+        complete_turn: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    fx.hibernate();
+    std::fs::write(&fx.refuse_file, format!("{REFUSAL}\n")).unwrap();
+    let record = fx.env.store().paths().hibernation.clone();
+    std::fs::write(&record, "broken").unwrap();
+
+    fx.type_bytes(b"x");
+    let refusal = format!("Claude refused: \"{REFUSAL}\"");
+    wait_until("the refusal on the rest screen", || {
+        let screen = fx.screen();
+        screen.contains("otter is hibernating") && screen.contains(&refusal)
+    });
+    let starts = start_count(&fx.starts_log);
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "broken");
+    assert_eq!(start_count(&fx.starts_log), starts);
+
+    std::fs::remove_file(&record).unwrap();
+    wait_until("the refusal to be written back", || {
+        fx.wake_error().as_deref() == Some(refusal.as_str())
+    });
+    assert_eq!(fx.refusals(), 1);
 }
 
 #[test]
@@ -2151,7 +2314,7 @@ fn hibernating_rest_screen_waking_block_and_single_error_block() {
             "failed wake #{attempt} must show a single replacing error block:\n{err_screen}"
         );
         assert!(
-            err_screen.contains("Press any key to try again."),
+            err_screen.contains(&format!("Trying again in {attempt}m, or press any key.")),
             "failed wake #{attempt} missing retry hint:\n{err_screen}"
         );
         assert!(

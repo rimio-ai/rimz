@@ -280,6 +280,210 @@ fn manual_hibernate_finds_the_wrapper_by_the_plugins_root_pid_and_only_a_key_wak
     assert_eq!(own_entry(), None, "{session}: the wake must stand");
 }
 
+#[test]
+fn focus_and_a_waiting_message_retry_a_refused_wake_until_the_provider_starts() {
+    const GAP: (&str, &str) = ("RIMZ_TEST_WAKE_RETRY_GAP_MS", "1500");
+    const SESSION: &str = "zellij-wake-retry";
+    require_zellij!();
+    let env = Env::new();
+    env.install_agent_hooks("claude");
+    std::fs::create_dir_all(env.rimz_home()).unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = \"host\"\n\n[agents.hibernate]\nenabled = true\n",
+    )
+    .unwrap();
+    let file = |name: &str| env.home_root.join(format!("{SESSION}.{name}"));
+    let (ready, refuse, inbox) = (file("ready"), file("refuse"), file("inbox"));
+    let transcript = file("jsonl");
+    std::fs::write(&transcript, "{\"type\":\"assistant\",\"text\":\"ok\"}\n").unwrap();
+    let agent_bin = env.home_root.join("wake-retry-agent-bin");
+    write_path_shim(
+        &agent_bin,
+        "claude",
+        &format!(
+            "case \"${{1:-}}\" in\n\
+               --version) printf '2.1.296 (Claude Code)\\n'; exit 0;;\n\
+               auth|login) exit 1;;\n\
+             esac\n\
+             if [ -f '{refuse}' ]; then cat '{refuse}' >&2; exit 1; fi\n\
+             hook() {{\n\
+               printf '{{\"hook_event_name\":\"%s\",\"session_id\":\"{SESSION}\",\"transcript_path\":\"{transcript}\",\"cwd\":\"{cwd}\"}}' \"$1\" \
+               | RIMZ_AGENT_PID=$$ '{rimz}' hooks feed --source claude >/dev/null 2>&1 || true\n\
+             }}\n\
+             hook SessionStart\n\
+             case \" $* \" in *' --resume '*) ;; *) hook UserPromptSubmit; hook Stop;; esac\n\
+             printf '%s' \"$$\" > '{ready}'\n\
+             while IFS= read -r line; do\n\
+               clean=$(printf '%s' \"$line\" | tr -d '\\r')\n\
+               [ -z \"$clean\" ] && continue\n\
+               hook UserPromptSubmit\n\
+               hook Stop\n\
+               printf '%s\\n' \"$clean\" >> '{inbox}'\n\
+             done",
+            refuse = refuse.display(),
+            transcript = transcript.display(),
+            cwd = env.project_root.display(),
+            rimz = env.rimz_bin().display(),
+            ready = ready.display(),
+            inbox = inbox.display(),
+        ),
+    );
+    let path = path_with_front(&agent_bin);
+    env.write_config(
+        &env.project_root,
+        &toml::to_string(&serde_json::json!({
+            "agents": [{"name": "claude", "env": {"PATH": path.to_str().unwrap()}}],
+        }))
+        .unwrap(),
+    );
+    env.rimz()
+        .args(["trust", "grant"])
+        .assert_success_within_timeout("trust fixture provider PATH");
+
+    let session = env.resolve_workspace(&env.project_root).session_name;
+    let room = LiveZellijSession::from_namespace(ZellijNamespace::new(), &session);
+    let rimz = || {
+        let mut command = env.rimz_in_zellij(room.namespace());
+        command
+            .env("PATH", &path)
+            .env(GAP.0, GAP.1)
+            .env("RIMZ_MESSAGE_DELIVERY_WINDOW_MS", "3000")
+            .args(["--mux", "zellij"]);
+        command
+    };
+    rimz()
+        .args(["start", "--no-attach"])
+        .assert_success_within_timeout("start a room with a real producer");
+    let mut client = AttachedClient::attach_with_lineage(&room, "0123456789abcdef", 200, 50);
+    wait_for_human_client_count(room.backend(), &session, 1);
+    client.send(b" ");
+    let paths = env.state_path_for(&env.project_root);
+    let runtime = rimz::RuntimePaths::for_state_under(&paths, room.path());
+    let produced = |label: &str| {
+        crate::backend::shared_view::wait_frame(
+            &runtime,
+            |frame| !frame.client_views.is_empty(),
+            label,
+        );
+    };
+    produced("attached client");
+    let home_pane = crate::backend::popup_mouse::focused_pane(room.backend(), &session);
+    rimz()
+        .args(["agents", "claude", "--new-tab"])
+        .assert_success_within_timeout("launch the agent");
+    let store = env.store();
+    let agent_id = AgentSessionId::from(SESSION);
+    let agent_pane = poll_until(
+        SPAWN_TIMEOUT,
+        || {
+            Ok::<_, String>(
+                store
+                    .runtime_projection(rimz::RuntimeScope::Audit)
+                    .unwrap()
+                    .agents
+                    .into_iter()
+                    .find(|agent| {
+                        agent.agent_id == agent_id
+                            && agent.turn_ended_at.is_some()
+                            && agent.status == AgentStatus::Success
+                    })
+                    .and_then(|agent| agent.pane),
+            )
+        },
+        Option::is_some,
+        "the agent's finished turn",
+    )
+    .unwrap()
+    .pane_id;
+    let focus = |pane: &PaneId| room.backend().focus_pane(pane, Some(&session)).unwrap();
+    let entry = || {
+        rimz::store::hibernate::read(&paths)
+            .into_iter()
+            .find(|entry| entry.agent_id == agent_id)
+    };
+    let refusals = || {
+        entry()
+            .and_then(|entry| entry.wake_retry)
+            .map_or(0, |retry| retry.refusals)
+    };
+    let recoveries = || {
+        rimz::harness::assist_log::recent(&env.rimz_home().join("logs"), None)
+            .into_iter()
+            .filter_map(|record| match record.assist {
+                rimz::harness::assist_log::Assist::WakeRecovery { refusals, .. } => Some(refusals),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let await_that = |what: &str, ready: &dyn Fn() -> bool| {
+        poll_until(
+            SPAWN_TIMEOUT,
+            || Ok::<_, String>(ready()),
+            |ready| *ready,
+            what,
+        );
+    };
+    let hibernate = || {
+        poll_until(
+            SPAWN_TIMEOUT,
+            || {
+                focus(&home_pane);
+                let output = rimz()
+                    .args(["agents", "hibernate", &agent_pane.to_string()])
+                    .bounded_output()
+                    .unwrap();
+                Ok::<_, String>((
+                    output.status.success(),
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                ))
+            },
+            |(done, _)| *done,
+            "the agent to hibernate",
+        );
+        std::fs::remove_file(&ready).unwrap();
+        std::fs::write(&refuse, format!("{REFUSAL}\n")).unwrap();
+    };
+
+    hibernate();
+    focus(&agent_pane);
+    await_that("a second refusal while focused", &|| refusals() >= 2);
+    focus(&home_pane);
+    std::thread::sleep(Duration::from_secs(4));
+    let refused = refusals();
+    std::fs::remove_file(&refuse).unwrap();
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(
+        refusals(),
+        refused,
+        "an unfocused pane with no message must not be retried"
+    );
+    assert_eq!(recoveries(), [] as [u32; 0]);
+    focus(&agent_pane);
+    wait_for_pid(&ready);
+    await_that("the recovery assist", &|| !recoveries().is_empty());
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(recoveries(), [refused]);
+    assert_eq!(entry(), None);
+
+    hibernate();
+    let token = "zellij-retried-wake-payload";
+    rimz()
+        .args(["message", &agent_pane.to_string(), token])
+        .assert_success_within_timeout("message to a refused agent");
+    await_that("a second refusal with a message waiting", &|| {
+        refusals() >= 2
+    });
+    std::fs::remove_file(&refuse).unwrap();
+    let received = || std::fs::read_to_string(&inbox).unwrap_or_default();
+    await_that("the message to arrive", &|| received().contains(token));
+    await_that("the second recovery assist", &|| recoveries().len() == 2);
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(recoveries().len(), 2);
+    assert_eq!(received().matches(token).count(), 1, "{}", received());
+    assert_eq!(entry(), None);
+}
+
 /// The listing learns a Zellij pane's root pid only from the plugin's cache, which publishes it
 /// some time after the pane opens.
 fn wait_for_root_pid(runtime: &rimz::disk::paths::RuntimePaths, session: &str, pane: u64) {
