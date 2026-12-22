@@ -230,16 +230,22 @@ fn parent_mut<'a>(
 }
 
 fn remove_empty_parents(root: &mut Map<String, Value>, path: &[&str]) {
-    if path.len() != 2 {
+    let Some((_, mut parents)) = path.split_last() else {
         return;
-    }
-    let parent = path[0];
-    if root
-        .get(parent)
-        .and_then(Value::as_object)
-        .is_some_and(Map::is_empty)
-    {
-        root.remove(parent);
+    };
+    while let Some((parent, above)) = parents.split_last() {
+        let Some(object) = parent_mut(root, parents, false) else {
+            return;
+        };
+        if !object
+            .get(*parent)
+            .and_then(Value::as_object)
+            .is_some_and(Map::is_empty)
+        {
+            return;
+        }
+        object.remove(*parent);
+        parents = above;
     }
 }
 
@@ -285,5 +291,44 @@ fn display(value: &Value) -> String {
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| value.to_string()),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const fn spec(key_path: &'static [&'static str]) -> ManagedStatusLineSpec {
+        ManagedStatusLineSpec {
+            key_path,
+            command: "rimz statusline",
+            command_marker: "rimz statusline",
+            rendering_options: RenderingOptions::All,
+            wrap_policy: WrapPolicy::Any,
+            required_for_install: true,
+        }
+    }
+
+    #[test]
+    fn strip_removes_every_parent_install_created_and_no_other() {
+        for (before, after) in [
+            (json!({}), json!({})),
+            (
+                json!({"ui": {"theme": "dark"}}),
+                json!({"ui": {"theme": "dark"}}),
+            ),
+            (
+                json!({"ui": {"footer": {"rows": 2}}}),
+                json!({"ui": {"footer": {"rows": 2}}}),
+            ),
+        ] {
+            let spec = spec(&["ui", "footer", "statusLine"]);
+            let mut root = before.as_object().unwrap().clone();
+            upsert(&mut root, &spec);
+            assert!(strip(&mut root, &spec));
+            assert_eq!(Value::Object(root), after);
+        }
     }
 }
