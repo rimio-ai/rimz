@@ -754,6 +754,29 @@ fn a_named_account_preflights_its_home_and_hooks() {
 }
 
 #[test]
+fn a_shared_account_without_hooks_names_the_home_they_are_read_from() {
+    let temp = tempfile::tempdir().unwrap();
+    let user = temp.path().join("u");
+    let home = temp.path().join("work");
+    std::fs::create_dir_all(&home).unwrap();
+    let catalog = LoginCatalog::from_config_under(
+        &accounts(&format!("[antigravity.work]\nhome = {home:?}\n")),
+        Some(&user),
+    )
+    .unwrap();
+    let work = catalog.select(&kind("antigravity"), &name("work")).unwrap();
+    let ambient = BTreeMap::from([("HOME".to_owned(), user.to_string_lossy().into_owned())]);
+    assert_eq!(
+        work.preflight(&ambient),
+        Err(BirthLoginErr::HooksMissing {
+            kind: kind("antigravity"),
+            name: name("work"),
+            home: user.join(".gemini/antigravity-cli"),
+        })
+    );
+}
+
+#[test]
 fn deciding_machine_selection_refuses_unknown_names_and_unsupported_kinds() {
     let catalog =
         LoginCatalog::from_config_under(&AccountsConfig::default(), Some(Path::new("/home/u")))
