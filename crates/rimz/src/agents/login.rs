@@ -19,6 +19,8 @@ pub enum LoginErr {
     },
     #[error("{kind} has no named accounts; only `default` is available")]
     Unsupported { kind: AgentKind },
+    #[error(transparent)]
+    Config(#[from] LoginConfigErr),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -355,6 +357,7 @@ fn default_named_home(kind: &AgentKind, name: &LoginName) -> PathBuf {
 pub struct LoginCatalog {
     logins: BTreeMap<LoginKey, ProviderLogin>,
     account_kinds: BTreeSet<AgentKind>,
+    broken: BTreeMap<AgentKind, LoginConfigErr>,
 }
 
 impl LoginCatalog {
@@ -390,6 +393,7 @@ impl LoginCatalog {
             );
             result.account_kinds.extend(catalog.account_kinds);
         }
+        result.broken.clone_from(&errors);
         (result, errors)
     }
 
@@ -479,6 +483,7 @@ impl LoginCatalog {
         Ok(Self {
             logins,
             account_kinds,
+            broken: BTreeMap::new(),
         })
     }
 
@@ -504,6 +509,7 @@ impl LoginCatalog {
                 name: name.clone(),
                 path,
             },
+            LoginErr::Config(_) => source.into(),
         })
     }
 
@@ -512,7 +518,9 @@ impl LoginCatalog {
             .get(&LoginKey::new(kind.clone(), name.clone()))
             .cloned()
             .ok_or_else(|| {
-                if name.is_default() || !self.account_kinds.contains(kind) {
+                if let Some(error) = self.broken.get(kind) {
+                    error.clone().into()
+                } else if name.is_default() || !self.account_kinds.contains(kind) {
                     LoginErr::Unsupported { kind: kind.clone() }
                 } else {
                     LoginErr::Unknown {
