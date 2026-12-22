@@ -156,6 +156,9 @@ pub(crate) enum RolloutKind<'a> {
     TaskComplete(CodexTaskComplete<'a>),
     ItemCompleted(CodexItemCompleted<'a>),
     Compacted,
+    ConfigurationUpdate {
+        effort: Cow<'a, str>,
+    },
     ToolCall(Cow<'a, str>),
     ModelItem,
     InputItem,
@@ -320,14 +323,12 @@ pub(crate) fn decode_line(line: &[u8]) -> Option<RolloutRecord<'_>> {
                 Some("message") => payload.role.as_deref() == Some("assistant"),
                 _ => false,
             };
-            name.map_or(
-                if model_item {
-                    RolloutKind::ModelItem
-                } else {
-                    RolloutKind::InputItem
-                },
-                RolloutKind::ToolCall,
-            )
+            match (harness_effort(&envelope, &payload), name) {
+                (Some(effort), _) => RolloutKind::ConfigurationUpdate { effort },
+                (None, Some(name)) => RolloutKind::ToolCall(name),
+                (None, None) if model_item => RolloutKind::ModelItem,
+                (None, None) => RolloutKind::InputItem,
+            }
         }
         _ => RolloutKind::Other,
     };
@@ -337,6 +338,20 @@ pub(crate) fn decode_line(line: &[u8]) -> Option<RolloutRecord<'_>> {
         error: schema_error(envelope.error.raw()),
         message: None,
     })
+}
+
+fn harness_effort<'a>(
+    envelope: &RolloutEnvelope<'a>,
+    payload: &ResponseItemPayload<'a>,
+) -> Option<Cow<'a, str>> {
+    if payload.payload_type.as_deref() != Some("configuration_update")
+        || !parse_raw::<RolloutMetadata>(envelope.metadata.raw())?.harness_authored_configuration
+    {
+        return None;
+    }
+    parse_raw::<ConfigurationReasoningPayload<'_>>(payload.reasoning.raw())?
+        .effort
+        .filter(|effort| !effort.trim().is_empty())
 }
 
 fn decode_event<'a>(
@@ -419,7 +434,21 @@ struct RolloutEnvelope<'a> {
     #[serde(borrow, default)]
     payload: RawField<'a>,
     #[serde(borrow, default)]
+    metadata: RawField<'a>,
+    #[serde(borrow, default)]
     error: RawField<'a>,
+}
+
+#[derive(Default, Deserialize)]
+struct RolloutMetadata {
+    #[serde(default)]
+    harness_authored_configuration: bool,
+}
+
+#[derive(Default, Deserialize)]
+struct ConfigurationReasoningPayload<'a> {
+    #[serde(borrow, default, deserialize_with = "deserialize_optional_cow_str")]
+    effort: Option<Cow<'a, str>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -435,6 +464,8 @@ struct ResponseItemPayload<'a> {
     name: Option<Cow<'a, str>>,
     #[serde(default)]
     role: Option<String>,
+    #[serde(borrow, default)]
+    reasoning: RawField<'a>,
 }
 
 #[derive(Deserialize)]

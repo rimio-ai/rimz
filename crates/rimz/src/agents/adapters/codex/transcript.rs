@@ -326,8 +326,6 @@ pub(super) struct TranscriptUsage {
     pub(super) context_window: Option<u64>,
     pub(super) total_tokens: Option<u64>,
     pub(super) model: Option<String>,
-    /// Session's live reasoning effort from the latest `turn_context`; updates
-    /// when the user changes it in the Codex TUI.
     pub(super) effort: Option<String>,
     /// The latest call's full input from `last_token_usage.input_tokens` —
     /// the cache-read and cache-write slices included, so this is the window
@@ -1036,6 +1034,7 @@ enum RawErrorScan {
 pub(super) struct TranscriptScan {
     latest_model: Option<String>,
     latest_effort: Option<String>,
+    request_effort: Option<String>,
     latest_usage: Option<LastUsage>,
     compacted_before_usage: bool,
     compacted_at: Option<Timestamp>,
@@ -1047,6 +1046,7 @@ pub(super) struct TranscriptScan {
 impl TranscriptScan {
     fn usage_complete(&self) -> bool {
         self.latest_model.is_some()
+            && self.latest_effort.is_some()
             && (self.compacted_before_usage
                 || self
                     .latest_usage
@@ -1132,6 +1132,7 @@ pub(super) fn scan_transcript_tail(text: &str, need: TranscriptScanNeed) -> Tran
     if matches!(scan.raw_error, RawErrorScan::Searching) {
         scan.raw_error = RawErrorScan::Resolved(None);
     }
+    scan.latest_effort = scan.latest_effort.or(scan.request_effort.take());
     scan
 }
 
@@ -1140,13 +1141,28 @@ fn scan_transcript_record(
     scan: &mut TranscriptScan,
     need: TranscriptScanNeed,
 ) {
-    if let RolloutKind::TurnContext(context) = &record.kind {
-        if scan.latest_model.is_none() {
-            scan.latest_model = context.model().map(ToOwned::to_owned);
+    match &record.kind {
+        RolloutKind::TurnContext(context) => {
+            if scan.latest_model.is_none() {
+                scan.latest_model = context.model().map(ToOwned::to_owned);
+            }
+            if scan.latest_effort.is_none() {
+                let request_effort = scan.request_effort.take();
+                scan.latest_effort = context
+                    .effort()
+                    .filter(|chosen| {
+                        request_effort.is_none() || matches!(*chosen, "ultra" | "persistent")
+                    })
+                    .map(ToOwned::to_owned)
+                    .or(request_effort);
+            }
         }
-        if scan.latest_effort.is_none() {
-            scan.latest_effort = context.effort().map(ToOwned::to_owned);
+        RolloutKind::ConfigurationUpdate { effort }
+            if scan.latest_effort.is_none() && scan.request_effort.is_none() =>
+        {
+            scan.request_effort = Some(effort.trim().to_owned());
         }
+        _ => {}
     }
     if !scan.compacted_before_usage {
         match &record.kind {

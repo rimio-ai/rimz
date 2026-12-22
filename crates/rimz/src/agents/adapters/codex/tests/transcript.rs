@@ -3221,3 +3221,154 @@ fn omitted_slices_beside_total_tokens_do_not_become_a_post_compaction_estimate()
     let (tokens, _) = transcript_enrichment(&usage, None, &BTreeMap::new());
     assert_eq!(tokens.as_ref().and_then(|t| t.reading()), None);
 }
+
+#[test]
+fn codex_0_177_1_configuration_update_effort_precedence_and_cross_turn_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let pricing_cache_path = dir.path().join("pricing.v1.sqlite");
+    let turn_ctx_default = r#"{"timestamp":"2026-12-11T15:44:10.184Z","ordinal":9,"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}"#;
+    let turn_ctx_high = r#"{"timestamp":"2026-12-11T15:44:10.184Z","ordinal":9,"type":"turn_context","payload":{"model":"gpt-6.2-sol","effort":"high"}}"#;
+    let turn_ctx_xhigh = r#"{"timestamp":"2026-12-11T15:44:20.184Z","ordinal":19,"type":"turn_context","payload":{"model":"gpt-6.2-sol","effort":"xhigh"}}"#;
+    let turn_ctx_ultra = r#"{"timestamp":"2026-12-11T15:44:10.184Z","ordinal":9,"type":"turn_context","payload":{"model":"gpt-6.2-sol","effort":"ultra"}}"#;
+    let turn_ctx_persistent = r#"{"timestamp":"2026-12-11T15:44:10.184Z","ordinal":9,"type":"turn_context","payload":{"model":"gpt-6.2-sol","effort":"persistent"}}"#;
+    let cfg_xhigh = r#"{"timestamp":"2026-12-11T15:44:10.447Z","ordinal":13,"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"xhigh"}},"metadata":{"harness_authored_configuration":true}}"#;
+    let cfg_disabled = r#"{"timestamp":"2026-12-11T15:44:10.447Z","ordinal":13,"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"disabled"}},"metadata":{"harness_authored_configuration":true}}"#;
+    let cfg_low = r#"{"timestamp":"2026-12-11T15:44:10.447Z","ordinal":13,"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"low"}},"metadata":{"history_sequence":8,"sampled_through_sequence":0,"client_authored":false,"harness_authored_configuration":true}}"#;
+    let cfg_high = r#"{"timestamp":"2026-12-11T15:44:20.447Z","ordinal":23,"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"high"}},"metadata":{"history_sequence":12,"sampled_through_sequence":8,"client_authored":false,"harness_authored_configuration":true}}"#;
+    let cfg_untrusted_no_meta = r#"{"timestamp":"2026-12-11T15:44:25.000Z","ordinal":24,"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"max"}}}"#;
+    let cfg_untrusted_client = r#"{"timestamp":"2026-12-11T15:44:25.100Z","ordinal":25,"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"ultra"}},"metadata":{"client_authored":true}}"#;
+    let token_count = r#"{"timestamp":"2026-12-11T15:44:11.000Z","ordinal":14,"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1200,"cached_input_tokens":0,"output_tokens":40,"total_tokens":1240},"model_context_window":475000}}}"#;
+    let task_complete = r#"{"timestamp":"2026-12-11T15:44:12.000Z","ordinal":15,"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1","last_agent_message":"ok"}}"#;
+
+    let cases: &[(&str, Vec<&str>, Option<&str>)] = &[
+        (
+            "default_effort_from_configuration_update",
+            vec![turn_ctx_default, cfg_low, token_count],
+            Some("low"),
+        ),
+        (
+            "later_configuration_update_wins",
+            vec![
+                turn_ctx_default,
+                cfg_low,
+                token_count,
+                turn_ctx_default,
+                cfg_high,
+                token_count,
+            ],
+            Some("high"),
+        ),
+        (
+            "newer_configuration_update_beats_older_turn_context",
+            vec![
+                turn_ctx_high,
+                token_count,
+                turn_ctx_default,
+                cfg_low,
+                token_count,
+            ],
+            Some("low"),
+        ),
+        (
+            "newer_turn_context_beats_older_configuration_update",
+            vec![
+                turn_ctx_default,
+                cfg_low,
+                token_count,
+                turn_ctx_xhigh,
+                token_count,
+            ],
+            Some("xhigh"),
+        ),
+        (
+            "earlier_turn_configuration_update_found_past_later_turn_usage",
+            vec![
+                turn_ctx_default,
+                cfg_low,
+                token_count,
+                task_complete,
+                turn_ctx_default,
+                token_count,
+                task_complete,
+            ],
+            Some("low"),
+        ),
+        (
+            "mid_turn_configuration_update_beats_explicit_choice",
+            vec![turn_ctx_high, token_count, cfg_low, token_count],
+            Some("low"),
+        ),
+        (
+            "ultra_choice_beats_its_request_value",
+            vec![turn_ctx_ultra, cfg_xhigh, token_count],
+            Some("ultra"),
+        ),
+        (
+            "persistent_choice_beats_its_request_value",
+            vec![turn_ctx_persistent, cfg_disabled, token_count],
+            Some("persistent"),
+        ),
+        (
+            "configuration_update_past_the_ultra_turn_wins",
+            vec![
+                turn_ctx_ultra,
+                cfg_xhigh,
+                token_count,
+                turn_ctx_default,
+                cfg_low,
+                token_count,
+            ],
+            Some("low"),
+        ),
+        (
+            "configuration_update_without_its_turn_context_counts",
+            vec![cfg_low, token_count],
+            Some("low"),
+        ),
+        (
+            "untrusted_configuration_update_ignored",
+            vec![
+                turn_ctx_default,
+                cfg_low,
+                cfg_untrusted_no_meta,
+                cfg_untrusted_client,
+                token_count,
+            ],
+            Some("low"),
+        ),
+        (
+            "untrusted_only_yields_none",
+            vec![
+                turn_ctx_default,
+                cfg_untrusted_no_meta,
+                cfg_untrusted_client,
+                token_count,
+            ],
+            None,
+        ),
+    ];
+
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for (name, lines, want) in cases {
+        let body = format!("{}\n", lines.join("\n"));
+        let path = dir.path().join(format!("rollout-{name}.jsonl"));
+        std::fs::write(&path, &body).unwrap();
+        let usage_only = scan_transcript_tail(&body, TranscriptScanNeed::UsageOnly)
+            .into_usage()
+            .effort;
+        let usage_and_outcome = scan_transcript_tail(&body, TranscriptScanNeed::UsageAndOutcome)
+            .into_usage()
+            .effort;
+        let refresh =
+            refresh_path(&path, None, None, &pricing_cache_path).expect("missing stat refreshes");
+        let refreshed = match refresh.context.effort {
+            FieldPatch::Set(value) => Some(value),
+            FieldPatch::Keep | FieldPatch::Clear => None,
+        };
+        actual.push((*name, usage_only, usage_and_outcome, refreshed));
+        let want_owned = want.map(str::to_owned);
+        expected.push((*name, want_owned.clone(), want_owned.clone(), want_owned));
+    }
+    assert_eq!(actual, expected);
+}

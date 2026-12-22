@@ -794,6 +794,104 @@ fn root_lifecycle_effort_falls_back_to_rollout_turn_context() {
 }
 
 #[test]
+fn codex_0_177_1_hook_reads_configuration_update_effort_and_tracks_changes() {
+    use std::io::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir
+        .path()
+        .join("rollout-2026-12-11T15-44-09-sess-effort.jsonl");
+    let token_count = r#"{"timestamp":"2026-12-11T15:44:11.000Z","ordinal":14,"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1200,"cached_input_tokens":0,"output_tokens":40,"total_tokens":1240},"model_context_window":475000}}}"#;
+    let append = |lines: &[&str]| {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        for line in lines {
+            writeln!(file, "{line}").unwrap();
+        }
+    };
+    let stop_effort = || {
+        hook_lifecycle(
+            &CodexAdapter,
+            "Stop",
+            &json!({
+                "session_id": "sess-effort",
+                "turn_id": "turn-1",
+                "transcript_path": path,
+                "model": "gpt-6.2-sol",
+                "stop_hook_active": false,
+                "last_assistant_message": "ok",
+            }),
+        )
+        .launch
+        .effort
+    };
+
+    append(&[
+        r#"{"timestamp":"2026-12-11T15:44:09.427Z","ordinal":0,"type":"session_meta","payload":{"id":"sess-effort","cwd":"/workspace/sample","history_mode":"paginated"}}"#,
+        r#"{"timestamp":"2026-12-11T15:44:10.184Z","ordinal":9,"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}"#,
+        r#"{"timestamp":"2026-12-11T15:44:10.447Z","ordinal":13,"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"low"}},"metadata":{"harness_authored_configuration":true}}"#,
+        token_count,
+    ]);
+    let turn1_default = stop_effort();
+
+    append(&[
+        r#"{"timestamp":"2026-12-11T15:44:12.000Z","ordinal":15,"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1","last_agent_message":"ok"}}"#,
+        r#"{"timestamp":"2026-12-11T15:44:20.184Z","ordinal":16,"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}"#,
+        token_count,
+    ]);
+    let turn2_carried = stop_effort();
+
+    append(&[
+        r#"{"timestamp":"2026-12-11T15:44:22.000Z","ordinal":18,"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-2","last_agent_message":"ok"}}"#,
+        r#"{"timestamp":"2026-12-11T15:44:30.184Z","ordinal":19,"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}"#,
+        r#"{"timestamp":"2026-12-11T15:44:30.447Z","ordinal":20,"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"high"}},"metadata":{"harness_authored_configuration":true}}"#,
+        token_count,
+    ]);
+    let turn3_changed = stop_effort();
+
+    append(&[
+        r#"{"timestamp":"2026-12-11T15:44:32.000Z","ordinal":22,"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-3","last_agent_message":"ok"}}"#,
+        r#"{"timestamp":"2026-12-11T15:44:40.184Z","ordinal":23,"type":"turn_context","payload":{"model":"gpt-6.2-sol","effort":"xhigh"}}"#,
+        token_count,
+    ]);
+    let turn4_turn_context_wins = stop_effort();
+
+    append(&[
+        r#"{"timestamp":"2026-12-11T15:44:42.000Z","ordinal":25,"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-4","last_agent_message":"ok"}}"#,
+        r#"{"timestamp":"2026-12-11T15:44:50.184Z","ordinal":26,"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}"#,
+        r#"{"timestamp":"2026-12-11T15:44:50.447Z","ordinal":27,"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"low"}},"metadata":{"harness_authored_configuration":true}}"#,
+        token_count,
+    ]);
+    let turn5_config_update_wins = stop_effort();
+
+    assert_eq!(
+        [
+            ("turn1_default", turn1_default.as_deref()),
+            ("turn2_carried", turn2_carried.as_deref()),
+            ("turn3_changed", turn3_changed.as_deref()),
+            (
+                "turn4_turn_context_wins",
+                turn4_turn_context_wins.as_deref()
+            ),
+            (
+                "turn5_config_update_wins",
+                turn5_config_update_wins.as_deref(),
+            ),
+        ],
+        [
+            ("turn1_default", Some("low")),
+            ("turn2_carried", Some("low")),
+            ("turn3_changed", Some("high")),
+            ("turn4_turn_context_wins", Some("xhigh")),
+            ("turn5_config_update_wins", Some("low")),
+        ]
+    );
+}
+
+#[test]
 fn subagent_lifecycle_effort_falls_back_to_codex_config() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");

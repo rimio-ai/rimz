@@ -172,3 +172,26 @@ fn raw_usage_saturates_overflowing_totals() {
     .unwrap();
     assert_eq!(usage.total_tokens, u64::MAX);
 }
+
+#[test]
+fn decoder_reads_codex_0_177_1_configuration_update_effort() {
+    let trusted = decode_line(
+        br#"{"timestamp":"2026-12-11T12:00:01.000Z","ordinal":13,"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"low"}},"metadata":{"harness_authored_configuration":true,"context_window_id":"ctx-1"}}"#,
+    )
+    .unwrap();
+    let RolloutKind::ConfigurationUpdate { effort } = trusted.kind else {
+        panic!("expected configuration_update");
+    };
+    assert_eq!(effort.as_ref(), "low");
+    assert!(matches!(effort, Cow::Borrowed("low")));
+
+    for untrusted in [
+        br#"{"timestamp":"2026-12-11T12:00:01.000Z","type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"max"}}}"#.as_slice(),
+        br#"{"timestamp":"2026-12-11T12:00:01.000Z","type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"max"}},"metadata":{"client_authored":true}}"#.as_slice(),
+        br#"{"timestamp":"2026-12-11T12:00:01.000Z","type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"max"}},"metadata":{"harness_authored_configuration":false}}"#.as_slice(),
+        br#"{"timestamp":"2026-12-11T12:00:01.000Z","type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"   "}},"metadata":{"harness_authored_configuration":true}}"#.as_slice(),
+    ] {
+        let record = decode_line(untrusted).unwrap();
+        assert!(matches!(record.kind, RolloutKind::InputItem));
+    }
+}
