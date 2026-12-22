@@ -1136,6 +1136,37 @@ fn shift_json_date_strings(
     }
 }
 
+fn shift_epoch_seconds(value: &mut Value, delta_secs: i64) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                shift_epoch_seconds(item, delta_secs);
+            }
+        }
+        Value::Object(map) => {
+            for (key, entry) in map.iter_mut() {
+                if matches!(key.as_str(), "reset_at" | "resets_at")
+                    && let Some(secs) = entry.as_i64()
+                {
+                    *entry = Value::from(secs + delta_secs);
+                } else {
+                    shift_epoch_seconds(entry, delta_secs);
+                }
+            }
+        }
+        Value::String(text) if text.starts_with('{') => {
+            if let Ok(original) = serde_json::from_str::<Value>(text) {
+                let mut shifted = original.clone();
+                shift_epoch_seconds(&mut shifted, delta_secs);
+                if shifted != original {
+                    *text = shifted.to_string();
+                }
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
 /// Pins wall-clock independence of today's checked-in Codex corpus.
 ///
 /// Replay cannot reach `enumerate_window_rollouts` while `synthetic_live_pane` sets no process
@@ -1201,9 +1232,15 @@ fn codex_samples_replay_identically_with_timestamps_shifted_years_away() {
             let new_slash = new_date.replace('-', "/");
             assert_ne!(orig_date, new_date, "target year must shift sample date");
 
-            doc["clock_epoch"] = Value::String(epoch.replace(orig_date, &new_date));
+            let new_epoch = epoch.replace(orig_date, &new_date);
+            let orig_ts: jiff::Timestamp = epoch.parse().expect("orig clock_epoch parses");
+            let new_ts: jiff::Timestamp = new_epoch.parse().expect("new clock_epoch parses");
+            let delta_secs = new_ts.as_second() - orig_ts.as_second();
+
+            doc["clock_epoch"] = Value::String(new_epoch);
             if let Some(steps) = doc.get_mut("steps") {
                 shift_json_date_strings(steps, orig_date, &new_date, &orig_slash, &new_slash);
+                shift_epoch_seconds(steps, delta_secs);
             }
             fs::write(&dest, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
             shifted_count += 1;
