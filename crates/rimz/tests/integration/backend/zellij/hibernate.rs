@@ -1,5 +1,6 @@
-//! Live Zellij test for manual hibernation: the command finds the exec wrapper by the root pid
-//! the presence plugin publishes for its pane.
+//! Live Zellij test for hibernation: the command finds the exec wrapper by the root pid the
+//! presence plugin publishes for its pane, a terminal report leaves the pane asleep, and a refused
+//! wake returns to rest until the provider accepts it.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -12,8 +13,11 @@ use crate::common::{CommandTimeoutExt, Env, ZellijNamespace, path_with_front, wr
 
 use super::support::*;
 
+const REFUSAL: &str = "This session is in Code Mode, which isn't available right now: \
+                       couldn't read your organization's settings or policy";
+
 #[test]
-fn manual_hibernate_finds_the_wrapper_by_the_plugins_root_pid() {
+fn manual_hibernate_finds_the_wrapper_by_the_plugins_root_pid_and_only_a_key_wakes_it() {
     require_zellij!();
     let wasm = super::presence::presence_wasm_artifact();
     if !rimz::mux::zellij::capabilities().is_ok_and(|caps| {
@@ -64,6 +68,10 @@ fn manual_hibernate_finds_the_wrapper_by_the_plugins_root_pid() {
         &agent_bin,
         "claude",
         "if [ \"$1\" = --version ]; then printf '2.1.296 (Claude Code)\\n'; exit 0; fi\n\
+         if [ -f \"$RIMZ_TEST_AGENT_READY.refuse\" ]; then\n\
+           cat \"$RIMZ_TEST_AGENT_READY.refuse\" >&2\n\
+           exit 1\n\
+         fi\n\
          printf '%s' \"$$\" > \"$RIMZ_TEST_AGENT_READY\"\n\
          trap 'exit 0' HUP TERM INT\n\
          while :; do sleep 1; done",
@@ -193,6 +201,83 @@ fn manual_hibernate_finds_the_wrapper_by_the_plugins_root_pid() {
             && rest_screen.contains("Focus this pane or press any key to wake it."),
         "{session}: unexpected Zellij rest screen:\n{rest_screen}"
     );
+
+    let message = rimz::store::message::MessageRecord::new_for_card(
+        workspace.workspace_id.clone(),
+        rimz::ids::AgentKind::new_unchecked("claude"),
+        agent_id.clone(),
+        None,
+        "hello after wake".to_owned(),
+        rimz::store::message::DeliveryGate::Done,
+    );
+    store.queue_message(&message, room.name()).unwrap();
+    let refuse = env.home_root.join(format!("{session}.ready.refuse"));
+    std::fs::write(&refuse, format!("{REFUSAL}\n")).unwrap();
+    std::fs::remove_file(&ready).unwrap();
+    let own_entry = || {
+        rimz::store::hibernate::read(&state_paths)
+            .into_iter()
+            .find(|entry| entry.agent_id == agent_id)
+    };
+
+    backend
+        .send_keys(&pane_id, room.name(), "\x1b[?997;1n")
+        .expect("send a theme report");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        own_entry().is_some_and(|entry| entry.wake_error.is_none()),
+        "{session}: a theme report must not wake the agent"
+    );
+
+    backend
+        .send_keys(&pane_id, room.name(), "x")
+        .expect("send a key");
+    let refusal = format!("Claude refused: \"{REFUSAL}\"");
+    let deadline = Instant::now() + SPAWN_TIMEOUT;
+    loop {
+        let error = own_entry().and_then(|entry| entry.wake_error);
+        let screen = backend
+            .capture_pane(&pane_id, room.name(), Some(40), false)
+            .map(|capture| {
+                capture
+                    .raw_text
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
+        if error.as_deref() == Some(refusal.as_str())
+            && screen.contains("claude is hibernating")
+            && screen.contains(&refusal)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() <= deadline,
+            "{session}: the refusal never reached the pane: error={error:?}\n{screen}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        store
+            .list_pending_messages()
+            .unwrap()
+            .iter()
+            .any(|pending| pending.message_id == message.message_id),
+        "{session}: the queued message must survive a refused wake"
+    );
+
+    std::fs::remove_file(&refuse).unwrap();
+    backend
+        .send_keys(&pane_id, room.name(), "x")
+        .expect("send a second key");
+    let resumed = wait_for_pid(&ready);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_ne!(
+        rimz::proc::process_liveness(resumed, None),
+        rimz::proc::ProcessLiveness::Dead
+    );
+    assert_eq!(own_entry(), None, "{session}: the wake must stand");
 }
 
 /// The listing learns a Zellij pane's root pid only from the plugin's cache, which publishes it

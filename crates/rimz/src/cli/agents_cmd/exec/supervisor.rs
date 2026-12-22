@@ -726,7 +726,7 @@ fn run_loop(
         None => None,
     };
     #[cfg(unix)]
-    let control_sock = state.control_sock.take().and_then(|handoff| {
+    let mut control_sock = state.control_sock.take().and_then(|handoff| {
         ControlSocket::handover(handoff.fd, handoff.path)
             .inspect_err(|error| tracing::debug!(%error, "control socket handover failed"))
             .ok()
@@ -965,7 +965,7 @@ fn run_loop(
                 since: Some(hibernated_at),
                 reclaimed_bytes,
             };
-            return reexec_hibernate_hold(&runtime, &hold_request, &state.cwd, control_sock)
+            return reexec_hibernate_hold(&runtime, &hold_request, control_sock.as_mut(), false)
                 .map(|never| match never {});
         }
         let provider_interrupted = interrupt_signal_flag().swap(false, Ordering::SeqCst);
@@ -1938,8 +1938,8 @@ fn startup_relaunch_at(
 pub(super) fn reexec_hibernate_hold(
     runtime: &rimz::RuntimePaths,
     request: &rimz::harness::launch::HibernateHoldRequest,
-    cwd: &Path,
-    mut control_sock: Option<ControlSocket>,
+    mut control_sock: Option<&mut ControlSocket>,
+    wake: bool,
 ) -> Result<std::convert::Infallible> {
     use std::os::unix::process::CommandExt as _;
 
@@ -1953,9 +1953,12 @@ pub(super) fn reexec_hibernate_hold(
         argv.push("--control-sock-fd".to_owned());
         argv.push(fd.to_string());
     }
+    if wake {
+        argv.push("--wake".to_owned());
+    }
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
-    if cwd.is_dir() {
+    if let Some(cwd) = request.cwd.as_deref().filter(|cwd| cwd.is_dir()) {
         command.current_dir(cwd);
     }
     let _signal_mask = rimz::child_process::CleanupSignalMask::block()?;
@@ -1963,7 +1966,7 @@ pub(super) fn reexec_hibernate_hold(
         nix::sys::signal::raise(nix::sys::signal::Signal::SIGTERM)?;
     }
     let err = command.exec();
-    if let Some(sock) = control_sock.as_mut() {
+    if let Some(sock) = control_sock {
         sock.cancel_handoff();
     }
     Err(err).with_context(|| format!("entering hibernation hold image {}", argv[0]))

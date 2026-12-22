@@ -701,3 +701,62 @@ fn pty_hold_start_and_wake_sequences_follow_exact_byte_order() {
         "wake must end with cursor at col 1 of last row then show cursor: {wake_bytes:?}"
     );
 }
+
+#[test]
+fn provider_refusal_renders_mockup_format_with_actor_alarm_and_quoted_words_body() {
+    let theme = HoldTheme::from_config(&ThemeConfig::default(), "claude", true, false);
+    let glyph = &theme.hibernating_glyph;
+    let state = HoldState {
+        handle: "brainstormer".to_owned(),
+        kind: "claude".to_owned(),
+        hibernated_age: Some("2d".to_owned()),
+        reclaimed: Some("200 MB".to_owned()),
+        wake_error: Some(
+            "Claude (secondary) refused: \"This session is in Code Mode, which isn't available right now: couldn't read your organization's settings or policy\"".to_owned(),
+        ),
+        show_address: "tmux:%9".to_owned(),
+    };
+    let layout = layout_rest_screen(80, 14, &state, &theme);
+    let texts: Vec<String> = layout
+        .lines
+        .iter()
+        .map(PositionedLine::plain_text)
+        .collect();
+    assert_eq!(texts[0], format!("{glyph}  brainstormer is hibernating"));
+    assert_eq!(
+        texts[1],
+        "claude session saved · hibernated 2d ago · 200 MB reclaimed"
+    );
+    assert!(
+        texts[2].starts_with("!  Claude (secondary) refused: \"This session is in Code Mode"),
+        "expected mockup refusal line without Waking failed prefix: {texts:?}"
+    );
+    assert!(
+        texts.iter().all(|line| !line.contains("Waking failed:")),
+        "provider refusal must not duplicate Waking failed prefix: {texts:?}"
+    );
+    assert_eq!(
+        texts.last().map(String::as_str),
+        Some("Press any key to try again.")
+    );
+    assert!(layout.lines[2].spans.contains(&Span {
+        text: "Claude (secondary) refused:".to_owned(),
+        style: Style::AlarmBold,
+    }));
+    assert!(
+        layout.lines[2]
+            .spans
+            .iter()
+            .any(|s| s.style == Style::Body && s.text.contains("Code Mode"))
+    );
+
+    let tiny_1 = layout_rest_screen(50, 1, &state, &theme);
+    assert!(
+        tiny_1.lines[0]
+            .plain_text()
+            .starts_with("! Claude (secondary) refused: \""),
+        "tiny 1-row refusal must keep actor prefix: {:?}",
+        tiny_1.lines[0].plain_text()
+    );
+    assert!(!tiny_1.lines[0].plain_text().contains("Waking failed:"));
+}

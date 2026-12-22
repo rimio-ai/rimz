@@ -1196,6 +1196,8 @@ struct ExecArgs {
     hibernate_hold: Option<PathBuf>,
     #[arg(long, hide = true, value_name = "FD", requires = "hibernate_hold")]
     control_sock_fd: Option<i32>,
+    #[arg(long, hide = true, requires = "hibernate_hold")]
+    wake: bool,
 }
 
 pub fn run(args: AgentsArgs, globals: &GlobalFlags) -> Result<()> {
