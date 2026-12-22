@@ -4,7 +4,7 @@ This page owns how RimZ credits effort to the agents that worked a lane: which r
 
 Attribution reads the audit rollup (`RuntimeScope::Audit`), so a teammate stays eligible after its pane exits and the runtime projection hides it from live cards. No multiplexer observation participates in correctness.
 
-The seat fold has five consumers. Only the attribution report selects a lane and applies a branch. The others call `attribution::slot_groups`, which applies lifetime admission alone.
+The seat fold has six consumers. Only the attribution report selects a lane and applies a branch. The others call `crates/rimz/src/agents/attribution.rs::slot_groups`, which applies lifetime admission alone.
 
 | Consumer | Call site | What it takes from the fold |
 | --- | --- | --- |
@@ -13,6 +13,7 @@ The seat fold has five consumers. Only the attribution report selects a lane and
 | `rimz agents list --json` | `cli/agents_cmd/list.rs` → `slot_groups` | seat active time |
 | `rimz teams list`, `rimz teams show` | `crates/rimz/src/cli/teams/list.rs::live_instances` → `slot_groups` | member cost |
 | the sidebar's finished-cohort receipt | `crates/rimz/src/sidebar/refresh/cohort_spend.rs::compute_cohort_effort` → `slot_groups` | cohort and seat totals |
+| launch middleware `ctx.agents` | `crates/rimz/src/launcher/middleware.rs::LaunchFactReader::read_agents` → `slot_groups` | seat active time |
 
 ## Selecting records
 
@@ -24,20 +25,20 @@ Lane selection picks root records, and launched children join through their dura
 
 ### Lifetime admission
 
-A lane lifetime decides which records still belong to their checkout. `worktree::lane_lifetimes` resolves one `LaneLifetimes` snapshot per report, keyed by each record's `AgentState::lane_path` (its `checkout`, else its `worktree_path`):
+A lane lifetime decides which records still belong to their checkout. `worktree::lane_lifetimes` resolves one `LaneLifetimes` snapshot per report, keyed by each record's `crates/rimz/src/agents/state.rs::AgentState::lane_path` (its `lane.path()`, else its `checkout`, else its `worktree_path`):
 
 | Checkout at that path | `LaneLifetime` | Admits |
 | --- | --- | --- |
 | does not exist | `Removed` | nothing |
 | holds a [worktree marker](../harness/worktrees.md#the-one-rule-rimz-touches-only-what-it-marked) | `Since` | records registered at or after the marker's `created_at` |
 | exists without a marker | `Unbounded` | everything |
-| cannot be read | `Unreadable` | nothing. CLI handlers warn once per path on stderr (`render::warn_unreadable_lanes`). The sidebar logs the omission and publishes the remaining figures. |
+| cannot be read | `Unreadable` | nothing. CLI handlers warn once per path on stderr (`render::warn_unreadable_lanes`), the sidebar logs the omission and publishes the remaining figures, and launch middleware (`crates/rimz/src/launcher/middleware.rs::LaunchFactReader::read_agents`) omits unreadable paths silently. |
 
-A record with no lane path is always admitted. The snapshot is a required parameter of the fold, so no consumer can skip admission.
+A record with no lane path is always admitted, and `crates/rimz/src/agents/attribution.rs::LaneLifetimes::admits` fails closed for any stamped checkout path absent from the snapshot map. The snapshot is a required parameter of the fold, so no consumer can skip admission.
 
 Admission judges each record alone, by its own lane path and its own `registered_at`, before the fold separates roots from launched children. An excluded parent is not revived by an admitted child, and an admitted child does not follow an excluded parent out. A record with no `registered_at` has no birth to compare, so a marked lane excludes it. Provider-native subagents are never admitted directly: they reach a report only through an admitted parent.
 
-Exclusion rewrites and deletes nothing. The audit records, the event log, and provider transcripts all remain, and `agents show` still reports an excluded session addressed by name, through the single-record fallback of `report::slot_records_for_agent`. `AttributionScope::since` publishes the lifetime boundary when the selected roots share one marked checkout (`LaneLifetimes::common_since`). It resolves from the selection, not from what survived admission, so a lane that admission emptied still names the timestamp that emptied it.
+Exclusion rewrites and deletes nothing. The audit records, the event log, and provider transcripts all remain, and `agents show` still reports an excluded session addressed by name, through the single-record fallback of `crates/rimz/src/sidebar/enrich/agents.rs::slot_records_for_agent`. `AttributionScope::since` publishes the lifetime boundary when the selected roots share one marked checkout (`LaneLifetimes::common_since`). It resolves from the selection, not from what survived admission, so a lane that admission emptied still names the timestamp that emptied it.
 
 ### Branch membership
 
@@ -56,7 +57,7 @@ One contributor can span several session records. Compaction continuations, `/cl
 5. The pane id (`Slot::Pane`), for a record with no launch id.
 6. The session id (`Slot::Session`), for a record with neither.
 
-A record with a launch id takes the whole key of its launch's earliest admitted session, by epoch and then `registered_at` (`attribution::LaunchRoots`), so one launch is one seat even when a swap moved it to another pane or provider, or `/clear` dropped its explicit name. Several launches still fold when they carry one role, launch cell, or explicit name. Two launches that share only a recycled pane id stay separate. A hand-started session's `/clear` successor (at epoch 0, same kind) and its swaps (at epoch 1 and later, any kind) both take that root session's id as their launch id ([instances.md](./instances.md#launch-identity-across-conversations), [Agents, sessions, and epochs](./instances.md#agents-sessions-and-epochs)), so they take that root session's key; at epoch 0 an equal id on another provider kind stays separate. A swap's reservation that has not bound its pane is no session of the launch and joins no seat. A rebound record (`prior_launch_ids`) counts under its current launch alone.
+A record with a launch id takes the whole key of its launch's earliest admitted session, by `(epoch, registered_at)` in `crates/rimz/src/agents/attribution.rs::LaunchRoots::new` (known gap: missing `registered_at` sorts before `Some` under `Option` ordering), so one launch is one seat even when a swap moved it to another pane or provider, or `/clear` dropped its explicit name. Several launches still fold when they carry one role, launch cell, or explicit name. Two launches that share only a recycled pane id stay separate. A hand-started session's `/clear` successor (at epoch 0, same kind) and its swaps (at epoch 1 and later, any kind) both take that root session's id as their launch id ([instances.md](./instances.md#launch-identity-across-conversations), [Agents, sessions, and epochs](./instances.md#agents-sessions-and-epochs)), so they take that root session's key; at epoch 0 an equal id on another provider kind stays separate. Only a standing row (`crates/rimz/src/agents/state.rs::AgentState::stands`) qualifies as an unstamped launch root in `LaunchRoots::new`, so an unbound row sharing a resumed launch's id does not adopt that launch. A swap's reservation that has not bound its pane is excluded by `crates/rimz/src/agents/attribution.rs::is_unstood_swap` and joins no seat. A rebound record (`prior_launch_ids`) keys itself under its current `launch_id` alone in `LaunchRoots::new` (known gap: `crates/rimz/src/agents/state.rs::AgentState::parent_is` still matches `prior_launch_ids` when attaching children in `crates/rimz/src/agents/attribution.rs::fold_seats` and `crates/rimz/src/agents/attribution.rs::subagent_stats`).
 
 Records of different launches with equal kind and slot in different channels stay separate seats. Within a seat, records sort by `registered_at`, then `last_activity`. The newest record (latest `last_activity`, ties broken by `registered_at`) supplies the member's handle, role, profile (`#[serde(skip)]` on `AttributionMember` so schema 10 JSON omits it), name, kind, launch ordinal, and team, and supplies `model` and `effort` per field from its joined context first (`AgentState::current_model` and `AgentContext.effort`), falling back to its durable scalars (`AgentState.model` and `AgentState.effort`). The member's `registered_at` is the earliest across the seat's own sessions, and its `last_activity` is the latest.
 
@@ -80,7 +81,7 @@ Each figure keeps its source boundary.
 | --- | --- |
 | identity, `registered_at`, `last_activity`, presence, `sessions`, tool calls, compactions | the audit rollup records of the seat's own sessions. Presence is `live` when any of them is not over (`AgentState::session_over`), and `sessions` counts them. |
 | prompts from you, messages from teammates, asks and answered asks | RimZ's append-only conversation transcript (`transcript::read_all`), per session. Every `Message` entry recorded on a session counts as from a teammate. An ask is answered when an `Answer` entry carries its id. |
-| messages to teammates | the `from` handle on teammates' received `Message` entries, matched against each member's `petname::sender_handle` (role, name, kind) and channel, never the displayed list handle. A `#channel` suffix on `from` overrides the entry's own channel, and of the matching members the one registered last at or before the entry takes the credit, ties broken by [member order](#membership). Best-effort. |
+| messages to teammates | the `from` handle on teammates' received `Message` entries, matched by `crates/rimz/src/agents/attribution.rs::credit_sent_messages` against each member's `petname::sender_handle` (role, name, kind) and channel, never the displayed list handle. A `#channel` suffix on `from` overrides the entry's own channel (using the lane's routing name, `root` for trunk), and `credit_sent_messages` prefers the matching member registered last at or before the entry with ties broken by [member order](#membership) (known gap: when no matching member registered at or before the send, the tie-break winner still takes the credit). Best-effort. |
 | tokens, cost, model rows | each session's spend transcripts, parsed once by its adapter and priced through the shared price book (`spending::slot_effort_breakdown`) |
 | member active seconds | per-session active-time sidecars, projected by `store::active_time::display_secs_for_keys` under the silence grace `agents.attention.active_grace_secs` and summed across the seat and its launched children by `attribution::seat_active_secs` ([model.md](./model.md#activity-clocks)). A native child pulses its parent's record. |
 | kind active seconds | the same sidecars, summed over every continuation of each launched child slot in the kind. Native children contribute no separate time, including in a kind that mixes both origins. |
