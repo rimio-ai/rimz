@@ -14705,20 +14705,20 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
         }),
     },
     ContextReadingCase {
-        name: "codex 0.163.0 rollout refresh",
+        name: "codex 0.177.1 rollout refresh",
         kind: "codex",
         channel: ReadingChannel::Local,
         expected_shape: ChannelReadingShape::Call,
         source: ContextReadingSource::Sample {
-            path: "codex/0.163.0/context_fill.json",
+            path: "codex/0.177.1/context_fill.json",
             checkpoint: 1,
         },
-        expected_occupancy: ExpectedOccupancy::Tokens(20_000),
+        expected_occupancy: ExpectedOccupancy::Tokens(45_000),
         expected_split: Some(ExpectedCallSplit {
-            fresh_input: 15_000,
+            fresh_input: 27_000,
             cache_write: 0,
-            cache_read: 5_000,
-            output: 1_000,
+            cache_read: 18_000,
+            output: 2_500,
         }),
     },
     ContextReadingCase {

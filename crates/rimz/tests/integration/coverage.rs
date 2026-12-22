@@ -252,7 +252,7 @@ fn coverage_reports_support_levels_and_progress_in_human_output() {
     let levels_block = &stdout[levels..missing];
     for (kind, version) in [
         ("claude", "2.1.345"),
-        ("codex", "0.163.0"),
+        ("codex", "0.177.1"),
         ("antigravity", "1.5.29"),
         ("grok", "2.0.15"),
         ("deepseek", "0.20.2"),
@@ -400,7 +400,7 @@ fn coverage_json_includes_adapter_support_levels_with_and_without_wiring() {
 
         for (kind, expected_version) in [
             ("claude", "2.1.345"),
-            ("codex", "0.163.0"),
+            ("codex", "0.177.1"),
             ("antigravity", "1.5.29"),
             ("grok", "2.0.15"),
             ("deepseek", "0.20.2"),

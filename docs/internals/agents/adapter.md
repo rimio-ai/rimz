@@ -273,7 +273,7 @@ This table is the single inventory of context-reading shapes, sources, measures,
 | `amp` | `None` | none | none | none | none (`observes_compaction: false`) | none (no context reading) | none (no sample or fixture on disk) |
 | `antigravity` | `Uniform(ProviderAndCall { occupancy_only_measure: ProviderFigure })` | push statusline `context_window.total_input_tokens` (ignores `used_percentage`; `crates/rimz/src/agents/adapters/antigravity/statusline.rs::StatuslinePayload::into_context`) | push statusline `context_window.current_usage` (`input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`) | `ProviderFigure` (provider figure may diverge from call input sum; does not add output) | opener `PreInvocation` (bare `/compact`); close `Stop` (`TERMINAL_CUSTOM_HOOK`) or `PostInvocation` (steered `/compact <message>`) | `context_lags_compaction: true` captures two-fact `compaction_evidence` (occupancy and 4-field call split) at opener or unbracketed non-auto close so store `RetiredReadings` retires stale pre-compaction readings; statusline carries no compaction marker | `antigravity/1.5.25/context_fill.json`, `antigravity/1.5.29/context_fill.json` |
 | `claude` | `PerChannel { push: Call, hook_observed: Call, mod_report: ProviderAndCall { occupancy_only_measure: CallInput }, local: None, lifecycle: Call }` | push and lifecycle derived from `Call` input sum (fallback `OccupancyOnly(ProviderFigure)` for pre-2.1.336 or explicit `0%` statusline, `compact_boundary` `postTokens`, or whole-file fresh zero); mod `usage.context.{tokens,percent}` (`OccupancyOnly(CallInput)`) | push `current_usage` (`crates/rimz/src/agents/adapters/claude/statusline.rs::context_from_fields`); mod `turn.step` (`crates/rimz/src/agents/adapters/claude/rimz_mod.rs::observe_step`) or shared `ContextReading::join_matching_call` tail fallback (`crates/rimz/src/agents/adapters/claude/rimz_mod.rs::fall_back_to_the_tail`); lifecycle newest root `message.usage` (`crates/rimz/src/agents/adapters/claude/mod.rs::ClaudeAdapter::decode_hook`); local emits `post_compaction_estimate` reading only | `CallInput` on `Call` and mod `usage.context` (input plus cache, never output); `ProviderFigure` on `compact_boundary` `postTokens`, fresh zero, and fallback statusline percent | opener `PreCompact`; close `PostCompact` (`SessionStart` `compact` is echo) | root tail scan stops at `system/compact_boundary` (emitting `AgentUsageSummary::cleared` when `postTokens` is absent); subagent cost fold clears `last_call` on child `compact_boundary` while preserving cost (`crates/rimz/src/agents/adapters/claude/subagent_cost.rs::advance_cursor`); mod clears on window-without-count and joins tail calls only through `ContextReading::join_matching_call`; store `RetiredReadings` retires pre-boundary hook reads | `claude/2.1.345/context_fill.json` |
-| `codex` | `Uniform(Call)` | derived from `Call` input sum; `token_count` with explicit zero `input`/`cached`/`output` slices and nonzero `total_tokens` emits `PostCompactionEstimate` `OccupancyOnly(ProviderFigure)` | rollout tail newest `token_count.info.last_token_usage` (`crates/rimz/src/agents/adapters/codex/transcript.rs::TranscriptUsage::reading_update`), deriving fresh input by subtracting cached and cache-write slices from `input_tokens` | `CallInput` (input plus cache, never output); `ProviderFigure` on `PostCompactionEstimate` | opener `PreCompact`; close `PostCompact` (`SessionStart` `compact` is echo) | backward rollout scan stops at `compacted` or `event_msg:context_compacted` ahead of newer `token_count` and emits `AgentTokenUsage::cleared` and `AgentUsageSummary::cleared`; omitted or zeroed slices never build `Call`, and omitted slices beside `total_tokens` do not emit `PostCompactionEstimate`; no fresh-zero sentinel | `codex/0.163.0/context_fill.json` |
+| `codex` | `Uniform(Call)` | derived from `Call` input sum; `token_count` with explicit zero `input`/`cached`/`output` slices and nonzero `total_tokens` emits `PostCompactionEstimate` `OccupancyOnly(ProviderFigure)` | rollout tail newest `token_count.info.last_token_usage` (`crates/rimz/src/agents/adapters/codex/transcript.rs::TranscriptUsage::reading_update`), deriving fresh input by subtracting cached and cache-write slices from `input_tokens` | `CallInput` (input plus cache, never output); `ProviderFigure` on `PostCompactionEstimate` | opener `PreCompact`; close `PostCompact` (`SessionStart` `compact` is echo) | backward rollout scan stops at `compacted` or `event_msg:context_compacted` ahead of newer `token_count` and emits `AgentTokenUsage::cleared` and `AgentUsageSummary::cleared`; omitted or zeroed slices never build `Call`, and omitted slices beside `total_tokens` do not emit `PostCompactionEstimate`; no fresh-zero sentinel | `codex/0.177.1/context_fill.json` |
 | `copilot` | `PerChannel { push: ProviderAndCall { occupancy_only_measure: ProviderFigure }, hook_observed: ProviderAndCall { occupancy_only_measure: ProviderFigure }, mod_report: None, local: Call, lifecycle: None }` | push statusline `current_context_tokens` (else `current_context_used_percentage` or `used_percentage`, `crates/rimz/src/agents/adapters/copilot/statusline.rs::StatuslinePayload::into_context`); local OTel fallback derived from `Call` input sum | push statusline `current_usage`; local OTel fallback newest measured `chat` span (`crates/rimz/src/agents/adapters/copilot/otel.rs::latest_chat_usage`, active only while managed statusline is absent) | `ProviderFigure` on statusline push; `CallInput` on OTel `Call` (never output) | opener `preCompact`; no native close (`compaction_ended: false`, closes on next lifecycle signal or expiry) | OTel tracks latest `chat` model and latest measured `chat` call independently against `session.compaction_complete` (non-failed) and `session.truncation` fences, emitting `AgentTokenUsage::cleared` when a fence is newer than the latest measured call so usage-less or zero-input spans neither mask fences nor hide earlier calls; statusline push has no adapter-side guard because Copilot has no native post-compact hook and statusline carries no compaction marker | `copilot/tests/fixtures/statusline-modern.json`, `copilot/tests/fixtures/otel.jsonl` |
 | `deepseek` | `Uniform(Call)` | derived from `Call` input sum | v4 Zstd log latest nonzero-input `assistant/message.usage` (`crates/rimz/src/agents/adapters/deepseek/context.rs::refresh_context`, `crates/rimz/src/agents/adapters/deepseek/context.rs::folded_usage`) | `CallInput` (input plus cache, never output) | opener `compaction_start`; close `compaction_end` | `CompactionSummary` and `UserMessage` with `source_kind: "compact-checkpoint"` emit `AgentTokenUsage::cleared` and `AgentUsageSummary::cleared`, ignoring summarizer `compaction/summary.usage`; no fresh-zero sentinel | `deepseek/0.20.2/context_fill.json` |
 | `droid` | `Uniform(Call)` | derived from `Call` input sum | local sibling `<id>.settings.json` `lastCallTokenUsage` (`crates/rimz/src/agents/adapters/droid/transcript.rs::telemetry`) | `CallInput` (input plus cache, never output) | opener `PreCompact`; close `SessionStart` (`compact`) on `/handoff` (in-place compaction has no end hook; `compaction_ended: false`) | sibling v2 JSONL tail checks for `compaction_state` newer than the latest visible assistant message and emits `AgentTokenUsage::cleared` (no hook-time guard before `compaction_state` flushes or beyond the 64 KiB tail) | none (no sample or fixture on disk) |
@@ -311,11 +311,11 @@ RimZ coverage
 
 SUPPORT LEVELS
 AGENT        VERSION  LEVEL           state  live_figures  history  account   asks  subagents  control  launch
-claude       2.1.345  Usable          28/39         13/15    13/14     2/14  21/25      19/22    10/10   19/20
-codex        0.163.0  Usable           3/39          8/15     4/14     1/14   7/27       0/22     8/10   17/20
-amp          none     not yet Usable   0/39          0/15     0/14     0/14   0/27       0/22     0/10    4/20
+claude       2.1.345  Usable          31/43         13/15    13/14     2/14  23/27      19/23    10/10   19/20
+codex        0.177.1  Usable           4/43          8/15     4/14     1/14   8/29       0/23     8/10   17/20
+amp          none     not yet Usable   0/43          0/15     0/14     0/14   0/29       0/23     0/10    4/20
 ...
-antigravity  1.5.29   Usable          17/38          5/15     8/14     0/14   8/25      11/22     7/10   12/20
+antigravity  1.5.29   Usable          18/42          5/15     8/14     0/14   8/27      11/23     7/10   12/20
 ...
 
 MISSING FOR USABLE
@@ -330,7 +330,7 @@ codex        ✓      ✓     ✓        ✓        ✓    ✓
 ...
 kiro         !      !     !        ✗        !    ✗
 ...
-qoder        ✓      ✗     ✗        ✗        ✓    !
+deepseek     ✓      !     !        !        !    ✓
   legend ✓ full   ! partial   ✗ unsupported
 
 DETAIL
@@ -343,13 +343,13 @@ codex        ✓     ✓     ✓     ✓    ✓       ✓        ✓    ✓     
 ...
 kiro         ✓     !     ✗     !    ✗       ✗        ✗    ✗       ✗   ✗     ✓    !     !      ✗      !     ✓        ✗      ✗      ✗
 ...
-qoder        ✓     ✓     ✓     ✓    ✗       ✓        ✓    ✓       ✗   ✗     ✓    ✓     ✗      ✗      ✗     ✓        ✗      ✗      ✗
+deepseek     ✓     ✓     ✓     ✓    ✗       ✓        ✓    ✗       ✗   ✗     ✓    !     ✓      ✓      ✓     ✓        !      !      ✗
   legend ✓ wired   ! partial   ✗ unsupported
 ...
 WIRING — LIFECYCLE HOOKS
 AGENT        registered  turn_started  turn_ended  tool_used  awaiting_input  subagent_started  subagent_stopped  compacting  compaction_ended  ended  lost
 ...
-qoder        ✓           ✓             ✓           ✓          ✓               ✓                 ✓                 ✓           ✓                 ✓      !
+deepseek     ✓           ✓             ✓           ✓          ✓               ✓                 ✓                 ✓           ✓                 ✓      !
   legend ✓ native   ! derived   ✗ absent
 ```
 

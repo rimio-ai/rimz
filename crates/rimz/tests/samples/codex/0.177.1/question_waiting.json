@@ -1,12 +1,12 @@
 {
   "adapter": "codex",
-  "version": "0.163.0",
+  "version": "0.177.1",
   "scenario": "question_waiting",
   "provenance": "source-derived",
-  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #questions-and-plan-approval); verified at openai/codex@rust-v0.163.0 (commit 83086188ae0614bd882818ff1aa23f3194962012, 2026-10-15): codex-rs/hooks/src/schema.rs::PreToolUseCommandInput, codex-rs/core/src/tools/handlers/request_user_input_spec.rs::RequestUserInputToolArgs, and codex-rs/protocol/src/request_user_input.rs::RequestUserInputQuestion.",
-  "clock_epoch": "2026-10-15T12:00:00Z",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #tool-names, #questions-and-plan-approval); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, PreToolUseCommandInput}, codex-rs/core/src/hook_runtime.rs::{inspect_pending_input, run_pre_tool_use_hooks, hook_permission_mode}, codex-rs/core/src/tools/registry.rs::{ToolRegistry::dispatch_any_with_state, apply_pre_tool_use, CoreToolRuntime::pre_tool_use_payload, function_hook_tool_name} (orders PreToolUse after UserPromptSubmit and preserves flat tool_name request_user_input across the message_user namespace), codex-rs/core/src/tools/handlers/request_user_input.rs::RequestUserInputHandler::handle_call, codex-rs/tools/src/tool_config.rs::request_user_input_available_modes, codex-rs/core/src/tools/handlers/request_user_input_spec.rs::{RequestUserInputToolArgs, request_user_input_unavailable_message} (waits only in ModeKind::Plan or with Feature::DefaultModeRequestUserInput enabled), codex-rs/protocol/src/request_user_input.rs::RequestUserInputQuestion, and codex-rs/models-manager/models.json (gpt-6.2-sol). Initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "19fbcc139bed0de7",
+  "trim_stamp": "1080d5b4c9bb4d8d",
   "steps": [
     {
       "kind": "input",
@@ -15,12 +15,12 @@
         "type": "hook",
         "event": "UserPromptSubmit",
         "payload": {
-          "session_id": "019a0000-0000-7000-8000-000000000004",
+          "session_id": "019b0000-0000-7000-8000-000000000004",
           "turn_id": "turn-0004",
           "transcript_path": null,
           "cwd": "/workspace/sample",
           "hook_event_name": "UserPromptSubmit",
-          "model": "gpt-5.5-codex",
+          "model": "gpt-6.2-sol",
           "prompt": "Pick the target option."
         }
       }
@@ -36,12 +36,12 @@
         "type": "hook",
         "event": "PreToolUse",
         "payload": {
-          "session_id": "019a0000-0000-7000-8000-000000000004",
+          "session_id": "019b0000-0000-7000-8000-000000000004",
           "turn_id": "turn-0004",
           "transcript_path": null,
           "cwd": "/workspace/sample",
           "hook_event_name": "PreToolUse",
-          "model": "gpt-5.5-codex",
+          "model": "gpt-6.2-sol",
           "tool_name": "request_user_input",
           "tool_use_id": "call_sample_000004",
           "tool_input": {
