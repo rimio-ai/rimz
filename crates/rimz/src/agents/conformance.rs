@@ -1,9 +1,3 @@
-//! Registry-wide adapter conformance tests.
-//!
-//! The adapter registry is the production dispatch surface; these tests use the
-//! same table so a new adapter inherits the classification/render contracts
-//! without adding a second hand-maintained per-agent switch.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,9 +42,6 @@ fn routine_rimz_prefixes_match_documented_list() {
     assert_eq!(published, super::ROUTINE_RIMZ_PREFIXES);
 }
 
-/// The MCP tools are granted with the routine commands, so each command a tool
-/// runs must already be one an agent runs unasked. A group's tool that stands
-/// for no command escapes that check, so the one such tool is named.
 #[test]
 fn every_mcp_tool_command_is_a_routine_command() {
     let commandless: Vec<&str> = crate::mcp::catalog::TOOLS
@@ -177,9 +168,6 @@ fn positional_prompt_refusal_follows_the_definition() {
     }
 }
 
-/// A declared reply variant must match an event the adapter really decodes: a
-/// wrong variant, or `Some` on an agent without that event, would route stops
-/// to the hook channel and never attach.
 #[test]
 fn declared_hook_context_reply_attaches_on_a_decoded_event() {
     for adapter in BUILTINS {
@@ -344,8 +332,8 @@ fn assert_fallback_deliver(adapter: &AgentDefinition) {
     }
 }
 
-/// The keys of the first-tier agents, which their live probes checked.
-const FIRST_TIER: [&str; 6] = ["claude", "codex", "pi", "antigravity", "grok", "deepseek"];
+const LIVE_PROBED_DELIVER_KINDS: [&str; 6] =
+    ["claude", "codex", "pi", "antigravity", "grok", "deepseek"];
 
 #[test]
 fn claude_sends_now_with_enter_ctrl_x_ctrl_s_and_queues_with_enter() {
@@ -440,7 +428,6 @@ fn deepseek_sends_now_with_enter_and_queues_with_tab_space_backspace_enter() {
     );
 }
 
-/// OpenCode waits on a live probe of its composer, so it takes the unverified fallback until then.
 #[test]
 fn every_other_agent_takes_the_default_message_keys() {
     use super::{ActionPlan, ActionRecipes, DeliverRequest};
@@ -476,7 +463,7 @@ fn every_other_agent_takes_the_default_message_keys() {
     let others = BUILTINS
         .iter()
         .copied()
-        .filter(|adapter| !FIRST_TIER.contains(&adapter.spec().kind))
+        .filter(|adapter| !LIVE_PROBED_DELIVER_KINDS.contains(&adapter.spec().kind))
         .collect::<Vec<_>>();
     assert!(
         others
@@ -537,7 +524,6 @@ fn builtin_compact_command_instruction_and_steer_checked_facts_are_pinned() {
     assert_eq!(kinds, expected.map(|(name, _)| name));
     for (name, recipe) in expected {
         let kind = crate::ids::AgentKind::new_unchecked(name);
-        // Guidance a bare command cannot carry is refused, never dropped.
         let guided = recipe.filter(|recipe| recipe.guidance == Trailing);
         for (request, recipe) in [
             (CompactRequest::Plain, recipe),
@@ -551,7 +537,6 @@ fn builtin_compact_command_instruction_and_steer_checked_facts_are_pinned() {
         }
     }
 
-    // Trailing guidance folds onto one line; a bare command drops an automatic brief.
     let rendered = |name, guidance| {
         super::plan_compact(
             &crate::ids::AgentKind::new_unchecked(name),
@@ -626,8 +611,6 @@ fn named_login_env_resolves_hook_install_under_the_named_home() {
         .env(&ambient);
         let adapter = super::find_definition(kind).unwrap();
         for path in adapter.wiring_input_paths(&login_env) {
-            // Grok also watches machine policy outside every home; its complete
-            // path set is pinned by the installer's wiring-input test.
             assert!(
                 path.starts_with(&named) || (kind == "grok" && !path.starts_with(temp.path())),
                 "{kind}: {path:?}"
@@ -772,8 +755,6 @@ fn builtin_skills_homes_follow_config_homes() {
             ManualSkill::Unsupported,
             Native,
         ),
-        // Hermes reads project skills only under a repo root its own
-        // `skills.trusted_project_dirs` lists, and that list starts empty.
         (
             "hermes",
             Some(".hermes/skills"),
@@ -1140,8 +1121,6 @@ system-prompt-file-flag = "--system-prompt-file"
                     .render_preset(&field.launch_preset(String::new()))
             ));
         }
-        // Model and effort together pin flag order and which field an adapter
-        // rejects first — the composition the per-field cases cannot show.
         cases.push(format!(
             "{}.all={:?}",
             adapter.spec().kind,
@@ -1289,9 +1268,6 @@ system-prompt-file-flag = "--system-prompt-file"
     "#);
 }
 
-/// `launch_plan::compile` expects an agent file from every adapter whose system prompt
-/// rides one. A process plugin's `system-prompt-file-flag` renders a plain flag matcher
-/// (`render_preset_characterization`) and its adapter renders no agent file.
 #[test]
 fn agent_file_matcher_comes_with_an_agent_file() {
     let env = std::collections::BTreeMap::new();
@@ -1324,9 +1300,6 @@ fn agent_file_matcher_comes_with_an_agent_file() {
     }
 }
 
-/// An adapter whose system prompt rides an agent file applies a limiting `mcps` list only
-/// there, so its file must change with the list; one that dropped it would launch with every
-/// server while the layout refusal promised a limit.
 #[test]
 fn agent_file_kinds_write_a_limiting_mcps_list() {
     let home = tempfile::tempdir().unwrap();
@@ -1376,7 +1349,6 @@ fn agent_file_kinds_write_a_limiting_mcps_list() {
     }
 }
 
-/// Every built-in adapter and a minimal process plugin, whose root the guard keeps.
 fn registry_with_fixture_plugin() -> (tempfile::TempDir, Vec<&'static AgentDefinition>) {
     let root = tempfile::TempDir::new().expect("plugin root");
     let plugin_dir = root.path().join("fixturebot");
@@ -1482,7 +1454,9 @@ fn strings(values: &[&str]) -> Vec<String> {
 
 #[test]
 fn turn_start_control_blocks_never_become_prompts() {
-    // Hermes nests the turn's prompt under `extra.user_message`.
+    fn reads_prompt_from_transcript(kind: &str) -> bool {
+        kind == "antigravity"
+    }
     fn set_prompt(payload: &mut serde_json::Value, prompt: &str) {
         payload["prompt"] = serde_json::json!(prompt);
         payload["submitted_prompt"] = serde_json::json!(prompt);
@@ -1523,9 +1497,7 @@ fn turn_start_control_blocks_never_become_prompts() {
                 if !sample_produces_signal(adapter, sample, LifecycleSignalKind::TurnStarted) {
                     return false;
                 }
-                // Antigravity reads its transcript, not the hook's prompt fields; its injected
-                // reader is covered in the adapter tests.
-                if kind == "antigravity" {
+                if reads_prompt_from_transcript(kind) {
                     return true;
                 }
                 let mut payload = sample.payload.clone();
@@ -1624,9 +1596,6 @@ fn capability_honesty() {
             "{kind} blocking classification must match ask coverage"
         );
 
-        // Subagent honesty (capability ⟹ an observed subagent lifecycle sample) is
-        // enforced by `coverage_is_complete_and_honest`'s Subagents arm.
-
         if !capabilities.native_ask_ui {
             assert!(
                 !ask_kinds.iter().any(|kind| matches!(
@@ -1677,12 +1646,6 @@ fn coverage_is_complete_and_honest() {
     }
 }
 
-/// The six user-facing marks are the compatibility matrix a person reads before
-/// picking an agent. They answer what lands on screen and when, so a mark may
-/// sit below its mechanism — a wired concern that still arrives late or
-/// incomplete rolls up to partial. It may never sit above it: a full mark
-/// always rests on wired mechanism, and an unsupported mark always rests on
-/// unsupported mechanism. Those two directions are what this pins.
 #[test]
 fn user_capabilities_are_complete_and_grounded() {
     for adapter in BUILTINS {
@@ -1726,8 +1689,6 @@ fn user_capabilities_are_complete_and_grounded() {
             let level = spec.user_coverage.get(capability);
             let label = capability.short_label();
             if level.is_full() {
-                // Ask is satisfied by any one blocking-prompt concern; the rest
-                // need every concern behind them wired.
                 let grounded = if matches!(capability, UserCapability::Ask) {
                     concerns.iter().any(|concern| concern.is_wired())
                 } else {
@@ -1999,9 +1960,6 @@ fn assert_coverage_honest(
     let definition = adapter.spec();
     let kind = definition.kind;
     let samples = &conformance.classification;
-    // `Partial` and `Unsupported` generally assert no native signal carries
-    // the concern. Compaction and subagents are the exceptions: a partial can
-    // expose only part of their multi-signal or multi-provider surface.
     let wired = coverage.is_wired();
     match concern {
         IntegrationConcern::TurnLifecycle => assert_eq!(
@@ -2159,9 +2117,6 @@ fn assert_lifecycle_hook_honest(
                 "{kind} {signal_kind:?} native event {event} must produce the declared lifecycle signal in the corpus"
             );
         }
-        // A derived hook may also have a native path (Droid closes a
-        // `/handoff` natively, an in-place compaction by derivation); `via`
-        // must then name that event, so no native mapping goes undeclared.
         HookCoverage::Derived { via, .. } => {
             for sample in samples
                 .iter()
@@ -2271,7 +2226,6 @@ fn assert_compaction_hooks_match_concern(adapter: &AgentDefinition) {
     );
 }
 
-/// Every adapter that reports an effort, through a push payload, a local refresh, or a hook.
 const CONTEXT_EFFORT_KINDS: &[&str] = &[
     "amp",
     "antigravity",
@@ -2288,9 +2242,7 @@ const CONTEXT_EFFORT_KINDS: &[&str] = &[
     "pi",
 ];
 
-/// Every adapter whose `decode_hook` reads an effort from the hook payload itself. Grok, Droid,
-/// and Kimi also set a launch effort from a hook, but read it from a provider file.
-const HOOK_EFFORT_KINDS: &[&str] = &[
+const HOOK_PAYLOAD_EFFORT_KINDS: &[&str] = &[
     "amp",
     "antigravity",
     "claude",
@@ -2314,7 +2266,7 @@ fn context_model_fields_never_carry_the_effort() {
         let declares_hook = fixtures
             .iter()
             .any(|fixture| matches!(fixture.producer, ContextModelProducer::Hook { .. }));
-        if HOOK_EFFORT_KINDS.contains(&kind) && !declares_hook {
+        if HOOK_PAYLOAD_EFFORT_KINDS.contains(&kind) && !declares_hook {
             failures.push(format!(
                 "{kind} reports effort from its hook payload and declares no hook fixture"
             ));
@@ -2345,8 +2297,6 @@ fn context_model_fields_never_carry_the_effort() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A trailing `-<effort>`, `(<effort>)`, or `[<effort>]`, compared against the effort
-/// itself so window qualifiers (`[1m]`) and model variants (`(Neon)`) pass.
 fn carries_effort(name: &str, effort: &str) -> bool {
     let name = name.trim_end().to_ascii_lowercase();
     let effort = effort.to_ascii_lowercase();
@@ -2359,7 +2309,6 @@ fn carries_effort(name: &str, effort: &str) -> bool {
     .any(|suffix| name.ends_with(suffix.as_str()))
 }
 
-/// The model id, display name, and effort one fixture's producer reports.
 fn produced_model_fields(
     adapter: &AgentDefinition,
     fixture: &ContextModelFixture,
@@ -2894,8 +2843,6 @@ fn inherit_model_mapping_per_kind() {
     let mut parent =
         crate::agents::AgentState::stub("pi", "p3", crate::agents::AgentStatus::Running);
     assert_eq!(pi.inherit_model(&parent), Ok(None));
-    // Virtual router: selected provider (`router`) wins over physical answering provider
-    // (`anthropic`).
     parent.attach_context(Some(crate::agents::AgentContext {
         model_id: Some("routed-model".to_owned()),
         model_provider: Some("router".to_owned()),
@@ -2906,7 +2853,6 @@ fn inherit_model_mapping_per_kind() {
         pi.inherit_model(&parent),
         Ok(Some("router/routed-model".to_owned()))
     );
-    // A model id carrying `/` still prefixes its selected provider (`openrouter/openrouter/auto`).
     parent.attach_context(Some(crate::agents::AgentContext {
         model_id: Some("openrouter/auto".to_owned()),
         model_provider: Some("openrouter".to_owned()),
@@ -2917,7 +2863,6 @@ fn inherit_model_mapping_per_kind() {
         pi.inherit_model(&parent),
         Ok(Some("openrouter/openrouter/auto".to_owned()))
     );
-    // Physical `sub_provider` alone (unknown selected provider) must refuse, even if model has `/`.
     for model_id in ["claude-opus-4-6", "openrouter/auto"] {
         let mut pi_unknown =
             crate::agents::AgentState::stub("pi", "p4", crate::agents::AgentStatus::Running);
@@ -3415,12 +3360,8 @@ fn action_report_pins_variant_ids_reasons_and_checked_spot_values() {
     assert_eq!(hooks_per_builtin, expected_hooks);
 }
 
-/// Transitional conformance check between the typed lifecycle facts on
-/// [`super::definition::Capabilities`] and the legacy display annotations on
-/// [`super::AgentSpec`]. Delete this test when the legacy annotations are
-/// retired.
 #[test]
-fn lifecycle_facts_agree_with_legacy_annotations() {
+fn transitional_lifecycle_facts_agree_with_legacy_annotations() {
     use super::definition::TurnLifecycleReadiness;
 
     let (_fixture_root, mut adapters) = registry_with_fixture_plugin();
@@ -3521,12 +3462,8 @@ fn lifecycle_facts_agree_with_legacy_annotations() {
     }
 }
 
-/// Transitional conformance check between the typed hook-install, account-spend,
-/// realtime-cost, and account-login facts on [`super::definition::Capabilities`]
-/// and the legacy display annotations on [`super::AgentSpec`]. Delete this test
-/// when the legacy annotations are retired.
 #[test]
-fn account_facts_agree_with_legacy_annotations() {
+fn transitional_account_facts_agree_with_legacy_annotations() {
     use super::definition::{HookInstallSupport, RealtimeCostReconciliation};
 
     let (_fixture_root, mut adapters) = registry_with_fixture_plugin();
@@ -3609,9 +3546,6 @@ fn account_facts_agree_with_legacy_annotations() {
     }
 }
 
-/// Every adapter declaring RimZ-managed hook installation supplies a
-/// [`super::ManagedIntegration`] implementation, and every self-managed adapter
-/// omits one.
 #[test]
 fn managed_hook_install_matches_managed_integration() {
     let (_fixture_root, adapters) = registry_with_fixture_plugin();
