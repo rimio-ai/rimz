@@ -620,6 +620,9 @@ pi 1.9.1 element history.historical_input_output
 pi 1.9.1 element history.model_spend_dollars
 pi 1.9.1 element history.model_tokens_per_sec
 pi 1.9.1 element history.replay_finds_transcript
+pi 1.9.1 element history.spend_dedup
+pi 1.9.1 element history.spend_project_origin
+pi 1.9.1 element history.stats_outside_rimz
 pi 1.9.1 element history.stats_tool_counts
 pi 1.9.1 element live_figures.context_fill
 pi 1.9.1 element live_figures.context_window_size
@@ -636,6 +639,7 @@ pi 1.9.1 element state.current_tool
 pi 1.9.1 element state.denial_vs_interrupt
 pi 1.9.1 element state.editing_phase
 pi 1.9.1 element state.follows_fresh_clear
+pi 1.9.1 element state.follows_same_pane_fork
 pi 1.9.1 element state.manual_compact_starts
 pi 1.9.1 element state.model_live_switches
 pi 1.9.1 element state.non_edit_progress
@@ -680,14 +684,17 @@ pi 1.9.1 scenario manual_compact
 pi 1.9.1 scenario model_switch
 pi 1.9.1 scenario multi_question
 pi 1.9.1 scenario native_subagent
+pi 1.9.1 scenario outside_rimz_spend
 pi 1.9.1 scenario overload_pause
 pi 1.9.1 scenario pre_tool_progress
 pi 1.9.1 scenario question_waiting
 pi 1.9.1 scenario resume_clears_ask
 pi 1.9.1 scenario resume_session
+pi 1.9.1 scenario same_pane_fork
 pi 1.9.1 scenario session_startup
 pi 1.9.1 scenario session_title
 pi 1.9.1 scenario signed_out
+pi 1.9.1 scenario spend_project_origin
 pi 1.9.1 scenario tool_progress
 pi 1.9.1 scenario turn_ends
 pi 1.9.1 scenario turn_error
