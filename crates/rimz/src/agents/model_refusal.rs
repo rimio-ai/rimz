@@ -55,17 +55,17 @@ impl ModelRefusals {
             let Some(model) = marker.model.as_deref().or(agent.current_model()) else {
                 continue;
             };
+            let Some(parsed_key) = parsed_model_key(model) else {
+                continue;
+            };
             let login = agent.login_key();
-            let parsed_key = parsed_model_key(model);
             let key = model_key(model);
             let stands = self.logins.get(&login).is_some_and(|models| {
                 models.iter().any(|(recorded, refusal)| {
                     refusal.stands()
-                        && parsed_key.as_ref().is_some_and(|key| {
-                            super::model_display::ParsedModel::parse(recorded)
-                                .match_key()
-                                .is_some_and(|recorded| recorded.same_model(key))
-                        })
+                        && super::model_display::ParsedModel::parse(recorded)
+                            .match_key()
+                            .is_some_and(|recorded| recorded.same_model(&parsed_key))
                 })
             });
             let confirmed = stands
@@ -208,11 +208,8 @@ mod tests {
         Timestamp::from_second(secs).unwrap()
     }
 
-    #[test]
-    fn observe_skips_provider_native_subagent_rows_for_refusal_and_success() {
-        let login = LoginKey::default_for(AgentKind::new_unchecked("claude"));
-        let model = "claude-fable-5-2";
-        let capacities = BTreeMap::from([(
+    fn read_capacities(login: &LoginKey) -> BTreeMap<LoginKey, ProviderCapacity> {
+        BTreeMap::from([(
             login.clone(),
             ProviderCapacity::from_windows(vec![RateLimitWindow {
                 used_percentage: Some(10),
@@ -220,8 +217,10 @@ mod tests {
                 observed_at: Some(ts(150)),
                 ..Default::default()
             }]),
-        )]);
+        )])
+    }
 
+    fn refused_row(model: &str) -> AgentState {
         let mut refused = crate::testkit::agent_state("claude", "row-refused", ts(50));
         refused.status = AgentStatus::Success;
         refused.model = Some(model.to_owned());
@@ -238,6 +237,28 @@ mod tests {
             }),
             ..AgentContext::new("claude", ts(120))
         });
+        refused
+    }
+
+    #[test]
+    fn observe_records_no_refusal_for_a_model_that_names_nothing() {
+        let login = LoginKey::default_for(AgentKind::new_unchecked("claude"));
+        for model in ["", "  ", "[1m]"] {
+            let mut refusals = ModelRefusals::default();
+            assert!(
+                !refusals.observe(&[refused_row(model)], &read_capacities(&login), ts(160)),
+                "{model:?}"
+            );
+            assert!(refusals.login(&login).is_empty(), "{model:?}");
+        }
+    }
+
+    #[test]
+    fn observe_skips_provider_native_subagent_rows_for_refusal_and_success() {
+        let login = LoginKey::default_for(AgentKind::new_unchecked("claude"));
+        let model = "claude-fable-5-2";
+        let capacities = read_capacities(&login);
+        let refused = refused_row(model);
 
         let mut subagent_refused = refused.clone();
         subagent_refused.parent_agent_id = Some(AgentSessionId::from("parent"));
