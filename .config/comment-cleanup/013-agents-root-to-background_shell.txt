@@ -8,6 +8,6 @@ crates/rimz/src/agents/agent_file.rs
 crates/rimz/src/agents/answer.rs
 crates/rimz/src/agents/attribution
 crates/rimz/src/agents/attribution.rs
+crates/rimz/src/agents/background.rs
 crates/rimz/src/agents/background_script.rs
-crates/rimz/src/agents/background_shell.rs
 crates/rimz/src/agents/mod.rs

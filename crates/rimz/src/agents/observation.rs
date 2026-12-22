@@ -9,8 +9,8 @@ use crate::agents::PermissionMode;
 use crate::ids::{AgentSessionId, AskId, PaneId};
 use crate::pane::{PaneRef, RuntimeOwner};
 
+use super::background::BackgroundShellReport;
 use super::background_script::BackgroundScriptReport;
-use super::background_shell::BackgroundShellReport;
 use super::context::reading::{
     CallSplit, ContextFill, ContextReading, Occupancy, OccupancyMeasure, ReadingBasis, ReadingBody,
     ReadingShapeMarker, RetiredReading, decode_marked_reading, positive_window, round_percent,
