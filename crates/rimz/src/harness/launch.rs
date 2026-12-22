@@ -1521,7 +1521,7 @@ fn scoped_listed_skill(
         }
         return Err(crate::sandbox::SandboxErr::UnknownSkill {
             name: name.to_string(),
-            roots: project.searched_roots(Some(root), chain, true),
+            roots: crate::agents::skills::searched_roots(Some(root), Some(project), chain, true),
         });
     }
     Ok(())

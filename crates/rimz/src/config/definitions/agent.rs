@@ -2144,25 +2144,13 @@ fn skill_policy(
                 {
                     return Err(DefinitionErr::new(path, refusal.to_string()));
                 }
-                let project_roots = project.iter().flat_map(|project| {
-                    project
-                        .folder(scoped)
-                        .into_iter()
-                        .chain([project.root()])
-                        .chain(project.native_folder())
-                });
                 let provider_root = definition.and_then(|definition| definition.skills_home(env));
-                let mut roots: Vec<PathBuf> = Vec::new();
-                for root in provider_root
-                    .iter()
-                    .cloned()
-                    .chain(project_roots)
-                    .chain(catalog.chain.roots())
-                {
-                    if !roots.contains(&root) {
-                        roots.push(root);
-                    }
-                }
+                let roots = agents::skills::searched_roots(
+                    provider_root.as_deref(),
+                    project.as_ref(),
+                    Some(&catalog.chain),
+                    scoped,
+                );
                 let broken = |root: &PathBuf| {
                     let entry = root.join(&name);
                     entry.symlink_metadata().is_ok()

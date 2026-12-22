@@ -932,16 +932,24 @@ fn validation_resolves_listed_skills_against_the_current_checkout() {
     std::fs::remove_dir_all(checkout.path().join(".qoder")).unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
     let missing = errors(elsewhere.path());
-    assert_eq!(missing.len(), 3, "{missing:?}");
-    assert!(
-        missing.iter().all(|(_, message)| message.contains(
-            &elsewhere
-                .path()
-                .join(".agents/skills/proj/SKILL.md")
-                .display()
-                .to_string()
-        )),
-        "outside the checkout the miss names the tier it searched: {missing:?}"
+    let named: Vec<_> = missing
+        .iter()
+        .map(|(file, message)| {
+            let names = [".claude", ".agents"].map(|folder| {
+                let searched = elsewhere.path().join(folder).join("skills/proj/SKILL.md");
+                message.contains(&searched.display().to_string())
+            });
+            (file.as_str(), names)
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("claude-worker.md", [true, false]),
+            ("codex-reference.md", [false, true]),
+            ("codex-worker.md", [false, true]),
+        ],
+        "outside the checkout the miss names the project folder its kind reads: {missing:?}"
     );
 }
 
