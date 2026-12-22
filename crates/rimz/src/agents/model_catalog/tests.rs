@@ -244,18 +244,14 @@ astra = "intern"
 
     let catalog = ModelCatalog::build(&config, &paths, no_login);
 
-    // Routing beats built-in display (`neon` moved into junior routing).
     let neon = catalog.entry_for("neon").unwrap();
     assert_eq!(neon.display_tier, Some(ModelTier::Junior));
     assert_eq!(neon.tier_source, Some(DisplayTierSource::Routing));
 
-    // `[tiers.display]` overrides a built-in display tier (`argon` -> Principal).
     let argon = catalog.entry_for("argon").unwrap();
     assert_eq!(argon.display_tier, Some(ModelTier::Principal));
     assert_eq!(argon.tier_source, Some(DisplayTierSource::ConfigDisplay));
 
-    // `[tiers.display]` places an unowned model (`deepseek-v4.1-flash` -> Junior) and creates a
-    // listed entry when the model appears nowhere else.
     let deepseek = catalog.entry_for("deepseek-v4.1-flash").unwrap();
     assert_eq!(deepseek.provider.as_deref(), Some("opencode"));
     assert_eq!(deepseek.display_tier, Some(ModelTier::Junior));
@@ -266,12 +262,10 @@ astra = "intern"
     assert_eq!(orphan.display_tier, Some(ModelTier::Intern));
     assert_eq!(orphan.tier_source, Some(DisplayTierSource::ConfigDisplay));
 
-    // Unrouted default-row model keeps its default row as BuiltinDisplay (`opus`).
     let opus = catalog.entry_for("opus").unwrap();
     assert_eq!(opus.display_tier, Some(ModelTier::Senior));
     assert_eq!(opus.tier_source, Some(DisplayTierSource::BuiltinDisplay));
 
-    // Routing tier beats `[tiers.display]` (`astra`).
     let astra = catalog.entry_for("astra").unwrap();
     assert_eq!(astra.display_tier, Some(ModelTier::Senior));
     assert_eq!(astra.tier_source, Some(DisplayTierSource::Routing));
@@ -307,7 +301,6 @@ junior = ["unowned-model", "sol", "sonnet"]
 
     let catalog = ModelCatalog::build(&config, &paths, no_login);
 
-    // Antigravity: authoritative, cut at each model's max_effort, default high, max_runs_as.
     for name in ["helium", "neon"] {
         let entry = catalog.entry_for(name).unwrap_or_else(|| panic!("{name}"));
         assert_eq!(
@@ -336,7 +329,6 @@ junior = ["unowned-model", "sol", "sonnet"]
         }
     );
 
-    // Antigravity Orchestrator: takes no effort.
     let orch = catalog.entry_for("gemini-pro-orchestrator").unwrap();
     assert_eq!(
         orch.effort,
@@ -349,7 +341,6 @@ junior = ["unowned-model", "sol", "sonnet"]
         }
     );
 
-    // Hermes: authoritative, none..ultra, includes max so max_runs_as is None.
     let hermes = catalog.entry_for("hermes-custom").unwrap();
     assert_eq!(
         hermes.effort,
@@ -366,7 +357,6 @@ junior = ["unowned-model", "sol", "sonnet"]
         }
     );
 
-    // Claude (flag-passing): unchecked with usual list, opus default xhigh, fable default high.
     let opus = catalog.entry_for("opus").unwrap();
     assert_eq!(
         opus.effort,
@@ -381,7 +371,6 @@ junior = ["unowned-model", "sol", "sonnet"]
     let fable = catalog.entry_for("fable").unwrap();
     assert_eq!(fable.effort.default.as_deref(), Some("high"));
 
-    // Pi (another flag-passing kind): unchecked with usual list, default xhigh.
     let pi = catalog.entry_for("pi-custom").unwrap();
     assert_eq!(
         pi.effort,
@@ -394,7 +383,6 @@ junior = ["unowned-model", "sol", "sonnet"]
         }
     );
 
-    // Codex without cache: unchecked with usual list, default xhigh.
     let astra = catalog.entry_for("astra").unwrap();
     assert_eq!(
         astra.effort,
@@ -407,7 +395,6 @@ junior = ["unowned-model", "sol", "sonnet"]
         }
     );
 
-    // OpenCode: unchecked (never spawns opencode serve).
     let oc = catalog.entry_for("deepseek-v4.1-flash").unwrap();
     assert_eq!(
         oc.effort,
@@ -420,7 +407,6 @@ junior = ["unowned-model", "sol", "sonnet"]
         }
     );
 
-    // DeepSeek: no effort support.
     let ds = catalog.entry_for("deepseek-chat").unwrap();
     assert_eq!(
         ds.effort,
@@ -433,7 +419,6 @@ junior = ["unowned-model", "sol", "sonnet"]
         }
     );
 
-    // Providerless model: unchecked with usual list.
     let unowned = catalog.entry_for("unowned-model").unwrap();
     assert_eq!(unowned.provider, None);
     assert_eq!(
@@ -481,7 +466,6 @@ fn codex_cache_makes_efforts_authoritative_and_lists_uncovered_non_hidden_ids() 
         .or_default()
         .insert("sol".to_owned(), "gpt-6.1-sol".to_owned());
 
-    // Without a login returned, Codex stays unchecked and no provider-catalog entries appear.
     let without_login = ModelCatalog::build(&config, &paths, no_login);
     assert_eq!(
         without_login.entry_for("sol").unwrap().effort.status,
@@ -489,12 +473,10 @@ fn codex_cache_makes_efforts_authoritative_and_lists_uncovered_non_hidden_ids() 
     );
     assert!(without_login.entry_for("gpt-6-extra").is_none());
 
-    // With the login returned, Codex resolves pin -> targets -> baked id against the cache.
     let catalog = ModelCatalog::build(&config, &paths, |kind| {
         (kind == "codex").then(|| login.clone())
     });
 
-    // Pin rung (`sol` pinned to `gpt-6.1-sol`).
     let sol = catalog.entry_for("sol").unwrap();
     assert_eq!(sol.effort.status, EffortAuthority::Authoritative);
     assert_eq!(
@@ -502,7 +484,6 @@ fn codex_cache_makes_efforts_authoritative_and_lists_uncovered_non_hidden_ids() 
         ["low", "medium", "high", "xhigh", "max", "ultra"].map(str::to_owned)
     );
     assert_eq!(sol.effort.default.as_deref(), Some("xhigh"));
-    // Pinned id sets `sol`'s id and is not duplicated as a provider-catalog entry.
     assert_eq!(sol.id.as_deref(), Some("gpt-6.1-sol"));
     assert_eq!(catalog.entry_for("gpt-6.1-sol").unwrap().name, "sol");
     assert_eq!(
@@ -514,7 +495,6 @@ fn codex_cache_makes_efforts_authoritative_and_lists_uncovered_non_hidden_ids() 
         0
     );
 
-    // Cache `targets` rung (`astra` -> `gpt-6.2-astra`).
     let astra = catalog.entry_for("astra").unwrap();
     assert_eq!(astra.effort.status, EffortAuthority::Authoritative);
     assert_eq!(
@@ -531,7 +511,6 @@ fn codex_cache_makes_efforts_authoritative_and_lists_uncovered_non_hidden_ids() 
         0
     );
 
-    // Baked id rung (`luna` -> `gpt-6-luna`).
     let luna = catalog.entry_for("luna").unwrap();
     assert_eq!(luna.effort.status, EffortAuthority::Authoritative);
     assert_eq!(
@@ -539,7 +518,6 @@ fn codex_cache_makes_efforts_authoritative_and_lists_uncovered_non_hidden_ids() 
         ["low", "medium", "high"].map(str::to_owned)
     );
 
-    // Uncovered non-hidden cached id becomes a listed entry; hidden id is omitted.
     let extra = catalog.entry_for("gpt-6-extra").unwrap();
     assert_eq!(extra.provider.as_deref(), Some("codex"));
     assert_eq!(extra.display_tier, None);
@@ -547,7 +525,6 @@ fn codex_cache_makes_efforts_authoritative_and_lists_uncovered_non_hidden_ids() 
     assert_eq!(extra.effort.levels, ["low", "high"].map(str::to_owned));
     assert!(catalog.entry_for("gpt-hidden-internal").is_none());
 
-    // Uncovered ids keep the provider catalog's order.
     let from_provider: Vec<_> = catalog
         .entries()
         .iter()
@@ -556,7 +533,6 @@ fn codex_cache_makes_efforts_authoritative_and_lists_uncovered_non_hidden_ids() 
         .collect();
     assert_eq!(from_provider, ["gpt-6-zeta", "gpt-6-extra"]);
 
-    // A routed id no adapter prefix claims takes the provider whose catalog lists it.
     assert_eq!(without_login.entry_for("o3-probe").unwrap().provider, None);
     let routed = catalog.entry_for("o3-probe").unwrap();
     assert_eq!(routed.provider.as_deref(), Some("codex"));
@@ -629,14 +605,12 @@ fn replaced_id_stops_selecting_the_alias_that_moved_off_it() {
         .or_default()
         .insert("sol".to_owned(), "gpt-6.1-sol".to_owned());
 
-    // A pin moves `sol` off its baked id, which launch then runs as written.
     let offline = ModelCatalog::build(&config, &paths, no_login);
     let sol = offline.entry_for("sol").unwrap();
     assert_eq!(sol.id.as_deref(), Some("gpt-6.1-sol"));
     assert_eq!(offline.entry_for("gpt-6.1-sol").unwrap().name, "sol");
     assert!(offline.entry_for("gpt-6-sol").is_none());
 
-    // With the account catalog read, each replaced id is listed as its own release.
     let catalog = ModelCatalog::build(&config, &paths, |kind| {
         (kind == "codex").then(|| login.clone())
     });
@@ -752,7 +726,6 @@ fn aliases_sources_and_tier_profiles_behave_as_specified() {
         .or_default()
         .insert("my-carbon".to_owned(), "gemini-4-carbon".to_owned());
 
-    // Concrete profile adds a listed entry; a tier-resolved profile must not add one.
     config.agents.profiles.0.insert(
         "oc-ds".to_owned(),
         concrete_profile("opencode", "deepseek-v4.1-flash"),
@@ -772,12 +745,10 @@ fn aliases_sources_and_tier_profiles_behave_as_specified() {
 
     let catalog = ModelCatalog::build(&config, &paths, no_login);
 
-    // Built-in id resolves back to the entry.
     let neon = catalog.entry_for("gemini-4-neon").unwrap();
     assert_eq!(neon.name, "neon");
     assert_eq!(neon.id.as_deref(), Some("gemini-4-neon"));
 
-    // Pin on existing alias retargets its id; pin on unknown alias creates an entry.
     assert_eq!(catalog.entry_for("gpt-6.1-sol").unwrap().name, "sol");
     let custom = catalog.entry_for("fast-custom").unwrap();
     assert_eq!(custom.provider.as_deref(), Some("codex"));
@@ -787,7 +758,6 @@ fn aliases_sources_and_tier_profiles_behave_as_specified() {
         "fast-custom"
     );
 
-    // ValueFlag alias pin resolves effort ceiling and default from its pinned target id.
     let my_carbon = catalog.entry_for("my-carbon").unwrap();
     assert_eq!(my_carbon.provider.as_deref(), Some("antigravity"));
     assert_eq!(my_carbon.id.as_deref(), Some("gemini-4-carbon"));
@@ -802,7 +772,6 @@ fn aliases_sources_and_tier_profiles_behave_as_specified() {
         }
     );
 
-    // Concrete profile entry vs skipped tier-resolved profile.
     let ds = catalog.entry_for("deepseek-v4.1-flash").unwrap();
     assert_eq!(ds.provider.as_deref(), Some("opencode"));
     assert!(catalog.entry_for("tier-resolved-only").is_none());
@@ -847,18 +816,15 @@ fn fast_support_and_provider_switch_follow_adapter_rules() {
     let opencode = find_runtime("opencode").unwrap();
     let antigravity = find_runtime("antigravity").unwrap();
 
-    // Claude picking a Codex model switches to codex; picking its own stays on claude.
     assert_eq!(
         ModelCatalog::switches_provider(claude, "astra"),
         Some("codex")
     );
     assert_eq!(ModelCatalog::switches_provider(claude, "opus"), None);
 
-    // Pi and OpenCode keep foreign models.
     assert_eq!(ModelCatalog::switches_provider(pi, "astra"), None);
     assert_eq!(ModelCatalog::switches_provider(opencode, "opus"), None);
 
-    // Antigravity keeps `claude-` ids, but switches on Codex models and bare Claude aliases.
     assert_eq!(
         ModelCatalog::switches_provider(antigravity, "claude-sonnet-4-6"),
         None
@@ -924,7 +890,6 @@ fn describe_covers_unlisted_spellings_and_unlisted_variants() {
     let (_dir, paths) = temp_paths();
     let catalog = ModelCatalog::build(&MachineConfig::default(), &paths, no_login);
 
-    // Listed spelling and alias return the listed entry cloned.
     assert_eq!(
         &catalog.describe("opus"),
         catalog.entry_for("opus").unwrap()
@@ -934,7 +899,6 @@ fn describe_covers_unlisted_spellings_and_unlisted_variants() {
         catalog.entry_for("neon").unwrap()
     );
 
-    // Unlisted variant of a listed base inherits base tier, effort, provider, fast.
     assert!(catalog.entry_for("sonnet[1m]").is_none());
     let variant = catalog.describe("sonnet[1m]");
     assert_eq!(variant.name, "sonnet[1m]");
@@ -946,7 +910,6 @@ fn describe_covers_unlisted_spellings_and_unlisted_variants() {
     assert_eq!(variant.effort.default.as_deref(), Some("xhigh"));
     assert!(variant.fast);
 
-    // Unlisted provider-prefixed id infers provider and effort facts with no tier.
     let claude_id = catalog.describe("claude-sonnet-4-6");
     assert_eq!(claude_id.id, None);
     assert_eq!(claude_id.provider.as_deref(), Some("claude"));
@@ -999,7 +962,6 @@ fn describe_covers_unlisted_spellings_and_unlisted_variants() {
         Some(DisplayTierSource::Routing)
     );
 
-    // Completely unknown spelling has no provider, no tier, unchecked usual list, unsupported fast.
     let unknown = catalog.describe("totally-custom-model");
     assert_eq!(unknown.id, None);
     assert_eq!(unknown.provider, None);
@@ -1009,7 +971,6 @@ fn describe_covers_unlisted_spellings_and_unlisted_variants() {
     assert_eq!(unknown.effort.default, None);
     assert!(!unknown.fast);
 
-    // Owned, thread-safe value suitable for background worker threads.
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<ModelCatalog>();
 }
