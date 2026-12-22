@@ -437,10 +437,7 @@ fn coverage_json_includes_adapter_support_levels_with_and_without_wiring() {
         assert_eq!(pi["tested_version"].as_str(), Some("1.9.1"));
         assert_eq!(
             pi["missing"],
-            serde_json::json!([
-                {"id": "asks.permission_waiting", "outcome": "untested"},
-                {"id": "asks.question_waiting", "outcome": "untested"},
-            ])
+            serde_json::json!([{"id": "asks.permission_waiting", "outcome": "untested"}])
         );
     }
 }

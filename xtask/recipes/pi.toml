@@ -350,7 +350,7 @@ reason = "Pi has no auto-review permission settle path"
 
 [[skip]]
 slug = "plan_approval"
-reason = "requires funded model turn plus plan extension (deferred in m6)"
+reason = "native Pi has no plan approval gate"
 
 [[skip]]
 slug = "multi_question"
@@ -362,7 +362,7 @@ reason = "Pi question prompts block synchronously until answered"
 
 [[skip]]
 slug = "unrelated_tool_wait"
-reason = "Pi has no parallel keyed ask wait surface"
+reason = "requires funded model turn with parallel tool calls plus question extension (deferred in m6)"
 
 [[skip]]
 slug = "error_retires_ask"
@@ -394,7 +394,7 @@ reason = "Pi has no per-hook trust/consent gate"
 
 [[skip]]
 slug = "detail_free_question"
-reason = "Pi has no detail-free question wait surface"
+reason = "requires an extension that opens an untitled custom dialog during a funded model turn (deferred in m6)"
 
 [[skip]]
 slug = "native_subagent"
@@ -410,7 +410,7 @@ reason = "requires funded model turn plus subagents extension (deferred in m6)"
 
 [[skip]]
 slug = "child_lifecycle_states"
-reason = "requires funded model turn plus subagents extension (deferred in m6)"
+reason = "no subagents extension event reports a parked child"
 
 [[skip]]
 slug = "child_stop_outcome"
@@ -422,11 +422,11 @@ reason = "requires funded model turn plus subagents extension (deferred in m6)"
 
 [[skip]]
 slug = "parent_parked_child"
-reason = "requires funded model turn plus subagents extension (deferred in m6)"
+reason = "Pi emits no parked turn-end state while a child runs"
 
 [[skip]]
 slug = "background_shells"
-reason = "requires funded model turns (deferred in m6)"
+reason = "Pi has no background shell surface"
 
 [[skip]]
 slug = "background_script"

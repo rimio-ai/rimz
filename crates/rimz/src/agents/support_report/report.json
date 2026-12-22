@@ -5255,10 +5255,6 @@
         {
           "id": "asks.permission_waiting",
           "outcome": "untested"
-        },
-        {
-          "id": "asks.question_waiting",
-          "outcome": "untested"
         }
       ],
       "progress": {
@@ -5279,7 +5275,7 @@
           "applicable": 14
         },
         "asks": {
-          "supplied": 2,
+          "supplied": 12,
           "applicable": 29
         },
         "subagents": {
@@ -5471,6 +5467,11 @@
           "version": "1.9.1",
           "scenarios": [
             {
+              "scenario": "ask_answered",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "clean_exit",
               "provenance": "captured",
               "unmet": []
@@ -5491,6 +5492,16 @@
               "unmet": []
             },
             {
+              "scenario": "detail_free_question",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "error_retires_ask",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "fresh_clear",
               "provenance": "captured",
               "unmet": []
@@ -5506,12 +5517,27 @@
               "unmet": []
             },
             {
+              "scenario": "multi_question",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "overload_pause",
               "provenance": "source-derived",
               "unmet": []
             },
             {
               "scenario": "pre_tool_progress",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "question_waiting",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "resume_clears_ask",
               "provenance": "source-derived",
               "unmet": []
             },
@@ -5558,6 +5584,11 @@
             {
               "scenario": "turn_starts",
               "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "unrelated_tool_wait",
+              "provenance": "source-derived",
               "unmet": []
             },
             {
@@ -5910,7 +5941,9 @@
               "state": "untested"
             },
             "asks.waiting_clears": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "ask_answered",
+              "provenance": "source-derived"
             },
             "asks.permission_waiting": {
               "state": "untested"
@@ -5933,19 +5966,27 @@
               "reason": "no_plan_approval_ask"
             },
             "asks.question_waiting": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "question_waiting",
+              "provenance": "source-derived"
             },
             "asks.question_context_shown": {
               "state": "untested"
             },
             "asks.question_options_shown": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "question_waiting",
+              "provenance": "source-derived"
             },
             "asks.multi_select_marked": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "multi_question",
+              "provenance": "source-derived"
             },
             "asks.extra_questions_count": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "multi_question",
+              "provenance": "source-derived"
             },
             "asks.queued_questions_listed": {
               "state": "unsupported",
@@ -5957,19 +5998,27 @@
               "provenance": "source-derived"
             },
             "asks.unrelated_tool_keeps_ask": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "unrelated_tool_wait",
+              "provenance": "source-derived"
             },
             "asks.pane_answers_recorded": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "ask_answered",
+              "provenance": "source-derived"
             },
             "asks.error_retires_ask": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "error_retires_ask",
+              "provenance": "source-derived"
             },
             "asks.parked_keeps_ask": {
               "state": "untested"
             },
             "asks.resume_clears_stale_ask": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "resume_clears_ask",
+              "provenance": "source-derived"
             },
             "asks.child_permission_attributed": {
               "state": "untested"
@@ -5984,7 +6033,9 @@
               "state": "untested"
             },
             "asks.detail_free_question_waits": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "detail_free_question",
+              "provenance": "source-derived"
             },
             "asks.permission_tool": {
               "state": "unsupported",

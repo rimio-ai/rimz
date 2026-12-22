@@ -1,0 +1,85 @@
+{
+  "adapter": "pi",
+  "version": "1.9.1",
+  "scenario": "detail_free_question",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#extension-ui-prompt-events, #blocking-dialogs-and-errors, #events-the-adapter-wires); verified at earendil-works/pi@v1.9.1 (commit 85d8aa1104042064da11f68c1f77cbd931dbb769): packages/coding-agent/src/core/extensions/runner.ts::{ExtensionRunner::wrapUIPromptContext, ExtensionRunner::withUIPrompt} (ctx.ui.custom emits ui_prompt_start with kind=custom and no title), packages/coding-agent/src/core/extensions/types.ts::{SessionStartEvent, BeforeAgentStartEvent, UIPromptStartEvent}, and crates/rimz/src/agents/adapters/pi/extension.ts (envelope, session_start, before_agent_start, ui_prompt_start handlers).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "b73da6781e7276be",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000207",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "before_agent_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "before_agent_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "prompt": "Open the custom configuration dialog.",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000207",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "ui_prompt_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "ui_prompt_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000207",
+          "total_tokens": 0,
+          "ui_prompt_id": "ui_prompt:1"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting",
+      "open_ask": {
+        "state": "present",
+        "kind": "question",
+        "ordinal": 1
+      },
+      "ask_detail_present": false
+    }
+  ]
+}
