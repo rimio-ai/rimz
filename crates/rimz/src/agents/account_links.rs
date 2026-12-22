@@ -1,18 +1,3 @@
-//! Reconcile a named account's home with the provider's own home.
-//!
-//! For link-shared providers, link everything but private and transient names
-//! when sharing history, or settings alone for a standalone account; a link
-//! into the provider's own home at a private or transient name is removed in
-//! either mode. Links under HOME are relative from the account home's real
-//! location to the provider's configured home, and currency is by text (another
-//! spelling of the same existing entry is replaced in place without moving data
-//! aside).
-//!
-//! For mounted-login providers in shared mode, create no links and leave the
-//! default home untouched: validate required login-file slots, set every other
-//! non-login entry aside behind the live-writer gate, and ensure required
-//! placeholders through `provider_file`.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::num::NonZeroUsize;
@@ -27,7 +12,6 @@ use crate::disk::lock::{LockErr, WorkspaceLock};
 use crate::ids::{AgentKind, LoginKey};
 use crate::utils::path::normalize_path_lexical;
 
-/// Where a conflicting entry of the account home is kept, inside that home.
 pub(super) const ASIDE_DIR: &str = ".rimz-aside";
 
 #[derive(Debug, thiserror::Error)]
@@ -49,7 +33,6 @@ pub enum ShareErr {
         account: LoginKey,
         entry: String,
         default_home: PathBuf,
-        /// `None` when the live rooms could not be read.
         agents: Option<usize>,
     },
     #[error(
@@ -63,7 +46,6 @@ pub enum ShareErr {
         account: LoginKey,
         entry: String,
         default_home: PathBuf,
-        /// `None` when the live rooms could not be read.
         agents: Option<usize>,
     },
     #[error(
@@ -77,7 +59,6 @@ pub enum ShareErr {
         account: LoginKey,
         entry: String,
         default_home: PathBuf,
-        /// `None` when the daemon did not report its sessions.
         sessions: Option<NonZeroUsize>,
     },
     #[error(
@@ -91,11 +72,8 @@ pub enum ShareErr {
         account: LoginKey,
         entry: String,
         default_home: PathBuf,
-        /// `None` when the daemon did not report its sessions.
         sessions: Option<NonZeroUsize>,
     },
-    /// A failure after entries were already set aside, which a rerun would no
-    /// longer report.
     #[error("{source}\n{}", warnings.join("\n"))]
     AfterSetAside {
         warnings: Vec<String>,
@@ -129,8 +107,6 @@ fn live_writers(agents: Option<usize>, writes: &str) -> String {
     }
 }
 
-/// What the account's daemon writes and the fixes that end it, up to the
-/// `history` alternative the caller appends.
 fn daemon_writers(sessions: Option<NonZeroUsize>, kind: &AgentKind, writes: &str) -> String {
     let toggle =
         format!("`rimz config set remote_control.{kind} false`, rerun, then set it back to `true`");
@@ -151,16 +127,12 @@ pub struct ShareReport {
     default_home: PathBuf,
     linked: Vec<String>,
     current: Vec<String>,
-    /// Entries only the account had, now in the provider's own home.
     moved: Vec<String>,
-    /// Links a standalone account no longer shares.
     unlinked: Vec<String>,
     set_aside: Vec<(PathBuf, PathBuf)>,
     quiet_set_aside: Vec<String>,
     repeated: Vec<String>,
-    /// Links removed from names no account shares.
     repaired: Vec<PathBuf>,
-    /// Entries that could not move to the provider's own home.
     left_local: Vec<PathBuf>,
     notes: Vec<String>,
 }
@@ -233,13 +205,10 @@ impl ShareReport {
         })
     }
 
-    /// The provider home the account shares with.
     pub fn default_home(&self) -> &Path {
         &self.default_home
     }
 
-    /// The full report for account setup and failures: every removed link at an
-    /// unshared name, every entry set aside, and every entry left in the account home.
     fn warnings(&self) -> Vec<String> {
         let repaired = self.repaired.iter().map(|slot| {
             format!(
@@ -283,7 +252,6 @@ enum Action {
     Link,
     Current,
     Replace,
-    /// Real in the account home and absent from the provider's own.
     Move(fs::FileType),
     SetAside(fs::FileType),
 }
@@ -313,8 +281,6 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>, ShareErr> {
     }
 }
 
-/// Only matching text is current. A spelling change that reaches the same
-/// existing entry needs no migration or live-writer gate.
 fn classify(slot: &Path, target: &Path, link_text: &Path) -> Result<Action, ShareErr> {
     let Some(existing) = metadata(slot)? else {
         return Ok(Action::Link);
@@ -340,8 +306,6 @@ fn classify(slot: &Path, target: &Path, link_text: &Path) -> Result<Action, Shar
     })
 }
 
-/// The top-level names of a home; a home that does not exist has none. A name
-/// that is not UTF-8 is no provider's and stays where it is.
 fn top_level(home: &Path) -> Result<BTreeSet<String>, ShareErr> {
     let entries = match fs::read_dir(home) {
         Ok(entries) => entries,
@@ -367,8 +331,6 @@ fn is_private(adapter: &AgentDefinition, name: &str) -> bool {
         })
 }
 
-/// A provider's lock or temp file: `.lock` or `.tmp` as a dotted component
-/// past the start of the name, so `.tmp` and `thread-writer-locks` are not.
 fn is_transient(name: &str) -> bool {
     [".lock", ".tmp"].iter().any(|suffix| {
         name.match_indices(suffix).any(|(at, _)| {
@@ -378,7 +340,6 @@ fn is_transient(name: &str) -> bool {
     })
 }
 
-/// Whether a top-level name stays out of the link set of every account.
 fn is_unshared(adapter: &AgentDefinition, name: &str) -> bool {
     is_private(adapter, name) || is_transient(name)
 }
@@ -397,15 +358,6 @@ pub fn check_distinct_homes(named_home: &Path, default_home: &Path) -> Result<()
     }
 }
 
-/// Bring a named account's home to the layout its history mode asks for.
-/// `default` has nothing to reconcile and answers `None`. `other_live_agents`
-/// counts the live agents on the account besides the one launching, or `None`
-/// when the live rooms cannot be read. For link-shared providers it is asked
-/// only before a directory would move aside or unlink; for a shared
-/// mounted-login account it is asked before any entry would move aside (after
-/// validating required login-file slots). Once no agent is counted, the
-/// provider is also asked for live daemon sessions under the account home: a
-/// daemon holding none does not block, and one that does not report them does.
 pub fn reconcile(
     login: &ProviderLogin,
     ambient: &BTreeMap<String, String>,
@@ -447,7 +399,6 @@ struct Homes<'a> {
     user: Option<&'a Path>,
     shared: bool,
     lock: &'a Path,
-    /// The live sessions a provider daemon holds under `named`.
     daemon_writes: &'a dyn Fn() -> DaemonSessions,
 }
 
@@ -483,8 +434,6 @@ fn reconcile_homes(
         .as_deref()
         .and_then(|real_named| relative_prefix(real_named, &default_home, homes.user))
         .unwrap_or_else(|| default_home.clone());
-    // The kernel resolves relative link text from the account home's real
-    // location; one that does not canonicalize is read where it is configured.
     let real_home = real_named.as_deref().unwrap_or(&named_home);
     if adapter.mounts_login_files(homes.shared) {
         return reconcile_mounted_login(
@@ -548,19 +497,12 @@ fn reconcile_homes(
             continue;
         }
         let link = fs::read_link(&slot).map_err(|error| io_err(&slot, error))?;
-        // Absolute text replaces the join, and the lexical comparison never
-        // needs the target to exist.
         if link.as_os_str() == prefix.join(&name).as_os_str()
             || normalize_path_lexical(&real_home.join(&link)).starts_with(&default_home)
         {
             stale.push((name, slot));
         }
     }
-    // A provider appends by path, so a directory, or a link to one, leaves
-    // its slot only when no other agent on the account can be writing and no
-    // provider daemon holds a session under the account home. A link at an
-    // unshared name is exempt: the provider must own that name in each home,
-    // so the link is the defect.
     let set_aside = plan
         .iter()
         .find(|planned| matches!(planned.action, Action::SetAside(_)) && planned.slot.is_dir())
@@ -676,11 +618,6 @@ fn check_live_writers(
     }
 }
 
-/// Shared history for a mounted-login provider: validate required login-file
-/// slots first, keep only the declared login files and `.rimz-aside`, set every
-/// other account entry aside behind the live-writer gate, touch nothing in the
-/// default home, and ensure required login placeholders exist through
-/// `provider_file` so a launch never exposes the default's login.
 fn reconcile_mounted_login(
     homes: &Homes<'_>,
     named_home: &Path,
@@ -865,9 +802,6 @@ fn has_prior_aside(named_home: &Path, name: &str) -> bool {
     })
 }
 
-/// Move the entry at `slot` to `aside`. A relative link resolves against the
-/// real directory holding it, so it is rewritten against the account home's
-/// real location without folding `..`, preserving the kernel's resolution.
 fn set_aside(
     real_home: &Path,
     slot: &Path,
@@ -885,8 +819,6 @@ fn set_aside(
     fs::rename(slot, aside).map_err(|error| io_err(slot, error))
 }
 
-/// A fresh `<account home>/.rimz-aside/<UTC timestamp>` directory, so a second
-/// conflict on one name never meets the first.
 fn new_aside_dir(named_home: &Path) -> Result<PathBuf, ShareErr> {
     let root = named_home.join(ASIDE_DIR);
     fs::create_dir_all(&root).map_err(|error| io_err(&root, error))?;

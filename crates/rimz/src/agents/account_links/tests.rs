@@ -31,7 +31,6 @@ impl Fixture {
         }
     }
 
-    /// A second account of the same kind, linking into the same default home.
     fn sibling(&self, name: &str) -> Self {
         let named = self.user.join(name);
         fs::create_dir(&named).unwrap();
@@ -58,8 +57,6 @@ impl Fixture {
         self.run_under(shared, agents, DaemonSessions::Clear)
     }
 
-    /// A reconcile with `daemon` answering for the live sessions a daemon
-    /// holds under the account home.
     fn run_under(
         &self,
         shared: bool,
@@ -85,7 +82,6 @@ impl Fixture {
         self.run_with(shared, Some(0)).unwrap()
     }
 
-    /// The one timestamp directory under the account's set-aside root.
     fn aside(&self) -> PathBuf {
         let root = self.named.join(ASIDE_DIR);
         let [stamp] = &names(&root)[..] else {
@@ -307,7 +303,6 @@ fn a_conflict_is_set_aside_and_a_second_one_lands_beside_the_first() {
         fs::read_to_string(aside.join("history.jsonl")).unwrap(),
         "first"
     );
-    // A relative link still names the entry beside the slot it left.
     assert_eq!(
         fs::read_link(aside.join("plugins")).unwrap(),
         home.named.canonicalize().unwrap().join("elsewhere")
@@ -321,7 +316,6 @@ fn a_conflict_is_set_aside_and_a_second_one_lands_beside_the_first() {
         "default"
     );
 
-    // A provider that replaces the file by rename leaves a real one again.
     fs::remove_file(home.named.join("history.jsonl")).unwrap();
     fs::write(home.named.join("history.jsonl"), "second").unwrap();
     let again = home.run(true);
@@ -1125,7 +1119,6 @@ fn two_accounts_moving_one_name_into_the_default_home_overwrite_nothing() {
     assert_eq!(both, ["team", "work"]);
 }
 
-/// A reconcile that fails the test if it asks about live agents.
 fn run_unguarded(home: &Fixture, shared: bool) -> ShareReport {
     reconcile_homes(
         &Homes {
@@ -1492,7 +1485,6 @@ fn a_link_at_an_unshared_name_that_points_elsewhere_survives() {
     }
 }
 
-/// Every entry of a home with what it is: a link's target, a file's bytes.
 fn contents(home: &Path) -> Vec<(PathBuf, String)> {
     let mut found = Vec::new();
     let mut pending = vec![home.to_path_buf()];
@@ -1555,7 +1547,6 @@ fn a_daemon_refuses_a_directory_set_aside_only_while_it_holds_or_hides_sessions(
     );
     assert_eq!(contents(&home.named), before);
 
-    // Agents are asked first, so their refusal stands under any daemon answer.
     for agents in [Some(1), None] {
         for daemon in [DaemonSessions::Clear, live(1), DaemonSessions::Unknown] {
             let error = home.run_under(true, agents, daemon).unwrap_err();
@@ -1564,7 +1555,6 @@ fn a_daemon_refuses_a_directory_set_aside_only_while_it_holds_or_hides_sessions(
     }
     assert_eq!(contents(&home.named), before);
 
-    // A daemon that holds no session does not block the move.
     let report = home
         .run_under(true, Some(0), DaemonSessions::Clear)
         .unwrap();
@@ -1692,7 +1682,6 @@ fn reconciling_a_shared_antigravity_account_sets_non_login_entries_aside_without
             .is_symlink()
     );
 
-    // A second reconcile changes nothing and creates no new aside stamp.
     let stamps_before = names(&home.named.join(ASIDE_DIR));
     let again = home.run(true);
     assert!(again.set_aside.is_empty(), "{:?}", again.set_aside);
@@ -1705,7 +1694,6 @@ fn reconciling_a_shared_antigravity_account_sets_non_login_entries_aside_without
 fn reconciling_a_shared_antigravity_account_creates_placeholder_and_refuses_live_agents_or_errors()
 {
     let home = Fixture::new("antigravity");
-    // Missing default dir stays untouched while an empty token placeholder is created.
     assert!(!home.native.exists());
     let report = home.run(true);
     assert!(report.linked.is_empty(), "{:?}", report.linked);
@@ -1715,7 +1703,6 @@ fn reconciling_a_shared_antigravity_account_creates_placeholder_and_refuses_live
     assert_eq!(fs::metadata(&token).unwrap().len(), 0);
     assert_eq!(names(&home.named), vec!["antigravity-oauth-token"]);
 
-    // Live agents on the account refuse before any directory moves aside.
     fs::create_dir_all(home.named.join("conversations")).unwrap();
     fs::write(home.named.join("conversations/c.db"), "c").unwrap();
     let error = home.run_with(true, Some(1)).unwrap_err();
@@ -1726,8 +1713,6 @@ fn reconciling_a_shared_antigravity_account_creates_placeholder_and_refuses_live
     assert!(home.named.join("conversations/c.db").is_file());
     assert!(!home.named.join(ASIDE_DIR).exists());
 
-    // A non-file at the placeholder slot refuses before setting any other entry aside,
-    // leaving settings, conversations, and `.rimz-aside` untouched (both directory and symlink).
     for as_symlink in [false, true] {
         let bad = Fixture::new("antigravity");
         fs::create_dir_all(bad.named.join("conversations")).unwrap();
@@ -1795,7 +1780,6 @@ fn grok_reconcile_shares_declared_settings_and_keeps_credentials_daemon_and_hist
     fs::write(named.join("auth.json"), "work-auth").unwrap();
     fs::create_dir_all(named.join("agent-host/sessions/work-s1")).unwrap();
     fs::write(named.join("managed_config.toml"), "work-policy").unwrap();
-    // Stale links at private names must be repaired.
     for stale in [
         "mcp_credentials.json",
         "daemon",
@@ -1868,7 +1852,6 @@ fn grok_reconcile_shares_declared_settings_and_keeps_credentials_daemon_and_hist
     }
     assert_eq!(report.repaired.len(), 5, "{:?}", report.repaired);
 
-    // Pre-existing links at auth.json and agent-host are also removed.
     fs::remove_file(named.join("auth.json")).unwrap();
     fs::remove_dir_all(named.join("agent-host")).unwrap();
     symlink(native.join("auth.json"), named.join("auth.json")).unwrap();
@@ -1877,4 +1860,59 @@ fn grok_reconcile_shares_declared_settings_and_keeps_credentials_daemon_and_hist
     assert_eq!(repaired.repaired.len(), 2, "{:?}", repaired.repaired);
     assert!(fs::symlink_metadata(named.join("auth.json")).is_err());
     assert!(fs::symlink_metadata(named.join("agent-host")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_top_level_entries_are_left_untouched() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let home = Fixture::new("codex");
+    fs::create_dir_all(&home.native).unwrap();
+    let non_utf8_named = OsStr::from_bytes(b"named-\xff-entry");
+    let non_utf8_native = OsStr::from_bytes(b"native-\xfe-entry");
+    fs::write(home.named.join(non_utf8_named), "local").unwrap();
+    fs::write(home.native.join(non_utf8_native), "native").unwrap();
+
+    let report = home.run(true);
+
+    assert!(
+        !fs::symlink_metadata(home.named.join(non_utf8_named))
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::read_to_string(home.named.join(non_utf8_named)).unwrap(),
+        "local"
+    );
+    assert!(fs::symlink_metadata(home.native.join(non_utf8_named)).is_err());
+    assert!(fs::symlink_metadata(home.named.join(non_utf8_native)).is_err());
+    assert!(
+        !report
+            .linked
+            .iter()
+            .any(|name| name.contains("named-") || name.contains("native-")),
+        "{report:?}"
+    );
+    assert!(report.moved.is_empty(), "{report}");
+    assert!(report.set_aside.is_empty(), "{report}");
+}
+
+#[test]
+fn dangling_stale_links_into_the_default_home_are_unlinked() {
+    let home = Fixture::new("codex");
+    let rel_slot = home.named.join("stale-rel");
+    let abs_slot = home.named.join("stale-abs");
+    let outside_slot = home.named.join("outside-dangling");
+    symlink("../native/./missing", &rel_slot).unwrap();
+    symlink(home.native.join("also-missing"), &abs_slot).unwrap();
+    symlink(home.user.join("elsewhere/missing"), &outside_slot).unwrap();
+
+    let report = home.run(false);
+
+    assert!(fs::symlink_metadata(&rel_slot).is_err());
+    assert!(fs::symlink_metadata(&abs_slot).is_err());
+    assert!(fs::symlink_metadata(&outside_slot).unwrap().is_symlink());
+    assert_eq!(report.unlinked, ["stale-abs", "stale-rel"]);
 }
