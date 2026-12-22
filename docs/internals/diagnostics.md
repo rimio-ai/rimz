@@ -191,7 +191,7 @@ The three daemon logs are plain stderr text, written by every process that holds
 
 ## Frame captures
 
-Three kinds name a capture in `frames_ref` when one was written: every `pane_count_drop`, a `pane_carry_forward` with a prior frame, and a `frame_rejected` with reason `missing_own_pane` and a prior frame. Empty-frame and mux-error rejections carry none. Captures live in `audit/diag-frames/`, a private `0700` directory beside the log. Each pair is one `frame.<at_ms>.<seq>.<kind>.json` file holding `prior` and `offending`, written as a disposable cache (atomic rename, no fsync) by `DiagSink::capture_frame_pair`. No write-time limit applies: the audit sweep is the only bound. The capture is written before the sink's rate limit decides, so a suppressed record still leaves its capture behind, unnamed by any record.
+Three kinds name a capture in `frames_ref` when one was written: every `pane_count_drop`, a `pane_carry_forward` with a prior frame, and a `frame_rejected` with reason `missing_own_pane` and a prior frame. Empty-frame and mux-error rejections carry none. Captures live in `audit/diag-frames/`, a private `0700` directory beside the log. Each pair is one `frame.<at_ms>.<uuid>.<kind>.json` file holding `prior` and `offending`, written as a disposable cache (atomic rename, no fsync) by `DiagSink::capture_frame_pair`. No write-time limit applies: the audit sweep is the only bound. The capture is written before the sink's rate limit decides, so a suppressed record still leaves its capture behind, unnamed by any record.
 
 Frame captures may contain command lines, cwd values, and other pane metadata. They sit behind the same local-filesystem privacy boundary as the rest of the workspace state directory.
 
