@@ -1,36 +1,20 @@
-//! One RimZ-owned path inside a `:`-joined path-list variable of a provider
-//! settings `env` block (Claude's `CLAUDE_CODE_PLUGIN_DIRS`).
-//!
-//! Ownership is the path itself: a list entry equal to RimZ's path is RimZ's,
-//! so no marker rides beside the value. Install appends the path when the list
-//! lacks it, keeping every other entry and its order; uninstall removes that
-//! entry alone, the key once its list is empty, and the `env` object once it
-//! holds nothing else.
-
 use serde_json::{Map, Value};
 
 const ENV_KEY: &str = "env";
 const SEPARATOR: char = ':';
 
-/// RimZ's path in one list variable of the settings `env` block.
 pub(super) struct ManagedEnvPath<'a> {
     pub key: &'static str,
     pub path: &'a str,
-    /// Whether install lists the path; `false` makes install remove RimZ's
-    /// entry instead, as uninstall does.
     pub wanted: bool,
 }
 
 impl ManagedEnvPath<'_> {
-    /// Whether the settings already list RimZ's path.
     pub(super) fn is_listed(&self, root: &Map<String, Value>) -> bool {
         self.listed_value(root)
             .is_some_and(|list| list.split(SEPARATOR).any(|entry| entry == self.path))
     }
 
-    /// Add RimZ's path to the list, creating the `env` object or the key when
-    /// absent. An `env` that is not an object, or a key whose value is not a
-    /// string, is the user's own shape: the error names it and nothing changes.
     pub(super) fn upsert(&self, root: &mut Map<String, Value>) -> Result<(), String> {
         let env = root
             .entry(ENV_KEY.to_owned())
@@ -63,8 +47,6 @@ impl ManagedEnvPath<'_> {
         Ok(())
     }
 
-    /// Remove RimZ's path from the list. A shape [`Self::upsert`] refuses holds
-    /// no RimZ entry and stays as it is.
     pub(super) fn strip(&self, root: &mut Map<String, Value>) {
         let Some(list) = self.listed_value(root) else {
             return;

@@ -1,7 +1,3 @@
-//! Managed integration seam for whole-file RimZ sources and strict JSON hook
-//! merges. Adapters declare one source; backend-specific ownership and merge
-//! policy stays behind it.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -16,11 +12,8 @@ use super::{
 
 pub(crate) const RIMZ_MANAGED_MARKER: &str = "_rimz_managed";
 
-/// RimZ's MCP server as a managed integration ships it in the provider's own config, read
-/// from that config, never from the provider's CLI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShippedMcpServer {
-    /// The name the provider knows the server by.
     pub name: &'static str,
     pub config: PathBuf,
     pub state: ShippedMcpState,
@@ -30,26 +23,18 @@ pub struct ShippedMcpServer {
 pub enum ShippedMcpState {
     Current,
     Missing,
-    /// The file holds other bytes than install writes.
     Drifted,
-    /// The provider keeps the config that ships it off.
-    Disabled {
-        reason: String,
-        fix: String,
-    },
+    Disabled { reason: String, fix: String },
 }
 
-/// Estimated non-rule customization load against a provider's per-turn token cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CustomizationBudget {
     pub estimated_tokens: usize,
     pub warn_tokens: usize,
     pub limit_tokens: usize,
-    /// Unhidden `rimz-*.md` files remaining in RimZ's plugin `agents/` directory.
     pub unhidden_rimz_agents: usize,
 }
 
-/// Provider-owned file transaction behind the adapter's managed integration seam.
 pub trait ManagedIntegration: Sync {
     fn install(
         &self,
@@ -68,35 +53,20 @@ pub trait ManagedIntegration: Sync {
         self.installed(login_env)
     }
 
-    /// Provider files whose owned content differs from what install writes,
-    /// creates, or removes. Reads files only; never spawns or writes. Unreadable,
-    /// unparsable, and refused files are not refresh candidates. A nonempty list
-    /// does not imply that the integration is installed.
     fn outdated_files(
         &self,
         login_env: &BTreeMap<String, String>,
         options: super::HookInstallOptions,
     ) -> Vec<PathBuf>;
 
-    /// Why an install into this login's provider home would be refused before
-    /// touching any file, such as an installed CLI too old for the hook surface
-    /// or a provider policy in that home. Detected installs skip a blocked
-    /// adapter; an install that names it still refuses.
     fn install_blocker(&self, _login_env: &BTreeMap<String, String>) -> Option<String> {
         None
     }
 
-    /// The provider's managed policy that keeps RimZ's mod from loading in this
-    /// login's sessions. Install then writes no mod and lists none, `rimz start`
-    /// warns, and `rimz doctor` shows it in place of a missing mod signal.
-    /// Reads files only; an unreadable or malformed policy file sets nothing.
     fn mod_blocker(&self, _login_env: &BTreeMap<String, String>) -> Option<super::ModBlocker> {
         None
     }
 
-    /// A [`super::HookPreflightErr::HooksDisabled`] when the provider's own
-    /// policy keeps RimZ's hooks from running, so installing them cannot help.
-    /// Runs on every hook preflight, so it reads files and never spawns.
     fn hooks_disabled(
         &self,
         _login_env: &BTreeMap<String, String>,
@@ -104,8 +74,6 @@ pub trait ManagedIntegration: Sync {
         None
     }
 
-    /// All files read by installed, disabled, preflight-trust, and default-model
-    /// probes. Resolving paths performs no provider-file I/O.
     fn wiring_input_paths(
         &self,
         _descriptor: &AgentSpec,
@@ -114,7 +82,6 @@ pub trait ManagedIntegration: Sync {
         Vec::new()
     }
 
-    /// RimZ's MCP server as this integration ships it; `None` when it ships none.
     fn shipped_mcp_server(
         &self,
         _login_env: &BTreeMap<String, String>,
@@ -122,8 +89,6 @@ pub trait ManagedIntegration: Sync {
         None
     }
 
-    /// Estimated non-rule customization load against the provider's per-turn cap, when the
-    /// provider enforces one that evicts MCP tools on overflow.
     fn customization_budget(
         &self,
         _login_env: &BTreeMap<String, String>,
@@ -154,7 +119,6 @@ enum ManagedSourceBackend {
     JsonHooks(&'static ManagedJsonHookSpec),
 }
 
-/// One adapter's managed integration source.
 pub struct ManagedSource {
     agent: &'static str,
     path: fn(&BTreeMap<String, String>) -> Result<PathBuf>,
@@ -196,7 +160,6 @@ impl ManagedSource {
         self.install_into(&path)
     }
 
-    /// Resolve the provider-owned path without reading or mutating it.
     pub fn resolved_path(&self, login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
         (self.path)(login_env)
     }
@@ -234,10 +197,6 @@ impl ManagedSource {
         }
     }
 
-    /// Install is whole-file ownership: the embedded source overwrites the path
-    /// verbatim - idempotent by construction. A marked file (RimZ wrote it,
-    /// however edited since) is reclaimed byte-for-byte; an unmarked file is
-    /// the user's own source and refuses.
     pub fn install_into(&self, path: &Path) -> Result<HookInstallReport> {
         let source = match &self.backend {
             ManagedSourceBackend::JsonHooks(spec) => return spec.install_into(path, &[]),
@@ -263,8 +222,6 @@ impl ManagedSource {
             ManagedSourceBackend::WholeFile { source, .. } => source,
         };
         let original = read_optional_file(self.agent, path)?;
-        // Mirror install's refusal so the consent gate surfaces the conflict
-        // before a doomed install, not after.
         self.refuse_unmarked(path, original.as_deref())?;
         Ok(HookInstallPreview {
             agent: self.agent,
@@ -295,7 +252,6 @@ impl ManagedSource {
             })?;
             removed_events = self.installed_event_names();
         }
-        // An unmarked file is user-owned: left in place, nothing removed.
         Ok(HookUninstallReport {
             agent: self.agent,
             files: vec![HookInstallFileReport {
@@ -306,9 +262,6 @@ impl ManagedSource {
         })
     }
 
-    /// Best-effort like the other adapters: a missing or unreadable file reads
-    /// as "not installed". The first-line marker distinguishes the RimZ-owned
-    /// source from a user's own file at the same path.
     pub fn installed_at(&self, path: &Path) -> bool {
         match &self.backend {
             ManagedSourceBackend::WholeFile { .. } => {
@@ -325,8 +278,6 @@ impl ManagedSource {
         }
     }
 
-    /// List this source when its owned content differs from the install
-    /// candidate. Missing, unreadable, and user-owned sources are not outdated.
     pub fn outdated_files_at(&self, path: &Path) -> Vec<PathBuf> {
         let outdated = match &self.backend {
             ManagedSourceBackend::WholeFile { source, .. } => std::fs::read_to_string(path)
@@ -420,8 +371,6 @@ impl ManagedIntegration for ManagedSource {
     }
 }
 
-/// Whether the on-disk source is RimZ-owned: the ownership marker rides the
-/// first line of every managed build.
 pub(super) fn file_is_rimz_managed(content: &str) -> bool {
     content
         .lines()

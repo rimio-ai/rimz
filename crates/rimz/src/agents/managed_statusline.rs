@@ -1,5 +1,3 @@
-//! Managed JSON command wrappers for provider statusline callbacks.
-
 use std::sync::LazyLock;
 
 use serde_json::{Map, Value};

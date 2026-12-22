@@ -1,5 +1,3 @@
-//! Strict JSON-object settings I/O plus managed `hooks.<Event>` merge semantics.
-
 use std::path::Path;
 
 use serde_json::{Map, Value};
@@ -603,7 +601,6 @@ mod tests {
                     "{encoding_name} sync={} legacy",
                     hook.synchronous
                 );
-                // Marked entry carrying a user's handler alongside RimZ's own handler.
                 let mixed = marked_entry(
                     encoding,
                     hook.synchronous,

@@ -29,7 +29,7 @@ An entry is RimZ's when it carries `_rimz_managed` or when every handler's comma
 Two traps sit in `crates/rimz/src/agents/managed_json_hooks.rs`:
 
 - Install refuses an existing `async: true` handler only on an entry marked `_rimz_managed` whose matcher matches a synchronous catalog event (`reject_async_blocking`). An entry owned only by the command marker is replaced without that check.
-- `installed_at` compares matcher, ownership, and the async flag for Qwen's `HandlerAsync` encoding, never the timeout. An entry with another timeout reads as installed until `rimz hooks install` rewrites it.
+- `crates/rimz/src/agents/managed_json_hooks.rs::ManagedJsonHookSpec::installed_at` compares matcher, ownership, at least one `type: "command"` handler carrying the command marker, and (on synchronous events) the absence of `async: true` for Qwen's `HandlerAsync` encoding, never the timeout. An entry with another timeout reads as installed until `rimz hooks install` rewrites it.
 
 The statusline is installed with the hooks ([Statusline](#statusline)).
 

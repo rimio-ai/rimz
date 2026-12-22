@@ -1,13 +1,5 @@
-//! Comment-tolerant JSON parsing for read-only upstream configuration probes.
-//!
-//! Every read-only probe of a user-editable upstream JSON file parses here. An
-//! install flow that rewrites the file keeps strict parsing, so comments are
-//! never silently discarded.
-
 use serde::de::DeserializeOwned;
 
-/// Parses `bytes` after one leading UTF-8 byte order mark, which some editors write and no
-/// valid JSON begins with.
 pub(super) fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
     let bytes = bytes.strip_prefix("\u{feff}".as_bytes()).unwrap_or(bytes);
     serde_json::from_slice(&normalize(bytes))
@@ -95,7 +87,6 @@ fn normalize(bytes: &[u8]) -> Vec<u8> {
     }
 
     if let State::BlockComment { start } = state {
-        // Leave the opener visible so an unterminated comment remains invalid JSON.
         normalized[start] = b'/';
         normalized[start + 1] = b'*';
     }
