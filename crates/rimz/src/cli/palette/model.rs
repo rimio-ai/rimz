@@ -3095,6 +3095,7 @@ pub(super) struct PaletteState {
     room_keys_record: Option<RoomKeysRecord>,
     room_keys_read_at: Timestamp,
     room_keys_reload_needed: bool,
+    config_watch: Option<ConfigWatch>,
     in_session_pending_reload: bool,
     in_session_reload_after: Option<&'static str>,
     reload_act_in_flight: bool,
@@ -3140,6 +3141,59 @@ pub(super) struct PaletteState {
     room_key: RoomKeyState,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatchedFileStamp {
+    Missing,
+    Present {
+        len: u64,
+        modified: Option<std::time::SystemTime>,
+        dev: u64,
+        ino: u64,
+    },
+}
+
+impl WatchedFileStamp {
+    fn read(path: &std::path::Path) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(meta) = std::fs::metadata(path) else {
+            return Self::Missing;
+        };
+        Self::Present {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            dev: meta.dev(),
+            ino: meta.ino(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ConfigWatch {
+    paths: [PathBuf; 3],
+    stamps: [WatchedFileStamp; 3],
+}
+
+impl ConfigWatch {
+    pub(super) fn new(
+        config_path: PathBuf,
+        theme_path: PathBuf,
+        keys_record_path: PathBuf,
+    ) -> Self {
+        let paths = [config_path, theme_path, keys_record_path];
+        let stamps = std::array::from_fn(|i| WatchedFileStamp::read(&paths[i]));
+        Self { paths, stamps }
+    }
+
+    fn poll_changed(&mut self) -> bool {
+        let next = std::array::from_fn(|i| WatchedFileStamp::read(&self.paths[i]));
+        if next == self.stamps {
+            return false;
+        }
+        self.stamps = next;
+        true
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 enum RoomKeyState {
     #[default]
@@ -3182,6 +3236,7 @@ impl PaletteState {
             room_keys_record: None,
             room_keys_read_at: Timestamp::UNIX_EPOCH,
             room_keys_reload_needed: false,
+            config_watch: None,
             in_session_pending_reload: false,
             in_session_reload_after: None,
             reload_act_in_flight: false,
@@ -4536,7 +4591,9 @@ impl PaletteState {
         let finished_output = self.prepare_leave_tab();
         let mode = self.mode();
         let entries = self.entries();
-        let selected_id = entries.get(self.selected).map(|entry| entry.id.clone());
+        let selected_id = (mode != Mode::Keys || self.selected != 0)
+            .then(|| entries.get(self.selected).map(|entry| entry.id.clone()))
+            .flatten();
         self.tab_memory.save(
             mode,
             TabSnapshot {
@@ -4555,8 +4612,12 @@ impl PaletteState {
     }
 
     fn switch_tab(&mut self, target: Mode) -> bool {
-        if self.mode() == target || self.drops_tab_select() {
+        if self.drops_tab_select() {
             return false;
+        }
+        let reloaded = self.check_watched_config_files();
+        if self.mode() == target {
+            return reloaded;
         }
         self.save_current_tab_snapshot();
         self.revalidation = None;
@@ -4667,6 +4728,33 @@ impl PaletteState {
     pub(super) fn with_mux(mut self, mux: MuxName) -> Self {
         self.mux = mux;
         self
+    }
+
+    pub(super) fn with_config_watch(mut self, watch: ConfigWatch) -> Self {
+        self.config_watch = Some(watch);
+        self
+    }
+
+    pub(super) fn check_watched_config_files(&mut self) -> bool {
+        if self.settings.is_in_memory() {
+            return false;
+        }
+        let Some(watch) = self.config_watch.as_mut() else {
+            return false;
+        };
+        if !watch.poll_changed() {
+            return false;
+        }
+        self.theme_reload_needed = true;
+        self.room_keys_reload_needed = true;
+        self.keep_selected_row(|state| {
+            if !matches!(state.settings, SettingsState::Unloaded) {
+                state.settings.reload_from_disk();
+            }
+            state.reload_saved_keys();
+            true
+        });
+        true
     }
 
     pub(super) fn mux(&self) -> MuxName {
@@ -12590,6 +12678,9 @@ impl PaletteState {
             self.seeded_room_checkout = false;
         }
         self.clear_launch_result_if_row_changed(prev_result_row);
+        if old_mode != Mode::Keys && new_mode == Mode::Keys {
+            self.check_watched_config_files();
+        }
     }
 
     pub(super) fn type_char(&mut self, character: char) {
@@ -12901,6 +12992,9 @@ impl PaletteState {
         self.prefer_team_on_new = false;
         self.seeded_room_checkout = false;
         self.clear_launch_result_if_row_changed(prev_result_row);
+        if old_mode != Mode::Keys && self.mode() == Mode::Keys {
+            self.check_watched_config_files();
+        }
     }
 
     pub(super) fn set_repeat_query(&mut self, query: String, args: Vec<String>) {

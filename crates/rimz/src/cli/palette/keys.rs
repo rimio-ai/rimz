@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use rimz::config::MachineConfig;
@@ -1333,22 +1333,27 @@ fn filter_key_row(mut row: KeyRowData, query: &str, case_sensitive: bool) -> Opt
     None
 }
 
-fn key_row_id(row: &KeyRowData) -> String {
-    match &row.kind {
-        KeyRowKind::ReloadRow => "key:reload".to_owned(),
-        KeyRowKind::NativeRoomStyle => "key:native-room-style".to_owned(),
-        KeyRowKind::CustomRun { .. } | KeyRowKind::CustomExcluded(_) => format!(
-            "key:{}:{}:custom:{}",
-            row.mode_label, row.chord_display, row.details_runs
-        ),
-        _ => format!(
-            "key:{}:{}:{}",
-            row.mode_label, row.chord_display, row.action_id
-        ),
-    }
+fn key_row_id(row: &KeyRowData, seen: &mut HashMap<String, usize>) -> String {
+    let base = match &row.kind {
+        KeyRowKind::ReloadRow => return "key:reload".to_owned(),
+        KeyRowKind::NativeRoomStyle => return "key:native-room-style".to_owned(),
+        KeyRowKind::CustomRun { .. } | KeyRowKind::CustomExcluded(_) => {
+            format!("key:{}:custom:{}", row.mode_label, row.details_runs)
+        }
+        _ => format!("key:{}:{}", row.mode_label, row.action_id),
+    };
+    let count = seen.entry(base.clone()).or_insert(0);
+    let idx = *count;
+    *count += 1;
+    format!("{base}:{idx}")
 }
 
-fn entry_from_key_row(row: KeyRowData, session: &str, opener: Option<&PaneId>) -> Entry {
+fn entry_from_key_row(
+    id: String,
+    row: KeyRowData,
+    session: &str,
+    opener: Option<&PaneId>,
+) -> Entry {
     let action = match &row.kind {
         KeyRowKind::ReloadRow => Some(Action {
             args: vec!["reload".to_owned()],
@@ -1367,7 +1372,6 @@ fn entry_from_key_row(row: KeyRowData, session: &str, opener: Option<&PaneId>) -
         | KeyRowKind::CustomExcluded(_)
         | KeyRowKind::Family { .. } => None,
     };
-    let id = key_row_id(&row);
     let label = row.label.clone();
     Entry {
         id,
@@ -1405,47 +1409,33 @@ pub(super) fn build_key_entries(
     let by_action = registry::bindings_by_action(&data.room_keymap);
     let sidebar_entries = registry::sidebar_bindings(&data.sidebar_keymap);
 
-    let mut rows = Vec::new();
+    let mut entries = Vec::new();
+    let mut seen = HashMap::new();
+    let mut push_row = |row: KeyRowData| {
+        let id = key_row_id(&row, &mut seen);
+        let matched = if filtered {
+            filter_key_row(row, query, case_sensitive)
+        } else {
+            Some(row)
+        };
+        if let Some(row) = matched {
+            entries.push(entry_from_key_row(id, row, session, opener));
+        }
+    };
+
     if pending_reload {
-        let row = reload_key_row();
-        if !filtered {
-            rows.push(row);
-        } else if let Some(matched) = filter_key_row(row, query, case_sensitive) {
-            rows.push(matched);
-        }
+        push_row(reload_key_row());
     }
-
     for mode in registry::MODE_ORDER {
-        let mode_rows =
-            build_room_mode_rows(mode, data, mux, &by_action, &sidebar_entries, filtered);
-        for row in mode_rows {
-            if !filtered {
-                rows.push(row);
-            } else if let Some(matched) = filter_key_row(row, query, case_sensitive) {
-                rows.push(matched);
-            }
+        for row in build_room_mode_rows(mode, data, mux, &by_action, &sidebar_entries, filtered) {
+            push_row(row);
         }
     }
-
-    let sidebar_rows = build_sidebar_rows(&sidebar_entries, &by_action);
-    for row in sidebar_rows {
-        if !filtered {
-            rows.push(row);
-        } else if let Some(matched) = filter_key_row(row, query, case_sensitive) {
-            rows.push(matched);
-        }
+    for row in build_sidebar_rows(&sidebar_entries, &by_action) {
+        push_row(row);
     }
-
     if data.is_native() {
-        let row = native_room_style_key_row();
-        if !filtered {
-            rows.push(row);
-        } else if let Some(matched) = filter_key_row(row, query, case_sensitive) {
-            rows.push(matched);
-        }
+        push_row(native_room_style_key_row());
     }
-
-    rows.into_iter()
-        .map(|row| entry_from_key_row(row, session, opener))
-        .collect()
+    entries
 }

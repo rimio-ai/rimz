@@ -846,3 +846,21 @@ fn applied_keys_tmux_is_server_scoped_and_zellij_is_room_scoped() {
     assert_eq!(applied_keys(&room_a1, MuxName::Zellij), None);
     assert!(applied_keys(&room_a2, MuxName::Zellij).is_some());
 }
+
+#[test]
+fn keys_record_path_matches_backend_record_location() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = RuntimePaths::under(
+        crate::ids::WorkspaceId::from_project_root(temp.path()),
+        temp.path(),
+    )
+    .unwrap();
+    assert_eq!(
+        keys_record_path(&runtime, MuxName::Tmux),
+        runtime.tmux_keys_path()
+    );
+    assert_eq!(
+        keys_record_path(&runtime, MuxName::Zellij),
+        runtime.lane_path("applied-keys.json")
+    );
+}

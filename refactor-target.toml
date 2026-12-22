@@ -307,7 +307,7 @@ surface-budget = 95
 
 [[module]]
 path = "crates/rimz/src/mux"
-surface-budget = 345
+surface-budget = 346
 
 [[module]]
 path = "crates/rimz/src/mux/zellij"
