@@ -105,7 +105,12 @@ impl ProviderLogin {
     }
 
     pub fn named(kind: AgentKind, name: LoginName, home: PathBuf) -> Result<Self, LoginErr> {
-        let env_key = config_home_env_key(&kind)
+        if name.is_default() {
+            return Err(LoginConfigErr::ReservedName { kind }.into());
+        }
+        let env_key = AccountsConfig::default()
+            .named(&kind)
+            .and_then(|_| config_home_env_key(&kind))
             .ok_or_else(|| LoginErr::Unsupported { kind: kind.clone() })?;
         Ok(Self {
             kind,

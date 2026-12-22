@@ -546,11 +546,25 @@ fn session_login_env_resolves_named_accounts_and_refuses_an_undeclared_one() {
 }
 
 #[test]
-fn a_kind_without_a_home_override_carries_no_named_login() {
-    assert_eq!(
-        ProviderLogin::named(kind("amp"), name("work"), PathBuf::from("/srv/work")),
-        Err(LoginErr::Unsupported { kind: kind("amp") })
-    );
+fn only_kinds_with_accounts_carry_a_named_login_and_none_is_named_default() {
+    let named = |provider, account| {
+        ProviderLogin::named(kind(provider), name(account), PathBuf::from("/srv/work"))
+    };
+    for provider in [
+        "amp", "qwen", "copilot", "kiro", "qoder", "minimax", "deepseek", "kimi",
+    ] {
+        assert_eq!(
+            named(provider, "work"),
+            Err(LoginErr::Unsupported {
+                kind: kind(provider)
+            })
+        );
+    }
+    for provider in ["claude", "codex", "pi", "antigravity", "grok"] {
+        assert!(named(provider, "work").is_ok(), "{provider}");
+        let reserved = named(provider, "default").unwrap_err().to_string();
+        assert!(reserved.contains("is reserved"), "{reserved}");
+    }
 }
 
 #[test]

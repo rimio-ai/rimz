@@ -693,20 +693,18 @@ fn unavailable_coordination_reads_profiles_only_when_forced() {
 #[test]
 fn account_probe_pool_probes_each_login_once_under_the_worker_ceiling() {
     let due: Vec<_> = crate::agents::known_kinds()
-        .filter_map(|kind| {
+        .flat_map(|kind| {
             let kind = crate::ids::AgentKind::new_unchecked(kind);
             let spare = ProviderLogin::named(
                 kind.clone(),
                 "spare".parse().unwrap(),
                 PathBuf::from(format!("/tmp/{kind}-spare")),
-            )
-            .ok()?;
-            Some([ProviderLogin::default_for(kind), spare])
+            );
+            std::iter::once(ProviderLogin::default_for(kind)).chain(spare)
         })
-        .take(8)
-        .flatten()
+        .take(16)
         .collect();
-    assert_eq!(due.len(), 16, "eight kinds that take a named login");
+    assert_eq!(due.len(), 16, "eight kinds or more, twice the workers");
     let barrier = Arc::new(Barrier::new(MAX_PARALLEL_ACCOUNT_PROBES));
     let first_wave = AtomicUsize::new(0);
     let active = AtomicUsize::new(0);
