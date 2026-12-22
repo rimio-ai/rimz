@@ -1,12 +1,3 @@
-//! The normalized lifecycle observation and the scaffolding the adapters share.
-//!
-//! [`AgentLifecycleObservation`] is the single event shape every downstream
-//! reducer reads (see [model.md](../../../../docs/internals/agents/model.md)); each
-//! definition's hook capability may produce one. This module also owns the wiring
-//! that is identical across adapters — worktree fields and the
-//! payload-overrides-transcript pattern for the context gauge — so the
-//! per-adapter code carries only its provider-specific mapping.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -27,66 +18,38 @@ use super::context::reading::{
 use super::lifecycle::LifecycleSignal;
 use super::optional_payload_string;
 
-/// A provider session's origin, read from the session store head record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionOrigin {
-    /// A fresh `/clear` / `/new` conversation with no fork parent.
     Fresh,
-    /// A persistent fork (`/fork`, `codex fork`) or a provider-death retry
-    /// carrying a parent id.
     Forked,
-    /// An ephemeral provider side conversation (`/btw`, `/side`) forked inside
-    /// a live agent process. Never an agent: the store quarantines the id.
     SideConversation,
 }
 
-/// The agent that launched a top-level peer: its launch id, with session-id
-/// fallback for launchless callers, and its provider kind.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchedBy {
     pub kind: crate::ids::AgentKind,
     pub agent_id: AgentSessionId,
 }
 
-/// Launch settings preserved verbatim, independent of provider observations.
-/// A new field is set in `resume::resolve_posture_with_role` as well as in
-/// `plan::finalize_agent_cell`: restart, fork, and resume reach the store through
-/// the posture resolver, which writes this record without finalizing the cell.
-/// The snapshot and the rollup cache carry this record, so a new field also
-/// moves `SNAPSHOT_VERSION` and `ROLLUP_CACHE_VERSION`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchRecord {
     pub model: Option<String>,
     pub effort: Option<String>,
-    /// The canonical `Runtime::name()` of an explicitly chosen harness, omitted when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
-    /// The legacy `--agent <PROFILE|KIND>` override recorded by older binaries; read and carried
-    /// through unconverted rows, omitted when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    /// Provider fast mode, replayed like `model`: `true` on, `false` forced off, omitted
-    /// for auto. A record written before off was forced omits it for off too, and replays as
-    /// auto, rendering nothing, as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
-    /// Provider code mode stamped when a conversation starts from a profile (fresh launch or
-    /// molt): `true` on, `false` forced off, omitted for auto or records written before it was
-    /// recorded. A recorded value wins on replay and survives bare fallback; an absent key
-    /// follows the current profile on each relaunch without writing a value onto the record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_mode: Option<bool>,
-    /// Configured native compaction count in tokens, before the provider's runtime cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact: Option<u64>,
-    /// The original loop launch section, replayed without rereading its task definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_section: Option<String>,
 }
 
-/// The replay-time harness recovered from a [`LaunchRecord`] on a session kind, plus any legacy
-/// `LaunchRecord::agent` value discarded because it did not name a runtime of that kind.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReplayHarness {
     pub runtime: Option<super::Runtime>,
@@ -112,8 +75,6 @@ impl LaunchRecord {
         }))
     }
 
-    /// Map a stored record and its session kind to the same-kind harness runtime to replay and
-    /// any discarded legacy `agent` override value.
     pub(crate) fn replay_harness(&self, session_kind: &str) -> ReplayHarness {
         if let Some(harness) = self
             .harness
@@ -147,7 +108,6 @@ impl LaunchRecord {
     }
 }
 
-/// The model selected by the launch walk, independent of later hook observations.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TierStamp {
     pub tier: crate::config::tiers::ModelTier,
@@ -185,12 +145,10 @@ impl std::fmt::Display for TierPass<'_> {
 }
 
 impl TierStamp {
-    /// Whether the walk passed any entry ahead of the chosen model.
     pub fn moved(&self) -> bool {
         !self.unbuildable.is_empty() || !self.skipped.is_empty()
     }
 
-    /// Build passes, then usage passes; alternate display includes full build errors.
     pub fn passes(&self) -> impl Iterator<Item = TierPass<'_>> {
         self.unbuildable
             .iter()
@@ -231,7 +189,6 @@ pub enum TierSkipReason {
 }
 
 impl TierSkipReason {
-    /// Window adjective (`"monthly"` or `"daily"`) for a [`Self::DailyCap`] entry.
     pub const fn cap_window_label(window: Option<super::BudgetWindow>) -> &'static str {
         if matches!(window, Some(super::BudgetWindow::Month)) {
             "monthly"
@@ -356,10 +313,6 @@ impl WorkflowTier {
     }
 }
 
-/// The automation that started an agent, inherited by its launched children and peers.
-///
-/// Adding a variant makes an older binary drop the whole event that carries it, so the variants
-/// grow only by optional, defaulted fields.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "snake_case")]
 pub enum Automation {
@@ -367,9 +320,6 @@ pub enum Automation {
     Workflow {
         workflow: String,
         step: String,
-        /// The depth of the step's run ([`crate::store::workflow_run::Record::depth`]), which a
-        /// run this agent or a peer or child it launched starts one deeper than; absent reads as
-        /// 0, a run started before the field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         depth: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -378,8 +328,6 @@ pub enum Automation {
 }
 
 impl Automation {
-    /// The depth a run this agent starts sits at: one past its step's run, 0 outside any
-    /// workflow.
     pub(crate) fn workflow_depth(&self) -> u32 {
         match self {
             Self::Loop => 0,
@@ -388,20 +336,6 @@ impl Automation {
     }
 }
 
-/// Who is told when a launched run settles, and the durable reporting choice of a peer launch.
-/// `Launcher` is the serde default so stored rows and runs without `report_to` keep reporting.
-/// `Nobody` is the default for persistent agent and team launches, and comes from `--report=false`
-/// / `report: false` on a one-task run, workflow steps, or legacy subagent records: its answer is
-/// never owed, so no digest lists it and no launcher waits on it.
-///
-/// Fleet report and hold predicates live in `harness::fleet` (`FleetRuns`, `owed_team_runs`,
-/// `ended_team_runs`); run settlement, team settlement, receipts, and subagent notices read
-/// `report_to` directly, so a change to it sweeps them:
-///
-/// ```text
-/// rg -n 'report_to (==|!=)|\.report_to \{|match .*report_to' \
-///   crates/rimz/src -g '!*tests*' -g '!**/tests/**'
-/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReportTo {
@@ -415,8 +349,6 @@ impl ReportTo {
         matches!(self, Self::Launcher)
     }
 
-    /// Decide who a launch reports to: an explicit choice wins; else a launch under a loop fire
-    /// reports; else a one-task run reports; else nobody.
     pub const fn resolve(explicit: Option<bool>, under_fire: bool, one_task: bool) -> Self {
         match explicit {
             Some(true) => Self::Launcher,
@@ -427,27 +359,18 @@ impl ReportTo {
     }
 }
 
-/// Launcher-selected parameters shared by launch and lifecycle event payloads.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation: Option<Automation>,
-    /// Absolute host checkout displaced by empty-dir placement; absent when the key did not apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<String>,
-    /// Canonical host directories granted file access at launch and carried on every relaunch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub add_dirs: Vec<String>,
-    /// The checkout had no folder-trust decision at launch, so empty-dir placement displaced it.
-    /// Set at launch and carried on every relaunch without re-reading provider trust.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untrusted_checkout: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub molted_from: Option<AgentSessionId>,
-    /// The count of RimZ swaps of this agent the process runs under, passed
-    /// through `RIMZ_AGENT_EPOCH`; absent is 0. A swap's reservation takes
-    /// one past the highest epoch on its launch, and the fold reads it beside
-    /// the observation's `launch_id` to fence a replaced process's late events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epoch: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -458,128 +381,64 @@ pub struct LaunchParams {
     pub middleware: Option<Box<MiddlewareStamp>>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub labels: BTreeSet<String>,
-    /// Parent launch id for a pane-backed `rimz subagents` child.
-    ///
-    /// Fall back to the parent session id when no launch id exists.
-    ///
-    /// Absent for peers and provider-native subagents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_agent_id: Option<AgentSessionId>,
-    /// Provider kind of `parent_agent_id`. Launched children can cross
-    /// provider kinds; provider-native children default to their own kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_agent_kind: Option<crate::ids::AgentKind>,
-    /// Launch generation from the human root. With a parent, `Some`
-    /// distinguishes a pane-backed launched child from a provider-native,
-    /// paneless subagent; without a parent, it tracks a top-level peer chain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_depth: Option<u8>,
-    /// The agent that launched this top-level peer. Absent for subagents,
-    /// which name their launcher through `parent_agent_id`, and for launches
-    /// from a human shell. It never nests, reaps, or cascades: it records
-    /// launch lineage for the sidebar, `tasks`, and routing reports when
-    /// `report_to` asks. Boxed to keep launch events compact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launched_by: Option<Box<LaunchedBy>>,
-    /// Durable reporting choice stamped on a peer launch; absent means the launcher.
     #[serde(default, skip_serializing_if = "ReportTo::is_launcher")]
     pub report_to: ReportTo,
-    /// The selected profile or fileless runtime variant, passed through
-    /// `RIMZ_AGENT_PROFILE` and retained for posture replay. Used as the card
-    /// handle when no role is present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// Profile lookup doorway when the launch's lineage does not identify it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_scope: Option<crate::config::effective::ProfileScope>,
-    /// The provider account the process runs under. Store ignores this field on a launch request
-    /// and stamps the allocated identity from its explicit login selection. `None` is the
-    /// provider's own `default` home, including legacy rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<crate::ids::LoginName>,
-    /// The requested permission mode after the kind's mapping, not the provider's granted mode.
-    /// `None` means unknown: a legacy launch, a kind without a default, or raw permission flags.
     #[serde(flatten, with = "crate::agents::definition::durable_opt_mode")]
     pub mode: Option<PermissionMode>,
-    /// A per-launch `--isolation` override of machine `agents.isolation`.
-    /// Stored at launch and re-stamped by the resume wrapper's attach, so
-    /// restart, fork, resume, and subagents reproduce it;
-    /// `None` follows the profile default, then the machine setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<crate::config::Isolation>,
-    /// The team role the launcher selected, passed through
-    /// `RIMZ_AGENT_ROLE`. The reducer projects it to the card handle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// The effective provider fast mode for this cell, stamped into `record`: `true` on,
-    /// `false` forced off, omitted for auto, so auto launches keep their wire bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
-    /// The effective provider code mode for this cell, in the same three states as `fast`.
-    /// Stamped into `record` only when a conversation starts from a profile (fresh launch or
-    /// molt); relaunches carry the effective value without stamping a keyless record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_mode: Option<bool>,
-    /// The launcher-selected dollar cap, passed through `RIMZ_AGENT_BUDGET`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<String>,
-    /// The team name the launcher selected, passed through
-    /// `RIMZ_TEAM`. It is role/cohort/resume identity; routing uses `channel`.
-    /// Every agent cell of a team's layout carries it, a roleless profile cell
-    /// included, so a rule for the team's seats also reads `role`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_task: Option<String>,
-    /// The booking chain of the loop task whose fire launched this agent, nearest booker
-    /// first, as the fire's run froze it. Every cell of the launch carries it, team members
-    /// included, so a booking the agent makes later reads it here and never from the task's
-    /// row, which the fire may have consumed or someone may have removed or replaced.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loop_booked_by: Vec<LaunchedBy>,
-    /// The `on` of the booking whose fire launched this agent, beside `loop_booked_by`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_on: Option<crate::config::CheckOn>,
-    /// The loop fire this agent was launched under (`harness::loop_task::read_fire_env`), on
-    /// every cell of the launch. It is launch identity: restart and molt keep it, a resume
-    /// keeps the row's, a fork drops it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_fire: Option<crate::ids::FireId>,
-    /// The inline multi-agent launch cohort the launcher minted, passed through
-    /// `RIMZ_LAUNCH_GROUP`. Team launches use `RIMZ_TEAM` as the cohort key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_group: Option<String>,
-    /// The agent's order inside its launch cohort, passed through
-    /// `RIMZ_LAUNCH_ORDINAL`. Team launches use role-list order; inline
-    /// layouts use agent-cell order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_ordinal: Option<u32>,
-    /// A lane name stamped by an older binary's launch or registration. A new
-    /// event writes `lane` instead; this is read only for a lane-less row.
     #[serde(default, skip_serializing)]
     pub channel: Option<String>,
-    /// The lane a fresh launch decided, copied by every relaunch. A row keeps
-    /// the first lane an event brings it; one that does not decode reads as absent.
     #[serde(
         default,
         deserialize_with = "crate::ids::deserialize_lane_lenient",
         skip_serializing_if = "Option::is_none"
     )]
     pub lane: Option<crate::ids::Lane>,
-    /// Display ordinal within this kind for the current room incarnation.
-    /// The reducer derives it when the event omits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind_ordinal: Option<u32>,
 }
 
-/// One provider-neutral parent candidate for a hook whose own session id may
-/// belong to a subagent. The hook path supplies only already-observed durable
-/// identity and pane-local paths; the adapter decides whether its native
-/// transcript proves the child relation.
 #[derive(Clone, Copy, Debug)]
 pub struct SubagentCorrelationInput<'a> {
     pub child_agent_id: &'a AgentSessionId,
@@ -587,12 +446,9 @@ pub struct SubagentCorrelationInput<'a> {
     pub parent_agent_id: &'a AgentSessionId,
     pub parent_workspace: Option<&'a Path>,
     pub parent_transcript_path: Option<&'a Path>,
-    /// The login environment the hook frame ran under.
     pub login_env: &'a std::collections::BTreeMap<String, String>,
 }
 
-/// Display metadata recovered together with a provider-validated child
-/// relation. Durable parent identity remains the hook path's responsibility.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SubagentCorrelation {
     pub agent_name: Option<String>,
@@ -602,24 +458,14 @@ pub struct SubagentCorrelation {
     pub model: Option<String>,
 }
 
-/// One root turn whose durable provider transcript may name spawned children.
-/// The hook path supplies the already-observed parent identity and paths; the
-/// adapter validates its native transcript before returning any relation.
 #[derive(Clone, Copy, Debug)]
 pub struct SubagentSpawnInput<'a> {
     pub parent_agent_id: &'a AgentSessionId,
     pub parent_transcript_path: Option<&'a Path>,
     pub parent_workspace: Option<&'a Path>,
-    /// The login environment the hook frame ran under.
     pub login_env: &'a std::collections::BTreeMap<String, String>,
 }
 
-/// One child recovered from validated provider-owned evidence.
-///
-/// `finished` is `true` when the provider evidence proves the child has
-/// finished (a completed subagent tool result, a completed/interrupted child
-/// record), and `false` when the evidence records only a spawn
-/// acknowledgement for a child that may still be running.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpawnedSubagent {
     pub child_agent_id: AgentSessionId,
@@ -638,14 +484,10 @@ pub struct AgentUsageSummary {
     context_pct: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
-    /// The model's published total, read beside `context_window`.
-    /// A display label only, never a threshold denominator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_capacity: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     total_tokens: Option<u64>,
-    /// The child's whole-run total as reported by the provider, never a
-    /// per-call or window figure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_total_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -974,7 +816,6 @@ impl AgentUsageSummary {
     }
 }
 
-/// Non-blocking questions queued, answered, or cleared alongside a lifecycle signal.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskQueueEdit {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1002,45 +843,20 @@ pub struct AnsweredQuestion {
     pub answer: String,
 }
 
-/// One lifecycle observation: the agent-agnostic [`LifecycleSignal`] a native
-/// event carries plus the enrichment it reports. A definition's hook capability attaches it
-/// to the decoded hook so the Store can record an `agent.lifecycle` event
-/// without each adapter touching durable state. The status is *derived* from
-/// the signal through `AgentState::transition`, never decided by the adapter.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentLifecycleObservation {
-    /// Only `Some(true)` claims this conversation is on screen in its client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_screen: Option<bool>,
-    /// `Some(true)` reports current state through `Registered` or `TurnStarted`, not an edge.
-    /// A snapshot `TurnStarted` with a prompt reports one the agent took in mid-turn: it
-    /// confirms the matching sent messages without opening a turn. Prompts queued behind a
-    /// standalone compaction instead leave this unset so they arrive as a real `TurnStarted`
-    /// edge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_snapshot: Option<bool>,
-    /// Agent-supplied session/process identifier (e.g. Claude `session_id`,
-    /// Codex root `session_id`, or Codex subagent `agent_id`). The CLI uses
-    /// this as the `agent_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<AgentSessionId>,
-    /// RimZ-minted durable card name. Launchers pass this through
-    /// `RIMZ_AGENT_NAME`; hand-launched agents get a deterministic fallback
-    /// during reduction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
-    /// The RimZ launch the observing process ran under, from the hook's
-    /// captured `RIMZ_AGENT_ID`; root sessions only. Read with `launch.epoch`
-    /// as the event's stamp by the fold's fences alone: it never assigns a
-    /// row's launch identity. Older events and hand-launched agents leave it
-    /// unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<AgentSessionId>,
     #[serde(flatten)]
     pub launch: LaunchParams,
-    /// The agent-agnostic lifecycle intent this event carries. The reducer and
-    /// the ingestion path share the `AgentState::transition` decision;
-    /// the adapter no longer decides a final [`AgentStatus`](crate::agents::AgentStatus).
     pub signal: LifecycleSignal,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_outcome: Option<super::SubagentOutcome>,
@@ -1048,89 +864,46 @@ pub struct AgentLifecycleObservation {
     pub end_reason: Option<super::SessionEndReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_queue: Option<AskQueueEdit>,
-    /// Process identity observed by the hook runner. The sidebar uses this
-    /// best-effort liveness marker to suppress stale store overlays when the
-    /// process disappears.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_pid: Option<u32>,
-    /// Opaque provider account fingerprint observed at registration, using the
-    /// same digest as the account-usage probe. Never contains the credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_process_start: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_owner: Option<RuntimeOwner>,
-    /// Optional absolute worktree path observed from the agent payload or
-    /// filled by the CLI from the current RimZ workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_path: Option<String>,
-    /// Optional worktree branch label observed from the payload, surfaced in
-    /// the sidebar's worktree grouping.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_branch: Option<String>,
-    /// Display-only task definition. It never drives routing or decisions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
-    /// The user's latest prompt for this session, carried only by the
-    /// prompt-bearing event. The reducer persists it (unlike the activity-bound
-    /// `task`), so the sidebar can label an unnamed session by its prompt once
-    /// the turn ends, until a real session name exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<super::SanitizedPrompt>,
-    /// Adapter-reported durable card label, such as a native session title or
-    /// a subagent task description. The reducer carries the latest value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// The transcript path the agent names for this session, when the adapter
-    /// has one. Carry-forward enrichment; readers use it for traceability and
-    /// sidecar refresh hints, never as routing truth.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript_path: Option<String>,
-    /// Provider-reported session lineage from the Codex rollout head or Claude
-    /// `SessionStart` source, carried forward so the rollup projection can
-    /// collapse the superseded same-pane `/clear` conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<SessionOrigin>,
-    /// The predecessor root condensed into this session, set only from
-    /// provider evidence that compaction created a successor session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacted_from: Option<AgentSessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retired_context_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction_evidence: Option<RetiredReading>,
-    /// Token and context enrichment, flattened to preserve lifecycle event
-    /// compatibility.
     #[serde(default, flatten)]
     pub usage: AgentUsageSummary,
-    /// Normalized multiplexer pane id the agent process is running inside,
-    /// read from the per-pane env var the mux exports (`TMUX_PANE` or
-    /// `ZELLIJ_PANE_ID`). Lets the sidebar bind each agent row to its actual
-    /// pane when two agents of the same kind share one worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_id: Option<PaneId>,
-    /// Full pane identity observed from the live pane frame when the hook can
-    /// resolve it. This durable stamp lets runtime liveness key daemon-routed
-    /// sessions to the in-pane process rather than the shared daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_stamp: Option<PaneRef>,
-    /// The root session id this observation's agent is a *child* of, set on
-    /// every hook that carries a distinct child and parent identity. `None` for
-    /// root agents. Identity lifetime in the reducer, so a child row links to
-    /// its parent row by `(kind, parent_agent_id)` for the whole child's life.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_agent_id: Option<AgentSessionId>,
-    /// What this hook proves about the session's background shells. Absent
-    /// leaves the folded list unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_shells: Option<BackgroundShellReport>,
-    /// What this hook proves about the session's background scripts. Absent
-    /// leaves the folded list unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_scripts: Option<BackgroundScriptReport>,
-    /// The ask this hook opens was raised by a call inside a running script, which
-    /// waits on it: the fold marks each listed script held by the ask.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub script_ask: bool,
 }
@@ -1172,8 +945,6 @@ impl AgentLifecycleObservation {
         }
     }
 
-    /// Whether this observation reports current state rather than an edge:
-    /// the one reading of the raw `state_snapshot` bit.
     pub(crate) fn is_state_snapshot(&self) -> bool {
         self.state_snapshot == Some(true)
     }
@@ -1227,8 +998,6 @@ impl AgentLifecycleObservation {
             } => None,
             _ => return None,
         };
-        // A child's tool never answers its parent's ask on this path: Store
-        // derives that edge from the child observation itself.
         if self.parent_agent_id.is_some() {
             return None;
         }
@@ -1324,9 +1093,6 @@ impl AgentLifecycleObservation {
         Some(entry)
     }
 
-    /// Fill the worktree fields every adapter reads identically from the payload
-    /// (`worktree_path` falls back to `cwd`). Returns `self` for chaining off
-    /// [`new`](Self::new).
     pub(crate) fn with_worktree_from_payload(mut self, payload: &Value) -> Self {
         self.worktree_path = optional_payload_string(payload, &["worktree_path", "cwd"]);
         self.worktree_branch = optional_payload_string(payload, &["worktree_branch"]);
@@ -1363,13 +1129,6 @@ impl AgentLifecycleObservation {
         })
     }
 
-    /// Join a hook's session to its parent: a known provider-native child by its row, whatever the
-    /// signal and state snapshots included, else a new one by its parent's transcript among the
-    /// roots on its pane. A hook the adapter reports as a native subagent's opener
-    /// (`HookOutput::opens_native_subagent`) that no transcript joins yet takes the one live root
-    /// of its kind on its pane as parent when that root runs in the hook's workspace, and joins
-    /// nothing when that root is absent, not unique, or elsewhere; the parent's reverse pass later
-    /// fills its spawn metadata.
     pub(crate) fn correlate_subagent<'a, I, E>(
         &mut self,
         agent: &super::AgentDefinition,
@@ -1419,10 +1178,6 @@ impl AgentLifecycleObservation {
         let prior_state = prior_iter
             .clone()
             .find(|state| state.kind == agent.spec().kind && state.agent_id == child_id);
-        // Pane-backed launched children keep ordinary multi-turn lifecycle and run
-        // completion semantics. Their durable parent stamp is carried by the
-        // rollup; only provider-native children normalize root turn signals into
-        // subagent signals here.
         if prior_state.is_some_and(|state| state.launch_depth.is_some()) {
             return;
         }
@@ -1480,7 +1235,10 @@ impl AgentLifecycleObservation {
             match (live_roots.next(), live_roots.next()) {
                 (Some(root), None)
                     if opens_native_subagent
-                        && same_canonical_path(child_workspace, &parent_workspace(root)) =>
+                        && same_existing_canonical_path(
+                            child_workspace,
+                            &parent_workspace(root),
+                        ) =>
                 {
                     Some(root.agent_id.clone())
                 }
@@ -1559,9 +1317,7 @@ impl AgentLifecycleObservation {
 
 const MAX_SUBAGENT_PARENT_CANDIDATES: usize = 64;
 
-/// Whether `a` and `b` name one directory; a path that does not resolve matches nothing, as
-/// the transcript join refuses it.
-fn same_canonical_path(a: &Path, b: &Path) -> bool {
+fn same_existing_canonical_path(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
@@ -1580,12 +1336,6 @@ fn normalize_correlated_subagent_signal(observation: &mut AgentLifecycleObservat
     };
 }
 
-/// An authoritative context-window percentage stamped on the payload
-/// (`context_pct` / `context_window_pct`, clamped to `0..=100`), else the
-/// `fallback`. Pi's extension stamps its in-process gauge on every envelope and
-/// is the one adapter that reports a percentage directly; Claude and Codex omit
-/// it and let the snapshot fold derive the gauge from tokens over the resolved
-/// window, so the bar can never disagree with the window it is drawn against.
 pub(in crate::agents) fn payload_context_pct(payload: &Value, fallback: Option<u8>) -> Option<u8> {
     payload
         .get("context_pct")
@@ -1595,8 +1345,6 @@ pub(in crate::agents) fn payload_context_pct(payload: &Value, fallback: Option<u
         .or(fallback)
 }
 
-/// Resolve cumulative token usage: an explicit payload field wins
-/// (`total_tokens` / `token_count`), else the transcript-derived `fallback`.
 pub(in crate::agents) fn payload_total_tokens(
     payload: &Value,
     fallback: Option<u64>,
@@ -1620,8 +1368,6 @@ const NON_MODE_CONTEXT_OBSERVATION_KEYS: &[&str] = &[
     "context_pct",
 ];
 
-/// Whether a hook payload carries any canonical context observation field.
-/// Presence is evidence even when the provider explicitly reports JSON null.
 pub(in crate::agents) fn payload_has_context_observation(payload: &Value) -> bool {
     payload_has_non_mode_context_observation(payload) || payload.get("permission_mode").is_some()
 }
