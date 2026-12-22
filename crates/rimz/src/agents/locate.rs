@@ -1,8 +1,3 @@
-//! Agent binary and config-file location helpers.
-//!
-//! Launch, setup, install, and provider-header version probes share this
-//! machine-local discovery layer.
-
 use std::path::{Path, PathBuf};
 
 use super::definition::{AgentSpec, BinIdentity};
@@ -24,15 +19,6 @@ fn probe_descriptor_version_with_locator(
     version::probe_cli_version_with(binary, parse)
 }
 
-/// Resolve an agent's binary on this machine: `$PATH` first, then the
-/// definition's [`extra_bin_dirs`](AgentSpec::extra_bin_dirs) joined under
-/// `$HOME`. An installer that drops its binary in a private dir (OpenCode's
-/// `~/.opencode/bin`) and edits a shell rc the running environment never sourced
-/// leaves the agent off `$PATH` yet present; this finds it. A name another
-/// provider's installer also ships under the same filename is confirmed by the
-/// definition's [`bin_identity`](AgentSpec::bin_identity) before it is
-/// accepted, so a colliding alias never resolves as this agent. Returns the
-/// absolute path, or `None` when the binary is nowhere RimZ knows to look.
 pub fn locate_binary(definition: &AgentSpec) -> Option<PathBuf> {
     #[cfg(test)]
     if crate::proc::replay::is_active() {
@@ -58,9 +44,6 @@ pub fn locate_binary(definition: &AgentSpec) -> Option<PathBuf> {
     binary_in_install_dirs(definition, &home)
 }
 
-/// The first candidate whose `--version` proves it is this provider. `$PATH` can
-/// carry several providers' binaries under one ambiguous name, so every match
-/// is probed in order rather than trusting the first-on-`$PATH` hit.
 fn first_matching_identity(
     candidates: impl IntoIterator<Item = PathBuf>,
     identity: &BinIdentity,
@@ -70,10 +53,6 @@ fn first_matching_identity(
         .find(|candidate| binary_has_identity(candidate, identity))
 }
 
-/// Confirm a candidate is genuinely this provider by running its `--version` and
-/// applying the adapter's identity check. A spawn failure, timeout, nonzero
-/// exit, or unrecognized banner reads as "not this provider", so a colliding
-/// alias is skipped rather than impersonating the agent.
 fn binary_has_identity(candidate: &Path, identity: &BinIdentity) -> bool {
     version::probe_cli_version_with(candidate, |stdout, stderr| {
         (identity.verify)(stdout, stderr).then(String::new)
@@ -81,10 +60,6 @@ fn binary_has_identity(candidate: &Path, identity: &BinIdentity) -> bool {
     .is_some()
 }
 
-/// The `$PATH`-miss branch of [`locate_binary`], split out so it tests without
-/// touching process env: the first existing `<home>/<dir>/<kind>` file across
-/// the definition's [`extra_bin_dirs`](AgentSpec::extra_bin_dirs). A candidate
-/// matched by an ambiguous name is identity-checked, mirroring the `$PATH` path.
 fn binary_in_install_dirs(definition: &AgentSpec, home: &Path) -> Option<PathBuf> {
     definition.extra_bin_dirs.iter().find_map(|dir| {
         definition.bin_names.iter().find_map(|name| {
@@ -100,10 +75,6 @@ fn binary_in_install_dirs(definition: &AgentSpec, home: &Path) -> Option<PathBuf
     })
 }
 
-/// Resolve an agent's per-user config file path. An explicit `override_env`
-/// value wins (so tests and tooling can point at a tempdir); otherwise the path
-/// is `$HOME` joined with `rel`. Returns an `Install` error naming the agent
-/// when `$HOME` is unset.
 pub(super) fn agent_config_path(
     agent: &'static str,
     override_env: &str,
@@ -114,8 +85,6 @@ pub(super) fn agent_config_path(
     })
 }
 
-/// [`agent_config_path`] resolved from a launch env map rather than the process env,
-/// for a file the launched provider reads.
 pub(super) fn agent_config_path_in(
     agent: &'static str,
     override_env: &str,
@@ -144,9 +113,6 @@ fn config_path_from(
     Ok(home.join(rel))
 }
 
-/// Read an agent config file's current contents for install preview and
-/// uninstall. A missing file reads as `None`; any other IO error propagates
-/// with agent + path context so the user sees which adapter failed and where.
 pub(super) fn read_optional_file(agent: &'static str, path: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
@@ -168,15 +134,12 @@ mod tests {
     fn binary_resolves_from_a_known_install_dir_off_path() {
         let home = tempfile::tempdir().unwrap();
         let opencode = spec_by_kind("opencode").unwrap();
-        // Off PATH and not yet installed: nowhere under HOME to find it.
         assert_eq!(binary_in_install_dirs(opencode, home.path()), None);
-        // OpenCode's installer drops the binary here without editing PATH.
         let bin_dir = home.path().join(".opencode/bin");
         std::fs::create_dir_all(&bin_dir).unwrap();
         let bin = bin_dir.join("opencode");
         std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
         assert_eq!(binary_in_install_dirs(opencode, home.path()), Some(bin));
-        // An agent declaring no install dirs is never found this way.
         let claude = spec_by_kind("claude").unwrap();
         assert_eq!(binary_in_install_dirs(claude, home.path()), None);
     }

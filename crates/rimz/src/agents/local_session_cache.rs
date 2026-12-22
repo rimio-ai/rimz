@@ -1,5 +1,3 @@
-//! Shared filesystem epochs and dependency caches for provider-local discovery.
-
 use std::collections::HashMap;
 use std::fs;
 use std::hash::Hash;
@@ -155,7 +153,6 @@ impl<K, C> Default for IncrementalCatalog<K, C> {
 }
 
 impl<K: Eq, C> IncrementalCatalog<K, C> {
-    /// Whether this call enumerated, stable or not.
     pub(super) fn refresh(
         &mut self,
         key: K,
