@@ -1,7 +1,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::agents::{self, Contest, RimzClaim, ToolSet};
+use crate::agents::{self, RimzClaim, ToolSet};
 use crate::config::McpName;
 use crate::mcp::catalog::Capability;
 
@@ -329,20 +329,14 @@ pub(super) fn settle(contested: &Contested<'_>) -> Result<Vec<NativeWin>, String
         let Some(entry) = contested.native(capability) else {
             continue;
         };
-        let rimz = contested.rimz(capability);
-        let native = agents::native_tool(capability);
-        match agents::contest(native, rimz.as_ref().map(|(claim, _)| *claim)) {
-            Some(Contest::Refused) => {
-                let Some((_, Some(listed))) = &rimz else {
-                    continue;
-                };
-                return Err(refusal(contested, &entry, listed));
+        match contested.rimz(capability) {
+            Some((RimzClaim::Named, Some(listed))) => {
+                return Err(refusal(contested, &entry, &listed));
             }
-            Some(Contest::NativeWins) if contested.namespace != "subagents" => {
-                let source = rimz.as_ref().and_then(|(_, entry)| entry.as_ref());
+            Some((RimzClaim::Blanket, source)) if contested.namespace != "subagents" => {
                 wins.push(NativeWin {
                     capability,
-                    message: warning(contested, capability, &entry, source),
+                    message: warning(contested, capability, &entry, source.as_ref()),
                     path: contested.own.to_path_buf(),
                 });
             }

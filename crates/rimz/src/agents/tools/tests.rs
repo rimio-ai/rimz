@@ -594,10 +594,9 @@ fn every_kind_that_renders_the_native_question_tool_has_question_coverage() {
 
 /// A tools list names a capability's native tool where the kind renders it: `Agent` maps to
 /// `rimz-subagents` on kinds that render it (not Pi, which has no `Agent`, nor kinds that apply
-/// no tools list), and `rimz-ask` has no paired native tool. A named tool outranks a blanket
-/// grant, and two named entries refuse.
+/// no tools list), and `rimz-ask` has no paired native tool.
 #[test]
-fn a_named_native_tool_outranks_a_blanket_grant() {
+fn native_claim_reports_only_a_listed_subagent_tool() {
     use crate::mcp::catalog::Capability;
     let bases =
         |names: &[&str]| -> Vec<String> { names.iter().map(|name| (*name).to_owned()).collect() };
@@ -620,20 +619,5 @@ fn a_named_native_tool_outranks_a_blanket_grant() {
     assert_eq!(
         native_claim("claude", &bases(&["Bash"]), Capability::Subagents),
         None
-    );
-    let named = Some("Agent");
-    assert_eq!(
-        [
-            contest(named, Some(RimzClaim::Blanket)),
-            contest(named, Some(RimzClaim::Named)),
-            contest(named, None),
-            contest(None, Some(RimzClaim::Blanket)),
-        ],
-        [
-            Some(Contest::NativeWins),
-            Some(Contest::Refused),
-            None,
-            None
-        ]
     );
 }
