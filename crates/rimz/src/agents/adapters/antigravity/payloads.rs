@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::agents::payload::non_empty_trimmed;
+use crate::agents::payload::{non_empty_trimmed, value_is_error};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -262,17 +262,6 @@ fn go_duration_secs(text: &str) -> Option<u64> {
         whole.checked_add(1)
     } else {
         Some(whole)
-    }
-}
-
-fn value_is_error(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::String(value)) => !value.trim().is_empty(),
-        Some(Value::Bool(false)) => false,
-        Some(Value::Array(values)) => !values.is_empty(),
-        Some(Value::Object(values)) => !values.is_empty(),
-        Some(_) => true,
     }
 }
 
