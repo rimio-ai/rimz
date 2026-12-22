@@ -75,9 +75,7 @@ fn account_verdict_uses_the_empty_root_and_its_git_ancestry() {
         ),
     )
     .unwrap();
-    assert!(
-        matches!(verdict_at(&root, &codex, &env), Verdict::Fallback(FolderTrust::Restricted { key }) if key == root)
-    );
+    assert!(matches!(verdict_at(&root, &codex, &env), Verdict::Restricted { key } if key == root));
     assert!(
         std::process::Command::new("git")
             .args(["init", "-q"])
@@ -87,17 +85,17 @@ fn account_verdict_uses_the_empty_root_and_its_git_ancestry() {
             .success()
     );
     assert!(
-        matches!(verdict_at(&root, &claude, &env), Verdict::Fallback(FolderTrust::Undecided(gap)) if gap.grant.is_err() && gap.key == temp.path())
+        matches!(verdict_at(&root, &claude, &env), Verdict::Fallback(gap) if gap.grant.is_err() && gap.key == temp.path())
     );
     assert!(matches!(
         verdict_at(&root, &grok, &env),
-        Verdict::Fallback(FolderTrust::Undecided(gap))
+        Verdict::Fallback(gap)
             if gap.grant.is_ok() && gap.key == temp.path()
     ));
     fs::remove_file(temp.path().join("codex.toml")).unwrap();
     assert!(matches!(
         verdict_at(&root, &codex, &env),
-        Verdict::Fallback(FolderTrust::Undecided(gap))
+        Verdict::Fallback(gap)
             if gap.grant.is_ok() && gap.key == temp.path()
     ));
     assert_eq!(paths.empty_dir_root(), root);
@@ -138,7 +136,7 @@ fn grok_empty_dir_inside_linked_worktree_falls_back_to_main_checkout_key() {
     let main_canon = main.canonicalize().unwrap();
     assert!(matches!(
         verdict_at(&root, &AgentKind::new_unchecked("grok"), &env),
-        Verdict::Fallback(FolderTrust::Undecided(gap))
+        Verdict::Fallback(gap)
             if gap.grant.is_ok() && gap.key == main_canon
     ));
 }
@@ -278,11 +276,11 @@ fn root_under_symlinked_home_keeps_one_trust_key_before_and_after_creation() {
             home.join("claude.json").display().to_string(),
         ),
     ]);
-    let trust = trust_at(&root, &AgentKind::new_unchecked("claude"), &env);
+    let trust = probe_at(&root, &AgentKind::new_unchecked("claude"), &env);
     assert!(
         matches!(
             &trust,
-            Some(FolderTrust::Undecided(gap)) if gap.key == home.join("missing/empty")
+            Some((FolderTrust::Undecided(gap), _)) if gap.key == home.join("missing/empty")
         ),
         "missing roots must use the key that later reads resolve: {trust:?}"
     );
@@ -506,7 +504,7 @@ fn verdict_reports_restricted_and_non_grantable_fallbacks() {
         &fixture.env,
     );
     assert!(
-        matches!(&restricted, Verdict::Fallback(FolderTrust::Restricted { key }) if key == &fixture.root),
+        matches!(&restricted, Verdict::Restricted { key } if key == &fixture.root),
         "expected restricted fallback, got: {restricted:?}"
     );
 
@@ -517,7 +515,7 @@ fn verdict_reports_restricted_and_non_grantable_fallbacks() {
         &fixture.env,
     );
     assert!(
-        matches!(&non_grantable, Verdict::Fallback(FolderTrust::Undecided(gap)) if gap.grant.is_err() && gap.key == fixture.root),
+        matches!(&non_grantable, Verdict::Fallback(gap) if gap.grant.is_err() && gap.key == fixture.root),
         "expected non-grantable fallback, got: {non_grantable:?}"
     );
 }

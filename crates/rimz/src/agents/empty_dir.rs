@@ -32,7 +32,10 @@ const CHILD_PROBE: &str = ".rimz-empty-dir-probe";
 pub enum Verdict {
     Applies,
     Grant(super::FolderTrustGap),
-    Fallback(FolderTrust),
+    Restricted {
+        key: PathBuf,
+    },
+    Fallback(super::FolderTrustGap),
     /// The provider keys non-Git folder trust on each exact directory, so
     /// granting the empty root cannot cover per-agent folders.
     ExactKey(super::FolderTrustGap),
@@ -152,13 +155,14 @@ pub fn verdict(kind: &AgentKind, login_env: &BTreeMap<String, String>) -> Verdic
 fn verdict_at(root: &Path, kind: &AgentKind, login_env: &BTreeMap<String, String>) -> Verdict {
     match probe_at(root, kind, login_env) {
         None | Some((FolderTrust::Decided, _)) => Verdict::Applies,
+        Some((FolderTrust::Restricted { key }, _)) => Verdict::Restricted { key },
         Some((FolderTrust::Undecided(gap), true)) => Verdict::ExactKey(gap),
         Some((FolderTrust::Undecided(gap), false))
             if gap.grant.is_ok() && gap.key == resolved_root(root) =>
         {
             Verdict::Grant(gap)
         }
-        Some((trust, _)) => Verdict::Fallback(trust),
+        Some((FolderTrust::Undecided(gap), false)) => Verdict::Fallback(gap),
     }
 }
 
@@ -172,14 +176,14 @@ fn settle_trust(
     let mut attempts = 0;
     loop {
         let gap = match verdict_at(root, kind, env) {
-            Verdict::Applies | Verdict::Fallback(FolderTrust::Decided) => return Ok(None),
-            Verdict::Fallback(FolderTrust::Restricted { .. }) => {
+            Verdict::Applies => return Ok(None),
+            Verdict::Restricted { .. } => {
                 return Err("saved the empty folder as untrusted (see rimz doctor)".into());
             }
             Verdict::ExactKey(_) => {
                 return Err(format!("{EXACT_KEY_REASON} (see rimz doctor)"));
             }
-            Verdict::Fallback(FolderTrust::Undecided(gap)) => {
+            Verdict::Fallback(gap) => {
                 let cause = match gap.grant {
                     Ok(_) => format!(
                         "needs a grant that would also trust `{}`",
@@ -270,15 +274,6 @@ fn probe_at(
         }
         trust => Some((trust, false)),
     }
-}
-
-#[cfg(test)]
-fn trust_at(
-    root: &Path,
-    kind: &AgentKind,
-    login_env: &BTreeMap<String, String>,
-) -> Option<FolderTrust> {
-    probe_at(root, kind, login_env).map(|(trust, _)| trust)
 }
 
 fn resolved_root(root: &Path) -> PathBuf {
