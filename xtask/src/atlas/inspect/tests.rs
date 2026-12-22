@@ -871,7 +871,11 @@ fn inspect_item_rejects_outside_module_and_unresolved_reexports() {
 #[test]
 fn inspect_run_validates_syntax_errors_before_scip() {
     let root = crate_with_files(&[
-        ("src/lib.rs", "mod store;\nmod other;\n"),
+        (
+            "src/lib.rs",
+            "mod store;\nmod other;\n#[cfg(test)]\nmod fixture;\n",
+        ),
+        ("src/fixture.rs", "pub fn seed() {}\n"),
         ("src/other.rs", "pub fn foo() {}\n"),
         (
             "src/store.rs",
@@ -888,6 +892,10 @@ fn inspect_run_validates_syntax_errors_before_scip() {
         (
             &["--module", "nope"][..],
             "atlas inspect --module `nope` does not match a Rust module",
+        ),
+        (
+            &["--module", "src/fixture.rs"][..],
+            "atlas inspect --module `src/fixture.rs` matches no measured production module; code under `#[cfg(test)]` counts as tests",
         ),
         (
             &["--item", "nope::Owner::pub_method"][..],
