@@ -16,6 +16,6 @@ fn path(state: &StatePaths) -> PathBuf {
     state.audit_path(BINDING_LOG_NAME)
 }
 
-pub fn append(state: &StatePaths, record: &impl serde::Serialize) {
+pub(crate) fn append(state: &StatePaths, record: &impl serde::Serialize) {
     crate::disk::rotating::append(&path(state), BINDING_LOG_MAX_BYTES, record);
 }

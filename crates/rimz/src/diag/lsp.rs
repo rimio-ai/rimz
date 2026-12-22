@@ -12,7 +12,7 @@ pub struct Record {
     pub details: serde_json::Value,
 }
 
-pub fn append(record: &Record) {
+pub(crate) fn append(record: &Record) {
     crate::disk::rotating::append(
         &crate::disk::paths::logs_dir().join("lsp.log.jsonl"),
         4 * 1024 * 1024,

@@ -17,7 +17,7 @@ pub(super) const LOG_NAME: &str = "notify.log.jsonl";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum NotifyTraceEvent {
+pub(crate) enum NotifyTraceEvent {
     /// The producer flushed a notification for delivery (desktop/command/bell
     /// broadcast). The triggering status edge rides each agent.
     NotificationEmitted {
@@ -85,7 +85,7 @@ pub enum NotifyTraceEvent {
 /// An agent named by an emitted notification, with the reached status where the
 /// notification is per-agent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TraceAgent {
+pub(crate) struct TraceAgent {
     pub kind: AgentKind,
     pub agent_id: AgentSessionId,
     pub label: String,
