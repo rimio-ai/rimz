@@ -52,8 +52,27 @@ pub struct AgentFile {
     /// Each mark of the launch's `mcps` list the file cannot apply.
     pub unapplied: Vec<super::capabilities::UnappliedMark>,
     /// Optional transform applied to surviving `rimz-*.md` regular files beside `path` during
-    /// [`publish_agent_file`].
+    /// [`Self::publish`].
     pub(super) migrate_sibling: Option<SiblingMigrator>,
+}
+
+impl AgentFile {
+    pub fn publish(&self) -> crate::disk::atomic::Result<()> {
+        // A planned agent file always has a parent: it is joined under the provider's dir.
+        let dir = self.path.parent().expect("agent file has a parent dir");
+        std::fs::create_dir_all(dir).map_err(|source| crate::disk::atomic::AtomicErr::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        super::provider_file::write_bytes(&self.path, &self.bytes)?;
+        prune(
+            dir,
+            Some(&self.path),
+            self.migrate_sibling,
+            SystemTime::now(),
+        );
+        Ok(())
+    }
 }
 
 /// Directory-only upkeep (prune stale `rimz-*.md` files and migrate surviving siblings) for a
@@ -76,26 +95,6 @@ impl AgentFileMaintenance {
 pub struct AgentFileRefusal {
     pub reason: String,
     pub fix: String,
-}
-
-/// Write the file (a fresh mtime even when its bytes are unchanged), remove `rimz-*.md`
-/// regular files beside it older than seven days, and apply `file.migrate_sibling` to each
-/// surviving `rimz-*.md` regular sibling.
-pub fn publish_agent_file(file: &AgentFile) -> crate::disk::atomic::Result<()> {
-    // A planned agent file always has a parent: it is joined under the provider's dir.
-    let dir = file.path.parent().expect("agent file has a parent dir");
-    std::fs::create_dir_all(dir).map_err(|source| crate::disk::atomic::AtomicErr::Io {
-        path: dir.to_path_buf(),
-        source,
-    })?;
-    super::provider_file::write_bytes(&file.path, &file.bytes)?;
-    prune(
-        dir,
-        Some(&file.path),
-        file.migrate_sibling,
-        SystemTime::now(),
-    );
-    Ok(())
 }
 
 fn prune(
@@ -218,13 +217,13 @@ mod tests {
             unapplied: Vec::new(),
             migrate_sibling: None,
         };
-        publish_agent_file(&file).unwrap();
+        file.publish().unwrap();
         let written = real.join("agents/rimz-new-111111111111.md");
         assert_eq!(std::fs::read(&written).unwrap(), file.bytes);
         assert!(!old.exists());
         assert!(young.exists() && foreign.exists() && old_dir.is_dir());
         aged(&written, Duration::from_secs(60));
-        publish_agent_file(&file).unwrap();
+        file.publish().unwrap();
         assert_eq!(std::fs::read(&written).unwrap(), file.bytes);
         let mtime = std::fs::metadata(&written).unwrap().modified().unwrap();
         assert!(SystemTime::now().duration_since(mtime).unwrap() < Duration::from_secs(30));
@@ -240,7 +239,7 @@ mod tests {
             unapplied: Vec::new(),
             migrate_sibling: None,
         };
-        publish_agent_file(&file).unwrap();
+        file.publish().unwrap();
         assert_eq!(std::fs::read(&file.path).unwrap(), b"x");
     }
 
@@ -328,7 +327,7 @@ mod tests {
             migrate_sibling: Some(TEST_MIGRATOR),
         };
         REWRITE_CALLS.store(0, Ordering::Relaxed);
-        publish_agent_file(&file).unwrap();
+        file.publish().unwrap();
 
         assert_eq!(
             std::fs::read_to_string(&young).unwrap(),
