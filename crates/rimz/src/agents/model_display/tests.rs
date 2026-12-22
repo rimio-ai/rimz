@@ -885,6 +885,30 @@ fn display_with_window_hides_home_series_for_kind_and_appends_window() {
 }
 
 #[test]
+fn match_key_keeps_a_leading_line_name_and_tells_vendors_apart() {
+    let key = |raw| ParsedModel::parse(raw).match_key().unwrap();
+    for (left, right, expected) in [
+        ("Opus 4.8 Fast", "claude-opus-4-8-fast", true),
+        ("Opus 4.8", "claude-opus-4-8", true),
+        ("Pro 5", "gpt-5-pro", true),
+        ("Opus 4.8 Fast", "Sonnet 4.8 Fast", false),
+        ("gpt-5-pro", "gemini-5-pro", false),
+    ] {
+        for (one, other) in [(left, right), (right, left)] {
+            let (one_key, other_key) = (key(one), key(other));
+            assert_eq!(one_key.covers(&other_key), expected, "{one} / {other}");
+            assert_eq!(
+                one_key.clears_refusal(&other_key),
+                expected,
+                "{one} / {other}"
+            );
+        }
+    }
+    assert!(key("Opus 4.8 Fast").matches_scope(&key("opus")));
+    assert!(!key("gemini-5-pro").matches_scope(&key("gpt-5-pro")));
+}
+
+#[test]
 fn match_key_covers_is_symmetric_and_bare_alias_never_clears_versioned_refusal() {
     let opus_4_8 = ParsedModel::parse("claude-opus-4-8").match_key().unwrap();
     let opus_4_8_label = ParsedModel::parse("Opus 4.8").match_key().unwrap();

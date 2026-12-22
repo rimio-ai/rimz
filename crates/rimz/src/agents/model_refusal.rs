@@ -64,7 +64,7 @@ impl ModelRefusals {
                         && parsed_key.as_ref().is_some_and(|key| {
                             super::model_display::ParsedModel::parse(recorded)
                                 .match_key()
-                                .is_some_and(|recorded| recorded == *key)
+                                .is_some_and(|recorded| recorded.same_model(key))
                         })
                 })
             });
@@ -103,7 +103,7 @@ impl ModelRefusals {
                 models.keys().find_map(|recorded| {
                     super::model_display::ParsedModel::parse(recorded)
                         .match_key()
-                        .filter(|recorded_key| recorded_key == key)
+                        .filter(|recorded_key| recorded_key.same_model(key))
                         .map(|_| recorded.clone())
                 })
             })
