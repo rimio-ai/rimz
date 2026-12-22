@@ -1,5 +1,3 @@
-//! Shared normalization for compatible native questionnaire payloads.
-
 use std::path::Path;
 
 use serde::Deserialize;
@@ -154,18 +152,12 @@ pub(super) fn plan_question(plan: &str, options: Vec<AskOption>) -> Option<Vec<A
     }])
 }
 
-/// How a permission summary prints the input field it picked.
 #[derive(Clone, Copy)]
 enum TargetKind {
-    /// Free text, with every whitespace run folded to one space.
     Text,
-    /// A path, shown relative to the payload's `cwd` when it lies inside it.
     Path,
 }
 
-/// Input fields that name what a tool call acts on, in the order a summary
-/// tries them: a search tool's `path` only scopes its `pattern`, so it is
-/// last. The names cover the Claude, Qwen, and Qoder tool inputs.
 const PERMISSION_TARGETS: [(&str, TargetKind); 8] = [
     ("command", TargetKind::Text),
     ("file_path", TargetKind::Path),
@@ -177,7 +169,6 @@ const PERMISSION_TARGETS: [(&str, TargetKind); 8] = [
     ("path", TargetKind::Path),
 ];
 
-/// Longest permission summary after the tool name, in characters.
 const PERMISSION_SUMMARY_CHARS: usize = 160;
 
 fn extract_tool_target(input: &Value, cwd: Option<&Path>) -> Option<String> {
@@ -239,9 +230,6 @@ impl crate::agent_activity::ToolUse {
     }
 }
 
-/// The one-line detail of a permission ask: the tool name, then the target
-/// the call acts on, or the input's compact JSON when no field in
-/// [`PERMISSION_TARGETS`] holds a nonblank string.
 pub(super) fn permission_detail(payload: &Value) -> Option<String> {
     let tool = payload
         .get("tool_name")
@@ -578,7 +566,6 @@ mod tests {
                 "Bash: .rimz/team/notes.md",
             ),
             (
-                // `content` sorts before `file_path` in the JSON: the path still leads.
                 json!({"content": "# Review\n\nverdict", "file_path": "/work/tree/review.md"}),
                 "Bash: review.md",
             ),
@@ -600,7 +587,6 @@ mod tests {
                 "Bash: https://docs.rs/serde",
             ),
             (json!({"query": "  rust\tserde "}), "Bash: rust serde"),
-            // A blank or non-string target field moves on to the next field.
             (
                 json!({"command": "  ", "file_path": "/work/tree/a.rs"}),
                 "Bash: a.rs",
@@ -609,7 +595,6 @@ mod tests {
                 json!({"command": ["ls"], "url": "https://x.test"}),
                 "Bash: https://x.test",
             ),
-            // No readable target: the input's compact JSON.
             (json!({"command": 7}), r#"Bash: {"command":7}"#),
             (
                 json!({"prompt": "review it"}),

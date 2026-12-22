@@ -1,17 +1,9 @@
-//! Shared native-payload helpers for agent adapters.
-//!
-//! Adapters own provider-specific shapes; these helpers cover the small common
-//! predicates and string cleanup rules used across those mappings.
-
 use std::borrow::Cow;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// A prompt that has been through `sanitize_user_prompt`. The one constructor
-/// is what an adapter must go through before prompt text can reach the
-/// transcript, so no adapter can hand over raw provider bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SanitizedPrompt(String);
@@ -37,10 +29,6 @@ pub(super) fn optional_payload_string(payload: &Value, keys: &[&str]) -> Option<
         .map(ToOwned::to_owned)
 }
 
-/// The `PostToolUse` payload to queue in place of `payload`: the same fields
-/// with `tool_response` cut to what `keep` leaves of it. `None` keeps the
-/// received payload, for another event, a payload with no tool name or no
-/// response (absent or null), and a response the rule leaves as it is.
 pub(super) fn queued_post_tool_use(
     event_name: &str,
     payload: &Value,
@@ -64,9 +52,6 @@ pub(super) fn queued_post_tool_use(
     Some(Value::Object(queued))
 }
 
-/// Cut a decoded `PostToolUse` response to what `keep` leaves of it, so its
-/// readers see the value [`queued_post_tool_use`] queues whether the payload
-/// arrived whole or already cut.
 pub(super) fn keep_read_tool_response(
     tool_name: Option<&str>,
     response: &mut Option<Value>,
@@ -79,7 +64,6 @@ pub(super) fn keep_read_tool_response(
     }
 }
 
-/// Decode a typed payload by borrow, defaulting every field when it does not fit the type.
 pub(super) fn decode_or_default<T: DeserializeOwned + Default>(payload: &Value) -> T {
     T::deserialize(payload).unwrap_or_default()
 }
@@ -89,12 +73,6 @@ pub(crate) fn non_empty_trimmed(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-/// Whether a `Stop`-style turn-end payload carries an explicit error signal. A
-/// `Stop` only fires after a turn ran, so a clean end is a success and an error
-/// signal demotes it to a failure — but that status decision now lives in the
-/// lifecycle [`step`](super::lifecycle::step) table, so this helper reports only
-/// the raw `errored` bit the adapter folds into
-/// [`LifecycleSignal::TurnEnded`](super::LifecycleSignal::TurnEnded).
 pub(super) fn stop_payload_errored(payload: &Value) -> bool {
     payload
         .get("is_error")
@@ -111,15 +89,6 @@ pub(super) fn stop_payload_errored(payload: &Value) -> bool {
         )
 }
 
-/// Tags an agent harness injects as synthetic "user" turns — a completed
-/// background task, a system reminder, a slash-command echo, or an expanded
-/// skill block. Their text is not user-authored, so it must never become an
-/// agent's description line (the `<task-notification>…` or `<skill name=…`
-/// leak). RimZ's own registered blocks are peeled before this scan and are
-/// listed here only as the backstop for one that could not be peeled; any
-/// prefix still present rejects the whole string. The renderer
-/// backstop in `sidebar_pane::render::sections::agent_card::description` shares
-/// this list so producer and presentation guards cannot drift.
 pub(super) const CONTROL_TAG_PREFIXES: &[&str] = &[
     "<task-notification>",
     "<system-reminder>",
@@ -131,9 +100,6 @@ pub(super) const CONTROL_TAG_PREFIXES: &[&str] = &[
     "<skill name=",
 ];
 
-/// The blocks RimZ composes around a prompt it sends. One registry writes them
-/// and peels them, so a new wrapper is a variant here and its tag is spelled
-/// nowhere else; `ensure_rimz_block_registry` holds that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RimzBlock {
     SystemReminder,
@@ -156,10 +122,6 @@ pub(crate) fn wrap_rimz_block(block: RimzBlock, body: &str) -> String {
     format!("<{tag}>\n{body}\n</{tag}>")
 }
 
-/// Remove every balanced registered block, joining what survives with a
-/// paragraph break. Malformed nesting returns the original text, trimmed and
-/// otherwise untouched, so a prompt that merely quotes a tag is never
-/// rewritten and every path out of here is trimmed.
 pub fn peel_rimz_blocks(text: &str) -> String {
     let tags = RimzBlock::ALL.map(|block| {
         let tag = block.tag();
@@ -220,9 +182,6 @@ pub(crate) fn is_task_notification_turn(payload: &Value) -> bool {
         .is_some_and(|prompt| prompt.trim_start().starts_with(TASK_NOTIFICATION_OPEN))
 }
 
-/// The ids of background tasks a `<task-notification>` prompt reports as no
-/// longer running. One prompt may carry several notification blocks; a block
-/// without a task id or status is skipped. Empty for any other prompt.
 pub(in crate::agents) fn finished_task_notification_ids(prompt: &str) -> Vec<String> {
     let mut ids = Vec::new();
     let mut rest = prompt.trim_start();
@@ -240,26 +199,15 @@ pub(in crate::agents) fn finished_task_notification_ids(prompt: &str) -> Vec<Str
     ids
 }
 
-/// The trimmed, non-empty text of the first `<tag>…</tag>` in `body`.
 fn tag_text<'a>(body: &'a str, tag: &str) -> Option<&'a str> {
     let (_, after_open) = body.split_once(&format!("<{tag}>"))?;
     let (text, _) = after_open.split_once(&format!("</{tag}>"))?;
     Some(text.trim()).filter(|text| !text.is_empty())
 }
 
-/// The envelope an agent harness wraps a real user turn in. Unlike
-/// [`CONTROL_TAG_PREFIXES`], this tag carries *user-authored* text, so the
-/// envelope is peeled and the payload kept rather than rejected.
 const USER_QUERY_OPEN: &str = "<user_query>";
 const USER_QUERY_CLOSE: &str = "</user_query>";
 
-/// Peel a `<user_query>…</user_query>` envelope off a prompt.
-///
-/// Only a string that *opens* with the tag is an envelope; that keeps a prompt
-/// which merely quotes the tag (asking about it, pasting it as an example)
-/// intact instead of silently rewriting it to its inner span. Trailing text
-/// after the close tag is harness noise appended to the turn, so the inner span
-/// alone is the user's text.
 fn unwrap_user_query(trimmed: &str) -> &str {
     let Some(rest) = trimmed.strip_prefix(USER_QUERY_OPEN) else {
         return trimmed;
@@ -270,28 +218,10 @@ fn unwrap_user_query(trimmed: &str) -> &str {
     inner.trim()
 }
 
-/// The markup an agent harness wraps a *bracketed paste* in, each tag alone on
-/// its line and the close tag repeating the `id` attribute (not XML):
-///
-/// ```text
-/// <pasted_content id="ce95">
-/// …pasted text…
-/// </pasted_content id="ce95">
-/// ```
-///
-/// Observed in Claude Code 2.1.278. RimZ delivers every queued prompt by
-/// bracketed paste, so a delivery arrives wrapped and the tags would otherwise
-/// reach the transcript, the delivery-confirmation reason, the user-input spend
-/// ledger, the turn-start reset, and the card task as the user's own text. Like
-/// [`USER_QUERY_OPEN`] the envelope carries user-authored text, so it is peeled
-/// and the payload kept.
 const PASTE_OPEN_PREFIX: &str = "<pasted_content id=\"";
 const PASTE_CLOSE_PREFIX: &str = "</pasted_content id=\"";
 const PASTE_TAG_SUFFIX: &str = "\">";
 
-/// The id of a paste tag, when `line` is exactly that tag. Surrounding
-/// horizontal whitespace and a trailing `\r` are ignored; a tag sharing its
-/// line with other text is not a tag.
 fn paste_tag_id<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
     let id = line
         .trim()
@@ -300,15 +230,6 @@ fn paste_tag_id<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
     (!id.is_empty() && !id.contains('"')).then_some(id)
 }
 
-/// Drop the tag lines of every balanced paste envelope, keeping their content
-/// verbatim.
-///
-/// An opener pairs with the nearest following closer of the same id — ids
-/// repeat across the pastes of one session, so sequential envelopes share one.
-/// An opener with no matching closer, a closer with no opener, and a tag
-/// sharing its line with other text all stay as text, which keeps a prompt that
-/// merely quotes the markup intact. Only the tag lines and their own line
-/// breaks go: every other byte, including interior `\r\n`, survives.
 fn unwrap_paste_envelopes(text: &str) -> Cow<'_, str> {
     let lines = text.split_inclusive('\n').collect::<Vec<_>>();
     let mut dropped = vec![false; lines.len()];
@@ -338,13 +259,6 @@ fn unwrap_paste_envelopes(text: &str) -> Cow<'_, str> {
     )
 }
 
-/// Sanitize a raw prompt/task string before it can label a sidebar row or open
-/// a transcript turn. Peels a `<user_query>` envelope, every balanced
-/// `<pasted_content id=…>` envelope, and every balanced RimZ block, keeping the
-/// text a person or an agent actually authored. Returns `None` for an empty
-/// result or for text still carrying a harness control tag — a synthetic,
-/// non-user-authored turn, or a RimZ block too malformed to peel — so a raw
-/// `<task-notification>…` or `<skill name=…>` can never reach the description.
 pub(crate) fn sanitize_user_prompt(raw: Option<&str>) -> Option<String> {
     let trimmed = raw.map(str::trim).filter(|value| !value.is_empty())?;
     let unwrapped = unwrap_paste_envelopes(unwrap_user_query(trimmed));
@@ -369,7 +283,6 @@ mod tests {
             "{brief}\n\n{}",
             crate::harness::launch_reminders::subagent_reminder()
         );
-        // The launch-brief consumer's unpeeled comparison misses this fallback.
         assert_ne!(brief.trim(), submitted);
         assert_eq!(
             sanitize_user_prompt(Some(&submitted)),
@@ -393,10 +306,6 @@ mod tests {
                 None
             );
             assert!(CONTROL_TAG_PREFIXES.contains(&format!("<{}>", block.tag()).as_str()));
-            // Both malformed exits hand the text back trimmed: an unbalanced
-            // open, and a close with no open. Untrimmed, the residue an
-            // envelope peel leaves behind would reach the transcript with the
-            // whitespace `sanitize_user_prompt` used to strip at the end.
             for malformed in [
                 format!("  brief <{}>body", block.tag()),
                 format!("brief </{}>\n", block.tag()),
@@ -410,6 +319,9 @@ mod tests {
             peel_rimz_blocks(&format!("before\n\n{failure}\n\n{reminder}\n\nafter")),
             "before\n\nafter"
         );
+        let [outer, inner] = RimzBlock::ALL.map(RimzBlock::tag);
+        let crossed = format!("<{outer}><{inner}>body</{outer}></{inner}>");
+        assert_eq!(peel_rimz_blocks(&crossed), crossed);
         assert_eq!(peel_rimz_blocks("plain\n  text"), "plain\n  text");
     }
 
@@ -507,21 +419,18 @@ mod tests {
             )),
             Some("add a dark mode toggle".to_owned()),
         );
-        // Trailing harness noise after the envelope is dropped with it.
         assert_eq!(
             sanitize_user_prompt(Some(
                 "<user_query>ship it</user_query>\n<system-reminder>noise</system-reminder>",
             )),
             Some("ship it".to_owned()),
         );
-        // A control tag *inside* the envelope still rejects the whole string.
         assert_eq!(
             sanitize_user_prompt(Some(
                 "<user_query><task-notification>done</task-notification></user_query>",
             )),
             None,
         );
-        // An empty envelope carries no description.
         assert_eq!(
             sanitize_user_prompt(Some("<user_query>  </user_query>")),
             None
@@ -530,43 +439,36 @@ mod tests {
 
     #[test]
     fn sanitize_user_prompt_unwraps_paste_envelopes() {
-        // A queued delivery: RimZ pastes it, so the whole message arrives
-        // wrapped and the header must survive to be parsed downstream.
         assert_eq!(
             sanitize_user_prompt(Some(
                 "<pasted_content id=\"ce95\">\nType: STAGE\nFrom: @rimz\nContent:\nbody\n</pasted_content id=\"ce95\">",
             )),
             Some("Type: STAGE\nFrom: @rimz\nContent:\nbody".to_owned()),
         );
-        // A human paste inside typed text: all three parts stay, in order.
         assert_eq!(
             sanitize_user_prompt(Some(
                 "do you think \n\n<pasted_content id=\"77ca\">\n`cargo x`\n</pasted_content id=\"77ca\">\n\n can be run?",
             )),
             Some("do you think \n\n`cargo x`\n\n can be run?".to_owned()),
         );
-        // Ids repeat across a session, so sequential envelopes share one.
         assert_eq!(
             sanitize_user_prompt(Some(
                 "<pasted_content id=\"a\">\nfirst\n</pasted_content id=\"a\">\nmid\n<pasted_content id=\"a\">\nsecond\n</pasted_content id=\"a\">",
             )),
             Some("first\nmid\nsecond".to_owned()),
         );
-        // CRLF tag lines are tags; the content's own line breaks are untouched.
         assert_eq!(
             sanitize_user_prompt(Some(
                 "<pasted_content id=\"a\">\r\nkeep\r\nme\r\n</pasted_content id=\"a\">",
             )),
             Some("keep\r\nme".to_owned()),
         );
-        // An envelope with no content carries no description.
         assert_eq!(
             sanitize_user_prompt(Some(
                 "<pasted_content id=\"a\">\n \n</pasted_content id=\"a\">"
             )),
             None,
         );
-        // A control tag inside an envelope still rejects the whole string.
         assert_eq!(
             sanitize_user_prompt(Some(
                 "<pasted_content id=\"a\">\n<system-reminder>noise</system-reminder>\n</pasted_content id=\"a\">",
@@ -578,13 +480,9 @@ mod tests {
     #[test]
     fn sanitize_user_prompt_keeps_unpaired_and_inline_paste_markup() {
         for text in [
-            // No closer: not an envelope.
             "<pasted_content id=\"a\">\nbody",
-            // No opener.
             "body\n</pasted_content id=\"a\">",
-            // Mismatched ids.
             "<pasted_content id=\"a\">\nbody\n</pasted_content id=\"b\">",
-            // The tag shares its line, so it is text the user wrote.
             "what does <pasted_content id=\"a\"> mean?",
             "<pasted_content id=\"a\"> inline </pasted_content id=\"a\">",
         ] {
@@ -598,11 +496,8 @@ mod tests {
 
     #[test]
     fn sanitize_user_prompt_keeps_a_prompt_that_only_quotes_the_tag() {
-        // The user is asking *about* the tag; rewriting this to "ping" would
-        // silently discard the real request.
         let quoted = "the description flashed <user_query> ping </user_query> on submit. Parse it.";
         assert_eq!(sanitize_user_prompt(Some(quoted)), Some(quoted.to_owned()));
-        // An unterminated envelope is not an envelope.
         assert_eq!(
             sanitize_user_prompt(Some("<user_query>truncated")),
             Some("<user_query>truncated".to_owned()),
