@@ -1,9 +1,3 @@
-//! Provider-neutral catalog of models RimZ knows, with display tiers, effort authority,
-//! fast support, and provider-switch queries.
-//!
-//! Built strictly from already-loaded configuration and optional read-only provider catalog
-//! caches (no network calls, no process spawns, no locks). Safe to build on a worker thread.
-
 use std::collections::BTreeMap;
 
 use crate::RuntimePaths;
@@ -18,51 +12,30 @@ use super::tools::{find_definition_model, split_variant, strip_variants};
 
 const USUAL_EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
-/// How an entry received its [`ModelEntry::display_tier`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplayTierSource {
-    /// Entry sits in a `[tiers]` routing row.
     Routing,
-    /// Built-in display assignment from adapter metadata or a default `[tiers]` row.
     BuiltinDisplay,
-    /// User override from `[tiers.display]`.
     ConfigDisplay,
-    /// Inherited from a base model by a trailing `[...]` variant spelling (such as `opus[1m]`).
     Inherited,
 }
 
-/// How RimZ knows the effort levels for a model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffortAuthority {
-    /// The level list is known, either from an adapter value list RimZ checks at launch or
-    /// from the provider's cached account catalog.
     Authoritative,
-    /// RimZ has no closed level list available offline (passes the level through, or validates
-    /// against a live provider at launch) and supplies the usual five levels (`low` through `max`).
     Unchecked,
-    /// The model or provider accepts no effort setting.
     None,
 }
 
-/// Effort metadata for one model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelEffort {
     pub status: EffortAuthority,
-    /// Ascending levels; the usual five (`low` through `max`) when `status` is
-    /// [`EffortAuthority::Unchecked`], empty when [`EffortAuthority::None`].
     pub levels: Vec<String>,
-    /// Model's own default effort before profile and harness-base overrides.
     pub default: Option<String>,
-    /// What `max` launches as when the provider's checked list lacks `max` and lowers it.
     pub max_runs_as: Option<String>,
-    /// Whether RimZ forwards effort strings outside [`Self::levels`] straight to the provider
-    /// without clamping or dropping them (true when [`Self::levels`] comes from a cached provider
-    /// catalog, or is narrowed by a per-model ceiling under a wider launch-enforced `ValueFlag`
-    /// list), so an unlisted level may be refused at runtime.
     unlisted_levels_pass_through: bool,
 }
 
-/// One model known to RimZ.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelEntry {
     pub name: String,
@@ -71,11 +44,9 @@ pub struct ModelEntry {
     pub display_tier: Option<ModelTier>,
     pub tier_source: Option<DisplayTierSource>,
     pub effort: ModelEffort,
-    /// Whether the model's provider supports RimZ's fast launch switch.
     pub fast: bool,
 }
 
-/// Read-only snapshot of every model RimZ knows, ordered for display.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelCatalog {
     entries: Vec<ModelEntry>,
@@ -84,8 +55,6 @@ pub struct ModelCatalog {
 }
 
 impl ModelCatalog {
-    /// Build the catalog from a loaded machine config, runtime paths, and per-provider login
-    /// lookup for read-only cached provider catalogs.
     pub fn build(
         config: &MachineConfig,
         paths: &RuntimePaths,
@@ -132,14 +101,10 @@ impl ModelCatalog {
         &self.entries
     }
 
-    /// Look up a listed entry by name or provider model id.
     pub fn entry_for(&self, spelling: &str) -> Option<&ModelEntry> {
         find_model_index(&self.entries, spelling, |_| true).map(|idx| &self.entries[idx])
     }
 
-    /// Describe any model spelling, listed in the catalog or unlisted.
-    ///
-    /// Returns the listed entry cloned when present; otherwise synthesizes an entry with no id.
     pub fn describe(&self, spelling: &str) -> ModelEntry {
         if let Some(entry) = self.entry_for(spelling) {
             return entry.clone();
@@ -188,16 +153,12 @@ impl ModelCatalog {
         }
     }
 
-    /// When running `model` on `runtime` moves the launch to another provider, returns the
-    /// provider kind it moves to; returns `None` when `runtime` keeps `model`.
     pub fn switches_provider(runtime: Runtime, model: &str) -> Option<&'static str> {
         (!runtime.runs_model(model))
             .then(|| super::definition_model_kind(model))
             .flatten()
     }
 
-    /// Effort metadata for `model` running on `kind`, reading only `kind`'s cached provider
-    /// catalog (when `runtime` and `login` are supplied) and `config.models` pins.
     pub fn effort_for(
         config: &MachineConfig,
         runtime: Option<&RuntimePaths>,
@@ -289,8 +250,6 @@ impl NamedModel for WorkEntry {
     }
 }
 
-/// Match `spelling` against `entries` with precedence name -> id, filtered by
-/// `predicate`. Ties break by earliest entry.
 fn find_model_index<T: NamedModel>(
     entries: &[T],
     spelling: &str,
@@ -381,8 +340,6 @@ fn infer_provider_with_variant(work: &[WorkEntry], spelling: &str) -> Option<Str
 
 fn collect_routing_entries(tiers: &TierConfig, work: &mut Vec<WorkEntry>) {
     for (index, (tier, inferred_kind, model)) in tiers.entries(ModelTier::Intern).enumerate() {
-        // A row is its own spelling: routing hands launch the text as written, so an alias and
-        // the id behind it are separate entries with separate tiers.
         if let Some(existing) = work.iter().position(|entry| entry.name == model) {
             if work[existing].routing_tier.is_none() {
                 work[existing].routing_tier = Some(tier);
@@ -597,8 +554,6 @@ fn finalize_and_sort(
         }));
     }
 
-    // Group variants right after their base when both share the same display group and the
-    // variant is not pinned into a specific `[tiers]` routing position.
     let mut attached_to: Vec<Option<usize>> = vec![None; work.len()];
     let mut children: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (idx, entry) in work.iter().enumerate() {
@@ -640,7 +595,6 @@ fn finalize_and_sort(
             ))
     });
 
-    // Depth-first, so a variant of a variant (`x[a][b]`) follows `x[a]`.
     let mut ordered_indices = Vec::with_capacity(work.len());
     let mut pending: Vec<usize> = roots.into_iter().rev().collect();
     while let Some(idx) = pending.pop() {
@@ -695,8 +649,6 @@ fn provider_rank(provider: Option<&str>) -> (u8, &str) {
 }
 
 impl ModelEffort {
-    /// Whether RimZ forwards `level` to the provider even though it is outside [`Self::levels`],
-    /// so the model or provider may refuse it at runtime.
     pub fn may_refuse(&self, level: &str) -> bool {
         self.unlisted_levels_pass_through && !self.levels.iter().any(|entry| entry == level)
     }
