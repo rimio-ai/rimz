@@ -492,6 +492,7 @@ fn insert_long_context_fields(
     tier: &Map<String, Value>,
     threshold: u64,
 ) {
+    let mut priced = false;
     for (source, target) in [
         ("input", "input_cost_per_token_above_200k_tokens"),
         ("output", "output_cost_per_token_above_200k_tokens"),
@@ -510,9 +511,12 @@ fn insert_long_context_fields(
             .and_then(per_token_value)
         {
             kept.insert(target.to_owned(), value);
+            priced = true;
         }
     }
-    kept.insert("long_context_threshold".to_owned(), Value::from(threshold));
+    if priced {
+        kept.insert("long_context_threshold".to_owned(), Value::from(threshold));
+    }
 }
 
 fn per_token_value(per_million: f64) -> Option<Value> {
@@ -758,6 +762,19 @@ mod tests {
             ]
         );
         assert_eq!(projection.models.len(), 38);
+    }
+
+    #[test]
+    fn a_context_tier_without_rates_carries_no_threshold() {
+        for cost in [
+            serde_json::json!({"input": 5, "output": 30, "tiers": [
+                {"input": "free", "tier": {"type": "context", "size": 272_000}}
+            ]}),
+            serde_json::json!({"input": 5, "output": 30, "context_over_200k": {}}),
+        ] {
+            let kept = compact_models_dev_fields(&serde_json::json!({ "cost": cost })).unwrap();
+            assert_eq!(kept.get("long_context_threshold"), None, "{cost}");
+        }
     }
 
     #[test]
