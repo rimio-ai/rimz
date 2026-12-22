@@ -7279,6 +7279,70 @@ fn harness_pin_refuses_incompatible_adapter_default_model() {
 }
 
 #[test]
+fn late_model_applies_model_entry_effort_settings() {
+    let homes = crate::agents::testkit::AccountHomes::new("CODEX_HOME");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("agents")).unwrap();
+    std::fs::write(
+        dir.path().join("agents/worker.md"),
+        "---\ndescription: Codex worker\nharness: codex\ntools: [Read]\n---\nWork.\n",
+    )
+    .unwrap();
+    let machine = MachineConfig::parse_text(
+        &dir.path().join("config.toml"),
+        "[models.codex]\ngpt-example = { effort = false }\ngpt-low = { effort = \"low\" }\n",
+        dir.path(),
+    )
+    .unwrap();
+    let launch = effective_launch(&machine, dir.path());
+
+    for (codex_config, spec, passthrough, model) in [
+        ("model = \"gpt-example\"\n", "worker", vec![], "gpt-example"),
+        ("", "worker", vec!["--model", "gpt-example"], "gpt-example"),
+        ("model = \"gpt-low\"\n", "codex", vec![], "gpt-low"),
+    ] {
+        homes.write_pair("config.toml", codex_config, "");
+        let mut layout = crate::harness::plan::resolve_launch(
+            &launch,
+            crate::config::effective::ProfileScope::Agents,
+            &machine.agents.commands,
+            Some(spec),
+            &crate::config::Selection::new(&machine.tiers),
+            EmbeddedAdmission::None,
+        )
+        .unwrap()
+        .layout;
+        let passthrough: Vec<String> = passthrough.into_iter().map(str::to_owned).collect();
+        crate::harness::plan::finalize_launch_layout(
+            &mut layout,
+            crate::harness::plan::LaunchFinalizeOptions {
+                smart_compact: None,
+                harness: None,
+                permission_mode: None,
+                isolation: None,
+                preset: &Default::default(),
+                passthrough: &passthrough,
+                budget: None,
+                max_turns: None,
+                models: machine.models(),
+            },
+        )
+        .unwrap();
+        let cell = layout.agent_cells().next().unwrap();
+        assert_eq!(cell.launch.model.as_deref(), Some(model), "{spec}");
+        assert_eq!(cell.launch.effort, None, "{spec} on {model}");
+        assert!(
+            !cell
+                .args
+                .iter()
+                .any(|arg| arg.contains("model_reasoning_effort")),
+            "{spec} on {model}: {:?}",
+            cell.args
+        );
+    }
+}
+
+#[test]
 fn harness_alone_falls_back_to_plain_refusal_on_failed_unknown_or_command_specs_and_labels_scopes()
 {
     use crate::config::effective::ProfileScope;
