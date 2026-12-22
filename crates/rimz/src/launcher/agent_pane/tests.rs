@@ -98,7 +98,7 @@ fn run_writer(
                 return Err(FindErr::Wake {
                     pane: pane.clone(),
                     source: crate::harness::hibernate::HibernateErr::Store(
-                        crate::store::StoreErr::AgentTune("thaw failed".to_owned()),
+                        crate::store::StoreErr::AgentTune("wake failed".to_owned()),
                     ),
                 });
             }
@@ -268,7 +268,7 @@ fn a_lazy_kinds_wait_outlasts_the_delivery_window_after_its_resume_stamp() {
     let started = jiff::Timestamp::from_second(1_000).unwrap();
     let timeout = std::time::Duration::from_secs(30);
     let pane_id = PaneId::from_parts(MuxName::Tmux, "%5");
-    let pending = |kind: &AgentKind, stamped_at| crate::harness::hibernate::UnloadWakePending {
+    let pending = |kind: &AgentKind, stamped_at| crate::harness::hibernate::WakePending {
         kind: kind.clone(),
         agent_id: AgentSessionId::from("sess-1"),
         pane_id: pane_id.clone(),
@@ -320,7 +320,7 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
     let mut agent = crate::testkit::agent_state("claude", "sess-1", t0);
     agent.last_seen = t0;
 
-    let mut pending = crate::harness::hibernate::UnloadWakePending {
+    let mut pending = crate::harness::hibernate::WakePending {
         kind: kind.clone(),
         agent_id: agent_id.clone(),
         pane_id: pane_id.clone(),
@@ -403,37 +403,29 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
         WakeReadiness::Ready
     );
 
-    // Failed resume returning to Stage::Unloaded with wake_error fails fast with the reason.
     let failed_entry = crate::store::hibernate::Entry {
         kind: kind.clone(),
         agent_id: agent_id.clone(),
         pane_id: pane_id.clone(),
-        scope: std::path::PathBuf::new(),
-        provider_pid: 0,
-        frozen_at: t0,
+        since: t0,
         reclaimed_bytes: 0,
         wake_error: Some("provider exited with code 1 before resuming".to_owned()),
-        stage: crate::store::hibernate::Stage::Unloaded,
-        unloaded_at: Some(t0),
+        stage: crate::store::hibernate::Stage::Hibernating,
         wrapper_pid: Some(4242),
         wrapper_start: Some("tok".to_owned()),
     };
-    // An unload the wake found draining waits, then reads Unloaded once it lands with no
-    // failed wake on it, so the wait can request the resume it never got.
     let draining = crate::store::hibernate::Entry {
-        stage: crate::store::hibernate::Stage::Unloading,
+        stage: crate::store::hibernate::Stage::Stopping,
         wake_error: None,
-        unloaded_at: None,
         ..failed_entry.clone()
     };
     let landed = crate::store::hibernate::Entry {
-        stage: crate::store::hibernate::Stage::Unloaded,
-        unloaded_at: Some(t0),
+        stage: crate::store::hibernate::Stage::Hibernating,
         ..draining.clone()
     };
     for (entry, readiness) in [
         (draining, WakeReadiness::Waiting),
-        (landed, WakeReadiness::Unloaded),
+        (landed, WakeReadiness::Hibernating),
     ] {
         assert_eq!(
             evaluate_wake_readiness(
@@ -502,7 +494,7 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
     let mut lazy_agent = crate::testkit::agent_state("codex", "sess-lazy", t0);
     lazy_agent.resumed_at = Some(t2);
     lazy_agent.last_seen = t2;
-    let lazy_pending = crate::harness::hibernate::UnloadWakePending {
+    let lazy_pending = crate::harness::hibernate::WakePending {
         kind: lazy_kind.clone(),
         agent_id: lazy_agent.agent_id.clone(),
         pane_id: pane_id.clone(),

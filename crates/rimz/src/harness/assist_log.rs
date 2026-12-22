@@ -329,10 +329,14 @@ pub enum Assist {
         agent_id: AgentSessionId,
         label: String,
         idle_secs: u64,
-        #[serde(default)]
-        frozen: bool,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        unloaded: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "frozen")]
+        legacy_stage: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "std::ops::Not::not",
+            alias = "unloaded"
+        )]
+        hibernated: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reclaimed_bytes: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

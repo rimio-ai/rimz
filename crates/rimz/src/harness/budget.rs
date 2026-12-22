@@ -1430,7 +1430,7 @@ fn park_interrupt_due(
         .flatten()
         .max();
     agent.status == AgentStatus::Running
-        && !agent.is_unloaded()
+        && !agent.is_hibernating()
         && interrupt_due(last_interrupt, ctx.now)
 }
 

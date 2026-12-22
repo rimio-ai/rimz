@@ -485,7 +485,7 @@ fn provider_compiler_preserves_action_and_trailing_argument_order() {
 fn request(kind: &str, action: ExecAction) -> ExecRequest {
     ExecRequest {
         result_file: None,
-        unload_wake: None,
+        hibernate_wake: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
         isolation_default: None,
@@ -3707,7 +3707,7 @@ fn exec_wire_round_trips_maximal_launch_identity() {
     };
     let invocation = ExecRequest {
         result_file: None,
-        unload_wake: None,
+        hibernate_wake: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
         isolation_default: None,
@@ -3847,12 +3847,89 @@ fn exec_wire_defaults_missing_skill_tool_flag_and_round_trips_true() {
     );
 }
 
+const SAMPLE_HOLD_REQUEST_18C9787075: &str = r#"{"workspace_id":"ws_0123456789abcdef01234567","session_name":"room","project_root":"/tmp/proj","kind":"claude","agent_id":"sess-1","launch_id":"launch_1","name":"otter","handle":"perf","epoch":1,"cwd":"/tmp/proj","entered_worktree":"/tmp/wt","close_pane_on_exit":true,"attach_on_start":false,"wake_error":"auth expired","frozen_at":"2026-12-20T09:00:00Z","unloaded_at":"2026-12-20T09:05:00Z","reclaimed_bytes":2048}"#;
+
+const SAMPLE_HOLD_REQUEST_FROZEN_ONLY_18C9787075: &str = r#"{"workspace_id":"ws_0123456789abcdef01234567","session_name":"room","project_root":"/tmp/proj","kind":"claude","agent_id":"sess-2","close_pane_on_exit":false,"attach_on_start":true,"frozen_at":"2026-12-20T09:00:00Z","reclaimed_bytes":1024}"#;
+
+const SAMPLE_EXEC_REQUEST_UNLOAD_WAKE_18C9787075: &str = r#"{"kind":"claude","action":{"action":"resume","session_id":"sess-1","extra_args":[]},"system_prompt_file":null,"provider_account":{"state":"unbound"},"run_id":null,"worktree_path":"/tmp/wt","close_pane_on_exit":true,"exit_on_run_completion":false,"subagent":false,"no_continue":true,"unload_wake":{"frozen_at":"2026-12-20T09:00:00Z","unloaded_at":"2026-12-20T09:05:00Z","reclaimed_bytes":2048,"entered_worktree":"/tmp/wt","close_pane_on_exit":true},"identity":{"name":"otter","name_explicit":false,"launch_id":"launch_1","params":{}}}"#;
+
 #[test]
-fn hold_unloaded_argv_writes_request_file_and_targets_agents_exec() {
+fn decodes_18c9787075_hold_request_and_exec_wake_samples() {
+    let t_early: jiff::Timestamp = "2026-12-20T09:00:00Z".parse().unwrap();
+    let t_late: jiff::Timestamp = "2026-12-20T09:05:00Z".parse().unwrap();
+    let workspace_id: crate::ids::WorkspaceId = "ws_0123456789abcdef01234567".parse().unwrap();
+
+    let decoded_hold: HibernateHoldRequest =
+        serde_json::from_str(SAMPLE_HOLD_REQUEST_18C9787075).unwrap();
+    assert_eq!(
+        decoded_hold,
+        HibernateHoldRequest {
+            workspace_id: workspace_id.clone(),
+            session_name: "room".into(),
+            project_root: PathBuf::from("/tmp/proj"),
+            kind: AgentKind::new_unchecked("claude"),
+            agent_id: "sess-1".into(),
+            launch_id: Some("launch_1".into()),
+            name: Some("otter".into()),
+            handle: Some("perf".into()),
+            epoch: Some(1),
+            cwd: Some(PathBuf::from("/tmp/proj")),
+            entered_worktree: Some(PathBuf::from("/tmp/wt")),
+            close_pane_on_exit: true,
+            attach_on_start: false,
+            wake_error: Some("auth expired".into()),
+            since: Some(t_late),
+            reclaimed_bytes: 2048,
+        }
+    );
+
+    let decoded_fallback: HibernateHoldRequest =
+        serde_json::from_str(SAMPLE_HOLD_REQUEST_FROZEN_ONLY_18C9787075).unwrap();
+    assert_eq!(
+        decoded_fallback,
+        HibernateHoldRequest {
+            workspace_id,
+            session_name: "room".into(),
+            project_root: PathBuf::from("/tmp/proj"),
+            kind: AgentKind::new_unchecked("claude"),
+            agent_id: "sess-2".into(),
+            launch_id: None,
+            name: None,
+            handle: None,
+            epoch: None,
+            cwd: None,
+            entered_worktree: None,
+            close_pane_on_exit: false,
+            attach_on_start: true,
+            wake_error: None,
+            since: Some(t_early),
+            reclaimed_bytes: 1024,
+        }
+    );
+
+    let decoded_exec = decode_exec_request(
+        "claude",
+        Some(Path::new("/tmp/wt")),
+        SAMPLE_EXEC_REQUEST_UNLOAD_WAKE_18C9787075,
+    )
+    .unwrap();
+    assert_eq!(
+        decoded_exec.hibernate_wake,
+        Some(HibernateWakeContext {
+            since: t_late,
+            reclaimed_bytes: 2048,
+            entered_worktree: Some(PathBuf::from("/tmp/wt")),
+            close_pane_on_exit: true,
+        })
+    );
+}
+
+#[test]
+fn hibernate_hold_argv_writes_request_file_and_targets_agents_exec() {
     let dir = tempfile::tempdir().unwrap();
     let id = crate::ids::WorkspaceId::from_project_root(dir.path());
     let runtime = RuntimePaths::under(id.clone(), &dir.path().join("rt")).unwrap();
-    let request = HoldUnloadedRequest {
+    let request = HibernateHoldRequest {
         workspace_id: id,
         session_name: "room".into(),
         project_root: dir.path().to_path_buf(),
@@ -3867,25 +3944,23 @@ fn hold_unloaded_argv_writes_request_file_and_targets_agents_exec() {
         close_pane_on_exit: false,
         attach_on_start: true,
         wake_error: Some("auth expired".into()),
-        frozen_at: Some(jiff::Timestamp::UNIX_EPOCH),
-        unloaded_at: Some(jiff::Timestamp::UNIX_EPOCH),
+        since: Some(jiff::Timestamp::UNIX_EPOCH),
         reclaimed_bytes: 2048,
     };
-    let argv = hold_unloaded_argv(Path::new("/bin/rimz"), &runtime, &request).unwrap();
+    let argv = hibernate_hold_argv(Path::new("/bin/rimz"), &runtime, &request).unwrap();
     assert_eq!(
         &argv[..5],
-        ["/bin/rimz", "agents", "exec", "claude", "--hold-unloaded"]
+        ["/bin/rimz", "agents", "exec", "claude", "--hibernate-hold"]
     );
     let path = Path::new(&argv[5]);
     assert!(path.is_file(), "hold request artifact must exist on disk");
-    let decoded: HoldUnloadedRequest =
+    let decoded: HibernateHoldRequest =
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(decoded, request);
 
-    // A request file written before `handle` existed still parses with `handle: None`.
     let mut legacy: serde_json::Value = serde_json::to_value(&request).unwrap();
     legacy.as_object_mut().unwrap().remove("handle");
-    let legacy_decoded: HoldUnloadedRequest = serde_json::from_value(legacy).unwrap();
+    let legacy_decoded: HibernateHoldRequest = serde_json::from_value(legacy).unwrap();
     assert_eq!(legacy_decoded.handle, None);
     let reserialized = serde_json::to_value(&legacy_decoded).unwrap();
     assert!(

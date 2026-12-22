@@ -441,10 +441,10 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_agents_rowless,
     },
     PaletteFixture {
-        name: "agents.unloaded",
+        name: "agents.hibernating",
         sizes: &[FixtureSize::S],
         isolated_home: false,
-        build: build_agents_unloaded,
+        build: build_agents_hibernating,
     },
     PaletteFixture {
         name: "agents.paused-unread",
@@ -2264,7 +2264,7 @@ fn agent_card(
         ask_detail: None,
         extra_asks: 0,
         error_or_pause_reason: None,
-        unloaded: false,
+        hibernating: false,
         model_display: None,
         effort: None,
         fast: false,
@@ -2462,7 +2462,7 @@ fn room16() -> Vec<Candidate> {
             ask_detail: None,
             extra_asks: 0,
             error_or_pause_reason: None,
-            unloaded: false,
+            hibernating: false,
             model_display: None,
             effort: None,
             fast: false,
@@ -3341,7 +3341,7 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         inbox_hours_ago(now, 2),
         AgentCard {
             description: Some("stage the file split".to_owned()),
-            unloaded: true,
+            hibernating: true,
             model: Some("Opus 5.5".to_owned()),
             effort: Some("high".to_owned()),
             registered_at: Some(inbox_hours_ago(now, 3)),
@@ -4614,7 +4614,7 @@ fn build_agents_rowless() -> PaletteState {
     state
 }
 
-fn build_agents_unloaded() -> PaletteState {
+fn build_agents_hibernating() -> PaletteState {
     let mut state = build_agents_inbox();
     select_label(&mut state, "@open-river");
     state
@@ -6496,7 +6496,7 @@ fn build_new_open_picker_shell() -> PaletteState {
         ask_detail: None,
         extra_asks: 0,
         error_or_pause_reason: None,
-        unloaded: false,
+        hibernating: false,
         model_display: None,
         effort: None,
         fast: false,

@@ -597,8 +597,23 @@ fn pre_129_report_to_snapshot_is_not_a_fresh_view() {
 }
 
 #[test]
-fn snapshot_request_retry_contract_is_version_154() {
-    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 154);
+fn snapshot_hibernation_vocabulary_contract_is_version_155() {
+    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 155);
+}
+
+#[test]
+fn pre_155_hibernation_vocabulary_snapshot_is_not_a_fresh_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace, dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let mut legacy = serde_json::to_value(rebuild(&paths).unwrap()).unwrap();
+    legacy["snapshot_version"] = serde_json::json!(154);
+    atomic::write_temp_then_rename_cache(&paths.latest_snapshot().unwrap(), &legacy).unwrap();
+    assert!(
+        read_fresh_latest_cold(&paths).is_none(),
+        "views published before hibernation vocabulary fields were unified must refold"
+    );
 }
 
 #[test]
@@ -887,7 +902,7 @@ fn pre_136_existing_session_launch_noop_snapshot_is_not_a_fresh_view() {
 }
 
 #[test]
-fn pre_135_card_unloaded_snapshot_is_not_a_fresh_view() {
+fn pre_135_card_hibernating_badge_snapshot_is_not_a_fresh_view() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = WorkspaceId::from_project_root(dir.path());
     let paths = checkpoint_paths(workspace, dir.path()).unwrap();
@@ -897,7 +912,7 @@ fn pre_135_card_unloaded_snapshot_is_not_a_fresh_view() {
     atomic::write_temp_then_rename_cache(&paths.latest_snapshot().unwrap(), &legacy).unwrap();
     assert!(
         read_fresh_latest_cold(&paths).is_none(),
-        "views published before AgentCard carried unloaded must refold"
+        "views published before AgentCard carried hibernation badge state must refold"
     );
 }
 

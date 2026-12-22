@@ -150,22 +150,6 @@ fn watch_transcripts(runtime: &RuntimePaths) -> notify::Result<()> {
     }
 }
 
-/// Reconcile OS watches with the live sidecar roster: unwatch paths whose
-/// session ended, watch paths that appeared. A registration failure (the file
-/// not yet on disk, an inotify limit) is logged and retried next rescan; the
-/// tick backstop covers the gap.
-///
-/// The sidecar scan and the rebuild run only when the log extent or the
-/// sidecar directory's mtime moved since the last stamp, or the stamp is
-/// [`ROSTER_RESCAN_BACKSTOP`] old. Held checks wait for those rebuilds; kept
-/// watches cover a thaw without reopening the gate. Only a pass whose every
-/// registration succeeded stores a stamp, keeping registration retries alive
-/// even while its sidecar read is deferred.
-///
-/// The scan reads context sidecars only for the rollup's rows that have not
-/// ended (a session's sidecar is removed at `SessionEnd`), so a sidecar with
-/// no live row is not watched. Deferred keys keep their cached targets and OS
-/// watches. A row's arrival moves the log extent, reopening the next pass.
 fn reconcile_roster<W: Watcher>(
     runtime: &RuntimePaths,
     state: &crate::StatePaths,

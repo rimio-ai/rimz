@@ -1329,21 +1329,20 @@ fn sleeping_agent_is_not_due_for_budget_park_interrupt() {
         .expect("day cutoff")
         .as_second() as u64;
 
-    for unload_transition in [false, true] {
+    for hibernation_transition in [false, true] {
         let mut sleeping = agent(0.0, AgentStatus::Running, Some(now));
-        sleeping.agent_id = if unload_transition {
+        sleeping.agent_id = if hibernation_transition {
             "resuming".into()
         } else {
-            "unloaded".into()
+            "hibernating".into()
         };
-        if unload_transition {
-            sleeping.unload_transition = true;
+        if hibernation_transition {
+            sleeping.hibernation_transition = true;
         } else {
             sleeping.hibernation = Some(crate::agents::state::Hibernation {
-                frozen_at: now,
+                since: now,
                 reclaimed_bytes: 0,
                 wake_error: None,
-                unloaded_at: Some(now),
             });
         }
         let mut snapshot =
@@ -1379,7 +1378,7 @@ fn sleeping_agent_is_not_due_for_budget_park_interrupt() {
         );
         assert!(
             !scope_interrupted(&read_scope_state(&runtime), &sleeping),
-            "unload_transition={unload_transition}"
+            "hibernation_transition={hibernation_transition}"
         );
     }
 }

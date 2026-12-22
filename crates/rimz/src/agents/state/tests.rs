@@ -270,10 +270,9 @@ fn hibernation_preserves_real_status_and_armed_waits() {
     ] {
         let mut agent = test_agent(status, 1_000);
         agent.hibernation = Some(Hibernation {
-            frozen_at: Timestamp::from_second(1_200).unwrap(),
+            since: Timestamp::from_second(1_200).unwrap(),
             reclaimed_bytes: 200,
             wake_error: None,
-            unloaded_at: None,
         });
         assert_eq!(agent.effective_status(now), status);
         agent.pending_waits.push(PendingWait {
@@ -287,7 +286,7 @@ fn hibernation_preserves_real_status_and_armed_waits() {
         });
         let mut wire = serde_json::to_value(&agent).unwrap();
         wire["hibernation"] = serde_json::json!({
-            "frozen_at": "1970-01-01T00:20:00Z", "reclaimed_bytes": 200
+            "since": "1970-01-01T00:20:00Z", "reclaimed_bytes": 200
         });
         let projected: AgentState = serde_json::from_value(wire).unwrap();
         let expected = if status == AgentStatus::Running {
@@ -5160,7 +5159,7 @@ fn recorded_request_does_not_lift_bounded_or_ineligible_rows() {
     };
 
     type Case = (&'static str, fn(&mut AgentState), AgentStatus, bool);
-    let cases: [Case; 13] = [
+    let cases: [Case; 12] = [
         (
             "equal-activity",
             |agent| agent.last_activity = ts(1_500),
@@ -5216,34 +5215,20 @@ fn recorded_request_does_not_lift_bounded_or_ineligible_rows() {
             false,
         ),
         (
-            "frozen",
+            "hibernating",
             |agent| {
                 agent.hibernation = Some(Hibernation {
-                    frozen_at: ts(1_200),
+                    since: ts(1_200),
                     reclaimed_bytes: 0,
                     wake_error: None,
-                    unloaded_at: None,
                 });
             },
             AgentStatus::Success,
             false,
         ),
         (
-            "unloaded",
-            |agent| {
-                agent.hibernation = Some(Hibernation {
-                    frozen_at: ts(1_200),
-                    reclaimed_bytes: 0,
-                    wake_error: None,
-                    unloaded_at: Some(ts(1_300)),
-                });
-            },
-            AgentStatus::Success,
-            false,
-        ),
-        (
-            "unloading",
-            |agent| agent.unload_transition = true,
+            "stopping",
+            |agent| agent.hibernation_transition = true,
             AgentStatus::Success,
             false,
         ),

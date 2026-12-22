@@ -179,7 +179,12 @@ fn log_filter_for(args: impl Iterator<Item = OsString>) -> &'static str {
         if saw_stats && arg == "--refresh" {
             return RENDERED_PANE_LOG_FILTER;
         }
-        if saw_agents_exec && (arg == "--hold-unloaded" || arg.starts_with("--hold-unloaded=")) {
+        if saw_agents_exec
+            && (arg == "--hibernate-hold"
+                || arg.starts_with("--hibernate-hold=")
+                || arg == "--hold-unloaded"
+                || arg.starts_with("--hold-unloaded="))
+        {
             return RENDERED_PANE_LOG_FILTER;
         }
         saw_agents_exec |= saw_agents && arg == "exec";
@@ -295,6 +300,21 @@ mod tests {
         assert_eq!(filter(&["stats", "--refresh"]), "off");
         assert_eq!(filter(&["stats", "--refresh", "--hold"]), "off");
         assert_eq!(
+            filter(&["agents", "exec", "claude", "--hibernate-hold", "/tmp/req"]),
+            "off"
+        );
+        assert_eq!(
+            filter(&[
+                "--root",
+                "/r",
+                "agents",
+                "exec",
+                "codex",
+                "--hibernate-hold=/tmp/req"
+            ]),
+            "off"
+        );
+        assert_eq!(
             filter(&["agents", "exec", "claude", "--hold-unloaded", "/tmp/req"]),
             "off"
         );
@@ -370,6 +390,10 @@ mod tests {
         assert_eq!(filter(&["sidebar", "snapshot", "serve"]), "warn");
         assert_eq!(
             filter(&["agents", "exec", "claude", "--request-file", "/tmp/req"]),
+            "warn"
+        );
+        assert_eq!(
+            filter(&["agents", "exec", "claude", "--", "--hibernate-hold"]),
             "warn"
         );
         assert_eq!(

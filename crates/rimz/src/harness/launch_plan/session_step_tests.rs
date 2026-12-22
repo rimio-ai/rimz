@@ -251,7 +251,7 @@ fn the_step_is_inside_the_login_shell_and_scoped_view() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn the_unload_no_session_check_reads_the_provider_argv_of_every_launch_shape() {
+fn the_hibernate_no_session_check_reads_the_provider_argv_of_every_launch_shape() {
     let root = tempfile::tempdir().unwrap();
     let id = crate::WorkspaceId::from_project_root(root.path());
     let runtime = RuntimePaths::under(id.clone(), root.path()).unwrap();

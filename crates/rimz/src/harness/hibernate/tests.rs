@@ -40,7 +40,7 @@ fn check_common_holds(
     )
 }
 
-fn unloaded_entry(
+fn hibernating_entry(
     kind: AgentKind,
     agent_id: AgentSessionId,
     pane_id: PaneId,
@@ -51,13 +51,10 @@ fn unloaded_entry(
         kind,
         agent_id,
         pane_id,
-        scope: PathBuf::new(),
-        provider_pid: 0,
-        frozen_at: at,
+        since: at,
         wake_error: None,
         reclaimed_bytes,
-        stage: crate::store::hibernate::Stage::Unloaded,
-        unloaded_at: Some(at),
+        stage: crate::store::hibernate::Stage::Hibernating,
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
     }
@@ -375,7 +372,7 @@ fn focus_consumer_wakes_both_backends_and_paces_repeated_events() {
     use crate::wakeup::events::SidebarEvent;
     for raw in ["tmux:%3", "zellij:terminal_3"] {
         let pane: PaneId = raw.parse().unwrap();
-        let entry = unloaded_entry(
+        let entry = hibernating_entry(
             AgentKind::new_unchecked("claude"),
             "session".into(),
             pane.clone(),
@@ -447,7 +444,7 @@ fn sync_waking_restarts_grace_for_a_queued_helper_and_recorded_pane() {
         if recorded {
             crate::store::hibernate::record(
                 store.paths(),
-                unloaded_entry(
+                hibernating_entry(
                     agent.kind.clone(),
                     agent.agent_id.clone(),
                     pane.clone(),
@@ -470,7 +467,7 @@ fn sync_waking_restarts_grace_for_a_queued_helper_and_recorded_pane() {
             recorded,
             "recorded={recorded}"
         );
-        clear_unload_wake_pending(store.runtime_paths(), &pane);
+        clear_wake_pending(store.runtime_paths(), &pane);
         assert_eq!(
             check_common_holds(&store, &agent, &policy, false, now),
             Some(Hold::WakeClock),
@@ -878,7 +875,7 @@ fn producer_requires_unfocused_due_pane_and_paces_without_recording() {
     );
     crate::store::hibernate::record(
         paths,
-        unloaded_entry(agent.kind, agent.agent_id, pane, snapshot.now, 300),
+        hibernating_entry(agent.kind, agent.agent_id, pane, snapshot.now, 300),
     )
     .unwrap();
     snapshot.now = jiff::Timestamp::from_second(3_040).unwrap();
@@ -917,7 +914,7 @@ fn producer_repairs_lost_focus_events_and_focus_during_hibernate() {
         produce(&snapshot);
         crate::store::hibernate::record(
             store.paths(),
-            unloaded_entry(agent.kind, agent.agent_id, pane.clone(), snapshot.now, 0),
+            hibernating_entry(agent.kind, agent.agent_id, pane.clone(), snapshot.now, 0),
         )
         .unwrap();
         produce(&snapshot);
@@ -1012,7 +1009,7 @@ fn record_projection_clears_stale_state_and_preserves_real_status() {
     );
     crate::store::hibernate::record(
         store.paths(),
-        unloaded_entry(
+        hibernating_entry(
             agent.kind.clone(),
             agent.agent_id.clone(),
             "tmux:%3".parse().unwrap(),
@@ -1048,7 +1045,7 @@ fn record_projection_clears_stale_state_and_preserves_real_status() {
 #[test]
 fn hibernation_entry_joins_only_open_agents_of_the_same_kind_and_session() {
     let (_dir, _store, agent, _config) = decision_fixture();
-    let entries = [unloaded_entry(
+    let entries = [hibernating_entry(
         agent.kind.clone(),
         agent.agent_id.clone(),
         "tmux:%3".parse().unwrap(),
@@ -1069,32 +1066,36 @@ fn hibernation_entry_joins_only_open_agents_of_the_same_kind_and_session() {
 }
 
 #[test]
-fn project_hibernation_projects_unloaded_at_only_when_unloaded() {
+fn project_hibernation_marks_stopping_as_transition_and_hibernating_settled() {
     let dir = tempfile::tempdir().unwrap();
     let id = WorkspaceId::from_project_root(dir.path());
     let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
     let runtime = crate::RuntimePaths::under(id.clone(), &dir.path().join("rt")).unwrap();
-    let frozen_at = jiff::Timestamp::from_second(1_000).unwrap();
-    let unloaded_at = jiff::Timestamp::from_second(2_000).unwrap();
+    let stopping_since = jiff::Timestamp::from_second(1_000).unwrap();
+    let hibernating_since = jiff::Timestamp::from_second(2_000).unwrap();
     let make_agent = |sess: &str| {
         AgentState::seed(
             AgentKind::new_unchecked("claude"),
             sess.into(),
             crate::agents::AgentStatus::Idle,
-            frozen_at,
+            stopping_since,
         )
     };
     let mut snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
         id,
-        vec![make_agent("unloading"), make_agent("unloaded")],
-        unloaded_at,
+        vec![make_agent("stopping"), make_agent("hibernating")],
+        hibernating_since,
     );
-    for (sess, stage, u_at) in [
-        ("unloading", crate::store::hibernate::Stage::Unloading, None),
+    for (sess, stage, since) in [
         (
-            "unloaded",
-            crate::store::hibernate::Stage::Unloaded,
-            Some(unloaded_at),
+            "stopping",
+            crate::store::hibernate::Stage::Stopping,
+            stopping_since,
+        ),
+        (
+            "hibernating",
+            crate::store::hibernate::Stage::Hibernating,
+            hibernating_since,
         ),
     ] {
         crate::store::hibernate::record(
@@ -1103,13 +1104,10 @@ fn project_hibernation_projects_unloaded_at_only_when_unloaded() {
                 kind: AgentKind::new_unchecked("claude"),
                 agent_id: sess.into(),
                 pane_id: format!("tmux:%{sess}").parse().unwrap(),
-                scope: PathBuf::new(),
-                provider_pid: 0,
-                frozen_at,
+                since,
                 reclaimed_bytes: 4096,
                 wake_error: None,
                 stage,
-                unloaded_at: u_at,
                 wrapper_pid: Some(std::process::id()),
                 wrapper_start: None,
             },
@@ -1117,20 +1115,6 @@ fn project_hibernation_projects_unloaded_at_only_when_unloaded() {
         .unwrap();
     }
     project_hibernation(&mut snapshot, &paths, &runtime);
-    let by_id = |sess: &str| {
-        snapshot
-            .agents
-            .iter()
-            .find(|a| a.agent_id.as_str() == sess)
-            .unwrap()
-            .hibernation
-            .as_ref()
-            .unwrap()
-    };
-    assert_eq!(by_id("unloading").unloaded_at, None);
-    assert_eq!(by_id("unloaded").unloaded_at, Some(unloaded_at));
-    assert_eq!(by_id("unloaded").frozen_at, frozen_at);
-    assert_eq!(by_id("unloaded").reclaimed_bytes, 4096);
     let agent_by_id = |sess: &str| {
         snapshot
             .agents
@@ -1138,13 +1122,26 @@ fn project_hibernation_projects_unloaded_at_only_when_unloaded() {
             .find(|a| a.agent_id.as_str() == sess)
             .unwrap()
     };
-    assert!(agent_by_id("unloading").is_unloaded());
-    assert!(agent_by_id("unloaded").is_unloaded());
+    let stopping = agent_by_id("stopping");
+    let hibernating = agent_by_id("hibernating");
+    assert!(stopping.hibernation_transition);
+    assert!(!hibernating.hibernation_transition);
+    assert_eq!(stopping.hibernation.as_ref().unwrap().since, stopping_since);
+    assert_eq!(
+        hibernating.hibernation.as_ref().unwrap().since,
+        hibernating_since
+    );
+    assert_eq!(
+        hibernating.hibernation.as_ref().unwrap().reclaimed_bytes,
+        4096
+    );
+    assert!(stopping.is_hibernating());
+    assert!(hibernating.is_hibernating());
 }
 
 #[cfg(unix)]
 #[test]
-fn unload_eligibility_enforces_every_hold_and_resumability_refusal() {
+fn hibernate_eligibility_enforces_every_hold_and_resumability_refusal() {
     use std::os::unix::net::UnixDatagram;
 
     let dir = tempfile::tempdir().unwrap();
@@ -1379,7 +1376,7 @@ fn unload_eligibility_enforces_every_hold_and_resumability_refusal() {
 
     crate::store::hibernate::record(
         store.paths(),
-        unloaded_entry(
+        hibernating_entry(
             base.kind.clone(),
             base.agent_id.clone(),
             pane.clone(),
@@ -1425,12 +1422,12 @@ fn unload_eligibility_enforces_every_hold_and_resumability_refusal() {
         Hold::SupervisedRun
     );
 
-    type UnloadRunBuilder =
+    type HibernateRunBuilder =
         fn(&mut AgentState, &Path, &WorkspaceId) -> Vec<crate::store::run::RunRecord>;
     let cleared = Hold::ResumePreflight {
         reason: "passed run holds".to_owned(),
     };
-    let run_cases: [(&str, UnloadRunBuilder, Hold); 11] = [
+    let run_cases: [(&str, HibernateRunBuilder, Hold); 11] = [
         (
             "open_session_bound",
             |agent, root, ws| {
@@ -1651,7 +1648,7 @@ fn unload_eligibility_enforces_every_hold_and_resumability_refusal() {
 
 #[cfg(unix)]
 #[test]
-fn automatic_unload_via_run_batch_enforces_after_and_appends_assist() {
+fn automatic_hibernation_via_run_batch_enforces_after_and_appends_assist() {
     use crate::harness::assist_log::Assist;
     use crate::store::hibernate::Stage;
     use std::os::unix::net::UnixDatagram;
@@ -1680,7 +1677,7 @@ fn automatic_unload_via_run_batch_enforces_after_and_appends_assist() {
     let make_agent = |rested: jiff::Timestamp| {
         let mut agent = AgentState::seed(
             AgentKind::new_unchecked("claude"),
-            "native-auto-unload".into(),
+            "native-auto-hibernate".into(),
             crate::agents::AgentStatus::Idle,
             rested,
         );
@@ -1706,7 +1703,7 @@ fn automatic_unload_via_run_batch_enforces_after_and_appends_assist() {
 
     let request = HibernateHelperRequest {
         kind: AgentKind::new_unchecked("claude"),
-        agent_id: "native-auto-unload".into(),
+        agent_id: "native-auto-hibernate".into(),
         pane_id: pane.clone(),
         root_pid: std::process::id(),
         planned_past: None,
@@ -1762,10 +1759,10 @@ fn automatic_unload_via_run_batch_enforces_after_and_appends_assist() {
         let mut entry = crate::store::hibernate::read(&responder_paths)
             .into_iter()
             .next()
-            .expect("unloading entry present");
-        assert_eq!(entry.stage(), Stage::Unloading);
-        entry.stage = Stage::Unloaded;
-        entry.unloaded_at = Some(jiff::Timestamp::now());
+            .expect("stopping entry present");
+        assert_eq!(entry.stage(), Stage::Stopping);
+        entry.stage = Stage::Hibernating;
+        entry.since = jiff::Timestamp::now();
         entry.reclaimed_bytes = 8192;
         entry.wrapper_pid = Some(std::process::id());
         crate::store::hibernate::record(&responder_paths, entry).unwrap();
@@ -1783,21 +1780,21 @@ fn automatic_unload_via_run_batch_enforces_after_and_appends_assist() {
 
     let entries = crate::store::hibernate::read(&paths);
     assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].stage(), Stage::Unloaded);
+    assert_eq!(entries[0].stage(), Stage::Hibernating);
     assert_eq!(entries[0].reclaimed_bytes, 8192);
 
     assert_eq!(assists.len(), 1, "{assists:?}");
     match &assists[0].assist {
         Assist::Hibernate {
-            frozen,
-            unloaded,
+            legacy_stage,
+            hibernated,
             reclaimed_bytes,
             hold,
             error,
             ..
         } => {
-            assert!(!frozen);
-            assert!(*unloaded);
+            assert!(!legacy_stage);
+            assert!(*hibernated);
             assert_eq!(*reclaimed_bytes, Some(8192));
             assert_eq!(*hold, None);
             assert_eq!(*error, None);
@@ -1808,7 +1805,8 @@ fn automatic_unload_via_run_batch_enforces_after_and_appends_assist() {
 
 #[cfg(unix)]
 #[test]
-fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuses_without_root() {
+fn automatic_hibernation_honors_trusted_room_keep_warm_for_linked_worktree_and_refuses_without_root()
+ {
     use crate::store::hibernate::Stage;
     use std::os::unix::net::UnixDatagram;
 
@@ -1927,8 +1925,8 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
                 .into_iter()
                 .next()
         {
-            entry.stage = Stage::Unloaded;
-            entry.unloaded_at = Some(jiff::Timestamp::now());
+            entry.stage = Stage::Hibernating;
+            entry.since = jiff::Timestamp::now();
             entry.wrapper_pid = Some(std::process::id());
             let _ = crate::store::hibernate::record(&responder_paths, entry);
         }
@@ -1950,7 +1948,7 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
 
     assert!(
         crate::store::hibernate::read(&paths).is_empty(),
-        "trusted room project root's keep-warm policy must hold automatic unload for a linked-worktree agent"
+        "trusted room project root's keep-warm policy must hold automatic hibernation for a linked-worktree agent"
     );
     assert!(assists.is_empty());
 
@@ -1979,7 +1977,7 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
 
 #[cfg(unix)]
 #[test]
-fn unload_resume_preflight_uses_relaunch_login_remediation_text() {
+fn hibernate_resume_preflight_uses_relaunch_login_remediation_text() {
     use std::os::unix::net::UnixDatagram;
 
     let dir = tempfile::tempdir().unwrap();
@@ -2027,7 +2025,7 @@ fn unload_resume_preflight_uses_relaunch_login_remediation_text() {
         HibernateOutcome::Refused(Hold::ResumePreflight { reason }) => {
             assert!(
                 reason.contains("rimz accounts add claude work"),
-                "unload preflight must carry resume's remediation text, got: {reason}"
+                "hibernate preflight must carry resume's remediation text, got: {reason}"
             );
         }
         other => panic!("expected ResumePreflight refusal, got {other:?}"),
@@ -2036,7 +2034,7 @@ fn unload_resume_preflight_uses_relaunch_login_remediation_text() {
 
 #[cfg(unix)]
 #[test]
-fn unload_resume_preflight_applies_the_restart_posture_refusal() {
+fn hibernate_resume_preflight_applies_the_restart_posture_refusal() {
     use std::os::unix::net::UnixDatagram;
 
     let dir = tempfile::tempdir().unwrap();
@@ -2084,7 +2082,7 @@ fn unload_resume_preflight_applies_the_restart_posture_refusal() {
         HibernateOutcome::Refused(Hold::ResumePreflight { reason }) => {
             assert_eq!(
                 reason, refusal,
-                "unload preflight must carry restart's posture refusal"
+                "hibernate preflight must carry restart's posture refusal"
             );
         }
         other => panic!("expected ResumePreflight refusal, got {other:?}"),
@@ -2716,7 +2714,7 @@ fn producer_batches_due_agents_under_single_flight_lock_and_verdict_suppression(
         let focused_pane: PaneId = "tmux:%999".parse().unwrap();
         crate::store::hibernate::record(
             paths,
-            unloaded_entry(
+            hibernating_entry(
                 AgentKind::new_unchecked("claude"),
                 "waking-pane".into(),
                 focused_pane.clone(),
@@ -3334,9 +3332,9 @@ fn verdicts_live_in_one_workspace_file_cached_once_per_pass_and_pruned_on_write(
         let mut entry = crate::store::hibernate::read(&responder_paths)
             .into_iter()
             .next()
-            .expect("unloading entry present");
-        entry.stage = Stage::Unloaded;
-        entry.unloaded_at = Some(jiff::Timestamp::now());
+            .expect("stopping entry present");
+        entry.stage = Stage::Hibernating;
+        entry.since = jiff::Timestamp::now();
         entry.reclaimed_bytes = 1024;
         entry.wrapper_pid = Some(std::process::id());
         crate::store::hibernate::record(&responder_paths, entry).unwrap();
@@ -3369,111 +3367,111 @@ fn assist_dedupe_survives_routine_refusals() {
     use crate::store::run::RunStatus;
     use std::os::unix::net::UnixDatagram;
 
-    let (dir_u, project_u, store_u, config_u, mut snap_u) = batch_fixture(1);
-    let paths_u = store_u.paths();
-    let runtime_u = store_u.runtime_paths();
-    let transcript = dir_u.path().join("dedupe-unload.jsonl");
+    let (dir_h, project_h, store_h, config_h, mut snap_h) = batch_fixture(1);
+    let paths_h = store_h.paths();
+    let runtime_h = store_h.runtime_paths();
+    let transcript = dir_h.path().join("dedupe-hibernate.jsonl");
     std::fs::write(&transcript, "{\"type\":\"turn\"}\n").unwrap();
-    let now_u = jiff::Timestamp::now();
-    let rested_1 = now_u - std::time::Duration::from_secs(600);
-    let agent_u = &mut std::sync::Arc::make_mut(&mut snap_u.agents)[0];
-    agent_u.name = Some("step".into());
-    agent_u.launch_id = Some("launch_dedupe".into());
-    agent_u.last_activity = rested_1;
-    agent_u.turn_ended_at = Some(rested_1);
-    agent_u.worktree_path = Some(project_u.display().to_string());
-    agent_u.transcript_path = Some(transcript.display().to_string());
-    let pane_u = snap_u.agent_panes[0].pane_id.clone();
-    let sock_path = runtime_u.wrapper_control_socket_path(&pane_u);
+    let now_h = jiff::Timestamp::now();
+    let rested_1 = now_h - std::time::Duration::from_secs(600);
+    let agent_h = &mut std::sync::Arc::make_mut(&mut snap_h.agents)[0];
+    agent_h.name = Some("step".into());
+    agent_h.launch_id = Some("launch_dedupe".into());
+    agent_h.last_activity = rested_1;
+    agent_h.turn_ended_at = Some(rested_1);
+    agent_h.worktree_path = Some(project_h.display().to_string());
+    agent_h.transcript_path = Some(transcript.display().to_string());
+    let pane_h = snap_h.agent_panes[0].pane_id.clone();
+    let sock_path = runtime_h.wrapper_control_socket_path(&pane_h);
     std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
     let _sock = UnixDatagram::bind(&sock_path).unwrap();
     let run = TestRun::new(
-        &paths_u.workspace_id,
-        &snap_u.agents[0].kind,
-        &project_u,
+        &paths_h.workspace_id,
+        &snap_h.agents[0].kind,
+        &project_h,
         RunStatus::Running,
     )
     .session()
     .workflow_step("step", "launch_dedupe")
     .build();
-    crate::harness::run::create(paths_u, &run).unwrap();
-    let batch_u = single_batch(
-        paths_u.workspace_id.clone(),
+    crate::harness::run::create(paths_h, &run).unwrap();
+    let batch_h = single_batch(
+        paths_h.workspace_id.clone(),
         Some("build-1"),
         HibernateHelperRequest {
-            kind: snap_u.agents[0].kind.clone(),
-            agent_id: snap_u.agents[0].agent_id.clone(),
-            pane_id: pane_u.clone(),
-            root_pid: snap_u.agent_panes[0].pane_pid.unwrap(),
+            kind: snap_h.agents[0].kind.clone(),
+            agent_id: snap_h.agents[0].agent_id.clone(),
+            pane_id: pane_h.clone(),
+            root_pid: snap_h.agent_panes[0].pane_pid.unwrap(),
             planned_past: None,
         },
     );
 
-    let mut unload_assists = Vec::new();
+    let mut hibernate_assists = Vec::new();
     run_batch(
-        &store_u,
-        &project_u,
-        &batch_u,
-        &config_u,
-        || Ok(snap_u.clone()),
-        |record| unload_assists.push(record),
+        &store_h,
+        &project_h,
+        &batch_h,
+        &config_h,
+        || Ok(snap_h.clone()),
+        |record| hibernate_assists.push(record),
     );
-    assert_eq!(unload_assists.len(), 1, "{unload_assists:?}");
+    assert_eq!(hibernate_assists.len(), 1, "{hibernate_assists:?}");
 
-    let mut verdicts_u = read_verdicts(runtime_u);
-    let key_u = verdict_key(&snap_u.agents[0].kind, &snap_u.agents[0].agent_id);
-    verdicts_u.0.get_mut(&key_u).unwrap().recorded_at = now_u - std::time::Duration::from_secs(300);
-    crate::disk::atomic::write_temp_then_rename_cache(&verdicts_path(runtime_u), &verdicts_u)
+    let mut verdicts_h = read_verdicts(runtime_h);
+    let key_h = verdict_key(&snap_h.agents[0].kind, &snap_h.agents[0].agent_id);
+    verdicts_h.0.get_mut(&key_h).unwrap().recorded_at = now_h - std::time::Duration::from_secs(300);
+    crate::disk::atomic::write_temp_then_rename_cache(&verdicts_path(runtime_h), &verdicts_h)
         .unwrap();
 
-    let rested_2 = now_u - std::time::Duration::from_secs(120);
-    let agent_u = &mut std::sync::Arc::make_mut(&mut snap_u.agents)[0];
-    agent_u.last_activity = rested_2;
-    agent_u.turn_ended_at = Some(rested_2);
-    let mut focused_snap_u = snap_u.clone();
-    focused_snap_u.focused_pane = Some(pane_u);
-    let mut u_refresh_calls = 0usize;
+    let rested_2 = now_h - std::time::Duration::from_secs(120);
+    let agent_h = &mut std::sync::Arc::make_mut(&mut snap_h.agents)[0];
+    agent_h.last_activity = rested_2;
+    agent_h.turn_ended_at = Some(rested_2);
+    let mut focused_snap_h = snap_h.clone();
+    focused_snap_h.focused_pane = Some(pane_h);
+    let mut refresh_calls = 0usize;
     run_batch(
-        &store_u,
-        &project_u,
-        &batch_u,
-        &config_u,
+        &store_h,
+        &project_h,
+        &batch_h,
+        &config_h,
         || {
-            u_refresh_calls += 1;
-            if u_refresh_calls == 1 {
-                Ok(snap_u.clone())
+            refresh_calls += 1;
+            if refresh_calls == 1 {
+                Ok(snap_h.clone())
             } else {
-                Ok(focused_snap_u.clone())
+                Ok(focused_snap_h.clone())
             }
         },
-        |record| unload_assists.push(record),
+        |record| hibernate_assists.push(record),
     );
-    assert_eq!(unload_assists.len(), 1, "{unload_assists:?}");
+    assert_eq!(hibernate_assists.len(), 1, "{hibernate_assists:?}");
 
-    let mut verdicts_u = read_verdicts(runtime_u);
+    let mut verdicts_h = read_verdicts(runtime_h);
     if let VerdictClass::Transient { retry_at, .. } =
-        &mut verdicts_u.0.get_mut(&key_u).unwrap().class
+        &mut verdicts_h.0.get_mut(&key_h).unwrap().class
     {
         *retry_at = jiff::Timestamp::now() - std::time::Duration::from_secs(1);
     }
-    crate::disk::atomic::write_temp_then_rename_cache(&verdicts_path(runtime_u), &verdicts_u)
+    crate::disk::atomic::write_temp_then_rename_cache(&verdicts_path(runtime_h), &verdicts_h)
         .unwrap();
 
     run_batch(
-        &store_u,
-        &project_u,
-        &batch_u,
-        &config_u,
-        || Ok(snap_u.clone()),
-        |record| unload_assists.push(record),
+        &store_h,
+        &project_h,
+        &batch_h,
+        &config_h,
+        || Ok(snap_h.clone()),
+        |record| hibernate_assists.push(record),
     );
     assert_eq!(
-        unload_assists.len(),
+        hibernate_assists.len(),
         1,
-        "SupervisedRun across a new rest and intervening routine refusal must not repeat its assist: {unload_assists:?}"
+        "SupervisedRun across a new rest and intervening routine refusal must not repeat its assist: {hibernate_assists:?}"
     );
-    let final_verdict = read_verdicts(runtime_u)
-        .get(&snap_u.agents[0].kind, &snap_u.agents[0].agent_id)
+    let final_verdict = read_verdicts(runtime_h)
+        .get(&snap_h.agents[0].kind, &snap_h.agents[0].agent_id)
         .cloned();
     assert!(
         matches!(
@@ -3603,14 +3601,14 @@ fn pre_plan_early_returns_leave_standing_latches_unchanged() {
     let _ = std::fs::remove_file(verdicts_path(runtime));
     let transcript = dir.path().join("early-rest-scoped.jsonl");
     std::fs::write(&transcript, "{\"type\":\"turn\"}\n").unwrap();
-    let mut unload_snap = snapshot;
-    let now_u = jiff::Timestamp::now();
-    let rested_1 = now_u - std::time::Duration::from_secs(600);
-    let agent_u = &mut std::sync::Arc::make_mut(&mut unload_snap.agents)[0];
-    agent_u.last_activity = rested_1;
-    agent_u.turn_ended_at = Some(rested_1);
-    agent_u.worktree_path = Some(project.display().to_string());
-    agent_u.transcript_path = Some(transcript.display().to_string());
+    let mut hibernate_snap = snapshot;
+    let now_h = jiff::Timestamp::now();
+    let rested_1 = now_h - std::time::Duration::from_secs(600);
+    let agent_h = &mut std::sync::Arc::make_mut(&mut hibernate_snap.agents)[0];
+    agent_h.last_activity = rested_1;
+    agent_h.turn_ended_at = Some(rested_1);
+    agent_h.worktree_path = Some(project.display().to_string());
+    agent_h.transcript_path = Some(transcript.display().to_string());
     let sock_path = runtime.wrapper_control_socket_path(&pane);
     std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
     let _sock = std::os::unix::net::UnixDatagram::bind(&sock_path).unwrap();
@@ -3621,13 +3619,13 @@ fn pre_plan_early_returns_leave_standing_latches_unchanged() {
         &config,
         std::time::Duration::from_secs(60),
         |agent, peers| {
-            assert_eq!(peers.len(), unload_snap.agents.len());
+            assert_eq!(peers.len(), hibernate_snap.agents.len());
             assert!(peers.iter().any(|peer| {
                 peer.agent_id == agent.agent_id && peer.turn_ended_at == Some(rested_1)
             }));
             Some("profile changed".into())
         },
-        || Ok(unload_snap.clone()),
+        || Ok(hibernate_snap.clone()),
         |_| {},
     )
     .unwrap();
@@ -3639,7 +3637,7 @@ fn pre_plan_early_returns_leave_standing_latches_unchanged() {
         &config,
         std::time::Duration::from_secs(60),
         |_, _| unreachable!(),
-        || Ok(unload_snap.clone()),
+        || Ok(hibernate_snap.clone()),
         |_| {},
     )
     .unwrap();
@@ -3649,17 +3647,20 @@ fn pre_plan_early_returns_leave_standing_latches_unchanged() {
         "stale early return must leave RestScoped verdicts.json byte-identical"
     );
 
-    let mut verdicts_u = read_verdicts(runtime);
-    let key_u = verdict_key(&unload_snap.agents[0].kind, &unload_snap.agents[0].agent_id);
-    verdicts_u.0.get_mut(&key_u).unwrap().recorded_at = now_u - std::time::Duration::from_secs(300);
-    crate::disk::atomic::write_temp_then_rename_cache(&verdicts_path(runtime), &verdicts_u)
+    let mut verdicts_h = read_verdicts(runtime);
+    let key_h = verdict_key(
+        &hibernate_snap.agents[0].kind,
+        &hibernate_snap.agents[0].agent_id,
+    );
+    verdicts_h.0.get_mut(&key_h).unwrap().recorded_at = now_h - std::time::Duration::from_secs(300);
+    crate::disk::atomic::write_temp_then_rename_cache(&verdicts_path(runtime), &verdicts_h)
         .unwrap();
-    let mut focused_unload_snap = unload_snap.clone();
-    let rested_2 = now_u - std::time::Duration::from_secs(120);
-    let focused_agent = &mut std::sync::Arc::make_mut(&mut focused_unload_snap.agents)[0];
+    let mut focused_hibernate_snap = hibernate_snap.clone();
+    let rested_2 = now_h - std::time::Duration::from_secs(120);
+    let focused_agent = &mut std::sync::Arc::make_mut(&mut focused_hibernate_snap.agents)[0];
     focused_agent.last_activity = rested_2;
     focused_agent.turn_ended_at = Some(rested_2);
-    focused_unload_snap.focused_pane = Some(pane);
+    focused_hibernate_snap.focused_pane = Some(pane);
     execute::run_batch_with(
         &store,
         Some(&project),
@@ -3667,12 +3668,15 @@ fn pre_plan_early_returns_leave_standing_latches_unchanged() {
         &config,
         std::time::Duration::from_secs(60),
         |_, _| unreachable!(),
-        || Ok(focused_unload_snap.clone()),
+        || Ok(focused_hibernate_snap.clone()),
         |_| {},
     )
     .unwrap();
     let replanned = read_verdicts(runtime)
-        .get(&unload_snap.agents[0].kind, &unload_snap.agents[0].agent_id)
+        .get(
+            &hibernate_snap.agents[0].kind,
+            &hibernate_snap.agents[0].agent_id,
+        )
         .cloned();
     assert!(
         matches!(
@@ -3962,16 +3966,16 @@ fn project_hibernation_leaves_stale_wake_marker_and_producer_prunes_it() {
     agent_active.agent_id = "sess-active-wake".into();
     agent_active.pane = Some(crate::pane::PaneRef::from_id(pane_active.clone()));
 
-    let stale_marker = UnloadWakePending {
+    let stale_marker = WakePending {
         kind: agent_stale.kind.clone(),
         agent_id: agent_stale.agent_id.clone(),
         pane_id: pane_stale.clone(),
-        requested_at: now - UNLOAD_WAKE_HOLD_LIMIT - std::time::Duration::from_secs(60),
+        requested_at: now - WAKE_PENDING_HOLD_LIMIT - std::time::Duration::from_secs(60),
         stamped_at: None,
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
     };
-    let active_marker = UnloadWakePending {
+    let active_marker = WakePending {
         kind: agent_active.kind.clone(),
         agent_id: agent_active.agent_id.clone(),
         pane_id: pane_active.clone(),
@@ -3980,8 +3984,8 @@ fn project_hibernation_leaves_stale_wake_marker_and_producer_prunes_it() {
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
     };
-    let stale_path = unload_wake_pending_path(runtime, &pane_stale);
-    let active_path = unload_wake_pending_path(runtime, &pane_active);
+    let stale_path = wake_pending_path(runtime, &pane_stale);
+    let active_path = wake_pending_path(runtime, &pane_active);
     crate::disk::atomic::write_temp_then_rename_cache(&stale_path, &stale_marker).unwrap();
     crate::disk::atomic::write_temp_then_rename_cache(&active_path, &active_marker).unwrap();
 
@@ -3992,17 +3996,17 @@ fn project_hibernation_leaves_stale_wake_marker_and_producer_prunes_it() {
     );
     project_hibernation(&mut snapshot, store.paths(), runtime);
 
-    assert!(!snapshot.agents[0].unload_transition);
-    assert!(snapshot.agents[1].unload_transition);
+    assert!(!snapshot.agents[0].hibernation_transition);
+    assert!(snapshot.agents[1].hibernation_transition);
     assert!(
         stale_path.exists(),
         "project_hibernation must leave stale wake marker in place"
     );
     assert!(active_path.exists());
-    assert!(active_unload_wake_pending(runtime, &pane_stale, Some(&agent_stale), now).is_none());
+    assert!(active_wake_pending(runtime, &pane_stale, Some(&agent_stale), now).is_none());
     assert!(
         stale_path.exists(),
-        "active_unload_wake_pending must leave stale wake marker in place"
+        "active_wake_pending must leave stale wake marker in place"
     );
 
     hibernate_idle_agents_with(
@@ -4027,7 +4031,7 @@ fn project_hibernation_leaves_stale_wake_marker_and_producer_prunes_it() {
 }
 
 #[test]
-fn prune_stale_unload_wake_pending_pairs_by_pane_not_session_id() {
+fn prune_stale_wake_pending_pairs_by_pane_not_session_id() {
     let (_dir, store, base_agent, _config) = decision_fixture();
     let runtime = store.runtime_paths();
     let now = jiff::Timestamp::now();
@@ -4054,7 +4058,7 @@ fn prune_stale_unload_wake_pending_pairs_by_pane_not_session_id() {
     replacement_occupant.resumed_at = None;
     replacement_occupant.last_seen = now;
 
-    let active_marker = UnloadWakePending {
+    let active_marker = WakePending {
         kind: live_same_session.kind.clone(),
         agent_id: live_same_session.agent_id.clone(),
         pane_id: pane_active.clone(),
@@ -4063,7 +4067,7 @@ fn prune_stale_unload_wake_pending_pairs_by_pane_not_session_id() {
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
     };
-    let stale_replaced_marker = UnloadWakePending {
+    let stale_replaced_marker = WakePending {
         kind: replacement_occupant.kind.clone(),
         agent_id: "sess-old".into(),
         pane_id: pane_replaced.clone(),
@@ -4072,18 +4076,15 @@ fn prune_stale_unload_wake_pending_pairs_by_pane_not_session_id() {
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
     };
-    let active_path = unload_wake_pending_path(runtime, &pane_active);
-    let replaced_path = unload_wake_pending_path(runtime, &pane_replaced);
+    let active_path = wake_pending_path(runtime, &pane_active);
+    let replaced_path = wake_pending_path(runtime, &pane_replaced);
     crate::disk::atomic::write_temp_then_rename_cache(&active_path, &active_marker).unwrap();
     crate::disk::atomic::write_temp_then_rename_cache(&replaced_path, &stale_replaced_marker)
         .unwrap();
 
+    assert!(active_wake_pending(runtime, &pane_active, Some(&live_same_session), now).is_some());
     assert!(
-        active_unload_wake_pending(runtime, &pane_active, Some(&live_same_session), now).is_some()
-    );
-    assert!(
-        active_unload_wake_pending(runtime, &pane_replaced, Some(&replacement_occupant), now)
-            .is_none()
+        active_wake_pending(runtime, &pane_replaced, Some(&replacement_occupant), now).is_none()
     );
 
     let snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
@@ -4113,7 +4114,7 @@ fn prune_stale_unload_wake_pending_pairs_by_pane_not_session_id() {
 }
 
 #[test]
-fn prune_stale_unload_wake_pending_resolves_agent_panes_without_agent_pane_stamp() {
+fn prune_stale_wake_pending_resolves_agent_panes_without_agent_pane_stamp() {
     let (_dir, store, base_agent, _config) = decision_fixture();
     let runtime = store.runtime_paths();
     let now = jiff::Timestamp::now();
@@ -4140,7 +4141,7 @@ fn prune_stale_unload_wake_pending_resolves_agent_panes_without_agent_pane_stamp
     live_via_agent_panes.resumed_at = Some(stamped_at);
     live_via_agent_panes.last_seen = now;
 
-    let resumed_marker = UnloadWakePending {
+    let resumed_marker = WakePending {
         kind: resumed_via_agent_panes.kind.clone(),
         agent_id: resumed_via_agent_panes.agent_id.clone(),
         pane_id: pane_resumed.clone(),
@@ -4149,7 +4150,7 @@ fn prune_stale_unload_wake_pending_resolves_agent_panes_without_agent_pane_stamp
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
     };
-    let rebound_marker = UnloadWakePending {
+    let rebound_marker = WakePending {
         kind: live_via_agent_panes.kind.clone(),
         agent_id: live_via_agent_panes.agent_id.clone(),
         pane_id: pane_rebound.clone(),
@@ -4158,8 +4159,8 @@ fn prune_stale_unload_wake_pending_resolves_agent_panes_without_agent_pane_stamp
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
     };
-    let resumed_path = unload_wake_pending_path(runtime, &pane_resumed);
-    let rebound_path = unload_wake_pending_path(runtime, &pane_rebound);
+    let resumed_path = wake_pending_path(runtime, &pane_resumed);
+    let rebound_path = wake_pending_path(runtime, &pane_rebound);
     crate::disk::atomic::write_temp_then_rename_cache(&resumed_path, &resumed_marker).unwrap();
     crate::disk::atomic::write_temp_then_rename_cache(&rebound_path, &rebound_marker).unwrap();
 
@@ -4230,23 +4231,23 @@ fn prune_stale_unload_wake_pending_resolves_agent_panes_without_agent_pane_stamp
     );
 
     let pane_race: PaneId = "tmux:%98".parse().unwrap();
-    let stale_race_marker = UnloadWakePending {
+    let stale_race_marker = WakePending {
         kind: live_via_agent_panes.kind.clone(),
         agent_id: live_via_agent_panes.agent_id.clone(),
         pane_id: pane_race.clone(),
-        requested_at: now - UNLOAD_WAKE_HOLD_LIMIT - std::time::Duration::from_secs(60),
+        requested_at: now - WAKE_PENDING_HOLD_LIMIT - std::time::Duration::from_secs(60),
         stamped_at: None,
         wrapper_pid: Some(std::process::id()),
         wrapper_start: crate::proc::process_start_token(std::process::id()),
     };
-    let fresh_race_marker = UnloadWakePending {
+    let fresh_race_marker = WakePending {
         requested_at: now,
         ..stale_race_marker.clone()
     };
-    let race_path = unload_wake_pending_path(runtime, &pane_race);
+    let race_path = wake_pending_path(runtime, &pane_race);
     crate::disk::atomic::write_temp_then_rename_cache(&race_path, &stale_race_marker).unwrap();
 
-    prune_stale_unload_wake_pending_with(
+    prune_stale_wake_pending_with(
         runtime,
         &snapshot.agents,
         &snapshot.agent_panes,
@@ -4260,7 +4261,7 @@ fn prune_stale_unload_wake_pending_resolves_agent_panes_without_agent_pane_stamp
     );
 
     assert_eq!(
-        read_unload_wake_pending(runtime, &pane_race),
+        read_wake_pending(runtime, &pane_race),
         Some(fresh_race_marker),
         "republished marker must not be unlinked by a concurrent stale-marker prune"
     );
@@ -4351,17 +4352,17 @@ fn recorded_request_holds_hibernation_while_pings_and_esc_still_hibernate() {
 }
 
 #[test]
-fn agent_without_completed_turn_is_eligible_for_unload() {
+fn agent_without_completed_turn_is_eligible_for_hibernation() {
     let mut agent = AgentState::stub("claude", "sess-no-turn", crate::agents::AgentStatus::Idle);
     agent.turn_ended_at = None;
     assert!(
-        unload_cheap_eligible(&agent),
-        "agents without a completed turn must be eligible for unload"
+        hibernate_cheap_eligible(&agent),
+        "agents without a completed turn must be eligible for hibernation"
     );
 }
 
 #[test]
-fn legacy_batch_file_unlinks_and_ignores_freeze_and_deepen_items() {
+fn legacy_batch_file_unlinks_and_ignores_retired_stage_items() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("batch-legacy.json");
     let ws = WorkspaceId::from_project_root(dir.path());

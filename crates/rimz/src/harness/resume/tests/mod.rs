@@ -136,7 +136,7 @@ fn exec_resume(kind: &str, id: &str) -> Vec<String> {
         &RUNTIME,
         &crate::harness::launch::ExecRequest {
             result_file: None,
-            unload_wake: None,
+            hibernate_wake: None,
             discarded_legacy_agent: None,
             degraded_to_bare: false,
             isolation_default: None,

@@ -10,7 +10,7 @@ fn sample_state() -> HoldState {
     HoldState {
         handle: "perf".to_owned(),
         kind: "codex".to_owned(),
-        unloaded_age: Some("2h".to_owned()),
+        hibernated_age: Some("2h".to_owned()),
         reclaimed: Some("18 MB".to_owned()),
         wake_error: None,
         show_address: "tmux:%9".to_owned(),
@@ -44,26 +44,26 @@ fn rest_72x13_matches_design_mock_and_styles() {
     let theme = sample_theme(false);
     let state = sample_state();
     let layout = layout_rest_screen(72, 13, &state, &theme);
-    let glyph = &theme.unloaded_glyph;
+    let glyph = &theme.hibernating_glyph;
 
-    assert_eq!(layout.block_col, 7);
+    assert_eq!(layout.block_col, 6);
     assert_eq!(layout.block_row, 4);
     assert_eq!(
         line_rows(&layout),
         vec![
-            (7, 4, format!("{glyph}  perf is hibernating")),
+            (6, 4, format!("{glyph}  perf is hibernating")),
             (
-                10,
+                9,
                 5,
-                "codex session saved · unloaded 2h ago · 18 MB reclaimed".to_owned()
+                "codex session saved · hibernated 2h ago · 18 MB reclaimed".to_owned()
             ),
             (
-                10,
+                9,
                 7,
                 "Focus this pane or press any key to wake it.".to_owned()
             ),
             (
-                10,
+                9,
                 8,
                 "The key that wakes it is not sent to codex.".to_owned()
             ),
@@ -112,7 +112,7 @@ fn rest_72x13_matches_design_mock_and_styles() {
                 style: Style::Muted,
             },
             Span {
-                text: "unloaded 2h ago".to_owned(),
+                text: "hibernated 2h ago".to_owned(),
                 style: Style::Muted,
             },
             Span {
@@ -167,16 +167,14 @@ fn rest_72x13_matches_design_mock_and_styles() {
 fn rest_36x12_narrow_drops_details_progressively_and_wraps_hints() {
     let theme = sample_theme(false);
     let state = sample_state();
-    let glyph = &theme.unloaded_glyph;
+    let glyph = &theme.hibernating_glyph;
 
-    // 46 cols: max_text_width = 39 — keeps unloaded (37 cells), drops reclaimed (55 cells).
     let mid = layout_rest_screen(46, 12, &state, &theme);
     assert_eq!(
         mid.lines[1].plain_text(),
-        "codex session saved · unloaded 2h ago"
+        "codex session saved · hibernated 2h ago"
     );
 
-    // 36x12 mock: drops reclaimed and unloaded; wraps both hints at exact word breaks.
     let layout = layout_rest_screen(36, 12, &state, &theme);
     assert_eq!(layout.block_col, 2);
     let texts: Vec<String> = layout
@@ -217,22 +215,22 @@ fn rest_36x12_narrow_drops_details_progressively_and_wraps_hints() {
 fn rest_64x5_short_and_under_4_rows_drop_lines_by_height() {
     let theme = sample_theme(false);
     let state = sample_state();
-    let glyph = &theme.unloaded_glyph;
+    let glyph = &theme.hibernating_glyph;
 
     let short = layout_rest_screen(64, 5, &state, &theme);
-    assert_eq!(short.block_col, 3);
+    assert_eq!(short.block_col, 2);
     assert_eq!(short.block_row, 1);
     assert_eq!(
         line_rows(&short),
         vec![
-            (3, 1, format!("{glyph}  perf is hibernating")),
+            (2, 1, format!("{glyph}  perf is hibernating")),
             (
-                6,
+                5,
                 2,
-                "codex session saved · unloaded 2h ago · 18 MB reclaimed".to_owned()
+                "codex session saved · hibernated 2h ago · 18 MB reclaimed".to_owned()
             ),
             (
-                6,
+                5,
                 3,
                 "Focus this pane or press any key to wake it.".to_owned()
             ),
@@ -258,7 +256,7 @@ fn rest_64x5_short_and_under_4_rows_drop_lines_by_height() {
 fn rest_tiny_layouts_clip_at_right_edge_and_zero_size_draws_nothing() {
     let theme = sample_theme(false);
     let state = sample_state();
-    let glyph = &theme.unloaded_glyph;
+    let glyph = &theme.hibernating_glyph;
 
     for (cols, rows) in [(0, 0), (0, 10), (72, 0)] {
         let empty = layout_rest_screen(cols, rows, &state, &theme);
@@ -313,7 +311,7 @@ fn rest_tiny_layouts_clip_at_right_edge_and_zero_size_draws_nothing() {
 fn waking_72x13_aligns_with_resting_block_and_has_no_typed_key_line() {
     let theme = sample_theme(false);
     let state = sample_state();
-    let glyph = &theme.unloaded_glyph;
+    let glyph = &theme.hibernating_glyph;
 
     let rest = layout_rest_screen(72, 13, &state, &theme);
     let waking = layout_waking_screen(72, 13, &state, &theme);
@@ -346,16 +344,15 @@ fn waking_72x13_aligns_with_resting_block_and_has_no_typed_key_line() {
 #[test]
 fn wake_failed_wraps_over_at_most_3_lines_and_shows_pointer_only_when_cut() {
     let theme = sample_theme(false);
-    let glyph = &theme.unloaded_glyph;
+    let glyph = &theme.hibernating_glyph;
 
-    // Exact 72x13 mock: 2 wrapped error lines, not cut -> no pointer line.
     let mut wrapped = sample_state();
     wrapped.wake_error = Some(
         "saved working directory /home/eddie/workspace/rimio-ai/rimz-perf does not exist"
             .to_owned(),
     );
     let layout = layout_rest_screen(72, 13, &wrapped, &theme);
-    assert_eq!(layout.block_col, 7);
+    assert_eq!(layout.block_col, 6);
     let texts: Vec<String> = layout
         .lines
         .iter()
@@ -365,7 +362,7 @@ fn wake_failed_wraps_over_at_most_3_lines_and_shows_pointer_only_when_cut() {
         texts,
         vec![
             format!("{glyph}  perf is hibernating"),
-            "codex session saved · unloaded 2h ago · 18 MB reclaimed".to_owned(),
+            "codex session saved · hibernated 2h ago · 18 MB reclaimed".to_owned(),
             "!  Waking failed: saved working directory".to_owned(),
             "/home/eddie/workspace/rimio-ai/rimz-perf does not exist".to_owned(),
             "Press any key to try again.".to_owned(),
@@ -477,8 +474,8 @@ fn text_column_is_fixed_at_3_cells_for_one_cell_and_two_cell_glyphs() {
     assert_eq!(UnicodeWidthStr::width(prefix_1), 3);
 
     // 2-cell custom glyph override: 1 space after glyph -> text still starts at +3.
-    theme.unloaded_glyph = "雪".to_owned();
-    assert_eq!(UnicodeWidthStr::width(theme.unloaded_glyph.as_str()), 2);
+    theme.hibernating_glyph = "雪".to_owned();
+    assert_eq!(UnicodeWidthStr::width(theme.hibernating_glyph.as_str()), 2);
     let two_cell = layout_rest_screen(72, 13, &state, &theme);
     let headline_2 = two_cell.lines[0].plain_text();
     let prefix_2 = headline_2.split("perf").next().unwrap();
@@ -491,7 +488,7 @@ fn optional_details_and_error_sanitization_are_handled_cleanly() {
     let theme = sample_theme(false);
     let dir = tempfile::tempdir().unwrap();
     let id = rimz::ids::WorkspaceId::from_project_root(dir.path());
-    let req = HoldUnloadedRequest {
+    let req = HibernateHoldRequest {
         workspace_id: id,
         session_name: "room".into(),
         project_root: dir.path().to_path_buf(),
@@ -506,8 +503,7 @@ fn optional_details_and_error_sanitization_are_handled_cleanly() {
         close_pane_on_exit: false,
         attach_on_start: false,
         wake_error: Some("\x1b[31mline one\x1b[0m\nline two\x07".to_owned()),
-        frozen_at: None,
-        unloaded_at: None,
+        since: None,
         reclaimed_bytes: 0,
     };
     let pane: PaneId = "tmux:%9".parse().unwrap();
@@ -517,7 +513,7 @@ fn optional_details_and_error_sanitization_are_handled_cleanly() {
         state.show_address, "tmux:%9",
         "absent name falls back to pane"
     );
-    assert_eq!(state.unloaded_age, None);
+    assert_eq!(state.hibernated_age, None);
     assert_eq!(state.reclaimed, None);
     let err = state.wake_error.as_deref().unwrap();
     assert_eq!(err, r"\u{1b}[31mline one\u{1b}[0m; line two\u{7}");
@@ -555,7 +551,7 @@ fn clip_keeps_a_variation_selector_with_its_base_character() {
 
     let state = sample_state();
     let mut emoji_theme = sample_theme(false);
-    emoji_theme.unloaded_glyph = emoji_snow.to_owned();
+    emoji_theme.hibernating_glyph = emoji_snow.to_owned();
     let clipped_emoji = layout_rest_screen(1, 1, &state, &emoji_theme);
     assert!(
         UnicodeWidthStr::width(clipped_emoji.lines[0].plain_text().as_str()) <= 1,
@@ -564,7 +560,7 @@ fn clip_keeps_a_variation_selector_with_its_base_character() {
     );
 
     let mut text_theme = sample_theme(false);
-    text_theme.unloaded_glyph = text_bolt.to_owned();
+    text_theme.hibernating_glyph = text_bolt.to_owned();
     let clipped_bolt = layout_rest_screen(1, 1, &state, &text_theme);
     assert_eq!(clipped_bolt.lines[0].plain_text(), text_bolt);
 }
@@ -635,7 +631,12 @@ fn long_handle_shortens_before_state_word_in_rest_and_waking_headlines() {
     );
 
     // When even glyph + minimal handle + state word cannot fit, drop the state word.
-    let tight = build_headline(&theme.unloaded_glyph, &state.handle, " is hibernating", 18);
+    let tight = build_headline(
+        &theme.hibernating_glyph,
+        &state.handle,
+        " is hibernating",
+        18,
+    );
     let tight_text: String = tight.spans.iter().map(|s| s.text.as_str()).collect();
     assert!(
         !tight_text.contains("hibernating") && tight_text.ends_with('…'),

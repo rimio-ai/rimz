@@ -3,7 +3,7 @@
 //! Consumer reads fold the current agent keys, never historical sidecar files.
 //! Unheld context and activity keys cost one stat per wakeup; hibernated keys
 //! retain their checked values between minute checks. With a fixed unheld
-//! count, growing the frozen fleet must not increase warm-fetch sidecar IO.
+//! count, growing the hibernating fleet must not increase warm-fetch sidecar IO.
 //! The `(mtime, len)` parse caches serve unchanged records without a reparse.
 //!
 //! Proven structurally, not by wall clock: every sidecar is rewritten in
@@ -71,7 +71,7 @@ fn warm_fetch_reads_only_agent_keys_despite_orphan_contexts() {
 }
 
 #[test]
-fn warm_fetch_sidecar_stats_depend_on_unheld_agents_not_frozen_fleet_size() {
+fn warm_fetch_sidecar_stats_depend_on_unheld_agents_not_hibernating_fleet_size() {
     let mut counts = Vec::new();
     for total in [100, 200] {
         let harness = crate::common::Harness::new();
@@ -112,13 +112,10 @@ fn warm_fetch_sidecar_stats_depend_on_unheld_agents_not_frozen_fleet_size() {
                             rimz::MuxName::Zellij,
                             format!("terminal_{}", slot % 100),
                         ),
-                        scope: Default::default(),
-                        provider_pid: 0,
-                        frozen_at: now,
+                        since: now,
                         wake_error: None,
                         reclaimed_bytes: 0,
-                        stage: rimz::store::hibernate::Stage::Unloaded,
-                        unloaded_at: Some(now),
+                        stage: rimz::store::hibernate::Stage::Hibernating,
                         wrapper_pid: None,
                         wrapper_start: None,
                     },

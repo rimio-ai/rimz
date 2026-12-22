@@ -70,7 +70,7 @@ fn wake_ready_deadline(
     started: jiff::Timestamp,
     timeout: std::time::Duration,
     kind: &AgentKind,
-    pending: Option<&crate::harness::hibernate::UnloadWakePending>,
+    pending: Option<&crate::harness::hibernate::WakePending>,
 ) -> jiff::Timestamp {
     let from_start = started + timeout;
     let reports_start = crate::agents::spec_by_kind(kind.as_str())
@@ -89,9 +89,7 @@ fn wake_ready_deadline(
 enum WakeReadiness {
     Ready,
     Waiting,
-    /// The pane holds unloaded with no failed wake on it: an unload the wake found still
-    /// draining has landed, and nothing has asked the hold to resume yet.
-    Unloaded,
+    Hibernating,
     Failed(String),
 }
 
@@ -101,7 +99,7 @@ enum WakeReadiness {
 )]
 fn evaluate_wake_readiness(
     entries: &[crate::store::hibernate::Entry],
-    pending: Option<&crate::harness::hibernate::UnloadWakePending>,
+    pending: Option<&crate::harness::hibernate::WakePending>,
     agent: Option<&crate::agents::AgentState>,
     pane: &PaneId,
     kind: &AgentKind,
@@ -116,13 +114,13 @@ fn evaluate_wake_readiness(
             continue;
         }
         match entry.stage() {
-            Stage::Unloaded => {
+            Stage::Hibernating => {
                 return entry
                     .wake_error
                     .clone()
-                    .map_or(WakeReadiness::Unloaded, WakeReadiness::Failed);
+                    .map_or(WakeReadiness::Hibernating, WakeReadiness::Failed);
             }
-            Stage::Unloading => return WakeReadiness::Waiting,
+            Stage::Stopping => return WakeReadiness::Waiting,
         }
     }
     if agent.is_some_and(|agent| agent.ended_at.is_some()) {
@@ -162,10 +160,6 @@ fn evaluate_wake_readiness(
     WakeReadiness::Ready
 }
 
-/// Wait, holding no store, hibernate, board, or pane locks, until an unloaded pane's
-/// resumed provider reports ready, or fail with the reason on error or timeout. A wake that
-/// found the pane still unloading requested nothing, so the wait requests it once the unload
-/// lands.
 fn wait_for_resumed_provider(
     store: &Store,
     pane: &PaneId,
@@ -174,13 +168,12 @@ fn wait_for_resumed_provider(
 ) -> Result<(), FindErr> {
     let timeout = wake_ready_timeout();
     let started = jiff::Timestamp::now();
-    let mut woke_unloaded = false;
+    let mut woke_hibernating = false;
     loop {
         let _ =
             crate::hook_drain::drain_through(store, 0, None, std::time::Duration::from_millis(200));
         let entries = crate::store::hibernate::read(store.paths());
-        let pending =
-            crate::harness::hibernate::read_unload_wake_pending(store.runtime_paths(), pane);
+        let pending = crate::harness::hibernate::read_wake_pending(store.runtime_paths(), pane);
         let agent = store
             .audit_rows()
             .ok()
@@ -198,11 +191,11 @@ fn wait_for_resumed_provider(
             },
         ) {
             WakeReadiness::Ready => {
-                crate::harness::hibernate::clear_unload_wake_pending(store.runtime_paths(), pane);
+                crate::harness::hibernate::clear_wake_pending(store.runtime_paths(), pane);
                 return Ok(());
             }
-            WakeReadiness::Unloaded if !woke_unloaded => {
-                woke_unloaded = true;
+            WakeReadiness::Hibernating if !woke_hibernating => {
+                woke_hibernating = true;
                 if let Err(source) = crate::harness::hibernate::wake_pane(store, pane) {
                     return Err(FindErr::Wake {
                         pane: pane.clone(),
@@ -210,10 +203,10 @@ fn wait_for_resumed_provider(
                     });
                 }
             }
-            WakeReadiness::Unloaded => {
+            WakeReadiness::Hibernating => {
                 return Err(FindErr::WakeNotReady {
                     pane: pane.clone(),
-                    reason: "pane returned to unloaded hold".to_owned(),
+                    reason: "pane returned to hibernation hold".to_owned(),
                 });
             }
             WakeReadiness::Failed(reason) => {
@@ -281,7 +274,7 @@ pub fn locate(
 
 /// The pane hosting the agent `(kind, launch)`, read, woken, and read again; the
 /// notices of both reads are pushed to `notices` for the caller to print once.
-/// Focus callers use this entry point and do not block on an unloaded provider's startup.
+/// Focus callers use this entry point and do not block on a hibernated provider's startup.
 pub fn find(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -359,23 +352,24 @@ pub fn find_for_close(
 ) -> Result<(AgentPane, crate::harness::hibernate::ClosingWithdrawal), FindErr> {
     #[cfg(feature = "testkit")]
     crate::testkit::rendezvous("RIMZ_TEST_AGENT_PANE_BEFORE_READ");
-    let mut thawed = None;
-    let found =
-        find_with(
-            mux,
-            |mux| read_answer(workspace, store, mux, kind, launch, notices),
-            |pane| {
-                thawed = Some(crate::harness::hibernate::thaw_pane(store, pane).map_err(
+    let mut withdrawn = None;
+    let found = find_with(
+        mux,
+        |mux| read_answer(workspace, store, mux, kind, launch, notices),
+        |pane| {
+            withdrawn = Some(
+                crate::harness::hibernate::withdraw_pane_for_close(store, pane).map_err(
                     |source| FindErr::Wake {
                         pane: pane.clone(),
                         source,
                     },
-                )?);
-                Ok(())
-            },
-            |_| Ok(()),
-        );
-    let withdrawal = crate::harness::hibernate::ClosingWithdrawal::new(store.paths(), thawed);
+                )?,
+            );
+            Ok(())
+        },
+        |_| Ok(()),
+    );
+    let withdrawal = crate::harness::hibernate::ClosingWithdrawal::new(store.paths(), withdrawn);
     found.map(|(pane, ())| (pane, withdrawal))
 }
 

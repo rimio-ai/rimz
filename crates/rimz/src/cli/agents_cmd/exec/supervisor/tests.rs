@@ -576,7 +576,7 @@ fn park_errors_before_supervision_fail_the_run_and_end_the_provider() {
             request_file: Some(request_file),
             request: None,
             supervise: Some(path),
-            hold_unloaded: None,
+            hibernate_hold: None,
             control_sock_fd: None,
         };
         let globals = GlobalFlags {
@@ -657,7 +657,7 @@ fn failed_settle_store_reopen_still_fails_the_run_without_folding() {
             abrupt: true,
             parent_ended: false,
             parent_watchdog: None,
-            unloaded: None,
+            hibernating: None,
         },
         terminal_grace: Duration::ZERO,
         startup_deaths: None,
@@ -1338,7 +1338,7 @@ mod monitor {
 }
 
 #[cfg(unix)]
-mod unloaded_hold_tests {
+mod hibernate_hold_tests {
     use super::*;
     use std::io::Write as _;
     use std::os::fd::AsFd as _;
@@ -1370,13 +1370,10 @@ mod unloaded_hold_tests {
                 kind: kind.clone(),
                 agent_id: agent_id.clone(),
                 pane_id: pane.clone(),
-                scope: PathBuf::new(),
-                provider_pid: 0,
-                frozen_at: jiff::Timestamp::UNIX_EPOCH,
+                since: jiff::Timestamp::UNIX_EPOCH,
                 reclaimed_bytes: 0,
                 wake_error: None,
-                stage: rimz::store::hibernate::Stage::Unloaded,
-                unloaded_at: Some(jiff::Timestamp::UNIX_EPOCH),
+                stage: rimz::store::hibernate::Stage::Hibernating,
                 wrapper_pid: Some(std::process::id()),
                 wrapper_start: None,
             },
@@ -1419,7 +1416,7 @@ mod unloaded_hold_tests {
         assert_eq!(outcome, HoldExit::Resume);
         assert!(
             rimz::store::hibernate::read(&paths).is_empty(),
-            "keypress wake must withdraw the unloaded entry"
+            "keypress wake must withdraw the hibernating entry"
         );
         let restored = nix::sys::termios::tcgetattr(&pty.slave).unwrap();
         assert_eq!(
@@ -1464,7 +1461,7 @@ mod unloaded_hold_tests {
         assert_eq!(
             outcome,
             HoldExit::Resume,
-            "Ctrl-C must wake rather than close the unloaded pane"
+            "Ctrl-C must wake rather than close the hibernating pane"
         );
     }
 
@@ -1570,8 +1567,7 @@ mod unloaded_hold_tests {
         let pane_bg = pane.clone();
         let closer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(30));
-            rimz::harness::hibernate::thaw_pane_at(&paths_bg, &pane_bg).unwrap();
-            // Let a poll cycle pass after thaw_pane before sending cleanup signal.
+            rimz::harness::hibernate::withdraw_pane_for_close_at(&paths_bg, &pane_bg).unwrap();
             std::thread::sleep(Duration::from_millis(120));
             signal_sent_bg.store(true, std::sync::atomic::Ordering::Release);
             let _ = sig_tx.write_all(b"x");
@@ -1595,12 +1591,12 @@ mod unloaded_hold_tests {
         closer.join().unwrap();
         assert!(
             closed_after_signal,
-            "hold loop must stay parked after thaw_pane until cleanup signal arrives"
+            "hold loop must stay parked after withdraw_pane_for_close until cleanup signal arrives"
         );
         assert_eq!(
             outcome,
             HoldExit::Close,
-            "thaw_pane followed by pane close must not resume a provider"
+            "withdraw_pane_for_close followed by pane close must not resume a provider"
         );
     }
 

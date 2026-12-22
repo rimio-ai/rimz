@@ -214,7 +214,7 @@ fn fresh_exec(kind: &str, prompt: Option<&str>) -> ExecRequest {
         reminder_section: None,
         identity: ExecIdentity::default(),
         rimz_capabilities: None,
-        unload_wake: None,
+        hibernate_wake: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
     }
@@ -11673,7 +11673,7 @@ fn resume_exec_attaches_only_the_resumed_session_to_its_pane() {
             reminder_section: None,
             identity: ExecIdentity::default(),
             rimz_capabilities: None,
-            unload_wake: None,
+            hibernate_wake: None,
             discarded_legacy_agent: None,
             degraded_to_bare: false,
         };
@@ -11840,7 +11840,7 @@ fn resume_exec_attaches_only_the_resumed_session_to_its_pane() {
             reminder_section: None,
             identity: ExecIdentity::default(),
             rimz_capabilities: None,
-            unload_wake: None,
+            hibernate_wake: None,
             discarded_legacy_agent: None,
             degraded_to_bare: false,
         };
@@ -12126,7 +12126,7 @@ esac"#,
             reminder_section: None,
             identity: ExecIdentity::default(),
             rimz_capabilities: None,
-            unload_wake: None,
+            hibernate_wake: None,
             discarded_legacy_agent: None,
             degraded_to_bare: false,
         };
@@ -12368,7 +12368,7 @@ esac"#,
         reminder_section: None,
         identity: ExecIdentity::default(),
         rimz_capabilities: None,
-        unload_wake: None,
+        hibernate_wake: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
     };
@@ -17397,9 +17397,9 @@ fn legacy_agent_override_diagnostic_emits_only_at_real_launch_and_never_on_secon
     );
     assert!(first_plan.skipped.is_empty(), "{:?}", first_plan.skipped);
     let _ = plan_resume(&audit.agents, &audit.ended, resume_ctx, |_| true, |_| true);
-    // Building a team-restore / unload hold command (`rimz agents exec --hold-unloaded`) emits
-    // zero discard diagnostics too.
-    let hold_request = rimz::harness::launch::HoldUnloadedRequest {
+    // Building a team-restore / hibernation hold command (`rimz agents exec --hibernate-hold`)
+    // emits zero discard diagnostics too.
+    let hold_request = rimz::harness::launch::HibernateHoldRequest {
         workspace_id: workspace.workspace_id.clone(),
         session_name: workspace.session_name.clone(),
         project_root: env.project_root.clone(),
@@ -17414,12 +17414,11 @@ fn legacy_agent_override_diagnostic_emits_only_at_real_launch_and_never_on_secon
         close_pane_on_exit: false,
         attach_on_start: false,
         wake_error: None,
-        frozen_at: None,
-        unloaded_at: None,
+        since: None,
         reclaimed_bytes: 0,
     };
     let _hold_argv =
-        rimz::harness::launch::hold_unloaded_argv(&env.rimz_bin(), &runtime, &hold_request)
+        rimz::harness::launch::hibernate_hold_argv(&env.rimz_bin(), &runtime, &hold_request)
             .unwrap();
     assert!(
         discard_records().is_empty(),
@@ -20291,14 +20290,14 @@ fn startup_relaunch_does_not_run_middleware() {
 
 #[cfg(unix)]
 #[test]
-fn unload_wake_does_not_run_middleware() {
+fn hibernate_wake_does_not_run_middleware() {
     let env = Env::new();
     env.record(&env.project_root);
     let mw_dir = env.rimz_home().join("middleware");
     std::fs::create_dir_all(&mw_dir).unwrap();
     std::fs::write(
         mw_dir.join("deny.js"),
-        "export default function () { return reject('must not run on unload wake'); }\n",
+        "export default function () { return reject('must not run on hibernate wake'); }\n",
     )
     .unwrap();
     std::fs::write(
@@ -20310,9 +20309,9 @@ fn unload_wake_does_not_run_middleware() {
     let store = env.store();
     let runtime = env.runtime_paths();
     let kind = AgentKind::new_unchecked("claude");
-    let session_id = AgentSessionId::from("sess-unload-wake-mw");
-    let launch_id = AgentSessionId::from("launch_unload_wake_mw");
-    let transcript = env.home_root.join("unload-wake.jsonl");
+    let session_id = AgentSessionId::from("sess-hibernate-wake-mw");
+    let launch_id = AgentSessionId::from("launch_hibernate_wake_mw");
+    let transcript = env.home_root.join("hibernate-wake.jsonl");
     std::fs::write(&transcript, "{}\n").unwrap();
     let wake_labels: std::collections::BTreeSet<String> = ["acct:work", "heavy"]
         .into_iter()
@@ -20372,7 +20371,7 @@ fn unload_wake_does_not_run_middleware() {
             &observation,
         ))
         .unwrap();
-    let hold_request = rimz::harness::launch::HoldUnloadedRequest {
+    let hold_request = rimz::harness::launch::HibernateHoldRequest {
         workspace_id: workspace.workspace_id.clone(),
         session_name: workspace.session_name.clone(),
         project_root: env.project_root.clone(),
@@ -20387,15 +20386,14 @@ fn unload_wake_does_not_run_middleware() {
         close_pane_on_exit: false,
         attach_on_start: false,
         wake_error: None,
-        frozen_at: None,
-        unloaded_at: None,
+        since: None,
         reclaimed_bytes: 0,
     };
     let hold_argv =
-        rimz::harness::launch::hold_unloaded_argv(&env.rimz_bin(), &runtime, &hold_request)
+        rimz::harness::launch::hibernate_hold_argv(&env.rimz_bin(), &runtime, &hold_request)
             .unwrap();
     let shim_dir = write_env_dump_shim(&env, "claude");
-    let dump = env.home_root.join("unload-wake-env.dump");
+    let dump = env.home_root.join("hibernate-wake-env.dump");
     let output = env
         .rimz()
         .args(&hold_argv[1..])
@@ -20411,7 +20409,7 @@ fn unload_wake_does_not_run_middleware() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert!(
-        !stderr.contains("must not run on unload wake") && !stderr.contains("deny.js"),
+        !stderr.contains("must not run on hibernate wake") && !stderr.contains("deny.js"),
         "{stderr}"
     );
     let dumped = std::fs::read_to_string(&dump).unwrap();

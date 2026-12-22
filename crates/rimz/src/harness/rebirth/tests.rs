@@ -3898,22 +3898,21 @@ fn team_machine() -> MachineConfig {
     machine
 }
 
-fn decode_hold_unloaded_argv(
+fn decode_hibernate_hold_argv(
     argv: &[String],
-) -> Option<crate::harness::launch::HoldUnloadedRequest> {
+) -> Option<crate::harness::launch::HibernateHoldRequest> {
     let path = argv
         .windows(2)
-        .find_map(|pair| (pair[0] == "--hold-unloaded").then_some(pair[1].as_str()))?;
-    let bytes = std::fs::read(path).expect("read hold unloaded request");
-    Some(serde_json::from_slice(&bytes).expect("decode hold unloaded request"))
+        .find_map(|pair| (pair[0] == "--hibernate-hold").then_some(pair[1].as_str()))?;
+    let bytes = std::fs::read(path).expect("read hibernate hold request");
+    Some(serde_json::from_slice(&bytes).expect("decode hibernate hold request"))
 }
 
-fn unloaded_hibernate_entry(
+fn hibernating_entry(
     kind: &str,
     id: &str,
     pane: &str,
-    frozen_at: Timestamp,
-    unloaded_at: Timestamp,
+    since: Timestamp,
     reclaimed_bytes: u64,
     wake_error: Option<&str>,
 ) -> crate::store::hibernate::Entry {
@@ -3921,69 +3920,61 @@ fn unloaded_hibernate_entry(
         kind: AgentKind::new_unchecked(kind),
         agent_id: AgentSessionId::from(id),
         pane_id: pane.parse().unwrap(),
-        scope: PathBuf::new(),
-        provider_pid: 0,
-        frozen_at,
+        since,
         reclaimed_bytes,
         wake_error: wake_error.map(str::to_owned),
-        stage: crate::store::hibernate::Stage::Unloaded,
-        unloaded_at: Some(unloaded_at),
+        stage: crate::store::hibernate::Stage::Hibernating,
         wrapper_pid: Some(999_999_999),
         wrapper_start: Some("1".to_owned()),
     }
 }
 
 #[test]
-fn rebirth_recovers_unloaded_flat_root_into_hold_and_clears_old_wake_marker() {
+fn rebirth_recovers_hibernating_flat_root_into_hold_and_clears_old_wake_marker() {
     let root = tempfile::tempdir().unwrap();
-    let unloaded_wt = root.path().join("wt-unloaded");
+    let hibernating_wt = root.path().join("wt-hibernating");
     let active_wt = root.path().join("wt-active");
-    let swap_wt = root.path().join("wt-swap");
+    let stopping_wt = root.path().join("wt-stopping");
     let fixture = Fixture::new(&[
-        ("unloaded-root", &unloaded_wt, true),
+        ("hibernating-root", &hibernating_wt, true),
         ("active-root", &active_wt, true),
-        ("swap-root", &swap_wt, true),
+        ("stopping-root", &stopping_wt, true),
     ]);
-    for id in ["unloaded-root", "active-root", "swap-root"] {
+    for id in ["hibernating-root", "active-root", "stopping-root"] {
         fixture.conversation(id);
     }
 
-    let frozen_at = Timestamp::from_second(1_700_000_000).unwrap();
-    let unloaded_at = Timestamp::from_second(1_700_000_600).unwrap();
-    let unloaded_entry = unloaded_hibernate_entry(
+    let since = Timestamp::from_second(1_700_000_600).unwrap();
+    let hibernating_record = hibernating_entry(
         "claude",
-        "unloaded-root",
-        "tmux:%unloaded-root",
-        frozen_at,
-        unloaded_at,
+        "hibernating-root",
+        "tmux:%hibernating-root",
+        since,
         65_536,
         Some("prior login expired"),
     );
-    crate::store::hibernate::record(&fixture.paths, unloaded_entry.clone()).unwrap();
-    let old_pane: PaneId = "tmux:%unloaded-root".parse().unwrap();
-    crate::harness::hibernate::record_unload_wake_pending(
+    crate::store::hibernate::record(&fixture.paths, hibernating_record.clone()).unwrap();
+    let old_pane: PaneId = "tmux:%hibernating-root".parse().unwrap();
+    crate::harness::hibernate::record_wake_pending(
         &fixture.runtime,
         &old_pane,
         &AgentKind::new_unchecked("claude"),
-        &AgentSessionId::from("unloaded-root"),
+        &AgentSessionId::from("hibernating-root"),
         Some(999_999_999),
         Some("1".to_owned()),
     );
-    let unloading_entry = crate::store::hibernate::Entry {
+    let stopping_entry = crate::store::hibernate::Entry {
         kind: AgentKind::new_unchecked("claude"),
-        agent_id: AgentSessionId::from("swap-root"),
-        pane_id: "tmux:%swap-root".parse().unwrap(),
-        scope: PathBuf::new(),
-        provider_pid: 999_999_998,
-        frozen_at,
+        agent_id: AgentSessionId::from("stopping-root"),
+        pane_id: "tmux:%stopping-root".parse().unwrap(),
+        since,
         reclaimed_bytes: 16_384,
         wake_error: None,
-        stage: crate::store::hibernate::Stage::Unloading,
-        unloaded_at: None,
+        stage: crate::store::hibernate::Stage::Stopping,
         wrapper_pid: Some(999_999_998),
         wrapper_start: Some("1".to_owned()),
     };
-    crate::store::hibernate::record(&fixture.paths, unloading_entry).unwrap();
+    crate::store::hibernate::record(&fixture.paths, stopping_entry).unwrap();
 
     let plan = fixture.inspect(false);
     assert_eq!(plan.preview().pane_count(), 3);
@@ -3998,13 +3989,13 @@ fn rebirth_recovers_unloaded_flat_root_into_hold_and_clears_old_wake_marker() {
             .find(|tab| tab.cwd == cwd)
             .expect("tab for cwd")
     };
-    let unloaded_argv = &tab_for(&unloaded_wt).layout.columns[0].panes[0].argv;
-    let hold_req = decode_hold_unloaded_argv(unloaded_argv)
-        .expect("unloaded root must relaunch with --hold-unloaded argv, not a provider Resume");
+    let hibernating_argv = &tab_for(&hibernating_wt).layout.columns[0].panes[0].argv;
+    let hold_req = decode_hibernate_hold_argv(hibernating_argv)
+        .expect("hibernating root must relaunch with --hibernate-hold argv, not a provider Resume");
     assert!(hold_req.attach_on_start);
     assert!(hold_req.close_pane_on_exit);
     assert_eq!(hold_req.kind, AgentKind::new_unchecked("claude"));
-    assert_eq!(hold_req.agent_id, AgentSessionId::from("unloaded-root"));
+    assert_eq!(hold_req.agent_id, AgentSessionId::from("hibernating-root"));
     assert_eq!(
         hold_req.handle, None,
         "minted non-explicit launch name must not populate the card handle"
@@ -4012,16 +4003,15 @@ fn rebirth_recovers_unloaded_flat_root_into_hold_and_clears_old_wake_marker() {
     assert_eq!(hold_req.session_name, "rimz-reborn");
     assert_eq!(hold_req.workspace_id, fixture.paths.workspace_id);
     assert_eq!(hold_req.project_root, fixture.project);
-    assert_eq!(hold_req.frozen_at, Some(frozen_at));
-    assert_eq!(hold_req.unloaded_at, Some(unloaded_at));
+    assert_eq!(hold_req.since, Some(since));
     assert_eq!(hold_req.reclaimed_bytes, 65_536);
     assert_eq!(hold_req.wake_error.as_deref(), Some("prior login expired"));
 
-    for (label, wt) in [("active", &active_wt), ("swap", &swap_wt)] {
+    for (label, wt) in [("active", &active_wt), ("stopping", &stopping_wt)] {
         let argv = &tab_for(wt).layout.columns[0].panes[0].argv;
         assert!(
-            decode_hold_unloaded_argv(argv).is_none(),
-            "{label} root must recover as a provider Resume, not --hold-unloaded"
+            decode_hibernate_hold_argv(argv).is_none(),
+            "{label} root must recover as a provider Resume, not --hibernate-hold"
         );
         assert!(
             argv.iter().any(|arg| arg == "--request-file"),
@@ -4030,29 +4020,28 @@ fn rebirth_recovers_unloaded_flat_root_into_hold_and_clears_old_wake_marker() {
     }
 
     assert!(
-        crate::harness::hibernate::read_unload_wake_pending(&fixture.runtime, &old_pane).is_none(),
-        "rebirth must clear any stale UnloadWakePending marker for the old pane"
+        crate::harness::hibernate::read_wake_pending(&fixture.runtime, &old_pane).is_none(),
+        "rebirth must clear any stale WakePending marker for the old pane"
     );
     let entries = crate::store::hibernate::read(&fixture.paths);
     assert_eq!(
         entries,
-        [unloaded_entry],
-        "rebirth settlement must keep the recovered unloaded entry shielded while withdrawing dead swap entries"
+        [hibernating_record],
+        "rebirth settlement must keep the recovered hibernating entry shielded while withdrawing dead stopping entries"
     );
 
-    // Wrapper attach while seeded waits for confirmation, then confirmation clears pending.
     let store = Store::open(fixture.paths.clone(), fixture.runtime.clone()).unwrap();
     store
         .attach_agent_pane(
             &AgentKind::new_unchecked("claude"),
-            &AgentSessionId::from("unloaded-root"),
+            &AgentSessionId::from("hibernating-root"),
             None,
             &crate::ids::LoginName::default(),
             "rimz-reborn",
             &"tmux:%99".parse().unwrap(),
             crate::pane::RuntimeOwner::new(
                 crate::pane::RuntimeOwnerKind::Agent,
-                "unloaded-root",
+                "hibernating-root",
                 std::process::id(),
                 None,
             ),
@@ -4062,15 +4051,15 @@ fn rebirth_recovers_unloaded_flat_root_into_hold_and_clears_old_wake_marker() {
         )
         .unwrap();
     assert!(
-        pending(&fixture).contains(&key("unloaded-root")),
-        "seeded unloaded attachment must wait for tab confirmation"
+        pending(&fixture).contains(&key("hibernating-root")),
+        "seeded hibernating attachment must wait for tab confirmation"
     );
     seeded.confirm(|_, _| Ok::<_, &str>(()));
     assert!(pending(&fixture).is_empty());
 }
 
 #[test]
-fn rebirth_recovers_unloaded_team_seat_into_hold_in_team_layout() {
+fn rebirth_recovers_hibernating_team_seat_into_hold_in_team_layout() {
     let root = tempfile::tempdir().unwrap();
     let wt = root.path().join("team-wt");
     std::fs::create_dir_all(&wt).unwrap();
@@ -4113,20 +4102,11 @@ fn rebirth_recovers_unloaded_team_seat_into_hold_in_team_layout() {
     )
     .unwrap();
 
-    let frozen_at = Timestamp::from_second(1_700_001_000).unwrap();
-    let unloaded_at = Timestamp::from_second(1_700_001_500).unwrap();
-    let coder_entry = unloaded_hibernate_entry(
-        "codex",
-        "code-1",
-        "tmux:%code-1",
-        frozen_at,
-        unloaded_at,
-        4096,
-        None,
-    );
+    let since = Timestamp::from_second(1_700_001_500).unwrap();
+    let coder_entry = hibernating_entry("codex", "code-1", "tmux:%code-1", since, 4096, None);
     crate::store::hibernate::record(&fixture.paths, coder_entry.clone()).unwrap();
     let old_coder_pane: PaneId = "tmux:%code-1".parse().unwrap();
-    crate::harness::hibernate::record_unload_wake_pending(
+    crate::harness::hibernate::record_wake_pending(
         &fixture.runtime,
         &old_coder_pane,
         &AgentKind::new_unchecked("codex"),
@@ -4148,95 +4128,59 @@ fn rebirth_recovers_unloaded_team_seat_into_hold_in_team_layout() {
 
     let planner_argv = &columns[0].panes[0].argv;
     assert!(
-        decode_hold_unloaded_argv(planner_argv).is_none(),
+        decode_hibernate_hold_argv(planner_argv).is_none(),
         "active planner seat must recover as provider Resume"
     );
     let coder_argv = &columns[1].panes[0].argv;
-    let hold_req = decode_hold_unloaded_argv(coder_argv)
-        .expect("unloaded coder team seat must recover into --hold-unloaded");
+    let hold_req = decode_hibernate_hold_argv(coder_argv)
+        .expect("hibernating coder team seat must recover into --hibernate-hold");
     assert!(hold_req.attach_on_start);
     assert_eq!(hold_req.kind, AgentKind::new_unchecked("codex"));
     assert_eq!(hold_req.agent_id, AgentSessionId::from("code-1"));
     assert_eq!(
         hold_req.handle.as_deref(),
         Some("coder"),
-        "team seat role must populate the unloaded hold's card handle"
+        "team seat role must populate the hibernation hold's card handle"
     );
     assert_eq!(hold_req.session_name, "rimz-team-reborn");
     assert_eq!(hold_req.reclaimed_bytes, 4096);
     assert!(
-        crate::harness::hibernate::read_unload_wake_pending(&fixture.runtime, &old_coder_pane)
-            .is_none(),
-        "old team seat UnloadWakePending marker must be cleared"
+        crate::harness::hibernate::read_wake_pending(&fixture.runtime, &old_coder_pane).is_none(),
+        "old team seat WakePending marker must be cleared"
     );
     assert_eq!(crate::store::hibernate::read(&fixture.paths), [coder_entry]);
 }
 
 #[test]
-fn rebirth_withdraws_unloaded_entries_not_recovered_or_unconfirmed() {
-    let frozen_at = Timestamp::from_second(1_700_002_000).unwrap();
-    let unloaded_at = Timestamp::from_second(1_700_002_300).unwrap();
+fn rebirth_withdraws_hibernating_entries_not_recovered_or_unconfirmed() {
+    let since = Timestamp::from_second(1_700_002_300).unwrap();
 
-    // 1. Decline and Defer withdraw every dead-wrapper unloaded entry.
     for disposition in [RebirthDisposition::Decline, RebirthDisposition::Defer] {
         let root = tempfile::tempdir().unwrap();
         let wt = root.path().join("wt");
-        let fixture = Fixture::new(&[("u1", &wt, true)]);
-        fixture.conversation("u1");
+        let fixture = Fixture::new(&[("h1", &wt, true)]);
+        fixture.conversation("h1");
         crate::store::hibernate::record(
             &fixture.paths,
-            unloaded_hibernate_entry(
-                "claude",
-                "u1",
-                "tmux:%u1",
-                frozen_at,
-                unloaded_at,
-                1024,
-                None,
-            ),
+            hibernating_entry("claude", "h1", "tmux:%h1", since, 1024, None),
         )
         .unwrap();
         let plan = fixture.inspect(false);
         materialize(plan, disposition, "rimz-test");
         assert!(
             crate::store::hibernate::read(&fixture.paths).is_empty(),
-            "{disposition:?} must withdraw unrecovered dead-wrapper unloaded entries"
+            "{disposition:?} must withdraw unrecovered dead-wrapper hibernating entries"
         );
     }
 
-    // 2. RecoverKeep keeps only recovered unloaded entries and withdraws skipped/orphan ones.
     let root = tempfile::tempdir().unwrap();
     let keep_wt = root.path().join("keep");
     let gone_wt = root.path().join("gone");
     let fixture = Fixture::new(&[("keep-me", &keep_wt, true), ("gone-wt", &gone_wt, false)]);
     fixture.conversation("keep-me");
-    let keep_entry = unloaded_hibernate_entry(
-        "claude",
-        "keep-me",
-        "tmux:%keep-me",
-        frozen_at,
-        unloaded_at,
-        2048,
-        None,
-    );
-    let gone_entry = unloaded_hibernate_entry(
-        "claude",
-        "gone-wt",
-        "tmux:%gone-wt",
-        frozen_at,
-        unloaded_at,
-        1024,
-        None,
-    );
-    let orphan_entry = unloaded_hibernate_entry(
-        "claude",
-        "orphan",
-        "tmux:%orphan",
-        frozen_at,
-        unloaded_at,
-        512,
-        None,
-    );
+    let keep_entry = hibernating_entry("claude", "keep-me", "tmux:%keep-me", since, 2048, None);
+    let gone_entry = hibernating_entry("claude", "gone-wt", "tmux:%gone-wt", since, 1024, None);
+    let orphan_entry = hibernating_entry("claude", "orphan", "tmux:%orphan", since, 512, None);
     for entry in [&keep_entry, &gone_entry, &orphan_entry] {
         crate::store::hibernate::record(&fixture.paths, entry.clone()).unwrap();
     }
@@ -4245,31 +4189,31 @@ fn rebirth_withdraws_unloaded_entries_not_recovered_or_unconfirmed() {
     assert_eq!(
         crate::store::hibernate::read(&fixture.paths),
         [keep_entry],
-        "unrecovered worktree-gone and orphan unloaded entries must be withdrawn"
+        "unrecovered worktree-gone and orphan hibernating entries must be withdrawn"
     );
 
-    // 3. Unconfirmed tab withdraws its dead-wrapper unloaded entry on confirm.
     let root = tempfile::tempdir().unwrap();
     let wt_a = root.path().join("a");
     let wt_b = root.path().join("b");
-    let fixture = Fixture::new(&[("unloaded-a", &wt_a, true), ("unloaded-b", &wt_b, true)]);
-    fixture.conversation("unloaded-a");
-    fixture.conversation("unloaded-b");
-    let entry_a = unloaded_hibernate_entry(
+    let fixture = Fixture::new(&[
+        ("hibernating-a", &wt_a, true),
+        ("hibernating-b", &wt_b, true),
+    ]);
+    fixture.conversation("hibernating-a");
+    fixture.conversation("hibernating-b");
+    let entry_a = hibernating_entry(
         "claude",
-        "unloaded-a",
-        "tmux:%unloaded-a",
-        frozen_at,
-        unloaded_at,
+        "hibernating-a",
+        "tmux:%hibernating-a",
+        since,
         100,
         None,
     );
-    let entry_b = unloaded_hibernate_entry(
+    let entry_b = hibernating_entry(
         "claude",
-        "unloaded-b",
-        "tmux:%unloaded-b",
-        frozen_at,
-        unloaded_at,
+        "hibernating-b",
+        "tmux:%hibernating-b",
+        since,
         200,
         None,
     );
@@ -4294,7 +4238,7 @@ fn rebirth_withdraws_unloaded_entries_not_recovered_or_unconfirmed() {
     assert_eq!(
         crate::store::hibernate::read(&fixture.paths),
         [confirmed_entry],
-        "unconfirmed tab's dead-wrapper unloaded entry must be withdrawn on confirm"
+        "unconfirmed tab's dead-wrapper hibernating entry must be withdrawn on confirm"
     );
 }
 

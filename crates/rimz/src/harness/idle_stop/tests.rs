@@ -110,10 +110,9 @@ fn hibernating_agent_is_due_for_idle_stop() {
     let (_dir, store) = fixture();
     let (mut agent, stop) = rested();
     agent.hibernation = Some(crate::agents::state::Hibernation {
-        frozen_at: ts(1_100),
+        since: ts(1_100),
         reclaimed_bytes: 100,
         wake_error: None,
-        unloaded_at: None,
     });
     assert_eq!(
         verdict(&store, &agent, &stop, DUE),

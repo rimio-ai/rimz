@@ -15,21 +15,20 @@ fn pending_wait() -> PendingWait {
 
 #[test]
 fn hibernation_preserves_sleeping_in_consumer_tallies_and_ranking() {
-    let mut resting = agent("claude", "frozen", AgentStatus::Success, 0).worktree("/repo/main");
+    let mut resting = agent("claude", "hibernated", AgentStatus::Success, 0).worktree("/repo/main");
     resting.hibernation = Some(crate::agents::state::Hibernation {
-        frozen_at: ago(30),
+        since: ago(30),
         reclaimed_bytes: 200,
         wake_error: None,
-        unloaded_at: None,
     });
     resting.pending_waits = vec![pending_wait()];
     let idle = agent("claude", "idle", AgentStatus::Idle, 1).worktree("/repo/main");
     let snapshot = room_with_agent_panes(vec![resting, idle]);
-    let frozen = row(&snapshot, "frozen");
-    assert_eq!(frozen.status(), Some(AgentStatus::Sleeping));
-    assert!(!frozen.status().unwrap().is_attention());
+    let hibernated = row(&snapshot, "hibernated");
+    assert_eq!(hibernated.status(), Some(AgentStatus::Sleeping));
+    assert!(!hibernated.status().unwrap().is_attention());
     assert_eq!(
-        frozen.attention_score,
+        hibernated.attention_score,
         crate::store::snapshot::view::score::status_weight(AgentStatus::Sleeping)
     );
     assert!(
@@ -38,7 +37,10 @@ fn hibernation_preserves_sleeping_in_consumer_tallies_and_ranking() {
             .iter()
             .any(|count| count.status == AgentStatus::Sleeping && count.count == 1)
     );
-    assert_eq!(serde_json::to_value(frozen).unwrap()["status"], "sleeping");
+    assert_eq!(
+        serde_json::to_value(hibernated).unwrap()["status"],
+        "sleeping"
+    );
 }
 
 #[test]

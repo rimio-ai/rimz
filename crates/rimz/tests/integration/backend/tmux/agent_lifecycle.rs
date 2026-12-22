@@ -1051,7 +1051,7 @@ fn tmux_agent_exec_command(
     let rimz_bin = env.rimz_bin().to_string_lossy().into_owned();
     let request = rimz::harness::launch::ExecRequest {
         result_file: None,
-        unload_wake: None,
+        hibernate_wake: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
         isolation_default: None,
@@ -1111,7 +1111,7 @@ fn tmux_resume_command(
     let path = path_with_front(agent_bin);
     let request = rimz::harness::launch::ExecRequest {
         result_file: None,
-        unload_wake: None,
+        hibernate_wake: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
         isolation_default: None,
@@ -1166,7 +1166,7 @@ fn tmux_failing_agent_exec_command(env: &Env, agent_bin: &Path, launch_id: &str)
     let rimz_bin = env.rimz_bin().to_string_lossy().into_owned();
     let request = rimz::harness::launch::ExecRequest {
         result_file: None,
-        unload_wake: None,
+        hibernate_wake: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
         isolation_default: None,

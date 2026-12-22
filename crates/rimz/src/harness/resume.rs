@@ -1642,7 +1642,7 @@ impl RecoveryPlan {
         for entry in self.entries {
             match entry {
                 RecoveryEntry::Flat(mut planned) => {
-                    if let Some(hold) = materializer.hold_unloaded()
+                    if let Some(hold) = materializer.hibernate_hold()
                         && let Some(column) = planned.tab.layout.columns.first_mut()
                     {
                         let panes = std::mem::take(&mut column.panes);
@@ -1656,7 +1656,7 @@ impl RecoveryPlan {
                                     planned.resumed.remove(&key);
                                     resume.resumed.remove(&key);
                                     resume.warnings.push(format!(
-                                        "could not prepare unloaded hold for {} {}: {err:#}",
+                                        "could not prepare hibernation hold for {} {}: {err:#}",
                                         key.0, key.1
                                     ));
                                 }
@@ -1681,7 +1681,7 @@ impl RecoveryPlan {
                         store,
                         session_name,
                         &planned,
-                        materializer.hold_unloaded(),
+                        materializer.hibernate_hold(),
                     ) {
                         Ok((tab, batch)) => {
                             tab_agents.push(RecoveryTabAgents {
@@ -1724,7 +1724,7 @@ impl RecoveryPlan {
     }
 }
 
-type HoldUnloadedHook<'a> =
+type HibernateHoldHook<'a> =
     &'a dyn Fn(&(AgentKind, AgentSessionId), &Path) -> Option<anyhow::Result<Vec<String>>>;
 
 pub(super) enum RecoveryMaterializer<'a> {
@@ -1732,7 +1732,7 @@ pub(super) enum RecoveryMaterializer<'a> {
     BestEffort {
         store: Option<&'a Store>,
         workspace_id: &'a crate::ids::WorkspaceId,
-        hold_unloaded: Option<HoldUnloadedHook<'a>>,
+        hibernate_hold: Option<HibernateHoldHook<'a>>,
     },
 }
 
@@ -1744,10 +1744,10 @@ impl<'a> RecoveryMaterializer<'a> {
         }
     }
 
-    fn hold_unloaded(&self) -> Option<HoldUnloadedHook<'a>> {
+    fn hibernate_hold(&self) -> Option<HibernateHoldHook<'a>> {
         match self {
             Self::Strict(_) => None,
-            Self::BestEffort { hold_unloaded, .. } => *hold_unloaded,
+            Self::BestEffort { hibernate_hold, .. } => *hibernate_hold,
         }
     }
 }
@@ -2700,7 +2700,7 @@ fn materialize_team_restore_tab(
     store: &Store,
     session_name: &str,
     planned: &PlannedTeamTab,
-    hold_unloaded: Option<HoldUnloadedHook<'_>>,
+    hibernate_hold: Option<HibernateHoldHook<'_>>,
 ) -> anyhow::Result<(ResumeTab, Option<crate::store::writer::AgentLaunchBatch>)> {
     use anyhow::Context;
 
@@ -2789,7 +2789,7 @@ fn materialize_team_restore_tab(
             let _ = store.fail_agent_launch_batch(batch);
         }
     })?;
-    if let Some(hold) = hold_unloaded {
+    if let Some(hold) = hibernate_hold {
         let mut agent_index = 0usize;
         for (spec_col, out_col) in planned.layout.columns.iter().zip(&mut layout.columns) {
             for (cell, pane) in spec_col.rows.iter().zip(&mut out_col.panes) {

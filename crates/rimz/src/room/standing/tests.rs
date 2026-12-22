@@ -384,21 +384,22 @@ fn the_agents_column_splits_into_disjoint_states() {
         agent("waiting", AgentStatus::Waiting),
         agent("idle", AgentStatus::Idle),
         agent("done", AgentStatus::Success),
-        agent("frozen", AgentStatus::Idle),
+        agent("hibernated", AgentStatus::Idle),
         native_child,
         dead_owner,
     ];
-    let frozen = crate::store::hibernate::Entry {
+    let hibernated = crate::store::hibernate::Entry {
         kind: kind("claude"),
-        agent_id: "frozen".into(),
-        ..serde_json::from_value(serde_json::json!({
-            "kind": "claude", "agent_id": "x", "pane_id": "tmux:%1", "scope": "",
-            "provider_pid": 0, "frozen_at": "1970-01-01T00:00:00Z",
-            "unloaded_at": "1970-01-01T00:00:00Z", "stage": "unloaded", "reclaimed_bytes": 0
-        }))
-        .unwrap()
+        agent_id: "hibernated".into(),
+        pane_id: "tmux:%1".parse().unwrap(),
+        since: jiff::Timestamp::UNIX_EPOCH,
+        reclaimed_bytes: 0,
+        wake_error: None,
+        stage: crate::store::hibernate::Stage::Hibernating,
+        wrapper_pid: None,
+        wrapper_start: None,
     };
-    let mut other = frozen.clone();
+    let mut other = hibernated.clone();
     other.kind = kind("codex");
     other.agent_id = "running".into();
 
@@ -408,7 +409,7 @@ fn the_agents_column_splits_into_disjoint_states() {
         &mut counts,
         &ws,
         &room,
-        &[frozen, other],
+        &[hibernated, other],
         jiff::Timestamp::UNIX_EPOCH,
     );
     let states = counts[&LoginKey::new(kind("claude"), name("team"))].counts;
@@ -515,7 +516,7 @@ fn awake_agents_match_non_hibernated_counts_sorted_newest_first() {
     let room_a = [
         make("older-idle", None, AgentStatus::Idle, 100),
         make("paused-mid", Some("fixer"), AgentStatus::Paused, 200),
-        make("frozen-newest", Some("sleeper"), AgentStatus::Idle, 999),
+        make("hibernated-newest", Some("sleeper"), AgentStatus::Idle, 999),
     ];
     let room_b = [
         make(
@@ -526,21 +527,22 @@ fn awake_agents_match_non_hibernated_counts_sorted_newest_first() {
         ),
         make("running-early", Some("coder"), AgentStatus::Running, 150),
     ];
-    let frozen = crate::store::hibernate::Entry {
+    let hibernated = crate::store::hibernate::Entry {
         kind: kind("claude"),
-        agent_id: "frozen-newest".into(),
-        ..serde_json::from_value(serde_json::json!({
-            "kind": "claude", "agent_id": "x", "pane_id": "tmux:%1", "scope": "",
-            "provider_pid": 0, "frozen_at": "1970-01-01T00:00:00Z",
-            "unloaded_at": "1970-01-01T00:00:00Z", "stage": "unloaded", "reclaimed_bytes": 0
-        }))
-        .unwrap()
+        agent_id: "hibernated-newest".into(),
+        pane_id: "tmux:%1".parse().unwrap(),
+        since: jiff::Timestamp::UNIX_EPOCH,
+        reclaimed_bytes: 0,
+        wake_error: None,
+        stage: crate::store::hibernate::Stage::Hibernating,
+        wrapper_pid: None,
+        wrapper_start: None,
     };
     let ws_a = crate::ids::WorkspaceId::parse("ws_00000000000000000000000a").unwrap();
     let ws_b = crate::ids::WorkspaceId::parse("ws_00000000000000000000000b").unwrap();
     let now = jiff::Timestamp::from_second(500).unwrap();
     let mut by_login = BTreeMap::new();
-    count_live_logins(&mut by_login, &ws_a, &room_a, &[frozen], now);
+    count_live_logins(&mut by_login, &ws_a, &room_a, &[hibernated], now);
     count_live_logins(&mut by_login, &ws_b, &room_b, &[], now);
     sort_awake_agents(&mut by_login);
 
@@ -634,18 +636,19 @@ fn known_rooms_fold_into_account_agents_and_an_unreadable_room_fails_the_walk() 
 
     let (_, busy, busy_store) = room("busy");
     register(&busy_store, "awake");
-    register(&busy_store, "frozen");
+    register(&busy_store, "hibernated");
     crate::store::hibernate::record(
         &busy,
         crate::store::hibernate::Entry {
             kind: kind("claude"),
-            agent_id: "frozen".into(),
-            ..serde_json::from_value(serde_json::json!({
-                "kind": "claude", "agent_id": "x", "pane_id": "tmux:%1", "scope": "",
-                "provider_pid": 0, "frozen_at": "1970-01-01T00:00:00Z",
-                "unloaded_at": "1970-01-01T00:00:00Z", "stage": "unloaded", "reclaimed_bytes": 0
-            }))
-            .unwrap()
+            agent_id: "hibernated".into(),
+            pane_id: "tmux:%1".parse().unwrap(),
+            since: jiff::Timestamp::UNIX_EPOCH,
+            reclaimed_bytes: 0,
+            wake_error: None,
+            stage: crate::store::hibernate::Stage::Hibernating,
+            wrapper_pid: None,
+            wrapper_start: None,
         },
     )
     .unwrap();

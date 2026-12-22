@@ -467,7 +467,7 @@ pub(in crate::cli) fn restart_resolved(
     })
 }
 
-/// Thaw or withdraw hibernation on `old_pane` without resuming an unloaded
+/// Withdraw hibernation on `old_pane` without resuming its hibernating
 /// provider, and refuse unless the lookup still finds the agent there afterward.
 fn find_replaced_pane(
     ctx: &Ctx,

@@ -387,18 +387,10 @@ pub const ATTENTION_AGE_CEILING_SECS: i64 = 3_600;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hibernation {
-    pub frozen_at: Timestamp,
+    pub since: Timestamp,
     pub reclaimed_bytes: u64,
     #[serde(default)]
     pub wake_error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unloaded_at: Option<Timestamp>,
-}
-
-impl Hibernation {
-    pub(crate) fn is_unloaded(&self) -> bool {
-        self.unloaded_at.is_some()
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1442,7 +1434,7 @@ pub struct AgentState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hibernation: Option<Hibernation>,
     #[serde(skip)]
-    pub unload_transition: bool,
+    pub hibernation_transition: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub background_shells: Vec<BackgroundShell>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1940,7 +1932,7 @@ impl AgentState {
             pending_waits: Vec::new(),
             due_messages: 0,
             hibernation: None,
-            unload_transition: false,
+            hibernation_transition: false,
             idle_stop: None,
             raised_ask: None,
             alert: None,
@@ -2060,12 +2052,8 @@ impl AgentState {
                 .is_some_and(|definition| definition.capabilities.reports_start_on_resume)
     }
 
-    pub(crate) fn is_unloaded(&self) -> bool {
-        self.unload_transition
-            || self
-                .hibernation
-                .as_ref()
-                .is_some_and(Hibernation::is_unloaded)
+    pub(crate) fn is_hibernating(&self) -> bool {
+        self.hibernation_transition || self.hibernation.is_some()
     }
 
     pub fn is_provider_subagent(&self) -> bool {
@@ -2360,7 +2348,7 @@ impl AgentState {
     }
 
     fn unrecorded_turn_request(&self) -> Option<Timestamp> {
-        if self.ended_at.is_some() || self.hibernation.is_some() || self.is_unloaded() {
+        if self.ended_at.is_some() || self.is_hibernating() {
             return None;
         }
         let recorded = self.recorded_main_request_at()?;

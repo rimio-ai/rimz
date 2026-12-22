@@ -156,21 +156,18 @@ fn compaction_close_restarts_the_clock_but_cannot_restart_keep_warm() {
 }
 
 #[test]
-fn frozen_agents_never_receive_cache_pings() {
+fn hibernating_agents_never_receive_cache_pings() {
     let mut agent = sleeping();
     let config = HarnessConfig::default();
     assert!(should_keepalive(&agent, &config, None, ts(3540)));
     agent.hibernation = Some(crate::agents::state::Hibernation {
-        frozen_at: ts(100),
+        since: ts(200),
         reclaimed_bytes: 200,
         wake_error: None,
-        unloaded_at: None,
     });
-    assert!(!should_keepalive(&agent, &config, None, ts(3540)));
-    agent.hibernation.as_mut().unwrap().unloaded_at = Some(ts(200));
     assert!(
         !should_keepalive(&agent, &config, None, ts(3540)),
-        "unloaded agents must also never receive cache keepalive pings"
+        "hibernating agents must never receive cache keepalive pings"
     );
     agent.hibernation = None;
     assert!(should_keepalive(&agent, &config, None, ts(3540)));

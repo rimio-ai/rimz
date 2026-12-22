@@ -48,12 +48,12 @@ fn decode_exec_envelope(args: &ExecArgs) -> Result<rimz::harness::launch::ExecEn
 
 fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
     #[cfg(unix)]
-    if let Some(path) = args.hold_unloaded.as_deref() {
-        return run_hold_unloaded(path, args.control_sock_fd, globals);
+    if let Some(path) = args.hibernate_hold.as_deref() {
+        return run_hibernate_hold(path, args.control_sock_fd, globals);
     }
     #[cfg(not(unix))]
-    if args.hold_unloaded.is_some() {
-        bail!("unloaded hold mode is unavailable on this platform");
+    if args.hibernate_hold.is_some() {
+        bail!("hibernation hold mode is unavailable on this platform");
     }
     #[cfg(unix)]
     if let Some(path) = args.supervise.as_deref() {
@@ -106,7 +106,7 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
                         abrupt: true,
                         parent_ended: false,
                         parent_watchdog: None,
-                        unloaded: None,
+                        hibernating: None,
                     },
                     terminal_grace: RUN_EXIT_TERMINAL_GRACE,
                     startup_deaths: None,
@@ -138,7 +138,7 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
     }
     let run_context = run_exec_context(envelope.request(), &invocation)?;
     #[cfg(unix)]
-    let unload_wake_fallback = envelope.request().unload_wake.clone().and_then(|ctx| {
+    let hibernate_wake_fallback = envelope.request().hibernate_wake.clone().and_then(|ctx| {
         let (kind, agent_id) = exec_attach_target(envelope.request())?;
         let identity = &envelope.request().identity;
         Some((
@@ -168,9 +168,10 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
     // below the run context returns here, so none can forget either.
     if let Err(err) = &launched {
         #[cfg(unix)]
-        if let Some((kind, agent_id, launch_id, name, handle, epoch, ctx)) = unload_wake_fallback {
+        if let Some((kind, agent_id, launch_id, name, handle, epoch, ctx)) = hibernate_wake_fallback
+        {
             let reason = format!("{err:#}");
-            let hold_request = rimz::harness::launch::HoldUnloadedRequest {
+            let hold_request = rimz::harness::launch::HibernateHoldRequest {
                 workspace_id: workspace.workspace_id.clone(),
                 session_name: workspace.session_name.clone(),
                 project_root: workspace.project_root.clone(),
@@ -185,14 +186,13 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
                 close_pane_on_exit: ctx.close_pane_on_exit,
                 attach_on_start: true,
                 wake_error: Some(reason),
-                frozen_at: Some(ctx.frozen_at),
-                unloaded_at: Some(ctx.unloaded_at),
+                since: Some(ctx.since),
                 reclaimed_bytes: ctx.reclaimed_bytes,
             };
             if let Ok(paths) = rimz::StatePaths::for_project_root(&workspace.project_root)
                 && let Ok(runtime) = rimz::RuntimePaths::for_state(&paths)
             {
-                let Err(reexec_err) = supervisor::reexec_hold_unloaded(
+                let Err(reexec_err) = supervisor::reexec_hibernate_hold(
                     &runtime,
                     &hold_request,
                     &invocation.cwd,
@@ -200,7 +200,7 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
                 );
                 let _ = writeln!(
                     crate::cli::render::err(),
-                    "rimz: could not return to unloaded hold: {reexec_err:#}"
+                    "rimz: could not return to hibernation hold: {reexec_err:#}"
                 );
             }
             return launched;
@@ -563,11 +563,11 @@ fn launch_and_supervise(
             AGENT_RESUMED_EVENT,
             "agent resume start stamp",
         );
-        if request.unload_wake.is_some()
+        if request.hibernate_wake.is_some()
             && let Some(pane) = rimz::mux::ambient_pane_id()
             && let Ok(store) = invocation.store()
         {
-            rimz::harness::hibernate::stamp_unload_wake_resumed(
+            rimz::harness::hibernate::stamp_wake_resumed(
                 store.runtime_paths(),
                 &pane,
                 &target.0,
@@ -699,10 +699,10 @@ fn launch_and_supervise(
             ),
             &request.identity.params,
         );
-        let defer_unload_wake_delivery = request.unload_wake.is_some()
+        let defer_hibernate_wake_delivery = request.hibernate_wake.is_some()
             && rimz::agents::spec_by_kind(request.kind.as_str())
                 .is_some_and(|spec| spec.capabilities.reports_start_on_resume);
-        if !defer_unload_wake_delivery {
+        if !defer_hibernate_wake_delivery {
             let resume_launch = request
                 .identity
                 .launch_id
@@ -926,13 +926,13 @@ fn settle_after_exit(
         abrupt: child_exit_abrupt,
         parent_ended: observed_parent_end,
         parent_watchdog,
-        unloaded: _,
+        hibernating: _,
     } = outcome;
     #[cfg(unix)]
     if !child_exit_abrupt
         && !cleanup_signal_received()
         && !status.success()
-        && let Some(ctx) = request.unload_wake.as_ref()
+        && let Some(ctx) = request.hibernate_wake.as_ref()
         && let Some((kind, agent_id)) = exec_attach_target(request)
     {
         return_to_hold_if_resume_failed(
@@ -2990,7 +2990,7 @@ pub(super) fn close_own_pane(globals: &GlobalFlags, session_name: &str) {
     let wake = (|| -> Result<()> {
         if let Some(room) = rimz::room::session::workspace_record_for_session(session_name)? {
             let paths = rimz::StatePaths::for_workspace(room.workspace_id)?;
-            rimz::harness::hibernate::thaw_pane_at(&paths, &own)?;
+            rimz::harness::hibernate::withdraw_pane_for_close_at(&paths, &own)?;
         }
         Ok(())
     })();
@@ -3035,7 +3035,7 @@ fn stdout_winsize() -> Option<(u16, u16)> {
 }
 
 #[cfg(unix)]
-fn run_hold_unloaded(
+fn run_hibernate_hold(
     path: &Path,
     control_sock_fd: Option<i32>,
     globals: &GlobalFlags,
@@ -3044,13 +3044,14 @@ fn run_hold_unloaded(
     use std::os::unix::process::CommandExt as _;
 
     let bytes = std::fs::read(path)
-        .with_context(|| format!("reading unloaded hold request {}", path.display()))?;
-    let mut request: rimz::harness::launch::HoldUnloadedRequest = serde_json::from_slice(&bytes)
-        .with_context(|| format!("decoding unloaded hold request {}", path.display()))?;
+        .with_context(|| format!("reading hibernation hold request {}", path.display()))?;
+    let mut request: rimz::harness::launch::HibernateHoldRequest =
+        serde_json::from_slice(&bytes)
+            .with_context(|| format!("decoding hibernation hold request {}", path.display()))?;
     let paths = rimz::StatePaths::for_project_root(&request.project_root)?;
     let runtime = rimz::RuntimePaths::for_state(&paths)?;
     let own_pane =
-        rimz::mux::ambient_pane_id().context("unloaded hold requires an ambient mux pane id")?;
+        rimz::mux::ambient_pane_id().context("hibernation hold requires an ambient mux pane id")?;
     let mut control_sock = match control_sock_fd {
         Some(fd) => {
             supervisor::ControlSocket::handover(fd, runtime.wrapper_control_socket_path(&own_pane))
@@ -3059,12 +3060,9 @@ fn run_hold_unloaded(
         None => supervisor::ControlSocket::bind(&runtime, &own_pane)?,
     };
     if request.attach_on_start {
-        attach_and_record_unloaded(&paths, &runtime, &own_pane, &request)?;
+        attach_and_record_hibernating(&paths, &runtime, &own_pane, &request)?;
     }
 
-    // Register signal and resize pipes before reading size and entering the
-    // alternate screen so setup failures never leave the screen altered and
-    // startup resizes are buffered immediately.
     let (sig_rx, sig_tx) = UnixStream::pair().context("creating hold signal pipe")?;
     sig_rx.set_nonblocking(true)?;
     sig_tx.set_nonblocking(true)?;
@@ -3099,7 +3097,7 @@ fn run_hold_unloaded(
     let mut last_size = stdout_tty.then(stdout_winsize).flatten().unwrap_or((0, 0));
     let mut state =
         hold_screen::HoldState::from_request(&request, &own_pane, jiff::Timestamp::now());
-    let mut last_age = state.unloaded_age.clone();
+    let mut last_age = state.hibernated_age.clone();
     if stdout_tty {
         let _ =
             hold_screen::write_hold_start(&mut std::io::stdout().lock(), last_size, &state, &theme);
@@ -3126,14 +3124,14 @@ fn run_hold_unloaded(
                 }
                 let size = stdout_winsize().unwrap_or((0, 0));
                 let age = request
-                    .unloaded_at
+                    .since
                     .map(|ts| rimz::theme::fmt::age_short(ts, jiff::Timestamp::now()));
                 let size_changed = size != last_size;
                 let age_changed = age != last_age;
                 last_size = size;
                 last_age = age.clone();
                 if (resized || size_changed || age_changed) && size.0 > 0 && size.1 > 0 {
-                    state.unloaded_age = age;
+                    state.hibernated_age = age;
                     let _ = hold_screen::write_rest_frame(
                         &mut std::io::stdout().lock(),
                         size,
@@ -3148,7 +3146,7 @@ fn run_hold_unloaded(
                 drop(alt_screen);
                 rimz::harness::hibernate::clear_pane_closing(&paths, &own_pane);
                 drop(control_sock);
-                settle_closed_unloaded_hold(&request, &own_pane, globals);
+                settle_closed_hibernate_hold(&request, &own_pane, globals);
                 return Ok(());
             }
             supervisor::HoldExit::Resume => {
@@ -3156,9 +3154,6 @@ fn run_hold_unloaded(
                     .then(stdout_winsize)
                     .flatten()
                     .unwrap_or(last_size);
-                // The waking hand-off leaves the alternate screen and restores
-                // the cursor itself; disarm so a failure before re-entry does
-                // not emit a second leave sequence.
                 alt_screen.active = false;
                 if stdout_tty {
                     let _ = hold_screen::write_waking_frame(
@@ -3168,7 +3163,7 @@ fn run_hold_unloaded(
                         &theme,
                     );
                 }
-                let launched: Result<()> = build_unload_resume_exec(&request, &runtime, globals)
+                let launched: Result<()> = build_wake_resume_exec(&request, &runtime, globals)
                     .and_then(|(argv, cwd)| {
                         control_sock.defuse_unlink();
                         let mut command = Command::new(&argv[0]);
@@ -3183,16 +3178,16 @@ fn run_hold_unloaded(
                 if let Err(err) = launched {
                     let reason = format!("{err:#}");
                     request.wake_error = Some(reason);
-                    rimz::harness::hibernate::clear_unload_wake_pending(&runtime, &own_pane);
-                    if let Err(record_err) = record_unloaded_entry(&paths, &own_pane, &request) {
-                        tracing::debug!(%record_err, "could not re-record unloaded hold after wake error");
+                    rimz::harness::hibernate::clear_wake_pending(&runtime, &own_pane);
+                    if let Err(record_err) = record_hibernating_entry(&paths, &own_pane, &request) {
+                        tracing::debug!(%record_err, "could not re-record hibernation hold after wake error");
                     }
                     state = hold_screen::HoldState::from_request(
                         &request,
                         &own_pane,
                         jiff::Timestamp::now(),
                     );
-                    last_age = state.unloaded_age.clone();
+                    last_age = state.hibernated_age.clone();
                     last_size = stdout_tty.then(stdout_winsize).flatten().unwrap_or((0, 0));
                     if stdout_tty {
                         let _ = hold_screen::write_reenter_rest_frame(
@@ -3210,10 +3205,10 @@ fn run_hold_unloaded(
 }
 
 #[cfg(unix)]
-fn record_unloaded_entry(
+fn record_hibernating_entry(
     paths: &rimz::StatePaths,
     own_pane: &rimz::ids::PaneId,
-    request: &rimz::harness::launch::HoldUnloadedRequest,
+    request: &rimz::harness::launch::HibernateHoldRequest,
 ) -> Result<()> {
     let now = jiff::Timestamp::now();
     let pid = std::process::id();
@@ -3224,13 +3219,10 @@ fn record_unloaded_entry(
             kind: request.kind.clone(),
             agent_id: request.agent_id.clone(),
             pane_id: own_pane.clone(),
-            scope: PathBuf::new(),
-            provider_pid: 0,
-            frozen_at: request.frozen_at.unwrap_or(now),
+            since: request.since.unwrap_or(now),
             wake_error: request.wake_error.clone(),
             reclaimed_bytes: request.reclaimed_bytes,
-            stage: rimz::store::hibernate::Stage::Unloaded,
-            unloaded_at: request.unloaded_at.or(Some(now)),
+            stage: rimz::store::hibernate::Stage::Hibernating,
             wrapper_pid: Some(pid),
             wrapper_start: rimz::proc::process_start_token(pid),
         },
@@ -3239,11 +3231,11 @@ fn record_unloaded_entry(
 }
 
 #[cfg(unix)]
-fn attach_and_record_unloaded(
+fn attach_and_record_hibernating(
     paths: &rimz::StatePaths,
     runtime: &rimz::RuntimePaths,
     own_pane: &rimz::ids::PaneId,
-    request: &rimz::harness::launch::HoldUnloadedRequest,
+    request: &rimz::harness::launch::HibernateHoldRequest,
 ) -> Result<()> {
     if let Some(store) = rimz::Store::open_existing(paths.clone(), runtime.clone()) {
         let login = store
@@ -3273,30 +3265,30 @@ fn attach_and_record_unloaded(
                 ..rimz::agents::LaunchParams::default()
             }),
         ) {
-            tracing::debug!(%error, "could not attach wrapper ownership on unloaded hold start");
+            tracing::debug!(%error, "could not attach wrapper ownership on hibernation hold start");
         }
     }
-    rimz::harness::hibernate::clear_unload_wake_pending(runtime, own_pane);
-    record_unloaded_entry(paths, own_pane, request)
+    rimz::harness::hibernate::clear_wake_pending(runtime, own_pane);
+    record_hibernating_entry(paths, own_pane, request)
 }
 
 #[cfg(unix)]
-fn build_unload_resume_exec(
-    request: &rimz::harness::launch::HoldUnloadedRequest,
+fn build_wake_resume_exec(
+    request: &rimz::harness::launch::HibernateHoldRequest,
     runtime: &rimz::RuntimePaths,
     globals: &GlobalFlags,
 ) -> Result<(Vec<String>, PathBuf)> {
     let workspace =
         WorkspaceResolver::resolve_participant(&request.project_root, globals.root.clone())
-            .context("resolving workspace for unload resume")?;
+            .context("resolving workspace for wake resume")?;
     let store = require_existing_store(&workspace)?;
     let audit = store
         .runtime_projection(rimz::RuntimeScope::Audit)
-        .context("reading agent state for unload resume")?;
+        .context("reading agent state for wake resume")?;
     let agent = find_agent(&audit.agents, request.kind.as_str(), &request.agent_id)
-        .context("unloaded agent session is no longer in the store")?;
+        .context("hibernating agent session is no longer in the store")?;
     if agent.ended_at.is_some() {
-        bail!("unloaded agent session has already ended");
+        bail!("hibernating agent session has already ended");
     }
     let machine_config = crate::cli::machine_config();
     let (posture, warning) = rimz::launcher::swap::restart_posture(
@@ -3305,7 +3297,7 @@ fn build_unload_resume_exec(
         &workspace.project_root,
         &machine_config,
     )
-    .context("replaying agent launch posture for unload resume")?;
+    .context("replaying agent launch posture for wake resume")?;
     if let Some(warning) = warning {
         let _ = writeln!(std::io::stderr().lock(), "{warning}");
     }
@@ -3341,9 +3333,8 @@ fn build_unload_resume_exec(
     exec_request.continue_session = false;
     exec_request.no_continue = true;
     let now = jiff::Timestamp::now();
-    exec_request.unload_wake = Some(rimz::harness::launch::UnloadWakeContext {
-        frozen_at: request.frozen_at.unwrap_or(now),
-        unloaded_at: request.unloaded_at.unwrap_or(now),
+    exec_request.hibernate_wake = Some(rimz::harness::launch::HibernateWakeContext {
+        since: request.since.unwrap_or(now),
         reclaimed_bytes: request.reclaimed_bytes,
         entered_worktree: request.entered_worktree.clone(),
         close_pane_on_exit: request.close_pane_on_exit,
@@ -3354,8 +3345,6 @@ fn build_unload_resume_exec(
     Ok((argv, cwd))
 }
 
-/// Withdraw the hibernation entry of `kind`/`agent_id` only while it stands for `pane`: a
-/// replacement pane that carries the session on may hold an entry of its own.
 #[cfg(unix)]
 fn withdraw_pane_entry(
     paths: &rimz::StatePaths,
@@ -3372,8 +3361,8 @@ fn withdraw_pane_entry(
 }
 
 #[cfg(unix)]
-fn settle_closed_unloaded_hold(
-    request: &rimz::harness::launch::HoldUnloadedRequest,
+fn settle_closed_hibernate_hold(
+    request: &rimz::harness::launch::HibernateHoldRequest,
     own_pane: &rimz::ids::PaneId,
     globals: &GlobalFlags,
 ) {
@@ -3390,7 +3379,7 @@ fn settle_closed_unloaded_hold(
     let Ok(store) = invocation.store() else {
         return;
     };
-    rimz::harness::hibernate::clear_unload_wake_pending(store.runtime_paths(), own_pane);
+    rimz::harness::hibernate::clear_wake_pending(store.runtime_paths(), own_pane);
     let Ok(audit) = store.runtime_projection(rimz::RuntimeScope::Audit) else {
         return;
     };
@@ -3430,7 +3419,7 @@ fn settle_closed_unloaded_hold(
             stamp_target: Some((
                 &request.kind,
                 &request.agent_id,
-                "unloaded hold close end stamp",
+                "hibernation hold close end stamp",
             )),
             settle_target: Some((&request.kind, &request.agent_id, request.name.as_deref())),
             worktree: request.entered_worktree.as_deref(),
@@ -3441,11 +3430,6 @@ fn settle_closed_unloaded_hold(
     );
 }
 
-/// Whether a woken provider's unsuccessful exit failed its resume: the provider never reported
-/// after the wrapper's resume stamp, which lands just before the spawn. A kind that reports its
-/// start on resume (`resumed_provider_unreported`) failed whenever the stamp still stands; any
-/// other kind may report nothing until a prompt, so only its exit inside `CARD_EVIDENCE_WINDOW`
-/// of the stamp counts.
 #[cfg(unix)]
 fn resume_failed(agent: Option<&rimz::agents::AgentState>, now: jiff::Timestamp) -> bool {
     agent.is_none_or(|agent| {
@@ -3465,7 +3449,7 @@ fn return_to_hold_if_resume_failed(
     status: &ExitStatus,
     kind: &AgentKind,
     agent_id: &AgentSessionId,
-    ctx: &rimz::harness::launch::UnloadWakeContext,
+    ctx: &rimz::harness::launch::HibernateWakeContext,
 ) {
     let Ok(store) = invocation.store() else {
         return;
@@ -3485,7 +3469,7 @@ fn return_to_hold_if_resume_failed(
         || "provider exited on a signal before resuming".to_owned(),
         |code| format!("provider exited with code {code} before resuming"),
     );
-    let hold_request = rimz::harness::launch::HoldUnloadedRequest {
+    let hold_request = rimz::harness::launch::HibernateHoldRequest {
         workspace_id: invocation.workspace.workspace_id.clone(),
         session_name: invocation.workspace.session_name.clone(),
         project_root: invocation.workspace.project_root.clone(),
@@ -3504,11 +3488,10 @@ fn return_to_hold_if_resume_failed(
         close_pane_on_exit: ctx.close_pane_on_exit,
         attach_on_start: true,
         wake_error: Some(reason),
-        frozen_at: Some(ctx.frozen_at),
-        unloaded_at: Some(ctx.unloaded_at),
+        since: Some(ctx.since),
         reclaimed_bytes: ctx.reclaimed_bytes,
     };
-    let Err(err) = supervisor::reexec_hold_unloaded(
+    let Err(err) = supervisor::reexec_hibernate_hold(
         store.runtime_paths(),
         &hold_request,
         &invocation.cwd,
@@ -3516,7 +3499,7 @@ fn return_to_hold_if_resume_failed(
     );
     let _ = writeln!(
         std::io::stderr().lock(),
-        "rimz: could not return to unloaded hold: {err:#}"
+        "rimz: could not return to hibernation hold: {err:#}"
     );
 }
 

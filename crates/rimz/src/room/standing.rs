@@ -214,8 +214,7 @@ pub struct AgentStateCounts {
     pub waiting: usize,
     /// At rest: idle, finished, failed, or sleeping on a wait.
     pub idle: usize,
-    /// Frozen by hibernation; a wake for idle compaction or keep-warm can
-    /// still spend.
+    /// Held in hibernation until woken.
     pub hibernated: usize,
 }
 
@@ -462,7 +461,7 @@ fn count_live_logins(
         let entry = by_login.entry(agent.login_key()).or_default();
         if hibernated
             .iter()
-            .any(|frozen| frozen.kind == agent.kind && frozen.agent_id == agent.agent_id)
+            .any(|held| held.kind == agent.kind && held.agent_id == agent.agent_id)
         {
             entry.counts.hibernated += 1;
         } else {

@@ -120,7 +120,7 @@ pub(super) fn send(tools: &Tools, args: &MessageArgs) -> Result<Answer, Failure>
 }
 
 /// The dispatch's outcomes as rows, with a warning for each interrupt the receiver did not
-/// confirm, each receiver the dispatch left out, and each queued unload wake that failed.
+/// confirm, each receiver the dispatch left out, and each queued hibernation wake that failed.
 fn answer(result: DispatchResult, mut warnings: Vec<String>) -> Sent {
     warnings.extend(
         result
@@ -368,7 +368,7 @@ mod tests {
                 missed: vec![("@blocked".to_owned(), "hooks missing".to_owned())],
                 wake_warnings: vec![(
                     "@asleep".to_owned(),
-                    format!("queued ({shown}), wake failed: unload timed out"),
+                    format!("queued ({shown}), wake failed: wake timed out"),
                 )],
             },
             Vec::new(),
@@ -380,7 +380,7 @@ mod tests {
             sent.warnings,
             vec![
                 "not sent to @blocked: hooks missing".to_owned(),
-                format!("@asleep: queued ({shown}), wake failed: unload timed out"),
+                format!("@asleep: queued ({shown}), wake failed: wake timed out"),
             ]
         );
     }

@@ -3239,7 +3239,7 @@ fn parent_unparked_turn_end_clears_reconciled_child_background_shell_and_rests_p
 }
 
 #[test]
-fn unload_entry_fences_provider_end_and_owner_restamp_observations() {
+fn hibernation_entry_fences_provider_end_and_owner_restamp_observations() {
     let (_dir, store) = test_store();
     let kind = AgentKind::new_unchecked("claude");
     let agent_id = AgentSessionId::from("sess-fenced");
@@ -3265,8 +3265,8 @@ fn unload_entry_fences_provider_end_and_owner_restamp_observations() {
         .unwrap();
 
     for stage in [
-        crate::store::hibernate::Stage::Unloading,
-        crate::store::hibernate::Stage::Unloaded,
+        crate::store::hibernate::Stage::Stopping,
+        crate::store::hibernate::Stage::Hibernating,
     ] {
         crate::store::hibernate::record(
             store.paths(),
@@ -3274,14 +3274,10 @@ fn unload_entry_fences_provider_end_and_owner_restamp_observations() {
                 kind: kind.clone(),
                 agent_id: agent_id.clone(),
                 pane_id: pane.clone(),
-                scope: std::path::PathBuf::new(),
-                provider_pid: 0,
-                frozen_at: jiff::Timestamp::UNIX_EPOCH,
+                since: jiff::Timestamp::UNIX_EPOCH,
                 reclaimed_bytes: 0,
                 wake_error: None,
                 stage,
-                unloaded_at: (stage == crate::store::hibernate::Stage::Unloaded)
-                    .then_some(jiff::Timestamp::UNIX_EPOCH),
                 wrapper_pid: Some(std::process::id()),
                 wrapper_start: None,
             },

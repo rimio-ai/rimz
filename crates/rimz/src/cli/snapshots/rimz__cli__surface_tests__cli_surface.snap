@@ -302,7 +302,7 @@ rimz agents exec [hidden]
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
     --control-sock-fd <FD>  [action=set takes=1..=1 hidden]
     -h, --help  [action=help takes=0..=0]
-    --hold-unloaded <PATH>  [action=set takes=1..=1 hidden]
+    --hibernate-hold <PATH>  [action=set takes=1..=1 hidden long-aliases=hold-unloaded]
     --mux <MUX>  [action=set takes=1..=1 global]
     --request <JSON>  [action=set takes=1..=1 hidden]
     --request-file <PATH>  [action=set takes=1..=1 hidden]
@@ -477,7 +477,6 @@ rimz agents hibernate
     --request-file <PATH>  [action=set takes=1..=1 hidden]
     --root <ROOT>  [action=set takes=1..=1 global]
     --tmux  [action=set-true takes=0..=0 global]
-    --unload  [action=set-true takes=0..=0]
     --zellij  [action=set-true takes=0..=0 global]
 
 rimz agents history

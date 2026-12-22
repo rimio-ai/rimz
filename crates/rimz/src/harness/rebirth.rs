@@ -131,7 +131,7 @@ pub struct RebirthPlan {
     /// Lost agents already ended by other means: they only leave the record.
     ended: BTreeSet<(AgentKind, AgentSessionId)>,
     refilled: BTreeSet<(AgentKind, AgentSessionId)>,
-    unloaded: BTreeMap<(AgentKind, AgentSessionId), crate::store::hibernate::Entry>,
+    hibernating: BTreeMap<(AgentKind, AgentSessionId), crate::store::hibernate::Entry>,
     planned: RecoveryPlan,
     recovery_off: bool,
 }
@@ -331,8 +331,8 @@ impl RebirthPlan {
             .map(|agent| ((agent.kind.clone(), agent.agent_id.clone()), agent))
             .collect();
         let rimz_bin = crate::proc::rimz_exe();
-        let hold_unloaded = |key: &(AgentKind, AgentSessionId), tab_cwd: &Path| {
-            let entry = self.unloaded.get(key)?;
+        let hibernate_hold = |key: &(AgentKind, AgentSessionId), tab_cwd: &Path| {
+            let entry = self.hibernating.get(key)?;
             let agent = candidates_by_key.get(key)?;
             let cwd = agent
                 .worktree_path
@@ -340,7 +340,7 @@ impl RebirthPlan {
                 .filter(|path| !path.is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| tab_cwd.to_path_buf());
-            let request = crate::harness::launch::HoldUnloadedRequest {
+            let request = crate::harness::launch::HibernateHoldRequest {
                 workspace_id: self.paths.workspace_id.clone(),
                 session_name: session_name.to_owned(),
                 project_root: self.project_root.clone(),
@@ -365,12 +365,11 @@ impl RebirthPlan {
                 close_pane_on_exit: true,
                 attach_on_start: true,
                 wake_error: entry.wake_error.clone(),
-                frozen_at: Some(entry.frozen_at),
-                unloaded_at: entry.unloaded_at,
+                since: Some(entry.since),
                 reclaimed_bytes: entry.reclaimed_bytes,
             };
             Some(
-                crate::harness::launch::hold_unloaded_argv(&rimz_bin, &self.runtime, &request)
+                crate::harness::launch::hibernate_hold_argv(&rimz_bin, &self.runtime, &request)
                     .map_err(anyhow::Error::from),
             )
         };
@@ -381,8 +380,8 @@ impl RebirthPlan {
                     &self.paths,
                     session_name,
                     self.planned,
-                    (!self.unloaded.is_empty()).then_some(
-                        &hold_unloaded
+                    (!self.hibernating.is_empty()).then_some(
+                        &hibernate_hold
                             as &dyn Fn(
                                 &(AgentKind, AgentSessionId),
                                 &Path,
@@ -394,10 +393,10 @@ impl RebirthPlan {
                 (ResumePlan::default(), Vec::new())
             }
         };
-        let recovered_unloaded: BTreeSet<(AgentKind, AgentSessionId)> = tab_agents
+        let recovered_hibernating: BTreeSet<(AgentKind, AgentSessionId)> = tab_agents
             .iter()
             .flat_map(|agents| &agents.resumed)
-            .filter(|key| self.unloaded.contains_key(*key))
+            .filter(|key| self.hibernating.contains_key(*key))
             .cloned()
             .collect();
         let seeded = tab_agents
@@ -492,13 +491,13 @@ impl RebirthPlan {
         if let Err(err) = pending_recovery::seed(&self.paths, &settled, &resumed) {
             tracing::warn!(workspace = %self.paths.workspace_id, error = %err, "rebirth: settled agents stay in the pending-recovery record");
         }
-        for (key, entry) in &self.unloaded {
+        for (key, entry) in &self.hibernating {
             if !entry.wrapper_pid.is_some_and(|pid| {
                 crate::proc::process_liveness(pid, entry.wrapper_start.as_deref())
                     != crate::proc::ProcessLiveness::Dead
             }) {
-                crate::harness::hibernate::clear_unload_wake_pending(&self.runtime, &entry.pane_id);
-                crate::harness::hibernate::clear_unload_wake_pending_for_session(
+                crate::harness::hibernate::clear_wake_pending(&self.runtime, &entry.pane_id);
+                crate::harness::hibernate::clear_wake_pending_for_session(
                     &self.runtime,
                     &key.0,
                     &key.1,
@@ -507,11 +506,11 @@ impl RebirthPlan {
             }
         }
         if self.boundary {
-            crate::harness::hibernate::clear_dead_unload_wake_pending(&self.runtime);
+            crate::harness::hibernate::clear_dead_wake_pending(&self.runtime);
         }
-        if let Err(error) = crate::harness::hibernate::reconcile_keeping_unloaded_at(
+        if let Err(error) = crate::harness::hibernate::reconcile_keeping_hibernating_at(
             &self.paths,
-            &recovered_unloaded,
+            &recovered_hibernating,
         ) {
             tracing::warn!(workspace = %self.paths.workspace_id, %error, "rebirth hibernation reconcile skipped");
         }
@@ -525,7 +524,7 @@ impl RebirthPlan {
             session_name: session_name.to_owned(),
             resume,
             tab_agents,
-            recovered_unloaded,
+            recovered_hibernating,
             declined,
         }
     }
@@ -541,8 +540,7 @@ pub(crate) struct SeededRecovery {
     resume: ResumePlan,
     /// The agents each of `resume.tabs` resumes or replaces, by position.
     tab_agents: Vec<RecoveryTabAgents>,
-    /// Unloaded entries shielded until their tabs confirm or fail.
-    recovered_unloaded: BTreeSet<(AgentKind, AgentSessionId)>,
+    recovered_hibernating: BTreeSet<(AgentKind, AgentSessionId)>,
     declined: usize,
 }
 
@@ -573,7 +571,7 @@ impl SeededRecovery {
             session_name,
             mut resume,
             tab_agents,
-            recovered_unloaded,
+            recovered_hibernating,
             declined: _,
         } = self;
         let planned = std::mem::take(&mut resume.tabs);
@@ -631,17 +629,18 @@ impl SeededRecovery {
                 )),
             }
         }
-        let unconfirmed_unloaded: BTreeSet<(AgentKind, AgentSessionId)> = unconfirmed
-            .intersection(&recovered_unloaded)
+        let unconfirmed_hibernating: BTreeSet<(AgentKind, AgentSessionId)> = unconfirmed
+            .intersection(&recovered_hibernating)
             .cloned()
             .collect();
-        if let Err(error) =
-            crate::harness::hibernate::withdraw_dead_unloaded_at(&paths, &unconfirmed_unloaded)
-        {
+        if let Err(error) = crate::harness::hibernate::withdraw_dead_hibernating_at(
+            &paths,
+            &unconfirmed_hibernating,
+        ) {
             tracing::warn!(
                 workspace = %paths.workspace_id,
                 %error,
-                "rebirth: could not withdraw unconfirmed unloaded hibernation entries"
+                "rebirth: could not withdraw unconfirmed hibernating entries"
             );
         }
         if let Err(err) = pending_recovery::confirm(&paths, &confirmed, &unconfirmed) {
@@ -870,7 +869,7 @@ fn inspect_at(
         ambient,
         recovery_off,
     );
-    let unloaded = snapshot_unloaded(&paths);
+    let hibernating = snapshot_hibernating(&paths);
     Ok(RebirthPlan {
         paths,
         runtime,
@@ -884,7 +883,7 @@ fn inspect_at(
         children,
         ended,
         refilled: planned.refilled().clone(),
-        unloaded,
+        hibernating,
         planned,
         recovery_off,
     })
@@ -942,7 +941,7 @@ fn inspect_live_scope(
         ambient,
         recovery_off,
     );
-    let unloaded = snapshot_unloaded(&paths);
+    let hibernating = snapshot_hibernating(&paths);
     RebirthPlan {
         paths,
         runtime,
@@ -956,18 +955,18 @@ fn inspect_live_scope(
         children,
         ended,
         refilled: planned.refilled().clone(),
-        unloaded,
+        hibernating,
         planned,
         recovery_off,
     }
 }
 
-fn snapshot_unloaded(
+fn snapshot_hibernating(
     paths: &StatePaths,
 ) -> BTreeMap<(AgentKind, AgentSessionId), crate::store::hibernate::Entry> {
     crate::store::hibernate::read(paths)
         .into_iter()
-        .filter(|entry| entry.stage() == crate::store::hibernate::Stage::Unloaded)
+        .filter(|entry| entry.stage() == crate::store::hibernate::Stage::Hibernating)
         .map(|entry| ((entry.kind.clone(), entry.agent_id.clone()), entry))
         .collect()
 }
@@ -1471,7 +1470,7 @@ fn plan_recovery(
     plan
 }
 
-type HoldUnloadedHook<'a> =
+type HibernateHoldHook<'a> =
     &'a dyn Fn(&(AgentKind, AgentSessionId), &Path) -> Option<Result<Vec<String>>>;
 
 fn materialize_recovery(
@@ -1479,14 +1478,14 @@ fn materialize_recovery(
     paths: &StatePaths,
     session_name: &str,
     planned: RecoveryPlan,
-    hold_unloaded: Option<HoldUnloadedHook<'_>>,
+    hibernate_hold: Option<HibernateHoldHook<'_>>,
 ) -> (ResumePlan, Vec<RecoveryTabAgents>) {
     let MaterializedRecovery { resume, tab_agents } = match planned.materialize(
         session_name,
         RecoveryMaterializer::BestEffort {
             store,
             workspace_id: &paths.workspace_id,
-            hold_unloaded,
+            hibernate_hold,
         },
     ) {
         Ok(materialized) => materialized,
@@ -1709,7 +1708,7 @@ fn record_boundary_at(
     workspace_id: &WorkspaceId,
     session_name: &str,
 ) {
-    crate::harness::hibernate::clear_dead_unload_wake_pending(&runtime);
+    crate::harness::hibernate::clear_dead_wake_pending(&runtime);
     if let Err(error) = crate::harness::hibernate::reconcile_at(&paths) {
         tracing::warn!(workspace = %workspace_id, %error, "rebirth hibernation reconcile skipped");
     }

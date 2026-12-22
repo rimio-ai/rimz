@@ -15,7 +15,7 @@ macro_rules! require_tmux {
 mod agent_lifecycle;
 mod card_commands;
 mod containment;
-mod hibernate_unload;
+mod hibernate;
 mod hidden_geometry;
 mod keymap;
 mod large_paste;

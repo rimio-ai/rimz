@@ -52,9 +52,9 @@ pub struct AgentLifecycleReceipt {
     /// The event's row is a session another session of its agent replaced:
     /// it may still trigger session-level effects, never agent-level ones.
     pub replaced: bool,
-    /// An unload entry stands for the session, so the provider's observation
+    /// A hibernation entry stands for the session, so the provider's observation
     /// was neither logged nor applied and triggers nothing: only the wrapper
-    /// ends an unloaded session.
+    /// ends a hibernating session.
     pub fenced: bool,
 }
 

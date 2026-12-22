@@ -22,15 +22,14 @@ fn live_session_refresh_spawns_no_helpers() {
 }
 
 #[test]
-fn held_session_refreshes_use_independent_checks_and_resume_on_thaw() {
+fn held_session_refreshes_use_independent_checks_and_resume_on_wake() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = WorkspaceId::from_project_root(dir.path());
     let mut snapshot = snapshot_with_panels(workspace, Vec::new());
     let held = crate::agents::state::Hibernation {
-        frozen_at: snapshot.now,
+        since: snapshot.now,
         reclaimed_bytes: 0,
         wake_error: None,
-        unloaded_at: None,
     };
     let mut a = root_agent("codex", "a", None);
     a.hibernation = Some(held.clone());
@@ -69,7 +68,7 @@ fn held_session_refreshes_use_independent_checks_and_resume_on_thaw() {
     for_each_due_session(&snapshot, &mut checks, &|| now, |_| {});
     assert!(
         checks.is_empty(),
-        "departed and thawed keys lose their stamps"
+        "departed and woken keys lose their stamps"
     );
 }
 

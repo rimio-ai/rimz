@@ -3297,8 +3297,8 @@ fn sandbox_guard_restores_replaced_entries_in_a_running_view() {
     );
 }
 
-/// A hibernated view is frozen, not running: SIGSTOP stands in for the cgroup freezer, since the
-/// repair joins the view through its namespace files and needs nothing from the stopped target.
+/// A stopped view needs nothing from the target process: SIGSTOP proves the repair joins the view
+/// through its namespace files alone.
 #[test]
 #[cfg(target_os = "linux")]
 fn sandbox_guard_restores_a_replaced_entry_while_the_view_is_stopped() {

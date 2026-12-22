@@ -130,7 +130,7 @@ fn subagent_run_closes_its_pane_after_terminal_completion() {
         request,
         rimz::harness::launch::ExecRequest {
             result_file: None,
-            unload_wake: None,
+            hibernate_wake: None,
             discarded_legacy_agent: None,
             degraded_to_bare: false,
             isolation_default: Some(rimz::config::Isolation::Scoped),

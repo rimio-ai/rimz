@@ -948,43 +948,15 @@ fn show_json_wraps_the_projected_agent() {
 }
 
 #[test]
-fn activity_shows_hibernation_time_and_reclaimed_bytes() {
+fn activity_shows_hibernation_since_reclaimed_bytes_and_wake_error() {
     let now = jiff::Timestamp::UNIX_EPOCH;
-    let mut state = rimz::testkit::agent_state("claude", "cold", now);
-    state.status = rimz::agents::AgentStatus::Running;
-    state.hibernation = serde_json::from_str(
-        r#"{"frozen_at":"1970-01-01T00:00:00Z","step":0,"reclaimed_bytes":2048,"wake_error":"permission denied"}"#,
-    ).unwrap();
-    let entry = build_entry(
-        &rimz::agents::ParkDemotion::default(),
-        &state,
-        None,
-        None,
-        rimz::address::agent_handle(&state, &[&state], false),
-        None,
-        now,
-        ReportOverrides::default(),
-    );
-    let text = strip(|w| render_activity_section(w, &entry, None, None, None, false, now));
-    let json = serde_json::to_value(&entry).unwrap();
-    assert_eq!(json["hibernation"]["reclaimed_bytes"], 2048);
-    assert_eq!(json["hibernation"]["wake_error"], "permission denied");
-    assert!(text.contains(", wake failed: permission denied"), "{text}");
-    assert!(
-        text.contains("unloaded since 1970-01-01T00:00:00Z, 2 KB reclaimed"),
-        "{text}"
-    );
-}
-
-#[test]
-fn activity_shows_unloaded_hibernation_stage_and_json_unloaded_at() {
-    let now = jiff::Timestamp::UNIX_EPOCH;
-    let mut state = rimz::testkit::agent_state("claude", "unloaded", now);
+    let mut state = rimz::testkit::agent_state("claude", "hibernating", now);
     state.status = rimz::agents::AgentStatus::Idle;
-    state.hibernation = serde_json::from_str(
-        r#"{"frozen_at":"1970-01-01T00:00:00Z","unloaded_at":"1970-01-01T00:10:00Z","step":0,"reclaimed_bytes":1048576,"wake_error":"login expired"}"#,
-    )
-    .unwrap();
+    state.hibernation = Some(rimz::agents::state::Hibernation {
+        since: "1970-01-01T00:10:00Z".parse().unwrap(),
+        reclaimed_bytes: 1_048_576,
+        wake_error: Some("login expired".to_owned()),
+    });
     let entry = build_entry(
         &rimz::agents::ParkDemotion::default(),
         &state,
@@ -997,15 +969,15 @@ fn activity_shows_unloaded_hibernation_stage_and_json_unloaded_at() {
     );
     let text = strip(|w| render_activity_section(w, &entry, None, None, None, false, now));
     let json = serde_json::to_value(&entry).unwrap();
-    assert_eq!(json["hibernation"]["unloaded_at"], "1970-01-01T00:10:00Z");
-    assert_eq!(json["hibernation"]["frozen_at"], "1970-01-01T00:00:00Z");
+    assert_eq!(json["hibernation"]["since"], "1970-01-01T00:10:00Z");
     assert_eq!(json["hibernation"]["reclaimed_bytes"], 1_048_576);
     assert_eq!(json["hibernation"]["wake_error"], "login expired");
+    assert!(json["hibernation"].get("frozen_at").is_none());
+    assert!(json["hibernation"].get("unloaded_at").is_none());
     assert!(
-        text.contains("unloaded since 1970-01-01T00:10:00Z"),
+        text.contains("hibernating since 1970-01-01T00:10:00Z, 1 MB reclaimed"),
         "{text}"
     );
-    assert!(text.contains("1 MB reclaimed"), "{text}");
     assert!(text.contains(", wake failed: login expired"), "{text}");
 }
 

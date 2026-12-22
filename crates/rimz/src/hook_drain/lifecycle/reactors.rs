@@ -59,7 +59,7 @@ fn queued_delivery(ctx: &ReactorCtx<'_>, event: &crate::agents::LifecycleEvent) 
     if ctx.replaced {
         return;
     }
-    crate::harness::hibernate::clear_unload_wake_pending_for_agent(
+    crate::harness::hibernate::clear_wake_pending_for_agent(
         ctx.store.runtime_paths(),
         &event.kind,
         &event.agent_id,

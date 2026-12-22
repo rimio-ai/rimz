@@ -392,13 +392,16 @@ mod tests {
         let surviving = crate::store::hibernate::read(&paths);
         assert_eq!(surviving.len(), 1);
         assert_eq!(surviving[0].agent_id.as_str(), "sess-unloaded");
-        assert_eq!(surviving[0].stage, crate::store::hibernate::Stage::Unloaded);
+        assert_eq!(
+            surviving[0].stage,
+            crate::store::hibernate::Stage::Hibernating
+        );
         assert_eq!(surviving[0].wrapper_pid, Some(9001));
         assert_eq!(surviving[0].wrapper_start.as_deref(), Some("123456"));
         assert_eq!(surviving[0].reclaimed_bytes, 65_536);
         assert_eq!(
-            surviving[0].unloaded_at,
-            Some(Timestamp::from_second(1_700_000_100).unwrap())
+            surviving[0].since,
+            Timestamp::from_second(1_700_000_100).unwrap()
         );
     }
 

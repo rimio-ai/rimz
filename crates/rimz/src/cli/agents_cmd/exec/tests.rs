@@ -1324,7 +1324,7 @@ fn only_terminal_subagent_resumes_await_reopening() {
 
     let mut request = ExecRequest {
         result_file: None,
-        unload_wake: None,
+        hibernate_wake: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
         isolation_default: None,
@@ -1499,7 +1499,7 @@ fn parse_exec_request(input: &ExecRequest) -> ExecRequest {
 pub(super) fn minimal_exec_request(kind: &str, action: ExecAction) -> ExecRequest {
     ExecRequest {
         result_file: None,
-        unload_wake: None,
+        hibernate_wake: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
         isolation_default: None,
@@ -1638,7 +1638,7 @@ fn picker_binding_evidence_survives_session_end() {
 fn bare_exec_args() -> ExecRequest {
     ExecRequest {
         result_file: None,
-        unload_wake: None,
+        hibernate_wake: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
         isolation_default: None,
@@ -1737,7 +1737,7 @@ fn exec_argv_round_trips_identity_actions_and_bindings() {
     };
     let input = ExecRequest {
         result_file: None,
-        unload_wake: None,
+        hibernate_wake: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
         isolation_default: None,

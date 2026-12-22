@@ -1,11 +1,3 @@
-//! Fold-free parked provider supervision, unloaded hold polling, and same-PID image handoff.
-//!
-//! The parked and unloaded wrapper memory budgets are measured only by the live
-//! `backend::tmux::agent_lifecycle::parked_wrapper_holds_under_4_mib` and
-//! `backend::tmux::hibernate_unload::unloaded_wrapper_holds_under_4_mib` tests, which
-//! run under `cargo xtask test -P live`, not `gate`: a change to code either hold runs
-//! runs the matching test.
-
 use super::*;
 use rimz::harness::drainer_outage::{LeaseRefresh, Tracker, Transition};
 use rimz::harness::parent_watch::WatchdogSeed;
@@ -18,10 +10,8 @@ const PARK_VERSION: u32 = 2;
 const CARD_EVIDENCE_POLL: Duration = Duration::from_millis(250);
 const DRAINER_LEASE_POLL: Duration = Duration::from_millis(200);
 #[cfg(unix)]
-const UNLOAD_HOOK_DRAIN_WAIT: Duration = Duration::from_secs(5);
-/// How long an unloading provider has between SIGTERM and SIGKILL to write its last turn: the
-/// wait a stop gives departing agent processes, not the wrapper's short signal grace.
-const UNLOAD_KILL_GRACE: Duration = rimz::store::runtime::OWNER_EXIT_BOUND;
+const HIBERNATE_HOOK_DRAIN_WAIT: Duration = Duration::from_secs(5);
+const HIBERNATE_KILL_GRACE: Duration = rimz::store::runtime::OWNER_EXIT_BOUND;
 
 pub(super) fn drainer_lease(
     workspace: &rimz::ResolvedWorkspace,
@@ -697,7 +687,7 @@ fn terminate_child(child: ProviderChild) -> ExecOutcome {
         abrupt: true,
         parent_ended: false,
         parent_watchdog: None,
-        unloaded: None,
+        hibernating: None,
     }
 }
 
@@ -812,17 +802,17 @@ fn run_loop(
     let mut current_provider_pid = state.provider_pid;
     let (outcome, terminal_grace, startup_deaths) = loop {
         #[cfg(unix)]
-        let unload_watch = control_sock
+        let hibernate_watch = control_sock
             .as_ref()
             .zip(own_pane.as_ref())
-            .map(|(sock, pane)| UnloadWatch {
+            .map(|(sock, pane)| HibernateWatch {
                 paths: &paths,
                 pane_id: pane,
                 provider_pid: current_provider_pid,
                 control_sock: sock.socket(),
             });
         #[cfg(not(unix))]
-        let unload_watch: Option<UnloadWatch<'_>> = None;
+        let hibernate_watch: Option<HibernateWatch<'_>> = None;
         let mut outcome = supervise_child(
             child,
             run_paths.as_ref(),
@@ -841,7 +831,7 @@ fn run_loop(
             .with_follow_up_message(request.follow_up_message.clone()),
             parent_watchdog.take(),
             &mut drainer_lease,
-            unload_watch,
+            hibernate_watch,
             |started, finished, outcome| {
                 if let Some(transition) = drainer_outage.observe(
                     started,
@@ -855,14 +845,9 @@ fn run_loop(
         )
         .context("supervising agent process")?;
         #[cfg(unix)]
-        if let Some((entry, provider_tree)) = outcome.unloaded.take() {
-            // Unload stops the provider intentionally; branch off before startup
-            // retry and normal exit settlement, drain hooks while the drainer
-            // lease is still held, publish Stage::Unloaded, and re-exec thin.
+        if let Some((entry, provider_tree)) = outcome.hibernating.take() {
             let store = crate::cli::open_existing_store(workspace).ok().flatten();
             if let Some(store) = &store {
-                // The row's owner was the provider that just exited: the wrapper owns it from
-                // here, so a stop or restart that comes while the hooks drain finds the agent.
                 let owner = rimz::store::runtime::current_process_owner(
                     rimz::pane::RuntimeOwnerKind::Agent,
                     entry.agent_id.as_str(),
@@ -895,24 +880,21 @@ fn run_loop(
                         ..rimz::agents::LaunchParams::default()
                     }),
                 ) {
-                    tracing::debug!(%error, "could not attach wrapper ownership during unload");
+                    tracing::debug!(%error, "could not attach wrapper ownership during hibernation");
                 }
                 #[cfg(feature = "testkit")]
-                if let Some(delay_ms) = std::env::var("RIMZ_TEST_HIBERNATE_UNLOAD_DRAIN_DELAY_MS")
+                if let Some(delay_ms) = std::env::var("RIMZ_TEST_HIBERNATE_DRAIN_DELAY_MS")
                     .ok()
                     .and_then(|value| value.parse::<u64>().ok())
                 {
                     std::thread::sleep(Duration::from_millis(delay_ms));
                 }
                 if let Err(error) =
-                    rimz::hook_drain::drain_through(store, 0, None, UNLOAD_HOOK_DRAIN_WAIT)
+                    rimz::hook_drain::drain_through(store, 0, None, HIBERNATE_HOOK_DRAIN_WAIT)
                 {
-                    tracing::debug!(%error, "could not drain hooks during hibernate unload");
+                    tracing::debug!(%error, "could not drain hooks during hibernation");
                 }
             }
-            // A hangup during the unload is the pane closing under a stop or restart, whose
-            // thaw skipped the Unloading entry. Holding would leave an entry for a pane that is
-            // gone, so this pane's entry goes and the exit settles as a close.
             if cleanup_signal_received() {
                 withdraw_pane_entry(&paths, &entry.kind, &entry.agent_id, &entry.pane_id);
                 outcome.abrupt = true;
@@ -923,29 +905,29 @@ fn run_loop(
                 request.identity.launch_id.as_deref(),
                 std::process::id(),
             ) {
-                tracing::debug!(%error, "language-server lease release failed during unload");
+                tracing::debug!(%error, "language-server lease release failed during hibernation");
             }
             provider_terminal.restore();
-            let unloaded_at = jiff::Timestamp::now();
+            let hibernated_at = jiff::Timestamp::now();
             let reclaimed_bytes = entry
                 .reclaimed_bytes
                 .saturating_add(provider_tree.exited_bytes());
             let pid = std::process::id();
             let published = rimz::store::hibernate::Entry {
-                stage: rimz::store::hibernate::Stage::Unloaded,
-                unloaded_at: Some(unloaded_at),
+                stage: rimz::store::hibernate::Stage::Hibernating,
+                since: hibernated_at,
                 reclaimed_bytes,
                 wake_error: None,
                 wrapper_pid: Some(pid),
                 wrapper_start: rimz::proc::process_start_token(pid),
                 ..entry.clone()
             };
-            if !rimz::harness::hibernate::publish_unloaded_if_unloading(&paths, published)
-                .context("publishing unloaded stage under hibernate.lock")?
+            if !rimz::harness::hibernate::publish_hibernating_if_stopping(&paths, published)
+                .context("publishing hibernating stage under hibernate.lock")?
             {
                 break (outcome, Duration::ZERO, None);
             }
-            if let Some(assist) = rimz::harness::hibernate::claim_unload_assist(
+            if let Some(assist) = rimz::harness::hibernate::claim_hibernate_assist(
                 &runtime,
                 &entry.kind,
                 &entry.agent_id,
@@ -959,7 +941,7 @@ fn run_loop(
             if let Some(park_path) = park_state_path {
                 let _ = std::fs::remove_file(park_path);
             }
-            let hold_request = rimz::harness::launch::HoldUnloadedRequest {
+            let hold_request = rimz::harness::launch::HibernateHoldRequest {
                 workspace_id: workspace.workspace_id.clone(),
                 session_name: workspace.session_name.clone(),
                 project_root: workspace.project_root.clone(),
@@ -980,11 +962,10 @@ fn run_loop(
                 close_pane_on_exit: request.close_pane_on_exit,
                 attach_on_start: false,
                 wake_error: None,
-                frozen_at: Some(entry.frozen_at),
-                unloaded_at: Some(unloaded_at),
+                since: Some(hibernated_at),
                 reclaimed_bytes,
             };
-            return reexec_hold_unloaded(&runtime, &hold_request, &state.cwd, control_sock)
+            return reexec_hibernate_hold(&runtime, &hold_request, &state.cwd, control_sock)
                 .map(|never| match never {});
         }
         let provider_interrupted = interrupt_signal_flag().swap(false, Ordering::SeqCst);
@@ -1591,13 +1572,13 @@ pub(super) struct ExecOutcome {
     pub(super) abrupt: bool,
     pub(super) parent_ended: bool,
     pub(super) parent_watchdog: Option<rimz::harness::parent_watch::ParentWatch>,
-    pub(super) unloaded: Option<(
+    pub(super) hibernating: Option<(
         rimz::store::hibernate::Entry,
         rimz::harness::hibernate::ProviderTree,
     )>,
 }
 
-struct UnloadWatch<'a> {
+struct HibernateWatch<'a> {
     #[cfg(unix)]
     paths: &'a rimz::StatePaths,
     #[cfg(unix)]
@@ -1703,7 +1684,7 @@ fn supervise_child(
     mut monitor_state: RunMonitor,
     parent_watchdog: Option<rimz::harness::parent_watch::ParentWatch>,
     drainer_lease: &mut Option<rimz::hook_drain::DrainerLease>,
-    unload_watch: Option<UnloadWatch<'_>>,
+    hibernate_watch: Option<HibernateWatch<'_>>,
     mut observe_lease: impl FnMut(Instant, Instant, Result<LeaseRefresh, HookDrainErr>) -> bool,
 ) -> Result<ExecOutcome> {
     #[cfg(unix)]
@@ -1737,21 +1718,18 @@ fn supervise_child(
     let mut kill_sent = false;
     let mut run_completed = false;
     let mut parent_ended = false;
-    let mut unloading: Option<(
+    let mut stopping: Option<(
         rimz::store::hibernate::Entry,
         rimz::harness::hibernate::ProviderTree,
     )> = None;
     let mut next_run_check = Instant::now();
-    // A requester that died between recording the entry and its nudge leaves no nudge.
-    let mut next_unload_check = Instant::now() + PARK_STRAND_POLL;
+    let mut next_hibernate_check = Instant::now() + PARK_STRAND_POLL;
     let mut next_lease_check = Some(Instant::now());
     loop {
-        // Drain self-pipe and control socket before inspecting child/signal state so any
-        // arrival after this drain stays readable for the poll at the bottom of the loop.
         #[cfg(unix)]
         drain_unix_stream(&mut wake_rx);
         #[cfg(unix)]
-        let ctrl_nudged = unload_watch
+        let ctrl_nudged = hibernate_watch
             .as_ref()
             .is_some_and(|watch| drain_control_sock(watch.control_sock));
 
@@ -1763,7 +1741,6 @@ fn supervise_child(
             let pending = observe_lease(now, Instant::now(), outcome);
             next_lease_check = pending.then(|| now + DRAINER_LEASE_POLL);
         }
-        // Reconnection and runtime publication may block; later decisions need a fresh clock.
         let now = Instant::now();
         #[cfg(unix)]
         let wait_result = child.try_wait_unix();
@@ -1779,7 +1756,7 @@ fn supervise_child(
                         || cleanup_signal_received(),
                     parent_ended,
                     parent_watchdog,
-                    unloaded: unloading,
+                    hibernating: stopping,
                 });
             }
             Ok(None) => {}
@@ -1788,30 +1765,30 @@ fn supervise_child(
         }
 
         #[cfg(unix)]
-        let unload_due = ctrl_nudged || now >= next_unload_check;
+        let hibernate_due = ctrl_nudged || now >= next_hibernate_check;
         #[cfg(unix)]
-        if unload_due {
-            next_unload_check = now + PARK_STRAND_POLL;
+        if hibernate_due {
+            next_hibernate_check = now + PARK_STRAND_POLL;
         }
         #[cfg(unix)]
-        if unloading.is_none()
-            && unload_due
-            && let Some(watch) = unload_watch.as_ref()
+        if stopping.is_none()
+            && hibernate_due
+            && let Some(watch) = hibernate_watch.as_ref()
             && let Some(entry) =
                 rimz::store::hibernate::read(watch.paths)
                     .into_iter()
                     .find(|entry| {
                         &entry.pane_id == watch.pane_id
-                            && entry.stage() == rimz::store::hibernate::Stage::Unloading
+                            && entry.stage() == rimz::store::hibernate::Stage::Stopping
                     })
         {
             let provider_tree = rimz::harness::hibernate::ProviderTree::sample(watch.provider_pid);
-            unloading = Some((entry, provider_tree));
+            stopping = Some((entry, provider_tree));
             child.signal_term_unix();
             term_sent_at = Some(now);
         }
         #[cfg(not(unix))]
-        let _ = (&unload_watch, &mut unloading, &mut next_unload_check);
+        let _ = (&hibernate_watch, &mut stopping, &mut next_hibernate_check);
 
         if !parent_ended
             && parent_watchdog
@@ -1880,8 +1857,8 @@ fn supervise_child(
                 term_sent_at = Some(now);
             }
         }
-        let kill_grace = if unloading.is_some() {
-            UNLOAD_KILL_GRACE
+        let kill_grace = if stopping.is_some() {
+            HIBERNATE_KILL_GRACE
         } else {
             CHILD_SIGNAL_GRACE
         };
@@ -1905,7 +1882,7 @@ fn supervise_child(
             term_sent_at
                 .filter(|_| !kill_sent)
                 .map(|sent_at| sent_at + kill_grace),
-            (unload_watch.is_some() && unloading.is_none()).then_some(next_unload_check),
+            (hibernate_watch.is_some() && stopping.is_none()).then_some(next_hibernate_check),
         ]
         .into_iter()
         .flatten()
@@ -1913,7 +1890,7 @@ fn supervise_child(
         #[cfg(unix)]
         poll_supervisor_wake(
             &wake_rx,
-            unload_watch.as_ref().map(|watch| watch.control_sock),
+            hibernate_watch.as_ref().map(|watch| watch.control_sock),
             drainer_lease
                 .as_ref()
                 .filter(|_| next_lease_check.is_none())
@@ -1958,21 +1935,21 @@ fn startup_relaunch_at(
 }
 
 #[cfg(unix)]
-pub(super) fn reexec_hold_unloaded(
+pub(super) fn reexec_hibernate_hold(
     runtime: &rimz::RuntimePaths,
-    request: &rimz::harness::launch::HoldUnloadedRequest,
+    request: &rimz::harness::launch::HibernateHoldRequest,
     cwd: &Path,
     mut control_sock: Option<ControlSocket>,
 ) -> Result<std::convert::Infallible> {
     use std::os::unix::process::CommandExt as _;
 
     let binary = rimz::reload::current_reexec_target().unwrap_or_else(rimz::proc::rimz_exe);
-    let mut argv = rimz::harness::launch::hold_unloaded_argv(&binary, runtime, request)
-        .context("encoding unloaded hold launch")?;
+    let mut argv = rimz::harness::launch::hibernate_hold_argv(&binary, runtime, request)
+        .context("encoding hibernation hold launch")?;
     if let Some(sock) = control_sock.as_mut() {
         let (fd, _) = sock
             .prepare_handoff()
-            .context("preparing control socket handoff for unloaded hold")?;
+            .context("preparing control socket handoff for hibernation hold")?;
         argv.push("--control-sock-fd".to_owned());
         argv.push(fd.to_string());
     }
@@ -1981,8 +1958,6 @@ pub(super) fn reexec_hold_unloaded(
     if cwd.is_dir() {
         command.current_dir(cwd);
     }
-    // Held across exec so a stop or pane close in the handoff stays pending
-    // until the hold image has registered its handlers and unblocks.
     let _signal_mask = rimz::child_process::CleanupSignalMask::block()?;
     if cleanup_signal_received() {
         nix::sys::signal::raise(nix::sys::signal::Signal::SIGTERM)?;
@@ -1991,7 +1966,7 @@ pub(super) fn reexec_hold_unloaded(
     if let Some(sock) = control_sock.as_mut() {
         sock.cancel_handoff();
     }
-    Err(err).with_context(|| format!("entering unloaded hold image {}", argv[0]))
+    Err(err).with_context(|| format!("entering hibernation hold image {}", argv[0]))
 }
 
 #[cfg(unix)]
@@ -2008,9 +1983,8 @@ impl<'a> RawTtyGuard<'a> {
             tcsetattr,
         };
 
-        let saved = tcgetattr(fd).context("reading unloaded hold tty attributes")?;
+        let saved = tcgetattr(fd).context("reading hibernation hold tty attributes")?;
         let mut raw = saved.clone();
-        // Raw input with ISIG off so Ctrl-C / Ctrl-Z / Ctrl-D arrive as wake bytes.
         raw.local_flags
             .remove(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG | LocalFlags::IEXTEN);
         raw.input_flags
@@ -2018,7 +1992,7 @@ impl<'a> RawTtyGuard<'a> {
         raw.control_flags.insert(ControlFlags::CS8);
         raw.control_chars[SpecialCharacterIndices::VMIN as usize] = 1;
         raw.control_chars[SpecialCharacterIndices::VTIME as usize] = 0;
-        tcsetattr(fd, SetArg::TCSANOW, &raw).context("setting unloaded hold tty raw mode")?;
+        tcsetattr(fd, SetArg::TCSANOW, &raw).context("setting hibernation hold tty raw mode")?;
         Ok(Self { fd, saved })
     }
 }
@@ -2080,18 +2054,15 @@ pub(super) fn hold_loop_with(
         match poll(&mut fds, timeout) {
             Ok(_) => {}
             Err(nix::errno::Errno::EINTR) => continue,
-            Err(err) => return Err(err).context("polling unloaded hold"),
+            Err(err) => return Err(err).context("polling hibernation hold"),
         }
 
-        // Cleanup signals (SIGHUP / SIGTERM) always close without starting a provider.
         if fds[0].revents().is_some_and(|flags| {
             flags.intersects(PollFlags::POLLIN | PollFlags::POLLHUP | PollFlags::POLLERR)
         }) {
             return Ok(HoldExit::Close);
         }
 
-        // Any keypress consumes all buffered input bytes, restores termios on exit,
-        // withdraws the unloaded entry, and resumes the provider.
         if let (Some(tty_fd), Some(idx)) = (tty, tty_idx)
             && let Some(revents) = fds[idx].revents()
             && revents.intersects(PollFlags::POLLIN | PollFlags::POLLHUP)
@@ -2123,7 +2094,7 @@ pub(super) fn hold_loop_with(
             if got_bytes {
                 rimz::harness::hibernate::clear_pane_closing(paths, pane);
                 let pid = std::process::id();
-                rimz::harness::hibernate::record_unload_wake_pending(
+                rimz::harness::hibernate::record_wake_pending(
                     runtime,
                     pane,
                     kind,
@@ -2162,7 +2133,7 @@ pub(super) fn hold_loop_with(
         });
         if own
             .as_ref()
-            .is_some_and(|entry| entry.stage() == rimz::store::hibernate::Stage::Unloaded)
+            .is_some_and(|entry| entry.stage() == rimz::store::hibernate::Stage::Hibernating)
             || rimz::harness::hibernate::is_pane_marked_closing(paths, pane)
         {
             on_tick(resized);

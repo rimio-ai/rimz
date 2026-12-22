@@ -84,13 +84,10 @@ fn hold_session(state: &crate::StatePaths, session: &str) {
             kind: crate::ids::AgentKind::new_unchecked("codex"),
             agent_id: session.into(),
             pane_id: "tmux:%1".parse().unwrap(),
-            scope: Default::default(),
-            provider_pid: 0,
-            frozen_at: jiff::Timestamp::now(),
+            since: jiff::Timestamp::now(),
             wake_error: None,
             reclaimed_bytes: 0,
-            stage: crate::store::hibernate::Stage::Unloaded,
-            unloaded_at: Some(jiff::Timestamp::now()),
+            stage: crate::store::hibernate::Stage::Hibernating,
             wrapper_pid: None,
             wrapper_start: None,
         },
@@ -347,7 +344,7 @@ impl Watcher for RecordingWatcher {
 }
 
 #[test]
-fn held_roster_reads_wait_for_rebuild_and_keep_watches_through_thaw() {
+fn held_roster_reads_wait_for_rebuild_and_keep_watches_through_wake() {
     let (_dir, state, runtime) = fixture();
     register_codex(&state, "held");
     register_codex(&state, "live");
@@ -371,7 +368,7 @@ fn held_roster_reads_wait_for_rebuild_and_keep_watches_through_thaw() {
                 &"held".into(),
             )
             .unwrap();
-            write_sidecar(&runtime, "held", "/t/held-after-thaw.jsonl");
+            write_sidecar(&runtime, "held", "/t/held-after-wake.jsonl");
             stamp_directory(&runtime, 2);
         }
         let before = crate::testkit::sidecar_read_counts();
@@ -404,7 +401,7 @@ fn held_roster_reads_wait_for_rebuild_and_keep_watches_through_thaw() {
                 3,
                 RosterPass::Rebuilt,
                 1,
-                Some("/t/held-after-thaw.jsonl".into())
+                Some("/t/held-after-wake.jsonl".into())
             ),
         ]
     );
