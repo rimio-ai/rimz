@@ -681,7 +681,7 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             spec.kind
         );
     }
-    for plugin_kind in ["testbot", "minimalbot"] {
+    for (plugin_kind, manifest_supported) in [("testbot", true), ("minimalbot", false)] {
         let spec = spec_by_kind(plugin_kind).unwrap();
         for reason in [
             ObservationUnsupportedReason::NoPreToolActivity,
@@ -689,9 +689,7 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             ObservationUnsupportedReason::NoPermissionTool,
             ObservationUnsupportedReason::NoPlanBody,
             ObservationUnsupportedReason::NoPlanApprovalAsk,
-            ObservationUnsupportedReason::NoQuestionAsk,
             ObservationUnsupportedReason::NoQueuedQuestions,
-            ObservationUnsupportedReason::NoNativeChildLifecycle,
             ObservationUnsupportedReason::NoNativeChildCost,
             ObservationUnsupportedReason::NoNativeChildOutcome,
             ObservationUnsupportedReason::NoBackgroundShells,
@@ -702,6 +700,17 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             assert!(
                 !reason.applies(spec, None),
                 "plugin `{plugin_kind}` must default to may-produce for `{}`",
+                reason.id()
+            );
+        }
+        for reason in [
+            ObservationUnsupportedReason::NoQuestionAsk,
+            ObservationUnsupportedReason::NoNativeChildLifecycle,
+        ] {
+            assert_eq!(
+                reason.applies(spec, None),
+                !manifest_supported,
+                "plugin `{plugin_kind}` manifest fact for `{}`",
                 reason.id()
             );
         }

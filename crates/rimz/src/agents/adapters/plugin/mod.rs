@@ -381,34 +381,69 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
     ));
     let has = |name: &str| manifest.emits.iter().any(|event| event == name);
     let turn_lifecycle = derive_turn_lifecycle(manifest, plugin_dir);
-    let native_signals = NativeLifecycleSignals {
-        turn_started: has("turn_start"),
-        turn_ended: has("turn_end"),
-        tool_used: has("tool_use"),
-        awaiting_input: has("awaiting_input"),
-        compaction_ended: has("compaction_end"),
-    };
-    let observes_compaction = has("compaction_start") && has("compaction_end");
-    let reads_live_context = manifest.capabilities.context_usage || has("context");
-    let hook_install = HookInstallSupport::SelfManaged {
-        reason: hook_reason,
-    };
-    let authoritative_account_spend = manifest.probes.spend.is_some();
-    let realtime_cost_reconciliation = if has("context") {
-        RealtimeCostReconciliation::Supplement
-    } else {
-        RealtimeCostReconciliation::None
-    };
     let account_login_surface = manifest.probes.account.is_some();
-    let coverage = derive_coverage(
-        manifest,
-        hook_reason,
+    let capabilities = Capabilities {
         turn_lifecycle,
-        observes_compaction,
-        reads_live_context,
-        authoritative_account_spend,
-        realtime_cost_reconciliation,
-    );
+        native_signals: NativeLifecycleSignals {
+            turn_started: has("turn_start"),
+            turn_ended: has("turn_end"),
+            tool_used: has("tool_use"),
+            awaiting_input: has("awaiting_input"),
+            compaction_ended: has("compaction_end"),
+        },
+        observes_compaction: has("compaction_start") && has("compaction_end"),
+        reads_live_context: manifest.capabilities.context_usage || has("context"),
+        context_reading: ContextReadingShape::Uniform(ChannelReadingShape::PluginWire),
+        hook_install: HookInstallSupport::SelfManaged {
+            reason: hook_reason,
+        },
+        authoritative_account_spend: manifest.probes.spend.is_some(),
+        realtime_cost_reconciliation: if has("context") {
+            RealtimeCostReconciliation::Supplement
+        } else {
+            RealtimeCostReconciliation::None
+        },
+        account_login_surface,
+        hook_context: None,
+        prompt_context: false,
+        native_ask_ui: manifest.capabilities.native_ask_ui,
+        permission_before_auto_review: false,
+        transcript_tail_context: false,
+        context_lags_compaction: false,
+        lifecycle_reports_fill: false,
+        registers_lazily: manifest.capabilities.registers_lazily,
+        reports_start_on_resume: manifest.capabilities.reports_start_on_resume,
+        local_session_discovery: LocalSessionDiscovery::Unsupported,
+        daemon_hooked_sessions: false,
+        transcript_origin_override: false,
+        direct_account_usage: manifest.probes.account.is_some(),
+        same_pane_session: super::SamePaneSessionPolicy::KeepPrimary,
+        remote_control: RemoteControlCapability {
+            pane_sessions: false,
+            background_sessions: false,
+        },
+        request_start_record: RequestStartRecord::Unrecorded,
+        observations: DecoderObservations {
+            pre_tool_activity: true,
+            current_tool: true,
+            permission_tool: true,
+            plan_body: true,
+            plan_approval_ask: true,
+            question_ask: has("awaiting_input") && manifest.capabilities.native_ask_ui,
+            queued_questions: true,
+            live_permission_mode: false,
+            session_end_reason: false,
+            request_retry: false,
+            native_child_lifecycle: manifest.capabilities.subagents
+                && has("subagent_start")
+                && has("subagent_end"),
+            native_child_outcome: true,
+            native_child_cost: true,
+            background_shells: true,
+            background_scripts: true,
+        },
+    };
+    let coverage = derive_coverage(manifest, hook_reason, &capabilities);
     let user_coverage = derive_user_coverage(manifest, turn_lifecycle, account_login_surface);
     let lifecycle_hooks = derive_lifecycle_hooks(manifest);
     let launch = manifest
@@ -474,53 +509,7 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
             editing: leak_strings(&manifest.tools.editing),
             blocking: &[],
         },
-        capabilities: Capabilities {
-            turn_lifecycle,
-            native_signals,
-            observes_compaction,
-            reads_live_context,
-            context_reading: ContextReadingShape::Uniform(ChannelReadingShape::PluginWire),
-            hook_install,
-            authoritative_account_spend,
-            realtime_cost_reconciliation,
-            account_login_surface,
-            hook_context: None,
-            prompt_context: false,
-            native_ask_ui: manifest.capabilities.native_ask_ui,
-            permission_before_auto_review: false,
-            transcript_tail_context: false,
-            context_lags_compaction: false,
-            lifecycle_reports_fill: false,
-            registers_lazily: manifest.capabilities.registers_lazily,
-            reports_start_on_resume: manifest.capabilities.reports_start_on_resume,
-            local_session_discovery: LocalSessionDiscovery::Unsupported,
-            daemon_hooked_sessions: false,
-            transcript_origin_override: false,
-            direct_account_usage: manifest.probes.account.is_some(),
-            same_pane_session: super::SamePaneSessionPolicy::KeepPrimary,
-            remote_control: RemoteControlCapability {
-                pane_sessions: false,
-                background_sessions: false,
-            },
-            request_start_record: RequestStartRecord::Unrecorded,
-            observations: DecoderObservations {
-                pre_tool_activity: true,
-                current_tool: true,
-                permission_tool: true,
-                plan_body: true,
-                plan_approval_ask: true,
-                question_ask: true,
-                queued_questions: true,
-                live_permission_mode: false,
-                session_end_reason: false,
-                request_retry: false,
-                native_child_lifecycle: true,
-                native_child_outcome: true,
-                native_child_cost: true,
-                background_shells: true,
-                background_scripts: true,
-            },
-        },
+        capabilities,
         coverage,
         user_coverage,
         lifecycle_hooks,
@@ -579,21 +568,17 @@ fn derive_turn_lifecycle(manifest: &PluginManifest, plugin_dir: &Path) -> TurnLi
 fn derive_coverage(
     manifest: &PluginManifest,
     hook_reason: &'static str,
-    turn_lifecycle: TurnLifecycleReadiness,
-    observes_compaction: bool,
-    reads_live_context: bool,
-    authoritative_account_spend: bool,
-    realtime_cost_reconciliation: RealtimeCostReconciliation,
+    capabilities: &Capabilities,
 ) -> CoverageAnnotations {
     let has = |name: &str| manifest.emits.iter().any(|event| event == name);
-    let turn_lifecycle = match turn_lifecycle {
+    let turn_lifecycle = match capabilities.turn_lifecycle {
         TurnLifecycleReadiness::Ready => ConcernCoverage::Wired {
             via: "canonical session_start/turn_start/turn_end",
         },
         TurnLifecycleReadiness::Unavailable { reason } => ConcernCoverage::Unsupported { reason },
     };
-    let asks = has("awaiting_input") && manifest.capabilities.native_ask_ui;
-    let subagents = manifest.capabilities.subagents && has("subagent_start") && has("subagent_end");
+    let asks = capabilities.observations.question_ask;
+    let subagents = capabilities.observations.native_child_lifecycle;
     CoverageAnnotations {
         turn_lifecycle,
         permission: coverage(
@@ -615,7 +600,7 @@ fn derive_coverage(
             reason: "plugin prompts are answered in the agent's own UI",
         },
         compaction: coverage(
-            observes_compaction,
+            capabilities.observes_compaction,
             "canonical compaction_start/compaction_end",
             "canonical compaction pair not declared",
         ),
@@ -643,12 +628,12 @@ fn derive_coverage(
             gap: "canonical protocol has no idle notification",
         },
         context_usage: coverage(
-            reads_live_context,
+            capabilities.reads_live_context,
             "canonical context/gauge fields",
             "context usage not declared",
         ),
         realtime_cost: coverage(
-            realtime_cost_reconciliation != RealtimeCostReconciliation::None,
+            capabilities.realtime_cost_reconciliation != RealtimeCostReconciliation::None,
             "canonical context total_cost_usd",
             "context event not declared",
         ),
@@ -661,7 +646,7 @@ fn derive_coverage(
             reason: hook_reason,
         },
         account_spend: coverage(
-            authoritative_account_spend,
+            capabilities.authoritative_account_spend,
             "plugin spend probe",
             "spend probe not declared",
         ),
