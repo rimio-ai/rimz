@@ -900,7 +900,7 @@ fn resolve_fork_seat(
     }
     let inputs = routed_request.to_seat_inputs();
     if let Some(model) = inputs.overrides.preset.model.as_deref()
-        && !crate::agents::runs_other_providers_models(ctx.source.kind.as_str())
+        && !crate::agents::keeps_model(ctx.source.kind.as_str(), model)
         && let Some(owner) = ctx.machine.models().infer_kind(model)
         && owner != ctx.source.kind.as_str()
     {

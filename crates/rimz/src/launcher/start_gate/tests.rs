@@ -8123,6 +8123,63 @@ fn labeled_refill_lane_fresh_fork_and_crash_windows_lifecycle() {
 }
 
 #[test]
+fn an_antigravity_fork_moves_to_a_claude_model_agy_runs_and_no_other_providers() {
+    let name = concat!(
+        module_path!(),
+        "::an_antigravity_fork_moves_to_a_claude_model_agy_runs_and_no_other_providers"
+    );
+    if !run_isolated(name, "RIMZ_TEST_FORK_FOREIGN_MODEL", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let mut source = crate::testkit::agent_state("antigravity", "fork-src", jiff::Timestamp::now());
+    source.worktree_path = Some(room.repo.display().to_string());
+    let mut request = crate::harness::seat::SeatRequest::for_profile("antigravity");
+    request.account = Some(LoginName::default());
+    let posture = crate::harness::resume::ResumePosture {
+        launch: crate::harness::plan::ResumeLaunchPosture::default(),
+        degraded: None,
+    };
+    let actual = ["claude-sonnet-4-6", "gpt-5.4"].map(|model| {
+        let stem = format!("move-to-{}", model.replace('.', "-"));
+        room.write_middleware(
+            &stem,
+            &format!("export default (req, _ctx, next) => next({{ ...req, model: '{model}' }});\n"),
+        );
+        let machine = room.write_config(&format!("[middleware]\nlaunch = [\"{stem}\"]\n"));
+        super::super::refill::evaluate_fork_seat(
+            &LaunchContext {
+                workspace: room.workspace.clone(),
+                store: room.store.clone(),
+                machine,
+                mux: None,
+                root: None,
+                channel: None,
+            },
+            &source,
+            &[],
+            None,
+            &request,
+            &posture,
+            &mut RecordingInteraction::default(),
+        )
+        .map(|fork| fork.posture.launch.model)
+        .map_err(|error| error.root_cause().to_string())
+    });
+    assert_eq!(
+        actual,
+        [
+            Ok(Some("claude-sonnet-4-6".to_owned())),
+            Err(
+                "`provider` is fixed on a fork (`antigravity`) and cannot be changed to `codex`"
+                    .to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
 fn labeled_lane_fresh_seats_reserve_replan_and_materialize() {
     let name = concat!(
         module_path!(),
