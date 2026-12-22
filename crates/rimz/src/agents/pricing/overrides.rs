@@ -49,14 +49,15 @@ fn parse<T: Default + for<'de> Deserialize<'de>>(json: &str, name: &str) -> Over
 
 impl<T: Copy> Overrides<T> {
     fn lookup(&self, model: &str) -> Option<T> {
-        if let Some(value) = self.exact.get(model) {
+        if let Some(value) = self.exact.get(&model.trim().to_ascii_lowercase()) {
             return Some(*value);
         }
-        let normalized = model.replace(['.', '@'], "-");
-        normalized.split(['/', ':']).find_map(|part| {
+        super::normalize(model).split(['/', ':']).find_map(|part| {
             self.normalized_prefix
                 .iter()
-                .find_map(|(base, value)| matches_model_suffix(part, base).then_some(*value))
+                .filter(|(base, _)| matches_model_suffix(part, base))
+                .max_by_key(|(base, _)| base.len())
+                .map(|(_, value)| *value)
         })
     }
 }
@@ -68,7 +69,8 @@ fn matches_model_suffix(part: &str, base: &str) -> bool {
         let bumps_version = rest.next().is_some_and(|next| {
             matches!(next.len(), 1 | 2) && next.bytes().all(|byte| byte.is_ascii_digit())
         });
-        ends && !bumps_version
+        let starts = !part[..index].ends_with(|ch: char| ch.is_ascii_alphanumeric());
+        starts && ends && !bumps_version
     })
 }
 
@@ -84,6 +86,20 @@ mod tests {
             Some(6.0)
         );
         assert_eq!(multiplier_for("claude-opus-4-70"), None);
+    }
+
+    #[test]
+    fn lookup_ignores_case_needs_a_word_start_and_takes_the_longest_base() {
+        assert_eq!(cache_ratios_for("GPT-5").cache_write, Some(1.0));
+        assert_eq!(multiplier_for("GPT-5.5"), Some(2.5));
+        assert_eq!(cache_ratios_for("mygpt-5").cache_write, None);
+        for _ in 0..32 {
+            let overrides: Overrides<f64> = parse(
+                r#"{"normalized_prefix": {"gpt": 1.0, "gpt-oss": 2.0}}"#,
+                "overlapping bases",
+            );
+            assert_eq!(overrides.lookup("gpt-oss-120b"), Some(2.0));
+        }
     }
 
     #[test]
