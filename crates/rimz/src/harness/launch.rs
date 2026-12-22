@@ -1502,7 +1502,7 @@ fn scoped_listed_skill(
     chain: Option<&crate::agents::skills::SkillChain>,
     listed: &[crate::config::SkillName],
 ) -> Result<(), crate::sandbox::SandboxErr> {
-    use crate::agents::skills::{SkillChain, SkillErr};
+    use crate::agents::skills::SkillErr;
     let is_listed = |name: &str| listed.iter().any(|listed| listed.as_str() == name);
     let inventory =
         crate::agents::skills::launch_inventory(Some(root), Some(project), chain, true, is_listed)?;
@@ -1519,19 +1519,9 @@ fn scoped_listed_skill(
             }
             .into());
         }
-        let mut roots = vec![root.to_owned()];
-        for folder in [project.folder(true), project.native_folder()]
-            .into_iter()
-            .flatten()
-            .chain(chain.into_iter().flat_map(SkillChain::roots))
-        {
-            if !roots.contains(&folder) {
-                roots.push(folder);
-            }
-        }
         return Err(crate::sandbox::SandboxErr::UnknownSkill {
             name: name.to_string(),
-            roots,
+            roots: project.searched_roots(Some(root), chain, true),
         });
     }
     Ok(())
@@ -1740,13 +1730,7 @@ fn compile_agent_process_in(
     };
     let project = || {
         checkout
-            .map(|checkout| {
-                crate::agents::skills::ProjectTier::discover(
-                    checkout,
-                    &crate::disk::paths::empty_dir_root(),
-                    adapter,
-                )
-            })
+            .map(|checkout| crate::agents::skills::ProjectTier::discover(checkout, adapter))
             .transpose()
     };
     // A view needs the provider's skill root and its user-only marker, so a launch without

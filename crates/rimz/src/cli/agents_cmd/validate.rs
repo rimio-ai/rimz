@@ -654,11 +654,7 @@ fn disk_skills<'a>(
 ) -> impl Fn(&str, bool) -> Option<std::collections::BTreeSet<String>> + 'a {
     move |kind, scoped| {
         Some(rimz::agents::skills::available_skills(
-            kind,
-            env,
-            Some(chain),
-            Some(cwd?),
-            scoped,
+            kind, env, chain, cwd?, scoped,
         ))
     }
 }
