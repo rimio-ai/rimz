@@ -505,7 +505,7 @@ fn spell_point_versions(raw: &str) -> String {
     let bytes = raw.as_bytes();
     raw.char_indices()
         .map(|(index, ch)| {
-            let between_digits = ch == 'p'
+            let between_digits = matches!(ch, 'p' | 'P')
                 && index > 0
                 && bytes[index - 1].is_ascii_digit()
                 && bytes.get(index + 1).is_some_and(u8::is_ascii_digit);
