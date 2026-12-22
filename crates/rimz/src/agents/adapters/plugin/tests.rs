@@ -135,6 +135,19 @@ fn an_empty_plugin_emblem_leaves_the_shared_fallback() {
     }
 }
 
+#[test]
+fn a_tall_plugin_emblem_keeps_its_first_four_rows() {
+    use crate::agents::capabilities::CoreCapability as _;
+
+    let adapter = minimal_adapter();
+    for emblem in ["a\n\n c\nd", "a\n\n c\nd\ne\nf", "\na\n\n c\nd\ne\n"] {
+        let mut manifest = adapter.manifest.clone();
+        manifest.brand.emblem = Some(emblem.to_owned());
+        let plugin = build_adapter(manifest, adapter.plugin_dir.to_path_buf());
+        assert_eq!(plugin.spec().brand.emblem, Some("a\n\n c\nd"), "{emblem:?}");
+    }
+}
+
 fn account_adapter(marker: &Path) -> &'static PluginAdapter {
     let root = TempDir::new().unwrap();
     let root = root.keep();

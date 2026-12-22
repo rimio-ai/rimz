@@ -43,6 +43,9 @@ fn render_report(report: &PluginCheckReport) -> Result<()> {
     let mut out = render::out();
     writeln!(out, "plugin `{}`", report.kind)?;
     writeln!(out, "manifest: valid ({})", report.manifest_path.display())?;
+    if let Some(warning) = &report.warning {
+        writeln!(out, "warning: {warning}")?;
+    }
     writeln!(
         out,
         "coverage: {} wired, {} partial, {} unsupported",

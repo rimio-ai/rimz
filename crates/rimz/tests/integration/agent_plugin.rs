@@ -218,6 +218,44 @@ final AgentState:
 }
 
 #[test]
+fn plugin_check_warns_about_the_emblem_rows_it_will_not_draw() {
+    let env = Env::new();
+    let register = env
+        .rimz()
+        .args(["agents", "register", "testbot"])
+        .bounded_output()
+        .expect("register plugin");
+    assert!(register.status.success(), "{register:?}");
+    let manifest = env.rimz_home().join("agents.d/testbot/agent.toml");
+    let scaffold = fs::read_to_string(&manifest).expect("read manifest");
+    for (emblem, warning) in [
+        (r"1\n2\n3\n4\n", None),
+        (
+            r"1\n2\n3\n4\n5\n6",
+            Some("warning: `brand.emblem` has 6 rows; RimZ draws only the first 4"),
+        ),
+    ] {
+        fs::write(
+            &manifest,
+            scaffold.replace("[brand]", &format!("[brand]\nemblem = \"{emblem}\"")),
+        )
+        .expect("write manifest");
+        let output = env
+            .rimz()
+            .args(["agents", "check", "testbot"])
+            .bounded_output()
+            .expect("check plugin");
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            stdout.lines().find(|line| line.starts_with("warning:")),
+            warning,
+            "{stdout}"
+        );
+    }
+}
+
+#[test]
 fn a_plugin_kind_with_a_prompt_flag_runs_on_the_claude_body_of_the_built_in_base() {
     let env = Env::new();
     env.record(&env.project_root);

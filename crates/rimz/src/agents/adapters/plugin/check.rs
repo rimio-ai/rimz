@@ -13,6 +13,7 @@ use super::protocol::{CanonicalEvent, Envelope};
 use crate::agents::capabilities::{
     ContextCapability as _, CoreCapability as _, HookCapability as _,
 };
+use crate::agents::emblems::{EMBLEM_ROWS, emblem_from};
 use crate::agents::lifecycle::PriorTurnIds;
 use crate::agents::{
     AgentStatus, ConcernCoverage, HookCoverage, LifecycleSignal, LifecycleState, TurnPhase, step,
@@ -71,6 +72,7 @@ pub struct ReplayCheckReport {
 pub struct PluginCheckReport {
     pub kind: String,
     pub manifest_path: PathBuf,
+    pub warning: Option<String>,
     pub coverage: PluginCheckSummary,
     pub lifecycle: PluginCheckSummary,
     pub probes: Vec<ProbeCheckReport>,
@@ -152,12 +154,18 @@ pub fn check_from_root(
             summary
         },
     );
+    let emblem = adapter.manifest.brand.emblem.as_deref().unwrap_or_default();
+    let emblem_rows = emblem_from(emblem).len();
+    let warning = (emblem_rows > EMBLEM_ROWS).then(|| {
+        format!("`brand.emblem` has {emblem_rows} rows; RimZ draws only the first {EMBLEM_ROWS}")
+    });
     let probes = check_probes(adapter, diagnostic, spend_file);
     let replay = replay_file.map(|path| replay(adapter, path)).transpose()?;
 
     Ok(PluginCheckReport {
         kind: kind.to_owned(),
         manifest_path: diagnostic.path.clone(),
+        warning,
         coverage,
         lifecycle,
         probes,

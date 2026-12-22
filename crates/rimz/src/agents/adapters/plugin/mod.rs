@@ -49,6 +49,7 @@ use super::{
 #[cfg(test)]
 use super::{PresetArgMatcher, PresetField};
 use crate::agents::ToolEffect;
+use crate::agents::emblems::{EMBLEM_ROWS, emblem_from};
 
 pub use check::{
     PluginCheckReport, ProbeCheckReport, ProbeCheckStatus, ReplayCheckReport, ReplayFinalState,
@@ -451,6 +452,8 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
                 ..LaunchSpec::EMPTY
             }
         });
+    let mut emblem = emblem_from(manifest.brand.emblem.as_deref().unwrap_or_default());
+    emblem.truncate(EMBLEM_ROWS);
     AgentSpec {
         tool_rules: crate::agents::skills::ToolRules::Unsupported,
         host_skills: crate::agents::skills::HostSkills::Unsupported,
@@ -458,12 +461,7 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
         aliases: &[],
         display_name: leak_string(manifest.display_name.clone()),
         brand: Brand {
-            emblem: manifest
-                .brand
-                .emblem
-                .as_ref()
-                .filter(|emblem| !emblem.trim_matches('\n').is_empty())
-                .map(|emblem| leak_string(emblem.clone())),
+            emblem: (!emblem.is_empty()).then(|| leak_string(emblem.join("\n"))),
             color: manifest.brand.color,
             color_rgb: manifest.brand.color_rgb.into(),
         },
