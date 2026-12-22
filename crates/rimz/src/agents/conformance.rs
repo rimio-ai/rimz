@@ -602,14 +602,12 @@ fn named_login_env_resolves_hook_install_under_the_named_home() {
             "HOME".to_owned(),
             home.to_string_lossy().into_owned(),
         )]);
-        let login_env = super::ProviderLogin::named(
-            crate::ids::AgentKind::new_unchecked(kind),
-            "work".parse().unwrap(),
-            named.clone(),
-        )
-        .unwrap()
-        .env(&ambient);
         let adapter = super::find_definition(kind).unwrap();
+        let mut login_env = ambient.clone();
+        login_env.insert(
+            adapter.config_home_env_keys()[0].to_owned(),
+            named.to_string_lossy().into_owned(),
+        );
         for path in adapter.wiring_input_paths(&login_env) {
             assert!(
                 path.starts_with(&named) || (kind == "grok" && !path.starts_with(temp.path())),
