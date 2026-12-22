@@ -14132,3 +14132,34 @@ fn settled_statusline_without_cycle_mode_replaces_prior_mode_with_ask_while_star
         "unmapped cycle_mode must clear previously stored live mode"
     );
 }
+
+#[test]
+fn only_short_names_resolve_as_model_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = crate::RuntimePaths::under(
+        crate::WorkspaceId::from_project_root(dir.path()),
+        dir.path(),
+    )
+    .unwrap();
+    let login = crate::agents::ProviderLogin::default_for(crate::ids::AgentKind::new_unchecked(
+        "antigravity",
+    ));
+    for model in MODELS {
+        let resolved = AntigravityAdapter.resolve_model_alias(
+            crate::agents::capabilities::ModelAliasRequest {
+                alias: model.name,
+                effort: None,
+                login: &login,
+                login_env: &EMPTY_ENV,
+                paths: &paths,
+            },
+            None,
+        );
+        assert_eq!(
+            resolved.map(|resolution| resolution.id),
+            (model.name != model.id).then(|| model.id.to_owned()),
+            "{}",
+            model.name
+        );
+    }
+}
