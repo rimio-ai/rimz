@@ -5,6 +5,8 @@ use std::path::Path;
 use crate::disk::paths::StatePaths;
 use crate::ids::{PaneId, WorkspaceId};
 
+const HIBERNATE_LOG_NAME: &str = "hibernate.log.jsonl";
+
 #[derive(serde::Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub(crate) enum WakeEvent<'a> {
@@ -44,7 +46,7 @@ pub(crate) fn record(
         event: WakeEvent<'a>,
     }
     crate::disk::rotating::append(
-        &paths.audit_path("hibernate.log.jsonl"),
+        &paths.audit_path(HIBERNATE_LOG_NAME),
         crate::disk::retention::ROTATING_LOG_MAX_BYTES,
         &Record {
             at: jiff::Timestamp::now(),
@@ -80,7 +82,7 @@ pub(crate) fn wake_lock_timeout(
         withdrawn: usize,
     }
     crate::disk::rotating::append(
-        &paths.audit_path("hibernate.log.jsonl"),
+        &paths.audit_path(HIBERNATE_LOG_NAME),
         crate::disk::retention::ROTATING_LOG_MAX_BYTES,
         &Record {
             at: jiff::Timestamp::now(),
