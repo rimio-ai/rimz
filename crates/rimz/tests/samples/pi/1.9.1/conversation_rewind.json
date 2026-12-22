@@ -1,0 +1,167 @@
+{
+  "adapter": "pi",
+  "version": "1.9.1",
+  "scenario": "conversation_rewind",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#events-the-adapter-wires, #session-jsonl); verified at earendil-works/pi@v1.9.1 (commit 85d8aa1104042064da11f68c1f77cbd931dbb769): packages/coding-agent/src/core/agent-session.ts::AgentSession::navigateTree (/tree moves leaf in place without rotating session_id and emits session_tree, which extension.ts handles silently in memory before the next before_agent_start), packages/coding-agent/src/core/session-manager.ts::SessionManager::branch, and crates/rimz/src/agents/adapters/pi/extension.ts (envelope, session_start, before_agent_start, turn_end, agent_end, agent_settled, session_tree handlers).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "67d971f6af88bb61",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000109",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "before_agent_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "before_agent_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "prompt": "Draft the initial outline.",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000109",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "turn_end",
+        "payload": {
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "turn_end",
+          "input_tokens": 1000,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 100,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000109",
+          "total_cost_usd": 0.0045,
+          "total_tokens": 1100
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2050,
+      "channel": {
+        "type": "hook",
+        "event": "agent_end",
+        "payload": {
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "agent_end",
+          "input_tokens": 1000,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 100,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000109",
+          "stop_reason": "stop",
+          "total_cost_usd": 0.0045,
+          "total_tokens": 1100
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2100,
+      "channel": {
+        "type": "hook",
+        "event": "agent_settled",
+        "payload": {
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "agent_settled",
+          "input_tokens": 1000,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 100,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000109",
+          "stop_reason": "stop",
+          "total_cost_usd": 0.0045,
+          "total_tokens": 1100
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "row_id": "00000000-0000-4000-8000-000000000109",
+      "agent_row_count": 1,
+      "prompt": "Draft the initial outline."
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3500,
+      "channel": {
+        "type": "hook",
+        "event": "before_agent_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "before_agent_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "prompt": "Rewrite the outline from scratch.",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000109",
+          "total_cost_usd": 0.0045,
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "row_id": "00000000-0000-4000-8000-000000000109",
+      "agent_row_count": 1,
+      "prompt": "Rewrite the outline from scratch."
+    }
+  ]
+}

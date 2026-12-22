@@ -319,7 +319,7 @@ The session format is at version 3 (`CURRENT_SESSION_VERSION`): v1 was linear, v
 
 **Write order, checked at 1.9.1.** `SessionManager._persist` (`dist/core/session-manager.js`) creates the file lazily once `_hasConversation()` sees a `user` or `assistant` message. It opens the path with `openSync(path, "wx")`, then writes each buffered entry separately, header first. A reader can therefore see an empty or partially written file. Verified live at 1.9.1: startup, `/name`, `/model`, and `/new` create no file, whereas sending a prompt that fails with HTTP 400 flushes the header, `model_change`, `thinking_level_change`, leading `role: "system"` message (`sections` and `toolsAdded`), `user` message, and errored `assistant` message (`stopReason: "error"`, `errorMessage`), leaving a persisted file that `pi --session <id>` can resume. Later entries normally append; migration rewrites in place, while legacy migration can rename a file. Resuming alone appends no entry.
 
-`createAgentSession` (`dist/core/sdk.js`) buffers the initial `model_change` only when a model is available (`if (model)`). That entry lands in the first flush, but is not guaranteed by the format or guaranteed to be line 2. Later in-session model choices append another `model_change`; a virtual selection can name a virtual provider while assistant messages name the physical provider. `SessionManager.forkFrom` (`dist/core/session-manager.js`) copies all non-header branch entries verbatim into the new session file, preserving each entry's `id` and any assistant `responseId`. Compaction appends a `compaction` entry in place without rotating the session id. The file records no pre-response request-start (`api-request`) row, no `task_complete` review-completion row, no safety-classifier outage row, no cumulative lines-changed counters, and no delivered `service_tier` or fast/standard speed tier.
+`createAgentSession` (`dist/core/sdk.js`) buffers the initial `model_change` only when a model is available (`if (model)`). That entry lands in the first flush, but is not guaranteed by the format or guaranteed to be line 2. Later in-session model choices append another `model_change`; a virtual selection can name a virtual provider while assistant messages name the physical provider. `SessionManager.forkFrom` (`packages/coding-agent/src/core/session-manager.ts`, called by `pi --fork` in `packages/coding-agent/src/main.ts` and when resuming a session whose cwd is gone) copies every non-header entry of the source file unmodified, entries outside its current branch included. `SessionManager.createBranchedSession` (same file, invoked by `AgentSessionRuntime.fork` in `packages/coding-agent/src/core/agent-session-runtime.ts`) copies one branch: it drops the branch's `label` entries and appends new ones, rewrites each `parentId`, and can remap a compaction's `firstKeptEntryId`. In both, every copied entry other than a label keeps its `id`, `timestamp`, and any assistant `responseId`. Compaction appends a `compaction` entry in place without rotating the session id. The file records no pre-response request-start (`api-request`) row, no `task_complete` review-completion row, no safety-classifier outage row, no cumulative lines-changed counters, and no delivered `service_tier` or fast/standard speed tier.
 
 | Entry `type` | Carries |
 | --- | --- |
@@ -361,9 +361,11 @@ Message roles are `system`, `user`, `assistant`, `toolResult`, `bashExecution` (
 | `endTurn?` | the provider says whether the model ended its turn (from 0.84.2) |
 | `providerThinkingLevel?` | the exact provider effort, set by Anthropic Messages when `supportsMidConvoEffort` is on (from 0.85.0) |
 | `thinkingLevel?` | Pi's requested thinking level for the response; absent on legacy messages or outside the agent loop |
-| `durationMs?` | request duration; absent on legacy responses |
+| `durationMs?` | request duration in milliseconds from request start to response end, stamped by `AssistantMessageEventStream.push` (`packages/ai/src/utils/event-stream.ts`); absent on legacy or deferred responses |
 
 The pi-ai `StopReason` type also lists `pending` and `deferred`. `pending` marks partial streaming messages and never reaches the file ([session-format.md](https://github.com/earendil-works/pi/blob/v1.9.1/packages/coding-agent/docs/session-format.md)). `deferred`, with a `deferred` handle, is available to providers that implement deferred responses. `length` marks output-token truncation (in interactive mode an early final `length` can select one compact-and-retry attempt per [compaction.md](https://github.com/earendil-works/pi/blob/v1.9.1/packages/coding-agent/docs/compaction.md); in `-p` text mode it prints partial text, warns on stderr, and exits 1).
+
+At v1.9.1, `@earendil-works/pi-ai` constructs several provider-agnostic `errorMessage` shapes directly on `AssistantMessage` before `agent_end` and `agent_settled`: `anthropic-messages.ts` (`stream` and `mapStopReason`) emits `"Request was aborted"` with `stopReason: "aborted"` on abort and `"The model refused to complete the request"` with `stopReason: "error"` on Anthropic `refusal` stop reasons; `openai-codex-responses.ts` (`parseErrorResponse`) formats HTTP 429 and `usage_limit_reached` / `rate_limit_exceeded` errors as `"You have hit your ChatGPT usage limit (<plan> plan). Try again in ~<N> min."`; and `bedrock-converse-stream.ts` (`BEDROCK_ERROR_PREFIXES` and `formatBedrockError`, pinned in `packages/ai/test/retry.test.ts`) prefixes `ServiceUnavailableException` as `"Service unavailable: <message>"`.
 
 `usage` has four token counters (`input`, `output`, `cacheRead`, `cacheWrite`) plus `totalTokens` and a `cost` object in dollars (`@earendil-works/pi-ai` `dist/types.d.ts` at 1.9.1). Optional `imageOutput?: number` (added in 1.7.0) records image-generation output tokens, and `cost.totalFromProvider?: boolean` (added in 1.5.0) marks provider-reported totals. Two optional counters are subsets and never add to `totalTokens`: `cacheWrite1h` is the part of `cacheWrite` written with one-hour retention (populated by `anthropic-messages` and `bedrock-converse-stream` in `@earendil-works/pi-ai` 1.9.1), and `reasoning` is the part of `output` spent thinking. Context tokens split the Anthropic way, as `input + cacheRead + cacheWrite`. The file carries no context window; a gauge resolves its divisor from the model's `contextWindow` in the registry.
 
@@ -555,17 +557,17 @@ Mapping from each catalog observation element applicable to Pi to the upstream s
 | `state.turn_starts` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires) | `turn_starts` |
 | `state.prompt_shown` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires) | `turn_starts` |
 | `state.mid_turn_description_updates` | [Events the adapter wires](#events-the-adapter-wires), [Event index](#event-index) | untested: not captured |
-| `state.turn_ends` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `state.turn_error_label` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: not captured |
-| `state.turn_limit_outcome` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl), [Headless modes](#headless-modes) | untested: no working credential (Anthropic API key out of credit) |
-| `state.denial_vs_interrupt` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `state.pre_tool_activity` | [Events the adapter wires](#events-the-adapter-wires), [Event index](#event-index) | untested: not captured |
-| `state.current_tool` | [Events the adapter wires](#events-the-adapter-wires), [Event index](#event-index) | untested: not captured |
-| `state.tool_call_counted` | [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (Anthropic API key out of credit) |
+| `state.turn_ends` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `turn_ends` |
+| `state.turn_error_label` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `turn_error` |
+| `state.turn_limit_outcome` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl), [Headless modes](#headless-modes) | `turn_limit` |
+| `state.denial_vs_interrupt` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `denial_vs_interrupt` |
+| `state.pre_tool_activity` | [Events the adapter wires](#events-the-adapter-wires), [Event index](#event-index) | untested: reader gap (ordinary tool_call emits no lifecycle signal to advance last_activity) |
+| `state.current_tool` | [Events the adapter wires](#events-the-adapter-wires), [Event index](#event-index) | `pre_tool_progress` |
+| `state.tool_call_counted` | [Events the adapter wires](#events-the-adapter-wires) | `tool_progress` |
 | `state.tool_loop_warning` | [Events the adapter wires](#events-the-adapter-wires), [Event index](#event-index) | untested: reader gap |
-| `state.tool_effect_phase` | [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (Anthropic API key out of credit) |
-| `state.manual_compact_starts` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (Anthropic API key out of credit) |
-| `state.compaction_finishes` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
+| `state.tool_effect_phase` | [Events the adapter wires](#events-the-adapter-wires) | `tool_progress` |
+| `state.manual_compact_starts` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires) | `manual_compact` |
+| `state.compaction_finishes` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `manual_compact` |
 | `state.clean_session_exit` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires) | `clean_exit` |
 | `state.closed_daemon_reaped` | no upstream surface ([Upstream scope](#upstream-scope), [CLI and environment](#cli-and-environment)) | |
 | `state.hookless_turn_error` | [Session JSONL](#session-jsonl) | untested: not captured |
@@ -573,53 +575,53 @@ Mapping from each catalog observation element applicable to Pi to the upstream s
 | `state.follows_fresh_clear` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `fresh_clear` |
 | `state.follows_same_pane_fork` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
 | `state.follows_compact_rotation` | no upstream surface ([Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl)) | |
-| `state.rewind_updates_card` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: not captured |
+| `state.rewind_updates_card` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `conversation_rewind` |
 | `state.model_live_switches` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [CLI and environment](#cli-and-environment) | `model_switch` |
-| `state.reasoning_effort` | [Extensions](#extensions), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
+| `state.reasoning_effort` | [Extensions](#extensions), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `turn_ends` |
 | `state.thinking_label` | no upstream surface ([Events the adapter wires](#events-the-adapter-wires), [CLI and environment](#cli-and-environment)) | |
 | `state.fast_mode_live` | no upstream surface ([CLI and environment](#cli-and-environment), [Session JSONL](#session-jsonl)) | |
 | `state.session_title_description` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `session_title` |
-| `state.usage_limit_pauses` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: not captured |
-| `state.overload_pauses` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: not captured |
+| `state.usage_limit_pauses` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `usage_limit_pause` |
+| `state.overload_pauses` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `overload_pause` |
 | `state.late_tool_ignored` | no upstream surface ([Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires)) | |
-| `state.editing_phase` | [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (Anthropic API key out of credit) |
-| `state.non_edit_progress` | [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (Anthropic API key out of credit) |
+| `state.editing_phase` | [Events the adapter wires](#events-the-adapter-wires) | `tool_progress` |
+| `state.non_edit_progress` | [Events the adapter wires](#events-the-adapter-wires) | `tool_progress` |
 | `state.hookless_review_settles` | no upstream surface ([Session JSONL](#session-jsonl)) | |
-| `state.manual_compact_releases` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (Anthropic API key out of credit) |
+| `state.manual_compact_releases` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires) | untested: no trigger (manual compact aborts any active turn before session_before_compact) |
 | `state.safety_outage_pauses` | no upstream surface ([Extension events](#extension-events), [Session JSONL](#session-jsonl)) | |
 | `state.side_question_isolated` | no upstream surface ([Extension events](#extension-events), [CLI and environment](#cli-and-environment)) | |
 | `state.live_permission_mode` | no upstream surface ([Extension events](#extension-events), [CLI and environment](#cli-and-environment)) | |
 | `state.session_end_reason` | `session_shutdown` `reason` ([Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires)) | `clean_exit` |
 | `state.request_retry` | `auto_retry_start` / `auto_retry_end` exist on RPC/JSON mode rather than extension hooks ([Headless modes](#headless-modes), [Extension events](#extension-events)) | untested: reader gap (decoder follow-up) |
-| `live_figures.context_fill` | [Extensions](#extensions), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `live_figures.context_window_size` | [Extensions](#extensions), [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (Anthropic API key out of credit) |
-| `live_figures.compaction_point_scale` | [Extensions](#extensions), [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (Anthropic API key out of credit) |
-| `live_figures.post_compaction_estimate` | [Headless modes](#headless-modes), [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (Anthropic API key out of credit) |
-| `live_figures.latest_fresh_input` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `live_figures.latest_output_tokens` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `live_figures.latest_cache_read` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `live_figures.latest_cache_write` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `live_figures.session_token_totals` | [Headless modes](#headless-modes), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `live_figures.session_cache_hit` | [Headless modes](#headless-modes), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `live_figures.prompt_cache_countdown` | [Session JSONL](#session-jsonl), [CLI and environment](#cli-and-environment) | untested: no working credential (Anthropic API key out of credit) |
+| `live_figures.context_fill` | [Extensions](#extensions), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `context_fill` |
+| `live_figures.context_window_size` | [Extensions](#extensions), [Events the adapter wires](#events-the-adapter-wires) | `context_fill` |
+| `live_figures.compaction_point_scale` | [Extensions](#extensions), [Events the adapter wires](#events-the-adapter-wires) | untested: reader gap (Pi does not override native_compaction) |
+| `live_figures.post_compaction_estimate` | [Headless modes](#headless-modes), [Events the adapter wires](#events-the-adapter-wires) | untested: reader gap (session_compact omits post-compaction estimate) |
+| `live_figures.latest_fresh_input` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `context_fill` |
+| `live_figures.latest_output_tokens` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `context_fill` |
+| `live_figures.latest_cache_read` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `context_fill` |
+| `live_figures.latest_cache_write` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `context_fill` |
+| `live_figures.session_token_totals` | [Headless modes](#headless-modes), [Session JSONL](#session-jsonl) | untested: reader gap (needs extension session_usage fields) |
+| `live_figures.session_cache_hit` | [Headless modes](#headless-modes), [Session JSONL](#session-jsonl) | untested: reader gap (needs extension session_usage fields) |
+| `live_figures.prompt_cache_countdown` | [Session JSONL](#session-jsonl), [CLI and environment](#cli-and-environment) | `context_fill` |
 | `live_figures.session_elapsed_times` | no upstream surface ([Headless modes](#headless-modes), [Extensions](#extensions)) | |
 | `live_figures.session_lines_changed` | no upstream surface ([Headless modes](#headless-modes), [Session JSONL](#session-jsonl)) | |
-| `live_figures.live_session_cost` | [Extensions](#extensions), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
+| `live_figures.live_session_cost` | [Extensions](#extensions), [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl) | `context_fill` |
 | `live_figures.default_window_fill` | no upstream surface ([Extensions](#extensions), [Session JSONL](#session-jsonl)) | |
-| `history.details_effort_tokens` | [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `history.replay_finds_transcript` | [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `history.replay_readable_messages` | [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
+| `history.details_effort_tokens` | [Session JSONL](#session-jsonl) | `context_fill` |
+| `history.replay_finds_transcript` | [Session JSONL](#session-jsonl) | `context_fill` |
+| `history.replay_readable_messages` | [Session JSONL](#session-jsonl) | untested: reader gap (needs extension transcript_path field) |
 | `history.stats_outside_rimz` | [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
 | `history.spend_project_origin` | [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `history.historical_input_output` | [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `history.historical_cache_reads` | [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `history.historical_cache_writes` | [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `history.model_spend_dollars` | [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
+| `history.historical_input_output` | [Session JSONL](#session-jsonl) | `context_fill` |
+| `history.historical_cache_reads` | [Session JSONL](#session-jsonl) | `context_fill` |
+| `history.historical_cache_writes` | [Session JSONL](#session-jsonl) | untested: reader gap (Pi spend takes provider cost.total as is) |
+| `history.model_spend_dollars` | [Session JSONL](#session-jsonl) | `context_fill` |
 | `history.fast_mode_pricing` | no upstream surface ([Session JSONL](#session-jsonl)) | |
 | `history.spend_dedup` | [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
 | `history.subagent_historical_spend` | [nicobailon `pi-subagents`](#nicobailon-pi-subagents), [tintinweb `@tintinweb/pi-subagents`](#tintinweb-tintinwebpi-subagents), [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `history.stats_tool_counts` | [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
-| `history.model_tokens_per_sec` | [Session JSONL](#session-jsonl) | untested: no working credential (Anthropic API key out of credit) |
+| `history.stats_tool_counts` | [Session JSONL](#session-jsonl) | `tool_progress` |
+| `history.model_tokens_per_sec` | [Session JSONL](#session-jsonl) | `context_fill` |
 | `account.provider_login_id` | [Auth file](#auth-file) | untested: no working credential (no OAuth Pi login) |
 | `account.subscription_plan` | [Auth file](#auth-file), [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (no OAuth Pi login) |
 | `account.billing_mode` | [Auth file](#auth-file) | untested: no working credential (no OAuth Pi login) |
@@ -646,7 +648,7 @@ Mapping from each catalog observation element applicable to Pi to the upstream s
 | `asks.multi_select_marked` | [Events the adapter wires](#events-the-adapter-wires), [`rpiv-ask-user-question` questionnaire](#rpiv-ask-user-question-questionnaire) | untested: no working credential (Anthropic API key out of credit) |
 | `asks.extra_questions_count` | [Events the adapter wires](#events-the-adapter-wires), [`rpiv-ask-user-question` questionnaire](#rpiv-ask-user-question-questionnaire) | untested: no working credential (Anthropic API key out of credit) |
 | `asks.queued_questions_listed` | no upstream surface ([`rpiv-ask-user-question` questionnaire](#rpiv-ask-user-question-questionnaire), [Extension UI prompt events](#extension-ui-prompt-events)) | |
-| `asks.plain_reply_not_ask` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (Anthropic API key out of credit) |
+| `asks.plain_reply_not_ask` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires) | `turn_ends` |
 | `asks.unrelated_tool_keeps_ask` | [Events the adapter wires](#events-the-adapter-wires), [Blocking, dialogs, and errors](#blocking-dialogs-and-errors), [`rpiv-ask-user-question` questionnaire](#rpiv-ask-user-question-questionnaire) | untested: no working credential (Anthropic API key out of credit) |
 | `asks.pane_answers_recorded` | [Events the adapter wires](#events-the-adapter-wires), [`rpiv-ask-user-question` questionnaire](#rpiv-ask-user-question-questionnaire) | untested: no working credential (Anthropic API key out of credit) |
 | `asks.error_retires_ask` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires), [`rpiv-ask-user-question` questionnaire](#rpiv-ask-user-question-questionnaire) | untested: no working credential (Anthropic API key out of credit) |
@@ -682,4 +684,4 @@ Mapping from each catalog observation element applicable to Pi to the upstream s
 | `subagents.child_compaction_count` | [Events the adapter wires](#events-the-adapter-wires), [tintinweb `@tintinweb/pi-subagents`](#tintinweb-tintinwebpi-subagents) | untested: no working credential (Anthropic API key out of credit) |
 | `subagents.child_clears_parent_wait` | no upstream surface ([tintinweb `@tintinweb/pi-subagents`](#tintinweb-tintinwebpi-subagents)) | |
 | `subagents.child_reported_outcome` | [Events the adapter wires](#events-the-adapter-wires), [tintinweb `@tintinweb/pi-subagents`](#tintinweb-tintinwebpi-subagents) | untested: no working credential (Anthropic API key out of credit) |
-| `control.interrupt_confirmed` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (Anthropic API key out of credit) |
+| `control.interrupt_confirmed` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires) | `denial_vs_interrupt` |

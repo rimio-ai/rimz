@@ -1,0 +1,87 @@
+{
+  "adapter": "pi",
+  "version": "1.9.1",
+  "scenario": "pre_tool_progress",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#extension-events, #events-the-adapter-wires, #blocking-dialogs-and-errors); verified at earendil-works/pi@v1.9.1 (commit 85d8aa1104042064da11f68c1f77cbd931dbb769): packages/coding-agent/src/core/agent-session.ts::AgentSession::getContextUsage (total_tokens counts the reply that made the call), packages/coding-agent/src/core/extensions/runner.ts::{ExtensionRunner::emitBeforeAgentStart, ExtensionRunner::emitToolCall}, packages/coding-agent/src/core/extensions/types.ts::ToolCallEvent, packages/coding-agent/src/core/tools/read.ts::createReadTool (read tool input { path }), and crates/rimz/src/agents/adapters/pi/extension.ts (envelope, session_start, before_agent_start, tool_call handlers).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "955b11477aeea890",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000106",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "before_agent_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "before_agent_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "prompt": "Read src/main.rs.",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000106",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2500,
+      "channel": {
+        "type": "hook",
+        "event": "tool_call",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "tool_call",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000106",
+          "tool_input": {
+            "path": "src/main.rs"
+          },
+          "tool_name": "read",
+          "total_tokens": 1280
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "current_tool": {
+        "state": "present",
+        "name": "read",
+        "target": "src/main.rs"
+      }
+    }
+  ]
+}

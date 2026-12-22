@@ -435,12 +435,12 @@ fn coverage_json_includes_adapter_support_levels_with_and_without_wiring() {
         let pi = by_kind("pi");
         assert_eq!(pi["level"].as_str(), Some("not_yet_usable"));
         assert_eq!(pi["tested_version"].as_str(), Some("1.9.1"));
-        let pi_missing = pi["missing"].as_array().expect("pi missing");
-        assert_eq!(pi_missing.len(), 4);
-        assert!(
-            pi_missing
-                .iter()
-                .all(|item| item["outcome"].as_str() == Some("untested"))
+        assert_eq!(
+            pi["missing"],
+            serde_json::json!([
+                {"id": "asks.permission_waiting", "outcome": "untested"},
+                {"id": "asks.question_waiting", "outcome": "untested"},
+            ])
         );
     }
 }

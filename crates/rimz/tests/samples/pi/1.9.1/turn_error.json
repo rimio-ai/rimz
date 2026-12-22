@@ -3,10 +3,10 @@
   "version": "1.9.1",
   "scenario": "turn_error",
   "provenance": "captured",
-  "citation": "docs/externals/agent-adapter/pi-reference.md (#extension-events, #events-the-adapter-wires, #session-jsonl); Pi 1.9.1 live capture dated 2026-12-12 (real non-rate-limit HTTP 400 invalid_request_error from Anthropic API on claude-haiku-4-5: credit balance too low; agent_end and agent_settled carry stop_reason=error and error_message while Pi adapter leaves turn_error_label unread).",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#extension-events, #events-the-adapter-wires, #session-jsonl); Pi 1.9.1 live capture dated 2026-12-12 (real non-rate-limit HTTP 400 invalid_request_error from Anthropic API on claude-haiku-4-5: credit balance too low; agent_end and agent_settled carry stop_reason=error and sanitized error_message with request_id removed, which Pi adapter surfaces as turn_error_label).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "7042abd1d8473089",
+  "trim_stamp": "0b12953b9c3e409d",
   "steps": [
     {
       "kind": "input",
@@ -137,7 +137,7 @@
           "context_window": 200000,
           "cwd": "/workspace/sample",
           "effort": "off",
-          "error_message": "4",
+          "error_message": "400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.\"}}",
           "fast": false,
           "hook_event_name": "agent_settled",
           "model": "claude-haiku-4-5",
@@ -151,7 +151,8 @@
     },
     {
       "kind": "checkpoint",
-      "status": "failed"
+      "status": "failed",
+      "turn_error_label": "400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.\"}}"
     }
   ]
 }
