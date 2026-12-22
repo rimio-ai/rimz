@@ -4728,10 +4728,7 @@ fn hook_mid_turn_state_snapshot_carries_prompt_without_task_or_empty_lifecycle()
         }
     );
     assert_eq!(obs.state_snapshot, Some(true));
-    assert_eq!(
-        obs.prompt.as_ref().map(|p| p.as_str()),
-        Some("follow up now")
-    );
+    assert_eq!(obs.prompt.as_deref(), Some("follow up now"));
     assert_eq!(obs.task, None);
 
     let blank_prompt = DeepSeekAdapter
