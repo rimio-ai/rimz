@@ -441,6 +441,16 @@ fn variants_round_trip_through_the_wire_shape() {
 }
 
 #[test]
+fn wake_recovery_wire_format_round_trips() {
+    let json = serde_json::json!({
+        "at": "2026-06-02T12:00:00Z", "assist": "wake_recovery",
+        "kind": "claude", "agent_id": "session-1", "label": "@coder", "refusals": 3
+    });
+    let decoded: AssistRecord = serde_json::from_value(json.clone()).expect("wake recovery");
+    assert_eq!(serde_json::to_value(decoded).unwrap(), json);
+}
+
+#[test]
 fn idle_stop_withdrawal_wire_format_round_trips() {
     let json = serde_json::json!({
         "at": "2026-06-02T12:00:00Z", "assist": "idle_stop_withdrawn",

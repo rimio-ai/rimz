@@ -800,6 +800,8 @@ fn run_loop(
     let mut drainer_outage = Tracker::new(&runtime, request.kind.clone(), drainer_name.clone());
     let program = state.provider.program.to_string_lossy();
     let mut current_provider_pid = state.provider_pid;
+    #[cfg(unix)]
+    let mut wake_recovery = WakeRecovery::of(request);
     let (outcome, terminal_grace, startup_deaths) = loop {
         #[cfg(unix)]
         let hibernate_watch = control_sock
@@ -810,6 +812,8 @@ fn run_loop(
                 pane_id: pane,
                 provider_pid: current_provider_pid,
                 control_sock: sock.socket(),
+                runtime: &runtime,
+                recovery: wake_recovery.take(),
             });
         #[cfg(not(unix))]
         let hibernate_watch: Option<HibernateWatch<'_>> = None;
@@ -1580,6 +1584,63 @@ pub(super) struct ExecOutcome {
     )>,
 }
 
+#[cfg(unix)]
+struct WakeRecovery {
+    kind: AgentKind,
+    agent_id: AgentSessionId,
+    label: String,
+    refusals: u32,
+    started: Instant,
+}
+
+#[cfg(unix)]
+impl WakeRecovery {
+    fn of(request: &rimz::harness::launch::ExecRequest) -> Option<Self> {
+        let wake = request
+            .hibernate_wake
+            .as_ref()
+            .filter(|wake| wake.automatic)?;
+        let refusals = wake.wake_retry?.refusals;
+        let (kind, agent_id) = exec_attach_target(request)?;
+        let handle = exec_card_handle(&request.identity)
+            .or_else(|| request.identity.name.clone())
+            .unwrap_or_else(|| kind.to_string());
+        Some(Self {
+            kind,
+            agent_id,
+            label: format!("@{handle}"),
+            refusals,
+            started: Instant::now(),
+        })
+    }
+
+    fn append_once(
+        recovery: &mut Option<Self>,
+        runtime: &rimz::RuntimePaths,
+        pane: &rimz::ids::PaneId,
+    ) {
+        let proved = recovery.take_if(|recovery| {
+            rimz::harness::hibernate::wake_proved(
+                runtime,
+                pane,
+                &recovery.kind,
+                recovery.started.elapsed(),
+            )
+        });
+        if let Some(recovery) = proved {
+            rimz::harness::assist_log::append(&rimz::harness::assist_log::AssistRecord {
+                at: jiff::Timestamp::now(),
+                assist: rimz::harness::assist_log::Assist::WakeRecovery {
+                    kind: recovery.kind,
+                    agent_id: recovery.agent_id,
+                    label: recovery.label,
+                    refusals: recovery.refusals,
+                },
+            });
+        }
+    }
+}
+
 struct HibernateWatch<'a> {
     #[cfg(unix)]
     paths: &'a rimz::StatePaths,
@@ -1589,6 +1650,10 @@ struct HibernateWatch<'a> {
     provider_pid: u32,
     #[cfg(unix)]
     control_sock: &'a std::os::unix::net::UnixDatagram,
+    #[cfg(unix)]
+    runtime: &'a rimz::RuntimePaths,
+    #[cfg(unix)]
+    recovery: Option<WakeRecovery>,
     #[cfg(not(unix))]
     _marker: std::marker::PhantomData<&'a ()>,
 }
@@ -1686,7 +1751,7 @@ fn supervise_child(
     mut monitor_state: RunMonitor,
     parent_watchdog: Option<rimz::harness::parent_watch::ParentWatch>,
     drainer_lease: &mut Option<rimz::hook_drain::DrainerLease>,
-    hibernate_watch: Option<HibernateWatch<'_>>,
+    #[cfg_attr(not(unix), allow(unused_mut))] mut hibernate_watch: Option<HibernateWatch<'_>>,
     mut observe_lease: impl FnMut(Instant, Instant, Result<LeaseRefresh, HookDrainErr>) -> bool,
 ) -> Result<ExecOutcome> {
     #[cfg(unix)]
@@ -1771,6 +1836,9 @@ fn supervise_child(
         #[cfg(unix)]
         if hibernate_due {
             next_hibernate_check = now + PARK_STRAND_POLL;
+            if let Some(watch) = hibernate_watch.as_mut() {
+                WakeRecovery::append_once(&mut watch.recovery, watch.runtime, watch.pane_id);
+            }
         }
         #[cfg(unix)]
         if stopping.is_none()

@@ -54,6 +54,7 @@ pub(super) struct AssistRollup {
     pub(super) hibernations: usize,
     pub(super) hibernate_reclaimed_bytes: u64,
     pub(super) hibernate_holds: BTreeMap<String, String>,
+    pub(super) wake_recoveries: usize,
     pub(super) launch_retries: usize,
     pub(super) restores: usize,
     pub(super) restored_sessions: usize,
@@ -394,6 +395,13 @@ pub(super) enum AssistEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    WakeRecovery {
+        at: Timestamp,
+        kind: AgentKind,
+        agent_id: AgentSessionId,
+        label: String,
+        refusals: u32,
+    },
     LaunchRetry {
         at: Timestamp,
         kind: AgentKind,
@@ -586,6 +594,7 @@ impl AssistRollup {
                     rollup.hibernations += 1;
                     rollup.hibernate_reclaimed_bytes += reclaimed_bytes.unwrap_or(0);
                 }
+                AssistEvent::WakeRecovery { .. } => rollup.wake_recoveries += 1,
                 AssistEvent::LaunchRetry { .. } => rollup.launch_retries += 1,
                 AssistEvent::IdleCompact { .. } | AssistEvent::FlipCompact { .. } => {
                     rollup.compacts += 1
@@ -650,6 +659,7 @@ impl AssistEvent {
             | Self::PortForward { error, .. }
             | Self::LinkOpen { error, .. } => error.is_none(),
             Self::Molt { .. }
+            | Self::WakeRecovery { .. }
             | Self::SpendRebuild { .. }
             | Self::IdleStopWithdrawn { .. }
             | Self::WorkflowStart { .. }
@@ -708,6 +718,7 @@ impl AssistEvent {
             Self::IdleStop { .. } => "idle_stops",
             Self::IdleStopWithdrawn { .. } => "idle_stop_withdrawals",
             Self::Hibernate { .. } => "hibernations",
+            Self::WakeRecovery { .. } => "wake_recoveries",
             Self::LaunchRetry { .. } => "launch_retries",
             Self::Resume { .. } => "restores",
             Self::Gc { .. } => "sweeps",
@@ -1186,6 +1197,18 @@ impl AssistEvent {
                 hold,
                 error,
             },
+            Assist::WakeRecovery {
+                kind,
+                agent_id,
+                label,
+                refusals,
+            } => Self::WakeRecovery {
+                at: record.at,
+                kind,
+                agent_id,
+                label,
+                refusals,
+            },
             Assist::LaunchRetry {
                 kind,
                 label,
@@ -1339,6 +1362,7 @@ impl AssistEvent {
             | Self::IdleStop { at, .. }
             | Self::IdleStopWithdrawn { at, .. }
             | Self::Hibernate { at, .. }
+            | Self::WakeRecovery { at, .. }
             | Self::LaunchRetry { at, .. }
             | Self::CacheKeepalive { at, .. }
             | Self::FlipCompact { at, .. }
@@ -1513,6 +1537,7 @@ enum RepeatKey<'a> {
     TeamStall(&'a str, &'a str, bool),
     StallInterrupt(&'a StallInterruptOutcome),
     AutoApprove(&'a AutoApproveOutcome),
+    WakeRecovery(u32),
     Retry(Option<i32>),
     Judge(&'a str),
     Resident(&'a [String]),
@@ -1539,6 +1564,7 @@ impl AssistEvent {
             | Self::IdleStop { kind, agent_id, .. }
             | Self::IdleStopWithdrawn { kind, agent_id, .. }
             | Self::Hibernate { kind, agent_id, .. }
+            | Self::WakeRecovery { kind, agent_id, .. }
             | Self::TierFallback { kind, agent_id, .. }
             | Self::MiddlewareChange { kind, agent_id, .. }
             | Self::Molt { kind, agent_id, .. }
@@ -1638,6 +1664,7 @@ impl AssistEvent {
             } => RepeatKey::TeamStall(team, stage, *delivered),
             Self::StallInterrupt { outcome, .. } => RepeatKey::StallInterrupt(outcome),
             Self::AutoApprove { outcome, .. } => RepeatKey::AutoApprove(outcome),
+            Self::WakeRecovery { refusals, .. } => RepeatKey::WakeRecovery(*refusals),
             Self::LaunchRetry { exit_code, .. } => RepeatKey::Retry(*exit_code),
             Self::JudgeDecline { profile, .. } => RepeatKey::Judge(profile),
             Self::ResidentLaunch { stopped, .. } => RepeatKey::Resident(stopped),
@@ -1933,6 +1960,12 @@ pub(super) fn category_entries(
         format!("{bytes} reclaimed")
     });
     row("Hibernate:", "hibernations", rollup.hibernations, reclaimed);
+    row(
+        "Wake recovery:",
+        "wake_recoveries",
+        rollup.wake_recoveries,
+        None,
+    );
     row(
         "Launch retry:",
         "launch_retries",
@@ -2427,6 +2460,12 @@ fn row_benefit_line(
                 )
             }
         }
+        AssistEvent::WakeRecovery {
+            label, refusals, ..
+        } => format!(
+            "{time} {label} woke on its own after {refusals} refused wake{}",
+            plural(*refusals as usize)
+        ),
         AssistEvent::LaunchRetry {
             kind,
             label,
@@ -2811,7 +2850,9 @@ fn forensic_row_line(event: &AssistEvent, zone: &jiff::tz::TimeZone, benefit: &s
         } => {
             format!("{at} {benefit} · agent {agent_id} · requested at {requested_at}")
         }
-        AssistEvent::Hibernate { agent_id, .. } => format!("{at} {benefit} · agent {agent_id}"),
+        AssistEvent::Hibernate { agent_id, .. } | AssistEvent::WakeRecovery { agent_id, .. } => {
+            format!("{at} {benefit} · agent {agent_id}")
+        }
         AssistEvent::LaunchRetry { run_id, .. } => {
             let run = run_id
                 .as_ref()

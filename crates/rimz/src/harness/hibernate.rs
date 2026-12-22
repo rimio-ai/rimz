@@ -1222,6 +1222,21 @@ pub fn wake_is_automatic(runtime: &crate::RuntimePaths, pane: &PaneId) -> bool {
     read_wake_pending(runtime, pane).is_some_and(|pending| pending.automatic)
 }
 
+pub fn wake_proved(
+    runtime: &crate::RuntimePaths,
+    pane: &PaneId,
+    kind: &AgentKind,
+    running: std::time::Duration,
+) -> bool {
+    let reports_start = crate::agents::spec_by_kind(kind.as_str())
+        .is_some_and(|spec| spec.capabilities.reports_start_on_resume);
+    if reports_start {
+        running < WAKE_PENDING_HOLD_LIMIT && read_wake_pending(runtime, pane).is_none()
+    } else {
+        running > super::run::CARD_EVIDENCE_WINDOW
+    }
+}
+
 pub(crate) fn read_wake_pending(
     runtime: &crate::RuntimePaths,
     pane: &PaneId,

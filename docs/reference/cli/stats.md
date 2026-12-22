@@ -179,7 +179,7 @@ Repeated outcomes for the same subject and assist kind fold within that subject'
 
 `-n` counts lines after folding, so each line's `×N` includes every matching record, even beyond the limit. `--all` includes held and undelivered attempts and steps that changed nothing. When more remain, the trailer says `… N older assists; rimz stats --assists -n 0 for all` (`1 older assist` in the singular), where `older` counts records outside the printed lines. The printed repeat counts plus `older` equal the filtered record count. Zero shows all retained records across both log generations, not unlimited history.
 
-The header counts each kind's held or failed attempts beside it, with or without `--all`. Delivery-based events count only when delivered, except stall notices and stall nudges, which count once queued and are held only on an error, stall interrupts, which count when the note was typed (`stop_confirmed` or `stop_not_confirmed`) or the interrupt key was pressed (`stopped_not_typed`) with no error and are held on `not_sent` or an error, and auto-approvals, which count when once-allow was pressed (`confirmed` or `unconfirmed`) and are held on `failed`. A stall notice still counts if later withdrawn because its child run ended before delivery. Stops and relaunches use their recorded success flags. Hibernation counts automatic hibernations regardless of reclaimed bytes (including 0-byte hibernations on platforms that do not report provider RSS); legacy records from older releases still parse and appear only with `--all`, without incrementing `hibernations` or `hibernate_reclaimed_bytes`. Redemption counts require a window reset; GC, temp evictions, and port forwards require no error. Molts, model aliases, tier fallbacks, empty-dir grants, untrusted-cwd fallbacks, resident launches, judge declines, compact commands, room resumes, idle-stop withdrawals, workflow events, and spend rebuilds count as recorded.
+The header counts each kind's held or failed attempts beside it, with or without `--all`. Delivery-based events count only when delivered, except stall notices and stall nudges, which count once queued and are held only on an error, stall interrupts, which count when the note was typed (`stop_confirmed` or `stop_not_confirmed`) or the interrupt key was pressed (`stopped_not_typed`) with no error and are held on `not_sent` or an error, and auto-approvals, which count when once-allow was pressed (`confirmed` or `unconfirmed`) and are held on `failed`. A stall notice still counts if later withdrawn because its child run ended before delivery. Stops and relaunches use their recorded success flags. Hibernation counts automatic hibernations regardless of reclaimed bytes (including 0-byte hibernations on platforms that do not report provider RSS); legacy records from older releases still parse and appear only with `--all`, without incrementing `hibernations` or `hibernate_reclaimed_bytes`. Redemption counts require a window reset; GC, temp evictions, and port forwards require no error. Molts, model aliases, tier fallbacks, empty-dir grants, untrusted-cwd fallbacks, resident launches, judge declines, compact commands, room resumes, idle-stop withdrawals, wake recoveries, workflow events, and spend rebuilds count as recorded.
 
 The header categories, in the order they print:
 
@@ -207,6 +207,7 @@ The header categories, in the order they print:
 | `Idle stop withdrawn:` | `idle_stop_withdrawals` | |
 | `Molts:` | `molts` | |
 | `Hibernate:` | `hibernations` | `1.2 GB reclaimed` |
+| `Wake recovery:` | `wake_recoveries` | |
 | `Launch retry:` | `launch_retries` | |
 | `Auto-redeem:` | `redeems` minus `manual_redeems` | automatic `N resets` |
 | `Auto-resume:` | `restores` | `N agents` |
@@ -232,7 +233,7 @@ In the timeline header, `N held` joins the detail. A line's mark names its kind:
 | `⟲` | Room restore after a crash or reboot (`rebirth recovery`), with the agents it brought back. |
 | `♻` | Automatic `rimz gc` sweep: `gc swept` for room scope or `machine gc swept` for machine scope, followed by what it reclaimed and removed, then its workspace and cutoff; `gc failed` carries the error. Temp evictions name the handle, reclaimed bytes, and workspace. `spend rebuilt` names rebuilt UTC days and before/after dollars, then parsed files, pending dates, and kept account-days. |
 
-Stall notices, nudges, and interrupts, auto-approvals, workflow events, model aliases, middleware changes, empty-dir grants, untrusted-cwd fallbacks, port forwards, judge declines, and hibernation lines carry no mark.
+Stall notices, nudges, and interrupts, auto-approvals, workflow events, model aliases, middleware changes, empty-dir grants, untrusted-cwd fallbacks, port forwards, judge declines, hibernation, and wake recovery lines carry no mark.
 
 ### Assist JSON
 
@@ -269,6 +270,7 @@ Counts are of assists that took effect, in the order they print. The five `workf
 | `idle_stop_withdrawals` | Requests withdrawn by a prompt from the user. |
 | `hibernations`, `hibernate_reclaimed_bytes` | Automatic hibernations and the bytes they reclaimed. |
 | `hibernate_holds` | Map from `kind/agent_id` to the newest hold reason recorded for that agent, held or not; `{}` when none. |
+| `wake_recoveries` | Hibernated agents an automatic retry woke after a refused wake. |
 | `launch_retries` | Relaunches of agents that died at startup. |
 | `restores`, `restored_sessions` | Room restores, and the agents they brought back in a tab confirmed open. |
 | `sweeps` | Completed automatic gc sweeps. |
@@ -313,6 +315,7 @@ Every event carries `assist`, its type, and `at`, its time in UTC. A field marke
 | `idle_stop` | Idle stop | `kind`, `agent_id`, `label`, `idle_secs`, `idle_after_secs`, `requested_by?`, `stopped`, `error?` |
 | `idle_stop_withdrawn` | Idle stop withdrawn | `kind`, `agent_id`, `label?`, `idle_after_secs`, `requested_by?`, `requested_at` |
 | `hibernate` | Hibernate | `kind`, `agent_id`, `label`, `idle_secs`, `hibernated?`, `reclaimed_bytes?`, `hold?`, `error?` (older records may carry legacy fields) |
+| `wake_recovery` | Wake recovery | `kind`, `agent_id`, `label`, `refusals` |
 | `launch_retry` | Launch retry | `kind`, `label`, `run_id?`, `attempt`, `exit_code?`, `startup_ms`, `relaunched`, `error?` |
 | `flip_compact` | Auto-compact | `kind`, `agent_id`, `role`, `threshold`, `from?`, `to`, `occupied_tokens?`, `message_id?`, `delivered`, `error?` |
 | `auto_resume` | Auto-resume | `workspace_id`, `session_name`, `cause?`, `recovered`, `labels` |
@@ -348,6 +351,8 @@ Every event carries `assist`, its type, and `at`, its time in UTC. A field marke
 `Idle stop withdrawn: N` counts requests withdrawn by a prompt from the user; `idle_after_secs` is the withdrawn threshold. These events count as recorded, never held; their `↶` line names the agent, threshold, and requester when an agent asked.
 
 `Molts: N` counts agents moved into fresh sessions by `rimz agents molt`. Each event names the replaced session (`kind`, `agent_id`, `label`), the fresh one (`successor_kind`, `successor_id`, `successor_label`), and optional inherited `generation`. Both labels are the agent's one handle, and the successor id is the fresh session's reservation key. A molt counts once the fresh session's wrapper binds, even if that session later fails. The line shows both handles, then both providers and ids.
+
+`Wake recovery: N` counts [hibernated agents](../../guide/configuration.md#agent-hibernation) whose provider refused to start and which RimZ then woke by itself, because the agent had focus or a message waiting. `refusals` is how many wakes in a row were refused before it. A record is written once the provider has started: its session start within two minutes, or a minute of running for a provider that reports none on resume. A wake by a key, by `rimz pane send` or `rimz answer`, or one that works at the first try writes none. The line reads `@coder woke on its own after 3 refused wakes`.
 
 `Launch retry: N` counts relaunches of agents whose CLI died before opening a session, one per [relaunch](./agents.md#launch-a-layout). `label` is the agent's handle, `run_id` is omitted for a launch without a supervised run, `attempt` counts relaunches of that launch from 1, `exit_code` is omitted when a signal killed the process, and `startup_ms` is how long the process that died lived. A relaunch that could not spawn appears with `--all` and `relaunched: false`.
 

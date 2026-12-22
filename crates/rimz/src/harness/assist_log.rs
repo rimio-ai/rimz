@@ -344,6 +344,12 @@ pub enum Assist {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    WakeRecovery {
+        kind: AgentKind,
+        agent_id: AgentSessionId,
+        label: String,
+        refusals: u32,
+    },
     /// A fresh launch whose provider exited before opening a session, and one
     /// relaunch the exec wrapper answered it with.
     LaunchRetry {

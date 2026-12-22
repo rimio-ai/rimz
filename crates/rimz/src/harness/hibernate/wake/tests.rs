@@ -954,6 +954,30 @@ fn a_focus_helper_waits_for_a_refused_wakes_next_try() {
 }
 
 #[test]
+fn a_wake_is_proved_by_a_reported_start_or_by_a_silent_provider_that_stays() {
+    let (_dir, _paths, runtime, _sock, entry) = fixture();
+    let (claude, codex) = (
+        AgentKind::new_unchecked("claude"),
+        AgentKind::new_unchecked("codex"),
+    );
+    let stamped = jiff::Timestamp::now();
+    let proved = |kind: &AgentKind, secs| {
+        wake_proved(
+            &runtime,
+            &entry.pane_id,
+            kind,
+            std::time::Duration::from_secs(secs),
+        )
+    };
+    stamp_wake_resumed(&runtime, &entry.pane_id, &claude, &entry.agent_id, stamped);
+    assert!(!proved(&claude, 5) && !proved(&claude, 100));
+    clear_wake_pending_for_agent(&runtime, &claude, &entry.agent_id, stamped);
+    assert!(proved(&claude, 5));
+    assert!(!proved(&claude, 120), "an expired marker proves nothing");
+    assert!(!proved(&codex, 5) && proved(&codex, 61));
+}
+
+#[test]
 fn a_hold_keeps_the_cause_of_the_wake_that_withdrew_it_unless_a_key_took_over() {
     let (_dir, paths, runtime, _sock, entry) = fixture();
     let _ = wake_pane_with_timeout(

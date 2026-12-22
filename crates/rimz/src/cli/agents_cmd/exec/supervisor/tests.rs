@@ -1992,3 +1992,38 @@ mod hibernate_hold_tests {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn only_a_retried_automatic_wake_is_a_recovery() {
+    let stamped = jiff::Timestamp::from_second(1_000).unwrap();
+    let request = |automatic: bool, refusals: Option<u32>| {
+        let mut request = minimal_exec_request(
+            "claude",
+            rimz::harness::launch::ExecAction::Resume {
+                session_id: "sess-1".to_owned(),
+                extra_args: Vec::new(),
+            },
+        );
+        request.hibernate_wake = Some(rimz::harness::launch::HibernateWakeContext {
+            since: stamped,
+            reclaimed_bytes: 0,
+            entered_worktree: None,
+            close_pane_on_exit: false,
+            wake_retry: refusals.map(|refusals| rimz::agents::state::WakeRetry {
+                refusals,
+                next_at: stamped,
+            }),
+            automatic,
+        });
+        request
+    };
+    for (automatic, refusals) in [(false, None), (false, Some(2)), (true, None)] {
+        assert!(
+            WakeRecovery::of(&request(automatic, refusals)).is_none(),
+            "automatic {automatic}, refusals {refusals:?}"
+        );
+    }
+    let recovery = WakeRecovery::of(&request(true, Some(2))).expect("a retried automatic wake");
+    assert_eq!((recovery.refusals, recovery.label.as_str()), (2, "@claude"));
+}
