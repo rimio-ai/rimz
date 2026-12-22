@@ -6435,12 +6435,23 @@ fn host_skill_links_leave_a_library_overlapping_the_provider_root_untouched() {
     symlink("loop", root.join("loop")).unwrap();
     std::fs::write(root.join(std::ffi::OsStr::from_bytes(b"\xff")), "mine").unwrap();
 
+    let linked = env.home_root.join(".claude/skills");
+    std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+    symlink(&root, &linked).unwrap();
+    symlink(root.join("created"), root.join("absolute")).unwrap();
+
     let chain = SkillChain::from_home(root.parent().unwrap());
-    for desired in [Desired::Library, Desired::None, Desired::Prune] {
-        let plan = skill_links::plan(&root, &chain, desired).unwrap();
-        assert!(plan.is_empty(), "{plan:?}");
-        skill_links::apply(&plan).unwrap();
+    for provider in [&root, &linked] {
+        for desired in [Desired::Library, Desired::None, Desired::Prune] {
+            let plan = skill_links::plan(provider, &chain, desired).unwrap();
+            assert!(plan.is_empty(), "{plan:?}");
+            skill_links::apply(&plan).unwrap();
+        }
     }
+    assert_eq!(
+        std::fs::read_link(root.join("absolute")).unwrap(),
+        root.join("created")
+    );
     let nested = skill_links::plan(&root, &SkillChain::from_home(&root), Desired::Library).unwrap();
     assert!(nested.is_empty(), "{nested:?}");
     assert_eq!(
@@ -6461,6 +6472,19 @@ fn host_skill_links_leave_a_library_overlapping_the_provider_root_untouched() {
         let plan = skill_links::plan(root, &chain, Desired::Library).unwrap();
         assert!(plan.is_empty(), "{plan:?}");
     }
+
+    std::fs::remove_dir_all(&separate).unwrap();
+    install_skill_pack(
+        &env.agents_home(),
+        &env.home_root.join("source"),
+        "crew",
+        &["packed"],
+    );
+    let account = env.home_root.join("linked-account");
+    symlink(env.agents_home(), &account).unwrap();
+    let chain = SkillChain::from_home(&env.agents_home());
+    let plan = skill_links::plan(&account.join("skills"), &chain, Desired::Library).unwrap();
+    assert!(plan.is_empty(), "a library yet to be made: {plan:?}");
 }
 
 #[test]

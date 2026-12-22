@@ -174,9 +174,17 @@ pub fn plan(
         actions: Vec::new(),
         shadowed: Vec::new(),
     };
+    let overlap = |root: &Path, path: &Path| root.starts_with(path) || path.starts_with(root);
+    let resolved = |path: &Path| {
+        crate::disk::paths::canonicalize_existing_prefix(path)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| path.to_owned())
+    };
+    let resolved_root = resolved(&plan.root);
     if [&plan.library, &plan.packs]
-        .iter()
-        .any(|path| plan.root.starts_with(path) || path.starts_with(&plan.root))
+        .into_iter()
+        .any(|path| overlap(&plan.root, path) || overlap(&resolved_root, &resolved(path)))
     {
         return Ok(plan);
     }
