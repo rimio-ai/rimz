@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::{
-    AgentLifecycleObservation, AgentUsageSummary, Automation, WorkflowTier,
+    AgentLifecycleObservation, AgentUsageSummary, Automation, LaunchRecord, WorkflowTier,
     payload_has_context_observation,
 };
 use crate::agents::context::reading::{CallSplit, ContextReading};
@@ -1501,4 +1501,37 @@ fn marked_call_mirrors_legacy_total_tokens_for_older_binaries() {
     assert_eq!(legacy_cache_only.total_tokens, Some(500));
     let decoded_cache_only: AgentUsageSummary = serde_json::from_value(cache_only_wire).unwrap();
     assert_eq!(decoded_cache_only.reading(), Some(cache_only_reading));
+}
+
+#[test]
+fn launch_record_fast_distinguishes_forced_off_from_omitted_on_wire() {
+    let forced_on = LaunchRecord {
+        fast: Some(true),
+        ..Default::default()
+    };
+    let on_wire = serde_json::to_value(&forced_on).unwrap();
+    assert_eq!(on_wire["fast"], true);
+    assert_eq!(
+        serde_json::from_value::<LaunchRecord>(on_wire).unwrap(),
+        forced_on
+    );
+
+    let forced_off = LaunchRecord {
+        fast: Some(false),
+        ..Default::default()
+    };
+    let off_wire = serde_json::to_value(&forced_off).unwrap();
+    assert_eq!(off_wire["fast"], false);
+    assert_eq!(
+        serde_json::from_value::<LaunchRecord>(off_wire).unwrap(),
+        forced_off
+    );
+
+    let auto = LaunchRecord::default();
+    let auto_wire = serde_json::to_value(&auto).unwrap();
+    assert!(auto_wire.get("fast").is_none());
+    assert_eq!(
+        serde_json::from_value::<LaunchRecord>(auto_wire).unwrap(),
+        auto
+    );
 }
