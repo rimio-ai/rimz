@@ -2518,7 +2518,7 @@ pub(crate) fn finalize_agent_cell(
             });
         }
         if rendered_effort || overridden.contains(&crate::agents::PresetField::Effort) {
-            settle_effort_arg(cell, adapter)?;
+            settle_effort_arg(cell, adapter, models)?;
         }
         reconcile_preset_args(cell, adapter, &overridden, warnings)?;
     }
@@ -2645,16 +2645,22 @@ fn permission_mode_flag(mode: PermissionMode) -> Option<&'static str> {
 
 /// Re-render the one effort arg RimZ rendered when the effort settled since, for the model the
 /// launch finally runs: `max` lowers to its level and a built-in default follows the model.
-/// Several effort args are a conflict `reconcile_preset_args` warns about instead.
+/// A model that takes no effort loses every effort arg. Otherwise several effort args are a
+/// conflict `reconcile_preset_args` warns about instead.
 pub(super) fn settle_effort_arg(
     cell: &mut AgentCell,
     adapter: &crate::agents::AgentDefinition,
+    models: &crate::config::models::ModelsConfig,
 ) -> std::result::Result<(), LaunchFinalizeError> {
     let field = crate::agents::PresetField::Effort;
     let Some(matcher) = adapter.spec().launch.preset_arg_matcher(field) else {
         return Ok(());
     };
     let occurrences = matcher.occurrences(&cell.args);
+    if !models.takes_effort(&cell.kind, cell.launch.model.as_deref()) {
+        remove_occurrences(&mut cell.args, &occurrences);
+        return Ok(());
+    }
     let [rendered] = occurrences.as_slice() else {
         return Ok(());
     };
