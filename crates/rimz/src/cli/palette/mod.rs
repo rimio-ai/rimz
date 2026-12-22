@@ -21,7 +21,7 @@ mod ui;
 mod tests;
 
 use std::io::{self, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -68,8 +68,9 @@ use launch::{
 use model::{
     Action, CLOSED_WINDOW, CONTINUE_FOCUS_POLL_INTERVAL, CatalogLoadApply, ChildOutcome, ClosedRow,
     ClosedState, ConfigWatch, ContinueFocusDecision, Effect, KeyOutcome, LaunchChildOutcome,
-    Notice, NoticeTone, PaletteEvent, PaletteState, RevalidationDecision, RevalidationTick,
-    RoomRoster, command_line, room_roster_with_root_at,
+    Notice, NoticeTone, PaletteDraft, PaletteEvent, PaletteState, RevalidationDecision,
+    RevalidationTick, RoomRoster, clamp_char_boundary, command_line, has_new_draft_options,
+    room_roster_with_root_at,
 };
 use new_draft::{LaunchingSummary, PreviewEnv, PreviewRequest, PreviewWorker, has_extra_flag};
 use output::{
@@ -703,6 +704,110 @@ fn record_last_launch_if_succeeded(path: &Path, args: &[String], outcome: &Launc
         if let Err(error) = rimz::disk::atomic::write_temp_then_rename_cache(path, &record) {
             tracing::warn!(%error, path = %path.display(), "cannot record the palette launch");
         }
+    }
+}
+
+const DRAFT_SAVE_DEBOUNCE: Duration = Duration::from_secs(1);
+
+fn read_palette_draft(path: &Path) -> Option<PaletteDraft> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut draft: PaletteDraft = serde_json::from_slice(&bytes).ok()?;
+    if !has_new_draft_options(&draft.query) || draft.updated_at_timestamp().is_none() {
+        return None;
+    }
+    draft.cursor = clamp_char_boundary(&draft.query, draft.cursor);
+    draft.target_name = draft.target_name.filter(|name| !name.trim().is_empty());
+    draft.selected_id = draft.selected_id.filter(|id| !id.trim().is_empty());
+    Some(draft)
+}
+
+fn same_draft_content(a: Option<&PaletteDraft>, b: Option<&PaletteDraft>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.same_content(b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+struct DraftKeeper {
+    path: PathBuf,
+    last_disk: Option<PaletteDraft>,
+    pending: Option<(Option<PaletteDraft>, Instant)>,
+}
+
+impl DraftKeeper {
+    fn new(path: PathBuf, initial: Option<PaletteDraft>) -> Self {
+        Self {
+            path,
+            last_disk: initial,
+            pending: None,
+        }
+    }
+
+    fn observe(&mut self, state: &PaletteState, now: Instant, now_ms: u64) {
+        let desired = state.desired_draft();
+        if same_draft_content(desired.as_ref(), self.last_disk.as_ref()) {
+            self.pending = None;
+            return;
+        }
+        if state.is_running_new_draft_launch() {
+            self.pending = None;
+            self.apply(desired, now_ms);
+            return;
+        }
+        if let Some((pending, due_at)) = &self.pending
+            && same_draft_content(pending.as_ref(), desired.as_ref())
+        {
+            if now >= *due_at {
+                let desired = self.pending.take().and_then(|(desired, _)| desired);
+                self.apply(desired, now_ms);
+            }
+            return;
+        }
+        self.pending = Some((desired, now.checked_add(DRAFT_SAVE_DEBOUNCE).unwrap_or(now)));
+    }
+
+    fn deadline(&self, now: Instant) -> Option<Duration> {
+        self.pending
+            .as_ref()
+            .map(|(_, due_at)| due_at.saturating_duration_since(now))
+    }
+
+    fn flush(&mut self, state: &PaletteState, now_ms: u64) {
+        self.pending = None;
+        let desired = state.desired_draft();
+        if !same_draft_content(desired.as_ref(), self.last_disk.as_ref()) {
+            self.apply(desired, now_ms);
+        }
+    }
+
+    fn apply(&mut self, mut desired: Option<PaletteDraft>, now_ms: u64) {
+        let is_new_edit = desired.as_ref().is_some_and(|draft| draft.updated_at == 0);
+        if !is_new_edit
+            && let Some(on_disk) = read_palette_draft(&self.path)
+            && !same_draft_content(Some(&on_disk), self.last_disk.as_ref())
+        {
+            self.last_disk = desired;
+            return;
+        }
+        let result = match desired.as_mut() {
+            Some(draft) => {
+                if draft.updated_at == 0 {
+                    draft.updated_at = now_ms;
+                }
+                rimz::disk::atomic::write_private_temp_then_rename(&self.path, draft)
+                    .map_err(|err| err.to_string())
+            }
+            None => match std::fs::remove_file(&self.path) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(err.to_string()),
+            },
+        };
+        if let Err(error) = result {
+            tracing::warn!(%error, path = %self.path.display(), "cannot update the palette draft");
+        }
+        self.last_disk = desired;
     }
 }
 
@@ -1394,6 +1499,45 @@ fn run_terminal(
     repeat: bool,
     popup_child: bool,
 ) -> Result<()> {
+    let config_watch = ConfigWatch::new(
+        MachineConfig::config_path(),
+        MachineConfig::theme_path(),
+        rimz::mux::room_settings::keys_record_path(ctx.runtime(), mux),
+    );
+    let mut state = open_palette_state(mode, opener, &ctx.workspace.session_name)
+        .with_mux(mux)
+        .with_config_watch(config_watch);
+    let draft_path = ctx.runtime().palette_draft_path();
+    let initial_draft = read_palette_draft(&draft_path);
+    let mut draft_keeper = DraftKeeper::new(draft_path, initial_draft.clone());
+    if let Some(draft) = initial_draft {
+        state.set_kept_draft_offer(draft);
+    }
+    if !repeat && mode == SeedMode::New && new_worktree {
+        state.seed_new_worktree();
+    }
+    let result = run_terminal_loop(
+        ctx,
+        mode,
+        mux,
+        repeat,
+        popup_child,
+        &mut state,
+        &mut draft_keeper,
+    );
+    draft_keeper.flush(&state, rimz::utils::time::unix_now_ms());
+    result
+}
+
+fn run_terminal_loop(
+    ctx: &Ctx,
+    mode: SeedMode,
+    mux: MuxName,
+    repeat: bool,
+    popup_child: bool,
+    state: &mut PaletteState,
+    draft_keeper: &mut DraftKeeper,
+) -> Result<()> {
     let mut guard = Some(TerminalModeGuard::enable_with_paste(
         MouseCapture::Stdout,
         Screen::Alternate,
@@ -1408,19 +1552,11 @@ fn run_terminal(
         cursor::MoveTo(0, 0)
     )?;
     let no_color = rimz::tui::no_color();
-    let config_watch = ConfigWatch::new(
-        MachineConfig::config_path(),
-        MachineConfig::theme_path(),
-        rimz::mux::room_settings::keys_record_path(ctx.runtime(), mux),
-    );
     let mut saved_theme_config = ThemeConfig::load_lenient();
     let mut detected_truecolor: Option<bool> = None;
     let mut saved_theme =
         resolve_palette_theme(&saved_theme_config, no_color, &mut detected_truecolor);
     let mut preview_theme_cache: Option<(String, PaletteTheme)> = None;
-    let mut state = open_palette_state(mode, opener, &ctx.workspace.session_name)
-        .with_mux(mux)
-        .with_config_watch(config_watch);
     let last_launch = ctx.runtime().palette_last_launch_path();
     let tab_select_endpoint = popup_child
         .then(|| rimz::mux::own_pane_id(mux))
@@ -1453,7 +1589,7 @@ fn run_terminal(
     let mut last_snapshot: Option<Arc<SidebarSnapshot>> = None;
     let mut next_refresh = Instant::now();
     if repeat {
-        let (_, snapshot) = refresh(&mut state, &mut reader, ctx);
+        let (_, snapshot) = refresh(state, &mut reader, ctx);
         if let Some(snapshot) = snapshot {
             last_snapshot = Some(Arc::clone(&snapshot));
             preview_worker.set_snapshot(Some(snapshot));
@@ -1469,14 +1605,12 @@ fn run_terminal(
         });
         match prepared {
             Some(replay) => {
-                if let Some(pending) = start_repeat(&mut state, replay) {
-                    running_launch = spawn_launch_in_frame(ctx, mux, &mut state, pending, true);
+                if let Some(pending) = start_repeat(state, replay) {
+                    running_launch = spawn_launch_in_frame(ctx, mux, state, pending, true);
                 }
             }
             None => state.set_repeat_none_notice(),
         }
-    } else if mode == SeedMode::New && new_worktree {
-        state.seed_new_worktree();
     }
     // Opening in `+` draws the empty launch frame before reading the room snapshot or waiting
     // on profiles, overlapping the first snapshot read with the launch worker.
@@ -1485,10 +1619,10 @@ fn run_terminal(
         next_refresh,
     );
     loop {
-        driver.record_tab_select_gate(&state);
+        driver.record_tab_select_gate(state);
         let now = Instant::now();
-        driver.poll_launch_at(&mut running_launch, &last_launch, &mut state, Some(now));
-        driver.poll_continue_focus(now, &mut state, |action| run_focus_child(ctx, mux, action));
+        driver.poll_launch_at(&mut running_launch, &last_launch, state, Some(now));
+        driver.poll_continue_focus(now, state, |action| run_focus_child(ctx, mux, action));
         if state.output_view().is_none() {
             running_output = None;
         } else if let Some(running) = running_output.as_mut()
@@ -1532,7 +1666,7 @@ fn run_terminal(
                 ctx.runtime(),
                 ctx.store.paths(),
                 mux,
-                &mut state,
+                state,
             ));
         }
         if state.mode() == Mode::Commands {
@@ -1541,7 +1675,7 @@ fn run_terminal(
         if driver.first_frame_drawn && !driver.defer_first_refresh && now >= driver.next_refresh {
             driver.mark_dirty(state.check_watched_config_files());
         }
-        driver.load_keys_before_draw(&mut state, &mut applied_keys_loader, read_applied_keys());
+        driver.load_keys_before_draw(state, &mut applied_keys_loader, read_applied_keys());
         if state.take_theme_reload_needed() {
             saved_theme_config = ThemeConfig::load_lenient();
             saved_theme =
@@ -1568,10 +1702,10 @@ fn run_terminal(
             driver.mark_dirty(state.apply_worktree_verdicts(result));
         }
         driver.mark_dirty(state.tick_command_completer(now));
-        driver.mark_dirty(launch_loader.poll(now, &mut state, Some(&mut preview_worker)));
-        driver.mark_dirty(closed_loader.poll(&mut state));
-        driver.mark_dirty(catalog_loader.poll(&mut state));
-        driver.mark_dirty(applied_keys_loader.poll(&mut state));
+        driver.mark_dirty(launch_loader.poll(now, state, Some(&mut preview_worker)));
+        driver.mark_dirty(closed_loader.poll(state));
+        driver.mark_dirty(catalog_loader.poll(state));
+        driver.mark_dirty(applied_keys_loader.poll(state));
         driver.mark_dirty(state.tick_catalog_loading(now));
         match state.pending_team_seat_load() {
             Some(team) => {
@@ -1596,33 +1730,33 @@ fn run_terminal(
         }
         driver.mark_dirty(state.tick_preview_resolving(now));
         driver.mark_dirty(state.tick_ages(Timestamp::now()));
-        applied_keys_loader.reread_if_due(&state, read_applied_keys);
+        applied_keys_loader.reread_if_due(state, read_applied_keys);
         match state.tick_revalidation(now) {
             RevalidationTick::Idle | RevalidationTick::Waiting => {}
             RevalidationTick::Redraw => driver.mark_dirty(true),
             RevalidationTick::TimedOut(launch) => {
                 preview_worker.cancel_pending();
-                running_launch = spawn_launch_in_frame(ctx, mux, &mut state, launch, true);
+                running_launch = spawn_launch_in_frame(ctx, mux, state, launch, true);
                 driver.mark_dirty(true);
             }
         }
         preview_worker.flush_due(now);
-        let (preview_changed, checked_launch) = preview_worker.poll_checked_at(&mut state, now);
+        let (preview_changed, checked_launch) = preview_worker.poll_checked_at(state, now);
         driver.mark_dirty(preview_changed);
         if let Some(launch) = checked_launch {
             preview_worker.cancel_pending();
-            running_launch = spawn_launch_in_frame(ctx, mux, &mut state, launch, true);
+            running_launch = spawn_launch_in_frame(ctx, mux, state, launch, true);
             driver.mark_dirty(true);
         }
         if !driver.defer_first_refresh && now >= driver.next_refresh {
-            let (changed, snapshot) = refresh(&mut state, &mut reader, ctx);
+            let (changed, snapshot) = refresh(state, &mut reader, ctx);
             driver.mark_dirty(changed);
             if let Some(snapshot) = snapshot {
                 last_snapshot = Some(Arc::clone(&snapshot));
                 preview_worker.set_snapshot(Some(snapshot));
             }
             let after_refresh = Instant::now();
-            driver.poll_continue_focus(after_refresh, &mut state, |action| {
+            driver.poll_continue_focus(after_refresh, state, |action| {
                 run_focus_child(ctx, mux, action)
             });
             if state.closed {
@@ -1653,24 +1787,20 @@ fn run_terminal(
             &saved_theme
         };
         let (drew, preview_needed) =
-            driver.draw_if_dirty_at(&mut terminal, &mut state, active_theme, Some(now))?;
-        driver.load_room_keymap_if_ready(&mut state);
-        driver.load_applied_keys(&mut state, &mut applied_keys_loader, read_applied_keys());
+            driver.draw_if_dirty_at(&mut terminal, state, active_theme, Some(now))?;
+        driver.load_room_keymap_if_ready(state);
+        driver.load_applied_keys(state, &mut applied_keys_loader, read_applied_keys());
         if driver.defer_first_refresh {
             driver.defer_first_refresh = false;
-            let (changed, snapshot) = refresh(&mut state, &mut reader, ctx);
+            let (changed, snapshot) = refresh(state, &mut reader, ctx);
             driver.mark_dirty(changed);
             if let Some(snapshot) = snapshot {
                 last_snapshot = Some(Arc::clone(&snapshot));
                 preview_worker.set_snapshot(Some(snapshot));
             }
             driver.next_refresh = Instant::now() + REFRESH_INTERVAL;
-            driver.mark_dirty(launch_loader.poll(
-                Instant::now(),
-                &mut state,
-                Some(&mut preview_worker),
-            ));
-            driver.mark_dirty(applied_keys_loader.poll(&mut state));
+            driver.mark_dirty(launch_loader.poll(Instant::now(), state, Some(&mut preview_worker)));
+            driver.mark_dirty(applied_keys_loader.poll(state));
             if driver.dirty {
                 continue;
             }
@@ -1698,7 +1828,7 @@ fn run_terminal(
             }
         }
         driver.start_closed_if_ready(
-            &mut state,
+            state,
             &mut closed_loader,
             last_snapshot.as_ref(),
             |loader, snapshot, state| {
@@ -1712,12 +1842,13 @@ fn run_terminal(
             },
         );
         driver.start_catalog_if_ready(
-            &mut state,
+            state,
             &mut catalog_loader,
             Instant::now(),
             |loader, state, at| loader.ensure_started(state, at),
         );
         let poll_now = Instant::now();
+        draft_keeper.observe(state, poll_now, rimz::utils::time::unix_now_ms());
         let mut timeout = loop_poll_timeout(
             &launch_loader,
             running_launch.is_some()
@@ -1746,10 +1877,13 @@ fn run_terminal(
         if let Some(wait) = state.continue_focus_deadline(poll_now) {
             timeout = timeout.min(wait);
         }
-        if let Some(wait) = applied_keys_loader.reread_deadline(&state, Timestamp::now()) {
+        if let Some(wait) = applied_keys_loader.reread_deadline(state, Timestamp::now()) {
             timeout = timeout.min(wait);
         }
         if let Some(wait) = state.room_keys_lapse_deadline(Timestamp::now()) {
+            timeout = timeout.min(wait);
+        }
+        if let Some(wait) = draft_keeper.deadline(poll_now) {
             timeout = timeout.min(wait);
         }
         if !state.is_launching() {
@@ -1775,7 +1909,7 @@ fn run_terminal(
         )?;
         let Some(outcome) = (match next_event {
             Some(PaletteEvent::Terminal(event)) => {
-                driver.apply_event_with_coalescing(Some(event), &mut state, Instant::now, || {
+                driver.apply_event_with_coalescing(Some(event), state, Instant::now, || {
                     if event::poll(Duration::ZERO)? {
                         Ok::<Option<Event>, io::Error>(Some(event::read()?))
                     } else {
@@ -1784,7 +1918,7 @@ fn run_terminal(
                 })?
             }
             Some(event @ PaletteEvent::SelectTab(_)) => {
-                driver.apply_palette_event_at(event, &mut state, Some(Instant::now()))
+                driver.apply_palette_event_at(event, state, Some(Instant::now()))
             }
             None => None,
         }) else {
@@ -1800,6 +1934,7 @@ fn run_terminal(
             }
             KeyOutcome::OpenExternalEditor => {
                 if let Some(initial) = state.prompt_editor_text() {
+                    draft_keeper.flush(state, rimz::utils::time::unix_now_ms());
                     if let Some(active) = guard.as_mut() {
                         active.suspend()?;
                     }
@@ -1845,7 +1980,7 @@ fn run_terminal(
                         state.record_command_run(&args, Timestamp::now());
                     }
                     running_output =
-                        spawn_output_in_frame(ctx, mux, &args, driver.body_width, &mut state);
+                        spawn_output_in_frame(ctx, mux, &args, driver.body_width, state);
                     driver.mark_dirty(true);
                 }
             }
@@ -1870,7 +2005,7 @@ fn run_terminal(
                         is_unset,
                     },
                     &argv,
-                    &mut state,
+                    state,
                 );
                 driver.mark_dirty(true);
             }
@@ -1884,7 +2019,7 @@ fn run_terminal(
             }
             KeyOutcome::ResumeLaunch(pending) => {
                 preview_worker.cancel_pending();
-                running_launch = spawn_launch_in_frame(ctx, mux, &mut state, *pending, false);
+                running_launch = spawn_launch_in_frame(ctx, mux, state, *pending, false);
                 driver.mark_dirty(true);
             }
             KeyOutcome::OpenPlan => {
@@ -1959,7 +2094,7 @@ fn run_terminal(
                                     Timestamp::now(),
                                 );
                             }
-                            running_act = spawn_act_in_frame(ctx, mux, &args, &mut state);
+                            running_act = spawn_act_in_frame(ctx, mux, &args, state);
                             driver.mark_dirty(true);
                         }
                         CommandExec::Output(args) => {
@@ -1982,13 +2117,8 @@ fn run_terminal(
                                     false,
                                 );
                             }
-                            running_output = spawn_output_in_frame(
-                                ctx,
-                                mux,
-                                &args,
-                                driver.body_width,
-                                &mut state,
-                            );
+                            running_output =
+                                spawn_output_in_frame(ctx, mux, &args, driver.body_width, state);
                             driver.mark_dirty(true);
                         }
                         CommandExec::Stream(args) => {
@@ -2007,13 +2137,8 @@ fn run_terminal(
                             } else {
                                 state.open_output_view_from_keys(args.clone(), should_record, true);
                             }
-                            running_output = spawn_output_in_frame(
-                                ctx,
-                                mux,
-                                &args,
-                                driver.body_width,
-                                &mut state,
-                            );
+                            running_output =
+                                spawn_output_in_frame(ctx, mux, &args, driver.body_width, state);
                             driver.mark_dirty(true);
                         }
                         CommandExec::Terminal { args, after } => {
@@ -2023,6 +2148,7 @@ fn run_terminal(
                                     Timestamp::now(),
                                 );
                             }
+                            draft_keeper.flush(state, rimz::utils::time::unix_now_ms());
                             let should_close = run_terminal_handoff(
                                 ctx,
                                 mux,
@@ -2063,7 +2189,7 @@ fn run_terminal(
                             RevalidationDecision::Launch(launch) => {
                                 preview_worker.cancel_pending();
                                 running_launch =
-                                    spawn_launch_in_frame(ctx, mux, &mut state, launch, true);
+                                    spawn_launch_in_frame(ctx, mux, state, launch, true);
                                 driver.mark_dirty(true);
                             }
                             RevalidationDecision::Check(reqs) => {
@@ -2071,7 +2197,7 @@ fn run_terminal(
                                     && let Some(launch) = state.fail_revalidation_to_launch()
                                 {
                                     running_launch =
-                                        spawn_launch_in_frame(ctx, mux, &mut state, launch, true);
+                                        spawn_launch_in_frame(ctx, mux, state, launch, true);
                                 }
                                 driver.mark_dirty(true);
                             }
@@ -2082,11 +2208,11 @@ fn run_terminal(
                         let args = action.args;
                         state.open_output_view_from_actions(args.clone());
                         running_output =
-                            spawn_output_in_frame(ctx, mux, &args, driver.body_width, &mut state);
+                            spawn_output_in_frame(ctx, mux, &args, driver.body_width, state);
                         driver.mark_dirty(true);
                     }
                     Effect::Act => {
-                        running_act = spawn_act_in_frame(ctx, mux, &action.args, &mut state);
+                        running_act = spawn_act_in_frame(ctx, mux, &action.args, state);
                         driver.mark_dirty(true);
                     }
                 }

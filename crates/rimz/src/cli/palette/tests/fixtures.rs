@@ -58,8 +58,9 @@ use crate::cli::palette::launch::{
 };
 use crate::cli::palette::model::{
     AskChoice, Candidate, CatalogLoadApply, ClosedRow, ClosedState, InputMode, KeyOutcome,
-    LaunchChildOutcome, PaletteState, PreviewApplyOutcome, RevalidationDecision, RoomRoster,
-    RowAgeClock, candidates, rest_inbox_key, room_roster_with_root_at, status_head_from_str,
+    LaunchChildOutcome, PaletteDraft, PaletteState, PreviewApplyOutcome, RevalidationDecision,
+    RoomRoster, RowAgeClock, candidates, rest_inbox_key, room_roster_with_root_at,
+    status_head_from_str,
 };
 use crate::cli::palette::mouse::{FormRowTarget, HitTarget, RowHitId};
 use crate::cli::palette::new_draft::{PreviewOutcome, PreviewResult};
@@ -1173,6 +1174,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: false,
         build: build_new_picked_before_profile,
+    },
+    PaletteFixture {
+        name: "new.draft-kept",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_new_draft_kept,
     },
     PaletteFixture {
         name: "new.open-picker-no-opener",
@@ -6188,6 +6195,20 @@ fn build_new_profiles() -> PaletteState {
     for _ in 0..3 {
         press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     }
+    state
+}
+
+fn build_new_draft_kept() -> PaletteState {
+    let mut state = build_new_profiles().with_kept_draft_offer(PaletteDraft {
+        query: "+brain --prompt 'keep this draft'".to_owned(),
+        cursor: 33,
+        selected_id: Some("profile:brainstormer".to_owned()),
+        scroll: 0,
+        seeded_room_checkout: false,
+        target_name: Some("brainstormer".to_owned()),
+        updated_at: u64::try_from(minutes_ago(2).as_millisecond()).unwrap_or(0),
+    });
+    state.tick_ages(fixture_now());
     state
 }
 

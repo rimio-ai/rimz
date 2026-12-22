@@ -584,7 +584,8 @@ pub(super) fn render(
         layout.large,
     ) {
         let ask_short = state.launch_ask().map(LaunchAskState::short_notice);
-        let fit = if let Some(short) = ask_short.as_deref() {
+        let draft_short = state.kept_draft_offer_short_notice(&notice);
+        let fit = if let Some(short) = ask_short.as_deref().or(draft_short.as_deref()) {
             NoticeFit::ShortFallback(short)
         } else if notice.tone == NoticeTone::Warn && notice.text.ends_with(PREVIEW_FAILED_TAIL) {
             NoticeFit::KeepTail(PREVIEW_FAILED_TAIL)

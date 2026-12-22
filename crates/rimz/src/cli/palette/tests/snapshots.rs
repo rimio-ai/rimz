@@ -46,9 +46,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 254);
+    assert_eq!(FIXTURES.len(), 255);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 254);
+    assert_eq!(unique.len(), 255);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -67,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 341);
+    assert_eq!(expected_pairs.len(), 343);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -269,6 +269,10 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             render_fixture_buffer(fixture("new.history-unreadable"), FixtureSize::S, no_color);
         let pinned = render_fixture_buffer(fixture("new.pinned"), FixtureSize::S, no_color);
         let forgot = render_fixture_buffer(fixture("new.forgot"), FixtureSize::S, no_color);
+        let draft_kept_l =
+            render_fixture_buffer(fixture("new.draft-kept"), FixtureSize::L, no_color);
+        let draft_kept_s =
+            render_fixture_buffer(fixture("new.draft-kept"), FixtureSize::S, no_color);
         if no_color {
             assert_all_reset(&failed);
             assert_all_reset(&read_err);
@@ -278,6 +282,8 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_all_reset(&unreadable);
             assert_all_reset(&pinned);
             assert_all_reset(&forgot);
+            assert_all_reset(&draft_kept_l);
+            assert_all_reset(&draft_kept_s);
         } else {
             let load_footer_x = find_substring_x(&loading, 29, "nothing to run");
             assert_eq!(loading[(load_footer_x, 29)].fg, muted);
@@ -298,6 +304,18 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(pinned[(pinned_x, 14)].fg, muted);
             let forgot_x = find_substring_x(&forgot, 14, "forgot ");
             assert_eq!(forgot[(forgot_x, 14)].fg, muted);
+            let draft_l_x = find_substring_x(
+                &draft_kept_l,
+                28,
+                "unsent brainstormer draft kept 2m ago · ^r brings it back",
+            );
+            assert_eq!(draft_kept_l[(draft_l_x, 28)].fg, muted);
+            let draft_s_x = find_substring_x(
+                &draft_kept_s,
+                14,
+                "unsent brainstormer draft kept 2m ago · ^r brings it back",
+            );
+            assert_eq!(draft_kept_s[(draft_s_x, 14)].fg, muted);
         }
     }
 

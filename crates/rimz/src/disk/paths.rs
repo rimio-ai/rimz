@@ -1114,6 +1114,10 @@ impl RuntimePaths {
         self.lane_path("last-launch.json")
     }
 
+    pub fn palette_draft_path(&self) -> PathBuf {
+        self.lane_path("palette-draft.json")
+    }
+
     pub fn unread_path(&self) -> PathBuf {
         self.lane_path("unread.json")
     }
