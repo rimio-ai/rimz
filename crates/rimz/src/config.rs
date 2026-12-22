@@ -97,7 +97,7 @@ pub(crate) use display::{
     BudgetBurnRateConfig, CardDensityMode, ContextBand, DisplayConfig, HighlightStepsConfig,
     PopupConfig, ScrollbarMode,
 };
-pub use edit::{ConfigEditErr, ConfigEditor, MergeAction, MergeReport};
+pub use edit::{ConfigEditErr, ConfigEditor, ConfigValue, MergeAction, MergeReport};
 pub(crate) use edit::{remove_keeping_comments, set_item_keeping_comments};
 pub(crate) use gc::GcConfig;
 pub use gc::{HistoryRetention, parse_older_than};

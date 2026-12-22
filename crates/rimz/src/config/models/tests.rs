@@ -476,6 +476,24 @@ fn variant_entry_keeps_the_base_fields_it_leaves_out() {
             "{entry}"
         );
         assert_eq!(models.resolve_id("claude", name).as_deref(), id, "{entry}");
+
+        let printout = |models: &ModelsConfig| {
+            format_effective_models(&[(
+                "claude",
+                models.effective_models_for_kind(&tiers, "claude"),
+            )])
+        };
+        let pasted = parse(&printout(&models)).unwrap();
+        let without_marks = |text: String| -> Vec<String> {
+            text.lines()
+                .map(|line| line.split("  #").next().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            without_marks(printout(&pasted)),
+            without_marks(printout(&models)),
+            "{entry}"
+        );
     }
 
     let by_id = parse(&format!(

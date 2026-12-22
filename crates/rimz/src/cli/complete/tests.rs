@@ -285,6 +285,77 @@ fn config_leaf_walk_emits_dotted_keys() {
 }
 
 #[test]
+fn config_keys_complete_builtin_and_added_models_and_fields() {
+    let default_candidates = config_keys_from(&MachineConfig::default()).expect("default keys");
+    let default_keys = values(&default_candidates);
+    for expected in [
+        "models",
+        "models.claude",
+        "models.codex",
+        "models.antigravity",
+        "models.claude.opus",
+        "models.claude.opus.id",
+        "models.claude.opus.tier",
+        "models.claude.opus.effort",
+        "models.claude.opus.max-effort",
+        "models.codex.sol",
+        "models.codex.sol.id",
+        "models.codex.sol.tier",
+        "models.codex.sol.effort",
+        "models.codex.sol.max-effort",
+        "models.antigravity.helium",
+        "models.antigravity.neon.id",
+        "models.antigravity.argon.tier",
+        "models.antigravity.gemini-pro-orchestrator-neon.effort",
+    ] {
+        assert!(
+            default_keys.iter().any(|key| key == expected),
+            "missing default model completion key {expected:?}"
+        );
+    }
+    let sol_id = default_candidates
+        .iter()
+        .find(|candidate| candidate.value == "models.codex.sol.id")
+        .expect("models.codex.sol.id candidate");
+    assert_eq!(
+        sol_id.help.as_deref(),
+        Some("follows the newest sol"),
+        "codex id completion should explain dynamic alias"
+    );
+
+    let custom: MachineConfig = toml::from_str(
+        r#"
+[models.antigravity]
+xenon = { id = "gemini-xenon", effort = "high" }
+
+[models.opencode]
+"deepseek-v4.1-flash" = { tier = "junior" }
+"#,
+    )
+    .expect("custom config");
+    let custom_keys = values(&config_keys_from(&custom).expect("custom keys"));
+    for expected in [
+        "models.antigravity.xenon",
+        "models.antigravity.xenon.id",
+        "models.antigravity.xenon.tier",
+        "models.antigravity.xenon.effort",
+        "models.antigravity.xenon.max-effort",
+        "models.opencode",
+    ] {
+        assert!(
+            custom_keys.iter().any(|key| key == expected),
+            "missing custom model completion key {expected:?}"
+        );
+    }
+    assert!(
+        !custom_keys
+            .iter()
+            .any(|key| key.starts_with("models.opencode.deepseek-v4.1-flash")),
+        "dotted model names cannot be addressed by dotted keys: {custom_keys:?}"
+    );
+}
+
+#[test]
 fn filter_terms_offer_fields_then_enum_values() {
     let values = |current: &str| {
         filter_terms(std::ffi::OsStr::new(current))

@@ -922,13 +922,72 @@ pub(crate) fn filter_terms(current: &std::ffi::OsStr) -> Vec<CompletionCandidate
 }
 
 fn config_keys_from(config: &MachineConfig) -> Result<Vec<Candidate>, CompletionErr> {
-    let value = toml::Value::try_from(config).map_err(anyhow::Error::from)?;
+    let mut table = toml::Table::try_from(config).map_err(anyhow::Error::from)?;
+    table.remove("models");
     let mut leaves = Vec::new();
-    collect_config_leaves(&value, "", &mut leaves);
-    Ok(leaves
+    collect_config_leaves(&toml::Value::Table(table), "", &mut leaves);
+    let mut candidates: Vec<Candidate> = leaves
         .into_iter()
         .map(|(key, value)| Candidate::with_help(key, value))
-        .collect())
+        .collect();
+    push_model_config_candidates(config, &mut candidates);
+    Ok(candidates)
+}
+
+fn push_model_config_candidates(config: &MachineConfig, candidates: &mut Vec<Candidate>) {
+    candidates.push(Candidate::with_help(
+        "models",
+        "built-in and configured models",
+    ));
+    for (kind, models) in config.models().effective_models(&config.tiers) {
+        let count_label = if models.len() == 1 {
+            "1 model".to_owned()
+        } else {
+            format!("{} models", models.len())
+        };
+        candidates.push(Candidate::with_help(format!("models.{kind}"), count_label));
+        for model in models {
+            if model.name.contains('.') {
+                continue;
+            }
+            let prefix = format!("models.{kind}.{}", model.name);
+            candidates.push(Candidate::with_help(&prefix, model.inline_table()));
+            for (field, help) in [
+                (
+                    "id",
+                    model.id.clone().unwrap_or_else(|| {
+                        if model.follows_family {
+                            format!("follows the newest {}", model.name)
+                        } else {
+                            "unset".to_owned()
+                        }
+                    }),
+                ),
+                (
+                    "tier",
+                    model
+                        .tier
+                        .map_or_else(|| "unset".to_owned(), |tier| tier.to_string()),
+                ),
+                (
+                    "effort",
+                    model
+                        .effort
+                        .as_ref()
+                        .map_or_else(|| "unset".to_owned(), ToString::to_string),
+                ),
+                (
+                    "max-effort",
+                    model
+                        .max_effort
+                        .clone()
+                        .unwrap_or_else(|| "unset".to_owned()),
+                ),
+            ] {
+                candidates.push(Candidate::with_help(format!("{prefix}.{field}"), help));
+            }
+        }
+    }
 }
 
 pub(crate) fn config_keys() -> Vec<CompletionCandidate> {

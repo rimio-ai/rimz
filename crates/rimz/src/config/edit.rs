@@ -1,6 +1,7 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use serde::{Serialize, Serializer};
 use toml_edit::{
     Array, ArrayOfTables, Decor, DocumentMut, InlineTable, Item, KeyMut, RawString, Table,
     TableLike, Value,
@@ -112,6 +113,125 @@ fn unknown_key_message(key: &str) -> String {
     format!("unknown config key `{key}`")
 }
 
+#[derive(Debug)]
+pub struct ConfigValue {
+    value: toml::Value,
+    text: Option<String>,
+}
+
+impl Serialize for ConfigValue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        self.value.serialize(serializer)
+    }
+}
+
+impl ConfigValue {
+    pub fn render_text(&self) -> Result<String> {
+        match &self.text {
+            Some(text) => Ok(text.clone()),
+            None => render_toml_value(&self.value),
+        }
+    }
+}
+
+fn effective_table(config: &MachineConfig) -> Result<toml::Table> {
+    let mut table =
+        toml::Table::try_from(config).map_err(|source| ConfigEditErr::Serialize { source })?;
+    let mut models = toml::Table::new();
+    for (kind, entries) in config.models().effective_models(&config.tiers) {
+        let mut kind_table = toml::Table::new();
+        for model in entries {
+            let value = toml::Value::try_from(&model)
+                .map_err(|source| ConfigEditErr::Serialize { source })?;
+            kind_table.insert(model.name, value);
+        }
+        models.insert(kind.to_owned(), toml::Value::Table(kind_table));
+    }
+    table.insert("models".to_owned(), toml::Value::Table(models));
+    Ok(table)
+}
+
+fn render_full_config(root: &toml::Table, config: &MachineConfig) -> Result<String> {
+    let mut rest = root.clone();
+    rest.remove("models");
+    let mut sections = Vec::new();
+    if !rest.is_empty() {
+        let rendered =
+            toml::to_string_pretty(&rest).map_err(|source| ConfigEditErr::Serialize { source })?;
+        let trimmed = rendered.trim_end_matches('\n');
+        if !trimmed.is_empty() {
+            sections.push(trimmed.to_owned());
+        }
+    }
+    let models = config.models().effective_models(&config.tiers);
+    if !models.is_empty() {
+        let rendered = super::models::format_effective_models(&models);
+        let trimmed = rendered.trim_end_matches('\n');
+        if !trimmed.is_empty() {
+            sections.push(trimmed.to_owned());
+        }
+    }
+    if sections.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(format!("{}\n", sections.join("\n\n")))
+    }
+}
+
+fn render_models_text(config: &MachineConfig, segments: &[&str]) -> Option<String> {
+    match segments {
+        ["models"] => Some(super::models::format_effective_models(
+            &config.models().effective_models(&config.tiers),
+        )),
+        ["models", kind] => Some(super::models::format_effective_model_lines(
+            &config
+                .models()
+                .effective_models_for_kind(&config.tiers, kind),
+        )),
+        ["models", kind, name] => config
+            .models()
+            .effective_model(&config.tiers, kind, name)
+            .map(|model| super::models::format_effective_model_lines(&[model])),
+        _ => None,
+    }
+}
+
+fn render_toml_value(value: &toml::Value) -> Result<String> {
+    let rendered = match value {
+        toml::Value::String(value) => format!("{value}\n"),
+        toml::Value::Integer(value) => format!("{value}\n"),
+        toml::Value::Float(value) => format!("{value}\n"),
+        toml::Value::Boolean(value) => format!("{value}\n"),
+        toml::Value::Datetime(value) => format!("{value}\n"),
+        toml::Value::Array(_) => format!("{value}\n"),
+        toml::Value::Table(_) => {
+            let mut out = toml::to_string_pretty(value)
+                .map_err(|source| ConfigEditErr::Serialize { source })?;
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out
+        }
+    };
+    Ok(rendered)
+}
+
+#[cfg(test)]
+impl std::ops::Deref for ConfigValue {
+    type Target = toml::Value;
+
+    fn deref(&self) -> &Self::Target {
+        &self.value
+    }
+}
+
+#[cfg(test)]
+impl PartialEq<toml::Value> for ConfigValue {
+    fn eq(&self, other: &toml::Value) -> bool {
+        self.value == *other
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ConfigEditor {
     files: MachineConfigFiles,
@@ -138,7 +258,7 @@ impl ConfigEditor {
         &self.files
     }
 
-    pub fn get(&self, key: Option<&str>) -> Result<toml::Value> {
+    pub fn get(&self, key: Option<&str>) -> Result<ConfigValue> {
         super::load_optional(
             &self.files.path(MachineConfigFileKind::Theme),
             super::parse_theme_text,
@@ -155,21 +275,31 @@ impl ConfigEditor {
                 .0
                 .retain(|name, _| super::split_embedded_profile(name).is_none());
         }
-        let root =
-            toml::Value::try_from(&config).map_err(|source| ConfigEditErr::Serialize { source })?;
+        let root = effective_table(&config)?;
         let Some(key) = key else {
-            return Ok(root);
+            let text = render_full_config(&root, &config)?;
+            return Ok(ConfigValue {
+                value: toml::Value::Table(root),
+                text: Some(text),
+            });
         };
         let parsed = parse_key(key)?;
-        match value_at(&root, key) {
-            Some(value) => Ok(value.clone()),
-            None if is_known_get_key(&self.files, &parsed)? => Err(ConfigEditErr::UnsetKey {
-                key: key.to_owned(),
-            }),
-            None => Err(ConfigEditErr::UnknownKey {
-                key: key.to_owned(),
-            }),
-        }
+        let root_value = toml::Value::Table(root);
+        let value = match value_at(&root_value, key) {
+            Some(value) => value.clone(),
+            None if is_known_get_key(&self.files, &parsed)? => {
+                return Err(ConfigEditErr::UnsetKey {
+                    key: key.to_owned(),
+                });
+            }
+            None => {
+                return Err(ConfigEditErr::UnknownKey {
+                    key: key.to_owned(),
+                });
+            }
+        };
+        let text = render_models_text(&config, &path_segments(&parsed));
+        Ok(ConfigValue { value, text })
     }
 
     pub fn set(&self, key: &str, raw_value: &str) -> Result<String> {
@@ -1941,7 +2071,7 @@ fn built_in_default(key: &str) -> Result<Option<toml::Value>> {
     fn table(value: impl serde::Serialize) -> Result<toml::Table> {
         toml::Table::try_from(value).map_err(|source| ConfigEditErr::Serialize { source })
     }
-    let mut defaults = table(MachineConfig::default())?;
+    let mut defaults = effective_table(&MachineConfig::default())?;
     let mut display = table(super::DisplayConfig::default())?;
     display.insert(
         "popup".to_owned(),
