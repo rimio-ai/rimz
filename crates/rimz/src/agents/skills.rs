@@ -888,7 +888,7 @@ impl HostSkills {
         chain: Option<&SkillChain>,
         paths: (&Path, &Path),
         args: &mut Vec<String>,
-    ) -> Result<(HostSkillPlan, Option<LaunchSettingsArtifact>), LaunchSettingsErr> {
+    ) -> Result<(Option<HostSkillPlan>, Option<LaunchSettingsArtifact>), LaunchSettingsErr> {
         let switch = matches!(self, Self::Switch { .. });
         let tier_listed = |name: &str| {
             listed.into_iter().flatten().any(|listed| {
@@ -902,7 +902,7 @@ impl HostSkills {
                 .flatten()
                 .any(|name| project.is_some_and(|project| project.holds_unread(name)))
         {
-            return Ok((HostSkillPlan::Unenforced, None));
+            return Ok((Some(HostSkillPlan::Unenforced), None));
         }
         let native = project.and_then(ProjectTier::native_folder);
         let inventory = if switch {
@@ -945,7 +945,7 @@ impl HostSkills {
             render,
         } = self
         else {
-            return Ok((HostSkillPlan::Unenforced, None));
+            return Ok((Some(HostSkillPlan::Unenforced), None));
         };
         let mut callable = Vec::new();
         let mut unlisted = Vec::new();
@@ -961,18 +961,17 @@ impl HostSkills {
             }
             keys.push(provider_key);
         }
-        let artifact = if listed.is_none() && unlisted.is_empty() {
-            None
-        } else {
-            render(&unlisted, paths.0, paths.1, args)?
-        };
+        if listed.is_none() && unlisted.is_empty() {
+            return Ok((None, None));
+        }
+        let artifact = render(&unlisted, paths.0, paths.1, args)?;
         Ok((
-            HostSkillPlan::Applied {
+            Some(HostSkillPlan::Applied {
                 flag,
                 effect,
                 listed: callable,
                 unlisted,
-            },
+            }),
             artifact,
         ))
     }

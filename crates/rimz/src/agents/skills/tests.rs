@@ -288,7 +288,7 @@ fn host_apply_with(
             (artifacts.path(), artifacts.path()),
             &mut Vec::new(),
         )
-        .map(|(plan, _)| plan)
+        .map(|(plan, _)| plan.unwrap())
 }
 
 fn keys(names: &[&str]) -> Vec<ProviderSkillKey> {
