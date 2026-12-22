@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
   Theme                TokyoNight Night · default
   Theme style          default                             ↓
  @reviewer · reopens and takes you there
- $ rimz agents resume @rev-019a --bg  ⏎ reopen  esc for j/k
+ $ rimz agents resume @rev-019a --bg    ⏎ reopen  esc close

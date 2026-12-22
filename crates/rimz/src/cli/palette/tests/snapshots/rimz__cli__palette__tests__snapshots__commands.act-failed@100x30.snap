@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   remote rm …          Delete a saved remote alias        │
   remote rename …      Rename a saved remote alias       ↓│
  ✗ agent pane did not accept compact · exit 1
- $ rimz agents compact @level-kernel#root                       ⏎ compact  ⇥ arguments  esc for j/k
+ $ rimz agents compact @level-kernel#root                         ⏎ compact  ⇥ arguments  esc close

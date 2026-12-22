@@ -25,4 +25,4 @@ expression: buffer_text(&buffer)
  ⑂ palette-seams · forge ◌ #2231      ⑃ open  │
  ⢿ @coder          claude  m2 palette …      ↓│
 ──────────────────────────────────────────────┴─────────────────────────────────
- $ rimz pane focus @tidy-valley            ⏎ go to pane  ⇥ actions  esc for j/k
+ $ rimz pane focus @tidy-valley              ⏎ go to pane  ⇥ actions  esc close

@@ -25,4 +25,4 @@ expression: buffer_text(&buffer)
  ⑂ stage-file #2146                           │
  ○ @open-river     claude  stage the f…      ↓│
 ──────────────────────────────────────────────┴─────────────────────────────────
- $ rimz pane focus @level-kernel#root      ⏎ go to pane  ⇥ actions  esc for j/k
+ $ rimz pane focus @level-kernel#root        ⏎ go to pane  ⇥ actions  esc close

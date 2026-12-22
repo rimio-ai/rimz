@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
  INACTIVE                                                 │
  ↩ account-facts ✓ #2140                        ✓ merged ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz pane focus @explore-3                                  ⏎ go to pane  ⇥ actions  esc for j/k
+ $ rimz pane focus @explore-3                                    ⏎ go to pane  ⇥ actions  esc close

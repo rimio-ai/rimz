@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
    deepseek-v4.1-flash                          opencode  │
 ▶✓ ↺ provider default                                     │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch antigravity                              ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k
+ $ rimz agents launch antigravity                               ⏎ pick  ⇥ next  ⇧⇥ back  esc cancel

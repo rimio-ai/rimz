@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents resume @rev-old-spike --bg                          ⏎ reopen  ⇥ actions  esc for j/k
+ $ rimz agents resume @rev-old-spike --bg                            ⏎ reopen  ⇥ actions  esc close

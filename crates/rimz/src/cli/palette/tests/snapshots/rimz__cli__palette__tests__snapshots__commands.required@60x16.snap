@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  shows its output here
- $ rimz worktree remove            ⏎ fill name  ⇥ arguments
+ $ rimz worktree remove  ⏎ fill name  ⇥ arguments  esc close

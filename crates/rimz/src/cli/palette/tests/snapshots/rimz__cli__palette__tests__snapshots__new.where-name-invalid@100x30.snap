@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
  ✗ invalid worktree name `palette m`; use letters, numbers, `_`, `-`, with `/` separating branch-st…
- $ rimz agents launch brainstormer --model neon                           fix the name  esc for j/k
+ $ rimz agents launch brainstormer --model neon                            fix the name  esc cancel

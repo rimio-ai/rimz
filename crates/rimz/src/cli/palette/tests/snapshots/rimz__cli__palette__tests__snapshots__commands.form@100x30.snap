@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz stats --window week                                 ⏎ show output  ⇥ arguments  esc for j/k
+ $ rimz stats --window week                                   ⏎ show output  ⇥ arguments  esc close

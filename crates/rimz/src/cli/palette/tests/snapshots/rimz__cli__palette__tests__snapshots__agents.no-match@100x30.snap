@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- nothing to run                                                                ⌫ erase  esc for j/k
+ nothing to run                                                                  ⌫ erase  esc close

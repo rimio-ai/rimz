@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   remote setup …       Install rimz on a remote alias, …  │
   remote rm …          Delete a saved remote alias       ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents resume @rev-019a --bg                                          ⏎ reopen  esc for j/k
+ $ rimz agents resume @rev-019a --bg                                            ⏎ reopen  esc close

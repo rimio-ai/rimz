@@ -28,8 +28,8 @@ use super::commands::{CommandRowKind, destructive_verb};
 use super::keys::{KeyRowKind, NOT_TAKEN_TAIL, PrefixHint, RESOLVER_MORE_TAIL};
 use super::launch::ContinueSeatOutcome;
 use super::model::{
-    Entry, InputMode, LaunchAskState, ListMessage, NewRowRef, NoticeTone, PaletteState,
-    RefusalOption, RowStatusHead,
+    Entry, LaunchAskState, ListMessage, NewRowRef, NoticeTone, PaletteState, RefusalOption,
+    RowStatusHead,
 };
 use super::mouse::{
     BreadcrumbHit, BreadcrumbTarget, FrameHits, InputFieldHit, TabHit, WheelZone, WheelZoneKind,
@@ -170,10 +170,6 @@ impl PaletteTheme {
 
     pub(super) fn accent(&self) -> Style {
         self.fg(self.palette.accent)
-    }
-
-    pub(super) fn nav_badge(&self) -> Style {
-        self.accent().add_modifier(Modifier::BOLD)
     }
 
     pub(super) fn selection_bg(&self) -> Style {
@@ -937,33 +933,14 @@ fn render_input(
         let show_count = !(state.mode() == Mode::New && state.launch_state().is_loading());
         show_count.then(|| view.entries.len().to_string())
     };
-    let navigating = !launching
-        && !active_kind.is_some_and(FormField::is_text)
-        && !active_cmd_text
-        && state.input_mode == InputMode::Navigating;
-
-    let right_text_w = match (navigating, &count_text) {
-        (true, Some(count)) => 3 + 2 + UnicodeWidthStr::width(count.as_str()),
-        (true, None) => 3,
-        (false, Some(count)) => UnicodeWidthStr::width(count.as_str()),
-        (false, None) => 0,
-    };
+    let right_text_w = count_text.as_deref().map_or(0, UnicodeWidthStr::width);
     let right_x = if right_text_w > 0 {
         area.right().saturating_sub((right_text_w + 1) as u16)
     } else {
         area.right().saturating_sub(1)
     };
-    if right_text_w > 0 {
-        let mut rx = right_x;
-        if navigating {
-            rx = put_str(buf, rx, y, area.right(), "j/k", theme.nav_badge());
-            if count_text.is_some() {
-                rx += 2;
-            }
-        }
-        if let Some(count) = &count_text {
-            put_str(buf, rx, y, area.right(), count, theme.muted());
-        }
+    if let Some(count) = &count_text {
+        put_str(buf, right_x, y, area.right(), count, theme.muted());
     }
 
     let right_gap = u16::from(right_text_w > 0);
@@ -998,23 +975,15 @@ fn render_input(
             });
         }
         x = after_crumb;
-        if !launching && left_limit > x {
-            hits.input_field = Some(InputFieldHit::plain(Rect::new(x, y, left_limit - x, 1)));
-        }
         let field_avail = usize::from(left_limit.saturating_sub(x));
-        let typing = !launching && state.input_mode == InputMode::Typing;
-        let text_style = if navigating {
-            theme.muted()
-        } else {
-            theme.body()
-        };
+        let typing = !launching;
         let text_budget = if typing {
             field_avail.saturating_sub(1)
         } else {
             field_avail
         };
         let scroll = PaletteState::clamp_scroll_for_text(&sp.filter, text_budget);
-        x = put_scrolled_text(buf, x, y, text_budget, &sp.filter, scroll, text_style);
+        x = put_scrolled_text(buf, x, y, text_budget, &sp.filter, scroll, theme.body());
         if typing && x < left_limit {
             put_char(buf, x, y, '█', theme.body());
         }
@@ -1045,23 +1014,23 @@ fn render_input(
             });
         }
         x = after_crumb;
-        if !launching && left_limit > x {
-            hits.input_field = Some(InputFieldHit::plain(Rect::new(x, y, left_limit - x, 1)));
-        }
         let field_avail = usize::from(left_limit.saturating_sub(x));
-        let typing = !launching && (active_cmd_text || state.input_mode == InputMode::Typing);
-        let text_style = if navigating {
-            theme.muted()
-        } else {
-            theme.body()
-        };
+        let typing = !launching;
         let text_budget = if typing {
             field_avail.saturating_sub(1)
         } else {
             field_avail
         };
         let scroll = PaletteState::clamp_scroll_for_text(&cmd_field.text, text_budget);
-        x = put_scrolled_text(buf, x, y, text_budget, &cmd_field.text, scroll, text_style);
+        x = put_scrolled_text(
+            buf,
+            x,
+            y,
+            text_budget,
+            &cmd_field.text,
+            scroll,
+            theme.body(),
+        );
         if typing && x < left_limit {
             put_char(buf, x, y, '█', theme.body());
         }
@@ -1092,17 +1061,9 @@ fn render_input(
             });
         }
         x = after_crumb;
-        if !launching && left_limit > x {
-            hits.input_field = Some(InputFieldHit::plain(Rect::new(x, y, left_limit - x, 1)));
-        }
 
         let field_avail = usize::from(left_limit.saturating_sub(x));
-        let typing = !launching && (kind.is_text() || state.input_mode == InputMode::Typing);
-        let text_style = if navigating {
-            theme.muted()
-        } else {
-            theme.body()
-        };
+        let typing = !launching;
         if let Some(active) = state.field.as_ref() {
             let text_budget = if typing {
                 field_avail.saturating_sub(1)
@@ -1110,7 +1071,7 @@ fn render_input(
                 field_avail
             };
             let scroll = PaletteState::clamp_scroll_for_text(&active.text, text_budget);
-            x = put_scrolled_text(buf, x, y, text_budget, &active.text, scroll, text_style);
+            x = put_scrolled_text(buf, x, y, text_budget, &active.text, scroll, theme.body());
             if typing && x < left_limit {
                 put_char(buf, x, y, '█', theme.body());
             }
@@ -1129,14 +1090,8 @@ fn render_input(
     let editable = editable_ref.to_owned();
     let (before, after) = editable.split_at(cursor_in_editable);
 
-    let typing = !launching && state.input_mode == InputMode::Typing;
     let avail = usize::from(left_limit.saturating_sub(x));
-    let text_style = if navigating {
-        theme.muted()
-    } else {
-        theme.body()
-    };
-    let (cursor_x, nav_trimmed_leading_space) = if typing {
+    if !launching {
         let text_budget = avail.saturating_sub(1);
         state.clamp_input_scroll(before, text_budget);
         x = put_scrolled_text(
@@ -1146,9 +1101,9 @@ fn render_input(
             text_budget,
             before,
             state.input_scroll,
-            text_style,
+            theme.body(),
         );
-        let cx = if x < left_limit {
+        let cursor_x = if x < left_limit {
             put_char(buf, x, y, '█', theme.body());
             let drawn_x = x;
             x += 1;
@@ -1157,28 +1112,33 @@ fn render_input(
             None
         };
         if !after.is_empty() && x < left_limit {
-            put_truncated(buf, x, y, usize::from(left_limit - x), after, text_style);
+            put_truncated(buf, x, y, usize::from(left_limit - x), after, theme.body());
         }
-        (cx, false)
+        if left_limit > field_start_x {
+            hits.input_field = Some(InputFieldHit {
+                rect: Rect::new(field_start_x, y, left_limit - field_start_x, 1),
+                text_x,
+                cursor_x,
+                scroll: state.input_scroll,
+            });
+        }
     } else {
         let trimmed = mode_sigil.is_some() && before.is_empty() && after.starts_with(' ');
-        let nav_text = if trimmed {
+        let display_text = if trimmed {
             &editable[1..]
         } else {
             editable.as_str()
         };
-        state.clamp_input_scroll(nav_text, avail);
-        put_scrolled_text(buf, x, y, avail, nav_text, state.input_scroll, text_style);
-        (None, trimmed)
-    };
-    if !launching && left_limit > field_start_x {
-        hits.input_field = Some(InputFieldHit {
-            rect: Rect::new(field_start_x, y, left_limit - field_start_x, 1),
-            text_x,
-            cursor_x,
-            scroll: state.input_scroll,
-            nav_trimmed_leading_space,
-        });
+        state.clamp_input_scroll(display_text, avail);
+        put_scrolled_text(
+            buf,
+            x,
+            y,
+            avail,
+            display_text,
+            state.input_scroll,
+            theme.body(),
+        );
     }
 }
 
@@ -1854,6 +1814,7 @@ fn footer_hints(
         let mut hints = vec![
             hint("⏎", "launch"),
             hint("^j", "newline"),
+            hint("esc", "done"),
             hint(editor_key, "editor"),
         ];
         if history_enabled {
@@ -1874,43 +1835,33 @@ fn footer_hints(
         }
         return one(vec![hint("esc", "back")]);
     }
-    if state.is_direct_esc_close() {
-        return one(vec![hint("esc", "close")]);
-    }
     if state.setting_picker().is_some() {
         let empty = setting_picker.is_some_and(|sp| sp.rows.is_empty());
-        if state.input_mode == InputMode::Navigating {
-            return one(if empty {
-                vec![hint("esc", "cancel"), hint("⌫", "erase")]
-            } else {
-                vec![hint("esc", "cancel"), hint("⏎", "set"), hint("j k", "move")]
-            });
-        }
         return one(if empty {
-            vec![hint("⌫", "erase"), hint("esc", "for j/k")]
+            vec![hint("⌫", "erase"), hint("esc", "cancel")]
         } else {
-            vec![hint("⏎", "set"), hint("esc", "for j/k")]
+            vec![hint("⏎", "set"), hint("esc", "cancel")]
         });
     }
     if let Some(cmd_field) = state.command_field() {
         if cmd_field.is_text_editor() {
-            return one(vec![hint("⏎", "done"), hint("⇥", "next")]);
+            let esc_word = if cmd_field.editing_new_worktree {
+                "back"
+            } else {
+                "done"
+            };
+            return one(vec![
+                hint("⏎", "done"),
+                hint("⇥", "next"),
+                hint("esc", esc_word),
+            ]);
         }
         if matches!(cmd_field.kind, CommandPickerKind::Flags) {
-            if state.input_mode == InputMode::Navigating {
-                return one(vec![
-                    hint("esc", "cancel"),
-                    hint("␣", "toggle"),
-                    hint("⏎", "done"),
-                    hint("⇥", "next"),
-                    hint("j k", "move"),
-                ]);
-            }
             return one(vec![
                 hint("␣", "toggle"),
                 hint("⏎", "done"),
                 hint("⇥", "next"),
-                hint("esc", "for j/k"),
+                hint("esc", "cancel"),
             ]);
         }
         let empty = command_picker.is_some_and(|p| p.rows.is_empty());
@@ -1918,31 +1869,17 @@ fn footer_hints(
             cmd_field.completer_state,
             super::command_form::CompleterLoadState::Loading { .. }
         );
-        if state.input_mode == InputMode::Navigating {
-            if loading {
-                return one(vec![hint("esc", "cancel")]);
-            }
-            if empty {
-                return one(vec![hint("esc", "cancel"), hint("⌫", "erase")]);
-            }
-            return one(vec![
-                hint("esc", "cancel"),
-                hint("⏎", "pick"),
-                hint("⇥", "next"),
-                hint("j k", "move"),
-            ]);
-        }
         if loading {
-            return one(vec![hint("esc", "for j/k")]);
+            return one(vec![hint("esc", "cancel")]);
         }
         if empty {
-            return one(vec![hint("⌫", "erase"), hint("esc", "for j/k")]);
+            return one(vec![hint("⌫", "erase"), hint("esc", "cancel")]);
         }
         return one(vec![
             hint("⏎", "pick"),
             hint("⇥", "next"),
             hint("⇧⇥", "back"),
-            hint("esc", "for j/k"),
+            hint("esc", "cancel"),
         ]);
     }
     if let Some(active) = state.field.as_ref() {
@@ -1964,97 +1901,53 @@ fn footer_hints(
                 let invalid_where =
                     picker_view.is_some_and(|p| p.invalid_where_name && p.selectable_count() == 0);
                 let empty = picker_view.is_some_and(|p| p.selectable_count() == 0);
-                if state.input_mode == InputMode::Navigating {
-                    if invalid_where {
-                        return one(vec![
-                            hint("esc", "cancel"),
-                            ("", Cow::Borrowed("fix the name")),
-                        ]);
-                    }
-                    if empty {
-                        return one(vec![hint("esc", "cancel"), hint("⌫", "erase")]);
-                    }
-                    return one(vec![
-                        hint("esc", "cancel"),
-                        hint("⏎", "pick"),
-                        hint("⇥", "next"),
-                        hint("j k", "move"),
-                    ]);
-                }
                 if invalid_where {
                     return one(vec![
                         ("", Cow::Borrowed("fix the name")),
-                        hint("esc", "for j/k"),
+                        hint("esc", "cancel"),
                     ]);
                 }
                 if empty {
-                    return one(vec![hint("⌫", "erase"), hint("esc", "for j/k")]);
+                    return one(vec![hint("⌫", "erase"), hint("esc", "cancel")]);
                 }
                 return one(vec![
                     hint("⏎", "pick"),
                     hint("⇥", "next"),
                     hint("⇧⇥", "back"),
-                    hint("esc", "for j/k"),
+                    hint("esc", "cancel"),
                 ]);
             }
         }
     }
     if entries.is_empty() {
-        return one(if state.input_mode == InputMode::Navigating {
-            vec![hint("esc", "close"), hint("⌫", "erase"), hint("/", "type")]
+        return one(if state.query.len() > state.mode().prefix().len() {
+            vec![hint("⌫", "erase"), hint("esc", "close")]
         } else {
-            vec![hint("⌫", "erase"), hint("esc", "for j/k")]
+            vec![hint("esc", "close")]
         });
     }
     if state.mode() == Mode::New {
         if let Some(block) = new_draft.and_then(|draft| draft.block.as_ref()) {
             let block_hint = ("", Cow::Owned(block.hint().to_owned()));
-            return one(if state.input_mode == InputMode::Navigating {
-                vec![
-                    hint("esc", "close"),
-                    block_hint,
-                    hint("/", "type"),
-                    hint("j k", "move"),
-                ]
-            } else {
-                vec![block_hint, hint("esc", "for j/k")]
-            });
+            return one(vec![block_hint, hint("esc", "close")]);
         }
         if let Some(failure) = state.launch_failure() {
             let allow_retry = !failure.is_work_in_progress_refusal();
-            return one(if state.input_mode == InputMode::Navigating {
-                let mut hints = vec![hint("esc", "close")];
-                if allow_retry {
-                    hints.push(hint("⏎", "retry"));
-                    hints.push(hint("⇥", "options"));
-                }
-                hints.push(hint("/", "type"));
-                hints.push(hint("j k", "move"));
-                hints
-            } else if allow_retry {
+            return one(if allow_retry {
                 vec![
                     hint("⏎", "retry"),
                     hint("⇥", "options"),
-                    hint("esc", "for j/k"),
+                    hint("esc", "close"),
                 ]
             } else {
-                vec![hint("esc", "for j/k")]
+                vec![hint("esc", "close")]
             });
         }
         if state
             .new_warning_ack_for(new_draft.and_then(|draft| draft.preview_key.as_ref()))
             .is_some()
         {
-            return one(if state.input_mode == InputMode::Navigating {
-                vec![
-                    hint("esc", "close"),
-                    hint("⏎", "launch anyway"),
-                    hint("/", "type"),
-                    hint("j k", "move"),
-                ]
-            } else {
-                vec![hint("⏎", "launch anyway"), hint("esc", "for j/k")]
-            });
+            return one(vec![hint("⏎", "launch anyway"), hint("esc", "close")]);
         }
         let has_plan = new_draft.is_some_and(|draft| {
             matches!(
@@ -2062,19 +1955,6 @@ fn footer_hints(
                 PreviewViewState::Fresh | PreviewViewState::Error
             )
         });
-        if state.input_mode == InputMode::Navigating {
-            let mut hints = vec![
-                hint("esc", "close"),
-                hint("⏎", "launch"),
-                hint("⇥", "options"),
-            ];
-            if has_plan {
-                hints.push(hint("^o", "plan"));
-            }
-            hints.push(hint("/", "type"));
-            hints.push(hint("j k", "move"));
-            return one(hints);
-        }
         let pin_word = if state.is_selected_pinned_with_draft(new_draft) {
             "unpin"
         } else {
@@ -2100,7 +1980,7 @@ fn footer_hints(
         if !is_team {
             hints.push(hint("^s", pin_word));
         }
-        hints.push(hint("esc", "for j/k"));
+        hints.push(hint("esc", "close"));
         if is_recent {
             hints.push(hint("^x", "forget"));
         }
@@ -2116,19 +1996,11 @@ fn footer_hints(
             match &parsed.status {
                 CommandParseStatus::Pending { hint: pending } => {
                     let pending_hint = ("", Cow::Owned(pending.clone()));
-                    return one(if state.input_mode == InputMode::Navigating {
-                        vec![hint("esc", "close"), pending_hint, hint("/", "type")]
-                    } else {
-                        vec![pending_hint, hint("esc", "for j/k")]
-                    });
+                    return one(vec![pending_hint, hint("esc", "close")]);
                 }
                 CommandParseStatus::Error { .. } => {
                     let err_hint = ("", Cow::Borrowed("fix the arguments"));
-                    return one(if state.input_mode == InputMode::Navigating {
-                        vec![hint("esc", "close"), err_hint, hint("/", "type")]
-                    } else {
-                        vec![err_hint, hint("esc", "for j/k")]
-                    });
+                    return one(vec![err_hint, hint("esc", "close")]);
                 }
                 CommandParseStatus::Ready | CommandParseStatus::MissingRequired { .. } => {}
             }
@@ -2162,23 +2034,11 @@ fn footer_hints(
             } else {
                 hint("⏎", "run")
             };
-        if state.input_mode == InputMode::Navigating {
-            let mut hints = vec![hint("esc", "close"), enter];
-            if has_args {
-                hints.push(hint("⇥", "arguments"));
-            }
-            hints.push(hint("/", "type"));
-            hints.push(hint("j k", "move"));
-            if is_recent {
-                hints.push(hint("^x", "forget"));
-            }
-            return one(hints);
-        }
         let mut hints = vec![enter];
         if has_args {
             hints.push(hint("⇥", "arguments"));
         }
-        hints.push(hint("esc", "for j/k"));
+        hints.push(hint("esc", "close"));
         if is_recent {
             hints.push(hint("^x", "forget"));
         }
@@ -2202,58 +2062,30 @@ fn footer_hints(
                 | KeyRowKind::CustomExcluded(_)
                 | KeyRowKind::Family { .. } => None,
             });
-        return one(if state.input_mode == InputMode::Navigating {
-            let mut hints = vec![hint("esc", "close")];
-            if let Some(enter) = enter {
-                hints.push(enter);
-            }
-            hints.push(hint("/", "type"));
-            hints.push(hint("j k", "move"));
-            hints
-        } else {
-            let mut hints = Vec::new();
-            if let Some(enter) = enter {
-                hints.push(enter);
-            }
-            hints.push(hint("esc", "for j/k"));
-            hints
-        });
+        let mut hints = Vec::new();
+        if let Some(enter) = enter {
+            hints.push(enter);
+        }
+        hints.push(hint("esc", "close"));
+        return one(hints);
     }
-    let closed_row = (state.mode() == Mode::Cards)
-        .then(|| {
-            entries
-                .get(state.selected)
-                .and_then(|entry| state.closed_entry_row(entry))
-        })
-        .flatten();
-    let is_rowless_group = state.mode() == Mode::Cards
-        && entries
-            .get(state.selected)
-            .is_some_and(|entry| entry.rowless_group.is_some());
-    let enter = match state.mode() {
-        Mode::Cards if closed_row.is_some() => match closed_row.and_then(|row| row.mute()) {
+    let closed_row = entries
+        .get(state.selected)
+        .and_then(|entry| state.closed_entry_row(entry));
+    let is_rowless_group = entries
+        .get(state.selected)
+        .is_some_and(|entry| entry.rowless_group.is_some());
+    let enter = if let Some(row) = closed_row {
+        match row.mute() {
             Some(mute) => ("", Cow::Borrowed(mute.footer_hint())),
             None => hint("⏎", "reopen"),
-        },
-        Mode::Cards if is_rowless_group => hint("⏎", "open"),
-        Mode::Cards => hint("⏎", "go to pane"),
-        Mode::Commands => hint("⏎", "run"),
-        Mode::New => hint("⏎", "launch"),
-        Mode::Keys => hint("⏎", "run"),
-    };
-    one(if state.input_mode == InputMode::Navigating {
-        let mut hints = vec![hint("esc", "close"), enter];
-        if state.mode() == Mode::Cards {
-            hints.push(hint("⇥", "actions"));
         }
-        hints.push(hint("/", "type"));
-        hints.push(hint("j k", "move"));
-        hints
-    } else if state.mode() == Mode::Cards {
-        vec![enter, hint("⇥", "actions"), hint("esc", "for j/k")]
+    } else if is_rowless_group {
+        hint("⏎", "open")
     } else {
-        vec![enter, hint("esc", "for j/k")]
-    })
+        hint("⏎", "go to pane")
+    };
+    one(vec![enter, hint("⇥", "actions"), hint("esc", "close")])
 }
 
 fn hints_display_width<K: AsRef<str>, V: AsRef<str>>(hints: &[(K, V)]) -> usize {

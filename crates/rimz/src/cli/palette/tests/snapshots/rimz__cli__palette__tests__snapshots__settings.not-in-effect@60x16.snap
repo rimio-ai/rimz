@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  in use: auto · theme.toml is ignored until style is fixed
- $ rimz config set theme.mode ‹mode›  ⏎ choose  esc for j/k
+ $ rimz config set theme.mode ‹mode›    ⏎ choose  esc close

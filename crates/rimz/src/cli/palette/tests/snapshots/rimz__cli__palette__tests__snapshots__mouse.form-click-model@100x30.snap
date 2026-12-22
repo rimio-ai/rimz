@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
    gemini-pro-orchestrator-argon           → antigravity  │
    deepseek-v4.1-flash                          opencode  │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch brainstormer                             ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k
+ $ rimz agents launch brainstormer                              ⏎ pick  ⇥ next  ⇧⇥ back  esc cancel

@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   remote setup …       Install rimz on a remote alias, …  │
   remote rm …          Delete a saved remote alias       ↓│
  ⚠ this room still has the old keys: ↻ reload applies these
- $ rimz pane focus @level-kernel                                    ⏎ run  ⇥ arguments  esc for j/k
+ $ rimz pane focus @level-kernel                                      ⏎ run  ⇥ arguments  esc close

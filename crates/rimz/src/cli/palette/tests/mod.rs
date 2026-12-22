@@ -288,14 +288,6 @@ fn typing_prefix_after_bare_commands_prompt_switches_tab_fresh() {
     assert_eq!(new_switch.query, "+");
     assert_eq!(new_switch.cursor, 1);
 
-    let mut nav_switch = PaletteState::new(Mode::Commands, None, "room");
-    nav_switch.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(nav_switch.input_mode, InputMode::Navigating);
-    nav_switch.handle_key(KeyCode::Char('?'), KeyModifiers::NONE, 10);
-    assert_eq!(nav_switch.mode(), Mode::Keys);
-    assert_eq!(nav_switch.query, "?");
-    assert_eq!(nav_switch.input_mode, InputMode::Typing);
-
     let mut with_space = PaletteState::new(Mode::Commands, None, "room");
     type_text(&mut with_space, " ?");
     assert_eq!(with_space.mode(), Mode::Commands);
@@ -2057,7 +2049,7 @@ fn commands_match_displayed_text_without_rimz_room_pin_or_target() {
 }
 
 #[test]
-fn key_state_machine_filters_in_typing_and_navigates_with_jk_slash_ctrl_u_and_paging() {
+fn key_state_machine_filters_moves_with_ctrl_jk_np_arrows_paging_and_closes_on_esc() {
     let mut state = PaletteState::new(Mode::Cards, None, "room");
     let mut many = cards();
     for idx in 3..=10 {
@@ -2068,7 +2060,6 @@ fn key_state_machine_filters_in_typing_and_navigates_with_jk_slash_ctrl_u_and_pa
     }
     state.refresh(many, true);
 
-    // Typing always filters: plain j/k insert text, never move selection.
     assert_eq!(
         state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 4),
         KeyOutcome::Continue
@@ -2076,27 +2067,21 @@ fn key_state_machine_filters_in_typing_and_navigates_with_jk_slash_ctrl_u_and_pa
     assert_eq!(state.query, "j");
     assert_eq!(state.selected, 0);
 
-    // Ctrl-u clears the query and keeps Typing mode.
     assert_eq!(
         state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 4),
         KeyOutcome::Continue
     );
     assert_eq!(state.query, "");
-    assert_eq!(state.input_mode, InputMode::Typing);
 
-    // Arrows, Ctrl-n/p, Ctrl-j/k, PgDn/PgUp move selection while typing; Tab and Shift-Tab do
-    // nothing.
     state.handle_key(KeyCode::Down, KeyModifiers::NONE, 4);
     assert_eq!(state.selected, 1);
     state.handle_key(KeyCode::Char('n'), KeyModifiers::CONTROL, 4);
     assert_eq!(state.selected, 2);
     state.handle_key(KeyCode::Char('j'), KeyModifiers::CONTROL, 4);
     assert_eq!(state.selected, 3);
-    assert_eq!(state.input_mode, InputMode::Typing);
     assert_eq!(state.query, "");
     state.handle_key(KeyCode::Char('k'), KeyModifiers::CONTROL, 4);
     assert_eq!(state.selected, 2);
-    assert_eq!(state.input_mode, InputMode::Typing);
     assert_eq!(state.query, "");
     state.handle_key(KeyCode::Char('p'), KeyModifiers::CONTROL, 4);
     assert_eq!(state.selected, 1);
@@ -2125,53 +2110,20 @@ fn key_state_machine_filters_in_typing_and_navigates_with_jk_slash_ctrl_u_and_pa
     assert_eq!(state.selected, 0);
     assert_eq!(state.query, "");
 
-    // Esc enters Navigating; plain j/k and Ctrl-j/k move, `/` returns to Typing without inserting,
-    // other printables return to Typing and insert, Backspace returns to Typing and erases.
-    assert_eq!(
-        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 4),
-        KeyOutcome::Continue
-    );
-    assert_eq!(state.input_mode, InputMode::Navigating);
-    state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 4);
-    assert_eq!(state.selected, 1);
-    assert_eq!(
-        state.handle_key(KeyCode::Char('j'), KeyModifiers::CONTROL, 4),
-        KeyOutcome::Continue
-    );
-    assert_eq!(state.selected, 2);
-    assert_eq!(state.input_mode, InputMode::Navigating);
-    assert_eq!(
-        state.handle_key(KeyCode::Char('k'), KeyModifiers::CONTROL, 4),
-        KeyOutcome::Continue
-    );
-    assert_eq!(state.selected, 1);
-    assert_eq!(state.input_mode, InputMode::Navigating);
-    state.handle_key(KeyCode::Char('k'), KeyModifiers::NONE, 4);
-    assert_eq!(state.selected, 0);
     state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 4);
-    assert_eq!(state.input_mode, InputMode::Typing);
-    assert_eq!(state.query, "");
-
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 4);
-    assert_eq!(state.input_mode, InputMode::Navigating);
-    state.handle_key(KeyCode::Char('r'), KeyModifiers::NONE, 4);
-    assert_eq!(state.input_mode, InputMode::Typing);
-    assert_eq!(state.query, "r");
-
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 4);
+    assert_eq!(state.query, "/");
     state.handle_key(KeyCode::Backspace, KeyModifiers::NONE, 4);
-    assert_eq!(state.input_mode, InputMode::Typing);
     assert_eq!(state.query, "");
 
-    // Ctrl-u in Navigating clears and returns to Typing, preserving mode prefix in Commands.
     state.set_query(">st".to_owned());
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 4);
-    assert_eq!(state.input_mode, InputMode::Navigating);
     state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 4);
-    assert_eq!(state.input_mode, InputMode::Typing);
     assert_eq!(state.query, ">");
 
-    // Ctrl-c always closes immediately.
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 4),
+        KeyOutcome::Close
+    );
+
     assert_eq!(
         state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL, 4),
         KeyOutcome::Close
@@ -2179,21 +2131,14 @@ fn key_state_machine_filters_in_typing_and_navigates_with_jk_slash_ctrl_u_and_pa
 }
 
 #[test]
-fn esc_ladder_steps_through_navigation_and_direct_close_states() {
-    // Top-level list: Esc -> Navigating -> Close.
+fn esc_closes_every_list_in_one_press() {
     let mut cards_state = PaletteState::new(Mode::Cards, None, "room");
     cards_state.refresh(cards(), true);
-    assert_eq!(
-        cards_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
-        KeyOutcome::Continue
-    );
-    assert_eq!(cards_state.input_mode, InputMode::Navigating);
     assert_eq!(
         cards_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
         KeyOutcome::Close
     );
 
-    // Empty/error/loading states: first Esc closes directly (matches footer `esc close`).
     let mut unpub = PaletteState::new(Mode::Cards, None, "room");
     unpub.refresh(Vec::new(), false);
     assert_eq!(
@@ -2207,11 +2152,6 @@ fn esc_ladder_steps_through_navigation_and_direct_close_states() {
     );
 
     let mut new_state = launch_state(setup(), None);
-    assert_eq!(
-        new_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
-        KeyOutcome::Continue
-    );
-    assert_eq!(new_state.input_mode, InputMode::Navigating);
     assert_eq!(
         new_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
         KeyOutcome::Close
@@ -2305,11 +2245,7 @@ fn empty_and_error_states_live_in_list_area_and_notices_clear_on_change() {
     state.refresh(cards(), true);
     state.activate(|_| ChildOutcome::Failure("exit status: 1: gone".to_owned()));
     assert!(state.active_notice().is_some());
-    // Entering Navigating via Esc preserves the notice.
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert!(state.active_notice().is_some());
-    // Moving selection clears the notice.
-    state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     assert!(state.active_notice().is_none());
 
     let mut bad_cfg = PaletteState::new(Mode::New, None, "room").with_launch_state(
@@ -2712,56 +2648,51 @@ fn footer_row(state: &mut PaletteState, width: u16, height: u16) -> String {
 }
 
 #[test]
-fn navigating_footer_puts_esc_consequence_first_across_populated_and_empty_states() {
+fn list_footer_shows_esc_close_across_populated_empty_and_narrow_states() {
     let mut cards_state = PaletteState::new(Mode::Cards, None, "room");
     cards_state.refresh(cards(), true);
-    cards_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(cards_state.input_mode, InputMode::Navigating);
     assert!(
-        footer_row(&mut cards_state, 100, 30)
-            .ends_with("  esc close  ⏎ go to pane  ⇥ actions  / type  j k move "),
-        "populated Agents navigating must put esc close first: {:?}",
+        footer_row(&mut cards_state, 100, 30).ends_with("  ⏎ go to pane  ⇥ actions  esc close "),
+        "populated Agents must end with esc close: {:?}",
         footer_row(&mut cards_state, 100, 30)
     );
 
-    // Empty / no-match navigating on top-level puts esc close first.
     cards_state.set_query("zzzz-no-match".to_owned());
-    cards_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     assert!(
-        footer_row(&mut cards_state, 100, 30).ends_with("  esc close  ⌫ erase  / type "),
-        "empty Agents navigating must put esc close first: {:?}",
+        footer_row(&mut cards_state, 100, 30).ends_with("  ⌫ erase  esc close "),
+        "no-match Agents with query must show ⌫ erase and esc close: {:?}",
         footer_row(&mut cards_state, 100, 30)
     );
 
     let mut new_state = launch_state(setup(), None);
-    new_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     assert!(
-        footer_row(&mut new_state, 100, 30)
-            .ends_with("  esc close  ⏎ launch  ⇥ options  / type  j k move "),
-        "populated New navigating must put esc close first: {:?}",
+        footer_row(&mut new_state, 100, 30).ends_with("  esc close "),
+        "populated New must end with esc close: {:?}",
         footer_row(&mut new_state, 100, 30)
     );
     new_state.set_query("+zzzz".to_owned());
-    new_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     assert!(
-        footer_row(&mut new_state, 100, 30).ends_with("  esc close  ⌫ erase  / type "),
-        "empty New navigating must put esc close first: {:?}",
+        footer_row(&mut new_state, 100, 30).ends_with("  ⌫ erase  esc close "),
+        "no-match New with query must show ⌫ erase and esc close: {:?}",
         footer_row(&mut new_state, 100, 30)
     );
 
-    // Narrow Commands navigating drops hints from the right while keeping `esc close` first.
     let mut cmd_state = PaletteState::new(Mode::Commands, Some(pane(1)), "room");
     cmd_state.refresh(cards(), true);
-    cmd_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    let wide_cmd = footer_row(&mut cmd_state, 100, 30);
+    assert!(
+        wide_cmd.ends_with("  ⏎ run  ⇥ arguments  esc close "),
+        "100-col Commands keeps enter, arguments, and esc close: {wide_cmd:?}"
+    );
     let mid_cmd = footer_row(&mut cmd_state, 60, 16);
     assert!(
-        mid_cmd.ends_with("  esc close  ⏎ run "),
-        "60-col Commands navigating drops rightmost hints first while keeping esc close and enter: {mid_cmd:?}"
+        mid_cmd.ends_with("  ⏎ run  ⇥ arguments "),
+        "60-col Commands sheds rightmost esc close before arguments: {mid_cmd:?}"
     );
-    let narrow_cmd = footer_row(&mut cmd_state, 48, 16);
+    let narrow_cmd = footer_row(&mut cmd_state, 40, 16);
     assert!(
-        narrow_cmd.ends_with("  esc close "),
-        "48-col Commands navigating keeps `esc close`: {narrow_cmd:?}"
+        narrow_cmd.trim_end().ends_with("  ⏎ run"),
+        "40-col Commands drops rightmost hint while protecting enter: {narrow_cmd:?}"
     );
 }
 
@@ -3341,44 +3272,6 @@ fn commands_read_error_resets_lost_for_selection_and_yields_to_action_notice() {
 }
 
 #[test]
-fn navigating_returns_to_typing_when_room_update_enters_direct_close() {
-    let mut err_state = PaletteState::new(Mode::Cards, Some(pane(1)), "room");
-    err_state.refresh(cards(), true);
-    err_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(err_state.input_mode, InputMode::Navigating);
-
-    err_state.set_read_error("reading the room: permission denied".to_owned());
-    assert!(err_state.is_direct_esc_close());
-    assert_eq!(
-        err_state.input_mode,
-        InputMode::Typing,
-        "read error turning Agents into direct-close must exit Navigating"
-    );
-    let buf = fixtures::render_state_buffer(&mut err_state, 100, 30, true);
-    let input_row: String = (0..100).map(|x| buf[(x, 1)].symbol()).collect();
-    assert!(
-        !input_row.contains("j/k"),
-        "direct-close read error must not show j/k badge: {input_row:?}"
-    );
-    assert_eq!(
-        err_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
-        KeyOutcome::Close
-    );
-
-    let mut empty_state = PaletteState::new(Mode::Cards, Some(pane(1)), "room");
-    empty_state.refresh(cards(), true);
-    empty_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(empty_state.input_mode, InputMode::Navigating);
-    empty_state.refresh(Vec::new(), true);
-    assert!(empty_state.is_direct_esc_close());
-    assert_eq!(
-        empty_state.input_mode,
-        InputMode::Typing,
-        "emptying the room in Agents must exit Navigating"
-    );
-}
-
-#[test]
 fn put_styled_segments_attaches_combining_marks_to_previous_cell() {
     let mut buf = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 10, 2));
     let style = ratatui::style::Style::default();
@@ -3830,9 +3723,7 @@ fn unreadable_history_keeps_pins_only_and_load_notice_clears_on_move() {
             text: "launch history could not be read; recents are hidden".to_owned(),
         })
     );
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert!(state.active_notice().is_some());
-    state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     assert!(state.active_notice().is_none());
 }
 
@@ -4094,7 +3985,7 @@ fn new_draft_pending_and_errors_block_enter_with_muted_footer_and_hints() {
     assert_eq!(cmd, "$ rimz agents launch brainstormer --model");
     let footer100 = footer_row(&mut state, 100, 30);
     assert!(
-        footer100.contains("finish --model") && footer100.contains("esc for j/k"),
+        footer100.contains("finish --model") && footer100.contains("esc close"),
         "pending value footer: {footer100:?}"
     );
 
@@ -5702,7 +5593,7 @@ fatal: git worktree add failed
     );
     let failed_footer = footer_row(&mut state, 100, 30);
     assert!(
-        failed_footer.contains("esc for j/k")
+        failed_footer.contains("esc close")
             && !failed_footer.contains("⏎ retry")
             && !failed_footer.contains("⇥ options"),
         "failed footer hints: {failed_footer:?}"
@@ -6344,7 +6235,6 @@ fn picker_preview_does_not_mutate_query_and_esc_or_empty_backspace_restores() {
     assert_eq!(state.query, "+brain");
 
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
-    assert_eq!(state.input_mode, InputMode::Typing);
     press_text(&mut state, "neon");
     assert_eq!(
         state.query, "+brain",
@@ -6363,21 +6253,12 @@ fn picker_preview_does_not_mutate_query_and_esc_or_empty_backspace_restores() {
         rendered.contains("› model") && rendered.contains("neon"),
         "details form must preview highlighted model with › marker:\n{rendered}"
     );
+    assert!(footer_row(&mut state, 100, 30).contains("esc cancel"));
 
     assert_eq!(
         state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
         KeyOutcome::Continue
     );
-    assert_eq!(state.input_mode, InputMode::Navigating);
-    assert_eq!(state.query, "+brain");
-    assert!(input_row(&mut state, 100, 30).contains("j/k"));
-    assert!(footer_row(&mut state, 60, 16).contains("esc cancel"));
-
-    assert_eq!(
-        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
-        KeyOutcome::Continue
-    );
-    assert_eq!(state.input_mode, InputMode::Typing);
     assert_eq!(state.query, "+brain");
     assert!(!input_row(&mut state, 100, 30).contains("› model:"));
     assert_eq!(
@@ -6385,18 +6266,10 @@ fn picker_preview_does_not_mutate_query_and_esc_or_empty_backspace_restores() {
         "$ rimz agents launch brainstormer"
     );
 
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(state.input_mode, InputMode::Navigating);
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
-    assert_eq!(state.input_mode, InputMode::Navigating);
-    state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
-    assert_eq!(state.query, "+brain", "j in picker nav only moves preview");
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(state.query, "+brain", "moving in picker only moves preview");
     state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
-    assert_eq!(
-        state.input_mode,
-        InputMode::Navigating,
-        "Enter restores the list Navigating mode the picker was opened from"
-    );
     assert!(
         state.query.contains("--model"),
         "Enter took the highlighted model: {}",
@@ -6406,7 +6279,6 @@ fn picker_preview_does_not_mutate_query_and_esc_or_empty_backspace_restores() {
     let saved_query = state.query.clone();
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     press_text(&mut state, "ca");
-    assert_eq!(state.input_mode, InputMode::Typing);
     state.handle_key(KeyCode::Backspace, KeyModifiers::NONE, 10);
     state.handle_key(KeyCode::Backspace, KeyModifiers::NONE, 10);
     assert!(
@@ -6421,14 +6293,12 @@ fn picker_preview_does_not_mutate_query_and_esc_or_empty_backspace_restores() {
     assert_eq!(state.query, saved_query);
 
     state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
-    assert_eq!(state.input_mode, InputMode::Typing);
     press_text(&mut state, "check the diff");
     assert_eq!(
         state.query, saved_query,
         "prompt typing previews before commit"
     );
     state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(state.input_mode, InputMode::Navigating);
     assert!(
         state.query.contains("--prompt 'check the diff'"),
         "Esc in Prompt must keep text: {}",
@@ -6726,7 +6596,6 @@ fn name_field_reuses_launcher_validator_and_open_picker_splits_only_with_an_open
     );
     assert!(input_row(&mut state, 100, 30).contains("› name:"));
     state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(state.input_mode, InputMode::Typing);
     assert_eq!(state.query, "+brain -n 'brainstorm neon'");
 
     let sidebar_opener = opened_from_sidebar(
@@ -7566,8 +7435,11 @@ fn repeat_pin_drops_on_query_edit_and_row_move_returning_to_normal_resolution() 
 
     let mut edited = make_late_tree_repeat();
     edited.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
-    edited.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    edited.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        edited.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(edited.field.is_none());
     assert_eq!(
         edited.selected_action().map(|a| a.args),
         Some(vec![
@@ -7593,7 +7465,6 @@ fn repeat_pin_drops_on_query_edit_and_row_move_returning_to_normal_resolution() 
         "confirming a picker choice that leaves the query unchanged must keep repeat pin"
     );
 
-    assert_eq!(edited.input_mode, InputMode::Typing);
     press_text(&mut edited, " --bg");
     assert_eq!(
         edited.selected_action().map(|a| a.args),
@@ -7887,8 +7758,11 @@ fn switched_model_keeps_effort_default_baseline_under_explicit_effort() {
         resolving_buf.contains("high      default"),
         "effort picker must keep default tag while explicit --effort preview resolves:\n{resolving_buf}"
     );
-    cached.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    cached.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        cached.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(cached.field.is_none());
 
     let req_low = cached
         .preview_request_needed()
@@ -8780,7 +8654,6 @@ fn untouched_text_field_preserves_query_in_pending_error_and_ready_states() {
     );
     pending.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     assert_eq!(pending.query, pending_query);
-    assert_eq!(pending.input_mode, InputMode::Typing);
 
     pending.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
     pending.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -8790,7 +8663,6 @@ fn untouched_text_field_preserves_query_in_pending_error_and_ready_states() {
     assert_eq!(pending.query, pending_query);
     pending.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     assert_eq!(pending.query, pending_query);
-    assert_eq!(pending.input_mode, InputMode::Typing);
 
     pending.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
     press_text(&mut pending, "!");
@@ -8809,7 +8681,6 @@ fn untouched_text_field_preserves_query_in_pending_error_and_ready_states() {
     err_state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
     err_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     assert_eq!(err_state.query, error_query);
-    assert_eq!(err_state.input_mode, InputMode::Typing);
     err_state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
     err_state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
     err_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -11196,8 +11067,11 @@ fn picker_open_parses_each_distinct_query_once() {
         "distinct base and preview queries must each parse once"
     );
 
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.field.is_none());
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     recorded.lock().unwrap().clear();
@@ -11217,8 +11091,11 @@ fn picker_open_parses_each_distinct_query_once() {
         "zero-match effort picker filter must reuse the base parse"
     );
 
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.field.is_none());
     state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
     let entries = state.entries();
     recorded.lock().unwrap().clear();
@@ -17303,8 +17180,10 @@ fn prompt_editor_multiline_keys_empty_hints_and_footer_cut() {
         "empty prompt editor must render the three muted lines:\n{empty_frame}"
     );
     assert!(
-        lines[29].contains("^j newline") && lines[29].contains("^g editor"),
-        "prompt editor footer must advertise ^j newline and ^g editor: {:?}",
+        lines[29].contains("^j newline")
+            && lines[29].contains("esc done")
+            && lines[29].contains("^g editor"),
+        "prompt editor footer must advertise ^j newline, esc done, and ^g editor: {:?}",
         lines[29]
     );
 
@@ -17379,7 +17258,6 @@ fn prompt_editor_multiline_keys_empty_hints_and_footer_cut() {
         state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
         KeyOutcome::Continue
     );
-    assert_eq!(state.input_mode, InputMode::Typing);
     let action = state
         .selected_action()
         .expect("launchable action after Esc");
@@ -22679,8 +22557,11 @@ fn team_tab_cycles_only_where_open_prompt_and_pickers_round_trip_through_set_tea
     press_text(&mut state, "bad name!");
     let bad_notice = state.active_notice().expect("invalid worktree notice");
     assert_eq!(bad_notice.tone, NoticeTone::Alarm);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.field.is_none());
 
     state.set_query("+forge --channel alpha".to_owned());
     state.selected = 1;
@@ -23994,8 +23875,10 @@ fn seeded_room_checkout_survives_prompt_and_non_where_field_edits() {
         "filtering Model picker must keep seeded room checkout: {:?}",
         during_model.args
     );
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
     assert!(state.field.is_none());
 
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -24010,8 +23893,11 @@ fn seeded_room_checkout_survives_prompt_and_non_where_field_edits() {
         "highlighting opener worktree in Where picker must preview wt-a: {:?}",
         during_where.args
     );
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.field.is_none());
     let after_esc = state.selected_action().expect("action after Esc");
     assert!(
         !after_esc.args.iter().any(|arg| arg == "wt-a"),
@@ -24351,8 +24237,6 @@ fn actions_room_update_closes_takeover_with_notice_when_card_disappears() {
 
     let mut state = PaletteState::new(Mode::Cards, None, "room");
     state.refresh(vec![coder.clone(), reviewer.clone()], true);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(state.input_mode, InputMode::Navigating);
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     assert!(state.card_actions().is_some());
 
@@ -24367,7 +24251,6 @@ fn actions_room_update_closes_takeover_with_notice_when_card_disappears() {
         state.card_actions().is_none(),
         "vanished card on a published room update must close ACTIONS"
     );
-    assert_eq!(state.input_mode, InputMode::Navigating);
     assert_eq!(state.pending_team_seat_load(), None);
     let notice = state
         .active_notice()
@@ -24377,12 +24260,10 @@ fn actions_room_update_closes_takeover_with_notice_when_card_disappears() {
 
     let mut solo = PaletteState::new(Mode::Cards, None, "room");
     solo.refresh(vec![coder], true);
-    solo.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     solo.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     assert!(solo.card_actions().is_some());
     assert!(solo.refresh(Vec::new(), true));
     assert!(solo.card_actions().is_none());
-    assert_eq!(solo.input_mode, InputMode::Typing);
     assert_eq!(
         solo.active_notice().map(|n| n.text),
         Some("@coder left the room".to_owned())
@@ -25563,8 +25444,11 @@ fn team_where_picker_and_form_label_live_lanes_by_enter_behaviour() {
         .filter_map(|&idx| branch_note.chars().nth(idx))
         .collect();
     assert_eq!(matched_chars, "custom-branch");
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.field.is_none());
 
     state.set_query("+forge 'fix auth'".to_owned());
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -25580,8 +25464,11 @@ fn team_where_picker_and_form_label_live_lanes_by_enter_behaviour() {
         where_note(&state, "leader-gone").0,
         "2 of 3 live · coder is closed"
     );
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.field.is_none());
 
     state.set_query("+forge --bg 'fix auth'".to_owned());
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -25593,8 +25480,11 @@ fn team_where_picker_and_form_label_live_lanes_by_enter_behaviour() {
         where_note(&state, "leader-gone").0,
         "2 of 3 live · coder is closed"
     );
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.field.is_none());
 
     state.set_query("+forge '   '".to_owned());
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -25603,15 +25493,21 @@ fn team_where_picker_and_form_label_live_lanes_by_enter_behaviour() {
         where_note(&state, "palette-launch").0,
         "2 of 3 live · focuses it"
     );
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.field.is_none());
 
     state.set_query("+forge --bg".to_owned());
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     assert_eq!(where_note(&state, "palette-seams").0, "live");
     assert_eq!(where_note(&state, "palette-launch").0, "2 of 3 live");
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.field.is_none());
 
     state.set_query("+forge -w palette-launch".to_owned());
     let partial_l =
@@ -25688,8 +25584,11 @@ fn room_checkout_team_seat_does_not_make_worktree_flag_read_as_live_lane() {
         !picker_lanes.contains(&"room-chan") && !picker_lanes.contains(&"root"),
         "room-checkout team seats must not appear as live worktree lanes: {picker_lanes:?}"
     );
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.field.is_none());
 
     state.set_query("+forge -w room-chan".to_owned());
     let entries = state.entries();
@@ -27212,10 +27111,6 @@ fn inbox_rowless_open_pr_group_shows_selectable_row_and_seeds_new() {
         now,
     );
 
-    assert!(
-        !state.is_direct_esc_close(),
-        "rowless open-PR group must prevent empty-roster direct-Esc close"
-    );
     assert!(
         state.list_message().is_none(),
         "rowless open-PR group must not show `no cards yet`"
@@ -29547,7 +29442,9 @@ fn closed_loading_failed_empty_roster_and_no_match_loading_states() {
 
     let mut empty_live = PaletteState::new(Mode::Cards, None, "rimz-7552");
     empty_live.refresh_room_at(RoomRoster::default(), true, now);
-    assert!(empty_live.is_direct_esc_close());
+    assert!(empty_live.entries().is_empty());
+    assert!(footer_row(&mut empty_live, 100, 30).ends_with("  esc close "));
+    assert!(!footer_row(&mut empty_live, 100, 30).contains("⌫ erase"));
 
     let closed_only = vec![
         ClosedRowBuilder::new(
@@ -29561,10 +29458,7 @@ fn closed_loading_failed_empty_roster_and_no_match_loading_states() {
         .build(),
     ];
     assert!(empty_live.set_closed_state(ClosedState::Ready(closed_only)));
-    assert!(
-        !empty_live.is_direct_esc_close(),
-        "empty-roster direct Esc shortcut must not hide selectable CLOSED rows"
-    );
+    assert!(!empty_live.entries().is_empty());
     assert!(empty_live.list_message().is_none());
     let empty_live_frame = fixtures::buffer_text(&fixtures::render_state_buffer(
         &mut empty_live,
@@ -29622,7 +29516,10 @@ fn closed_read_error_hides_closed_rows_from_entries_enter_and_actions() {
     );
     assert!(state.selected_action().is_none());
     assert_eq!(state.footer_display().text, "nothing to run");
-    assert!(state.is_direct_esc_close());
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Close
+    );
 }
 
 #[test]
@@ -32258,24 +32155,16 @@ fn wip_launch_failure_drops_retry_hint_while_other_failures_keep_it() {
          error: worktree `stage-file` has work in progress; launch fresh with `rimz agents brainstormer -w stage-file --existing`\n"
             .to_owned(),
     ));
-    let typing_footer = footer_row(&mut wip, 100, 30);
+    let wip_footer = footer_row(&mut wip, 100, 30);
     assert!(
-        typing_footer.contains("esc for j/k")
-            && !typing_footer.contains("⏎ retry")
-            && !typing_footer.contains("⇥ options"),
-        "WIP refusal typing footer should show only esc for j/k: {typing_footer:?}"
+        wip_footer.contains("esc close")
+            && !wip_footer.contains("⏎ retry")
+            && !wip_footer.contains("⇥ options"),
+        "WIP refusal footer should show only esc close: {wip_footer:?}"
     );
-
-    wip.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(wip.input_mode, InputMode::Navigating);
-    let nav_footer = footer_row(&mut wip, 100, 30);
-    assert!(
-        nav_footer.contains("esc close")
-            && nav_footer.contains("/ type")
-            && nav_footer.contains("j k move")
-            && !nav_footer.contains("⏎ retry")
-            && !nav_footer.contains("⇥ options"),
-        "WIP refusal navigating footer should omit retry and options: {nav_footer:?}"
+    assert_eq!(
+        wip.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Close
     );
 
     let mut other = launch_state(setup(), Some("/project"));
@@ -32285,24 +32174,16 @@ fn wip_launch_failure_drops_retry_hint_while_other_failures_keep_it() {
         Some(1),
         "error: agent name `level-kernel` is already in use\n".to_owned(),
     ));
-    let other_typing_footer = footer_row(&mut other, 100, 30);
+    let other_footer = footer_row(&mut other, 100, 30);
     assert!(
-        other_typing_footer.contains("⏎ retry")
-            && other_typing_footer.contains("⇥ options")
-            && other_typing_footer.contains("esc for j/k"),
-        "non-WIP failure typing footer must keep retry and options: {other_typing_footer:?}"
+        other_footer.contains("⏎ retry")
+            && other_footer.contains("⇥ options")
+            && other_footer.contains("esc close"),
+        "non-WIP failure footer must keep retry, options, and esc close: {other_footer:?}"
     );
-
-    other.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(other.input_mode, InputMode::Navigating);
-    let other_nav_footer = footer_row(&mut other, 100, 30);
-    assert!(
-        other_nav_footer.contains("esc close")
-            && other_nav_footer.contains("⏎ retry")
-            && other_nav_footer.contains("⇥ options")
-            && other_nav_footer.contains("/ type")
-            && other_nav_footer.contains("j k move"),
-        "non-WIP failure navigating footer must keep retry and options: {other_nav_footer:?}"
+    assert_eq!(
+        other.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Close
     );
 }
 
@@ -32322,17 +32203,10 @@ fn preview_error_shows_plan_hint_and_team_seat_shortens_default_with_effort() {
         },
         resolved_at: Instant::now(),
     });
-    let typing_footer = footer_row(&mut err_state, 100, 30);
+    let err_footer = footer_row(&mut err_state, 100, 30);
     assert!(
-        typing_footer.contains("^o plan"),
-        "preview error typing footer must show ^o plan: {typing_footer:?}"
-    );
-    err_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(err_state.input_mode, InputMode::Navigating);
-    let nav_footer = footer_row(&mut err_state, 100, 30);
-    assert!(
-        nav_footer.contains("^o plan"),
-        "preview error navigating footer must show ^o plan: {nav_footer:?}"
+        err_footer.contains("^o plan") && err_footer.contains("esc close"),
+        "preview error footer must show ^o plan and esc close: {err_footer:?}"
     );
 
     let mut s = setup();
@@ -34598,13 +34472,10 @@ fn card_actions_reselect_kind_preserves_selected_kind_and_clamps_on_target_chang
     let mut solo_card = team_card.clone();
     solo_card.cohort = None;
 
-    let mut actions = CardActionsState::open(
-        ActionTarget::LiveCard {
-            label: solo_card.label.clone(),
-            card: Box::new(solo_card.clone()),
-        },
-        InputMode::Typing,
-    );
+    let mut actions = CardActionsState::open(ActionTarget::LiveCard {
+        label: solo_card.label.clone(),
+        card: Box::new(solo_card.clone()),
+    });
     let initial_show = (0..actions.row_count())
         .find(|&idx| {
             actions.selected = idx;
@@ -35511,8 +35382,10 @@ fn commands_forms_and_pickers_cover_domains_and_rewrite_query() {
             "window".to_owned()
         ))
     );
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
     assert!(state.command_field().is_none());
     assert_eq!(
         state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10),
@@ -35566,9 +35439,10 @@ fn commands_forms_and_pickers_cover_domains_and_rewrite_query() {
         picker_frame.contains("+ new name…"),
         "worktree new picker must offer + new name…:\n{picker_frame}"
     );
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(state.input_mode, InputMode::Navigating);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
     assert!(state.command_field().is_none());
 
     state.set_query(">loop logs".to_owned());
@@ -35785,8 +35659,11 @@ fn commands_argument_block_order_places_flags_after_inline_unset_options_and_bef
         state.command_field().map(|f| &f.field_id),
         Some(&CommandFormFieldId::Flags)
     );
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.command_field().is_none());
 
     state.set_query(">stats -n 25".to_owned());
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -35799,8 +35676,11 @@ fn commands_argument_block_order_places_flags_after_inline_unset_options_and_bef
         state.command_field().map(|f| &f.field_id),
         Some(&CommandFormFieldId::Arg("window".to_owned()))
     );
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.command_field().is_none());
 
     state.set_query(">stats --refresh".to_owned());
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -35808,8 +35688,11 @@ fn commands_argument_block_order_places_flags_after_inline_unset_options_and_bef
         state.command_field().map(|f| &f.field_id),
         Some(&CommandFormFieldId::Arg("window".to_owned()))
     );
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.command_field().is_none());
 
     state.set_query(">loop add".to_owned());
     let la_idx = state
@@ -38947,8 +38830,10 @@ fn quick_settings_order_custom_width_unchanged_refusal_reload_and_unreadable() {
         })
     );
 
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
     assert!(state.resolve_setting_picker().is_none());
     assert_eq!(state.preview_theme_scheme(), None);
 
@@ -38984,8 +38869,11 @@ fn quick_settings_order_custom_width_unchanged_refusal_reload_and_unreadable() {
     );
     assert_eq!(display_value, "27%");
 
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.resolve_setting_picker().is_none());
     state.open_setting_picker_for_test("theme.display.width_percent");
     for ch in "51".chars() {
         state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
@@ -38998,8 +38886,11 @@ fn quick_settings_order_custom_width_unchanged_refusal_reload_and_unreadable() {
             .is_empty(),
         "out-of-range width 51 must not offer a custom row"
     );
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.resolve_setting_picker().is_none());
 
     state.set_query(">keym".to_owned());
     state.open_setting_picker_for_test("keys.keymap");
@@ -40196,46 +40087,6 @@ fn finished_reload_keeps_its_failure_notice_and_row_and_skips_the_saved_keys_rer
 }
 
 #[test]
-fn setting_picker_printable_after_esc_returns_to_typing_and_filters() {
-    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
-
-    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
-    state.with_settings(
-        QUICK_SETTINGS
-            .iter()
-            .map(|s| (s, CurrentValue::Unset))
-            .collect(),
-    );
-    state.open_setting_picker_for_test("theme.scheme");
-    assert_eq!(state.input_mode, InputMode::Typing);
-
-    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-    assert_eq!(state.input_mode, InputMode::Navigating);
-
-    state.handle_key(KeyCode::Char('t'), KeyModifiers::NONE, 10);
-    assert_eq!(
-        state.input_mode,
-        InputMode::Typing,
-        "printable after Esc in setting picker must return to Typing"
-    );
-    assert_eq!(
-        state.setting_picker().expect("setting picker state").filter,
-        "t"
-    );
-    let view = state
-        .resolve_setting_picker()
-        .expect("setting picker still open");
-    assert!(
-        !view.rows.is_empty()
-            && view
-                .rows
-                .iter()
-                .all(|row| row.value.display.to_ascii_lowercase().contains('t')),
-        "setting picker must filter by the typed printable character"
-    );
-}
-
-#[test]
 fn keys_sidebar_slot_family_also_lists_reachable_room_chords() {
     use rimz::config::MachineConfig;
     use rimz::config::keys::sidebar::SidebarKeymap;
@@ -41370,106 +41221,6 @@ fn round6_p6_output_and_plan_lead_with_esc_back_and_protect_enter_at_60x16() {
 }
 
 #[test]
-fn round6_p7_esc_restores_opening_input_mode_across_subsurfaces() {
-    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
-
-    for start_mode in [InputMode::Typing, InputMode::Navigating] {
-        let mut state = picker_test_state(None, FoldedHistory::default());
-        type_text(&mut state, "brain");
-        state.input_mode = start_mode;
-
-        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
-        assert!(state.field.is_some());
-        if state.input_mode == InputMode::Typing {
-            state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-        }
-        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-        assert!(state.field.is_none());
-        assert_eq!(
-            state.input_mode, start_mode,
-            "New picker Esc must restore {start_mode:?}"
-        );
-
-        state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
-        assert!(state.prompt_editor().is_some());
-        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-        assert!(state.prompt_editor().is_none());
-        assert_eq!(
-            state.input_mode, start_mode,
-            "PromptEditor Esc must restore {start_mode:?}"
-        );
-
-        state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
-        state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
-        assert_eq!(
-            state.field.as_ref().map(|f| f.kind),
-            Some(super::picker::FormField::Name)
-        );
-        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-        assert!(state.field.is_none());
-        assert_eq!(
-            state.input_mode, start_mode,
-            "Name text field Esc must restore {start_mode:?}"
-        );
-
-        let mut cmd_state = PaletteState::new(Mode::Commands, None, "rimz-7552");
-        cmd_state.with_command_keymap(fixture_rimz_keymap(""));
-        cmd_state.with_command_history(Vec::new());
-        cmd_state.with_settings(
-            QUICK_SETTINGS
-                .iter()
-                .map(|s| (s, CurrentValue::Unset))
-                .collect(),
-        );
-        cmd_state.set_query(">stats".to_owned());
-        cmd_state.input_mode = start_mode;
-        cmd_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
-        assert!(cmd_state.command_field().is_some());
-        if cmd_state.input_mode == InputMode::Typing {
-            cmd_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-        }
-        cmd_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-        assert!(cmd_state.command_field().is_none());
-        assert_eq!(
-            cmd_state.input_mode, start_mode,
-            "Command picker Esc must restore {start_mode:?}"
-        );
-
-        cmd_state.set_query(">Theme".to_owned());
-        cmd_state.input_mode = start_mode;
-        cmd_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
-        assert!(cmd_state.setting_picker().is_some());
-        if cmd_state.input_mode == InputMode::Typing {
-            cmd_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-        }
-        cmd_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-        assert!(cmd_state.setting_picker().is_none());
-        assert_eq!(
-            cmd_state.input_mode, start_mode,
-            "Setting picker Esc must restore {start_mode:?}"
-        );
-
-        let mut cmd_text = PaletteState::new(Mode::Commands, None, "rimz-7552");
-        cmd_text.with_command_keymap(fixture_rimz_keymap(""));
-        cmd_text.with_command_history(Vec::new());
-        cmd_text.set_query(">notes add".to_owned());
-        cmd_text.input_mode = start_mode;
-        cmd_text.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
-        assert!(
-            cmd_text
-                .command_field()
-                .is_some_and(super::command_form::CommandFieldState::is_text_editor)
-        );
-        cmd_text.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-        assert!(cmd_text.command_field().is_none());
-        assert_eq!(
-            cmd_text.input_mode, start_mode,
-            "Command text field Esc must restore {start_mode:?}"
-        );
-    }
-}
-
-#[test]
 fn round6_p14_inbox_at_80x24_stays_split_with_ten_cell_descriptions() {
     let mut state = build_fixture_state("agents.inbox");
     let text = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 80, 24, false));
@@ -41720,8 +41471,8 @@ fn review_m5_p4_p6_strip_argv_words_and_failed_completer_hint() {
     );
     let footer = failed_60.lines().last().unwrap_or("");
     assert!(
-        footer.contains("⏎ done  ⇥ next") && !footer.contains("esc done"),
-        "failed completer footer must not duplicate done:\n{footer}"
+        footer.contains("⏎ done  ⇥ next  esc done"),
+        "failed completer text-field footer must advertise esc done:\n{footer}"
     );
 }
 
@@ -45959,8 +45710,11 @@ fn watched_file_reload_does_not_disturb_open_setting_picker_output_view_or_actio
                 .map(|p| (p.setting.key, p.filter.clone(), p.selected.clone())),
             picker_before
         );
-        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+        assert_eq!(
+            state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+            KeyOutcome::Continue
+        );
+        assert!(state.setting_picker().is_none());
 
         state.open_output_view_from_commands(vec!["doctor".to_owned()], false, false);
         let output = state.output_view_mut().expect("output view");
@@ -46403,10 +46157,6 @@ fn kept_draft_launch_lifecycle_and_exit_classes() {
         let mut k = DraftKeeper::new(p.clone(), None);
         match exit_kind {
             "esc" => {
-                assert_eq!(
-                    st.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
-                    KeyOutcome::Continue
-                );
                 assert_eq!(
                     st.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
                     KeyOutcome::Close
@@ -47042,5 +46792,407 @@ fn kept_draft_disk_io_permissions_corrupt_debounce_and_flush() {
         read_palette_draft(&shared_path),
         Some(old_offer),
         "writing an old offer back when the file is missing must still write it"
+    );
+}
+
+#[test]
+fn one_esc_closes_every_tab_list_with_and_without_query_and_sets_empty_footers() {
+    const CASE_ENV: &str = "RIMZ_PALETTE_ONE_ESC_LISTS_CASE";
+    let test_name = std::any::type_name_of_val(
+        &one_esc_closes_every_tab_list_with_and_without_query_and_sets_empty_footers,
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+    fixtures::assert_isolated_test_home();
+
+    for fixture_name in [
+        "agents.populated",
+        "agents.filtered",
+        "agents.no-match",
+        "agents.empty",
+        "agents.unpublished",
+        "agents.read-error",
+        "agents.scope-all",
+        "agents.closed-seat",
+        "new.filtered",
+        "new.no-match",
+        "new.loading",
+        "new.loading-slow",
+        "new.no-room",
+        "new.config-error",
+        "new.launch-failed",
+        "enter_new_warning",
+        "preview_refused",
+        "commands.target",
+        "commands.filtered",
+        "commands.no-match",
+        "commands.argv-pending",
+        "commands.argv-error",
+        "keys.list",
+        "keys.search",
+        "keys.no-match",
+    ] {
+        let mut state = build_fixture_state(fixture_name);
+        let footer = footer_row(&mut state, 100, 30);
+        assert!(
+            footer.contains("esc close"),
+            "{fixture_name} must advertise `esc close`: {footer:?}"
+        );
+        assert_eq!(
+            state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+            KeyOutcome::Close,
+            "{fixture_name} must close on one Esc"
+        );
+    }
+
+    for empty_no_query in [
+        "agents.empty",
+        "agents.unpublished",
+        "agents.read-error",
+        "new.loading",
+        "new.no-room",
+        "new.config-error",
+    ] {
+        let mut state = build_fixture_state(empty_no_query);
+        let footer = footer_row(&mut state, 100, 30);
+        assert!(
+            !footer.contains("⌫ erase") && footer.ends_with("  esc close "),
+            "{empty_no_query} with nothing to erase must show `esc close` alone: {footer:?}"
+        );
+    }
+
+    for empty_with_query in [
+        "agents.no-match",
+        "new.no-match",
+        "new.loading-slow",
+        "commands.no-match",
+        "keys.no-match",
+    ] {
+        let mut state = build_fixture_state(empty_with_query);
+        let footer = footer_row(&mut state, 100, 30);
+        assert!(
+            footer.ends_with("  ⌫ erase  esc close "),
+            "{empty_with_query} with query must show `⌫ erase  esc close`: {footer:?}"
+        );
+    }
+
+    let mut scoped_empty = PaletteState::new(Mode::Cards, None, "room");
+    scoped_empty.refresh(Vec::new(), true);
+    scoped_empty.set_query("#".to_owned());
+    let scoped_footer = footer_row(&mut scoped_empty, 100, 30);
+    assert!(
+        scoped_footer.ends_with("  ⌫ erase  esc close "),
+        "empty `#` scope must show `⌫ erase  esc close`: {scoped_footer:?}"
+    );
+    assert_eq!(
+        scoped_empty.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Close
+    );
+
+    let mut cmd_loading = PaletteState::new(Mode::Commands, None, "room");
+    cmd_loading.defer_catalog_load();
+    let t0 = Instant::now();
+    cmd_loading.begin_catalog_load(t0);
+    cmd_loading.tick_catalog_loading(t0 + Duration::from_millis(200));
+    cmd_loading.set_query(">zzz".to_owned());
+    let cmd_loading_typed = footer_row(&mut cmd_loading, 100, 30);
+    assert!(
+        cmd_loading_typed.ends_with("  ⌫ erase  esc close "),
+        "typed loading Commands list must show `⌫ erase  esc close`: {cmd_loading_typed:?}"
+    );
+    assert_eq!(
+        cmd_loading.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Close
+    );
+}
+
+#[test]
+fn one_esc_leaves_every_picker_and_field_and_restores_theme_preview() {
+    const CASE_ENV: &str = "RIMZ_PALETTE_ONE_ESC_PICKERS_CASE";
+    let test_name = std::any::type_name_of_val(
+        &one_esc_leaves_every_picker_and_field_and_restores_theme_preview,
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+    fixtures::assert_isolated_test_home();
+
+    for new_picker_fixture in [
+        "new.picker-mode",
+        "new.open-picker-pane",
+        "new.where-name-invalid",
+        "team_where_picker",
+    ] {
+        let mut state = build_fixture_state(new_picker_fixture);
+        let before_query = state.query.clone();
+        let footer = footer_row(&mut state, 100, 30);
+        assert!(
+            footer.contains("esc cancel"),
+            "{new_picker_fixture} footer must say `esc cancel`: {footer:?}"
+        );
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+        assert_eq!(
+            state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+            KeyOutcome::Continue
+        );
+        assert!(
+            state.field.is_none(),
+            "{new_picker_fixture} must close on one Esc"
+        );
+        assert_eq!(
+            state.query, before_query,
+            "{new_picker_fixture} must not apply highlighted choice on Esc"
+        );
+    }
+
+    let mut name_valid = build_fixture_state("new.agent-name");
+    assert!(footer_row(&mut name_valid, 100, 30).contains("esc done"));
+    assert_eq!(
+        name_valid.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(name_valid.field.is_none());
+
+    let mut editor = build_fixture_state("editor_empty");
+    let editor_footer = footer_row(&mut editor, 120, 30);
+    assert!(
+        editor_footer.ends_with("  ⏎ launch  ^j newline  esc done  ^g editor  ^r history "),
+        "prompt editor footer must place `esc done` after `^j newline`: {editor_footer:?}"
+    );
+    assert_eq!(
+        editor.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(editor.prompt_editor().is_none());
+
+    for cmd_picker_fixture in [
+        "commands.picker-enum",
+        "commands.picker-flags",
+        "commands.picker-worktree",
+        "commands.picker-loading",
+        "commands.picker-more",
+    ] {
+        let mut state = build_fixture_state(cmd_picker_fixture);
+        let footer = footer_row(&mut state, 100, 30);
+        assert!(
+            footer.contains("esc cancel"),
+            "{cmd_picker_fixture} footer must say `esc cancel`: {footer:?}"
+        );
+        assert_eq!(
+            state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+            KeyOutcome::Continue
+        );
+        assert!(
+            state.command_field().is_none(),
+            "{cmd_picker_fixture} must close on one Esc"
+        );
+    }
+
+    let mut flags_keep = build_fixture_state("commands.picker-flags");
+    let before_toggle = flags_keep.query.clone();
+    flags_keep.handle_key(KeyCode::Char(' '), KeyModifiers::NONE, 10);
+    let after_toggle = flags_keep.query.clone();
+    assert_ne!(after_toggle, before_toggle);
+    assert_eq!(
+        flags_keep.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(flags_keep.command_field().is_none());
+    assert_eq!(
+        flags_keep.query, after_toggle,
+        "Esc in Commands flags picker must keep already-toggled switches"
+    );
+
+    let mut cmd_text = build_fixture_state("commands.picker-failed");
+    let cmd_text_footer = footer_row(&mut cmd_text, 100, 30);
+    assert!(
+        cmd_text_footer.ends_with("  ⏎ done  ⇥ next  esc done "),
+        "Commands text field footer must show `⏎ done  ⇥ next  esc done`: {cmd_text_footer:?}"
+    );
+    assert_eq!(
+        cmd_text.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(cmd_text.command_field().is_none());
+
+    let mut wt_new = build_fixture_state("commands.picker-worktree");
+    if let Some(field) = wt_new.command_field_mut() {
+        field.editing_new_worktree = true;
+        field.text = "fresh-tree".to_owned();
+        field.touched = true;
+    }
+    let wt_new_footer = footer_row(&mut wt_new, 100, 30);
+    assert!(
+        wt_new_footer.ends_with("  ⏎ done  ⇥ next  esc back "),
+        "Commands `+ new name…` footer must show `⏎ done  ⇥ next  esc back`: {wt_new_footer:?}"
+    );
+    assert_eq!(
+        wt_new.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(
+        wt_new
+            .command_field()
+            .is_some_and(|f| !f.editing_new_worktree && f.text.is_empty()),
+        "first Esc in `+ new name…` must drop text and return to worktree picker"
+    );
+    assert_eq!(
+        wt_new.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(
+        wt_new.command_field().is_none(),
+        "second Esc must leave the worktree picker back to the Commands list"
+    );
+
+    let mut theme_picker = build_fixture_state("settings.theme-picker");
+    let theme_footer = footer_row(&mut theme_picker, 100, 30);
+    assert!(
+        theme_footer.ends_with("  ⏎ set  esc cancel "),
+        "setting picker footer must show `⏎ set  esc cancel`: {theme_footer:?}"
+    );
+    theme_picker.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert!(
+        theme_picker.preview_theme_scheme().is_some(),
+        "highlighting another theme must activate live preview"
+    );
+    assert_eq!(
+        theme_picker.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(theme_picker.setting_picker().is_none());
+    assert!(
+        theme_picker.preview_theme_scheme().is_none(),
+        "one Esc in Theme picker must close it and restore saved theme"
+    );
+}
+
+#[test]
+fn plain_jk_types_in_lists_and_pickers_and_moves_in_non_text_takeovers() {
+    const CASE_ENV: &str = "RIMZ_PALETTE_PLAIN_JK_CASE";
+    let test_name = std::any::type_name_of_val(
+        &plain_jk_types_in_lists_and_pickers_and_moves_in_non_text_takeovers,
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+    fixtures::assert_isolated_test_home();
+
+    for (fixture_name, expected_prefix) in [
+        ("agents.populated", ""),
+        ("new.filtered", "+brain"),
+        ("commands.target", ">"),
+        ("keys.list", "?"),
+    ] {
+        let mut state = build_fixture_state(fixture_name);
+        for ch in ['j', 'k', 'g', 'G', '/'] {
+            state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+        }
+        assert_eq!(
+            state.query,
+            format!("{expected_prefix}jkgG/"),
+            "{fixture_name} must type j/k/g/G/slash as ordinary characters"
+        );
+    }
+
+    let mut new_picker = build_fixture_state("new.picker-mode");
+    for ch in ['j', 'k', 'g', 'G', '/'] {
+        new_picker.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    assert_eq!(new_picker.field.as_ref().unwrap().text, "jkgG/");
+
+    let mut cmd_picker = build_fixture_state("commands.picker-enum");
+    for ch in ['j', 'k', 'g', 'G', '/'] {
+        cmd_picker.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    assert_eq!(cmd_picker.command_field().unwrap().text, "jkgG/");
+
+    let mut setting_picker = build_fixture_state("settings.theme-picker");
+    for ch in ['j', 'k', 'g', 'G', '/'] {
+        setting_picker.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    assert_eq!(setting_picker.setting_picker().unwrap().filter, "catpjkgG/");
+
+    let mut flags_picker = build_fixture_state("commands.picker-flags");
+    let before_flags = flags_picker.query.clone();
+    flags_picker.handle_key(KeyCode::Char(' '), KeyModifiers::NONE, 10);
+    assert_ne!(
+        flags_picker.query, before_flags,
+        "Space must still toggle in the Commands flags picker"
+    );
+    flags_picker.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
+    assert_eq!(flags_picker.command_field().unwrap().text, "j");
+
+    let mut actions = build_fixture_state("actions.show");
+    let before_act = actions.card_actions().unwrap().selected;
+    actions.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
+    assert_eq!(actions.card_actions().unwrap().selected, before_act + 1);
+    actions.handle_key(KeyCode::Char('k'), KeyModifiers::NONE, 10);
+    assert_eq!(actions.card_actions().unwrap().selected, before_act);
+
+    let mut ask = build_fixture_state("ask_unmanaged");
+    assert_eq!(ask.launch_ask().unwrap().selected, AskChoice::Decline);
+    ask.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
+    assert_eq!(ask.launch_ask().unwrap().selected, AskChoice::Accept);
+    ask.handle_key(KeyCode::Char('k'), KeyModifiers::NONE, 10);
+    assert_eq!(ask.launch_ask().unwrap().selected, AskChoice::Decline);
+
+    let mut refused = build_fixture_state("refused_work_in_progress");
+    assert_eq!(refused.launch_refused().unwrap().selected_index(), 0);
+    refused.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
+    assert_eq!(refused.launch_refused().unwrap().selected_index(), 1);
+    refused.handle_key(KeyCode::Char('k'), KeyModifiers::NONE, 10);
+    assert_eq!(refused.launch_refused().unwrap().selected_index(), 0);
+
+    let mut plan = build_fixture_state("plan_view");
+    let _ = fixtures::render_state_buffer(&mut plan, 60, 16, true);
+    let before_plan = plan.plan_view().unwrap().scroll.offset;
+    plan.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
+    assert!(plan.plan_view().unwrap().scroll.offset > before_plan);
+    plan.handle_key(KeyCode::Char('k'), KeyModifiers::NONE, 10);
+    assert_eq!(plan.plan_view().unwrap().scroll.offset, before_plan);
+
+    let mut output = build_fixture_state("output.done");
+    let _ = fixtures::render_state_buffer(&mut output, 60, 16, true);
+    let before_out = output.output_view().unwrap().scroll.offset;
+    output.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
+    assert!(output.output_view().unwrap().scroll.offset > before_out);
+    output.handle_key(KeyCode::Char('k'), KeyModifiers::NONE, 10);
+    assert_eq!(output.output_view().unwrap().scroll.offset, before_out);
+
+    let mut outcome = build_fixture_state("actions_continue_fresh");
+    let first_seat = outcome.continue_outcome().unwrap().selected.clone();
+    outcome.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
+    assert_ne!(outcome.continue_outcome().unwrap().selected, first_seat);
+    outcome.handle_key(KeyCode::Char('k'), KeyModifiers::NONE, 10);
+    assert_eq!(outcome.continue_outcome().unwrap().selected, first_seat);
+}
+
+#[test]
+fn below_min_size_closes_on_one_esc_from_any_list() {
+    use ratatui::crossterm::event::{Event, KeyEvent};
+
+    let mut state = build_fixture_state("agents.filtered");
+    state.handle_event(PaletteEvent::Terminal(Event::Resize(20, 6)), 10, None);
+    assert_eq!(
+        state.handle_event(
+            PaletteEvent::Terminal(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))),
+            10,
+            None,
+        ),
+        Some(KeyOutcome::Close)
     );
 }

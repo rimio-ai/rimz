@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
    planner         claude · fable · high                  │
    prompter        antigravity · neon · high             ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch brainstormer              ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin  esc for j/k
+ $ rimz agents launch brainstormer                ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin  esc close

@@ -16,7 +16,7 @@ use super::launch::{
     resolve_provider_and_fast, root_checkout_name, same_path, split_new_query, strip_launch_prefix,
     switched_provider, team_open_label, worktree_flag_text,
 };
-use super::model::{Candidate, InputMode, Notice, NoticeTone, SelectedNewRow};
+use super::model::{Candidate, Notice, NoticeTone, SelectedNewRow};
 use super::new_draft::{
     CachedWorktreeClass, DefaultPlace, DraftSummary, LiveTeamLane, NO_PANE_TO_SPLIT, OwnedPlace,
     cached_worktree_class, collect_live_team_lanes, nearest_catalog_model, strip_long_flag_value,
@@ -112,7 +112,6 @@ pub(super) struct ActiveField {
     pub(super) text: String,
     pub(super) selected: Option<PickerChoice>,
     pub(super) scroll: usize,
-    pub(super) return_input_mode: InputMode,
     pub(super) touched: bool,
 }
 

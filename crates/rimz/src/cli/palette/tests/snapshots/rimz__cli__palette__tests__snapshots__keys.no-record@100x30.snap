@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   K        Previous worktree       sidebar walk prev --…  │
   x        Close card                      sidebar close ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- opens the New tab                                                              ⏎ open  esc for j/k
+ opens the New tab                                                                ⏎ open  esc close

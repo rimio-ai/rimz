@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  custom · normal mode · types into an agent
- press Alt+y in your pane                       esc for j/k
+ press Alt+y in your pane                         esc close

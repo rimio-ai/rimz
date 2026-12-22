@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   1…9      Card 1 to 9                    sidebar slot N  │
   J        Next worktree    sidebar walk next --worktree ↓│
  ⚠ Alt+ü (normal): not a chord · +1 more: rimz keys
- opens the New tab                                                              ⏎ open  esc for j/k
+ opens the New tab                                                                ⏎ open  esc close

@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
    Ardoise                                        ██████  │
    Argonaut                                       ██████ ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz config set theme.scheme '3024 Day'                                       ⏎ set  esc for j/k
+ $ rimz config set theme.scheme '3024 Day'                                        ⏎ set  esc cancel

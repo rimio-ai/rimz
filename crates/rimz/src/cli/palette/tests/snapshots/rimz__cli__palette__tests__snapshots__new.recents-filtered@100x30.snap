@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch neon                      ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin  esc for j/k
+ $ rimz agents launch neon                        ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin  esc close

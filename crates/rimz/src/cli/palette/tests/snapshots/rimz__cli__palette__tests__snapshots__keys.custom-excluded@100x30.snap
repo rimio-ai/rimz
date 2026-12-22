@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- press Alt+y in your pane                                                               esc for j/k
+ press Alt+y in your pane                                                                 esc close

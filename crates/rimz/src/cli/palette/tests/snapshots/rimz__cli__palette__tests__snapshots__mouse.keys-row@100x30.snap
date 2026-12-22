@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   remote ports         Show automatic port forwards for…  │
   remote add …         Save a named remote target        ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz pane focus @ux-palette-r4                                   ⏎ run  ⇥ arguments  esc for j/k
+ $ rimz pane focus @ux-palette-r4                                     ⏎ run  ⇥ arguments  esc close

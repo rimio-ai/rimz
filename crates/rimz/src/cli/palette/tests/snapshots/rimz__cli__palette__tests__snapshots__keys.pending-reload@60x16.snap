@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
   Alt+?    Needs-you filter         sidebar filter needs-…
   Alt+x    Close card                        sidebar close ↓
  ⚠ this room still has the old keys: ↻ reload applies these
- $ rimz reload                           ⏎ run  esc for j/k
+ $ rimz reload                             ⏎ run  esc close

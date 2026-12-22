@@ -9,7 +9,7 @@ use rimz::config::{ConfigEditor, RoomStyle, SchemeSwatch, scheme_swatches};
 
 use super::Mode;
 use super::commands::{CommandGroup, CommandRowData, CommandRowKind};
-use super::model::{Action, Effect, Entry, InputMode, command_line};
+use super::model::{Action, Effect, Entry, command_line};
 use super::score::{FieldKind, MatchClass, match_field};
 use crate::cli::catalog::RunKind;
 
@@ -273,7 +273,6 @@ pub(super) fn is_current_value(current: &CurrentValue, value: &QuickValue) -> bo
 pub(super) struct SettingPickerState {
     pub(super) setting: &'static QuickSetting,
     pub(super) return_mode: Mode,
-    pub(super) return_input_mode: InputMode,
     pub(super) filter: String,
     pub(super) selected: Option<QuickValue>,
     pub(super) scroll: usize,
@@ -284,7 +283,6 @@ impl SettingPickerState {
         setting: &'static QuickSetting,
         current: &CurrentValue,
         return_mode: Mode,
-        return_input_mode: InputMode,
     ) -> Self {
         let selected = setting
             .values()
@@ -293,7 +291,6 @@ impl SettingPickerState {
         Self {
             setting,
             return_mode,
-            return_input_mode,
             filter: String::new(),
             selected,
             scroll: 0,

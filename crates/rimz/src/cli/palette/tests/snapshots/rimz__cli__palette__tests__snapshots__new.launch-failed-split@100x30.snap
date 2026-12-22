@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
  ✗ launch failed: splitting the agent into a new pane: no space for a new pane
- $ rimz agents launch brainstormer -w probe --new-pane              ⏎ retry  ⇥ options  esc for j/k
+ $ rimz agents launch brainstormer -w probe --new-pane                ⏎ retry  ⇥ options  esc close

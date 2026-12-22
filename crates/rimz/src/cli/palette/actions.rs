@@ -14,7 +14,7 @@ use super::launch::{
     ContinuePlan, ContinueSeatStep, PendingLaunch, layout_seat_label, root_checkout_name, same_path,
 };
 use super::model::{
-    Action, Candidate, ClosedRow, Effect, FooterCommand, InputMode, RoomGroup, command_line,
+    Action, Candidate, ClosedRow, Effect, FooterCommand, RoomGroup, command_line,
     reopen_pending_launch,
 };
 use super::new_draft::LaunchingSummary;
@@ -1042,12 +1042,11 @@ pub(super) struct CardActionsState {
     pub(super) target: ActionTarget,
     pub(super) selected: usize,
     pub(super) scroll: usize,
-    pub(super) return_input_mode: InputMode,
     pub(super) team_load: TeamSeatLoadState,
 }
 
 impl CardActionsState {
-    pub(super) fn open(target: ActionTarget, return_input_mode: InputMode) -> Self {
+    pub(super) fn open(target: ActionTarget) -> Self {
         let team_load = match target.cohort() {
             Some(cohort) => TeamSeatLoadState::Loading { team: cohort.team },
             None => TeamSeatLoadState::NotNeeded,
@@ -1056,7 +1055,6 @@ impl CardActionsState {
             target,
             selected: 0,
             scroll: 0,
-            return_input_mode,
             team_load,
         }
     }

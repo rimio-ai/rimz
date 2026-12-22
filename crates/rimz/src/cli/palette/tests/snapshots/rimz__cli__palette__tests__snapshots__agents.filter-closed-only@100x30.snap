@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents resume @8c4f1a2d-7e90-4b3c-9a1f-5d2e8c7b6a4f --bg   ⏎ reopen  ⇥ actions  esc for j/k
+ $ rimz agents resume @8c4f1a2d-7e90-4b3c-9a1f-5d2e8c7b6a4f --bg     ⏎ reopen  ⇥ actions  esc close

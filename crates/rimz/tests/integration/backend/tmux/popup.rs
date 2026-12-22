@@ -246,12 +246,6 @@ fn palette_popup_stays_modal_on_outside_click_and_closes_cleanly() {
     );
 
     client.send(b"\x1b");
-    wait_popup(
-        &client,
-        |popup| popup.contains("modalx") && !popup.contains("modalx█"),
-        "first Esc exits typing mode",
-    );
-    client.send(b"\x1b");
     popup_child.wait_success();
     wait_popup_hidden(&client, "Esc closes tmux modal popup");
     assert!(

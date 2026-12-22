@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
  ⚠ new since you looked: claude@hooloovoo is logged out
- $ rimz agents launch brainstormer                                     ⏎ launch anyway  esc for j/k
+ $ rimz agents launch brainstormer                                       ⏎ launch anyway  esc close

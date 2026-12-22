@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
   u        Reopen closed card               sidebar reopen
  IN THE SIDEBAR                                            ↓
  palette.cards · also Alt+p /
- opens the Agents tab                   ⏎ open  esc for j/k
+ opens the Agents tab                     ⏎ open  esc close

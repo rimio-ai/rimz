@@ -1175,10 +1175,7 @@ fn frame_matches_mode(screen: &str, footer: &str, mode: ProbeMode, cards: usize)
                 || footer.contains("$ rimz agents launch")
                 || footer.contains("$ rimz teams launch")
         }
-        ProbeMode::Keys => {
-            screen.contains("[? Keys]")
-                && (footer.contains("esc for j/k") || footer.contains("esc close"))
-        }
+        ProbeMode::Keys => screen.contains("[? Keys]") && footer.contains("esc close"),
     }
 }
 
@@ -1443,7 +1440,7 @@ mod tests {
         assert_eq!(
             classify_frame(
                 "[Agents] + New > Commands\n$ rimz pane focus %0",
-                "$ rimz pane focus %0          ⏎ go to pane  esc for j/k",
+                "$ rimz pane focus %0          ⏎ go to pane  esc close",
                 ProbeMode::Cards,
                 31
             ),
@@ -1452,7 +1449,7 @@ mod tests {
         assert_eq!(
             classify_frame(
                 "Agents + New [> Commands]\n$ rimz agents list",
-                "$ rimz agents list                     ⏎ run  esc for j/k",
+                "$ rimz agents list                     ⏎ run  esc close",
                 ProbeMode::Commands,
                 31
             ),
@@ -1461,7 +1458,7 @@ mod tests {
         assert_eq!(
             classify_frame(
                 "Agents + New [> Commands] ? Keys\n$ rimz config set theme.scheme ‹scheme›",
-                "$ rimz config set theme.scheme ‹scheme›  ⏎ choose  esc for j/k",
+                "$ rimz config set theme.scheme ‹scheme›  ⏎ choose  esc close",
                 ProbeMode::Commands,
                 31
             ),
@@ -1470,7 +1467,7 @@ mod tests {
         assert_eq!(
             classify_frame(
                 "Agents + New [> Commands] ? Keys\n$ rimz doctor",
-                "$ rimz doctor                           ⏎ run  esc for j/k",
+                "$ rimz doctor                           ⏎ run  esc close",
                 ProbeMode::Commands,
                 31
             ),
@@ -1479,7 +1476,7 @@ mod tests {
         assert_eq!(
             classify_frame(
                 "Agents + New > Commands [? Keys]\n$ rimz sidebar focus --toggle",
-                "$ rimz sidebar focus --toggle           ⏎ run  esc for j/k",
+                "$ rimz sidebar focus --toggle           ⏎ run  esc close",
                 ProbeMode::Keys,
                 31
             ),
@@ -1488,7 +1485,7 @@ mod tests {
         assert_eq!(
             classify_frame(
                 "Agents + New > Commands [? Keys]\nopens the Agents tab",
-                "opens the Agents tab                    ⏎ open  esc for j/k",
+                "opens the Agents tab                    ⏎ open  esc close",
                 ProbeMode::Keys,
                 31
             ),
@@ -1526,7 +1523,7 @@ mod tests {
         assert_eq!(
             classify_frame(
                 "  Agents  [+ New]  > Commands\n  no matching profile",
-                "nothing to run                             ⌫ erase  esc for j/k",
+                "nothing to run                             ⌫ erase  esc close",
                 ProbeMode::New,
                 31
             ),
@@ -1566,25 +1563,16 @@ mod tests {
         assert_eq!(
             classify_frame(
                 "Agents + New > Commands [? Keys]\nNORMAL",
-                "press Ctrl+b in your pane                          esc for j/k",
-                ProbeMode::Keys,
-                31
-            ),
-            FrameCheck::Ready { loader_ready: true }
-        );
-        assert_eq!(
-            classify_frame(
-                "Agents + New > Commands [? Keys]\nNORMAL",
-                "press Ctrl+g in your pane                          esc for j/k",
-                ProbeMode::Keys,
-                31
-            ),
-            FrameCheck::Ready { loader_ready: true }
-        );
-        assert_eq!(
-            classify_frame(
-                "Agents + New > Commands [? Keys]\nNORMAL",
                 "press Ctrl+b in your pane                            esc close",
+                ProbeMode::Keys,
+                31
+            ),
+            FrameCheck::Ready { loader_ready: true }
+        );
+        assert_eq!(
+            classify_frame(
+                "Agents + New > Commands [? Keys]\nNORMAL",
+                "press Ctrl+g in your pane                            esc close",
                 ProbeMode::Keys,
                 31
             ),

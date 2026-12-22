@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
  ✗ --model and --tier conflict: keep one
- $ rimz agents launch brainstormer --model neon --tier senior   fix the flag to launch  esc for j/k
+ $ rimz agents launch brainstormer --model neon --tier senior     fix the flag to launch  esc close
