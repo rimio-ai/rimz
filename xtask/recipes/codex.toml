@@ -137,268 +137,268 @@ steps = [
 
 [[skip]]
 slug = "turn_starts"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe (deferred pending login ruling)"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "turn_ends"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe (deferred pending login ruling)"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "permission_waiting"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe (deferred pending login ruling)"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "question_waiting"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe (deferred pending login ruling)"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "context_fill"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe (deferred pending login ruling)"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "session_startup"
-reason = "Codex emits SessionStart at first prompt rather than bare TUI startup"
+reason = "no upstream surface at 0.177.1; Codex queues SessionStart until the first prompt and writes no pre-prompt rollout record"
 
 [[skip]]
 slug = "resume_session"
-reason = "Codex emits no pre-prompt SessionStart hook on resume; authenticated live capture not built in m6"
+reason = "no upstream surface at 0.177.1; Codex queues SessionStart source=resume until the first prompt and writes no pre-prompt rollout record"
 
 [[skip]]
 slug = "mid_turn_steer"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "turn_error"
-reason = "m6 Codex rig observed hookless 401 rollout error rather than a Stop hook turn_error"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "turn_limit"
-reason = "no deterministic trigger built in m6 Codex rig"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "denial_vs_interrupt"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "pre_tool_progress"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "tool_progress"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "tool_loop"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "manual_compact"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "clean_exit"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "reader gap at 0.177.1; SessionEnd fires on idle unload as well as exit, so RimZ leaves it unwired"
 
 [[skip]]
 slug = "no_request_alert"
-reason = "not driven by m6 Codex rig"
+reason = "reader gap at 0.177.1; Codex adapter does not record request starts (RequestStartsUnrecorded)"
 
 [[skip]]
 slug = "fresh_clear"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "same_pane_fork"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "compact_rotation"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "no upstream surface at 0.177.1; compaction runs in place on the same session id"
 
 [[skip]]
 slug = "conversation_rewind"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "model_switch"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "thinking_mode"
-reason = "Codex exposes named reasoning effort levels rather than standalone binary thinking"
+reason = "no upstream surface at 0.177.1; Codex exposes named reasoning effort levels without a binary thinking toggle"
 
 [[skip]]
 slug = "fast_mode_toggle"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "session_title"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "usage_limit_pause"
-reason = "no deterministic rate-limit trigger built in m6 Codex rig"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "overload_pause"
-reason = "no deterministic 5xx overload trigger built in m6 Codex rig"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "late_tool_after_stop"
-reason = "no deterministic delayed-tool trigger built in m6 Codex rig"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "hookless_review"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "reader gap at 0.177.1; /review ends with null last_agent_message on task_complete, which RimZ reads as a dead turn"
 
 [[skip]]
 slug = "safety_outage_pause"
-reason = "not applicable to Codex"
+reason = "no upstream surface at 0.177.1; Codex has no retryable safety-classifier no-verdict outage error"
 
 [[skip]]
 slug = "side_question"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "reader gap at 0.177.1; installed SessionStart matcher omits fork and rollout header ignores attached_thread and tui_side_chat"
 
 [[skip]]
 slug = "default_window_fill"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "no upstream surface at 0.177.1; task_started and token_count report per-model windows with no provider-wide fallback"
 
 [[skip]]
 slug = "outside_rimz_spend"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "spend_project_origin"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "account_status"
-reason = "real subscription account probes deferred pending login ruling"
+reason = "source-derived at 0.177.1; live subscription probe disabled by dry_run_only"
 
 [[skip]]
 slug = "billing_mode"
-reason = "requires both real API-key and real ChatGPT subscription logins"
+reason = "source-derived at 0.177.1; live dual-login capture disabled by dry_run_only"
 
 [[skip]]
 slug = "other_rate_window"
-reason = "real subscription account probes deferred pending login ruling"
+reason = "source-derived at 0.177.1; live subscription probe disabled by dry_run_only"
 
 [[skip]]
 slug = "model_sub_limit"
-reason = "real subscription account probes deferred pending login ruling"
+reason = "reader gap at 0.177.1; UsageWire ignores additional_rate_limits on RateLimitStatusPayload"
 
 [[skip]]
 slug = "extra_credits"
-reason = "real subscription account probes deferred pending login ruling"
+reason = "source-derived at 0.177.1; live subscription probe disabled by dry_run_only"
 
 [[skip]]
 slug = "gateway_spend_limit"
-reason = "not applicable to Codex"
+reason = "reader gap at 0.177.1; UsageWire ignores spend_control on RateLimitStatusPayload"
 
 [[skip]]
 slug = "lapsed_subscription"
-reason = "requires an active account with a lapsed subscription"
+reason = "not captured at 0.177.1; no lapsed-entitlement usage reply is shown in upstream source and oauth_usage maps 401/403 to NoCredentials"
 
 [[skip]]
 slug = "credential_switch"
-reason = "requires two distinct real accounts switched under one login home"
+reason = "source-derived at 0.177.1; live multi-account capture disabled by dry_run_only"
 
 [[skip]]
 slug = "ask_answered"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "edit_permission"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "network_permission"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "auto_review_permission"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "plan_approval"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "multi_question"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "queued_questions"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "unrelated_tool_wait"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "reader gap at 0.177.1; map_codex_lifecycle_signal sets native_key to None on asks and PostToolUse"
 
 [[skip]]
 slug = "error_retires_ask"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "reader gap at 0.177.1; errored turns skip Stop and task_complete error releases wait only in projection"
 
 [[skip]]
 slug = "parked_keeps_ask"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "no upstream surface at 0.177.1; Stop carries no parked-on-background turn-end state"
 
 [[skip]]
 slug = "resume_clears_ask"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "child_permission"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "child_question"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "no upstream surface at 0.177.1; request_user_input and request_user_input_async are restricted to root threads"
 
 [[skip]]
 slug = "detail_free_question"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "no upstream surface at 0.177.1; request_user_input requires structured questions and Codex has no Notification elicitation hook"
 
 [[skip]]
 slug = "native_subagent"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "subagent_turn_dedup"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "reader gap at 0.177.1; CodexAdapter has no session_spend_transcripts override and paginated forks drop parent usage"
 
 [[skip]]
 slug = "interrupted_subagent"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "reader gap at 0.177.1; run_turn_interrupt_hooks skips subagents and RimZ reads no hookless child turn_aborted"
 
 [[skip]]
 slug = "child_lifecycle_states"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "no upstream surface at 0.177.1; child hooks cover working, waiting, compacting, and finished with no parked state"
 
 [[skip]]
 slug = "child_stop_outcome"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "reader gap at 0.177.1; failed child turns skip SubagentStop so task_complete error goes unread"
 
 [[skip]]
 slug = "child_compaction"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "source-derived at 0.177.1; live authenticated capture disabled by dry_run_only"
 
 [[skip]]
 slug = "parent_parked_child"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "no upstream surface at 0.177.1; Stop has no parked state and child completion sets trigger_turn to false"
 
 [[skip]]
 slug = "background_shells"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "reader gap at 0.177.1; Codex adapter leaves background_shells unsupported and reads no unified-exec session list"
 
 [[skip]]
 slug = "background_script"
-reason = "not applicable to Codex"
+reason = "reader gap at 0.177.1; Codex adapter leaves background_scripts unsupported and tracks no long-running code-mode cells"
 
 [[skip]]
 slug = "child_clears_wait"
-reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+reason = "no upstream surface at 0.177.1; PermissionRequest has no tool_use_id, child permissions carry agent_id, and request_user_input is root-only"
 
 [[skip]]
 slug = "request_retry"
-reason = "Codex rollout files do not persist stream_error retry events and hooks do not carry them"
+reason = "reader gap at 0.177.1; Codex rollout files do not persist stream_error retry events and hooks do not carry them"
