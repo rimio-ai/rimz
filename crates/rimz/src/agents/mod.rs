@@ -19,7 +19,7 @@ mod background_script;
 mod background_shell;
 pub mod capabilities;
 #[cfg(test)]
-pub(crate) mod conformance;
+mod conformance;
 pub mod context;
 pub mod credits;
 pub mod definition;
@@ -73,7 +73,7 @@ mod support_report;
 pub(crate) mod testkit;
 mod tools;
 pub mod transcript;
-pub(crate) mod transcript_fs;
+mod transcript_fs;
 pub mod turns;
 pub mod version;
 mod yaml_splice;
