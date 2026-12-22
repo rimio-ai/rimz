@@ -50,7 +50,13 @@ fn trusts(settings: &Value, key: &Path) -> bool {
         .filter_map(|name| settings.get("permissions")?.get(*name)?.as_array())
         .flatten()
         .filter_map(Value::as_str)
-        .filter_map(|entry| Path::new(entry).canonicalize().ok())
+        .filter_map(|entry| {
+            let entry = Path::new(entry);
+            entry
+                .canonicalize()
+                .ok()
+                .or_else(|| entry.is_absolute().then(|| entry.into()))
+        })
         .any(|entry| key.starts_with(entry))
 }
 
