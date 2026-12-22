@@ -17545,6 +17545,7 @@ fn agents_compact_reports_sibling_delivery_and_terminal_reasons() {
         let trace = env.project_root.join("compact-race.log");
         let child = traced_rimz(&env, &trace)
             .env("RIMZ_TEST_DELIVERY_BEFORE_CLAIM", &before.path)
+            .env("RIMZ_TEST_RENDEZVOUS_HOLD_SECS", "60")
             .args(["agents", "compact", "@claude"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
