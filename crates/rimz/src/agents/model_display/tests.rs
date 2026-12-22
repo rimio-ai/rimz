@@ -745,6 +745,8 @@ fn refusal_key_is_a_fixed_point_of_parse_across_model_shapes() {
         "gemini-2.5-flash-preview-09-2025",
         "deepseek-v3-0324",
         "gpt-4-0613",
+        "qwen2P5",
+        "qwen2P5-coder",
         "claude-opus-4-8-fast",
         "grok-4-fast-non-reasoning",
         "grok-4.20-0309",
