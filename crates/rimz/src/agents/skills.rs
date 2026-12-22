@@ -67,12 +67,11 @@ impl ProjectTier {
         }
     }
 
-    pub(crate) fn folder(&self, scoped: bool) -> Option<PathBuf> {
-        if scoped {
-            Some(self.root())
-        } else {
-            self.native_folder()
-        }
+    fn folders(&self, scoped: bool) -> Vec<PathBuf> {
+        let shared = scoped.then(|| self.root());
+        let mut folders: Vec<_> = shared.into_iter().chain(self.native_folder()).collect();
+        folders.dedup();
+        folders
     }
 
     pub(crate) fn user_first(&self) -> bool {
@@ -439,13 +438,11 @@ pub(crate) fn launch_inventory(
     scoped: bool,
     keep: impl Fn(&str) -> bool + Copy,
 ) -> Result<SkillInventory, SkillErr> {
-    let folder = project.and_then(|project| project.folder(scoped));
-    let mut inventory = enumerate(provider_root, folder.as_deref(), chain, keep)?;
-    let native = project
-        .filter(|_| scoped)
-        .and_then(ProjectTier::native_folder)
-        .filter(|native| folder.as_ref() != Some(native));
-    if let Some(native) = native {
+    let mut folders = project
+        .into_iter()
+        .flat_map(|project| project.folders(scoped));
+    let mut inventory = enumerate(provider_root, folders.next().as_deref(), chain, keep)?;
+    for native in folders {
         let own = project_folder(&native, provider_root, |name| {
             keep(name) && !inventory.skills.contains_key(name)
         })?;
@@ -460,12 +457,9 @@ pub(crate) fn searched_roots(
     chain: Option<&SkillChain>,
     scoped: bool,
 ) -> Vec<PathBuf> {
-    let project_roots = project.into_iter().flat_map(|project| {
-        project
-            .folder(scoped)
-            .into_iter()
-            .chain(scoped.then(|| project.native_folder()).flatten())
-    });
+    let project_roots = project
+        .into_iter()
+        .flat_map(|project| project.folders(scoped));
     let mut roots = Vec::new();
     for root in provider_root
         .map(Path::to_owned)
@@ -544,13 +538,7 @@ pub fn available_skills(
     let provider_root = adapter.and_then(|adapter| adapter.skills_home(env));
     let mut skills = skills_on_disk(provider_root.as_deref(), Some(chain), |_| true);
     let project = adapter.and_then(|adapter| ProjectTier::discover(cwd, adapter).ok());
-    let folders = project.iter().flat_map(|project| {
-        project
-            .folder(scoped)
-            .into_iter()
-            .chain(project.native_folder().filter(|_| scoped))
-    });
-    for folder in folders {
+    for folder in project.iter().flat_map(|project| project.folders(scoped)) {
         if let Ok(found) = project_folder(&folder, provider_root.as_deref(), |_| true) {
             skills.extend(found.into_keys());
         }
