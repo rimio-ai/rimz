@@ -1138,6 +1138,8 @@ impl crate::agents::capabilities::InstallationCapability for CodexAdapter {
         repo_root: Option<&Path>,
         login_env: &BTreeMap<String, String>,
     ) -> Option<crate::agents::FolderTrust> {
+        let linked = crate::worktree::linked_worktree(cwd);
+        let repo_root = repo_root.or(linked.as_ref().map(|linked| linked.primary.as_path()));
         Some(match install::codex_config_path(login_env) {
             Ok(config) => project_trust::trust_gap_at(&config, cwd, repo_root),
             Err(err) => crate::agents::FolderTrust::Undecided(crate::agents::FolderTrustGap {

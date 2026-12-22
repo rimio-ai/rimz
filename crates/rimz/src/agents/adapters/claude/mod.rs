@@ -1509,6 +1509,8 @@ impl crate::agents::capabilities::InstallationCapability for ClaudeAdapter {
         repo_root: Option<&Path>,
         login_env: &BTreeMap<String, String>,
     ) -> Option<crate::agents::FolderTrust> {
+        let linked = crate::worktree::linked_worktree(cwd);
+        let repo_root = repo_root.or(linked.as_ref().map(|linked| linked.primary.as_path()));
         Some(folder_trust::folder_trust(cwd, repo_root, login_env))
     }
 

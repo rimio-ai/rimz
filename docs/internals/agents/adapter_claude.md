@@ -209,7 +209,7 @@ Effective shared-language-server configuration sets `disable_native_lsp` in `Lau
 
 ### Folder trust
 
-[`folder_trust`](../../../crates/rimz/src/agents/adapters/claude/folder_trust.rs) models the [upstream folder-trust decision](../../externals/agent-adapter/claude-reference.md#folder-trust). It resolves `.claude.json` through the same login-aware path as remote-control consent. When a main repository root is supplied, it is the trust key, which covers a linked worktree. Outside Git, the cwd and its ancestors are checked. Both canonical and as-written paths match. Only `hasTrustDialogAccepted: true` decides, and `false` remains an offer to grant.
+[`folder_trust`](../../../crates/rimz/src/agents/adapters/claude/folder_trust.rs) models the [upstream folder-trust decision](../../externals/agent-adapter/claude-reference.md#folder-trust). It resolves `.claude.json` through the same login-aware path as remote-control consent. When a main repository root is supplied, it is the trust key, which covers a linked worktree. When none is, as for an empty-directory agent, `ClaudeAdapter::folder_trust` takes a linked worktree's main checkout from Git metadata (`crates/rimz/src/worktree.rs::linked_worktree`). With neither, the cwd and its ancestors are checked. Both canonical and as-written paths match. Only `hasTrustDialogAccepted: true` decides, and `false` remains an offer to grant.
 
 The grant key is the canonical main root or cwd. Claude never persists a home-directory grant, so that key returns a gap without a writable preview. Missing homes and unreadable, malformed, or non-object JSON also produce actionable gaps, so none of them appears decided.
 

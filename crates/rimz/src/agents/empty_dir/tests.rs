@@ -102,7 +102,7 @@ fn account_verdict_uses_the_empty_root_and_its_git_ancestry() {
 }
 
 #[test]
-fn grok_empty_dir_inside_linked_worktree_falls_back_to_main_checkout_key() {
+fn empty_dir_inside_linked_worktree_is_keyed_and_trusted_by_the_main_checkout() {
     let temp = tempfile::tempdir().unwrap();
     let main = temp.path().join("main");
     let wt = temp.path().join("wt");
@@ -132,13 +132,60 @@ fn grok_empty_dir_inside_linked_worktree_falls_back_to_main_checkout_key() {
             .success()
     );
     let root = wt.join("empty");
-    let env = BTreeMap::from([("HOME".into(), temp.path().display().to_string())]);
+    let claude_config = temp.path().join("claude.json");
+    let codex_config = temp.path().join("codex.toml");
+    let env = BTreeMap::from([
+        ("HOME".into(), temp.path().display().to_string()),
+        (
+            "RIMZ_CLAUDE_GLOBAL_CONFIG".into(),
+            claude_config.display().to_string(),
+        ),
+        (
+            "RIMZ_CODEX_CONFIG".into(),
+            codex_config.display().to_string(),
+        ),
+    ]);
     let main_canon = main.canonicalize().unwrap();
-    assert!(matches!(
-        verdict_at(&root, &AgentKind::new_unchecked("grok"), &env),
-        Verdict::Fallback(gap)
-            if gap.grant.is_ok() && gap.key == main_canon
-    ));
+    for kind in ["grok", "claude", "codex"] {
+        let verdict = verdict_at(&root, &AgentKind::new_unchecked(kind), &env);
+        assert!(
+            matches!(
+                &verdict,
+                Verdict::Fallback(gap) if gap.grant.is_ok() && gap.key == main_canon
+            ),
+            "{kind}: {verdict:?}"
+        );
+    }
+    fs::write(
+        &claude_config,
+        serde_json::json!({"projects": {main_canon.display().to_string(): {"hasTrustDialogAccepted": true}}}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        &codex_config,
+        format!(
+            "[projects.{}]\ntrust_level = 'trusted'\n",
+            toml::Value::String(main_canon.display().to_string())
+        ),
+    )
+    .unwrap();
+    let agent_dir = root.join("room/calm-fox");
+    fs::create_dir_all(&agent_dir).unwrap();
+    for kind in ["claude", "codex"] {
+        assert_eq!(
+            verdict_at(&root, &AgentKind::new_unchecked(kind), &env),
+            Verdict::Applies,
+            "{kind}"
+        );
+        super::super::preflight_launch_dir(
+            super::super::definition_by_kind(kind).unwrap(),
+            &agent_dir,
+            None,
+            &env,
+            super::super::LaunchDirMode::Supervised,
+        )
+        .unwrap();
+    }
 }
 
 #[test]
