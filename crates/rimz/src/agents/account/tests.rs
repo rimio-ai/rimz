@@ -1019,8 +1019,6 @@ fn window_of_span_selects_the_unscoped_window_projected_at_now() {
         ProviderCapacity::default().window_of_span(WindowSpan::FiveHour, now),
         None
     );
-    // Kimi reports two unscoped weekly rows; the span reads the one the
-    // surplus gate's longest-window choice reads, the last.
     let twin_weeks = ProviderCapacity::from_windows(vec![
         window(now, Some(25), 3_600, Some(week)),
         window(now, Some(10), 3_600, Some(week)),
@@ -1293,7 +1291,6 @@ fn window_reading_projects_clocks_placeholders_and_longer_window_limits() {
         .collect();
     assert_eq!(actual, expected);
 
-    // `window_readings` bundles both spans under `5h` and `7d`.
     let both = ProviderCapacity::from_windows(vec![
         raw(five_hours, None, None),
         raw(week, Some(100), Some(at(3 * 86_400))),
@@ -1340,7 +1337,6 @@ fn from_rate_limits_cache_matches_scope_and_applies_identity_floor() {
         },
     );
 
-    // Wrong scope misses the entry.
     assert_eq!(
         ProviderCapacity::from_rate_limits_cache(
             &cache,
@@ -1351,7 +1347,6 @@ fn from_rate_limits_cache_matches_scope_and_applies_identity_floor() {
         None
     );
 
-    // Matching scope filters out pre-floor windows while keeping post-floor ones.
     let capacity =
         ProviderCapacity::from_rate_limits_cache(&cache, &key, &scope, Some(floor_ms)).unwrap();
     assert_eq!(capacity.window_reading(WindowSpan::FiveHour, now), None);
@@ -1362,7 +1357,6 @@ fn from_rate_limits_cache_matches_scope_and_applies_identity_floor() {
         Some(75)
     );
 
-    // Entry whose windows are all older than the floor still returns Some(empty), not None.
     let future_floor_ms = (now + SignedDuration::from_secs(60)).as_millisecond() as u64;
     let floored =
         ProviderCapacity::from_rate_limits_cache(&cache, &key, &scope, Some(future_floor_ms));
@@ -1429,8 +1423,6 @@ fn a_standing_refusal_vetoes_its_model_on_its_login_only() {
         Some("Fable 5.2 requires usage credits.")
     );
 
-    // A family alias matches a recorded version of its family, never a key that only starts
-    // with the family's name.
     std::fs::write(
         runtime.shared_model_refusals_path(),
         r#"{"logins":{"claude@default":{"fable plan":{"refused_at":"2033-05-18T03:00:00Z"}}}}"#,
@@ -1440,8 +1432,6 @@ fn a_standing_refusal_vetoes_its_model_on_its_login_only() {
     assert!(!unversioned.model_refused(Some("fable")));
     std::fs::write(runtime.shared_model_refusals_path(), refusals("")).unwrap();
 
-    // The ping and compaction tests read the agent's current model: the context's id, which an
-    // idle `/model` moves, ahead of the lifecycle model.
     let mut agent = crate::agents::AgentState::seed(
         AgentKind::new_unchecked("claude"),
         "root".into(),
@@ -1464,7 +1454,6 @@ fn a_standing_refusal_vetoes_its_model_on_its_login_only() {
     assert!(!capacity.window_spent(&moved, now));
     assert!(!capacity.compaction_blocked(&moved, now, || false));
 
-    // Another login of the same kind is not refused, through either reader.
     let mut work = agent.clone();
     work.login = Some("work".parse().unwrap());
     assert!(!ProviderCapacity::login_window_spent(&runtime, &work, now));
@@ -1476,7 +1465,6 @@ fn a_standing_refusal_vetoes_its_model_on_its_login_only() {
     assert!(all[&default].model_refused(Some("claude-fable-5-2")));
     assert!(!all[&"claude@work".parse().unwrap()].model_refused(Some("claude-fable-5-2")));
 
-    // A success after the refusal clears it; an unreadable file reads as no records.
     std::fs::write(
         runtime.shared_model_refusals_path(),
         refusals(r#","succeeded_at":"2033-05-18T03:05:00Z""#),
@@ -1531,7 +1519,6 @@ fn a_bare_alias_reads_a_standing_version_ahead_of_its_own_cleared_record() {
         "a sibling version with neither its own record nor a standing family alias"
     );
 
-    // A standing record under the alias holds every version of the family.
     std::fs::write(
         runtime.shared_model_refusals_path(),
         r#"{"logins":{"claude@default":{
@@ -1771,7 +1758,6 @@ fn refusal_records_round_trip_veto_stand_and_clear_across_model_shapes() {
             "{id}: recorded key must veto its own model"
         );
 
-        // Second marker with no usage windows confirms only if `observe` sees `stands`.
         assert!(
             refusals.observe(&[limit_agent(id, t2)], &BTreeMap::new(), now),
             "{id}: standing record must raise on a newer marker without fresh capacity"
@@ -1791,7 +1777,6 @@ fn refusal_records_round_trip_veto_stand_and_clear_across_model_shapes() {
             "{id}: refusal stamp rose"
         );
 
-        // Clean turn after t2 clears the record.
         assert!(
             refusals.observe(&[clean_agent(id, t3)], &BTreeMap::new(), now),
             "{id}: clean turn clears standing record"
@@ -1806,7 +1791,6 @@ fn refusal_records_round_trip_veto_stand_and_clear_across_model_shapes() {
         );
     }
 
-    // Legacy `gpt 5.1 codex max` is vetoed, stands, and clears on `gpt-5.1-codex-max`.
     let mut legacy = ModelRefusals::default();
     legacy.raise_refused(&login, "gpt 5.1 codex max", t1, Some("legacy"));
     let cap = ProviderCapacity {
@@ -1832,7 +1816,6 @@ fn refusal_records_round_trip_veto_stand_and_clear_across_model_shapes() {
             .any(crate::agents::ModelRefusal::stands)
     );
 
-    // A clean turn on `gemini-3-flash-preview` must leave `gemini-3-pro-preview` standing.
     let mut sibling = ModelRefusals::default();
     sibling.raise_refused(
         &login,
@@ -1855,7 +1838,6 @@ fn refusal_records_round_trip_veto_stand_and_clear_across_model_shapes() {
     assert!(cap.model_refused(Some("gemini-3-pro-preview")));
     assert!(!cap.model_refused(Some("gemini-3-flash-preview")));
 
-    // Version-less `kimi-for-coding` beside legacy `kimi for coding`, and legacy `gemini flash 3`.
     for (legacy_key, model_id) in [
         ("kimi for coding", "kimi-for-coding"),
         ("gemini flash 3", "gemini-3-flash"),
@@ -1879,7 +1861,6 @@ fn refusal_records_round_trip_veto_stand_and_clear_across_model_shapes() {
         );
     }
 
-    // Two spellings of one match key (`claude opus 4.8` and `opus 4.8`) stay one record.
     let mut dedup = ModelRefusals::default();
     assert!(dedup.raise_refused(&login, "opus 4.8", t1, Some("first")));
     assert!(dedup.raise_refused(&login, "claude opus 4.8", t2, Some("second")));
@@ -1980,4 +1961,85 @@ fn reset_credit_redeemer_is_declared_only_for_claude_and_codex_and_refusals_pres
         };
         assert_eq!(error, expected, "{input}");
     }
+}
+
+#[test]
+fn provider_account_binding_debug_redacts_account_key() {
+    let scope = ProviderAccountScope::sub_provider("alibaba", "international");
+    let binding = ProviderAccountBinding::new(scope, "secret-owner-key".to_owned()).unwrap();
+    let debug = format!("{binding:?}");
+    assert!(
+        debug.contains("<redacted>"),
+        "expected redacted marker in Debug output, got: {debug}"
+    );
+    assert!(
+        !debug.contains("secret-owner-key"),
+        "account_key leaked into Debug output: {debug}"
+    );
+}
+
+#[test]
+fn merge_account_reading_preserves_plan_name_on_same_tier_and_clears_on_tier_change() {
+    let mut account = AgentAccount {
+        plan: Some("max_20x".to_owned()),
+        plan_name: Some("Ultra".to_owned()),
+        ..Default::default()
+    };
+    let mut stamps = AccountStamps {
+        plan_at_ms: Some(1_000),
+        ..Default::default()
+    };
+    let same_tier_without_name = AgentAccount {
+        plan: Some("max_20x".to_owned()),
+        plan_name: None,
+        ..Default::default()
+    };
+    assert!(!merge_account_reading(
+        &mut account,
+        &mut stamps,
+        &same_tier_without_name,
+        2_000,
+        ReadingSource::Usage,
+    ));
+    assert_eq!(account.plan_name.as_deref(), Some("Ultra"));
+    assert_eq!(stamps.plan_at_ms, Some(1_000));
+
+    let other_tier_without_name = AgentAccount {
+        plan: Some("pro".to_owned()),
+        plan_name: None,
+        ..Default::default()
+    };
+    assert!(merge_account_reading(
+        &mut account,
+        &mut stamps,
+        &other_tier_without_name,
+        3_000,
+        ReadingSource::Usage,
+    ));
+    assert_eq!(account.plan.as_deref(), Some("pro"));
+    assert_eq!(account.plan_name, None);
+    assert_eq!(stamps.plan_at_ms, Some(3_000));
+}
+
+#[test]
+fn display_account_keeps_empty_inventory_without_classifying_live_credentials() {
+    let record = ProviderRecord {
+        ok: true,
+        login: Some(RecordedLogin::LoggedIn),
+        account: Some(AgentAccount {
+            sub_provider: Some("openai".to_owned()),
+            ..Default::default()
+        }),
+        live_credentials: BTreeMap::from([(
+            "anthropic".to_owned(),
+            crate::utils::time::unix_now_ms(),
+        )]),
+        ..Default::default()
+    };
+    let displayed = record.display_account().expect("account is present");
+    assert!(
+        displayed.credentials.is_empty(),
+        "empty inventory must not classify live credentials: {:?}",
+        displayed.credentials
+    );
 }

@@ -1,26 +1,3 @@
-//! Best-effort provider account probe contract.
-//!
-//! Account/plan facts are account-scoped, not session-scoped, and some never
-//! ride the session context: Claude's saved tier comes from `claude auth status`,
-//! with a bound live profile override, not its statusline. Adapters normalize
-//! these out-of-band facts through account capabilities; this module owns
-//! [`AccountProbe`] and the profile state the producer folds onto the dashboard.
-//!
-//! Producer-only: a probe may fork a subprocess, so the room host runs
-//! it and publishes the result to the shared `accounts.json` cache (TTL'd,
-//! single-flighted like the diff stats); consumer tabs read that cache and never
-//! fork. A probe is a pure read — the cross-process memoization lives one layer
-//! up, in the sidebar producer cache.
-//!
-//! A probe also detects a *logged-in but idle* provider — one with no active
-//! session this run — so the dashboard can show substantive accounts and their
-//! budgets between turns. Probe, live session, and usage read all merge into
-//! one stored record per login, and every surface reads only that record.
-//!
-//! Best-effort by contract: a missing binary, a logged-out account, or
-//! unparseable output yields no account. It never fails a snapshot — account is
-//! enrichment, never correctness.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -37,23 +14,10 @@ use super::{
 use crate::RuntimePaths;
 use crate::ids::LoginKey;
 
-/// Informational account and CLI-version probes are best-effort enrichment.
-/// Bound every subprocess so one installed but wedged CLI cannot hold the
-/// shared account cache producer indefinitely.
 pub(crate) const INFORMATIONAL_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// How long the producer trusts a *successful* provider-account map before it
-/// re-probes. A subscription tier and login state change rarely, so a coarse
-/// TTL keeps the `claude auth status` subprocess off the per-tick produce path
-/// while still picking up a login or logout within a few minutes. A confident
-/// logged-out answer rides this same window. An answer derived from sessions
-/// (Pi's provider) changes at a session's start instead, so an adapter that
-/// stamps its account inputs re-probes on a stamp change behind
-/// `ACCOUNTS_RETRY_TTL`. Launch routing trusts an answer a failed attempt kept
-/// for this same window.
 pub(crate) const ACCOUNTS_TTL: Duration = Duration::from_secs(10 * 60);
 
-/// Wall clock for account and usage probes; honors the thread-local replay clock in tests.
 pub(super) fn probe_now() -> Timestamp {
     #[cfg(test)]
     if let Some(now) = crate::utils::time::pinned_clock() {
@@ -65,16 +29,12 @@ pub(super) fn probe_now() -> Timestamp {
 #[cfg(test)]
 mod tests;
 
-/// The producer's published account probe state, keyed by login so one
-/// transient failure retries without expiring every account's successful read.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccountsCache {
     pub logins: BTreeMap<LoginKey, ProviderRecord>,
 }
 
 impl AccountsCache {
-    /// The in-use logins' recorded accounts: what every display and delivery
-    /// fold reads.
     pub(crate) fn in_use(&self, logins: &RoomLoginSet) -> BTreeMap<LoginKey, AgentAccount> {
         let in_use = logins.keys_in_use();
         self.logins
@@ -90,48 +50,22 @@ pub struct ProviderRecord {
     pub probed_at_ms: u64,
     #[serde(default, skip_serializing_if = "super::is_zero_u32")]
     pub consecutive_failures: u32,
-    /// Start of the version read, aged independently of provisional retries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_probed_at_ms: Option<u64>,
-    /// A failed probe backs off from `ACCOUNTS_RETRY_TTL` to `ACCOUNTS_TTL`;
-    /// success rides `ACCOUNTS_TTL`, or the retry floor while provisional.
-    /// A moved adapter stamp makes either outcome due behind the retry floor.
     pub ok: bool,
-    /// The adapter's inputs stamp read before the probe that wrote this record.
-    /// Absent for an adapter without one and on a record an older build wrote,
-    /// both of which wait out the TTL. A later change to the stamp's encoding
-    /// costs one probe each time binaries of both encodings alternate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inputs_stamp: Option<u64>,
-    /// Probed account facts. `None` on an `ok` record is a logged-out result,
-    /// but a logout can also carry the CLI version, so `login` decides.
     pub account: Option<AgentAccount>,
-    /// The last answer a check got, kept across failed attempts: `ok`,
-    /// `probed_at_ms` and `probe_error` describe the latest attempt alone.
-    /// Absent when no check has answered and on a record an older build wrote,
-    /// which `ProviderStatus::from_record` reads from `ok` and `account`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<RecordedLogin>,
-    /// When the check that got `login` started. Absent on a record an older
-    /// build wrote, whose answer dates from `probed_at_ms`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_error: Option<AccountProbeError>,
-    /// Last profile attempt and answer, independent of account availability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<AccountProfileState>,
-    /// When the reading behind each shared account fact was produced. A
-    /// record an older build wrote has none, which reads as oldest.
     #[serde(default, skip_serializing_if = "AccountStamps::is_empty")]
     pub stamps: AccountStamps,
-    /// The backing credentials, other than the selected one, that this login's
-    /// live sessions run on, each with the last instant (Unix ms) a room's pass
-    /// saw a live session on it. The record is machine-wide, so a pass only adds
-    /// or raises its own room's sessions and drops what no room has seen for
-    /// `LIVE_CREDENTIAL_TTL`. Only these credentials show as alternates, while
-    /// their stamp is younger than that TTL. An older build's list reads as
-    /// never seen.
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",
@@ -140,15 +74,8 @@ pub struct ProviderRecord {
     pub live_credentials: BTreeMap<String, u64>,
 }
 
-/// How long a credential stays an alternate after a room's pass last saw a live
-/// session on it: several heavy passes of an unwatched room, which fold at
-/// least every 5 s (`crate::sidebar::timing::UNWATCHED_FOLD_INTERVAL`). A
-/// pass raises a stamp only once it is a third of this old, so a steady
-/// session rewrites the record at most every 20 s.
 const LIVE_CREDENTIAL_TTL: Duration = Duration::from_secs(60);
 
-/// `ProviderRecord::live_credentials` as a map, or an older build's list of
-/// names, each read as never seen.
 fn live_credentials_seen<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeMap<String, u64>, D::Error> {
@@ -164,9 +91,6 @@ fn live_credentials_seen<'de, D: serde::Deserializer<'de>>(
     })
 }
 
-/// Reading instants, in Unix milliseconds, of the shared account facts a
-/// [`ProviderRecord`] holds: the plan (with its display name), metering, and
-/// the account id. Version needs none: the newest version wins.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AccountStamps {
@@ -176,24 +100,12 @@ pub struct AccountStamps {
     pub metered_at_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id_at_ms: Option<u64>,
-    /// The reading instant of the last identity switch or logout, never
-    /// lowered, except that a live switch by a session whose earliest window is
-    /// no older than the replaced account id's stamp sets it at that window,
-    /// still never below an earlier floor. A live or usage reading produced
-    /// before it describes the previous identity and applies nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub floor_at_ms: Option<u64>,
-    /// Whether a probe stated the stored account id, whatever that probe's
-    /// instant. A live reading that states another id switches the identity
-    /// only while none did: a login whose probe cannot read the identity (an
-    /// agy keyring install) learns it from its sessions alone.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub account_id_from_probe: bool,
 }
 
-/// Where an account reading comes from. Only a probe reads the login's own
-/// credentials, so a live reading switches the record to another identity only
-/// where no probe stated the stored one, and a usage reading never does.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum ReadingSource {
     Probe,
@@ -207,36 +119,10 @@ impl AccountStamps {
     }
 }
 
-/// Whether a reading produced at `read_at_ms` may replace a fact stamped
-/// `stamp`: an unstamped fact is oldest, and a tie applies.
 fn reading_is_current(stamp: Option<u64>, read_at_ms: u64) -> bool {
     stamp.is_none_or(|stamp| read_at_ms >= stamp)
 }
 
-/// Fold one reading's shared account facts into `account`, the one merge every
-/// source goes through (probe, live session, usage read). A live or usage
-/// reading produced before the record's floor (its last identity switch or
-/// logout) describes the previous identity and applies nothing; a probe reads
-/// the login's credentials as they stand, so the floor never holds it back. A
-/// fact changes only when the reading states it, was produced no earlier than
-/// the stored fact, and differs from it: an equal value moves no stamp, so a
-/// repeated reading writes nothing. An absent value, or an empty account id, is
-/// no reading. Version takes the newest version.
-///
-/// Only a probe reads the login's own credentials, so a probe switches
-/// identity: a current probe that states a different account id, profile
-/// owner, metering, or selected credential starts the shared facts again from
-/// that reading and raises the floor to its instant, never below an earlier
-/// floor. A probe that states an account id is authoritative for it whatever
-/// its instant: one stating the stored id marks it probed
-/// (`AccountStamps::account_id_from_probe`), and one stating another id
-/// switches even when older than the stored id. A current live reading that
-/// states another account id switches the same way while no probe stated the
-/// stored id. Otherwise a live or usage reading that states another account id,
-/// profile owner or usage owner applies nothing. One that names a credential
-/// other than the selected one only fills that credential's empty plan, unless
-/// the reading's usage owner differs from the credential's own. True when
-/// anything changed.
 pub(crate) fn merge_account_reading(
     account: &mut AgentAccount,
     stamps: &mut AccountStamps,
@@ -289,7 +175,6 @@ pub(crate) fn merge_account_reading(
         account.plan_name = None;
         account.metered = None;
         account.account_id = None;
-        // A credential mtime can predate an earlier logout's floor.
         *stamps = AccountStamps {
             floor_at_ms: Some(
                 stamps
@@ -306,8 +191,6 @@ pub(crate) fn merge_account_reading(
         .filter(|plan| !plan.is_empty())
         && reading_is_current(stamps.plan_at_ms, read_at_ms)
     {
-        // A reading of the same tier without a display name (a usage read)
-        // keeps the name a richer source gave it.
         let plan_name = if reading.plan_name.is_some() || account.plan.as_deref() != Some(plan) {
             reading.plan_name.clone()
         } else {
@@ -328,7 +211,6 @@ pub(crate) fn merge_account_reading(
     }
     if let Some(account_id) = stated_id(reading) {
         if account.account_id.as_ref() == Some(&account_id) {
-            // A probe states the login's own identity whatever its instant.
             stamps.account_id_from_probe |= source == ReadingSource::Probe;
         } else if reading_is_current(stamps.account_id_at_ms, read_at_ms) {
             account.account_id = Some(account_id);
@@ -347,8 +229,6 @@ pub(crate) fn merge_account_reading(
     (account.clone(), stamps.clone()) != before
 }
 
-/// A live or usage reading of a non-selected credential: its plan fills that
-/// credential's entry when the entry has none, and reaches nothing else.
 fn fill_credential_plan(account: &mut AgentAccount, reading: &AgentAccount) -> bool {
     let Some(plan) = reading
         .plan
@@ -376,15 +256,11 @@ fn fill_credential_plan(account: &mut AgentAccount, reading: &AgentAccount) -> b
     true
 }
 
-/// Whether a reading states a value other than the stored one; an absent value
-/// on either side states nothing.
 fn states_other<T: PartialEq>(stored: Option<&T>, read: Option<&T>) -> bool {
     matches!((stored, read), (Some(stored), Some(read)) if stored != read)
 }
 
 impl ProviderRecord {
-    /// Merge one reading into this record's account, creating it when the
-    /// record holds none. See [`merge_account_reading`].
     pub(crate) fn merge_reading(
         &mut self,
         reading: &AgentAccount,
@@ -400,10 +276,6 @@ impl ProviderRecord {
         changed
     }
 
-    /// Record that this room's live sessions run on `providers` at `now_ms`:
-    /// add each credential other than the selected one, raise a stamp a third
-    /// of `LIVE_CREDENTIAL_TTL` old, and drop what no room has seen for the
-    /// TTL. Another room's credentials stay. True when anything changed.
     pub(crate) fn see_live_credentials<'a>(
         &mut self,
         providers: impl IntoIterator<Item = &'a str>,
@@ -470,7 +342,6 @@ impl std::fmt::Debug for AccountProfileAnswer {
     }
 }
 
-/// A confident probe's login outcome as `ProviderRecord` stores it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordedLogin {
@@ -478,7 +349,6 @@ pub enum RecordedLogin {
     LoggedOut,
 }
 
-/// The last answer a login check got, and when the check that got it started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KnownLogin {
     pub(crate) login: RecordedLogin,
@@ -494,10 +364,6 @@ pub enum ProviderStatus {
 }
 
 impl ProviderRecord {
-    /// The account every display reads: the record's facts, with only the
-    /// credentials live sessions run on beside the selected one. A live
-    /// credential the inventory does not list shows as a bare entry; a record
-    /// with no inventory (an older build's) classifies none.
     pub(crate) fn display_account(&self) -> Option<AgentAccount> {
         let mut account = self.account.clone()?;
         if account.credentials.is_empty() {
@@ -525,9 +391,6 @@ impl ProviderRecord {
         Some(account)
     }
 
-    /// An older build's `ok` record whose account carries nothing but the CLI
-    /// version: it wrote those bytes for a logout and for a login the provider
-    /// reported no facts about.
     pub fn login_is_ambiguous(&self) -> bool {
         self.ok
             && self.login.is_none()
@@ -540,7 +403,6 @@ impl ProviderRecord {
             })
     }
 
-    /// The last answer a check got, whether or not the latest attempt failed.
     pub(crate) fn known_login(&self) -> Option<KnownLogin> {
         let login = match ProviderStatus::from_record(Some(self)) {
             ProviderStatus::LoggedIn => RecordedLogin::LoggedIn,
@@ -556,9 +418,6 @@ impl ProviderRecord {
 }
 
 impl ProviderStatus {
-    /// The recorded login when the probe stored one. A record without one
-    /// reads from `ok` and `account` as an older build wrote them, and its
-    /// ambiguous shape is unknown rather than a guess.
     pub fn from_record(record: Option<&ProviderRecord>) -> Self {
         let Some(record) = record.filter(|record| record.ok) else {
             return Self::Unavailable;
@@ -572,9 +431,6 @@ impl ProviderStatus {
         }
     }
 
-    /// What launch routing reads: the latest attempt's answer, or the answer
-    /// a failed attempt kept while it is no older than `ACCOUNTS_TTL` at
-    /// `now_ms`; older, it is unknown.
     pub(crate) fn at_launch(record: Option<&ProviderRecord>, now_ms: u64) -> Self {
         let Some(record) = record.filter(|record| !record.ok) else {
             return Self::from_record(record);
@@ -595,17 +451,10 @@ impl From<RecordedLogin> for ProviderStatus {
     }
 }
 
-/// Read the producer's published account cache, or an empty cache on a cold,
-/// corrupt, or old-schema file. Read-only and fork-free.
 pub(crate) fn read_accounts_cache(path: &Path) -> AccountsCache {
     crate::disk::atomic::read_json_cache(path)
 }
 
-/// Exact identity of one provider account whose authoritative usage may drive
-/// launch-time controls.
-///
-/// The account key is an opaque, non-secret fingerprint. Its value stays out
-/// of `Debug` and user-facing output; equality is the only control operation.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderAccountBinding {
     scope: ProviderAccountScope,
@@ -657,16 +506,11 @@ impl ProviderAccountBinding {
     }
 }
 
-/// Account-binding resolution for one managed launch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ManagedLaunchState {
-    /// Final cwd, environment, model, and argv still need compilation.
     PendingResolution,
-    /// This adapter has no exact managed-account selection.
     Unsupported,
-    /// Exact selection applies, but current inputs prove no account.
     Unresolved,
-    /// Current inputs prove one exact provider account.
     Bound(ProviderAccountBinding),
 }
 
@@ -683,7 +527,6 @@ impl ManagedLaunchState {
     }
 }
 
-/// Cache identity of the credentials behind one provider usage probe.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountUsageIdentity {
     pub scope: ProviderAccountScope,
@@ -699,11 +542,6 @@ impl AccountUsageIdentity {
     }
 }
 
-/// Provider-account subscription capacity for one agent kind. Kind-wide
-/// windows drive general harness policy; exact bindings opt a managed launch
-/// into account-specific controls. Named and durationless quotas remain
-/// display data in the cache. The login's model refusals ride along, so every
-/// reader vetoes a refused model as it vetoes a spent model sub-cap.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProviderCapacity {
     pub(crate) windows: Vec<RateLimitWindow>,
@@ -711,10 +549,6 @@ pub struct ProviderCapacity {
 }
 
 impl ProviderCapacity {
-    /// Read one kind-wide capacity from the shared provider cache. The login's model refusals
-    /// load apart from its usage entry, so a refusal still vetoes while that entry is missing.
-    /// A window observed before the login's identity floor describes the previous account and
-    /// is left out; an unstamped one stays.
     pub fn read(runtime: &RuntimePaths, key: &LoginKey) -> Option<Self> {
         let cache = read_rate_limits_cache(&RateLimitsCache::shared_path(runtime));
         let floor_ms = identity_floor_ms(runtime, key);
@@ -733,9 +567,6 @@ impl ProviderCapacity {
         })
     }
 
-    /// Read capacity only when the cache belongs to this exact provider
-    /// account. Windows from before the login's identity floor are left out,
-    /// as in [`Self::read`].
     fn read_bound(
         runtime: &RuntimePaths,
         key: &LoginKey,
@@ -759,9 +590,6 @@ impl ProviderCapacity {
         })
     }
 
-    /// Read all kind-wide capacities from the shared provider cache once, plus a refusal-only
-    /// capacity for each login in use whose refusals stand without a usage entry. Windows from
-    /// before a login's identity floor are left out, as in [`Self::read`].
     pub(crate) fn read_all(
         runtime: &RuntimePaths,
         logins: &RoomLoginSet,
@@ -793,7 +621,6 @@ impl ProviderCapacity {
                     )
                 })
                 .collect();
-        // A login with refusals and no usage entry still carries its veto.
         for (login, refusals) in refusals {
             if in_use.contains(&login) {
                 capacities.insert(
@@ -815,8 +642,6 @@ impl ProviderCapacity {
         }
     }
 
-    /// Read one account's unprojected capacity from an already-loaded rate-limits
-    /// cache for `scope`, dropping windows observed before `floor_ms`.
     pub(crate) fn from_rate_limits_cache(
         rate_limits: &RateLimitsCache,
         key: &LoginKey,
@@ -833,7 +658,6 @@ impl ProviderCapacity {
         )))
     }
 
-    /// This reading with `model`'s refusal recorded at `at`, as a test fixture writes it.
     #[cfg(test)]
     pub(crate) fn with_refusal(mut self, model: &str, at: Timestamp, label: &str) -> Self {
         self.refusals.insert(
@@ -847,11 +671,6 @@ impl ProviderCapacity {
         self
     }
 
-    /// The login's record for `model`, standing or cleared. A version-less key (a bare family
-    /// alias such as `fable`) stands for whichever version the provider serves, on either side:
-    /// a version-less name reads its own entry and every recorded version of its family, and a
-    /// versioned name its own entry and its family's version-less one. Among those the standing
-    /// record wins, then the newest refusal; the exact entry gets no precedence.
     pub(super) fn refusal(&self, model: Option<&str>) -> Option<&ModelRefusal> {
         let key = super::model_refusal::parsed_model_key(model?)?;
         self.refusals
@@ -865,12 +684,10 @@ impl ProviderCapacity {
             .max_by_key(|refusal| (refusal.stands(), refusal.refused_at))
     }
 
-    /// Whether the provider refuses `model` on this login: its record stands.
     pub fn model_refused(&self, model: Option<&str>) -> bool {
         self.refusal(model).is_some_and(ModelRefusal::stands)
     }
 
-    /// Unscoped windows in this reading, unprojected.
     pub(crate) fn unscoped_windows(&self) -> Vec<RateLimitWindow> {
         self.windows
             .iter()
@@ -895,7 +712,6 @@ impl ProviderCapacity {
             .rfind(|window| window.scope.is_none() && window.duration_mins == Some(span.minutes()))
     }
 
-    /// Whether an enforced unscoped window longer than `span` is spent and unreset at `now`.
     fn longer_window_spent(&self, span: WindowSpan, now: Timestamp) -> bool {
         let mins = span.minutes();
         self.duration_windows().any(|other| {
@@ -907,10 +723,6 @@ impl ProviderCapacity {
         })
     }
 
-    /// The unscoped window of `span`, projected at `now`.
-    /// Model sub-caps share their parent's duration and never match; of two
-    /// unscoped windows with one span, the last is read, as the longest-window
-    /// choice reads it.
     pub(crate) fn window_of_span(
         &self,
         span: WindowSpan,
@@ -921,12 +733,6 @@ impl ProviderCapacity {
             .map(|window| window.projected_at(now))
     }
 
-    /// RimZ's projected reading of the unscoped window of `span` at `now`.
-    /// Built from [`Self::window_of_span`] plus the unprojected clock state and
-    /// longer-window exhaustion: a lifted window reads 100 with no clock, a
-    /// lapsed or not-started window reads 100 with distinct clock values, and a
-    /// spent longer unscoped enforced window forces a shorter unspent or bare
-    /// window to 0 with no reset time of its own.
     pub(crate) fn window_reading(
         &self,
         span: WindowSpan,
@@ -975,7 +781,6 @@ impl ProviderCapacity {
         })
     }
 
-    /// RimZ's projected readings of the unscoped 5-hour and 7-day windows at `now`.
     pub(crate) fn window_readings(&self, now: Timestamp) -> ProjectedWindows {
         ProjectedWindows {
             five_hour: self.window_reading(WindowSpan::FiveHour, now),
@@ -983,27 +788,20 @@ impl ProviderCapacity {
         }
     }
 
-    /// Current observation of the longest duration-bearing window.
     pub(crate) fn longest_window_observation(&self, now: Timestamp) -> Option<RateLimitWindow> {
         Some(self.duration_window()?.clone().projected_at(now))
     }
 
-    /// Latest reset among subscription windows spent now with a future reset.
     pub fn latest_spent_window_reset(&self, now: Timestamp) -> Option<Timestamp> {
         self.latest_spent_window(now)?.resets_at
     }
 
-    /// The subscription window spent now whose future reset is latest.
     pub(crate) fn latest_spent_window(&self, now: Timestamp) -> Option<RateLimitWindow> {
         self.projected_duration_windows(now)
             .filter(|window| window.spent_with_future_reset(now))
             .max_by_key(|window| window.resets_at)
     }
 
-    /// Whether every subscription window is lifted, reads 0%, or has not
-    /// started, since a fresh window reports about 1%. A lifted window has no
-    /// enforced clock a redemption could start. An enforced window without a
-    /// percentage, or no window at all, is unknown rather than unused.
     pub(crate) fn known_unused(&self, now: Timestamp) -> bool {
         let mut windows = self.projected_duration_windows(now).peekable();
         windows.peek().is_some()
@@ -1015,7 +813,6 @@ impl ProviderCapacity {
             })
     }
 
-    /// Latest reset of the account windows and this model's sub-caps.
     pub fn latest_spent_window_reset_for_model(
         &self,
         now: Timestamp,
@@ -1028,7 +825,6 @@ impl ProviderCapacity {
             .max()
     }
 
-    /// Model sub-caps can veto otherwise available account capacity.
     pub(crate) fn subscription_budget_available_for_model(
         &self,
         now: Timestamp,
@@ -1041,19 +837,10 @@ impl ProviderCapacity {
                 .all(|window| !window_spent_unreset(window, now))
     }
 
-    /// Whether this reading of `agent`'s own login has a spent window blocking its model at
-    /// `now`, the test the keep-warm ping reads: a 5-hour or weekly window at 100% with its reset
-    /// ahead or unknown, or a spent sub-cap or a standing refusal for the agent's current model
-    /// ([`super::AgentState::current_model`]). Paid extra usage is not read,
-    /// so a window it would carry still counts as spent. A window with no known percentage is
-    /// not spent.
     pub(crate) fn window_spent(&self, agent: &super::AgentState, now: Timestamp) -> bool {
         self.subscription_exhausted_for_model(now, agent.current_model())
     }
 
-    /// [`ProviderCapacity::window_spent`] on `agent`'s login, read now from `runtime`'s shared
-    /// capacity cache: the recheck the ping helper asks before it pings. No reading, or an
-    /// unreadable cache, is not spent.
     pub(crate) fn login_window_spent(
         runtime: &RuntimePaths,
         agent: &super::AgentState,
@@ -1063,11 +850,6 @@ impl ProviderCapacity {
             .is_some_and(|capacity| capacity.window_spent(agent, now))
     }
 
-    /// Whether this reading of `agent`'s login holds a compaction back at `now`, the test idle
-    /// compaction, smart compaction and compact-first read: the agent's model sub-cap is spent,
-    /// or a 5-hour or weekly window is spent (as [`ProviderCapacity::window_spent`] reads it) and
-    /// `paid_carries`, asked only then, finds no usable paid extra usage on the login. Unlike the
-    /// ping's test, usable paid extra usage lets the compaction go.
     pub(crate) fn compaction_blocked(
         &self,
         agent: &super::AgentState,
@@ -1078,11 +860,6 @@ impl ProviderCapacity {
             || (self.subscription_exhausted_for_model(now, None) && !paid_carries())
     }
 
-    /// `ProviderCapacity::compaction_blocked` on `agent`'s login, read now from `runtime`'s
-    /// shared capacity and credits caches: the recheck a compaction helper asks before it
-    /// compacts, and compact-first asks before it types its command. No capacity reading is not
-    /// blocked; no credits entry, an unreadable credits cache, or a lapsed entitlement carries
-    /// nothing.
     pub fn login_compaction_blocked(
         runtime: &RuntimePaths,
         agent: &super::AgentState,
@@ -1107,7 +884,6 @@ impl ProviderCapacity {
             || self.model_exhausted(now, model)
     }
 
-    /// Whether `model` cannot run on this login now: a spent sub-cap, or a standing refusal.
     pub(crate) fn model_exhausted(&self, now: Timestamp, model: Option<&str>) -> bool {
         self.model_refused(model)
             || self
@@ -1115,14 +891,6 @@ impl ProviderCapacity {
                 .any(|window| window_spent_unreset(window, now))
     }
 
-    /// Whether a usage read confirms that the provider refuses `model` on this login, from a
-    /// limit `marker` that names no refill: every covering window (the unscoped duration
-    /// windows and the model's sub-caps) was observed after the marker's `at` and no later than
-    /// [`super::model_refusal::CONFIRM_WINDOW`] after it, none reads spent, and none was
-    /// renewed after `at` (`renewed_after`), a window the stopped turn never ran in: its reset
-    /// crossed between `at` and the read, or a started sliding window that began after `at`
-    /// (a fixed period's start is not dated). A marker naming its refill is a quota stop, and a
-    /// login with no windows never confirms.
     pub(super) fn confirms_refusal(&self, model: &str, marker: &AgentTurnError) -> bool {
         let at = marker.at;
         let Ok(deadline) = at.checked_add(super::model_refusal::CONFIRM_WINDOW) else {
@@ -1143,17 +911,12 @@ impl ProviderCapacity {
             })
     }
 
-    /// Whether a usage read has seen this login for `model` since `at`: every covering window
-    /// was observed after it. `None` when the login has no covering window to read; with no
-    /// model, the unscoped windows alone cover.
     pub(crate) fn read_since(&self, model: Option<&str>, at: Timestamp) -> Option<bool> {
         let mut covering = self.covering_windows(model).peekable();
         covering.peek()?;
         Some(covering.all(|window| window.observed_at.is_some_and(|observed| observed > at)))
     }
 
-    /// The windows a request on `model` spends: the unscoped duration windows and the model's
-    /// sub-caps.
     fn covering_windows(&self, model: Option<&str>) -> impl Iterator<Item = &RateLimitWindow> {
         self.duration_windows().chain(self.model_windows(model))
     }
@@ -1180,7 +943,6 @@ impl ProviderCapacity {
         })
     }
 
-    /// Whether a known subscription reading currently has capacity.
     fn subscription_budget_available(&self, now: Timestamp) -> bool {
         let mut has_known_available = false;
         for window in self.projected_duration_windows(now) {
@@ -1192,7 +954,6 @@ impl ProviderCapacity {
         has_known_available
     }
 
-    /// Earliest future reset among currently exhausted authoritative windows.
     fn spent_window(&self, now: Timestamp) -> Option<RateLimitWindow> {
         self.windows
             .iter()
@@ -1227,11 +988,6 @@ impl ProviderCapacity {
 }
 
 impl super::AgentState {
-    /// When the limit this agent stopped on refills, ahead of `now`: the latest of the refill
-    /// its displayed stop states ([`AgentTurnError::refill_at`]) and the resets of `model`'s
-    /// spent windows in `capacity`
-    /// ([`ProviderCapacity::latest_spent_window_reset_for_model`]). A stated refill needs no
-    /// usage reading and counts whatever the agent's model, while its stop is displayed.
     pub(crate) fn limit_refill(
         &self,
         capacity: Option<&ProviderCapacity>,
@@ -1247,10 +1003,6 @@ impl super::AgentState {
         stated.max(spent)
     }
 
-    /// Whether the refill this agent's displayed stop states has passed and `capacity` does not
-    /// show `model` blocked ([`ProviderCapacity::subscription_exhausted_for_model`]: a spent
-    /// window whose reset is ahead or unknown, a spent sub-cap, or a standing refusal). A reading
-    /// with no known-available window blocks nothing, and neither does no reading.
     pub(crate) fn stated_refill_lifted(
         &self,
         capacity: Option<&ProviderCapacity>,
@@ -1265,7 +1017,6 @@ impl super::AgentState {
     }
 }
 
-/// The model id a catalog launch alias names (`opus`), or `model` itself.
 pub(super) fn launch_model_id(model: &str) -> &str {
     super::all_definitions()
         .flat_map(|definition| definition.spec().launch.definitions.models)
@@ -1273,7 +1024,6 @@ pub(super) fn launch_model_id(model: &str) -> &str {
         .map_or(model, |entry| entry.id)
 }
 
-/// The instant (Unix ms) of the login's last identity switch or logout.
 fn identity_floor_ms(runtime: &RuntimePaths, key: &LoginKey) -> Option<u64> {
     read_accounts_cache(&runtime.shared_accounts_path())
         .logins
@@ -1281,8 +1031,6 @@ fn identity_floor_ms(runtime: &RuntimePaths, key: &LoginKey) -> Option<u64> {
         .and_then(|record| record.stamps.floor_at_ms)
 }
 
-/// `windows` without those observed before `floor_ms`, which describe the
-/// previous account; an unstamped window stays.
 fn since_floor(mut windows: Vec<RateLimitWindow>, floor_ms: Option<u64>) -> Vec<RateLimitWindow> {
     windows.retain(|window| {
         floor_ms
@@ -1316,41 +1064,28 @@ pub fn provider_budget_gate(
     ))
 }
 
-/// A subscription window length that loop triggers name: `5h` or `7d`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WindowSpan {
     FiveHour,
     SevenDay,
 }
 
-/// Clock state of a projected subscription window reading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum WindowClock {
-    /// Enforced window whose clock has started and whose reset has not passed.
     Running,
-    /// Enforced window whose clock has not yet begun.
     NotStarted,
-    /// Enforced window whose cached reset passed at or before the read, with no
-    /// newer reading since.
     Lapsed,
 }
 
-/// RimZ's projected reading of one unscoped subscription window at a read clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ProjectedWindow {
-    /// Percent remaining as of the read (`0..=100`), or `None` when unknown.
     pub(crate) remaining_percentage: Option<u8>,
-    /// Next known reset deadline ahead of the read, or `None` when lifted, not
-    /// started, sliding-lapsed, undated, or blocked by a spent longer window.
     pub(crate) resets_at: Option<Timestamp>,
-    /// Whether the provider is not enforcing this window.
     lifted: bool,
-    /// State of this window's own clock, or `None` when lifted or undated/unknown.
     clock: Option<WindowClock>,
 }
 
-/// RimZ's projected readings of the unscoped 5-hour and 7-day windows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ProjectedWindows {
     #[serde(rename = "5h")]
@@ -1393,12 +1128,6 @@ fn window_spent_unreset(window: &RateLimitWindow, now: Timestamp) -> bool {
     window.is_spent() && window.resets_at.is_none_or(|reset| reset > now)
 }
 
-/// Whether `window`, read at `observed`, is a window renewed after `at`: its reset falls after
-/// `at` and no later than the read, so it refilled in between, or it is a started sliding window
-/// whose reset minus its duration is later than `at`. A window that has not started cannot be
-/// dated by its start (the provider slides its reset ahead until the first billable token), nor
-/// can a fixed period (its nominal duration is not its length) or a window with no duration, so
-/// none of these reads as renewed unless its reset was crossed.
 fn renewed_after(window: &RateLimitWindow, observed: Timestamp, at: Timestamp) -> bool {
     let Some(reset) = window.resets_at else {
         return false;
@@ -1416,10 +1145,8 @@ fn renewed_after(window: &RateLimitWindow, observed: Timestamp, at: Timestamp) -
             .is_ok_and(|start| start > at)
 }
 
-/// Producer-published per-provider rate-limit windows.
 const RATE_LIMITS_CACHE_VERSION: u32 = 7;
 
-/// One credential's usage under a login; kind-wide keys keep the login's text.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct AccountUsageKey {
@@ -1516,10 +1243,6 @@ pub struct RateLimitsCache {
 }
 
 impl RateLimitsCache {
-    /// Shared cache file for this build's rate-limit format.
-    ///
-    /// Keep incompatible builds on separate files so their whole-cache writes
-    /// cannot erase one another's entries.
     pub fn shared_path(runtime: &RuntimePaths) -> PathBuf {
         runtime.shared_rate_limits_path(RATE_LIMITS_CACHE_VERSION)
     }
@@ -1541,7 +1264,6 @@ impl Default for RateLimitsCache {
 
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RateLimitCacheEntry {
-    /// Last early reset spotted in an authoritative account reading, in Unix ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_spotted_at_ms: Option<u64>,
     #[serde(default)]
@@ -1550,17 +1272,10 @@ pub struct RateLimitCacheEntry {
     pub account_key: Option<String>,
     #[serde(default)]
     pub limits: AgentRateLimits,
-    /// Authoritative windows tied to `account_key` for exact-account controls.
-    /// Display readers use fused `limits`; bound controls prefer this copy so a
-    /// scope-only live reading cannot acquire the cached credential identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bound_limits: Option<AgentRateLimits>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<PendingRefill>,
-    /// When this credential's display first went unknown, marking the open episode so
-    /// the authoritative refresh it forces runs once rather than every frame.
-    /// Cleared the moment a usable window paints again, re-arming the next
-    /// episode. Absent in caches written before the marker existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unknown_since_ms: Option<u64>,
 }
@@ -1582,7 +1297,6 @@ impl std::fmt::Debug for RateLimitCacheEntry {
     }
 }
 
-/// A best-effort refill awaiting confirmation by rate-limit fusion.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingRefill {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1602,7 +1316,6 @@ impl PendingRefill {
     }
 }
 
-/// Read the provider capacity cache, cold-dropping corrupt or unknown versions.
 pub fn read_rate_limits_cache(path: &Path) -> RateLimitsCache {
     std::fs::read(path)
         .ok()
@@ -1611,8 +1324,6 @@ pub fn read_rate_limits_cache(path: &Path) -> RateLimitsCache {
         .unwrap_or_default()
 }
 
-/// Latest cached window observation since the login's identity floor, falling
-/// back to the credits reading.
 pub fn cached_usage_read_at(runtime: &RuntimePaths, key: &LoginKey) -> Option<Timestamp> {
     let floor_ms = identity_floor_ms(runtime, key);
     read_rate_limits_cache(&RateLimitsCache::shared_path(runtime))
@@ -1644,7 +1355,6 @@ pub fn cached_usage_read_at(runtime: &RuntimePaths, key: &LoginKey) -> Option<Ti
         })
 }
 
-/// Best-effort credential-file mtime for provider usage ranking.
 pub(super) fn file_mtime_ms(path: &Path) -> Option<u64> {
     std::fs::metadata(path)
         .ok()?
@@ -1655,28 +1365,17 @@ pub(super) fn file_mtime_ms(path: &Path) -> Option<u64> {
         .and_then(|duration| u64::try_from(duration.as_millis()).ok())
 }
 
-/// The outcome of an out-of-band account probe. A settled `Found` or `LoggedOut`
-/// answer rides the producer's long success TTL. A provisional `Found` retries
-/// on the short TTL. `Unavailable` backs off from the short TTL to the success
-/// TTL across consecutive failures, retaining the last-known account facts.
 #[derive(Debug)]
 #[expect(
     clippy::large_enum_variant,
     reason = "account facts move directly into the cache without another allocation"
 )]
 pub enum AccountProbe {
-    /// A logged-in account with the identity, plan, and metering facts its
-    /// provider exposes.
     Found(super::AgentAccount),
-    /// The probe ran and authoritatively found no login (logged out, or an auth
-    /// file naming no credential). Cache it like a success: it changes about never.
     LoggedOut,
-    /// The probe could not complete — the binary is missing, it exited non-zero,
-    /// or its file was unreadable. Back off; absence here is not logged-out.
     Unavailable(AccountProbeError),
 }
 
-/// Secret-free cause of an unsuccessful account probe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountProbeError {
@@ -1755,8 +1454,6 @@ impl ResetCreditOffer {
         }
     }
 
-    /// Spend the provider-owned credit only after the caller has durably
-    /// recorded its attempt.
     pub(crate) fn consume(self, request_id: &str) -> Result<ResetCreditResult, String> {
         self.action.consume(request_id)
     }
@@ -1773,11 +1470,8 @@ pub(crate) struct ResetCreditResult {
     pub(crate) refresh_error: Option<String>,
 }
 
-/// Provider-owned reset-credit preparation function taking a login environment.
 pub type ResetCreditRedeemer = fn(&BTreeMap<String, String>) -> Result<ResetCreditOffer, String>;
 
-/// Read `kind`'s provider-owned reset-credit offer. The caller judges it and
-/// owns the durable reservation that must precede its `consume`.
 pub(crate) fn prepare_reset_credit_redemption(
     kind: &str,
     login_env: &std::collections::BTreeMap<String, String>,
