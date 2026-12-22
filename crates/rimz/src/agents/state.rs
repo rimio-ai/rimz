@@ -951,6 +951,11 @@ fn walk_rungs<'a>(
     Rung::Open
 }
 
+fn turn_error_words(error: &AgentTurnError) -> String {
+    let words = || error.class.words().to_owned();
+    error.label.clone().unwrap_or_else(words)
+}
+
 fn project_refusal(
     agent: &AgentState,
     status: &mut AgentStatus,
@@ -2791,16 +2796,47 @@ impl AgentState {
         demotion: &super::ParkDemotion,
         now: Timestamp,
     ) -> (AgentStatus, TurnPhase, Option<String>) {
-        let (status, phase, label) = if self.budget_park.is_none() && demotion.left_model(self, now)
-        {
-            let status = match self.status {
-                AgentStatus::Running | AgentStatus::Failed => AgentStatus::Idle,
-                status => status,
-            };
-            (status, TurnPhase::Idle, None)
+        use AgentStatus::{Failed, Idle, Running, Sleeping, Success, Waiting};
+        let left_model = self.budget_park.is_none() && demotion.left_model(self, now);
+        let failed = self.displayed_turn_error(now).filter(|(class, _)| {
+            !left_model && (!class.pauses_turn() || demotion.is_spent(self, *class))
+        });
+        let (status, phase, label) = if let Some((_, error)) = failed {
+            (Failed, TurnPhase::Idle, Some(turn_error_words(error)))
         } else {
-            let (status, phase) = self.rowless_marker_status(demotion, now);
-            (status, phase, self.displayed_turn_error_label(now))
+            let (mut open, mut open_phase) = (self.status, self.phase);
+            let rung = walk_rungs(
+                Some(self),
+                &mut open,
+                &mut open_phase,
+                self.context.as_ref(),
+                self.last_activity,
+                None,
+                now,
+            );
+            let (rested, label) = match rung {
+                Rung::Held | Rung::NativeWait => (Waiting, None),
+                Rung::Decided(_, RungLabel::TurnError(_)) if left_model => {
+                    let left = matches!(open, Running | Failed);
+                    (if left { Idle } else { open }, None)
+                }
+                Rung::Decided(status, RungLabel::TurnError(error)) => {
+                    (status, Some(turn_error_words(error)))
+                }
+                Rung::Decided(status, RungLabel::Budget(park)) => (status, Some(park.label())),
+                Rung::Decided(status, _) => (status, None),
+                Rung::Open => (open, None),
+            };
+            let status = self.display_rest_status(rested);
+            let keeps_phase = (status == Running && rested == Running)
+                || (matches!(status, Running | Success | Sleeping)
+                    && open_phase == TurnPhase::Parked);
+            let phase = if keeps_phase {
+                open_phase
+            } else {
+                TurnPhase::Idle
+            };
+            (status, phase, label)
         };
         match demotion.refused(self, status, now) {
             Some(refusal) => (
@@ -2809,45 +2845,6 @@ impl AgentState {
                 refusal.map(str::to_owned).or(label),
             ),
             None => (status, phase, label),
-        }
-    }
-
-    fn rowless_marker_status(
-        &self,
-        demotion: &super::ParkDemotion,
-        now: Timestamp,
-    ) -> (AgentStatus, TurnPhase) {
-        let class = self.displayed_turn_error(now).map(|(class, _)| class);
-        match class {
-            Some(
-                TurnErrorClass::Unknown | TurnErrorClass::Failed | TurnErrorClass::NotEntitled,
-            ) => (AgentStatus::Failed, TurnPhase::Idle),
-            Some(
-                class @ (TurnErrorClass::PausedRateLimit
-                | TurnErrorClass::PausedSpendLimit
-                | TurnErrorClass::PausedOverloaded),
-            ) if demotion.is_spent(self, class) => (AgentStatus::Failed, TurnPhase::Idle),
-            Some(
-                TurnErrorClass::PausedRateLimit
-                | TurnErrorClass::PausedSpendLimit
-                | TurnErrorClass::PausedOverloaded,
-            )
-            | None => {
-                let rested = self.rested_status(now);
-                let status = self.display_rest_status(rested);
-                let (_, resolved_phase) = self.resolved_status_phase(now);
-                let phase = if (status == AgentStatus::Running && rested == AgentStatus::Running)
-                    || (matches!(
-                        status,
-                        AgentStatus::Running | AgentStatus::Success | AgentStatus::Sleeping
-                    ) && resolved_phase == TurnPhase::Parked)
-                {
-                    resolved_phase
-                } else {
-                    TurnPhase::Idle
-                };
-                (status, phase)
-            }
         }
     }
 
@@ -3128,12 +3125,8 @@ impl AgentState {
     }
 
     pub fn displayed_turn_error_label(&self, now: Timestamp) -> Option<String> {
-        self.displayed_turn_error(now).map(|(class, error)| {
-            error
-                .label
-                .clone()
-                .unwrap_or_else(|| class.words().to_owned())
-        })
+        self.displayed_turn_error(now)
+            .map(|(_, error)| turn_error_words(error))
     }
 
     pub(crate) fn effective_retired_reading(&self) -> RetiredReadings {

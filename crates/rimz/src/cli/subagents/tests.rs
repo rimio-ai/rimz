@@ -1169,7 +1169,7 @@ fn snapshot_reports(
         &Query::default(),
         &address_context(),
     );
-    child_reports(&rows, runs, now).expect("serialize the rows")
+    child_reports(&rows, runs, demotion, now).expect("serialize the rows")
 }
 
 fn launched_child(parent: &AgentState, id: &str) -> AgentState {
@@ -1621,6 +1621,80 @@ fn silent_child_reads_failed_with_its_silence_as_the_detail() {
     assert_eq!(report.run_status.as_deref(), Some("running"));
     let value = report.json().expect("serialize child report");
     assert_eq!(value["status"], "failed");
+}
+
+#[test]
+fn a_live_child_lists_the_reason_its_status_rests_on() {
+    use rimz::agents::{AgentStatus, BudgetPark, BudgetScope, BudgetWindow, TurnSettleOutcome};
+
+    let now = Timestamp::from_second(1_700_000_000).expect("valid timestamp");
+    let mut parent = AgentState::stub("claude", "parent", AgentStatus::Idle);
+    parent.worktree_path = Some("/repo/main".to_owned());
+    let pane: rimz::pane::PaneRef = serde_json::from_value(serde_json::json!({
+        "pane_id": "tmux:%1", "session_name": "test", "command": "claude", "cwd": "/repo/main"
+    }))
+    .unwrap();
+    parent.pane = Some(pane.clone());
+    let mut limited = launched_child(&parent, "child");
+    limited.description = Some("reviewing the diff".to_owned());
+    limited.last_activity = now - Duration::from_secs(10);
+    let mut context = rimz::agents::AgentContext::new("codex", now);
+    context.turn_error = Some(rimz::agents::AgentTurnError {
+        model: None,
+        ended_turn: false,
+        class: rimz::agents::TurnErrorClass::PausedRateLimit,
+        at: now - Duration::from_secs(5),
+        label: Some("provider parked".to_owned()),
+        refill_at: None,
+    });
+    limited.context = Some(context);
+    let mut waiting = limited.clone();
+    waiting.context.as_mut().unwrap().settle = Some(rimz::agents::TurnSettle::new(
+        now - Duration::from_secs(5),
+        TurnSettleOutcome::NativeWait,
+    ));
+    let park = BudgetPark {
+        cap_usd: 5.0,
+        spend_usd: 6.0,
+        window: BudgetWindow::Day,
+        at: limited.last_activity,
+        scope: BudgetScope::Fleet,
+        account_kind: None,
+        resets_at: None,
+        reset_window: None,
+    };
+    let mut budget = limited;
+    budget.budget_park = Some(park.clone());
+
+    for (child, status, detail) in [
+        (waiting, "waiting", "reviewing the diff".to_owned()),
+        (budget, "paused", park.label()),
+    ] {
+        let agents = vec![parent.clone(), child];
+        let nested = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
+            rimz::WorkspaceId::from_project_root(std::path::Path::new("/repo/main")),
+            agents.clone(),
+            now,
+        )
+        .with_live_panes(vec![pane.clone()], None);
+        let demotion = rimz::agents::ParkDemotion::default();
+        for (place, report) in [
+            (
+                "under its parent's card",
+                snapshot_reports(&nested, &demotion, &[], now).remove(0),
+            ),
+            (
+                "with no card",
+                reports_for(&demotion, &agents, &[], now).remove(0),
+            ),
+        ] {
+            assert_eq!(
+                (report.status.as_str(), report.detail()),
+                (status, Some(detail.clone())),
+                "{place}"
+            );
+        }
+    }
 }
 
 #[test]

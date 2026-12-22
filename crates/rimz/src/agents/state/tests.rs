@@ -2025,6 +2025,33 @@ fn rowless_card_drops_parked_phase_on_errors_refusals_left_model_and_interrupts(
     let mut native_wait = parked_child();
     native_wait.context = Some(context_settle(Some(1_010), TurnSettleOutcome::NativeWait));
 
+    let mut budget_over_limit = budget.clone();
+    budget_over_limit.context = paused.context.clone();
+
+    let mut native_wait_over_limit = paused.clone();
+    native_wait_over_limit.context.as_mut().unwrap().settle = Some(TurnSettle::new(
+        Timestamp::from_second(1_010).unwrap(),
+        TurnSettleOutcome::NativeWait,
+    ));
+
+    let mut left_model_waiting = left_model.clone();
+    left_model_waiting.status = AgentStatus::Waiting;
+    left_model_waiting.phase = TurnPhase::Idle;
+    let ended = left_model_waiting.context.as_mut().unwrap();
+    ended.turn_error.as_mut().unwrap().ended_turn = true;
+
+    let mut left_model_asleep = left_model.clone();
+    left_model_asleep.phase = TurnPhase::Reasoning;
+    left_model_asleep.pending_waits.push(PendingWait {
+        class: PendingWaitClass::Sleeping,
+        name: "timer".to_owned(),
+        trigger: PendingWaitTrigger::Timer {
+            due: Timestamp::from_second(2_600).unwrap(),
+            delay: None,
+        },
+        armed_at: Some(Timestamp::from_second(1_010).unwrap()),
+    });
+
     let default = ParkDemotion::default();
     let cases = [
         ("fatal", &fatal, &default),
@@ -2035,25 +2062,65 @@ fn rowless_card_drops_parked_phase_on_errors_refusals_left_model_and_interrupts(
         ("refused", &refused, &refused_demotion),
         ("interrupted", &interrupted, &default),
         ("native_wait", &native_wait, &default),
+        ("budget_over_limit", &budget_over_limit, &default),
+        ("native_wait_over_limit", &native_wait_over_limit, &default),
+        ("left_model_waiting", &left_model_waiting, &left_demotion),
+        ("left_model_asleep", &left_model_asleep, &left_demotion),
     ];
     let actual: Vec<_> = cases
         .into_iter()
         .map(|(name, agent, demotion)| {
-            let (status, phase, _) = agent.rowless_card(demotion, now);
-            (name, status, phase)
+            let (status, phase, label) = agent.rowless_card(demotion, now);
+            (name, status, phase, label)
         })
         .collect();
+    let error = Some("provider parked".to_owned());
+    let park = budget.budget_park.as_ref().map(BudgetPark::label);
     assert_eq!(
         actual,
         vec![
-            ("fatal", AgentStatus::Failed, TurnPhase::Idle),
-            ("paused", AgentStatus::Paused, TurnPhase::Idle),
-            ("spent_paused", AgentStatus::Failed, TurnPhase::Idle),
-            ("budget", AgentStatus::Paused, TurnPhase::Idle),
-            ("left_model", AgentStatus::Idle, TurnPhase::Idle),
-            ("refused", AgentStatus::Failed, TurnPhase::Idle),
-            ("interrupted", AgentStatus::Idle, TurnPhase::Idle),
-            ("native_wait", AgentStatus::Waiting, TurnPhase::Idle),
+            ("fatal", AgentStatus::Failed, TurnPhase::Idle, error.clone()),
+            (
+                "paused",
+                AgentStatus::Paused,
+                TurnPhase::Idle,
+                error.clone()
+            ),
+            ("spent_paused", AgentStatus::Failed, TurnPhase::Idle, error),
+            ("budget", AgentStatus::Paused, TurnPhase::Idle, park.clone()),
+            ("left_model", AgentStatus::Idle, TurnPhase::Idle, None),
+            (
+                "refused",
+                AgentStatus::Failed,
+                TurnPhase::Idle,
+                Some("model refused".to_owned())
+            ),
+            ("interrupted", AgentStatus::Idle, TurnPhase::Idle, None),
+            ("native_wait", AgentStatus::Waiting, TurnPhase::Idle, None),
+            (
+                "budget_over_limit",
+                AgentStatus::Paused,
+                TurnPhase::Idle,
+                park
+            ),
+            (
+                "native_wait_over_limit",
+                AgentStatus::Waiting,
+                TurnPhase::Idle,
+                None
+            ),
+            (
+                "left_model_waiting",
+                AgentStatus::Idle,
+                TurnPhase::Idle,
+                None
+            ),
+            (
+                "left_model_asleep",
+                AgentStatus::Sleeping,
+                TurnPhase::Idle,
+                None
+            ),
         ]
     );
 }

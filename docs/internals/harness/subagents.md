@@ -250,7 +250,7 @@ The `AGENT` column prints the selector row's status, `card_status`, so a child r
 - a fatal marker reads `failed`
 - both apply on a raw-`failed` live row too
 
-The demotion reads durable provider capacity and park records over the published snapshot's agents, with its terminal resume outcomes, as `agents list` computes it. `RUN` is the newest run's own status, so a paused or spent park can sit beside `running`. `--json` keeps the displayed marker as `turn_error` beside the row's flat keys, and the muted line takes the nested card's label, else the displayed marker's label (or class words), else the activity line.
+The demotion reads durable provider capacity and park records over the published snapshot's agents, with its terminal resume outcomes, as `agents list` computes it. `RUN` is the newest run's own status, so a paused or spent park can sit beside `running`. `--json` keeps the displayed marker as `turn_error` beside the row's flat keys, and the muted line takes `crates/rimz/src/store/snapshot/view/model.rs::rowless_label`, else the activity line. That label is the nested card's own, else the reason `crates/rimz/src/agents/state.rs::AgentState::rowless_card` gives a live child, or an ended child's displayed marker (its label, or its class words).
 
 ### What `wait` joins
 

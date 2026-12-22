@@ -35,6 +35,19 @@ pub fn card_status(
     agent.rowless_status(demotion, now)
 }
 
+pub fn rowless_label(
+    agent: &AgentState,
+    child: Option<&SidebarSubAgent>,
+    demotion: &ParkDemotion,
+    now: jiff::Timestamp,
+) -> Option<String> {
+    let line = child.and_then(|child| child.turn_error_label.clone());
+    line.or_else(|| match agent.ended_at {
+        Some(_) => agent.displayed_turn_error_label(now),
+        None => agent.rowless_card(demotion, now).2,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaitClock {
     Asked,
@@ -132,24 +145,16 @@ pub fn needs_you(
         Some(card) => card,
         None => {
             let (status, phase) = card_status(agent, row, child, demotion, now);
-            let child_label = child
-                .filter(|child| child.status == AgentStatus::Waiting)
-                .and_then(|child| child.turn_error_label.clone());
             let mut card = AgentCard::from_agent(agent, now);
             card.status = status;
             card.phase = phase;
-            // A waiting nested line's label is its reason (the no-request sentence).
-            card.turn_error_label = child_label.clone().or_else(|| {
-                agent
-                    .displayed_turn_error(now)
-                    .and_then(|(_, error)| error.label.clone())
-            });
+            card.turn_error_label = rowless_label(agent, child, demotion, now);
             // A live launched child lifted to Waiting by its raised ask carries no
             // sidebar row of its own, so mirror project_display's ask detail and clock.
             let (rest_status, rest_phase) = agent.rowless_status(demotion, now);
             if status == AgentStatus::Waiting
                 && card.ask_detail.is_none()
-                && child_label.is_none()
+                && card.turn_error_label.is_none()
                 && agent.attention_ask(now).is_none()
                 && agent.ended_at.is_none()
                 && let Some(ask) = crate::agents::state::raised_ask_lifts(
@@ -159,7 +164,6 @@ pub fn needs_you(
                 )
             {
                 card.ask_detail = ask.detail();
-                card.turn_error_label = None;
                 card.overlay_raised_at = Some(agent.raised_ask_overlay_at(ask));
             }
             fallback = card;

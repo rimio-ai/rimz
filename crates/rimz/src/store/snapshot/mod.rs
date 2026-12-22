@@ -65,7 +65,7 @@ pub(crate) use view::sort_windows;
 pub use view::{
     AgentWorktreeGroup, HookDrainLag, HookDrainerOutage, HookDrainerOutageAgent, InboxKey,
     InboxTier, NeedsYou, NeedsYouAsk, SkippedSettings, WaitClock, agent_idle_since, card_status,
-    find_agent, group_live_agents_by_worktree, inbox_key, needs_you,
+    find_agent, group_live_agents_by_worktree, inbox_key, needs_you, rowless_label,
 };
 pub(crate) use view::{
     BalanceBar, BalanceBarKind, CreditDisplay, ProviderBar, ProviderBudget, WindowReading,
