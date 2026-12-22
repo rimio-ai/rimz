@@ -31,12 +31,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
+#[cfg(test)]
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
 use super::context::CacheWriteRetention;
-use super::spending::is_priceable_model_name;
+use super::spending::{is_priceable_model_name, unix_secs_now};
 
 const CACHE_CREATE_1H_INPUT_MULTIPLIER: f64 = 2.0;
 const DEFAULT_LONG_CONTEXT_THRESHOLD_TOKENS: u64 = 200_000;
@@ -382,7 +384,7 @@ impl PriceBook {
     }
 
     #[cfg(test)]
-    pub(crate) fn fixture() -> Self {
+    pub(super) fn fixture() -> Self {
         Self::from_litellm_json(include_str!("tests/fixtures/prices.json"))
     }
 
@@ -592,7 +594,7 @@ pub mod testkit {
 
     /// Seed an explicit price-cache path using the upstream projection parser.
     #[track_caller]
-    pub fn seed_cache_at(path: &Path, json: &str) {
+    pub(crate) fn seed_cache_at(path: &Path, json: &str) {
         sqlite::build(path, &embedded::parse(json), 0).expect("pricing fixture table");
     }
 
@@ -616,7 +618,7 @@ pub fn cached_book(cache_path: &Path) -> Arc<PriceBook> {
 
 /// Load the memoized book and its build id, read through the connection serving
 /// its prices. A snapshot fallback has no fingerprint.
-pub fn cached_book_with_fingerprint(cache_path: &Path) -> (Arc<PriceBook>, Option<String>) {
+pub(crate) fn cached_book_with_fingerprint(cache_path: &Path) -> (Arc<PriceBook>, Option<String>) {
     let stamp = cache_stamp(cache_path);
     let mut memo = CACHED_BOOK_MEMO
         .lock()
@@ -755,21 +757,10 @@ fn chase_gate(cache: &RefreshState, pending: &BTreeSet<String>) -> (bool, u64) {
     (new_sighting, gate)
 }
 
-fn clear_unknown_chase(cache: &mut RefreshState) -> bool {
-    let changed = cache.unknown_attempt_secs != 0
-        || cache.unknown_backoff_secs != 0
-        || !cache.unknown_seen.is_empty();
+fn clear_unknown_chase(cache: &mut RefreshState) {
     cache.unknown_attempt_secs = 0;
     cache.unknown_backoff_secs = 0;
     cache.unknown_seen.clear();
-    changed
-}
-
-fn unix_secs_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 // ── Fuzzy matching ────────────────────────────────────────────────────────────
@@ -892,11 +883,11 @@ pub(in crate::agents) mod managed_pricing_isolation {
         STATE.with(|state| state.borrow().ignore_host)
     }
 
-    pub(in crate::agents) fn is_standard_speed_forced() -> bool {
+    pub(super) fn is_standard_speed_forced() -> bool {
         STATE.with(|state| state.borrow().force_standard_speed)
     }
 
-    pub(in crate::agents) fn is_cache_write_cost_excluded() -> bool {
+    pub(super) fn is_cache_write_cost_excluded() -> bool {
         STATE.with(|state| state.borrow().exclude_cache_write_cost)
     }
 

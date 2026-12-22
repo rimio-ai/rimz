@@ -29,7 +29,7 @@ const REFRESH_TIMEOUT_SECS: u64 = 30;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MIN_LITELLM_MODELS: usize = 1_000;
 
-const KEPT_FIELDS: [&str; 11] = [
+const KEPT_FIELDS: [&str; 10] = [
     "input_cost_per_token",
     "output_cost_per_token",
     "cache_read_input_token_cost",
@@ -40,7 +40,6 @@ const KEPT_FIELDS: [&str; 11] = [
     "cache_creation_input_token_cost_above_200k_tokens",
     "long_context_threshold",
     "max_input_tokens",
-    "provider_specific_entry",
 ];
 
 /// Official models.dev catalogues, in collision precedence order.
@@ -126,7 +125,7 @@ pub enum SourceErr {
     Coverage(String),
 }
 
-pub type Result<T> = std::result::Result<T, SourceErr>;
+type Result<T> = std::result::Result<T, SourceErr>;
 
 /// Coverage facts produced by one source projection.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -326,9 +325,6 @@ fn direct_undated_rows(rows: &BTreeMap<String, Value>) -> BTreeMap<String, Map<S
 fn compact_litellm_fields(fields: &Map<String, Value>) -> Option<Map<String, Value>> {
     let mut kept = Map::new();
     for field in KEPT_FIELDS {
-        if field == "provider_specific_entry" {
-            continue;
-        }
         if let Some(value) = fields.get(field)
             && !value.is_null()
         {
