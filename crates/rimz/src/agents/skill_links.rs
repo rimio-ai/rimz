@@ -1,6 +1,6 @@
 //! Read-only reconciliation and explicit application of provider-root skill links.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -33,7 +33,6 @@ pub struct SkillLinkPlan {
 #[derive(Debug, Default)]
 pub struct SkillLinkOutcome {
     pub linked: usize,
-    pub unlinked: usize,
     pub unlinked_names: Vec<String>,
     pub shadowed: Vec<String>,
 }
@@ -70,10 +69,6 @@ impl SkillLinkPlan {
 
     pub fn is_empty(&self) -> bool {
         self.actions.is_empty() && self.shadowed.is_empty()
-    }
-
-    pub fn has_owned_changes(&self) -> bool {
-        !self.actions.is_empty()
     }
 
     pub fn shadowed_report(&self, names: &[String]) -> Option<String> {
@@ -123,18 +118,18 @@ fn absolute(path: &Path) -> Result<PathBuf, SkillLinkErr> {
         .map_err(|source| io_err(path, source))
 }
 
-fn entries(root: &Path) -> Result<BTreeMap<String, PathBuf>, SkillLinkErr> {
+fn entries(root: &Path) -> Result<BTreeSet<String>, SkillLinkErr> {
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
         Err(err) => return Err(io_err(root, err)),
     };
-    let mut named = BTreeMap::new();
+    let mut named = BTreeSet::new();
     for entry in entries {
         let entry = entry.map_err(|err| io_err(root, err))?;
         // A non-UTF-8 name can never match a skill name, so it is never RimZ's.
         if let Ok(name) = entry.file_name().into_string() {
-            named.insert(name, entry.path());
+            named.insert(name);
         }
     }
     Ok(named)
@@ -197,7 +192,7 @@ pub fn plan(
             }
         }
     }
-    for (name, _) in entries(&plan.root)? {
+    for name in entries(&plan.root)? {
         let target = wanted.remove(&name);
         match owned(&plan, &name)? {
             Some(current) if target.as_ref() != Some(&current) => {
@@ -239,18 +234,13 @@ pub fn apply(plan: &SkillLinkPlan) -> Result<SkillLinkOutcome, SkillLinkErr> {
             SkillLinkAction::Unlink { name } => {
                 let path = plan.root.join(name);
                 if owned(plan, name)?.is_none() {
-                    match fs::symlink_metadata(&path) {
-                        Ok(_) => outcome.shadowed.push(name.clone()),
-                        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                        Err(err) => return Err(io_err(&path, err)),
+                    if crate::disk::entry_exists(&path).map_err(|err| io_err(&path, err))? {
+                        outcome.shadowed.push(name.clone());
                     }
                     continue;
                 }
                 match fs::remove_file(&path) {
-                    Ok(()) => {
-                        outcome.unlinked += 1;
-                        outcome.unlinked_names.push(name.clone());
-                    }
+                    Ok(()) => outcome.unlinked_names.push(name.clone()),
                     Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                     Err(err) => return Err(io_err(&path, err)),
                 }
@@ -295,7 +285,7 @@ mod tests {
         std::os::unix::fs::symlink("/foreign/skill", root.join("foreign")).unwrap();
         let outcome = apply(&plan).unwrap();
         assert_eq!(outcome.unlinked_names, ["removed"]);
-        assert_eq!(outcome.unlinked, 1);
+        assert_eq!(outcome.unlinked_names.len(), 1);
         assert_eq!(outcome.shadowed, ["foreign"]);
     }
 

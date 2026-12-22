@@ -6350,7 +6350,7 @@ fn host_skill_links_reconcile_only_owned_entries() {
             if name == "wrong" && next == name
     )));
     let outcome = skill_links::apply(&plan).unwrap();
-    assert_eq!((outcome.linked, outcome.unlinked), (3, 2));
+    assert_eq!((outcome.linked, outcome.unlinked_names.len()), (3, 2));
     assert!(outcome.shadowed.is_empty());
     for name in ["created", "alias", "wrong"] {
         assert_eq!(
@@ -6361,7 +6361,7 @@ fn host_skill_links_reconcile_only_owned_entries() {
     assert!(!root.join("stale").is_symlink());
     assert!(!root.join("not-a-skill").exists());
     let repeated = skill_links::plan(&root, &chain, Desired::Library).unwrap();
-    assert!(!repeated.has_owned_changes());
+    assert!(repeated.actions().is_empty());
     assert_eq!(repeated.shadowed(), ["directory", "foreign"]);
     for name in ["directory", "foreign"] {
         std::fs::remove_dir_all(library.join(name)).unwrap();
@@ -6373,8 +6373,8 @@ fn host_skill_links_reconcile_only_owned_entries() {
     );
     let remove = skill_links::plan(&root, &chain, Desired::None).unwrap();
     assert!(remove.shadowed().is_empty());
-    assert_eq!(skill_links::apply(&remove).unwrap().unlinked, 3);
-    assert_eq!(skill_links::apply(&remove).unwrap().unlinked, 0);
+    assert_eq!(skill_links::apply(&remove).unwrap().unlinked_names.len(), 3);
+    assert_eq!(skill_links::apply(&remove).unwrap().unlinked_names.len(), 0);
     assert_eq!(
         std::fs::read_to_string(root.join("directory/keep")).unwrap(),
         "mine"
@@ -6386,7 +6386,7 @@ fn host_skill_links_reconcile_only_owned_entries() {
     symlink(library.join("gone"), root.join("stale")).unwrap();
     std::fs::remove_dir_all(&library).unwrap();
     let stale = skill_links::plan(&root, &chain, Desired::Library).unwrap();
-    assert_eq!(skill_links::apply(&stale).unwrap().unlinked, 1);
+    assert_eq!(skill_links::apply(&stale).unwrap().unlinked_names.len(), 1);
 
     let pack = install_skill_pack(
         &env.agents_home(),
@@ -6400,7 +6400,7 @@ fn host_skill_links_reconcile_only_owned_entries() {
     symlink(pack.join("skills/gone"), root.join("stale-pack")).unwrap();
     let prune = skill_links::plan(&root, &chain, Desired::Prune).unwrap();
     let outcome = skill_links::apply(&prune).unwrap();
-    assert_eq!((outcome.linked, outcome.unlinked), (0, 1));
+    assert_eq!((outcome.linked, outcome.unlinked_names.len()), (0, 1));
     assert_eq!(std::fs::read_link(root.join("packed")).unwrap(), target);
     assert!(!root.join("new").exists());
     let full = skill_links::plan(&root, &chain, Desired::Library).unwrap();
@@ -6414,7 +6414,8 @@ fn host_skill_links_reconcile_only_owned_entries() {
     assert_eq!(
         skill_links::apply(&skill_links::plan(&root, &chain, Desired::Prune).unwrap())
             .unwrap()
-            .unlinked,
+            .unlinked_names
+            .len(),
         2
     );
     assert!(root.join("foreign").is_symlink());
