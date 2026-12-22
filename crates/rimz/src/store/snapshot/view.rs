@@ -52,6 +52,7 @@ pub use model::{
     SidebarWorkflowStep, SidebarWorktreeGroup, SidebarWorktreeKind, StackPr, ThrottleNotice,
     UnitStatus, WaitClock, WorktreeCi, WorktreeMarker, WorktreePrQueue, WorktreePrState,
     WorktreeTrunkSync, agent_idle_since, card_status, inbox_key, lead_unread_row, needs_you,
+    rowless_label,
 };
 pub(crate) use model::{actionable_unread_count, triage_key};
 pub use reap::RuntimeReapInputs;

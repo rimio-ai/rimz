@@ -11,7 +11,7 @@ use crate::ids::{AgentKind, AgentSessionId, AskId, LoginKey};
 use crate::store::snapshot::{
     AgentCard, CardDescription, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
     SubAgentTokens, WorktreeCi, WorktreePrState, agent_idle_since, card_status,
-    group_live_agents_by_worktree,
+    group_live_agents_by_worktree, rowless_label,
 };
 
 const AGENT_LIST_SCHEMA: u8 = 2;
@@ -358,9 +358,7 @@ pub fn build_entry(
             fallback_card = AgentCard {
                 status,
                 phase,
-                turn_error_label: child
-                    .and_then(|child| child.turn_error_label.clone())
-                    .or_else(|| turn_error.as_ref().and_then(|error| error.label.clone())),
+                turn_error_label: rowless_label(agent, child, demotion, now),
                 ..AgentCard::from_agent(agent, now)
             };
             &fallback_card

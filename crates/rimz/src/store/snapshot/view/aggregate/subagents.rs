@@ -204,10 +204,9 @@ fn launched_child_park(
     if !class.pauses_turn() {
         return None;
     }
-    let status = child.rowless_status(demotion, now).0;
-    let label = error
-        .label
-        .clone()
+    let (status, _, label) = child.rowless_card(demotion, now);
+    let label = label
+        .or_else(|| error.label.clone())
         .unwrap_or_else(|| class.words().to_owned());
     Some((status, label))
 }

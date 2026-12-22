@@ -221,6 +221,63 @@ fn card_projection_description_matches_shared_rule() {
 }
 
 #[test]
+fn a_rowless_description_gives_the_reason_its_status_rests_on() {
+    let now = Timestamp::from_second(2_000).unwrap();
+    let mut limited = agent("rowless");
+    limited.status = AgentStatus::Running;
+    limited.last_activity = Timestamp::from_second(1_000).unwrap();
+    limited.description = Some("ship the fix".to_owned());
+    let at = Timestamp::from_second(1_010).unwrap();
+    let mut context = rimz::agents::AgentContext::new("codex", at);
+    context.turn_error = Some(rimz::agents::AgentTurnError {
+        model: None,
+        ended_turn: false,
+        class: rimz::agents::TurnErrorClass::PausedRateLimit,
+        at,
+        label: Some("provider parked".to_owned()),
+        refill_at: None,
+    });
+    limited.context = Some(context);
+    let mut waiting = limited.clone();
+    waiting.context.as_mut().unwrap().settle = Some(rimz::agents::TurnSettle::new(
+        at,
+        rimz::agents::TurnSettleOutcome::NativeWait,
+    ));
+    let park = rimz::agents::BudgetPark {
+        cap_usd: 5.0,
+        spend_usd: 6.0,
+        window: rimz::agents::BudgetWindow::Day,
+        at: limited.last_activity,
+        scope: rimz::agents::BudgetScope::Fleet,
+        account_kind: None,
+        resets_at: None,
+        reset_window: None,
+    };
+    let mut budget = limited;
+    budget.budget_park = Some(park.clone());
+
+    for (state, status, description) in [
+        (waiting, AgentStatus::Waiting, "ship the fix".to_owned()),
+        (budget, AgentStatus::Paused, park.label()),
+    ] {
+        let entry = build_entry(
+            &Default::default(),
+            &state,
+            None,
+            None,
+            "@rowless".into(),
+            None,
+            now,
+            ReportOverrides::default(),
+        );
+        assert_eq!(
+            (entry.status, entry.description),
+            (status, Some(description))
+        );
+    }
+}
+
+#[test]
 fn card_projection_delegation_only_for_idle_running_parent() {
     let now = Timestamp::UNIX_EPOCH;
     let mut parent = agent("parent");

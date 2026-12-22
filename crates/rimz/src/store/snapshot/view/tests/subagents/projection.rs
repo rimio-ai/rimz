@@ -497,6 +497,55 @@ fn launched_parked_child(id: &str, label: &str) -> AgentState {
 }
 
 #[test]
+fn a_child_gives_one_reason_on_its_line_to_needs_you_and_to_its_parent() {
+    let limited = launched_parked_child("child", "provider parked");
+    let mut waiting = limited.clone().settle(0, TurnSettleOutcome::NativeWait);
+    waiting.description = Some("reviewing the diff".to_owned());
+    let park = crate::agents::BudgetPark {
+        cap_usd: 5.0,
+        spend_usd: 5.5,
+        window: crate::agents::BudgetWindow::Session,
+        at: limited.last_activity,
+        scope: crate::agents::BudgetScope::Agent,
+        account_kind: None,
+        resets_at: None,
+        reset_window: None,
+    };
+    let mut budget = limited;
+    budget.budget_park = Some(park.clone());
+    let park = park.label();
+    let on_parent = format!("@child: {park}");
+
+    for (child, line_label, reason, parent_label) in [
+        (waiting, None, "reviewing the diff", None),
+        (
+            budget,
+            Some(park.as_str()),
+            park.as_str(),
+            Some(on_parent.as_str()),
+        ),
+    ] {
+        let parent = agent("claude", "root", AgentStatus::Idle, 0).worktree("/repo/main");
+        let snapshot = room_with_agent_panes(vec![parent, child]);
+        let parent_row = row(&snapshot, "root");
+        let line = &parent_row.sub_agents()[0];
+        assert_eq!(line.turn_error_label.as_deref(), line_label);
+        for nested in [Some(line), None] {
+            let needs = crate::store::snapshot::needs_you(
+                rollup_agent(&snapshot, "child"),
+                None,
+                nested,
+                &Default::default(),
+                epoch(),
+            )
+            .expect("the child needs the user");
+            assert_eq!(needs.reason.as_deref(), Some(reason));
+        }
+        assert_eq!(parent_row.turn_error_label(), parent_label);
+    }
+}
+
+#[test]
 fn resumed_or_ended_child_clears_parent_park() {
     let parent = agent("claude", "root", AgentStatus::Idle, 0).worktree("/repo/main");
     let child = launched_parked_child("child", "usage limit reached");

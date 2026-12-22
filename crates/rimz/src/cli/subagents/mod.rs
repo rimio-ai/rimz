@@ -16,7 +16,7 @@ use super::{Ctx, GlobalFlags, agents_cmd, render};
 use agents_cmd::newest_run_for_child;
 use rimz::address::selector::{self, AgentRow, Field, Query};
 use rimz::agents::AgentState;
-use rimz::store::snapshot::SidebarSnapshot;
+use rimz::store::snapshot::{SidebarSnapshot, rowless_label};
 
 #[derive(Debug, Args)]
 #[command(args_conflicts_with_subcommands = true)]
@@ -931,7 +931,7 @@ fn list_children(json: bool, quiet: bool, filters: &[String], globals: &GlobalFl
     let scope = list_scope(caller, &query);
     let rows = preset_rows(rows, &audit, scope, reader.lane().as_ref(), &query, &reader);
     let runs = rimz::harness::run::list(ctx.store.paths())?;
-    let reports = child_reports(&rows, &runs, now)?;
+    let reports = child_reports(&rows, &runs, &demotion, now)?;
     if json {
         let entries = reports
             .iter()
@@ -1025,6 +1025,7 @@ fn list_children(json: bool, quiet: bool, filters: &[String], globals: &GlobalFl
 fn child_reports(
     rows: &[AgentRow<'_>],
     runs: &[rimz::store::run::RunRecord],
+    demotion: &rimz::agents::ParkDemotion,
     now: jiff::Timestamp,
 ) -> serde_json::Result<Vec<ChildReport>> {
     let mut rows = rows
@@ -1067,9 +1068,12 @@ fn child_reports(
                 kind: child.kind.to_string(),
                 status: row.card().0.as_str().to_owned(),
                 description: child.activity_line(),
-                turn_error_label: selector::child_card(row.source(), child)
-                    .and_then(|card| card.turn_error_label.clone())
-                    .or_else(|| child.displayed_turn_error_label(now)),
+                turn_error_label: rowless_label(
+                    child,
+                    selector::child_card(row.source(), child),
+                    demotion,
+                    now,
+                ),
                 turn_error: child
                     .displayed_turn_error(now)
                     .map(|(class, error)| ChildTurnError {
