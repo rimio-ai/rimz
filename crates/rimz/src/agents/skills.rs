@@ -29,22 +29,19 @@ impl ProjectTier {
         }
     }
 
-    /// The tier of a launch in `cwd`: that of the Git checkout enclosing `cwd`, else of `cwd`
-    /// itself. Under `empty_root` only `cwd` counts, since the checkout around RimZ's state is
-    /// not the agent's.
     pub(crate) fn discover(
         cwd: &Path,
-        empty_root: &Path,
         adapter: &crate::agents::AgentDefinition,
     ) -> Result<Self, SkillErr> {
-        let checkout = if crate::disk::paths::is_under_root(cwd, empty_root) {
-            None
-        } else {
-            crate::worktree::discover_checkout(cwd).map_err(|error| SkillErr::Io {
-                path: error.path,
-                source: error.source,
-            })?
-        };
+        let checkout =
+            if crate::disk::paths::is_under_root(cwd, &crate::disk::paths::empty_dir_root()) {
+                None
+            } else {
+                crate::worktree::discover_checkout(cwd).map_err(|error| SkillErr::Io {
+                    path: error.path,
+                    source: error.source,
+                })?
+            };
         Ok(Self::new(
             checkout.unwrap_or_else(|| cwd.to_owned()),
             adapter,
@@ -99,7 +96,36 @@ impl ProjectTier {
     /// The refusal of listed `name`, resolved to `skill`, when its author marks it user-only
     /// for the kind.
     pub(crate) fn user_only(&self, name: &SkillName, skill: &Path) -> Option<SkillErr> {
-        user_only_refusal(name, skill, &self.kind, self.manual)
+        let marked = is_user_only(skill, self.manual, |path| std::fs::read_to_string(path));
+        matches!(marked, Ok(true)).then(|| SkillErr::UserOnly {
+            name: name.clone(),
+            kind: self.kind.clone(),
+            path: skill.join(match self.manual {
+                crate::agents::ManualSkill::OpenAiPolicy => "agents/openai.yaml",
+                _ => "SKILL.md",
+            }),
+        })
+    }
+
+    pub(crate) fn searched_roots(
+        &self,
+        provider_root: Option<&Path>,
+        chain: Option<&SkillChain>,
+        scoped: bool,
+    ) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        for root in provider_root
+            .map(Path::to_owned)
+            .into_iter()
+            .chain(self.folder(scoped))
+            .chain(scoped.then(|| self.native_folder()).flatten())
+            .chain(chain.into_iter().flat_map(SkillChain::roots))
+        {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        roots
     }
 
     /// Whether the tier holds `name` and the kind does not read the tier.
@@ -424,26 +450,6 @@ pub enum LaunchSettingsErr {
     ConflictingKey { key: ProviderSkillKey },
 }
 
-/// The refusal of listed `name`, resolved to directory `skill`, when its author marks it
-/// user-only for `kind`, whose marker is `manual`; an unreadable marker is left to the enforcer
-/// that reads it.
-fn user_only_refusal(
-    name: &SkillName,
-    skill: &Path,
-    kind: &str,
-    manual: crate::agents::ManualSkill,
-) -> Option<SkillErr> {
-    let marked = is_user_only(skill, manual, |path| std::fs::read_to_string(path));
-    matches!(marked, Ok(true)).then(|| SkillErr::UserOnly {
-        name: name.clone(),
-        kind: kind.to_owned(),
-        path: skill.join(match manual {
-            crate::agents::ManualSkill::OpenAiPolicy => "agents/openai.yaml",
-            _ => "SKILL.md",
-        }),
-    })
-}
-
 /// The skills named by `keep` in RimZ's inventory order: the provider root, then the
 /// `project` folder, then the RimZ skill chain. The first copy of a name wins.
 pub(crate) fn enumerate(
@@ -565,23 +571,17 @@ pub fn rimz_skills(
     skills_on_disk(provider_root, chain, |name| name.starts_with("rimz-"))
 }
 
-/// Every skill on disk a launch of `kind` in `env` resolves: those under its provider root and
-/// the RimZ skill chain, and with a `cwd` those of the project folders a launch from there
-/// reads, in a scoped view when `scoped`. A root that is missing or cannot be read adds
-/// nothing, so the set holds what the readable roots establish.
 pub fn available_skills(
     kind: &str,
     env: &BTreeMap<String, String>,
-    chain: Option<&SkillChain>,
-    cwd: Option<&Path>,
+    chain: &SkillChain,
+    cwd: &Path,
     scoped: bool,
 ) -> std::collections::BTreeSet<String> {
     let adapter = crate::agents::find_definition(kind);
     let provider_root = adapter.and_then(|adapter| adapter.skills_home(env));
-    let mut skills = skills_on_disk(provider_root.as_deref(), chain, |_| true);
-    let project = adapter.zip(cwd).and_then(|(adapter, cwd)| {
-        ProjectTier::discover(cwd, &crate::disk::paths::empty_dir_root(), adapter).ok()
-    });
+    let mut skills = skills_on_disk(provider_root.as_deref(), Some(chain), |_| true);
+    let project = adapter.and_then(|adapter| ProjectTier::discover(cwd, adapter).ok());
     let folders = project.iter().flat_map(|project| {
         project
             .folder(scoped)
@@ -634,7 +634,10 @@ fn scan_pack(
                 }
                 Ok(None) => continue,
                 Err(error) => {
-                    let message = format!("{error}{}", exclusion_fix(pack.name.as_str(), &name));
+                    let message = format!(
+                        "{error}; run `{}`",
+                        crate::packs::exclude_command(pack.name.as_str(), &name, ItemType::Skills)
+                    );
                     problems.push(packs::Problem {
                         path: match error {
                             SkillErr::Io { path, .. } => path,
@@ -677,15 +680,6 @@ fn scan_pack(
         inventory.pack_problems.insert(pack.name.clone(), problems);
     }
     inventory
-}
-
-/// The `; run ...` tail naming the command that excludes one pack skill, the
-/// same tail a failed pack definition carries.
-fn exclusion_fix(pack: &str, skill: &str) -> String {
-    format!(
-        "; run `{}`",
-        crate::packs::exclude_command(pack, skill, ItemType::Skills)
-    )
 }
 
 enum LibraryRead {
@@ -994,23 +988,12 @@ impl HostSkills {
                 return Err(refusal.into());
             }
             // Without a checkout the launch's own compile decides a name no other root holds.
-            if !switch || project.is_none() {
+            let Some(project) = project.filter(|_| switch) else {
                 continue;
-            }
-            let mut roots: Vec<PathBuf> = Vec::new();
-            for root in root
-                .map(Path::to_owned)
-                .into_iter()
-                .chain(native.clone())
-                .chain(chain.into_iter().flat_map(SkillChain::roots))
-            {
-                if !roots.contains(&root) {
-                    roots.push(root);
-                }
-            }
+            };
             return Err(SkillErr::UnknownSkill {
                 name: name.clone(),
-                roots,
+                roots: project.searched_roots(root, chain, false),
             }
             .into());
         }

@@ -144,8 +144,9 @@ fn available_skills_lists_all_skills_while_rimz_skills_keeps_only_rimz_prefix() 
     }
     let chain = SkillChain::from_home(library.parent().unwrap());
     let env = BTreeMap::from([("HOME".to_owned(), temp.path().display().to_string())]);
+    let cwd = tempfile::tempdir().unwrap();
     assert_eq!(
-        available_skills("codex", &env, Some(&chain), None, false),
+        available_skills("codex", &env, &chain, cwd.path(), false),
         ["_shared", "commit", "rimz-reflect"]
             .map(str::to_owned)
             .into()

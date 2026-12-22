@@ -214,13 +214,9 @@ impl SkillCatalog {
         let Some(adapter) = crate::agents::find_definition(kind) else {
             return Ok(None);
         };
-        crate::agents::skills::ProjectTier::discover(
-            cwd,
-            &crate::disk::paths::empty_dir_root(),
-            adapter,
-        )
-        .map(Some)
-        .map_err(|error| error.to_string())
+        crate::agents::skills::ProjectTier::discover(cwd, adapter)
+            .map(Some)
+            .map_err(|error| error.to_string())
     }
 
     fn enumerate(&self, kind: &str, scoped: bool) -> Result<Option<SkillInventory>, String> {
