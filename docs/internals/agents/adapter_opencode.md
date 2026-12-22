@@ -155,7 +155,7 @@ Select mini with `harness: opencode-mini`, `rimz agents opencode-mini`, `rimz su
 
 For a model-selected fresh launch, `crates/rimz/src/agents/adapters/opencode/session_step.rs::prepare` inserts `--session <new id>` after `mini`, before `--standalone`, keeping the prompt. An explicit resume-model override retains its existing argv and session flag. Launch, restart, rebirth, and lane resume all apply the same compiler rule to the args they compile. Mini support targets OpenCode 2.2.5 without raising the adapter's general version floor.
 
-Detection searches `PATH`, then `~/.opencode/bin`. Launch, install, setup, and `rimz doctor` refuse a binary whose readable version is below 2.0.0, with the fix "run `opencode upgrade --major`" (`crates/rimz/src/agents/version.rs::check_launch_version_floor`). A version RimZ cannot read does not refuse. Model and effort selection is verified on 2.2.0, without raising the 2.0.0 floor. Fork is unsupported; unsupported fast and auto-compact settings warn and launch without the setting.
+Detection searches `PATH`, then `~/.opencode/bin` (`crates/rimz/src/agents/locate.rs::locate_binary`), because OpenCode's installer places the binary there and edits a shell rc file that a running environment or daemon may not have sourced. Launch, install, setup, and `rimz doctor` refuse a binary whose readable version is below 2.0.0, with the fix "run `opencode upgrade --major`" (`crates/rimz/src/agents/version.rs::check_launch_version_floor`). A version RimZ cannot read does not refuse. Model and effort selection is verified on 2.2.0, without raising the 2.0.0 floor. Fork is unsupported; unsupported fast and auto-compact settings warn and launch without the setting.
 
 Other launch text limits:
 
