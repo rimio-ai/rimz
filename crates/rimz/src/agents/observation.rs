@@ -21,9 +21,8 @@ use crate::pane::{PaneRef, RuntimeOwner};
 use super::background_script::BackgroundScriptReport;
 use super::background_shell::BackgroundShellReport;
 use super::context::reading::{
-    CallSplit, ContextFill, ContextReading, DecodedReading, Occupancy, OccupancyMeasure,
-    ReadingBasis, ReadingBody, ReadingShapeMarker, RetiredReading, decode_marked_reading,
-    positive_window, round_percent,
+    CallSplit, ContextFill, ContextReading, Occupancy, OccupancyMeasure, ReadingBasis, ReadingBody,
+    ReadingShapeMarker, RetiredReading, decode_marked_reading, positive_window, round_percent,
 };
 use super::lifecycle::LifecycleSignal;
 use super::optional_payload_string;
@@ -115,7 +114,7 @@ impl LaunchRecord {
 
     /// Map a stored record and its session kind to the same-kind harness runtime to replay and
     /// any discarded legacy `agent` override value.
-    pub fn replay_harness(&self, session_kind: &str) -> ReplayHarness {
+    pub(crate) fn replay_harness(&self, session_kind: &str) -> ReplayHarness {
         if let Some(harness) = self
             .harness
             .as_deref()
@@ -334,16 +333,12 @@ impl MiddlewareStamp {
         }
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.changes.is_empty() && self.notes.is_empty()
     }
 
-    pub fn changed(&self) -> bool {
-        !self.changes.is_empty()
-    }
-
-    pub fn records_assist(&self) -> bool {
-        self.assist_pending && self.changed()
+    pub(crate) fn records_assist(&self) -> bool {
+        self.assist_pending && !self.changes.is_empty()
     }
 }
 
@@ -356,7 +351,7 @@ pub enum WorkflowTier {
 }
 
 impl WorkflowTier {
-    pub fn allows_repo(self) -> bool {
+    pub(crate) fn allows_repo(self) -> bool {
         matches!(self, Self::Doorway | Self::Repo)
     }
 }
@@ -383,16 +378,9 @@ pub enum Automation {
 }
 
 impl Automation {
-    pub fn workflow_scope(&self) -> Option<(&str, &str)> {
-        match self {
-            Self::Loop => None,
-            Self::Workflow { workflow, step, .. } => Some((workflow, step)),
-        }
-    }
-
     /// The depth a run this agent starts sits at: one past its step's run, 0 outside any
     /// workflow.
-    pub fn workflow_depth(&self) -> u32 {
+    pub(crate) fn workflow_depth(&self) -> u32 {
         match self {
             Self::Loop => 0,
             Self::Workflow { depth, .. } => depth.unwrap_or(0) + 1,
@@ -644,10 +632,6 @@ pub struct SpawnedSubagent {
     pub interrupted: bool,
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentUsageSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -676,9 +660,9 @@ pub struct AgentUsageSummary {
     reading_shape: Option<ReadingShapeMarker>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context_pct_exact: Option<f64>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reading_is_estimate: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reading_cleared: bool,
 }
 
@@ -805,78 +789,58 @@ impl AgentUsageSummary {
         )
     }
 
-    pub(in crate::agents) fn decode_reading(&self, observed_at: jiff::Timestamp) -> DecodedReading {
+    pub fn reading(&self) -> Option<ContextReading> {
         if self.reading_cleared {
-            return DecodedReading::default();
+            return None;
         }
+        let observed_at = jiff::Timestamp::UNIX_EPOCH;
         let raw_call = self.raw_call_split();
         let pct = self
             .context_pct_exact
             .and_then(Occupancy::percent)
             .or_else(|| self.context_pct.map(Occupancy::percent_u8));
         let occ = self.total_tokens.map(Occupancy::tokens).or(pct);
-        if let Some(marker) = self.reading_shape {
-            let basis = if self.reading_is_estimate {
-                ReadingBasis::PostCompactionEstimate
-            } else {
-                ReadingBasis::Measured
-            };
-            return DecodedReading {
-                reading: decode_marked_reading(
-                    marker,
-                    occ,
-                    raw_call,
-                    self.context_pct_exact,
-                    basis,
-                    observed_at,
-                ),
-                unpaired_call: None,
-            };
-        }
         let basis = if self.reading_is_estimate {
             ReadingBasis::PostCompactionEstimate
         } else {
             ReadingBasis::Measured
         };
+        if let Some(marker) = self.reading_shape {
+            return decode_marked_reading(
+                marker,
+                occ,
+                raw_call,
+                self.context_pct_exact,
+                basis,
+                observed_at,
+            );
+        }
         let companion_percent = positive_window(self.context_window)
             .is_none()
             .then(|| pct.and_then(Occupancy::as_percent))
             .flatten();
         match (raw_call, self.total_tokens, pct) {
-            (Some(call), _, _) => DecodedReading {
-                reading: Some(
-                    ContextReading::from_call(call, observed_at)
-                        .with_optional_companion_percent(companion_percent),
-                ),
-                unpaired_call: None,
-            },
-            (None, Some(total), _) => DecodedReading {
-                reading: Some(
-                    ContextReading::occupancy_only_with_basis(
-                        Occupancy::tokens(total),
-                        OccupancyMeasure::ProviderFigure,
-                        observed_at,
-                        basis,
-                    )
+            (Some(call), _, _) => Some(
+                ContextReading::from_call(call, observed_at)
                     .with_optional_companion_percent(companion_percent),
-                ),
-                unpaired_call: None,
-            },
-            (None, None, Some(pct)) => DecodedReading {
-                reading: Some(ContextReading::occupancy_only_with_basis(
-                    pct,
+            ),
+            (None, Some(total), _) => Some(
+                ContextReading::occupancy_only_with_basis(
+                    Occupancy::tokens(total),
                     OccupancyMeasure::ProviderFigure,
                     observed_at,
                     basis,
-                )),
-                unpaired_call: None,
-            },
-            (None, None, None) => DecodedReading::default(),
+                )
+                .with_optional_companion_percent(companion_percent),
+            ),
+            (None, None, Some(pct)) => Some(ContextReading::occupancy_only_with_basis(
+                pct,
+                OccupancyMeasure::ProviderFigure,
+                observed_at,
+                basis,
+            )),
+            (None, None, None) => None,
         }
-    }
-
-    pub fn reading(&self) -> Option<ContextReading> {
-        self.decode_reading(jiff::Timestamp::UNIX_EPOCH).reading
     }
 
     pub(crate) fn clear_reading(&mut self) {
@@ -1210,13 +1174,13 @@ impl AgentLifecycleObservation {
 
     /// Whether this observation reports current state rather than an edge:
     /// the one reading of the raw `state_snapshot` bit.
-    pub fn is_state_snapshot(&self) -> bool {
+    pub(crate) fn is_state_snapshot(&self) -> bool {
         self.state_snapshot == Some(true)
     }
 
-    pub const ASK_CALL_RESOLVED_EVENT: &'static str = "AskCallResolved";
+    pub(crate) const ASK_CALL_RESOLVED_EVENT: &'static str = "AskCallResolved";
 
-    pub fn assign_ask_ids<S: std::borrow::Borrow<super::AgentState>>(
+    pub(crate) fn assign_ask_ids<S: std::borrow::Borrow<super::AgentState>>(
         &mut self,
         prior_state: impl FnOnce(&AgentSessionId) -> Option<S>,
     ) {
@@ -1244,7 +1208,7 @@ impl AgentLifecycleObservation {
         }
     }
 
-    pub fn resolved_keyed_ask<S: std::borrow::Borrow<super::AgentState>>(
+    pub(crate) fn resolved_keyed_ask<S: std::borrow::Borrow<super::AgentState>>(
         &self,
         agent: &super::AgentDefinition,
         payload: &Value,
@@ -1288,7 +1252,7 @@ impl AgentLifecycleObservation {
         ))
     }
 
-    pub fn ask_queue_transcript_entries(
+    pub(crate) fn ask_queue_transcript_entries(
         &self,
         include_queued: bool,
         mut make_entry: impl FnMut(
@@ -1336,7 +1300,7 @@ impl AgentLifecycleObservation {
         (asks, answers)
     }
 
-    pub fn blocking_ask_transcript_entry(
+    pub(crate) fn blocking_ask_transcript_entry(
         &self,
         assistant_message: Option<&str>,
         questions: &[crate::transcript::AskQuestion],
@@ -1369,7 +1333,7 @@ impl AgentLifecycleObservation {
         self
     }
 
-    pub fn spawned_subagents<E: std::borrow::Borrow<BTreeMap<String, String>>>(
+    pub(crate) fn spawned_subagents<E: std::borrow::Borrow<BTreeMap<String, String>>>(
         &self,
         agent: &super::AgentDefinition,
         default_workspace: Option<&Path>,
@@ -1406,7 +1370,7 @@ impl AgentLifecycleObservation {
     /// of its kind on its pane as parent when that root runs in the hook's workspace, and joins
     /// nothing when that root is absent, not unique, or elsewhere; the parent's reverse pass later
     /// fills its spawn metadata.
-    pub fn correlate_subagent<'a, I, E>(
+    pub(crate) fn correlate_subagent<'a, I, E>(
         &mut self,
         agent: &super::AgentDefinition,
         prior_agents: I,

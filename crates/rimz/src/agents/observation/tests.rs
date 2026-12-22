@@ -120,7 +120,7 @@ fn middleware_stamp_wire_shape_and_assist_gating() {
     });
     let mut stored: super::MiddlewareStamp = serde_json::from_value(wire.clone()).unwrap();
     assert!(!stored.is_empty());
-    assert!(stored.changed());
+    assert!(!stored.changes.is_empty());
     assert!(!stored.records_assist());
     assert_eq!(serde_json::to_value(&stored).unwrap(), wire);
     assert_eq!(stored.changes[0].before_display(), "unset");
@@ -146,12 +146,12 @@ fn middleware_stamp_wire_shape_and_assist_gating() {
 
     let note_only_fresh = super::MiddlewareStamp::from_evaluation(Vec::new(), stored.notes.clone());
     assert!(!note_only_fresh.is_empty());
-    assert!(!note_only_fresh.changed());
+    assert!(note_only_fresh.changes.is_empty());
     assert!(!note_only_fresh.records_assist());
 
     stored.changes.clear();
     assert!(!stored.is_empty());
-    assert!(!stored.changed());
+    assert!(stored.changes.is_empty());
     assert!(!stored.records_assist());
     let note_only = serde_json::to_value(&stored).unwrap();
     assert!(note_only.get("changes").is_none());

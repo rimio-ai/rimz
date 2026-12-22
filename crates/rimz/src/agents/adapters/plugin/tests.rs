@@ -1312,7 +1312,7 @@ fn plugin_context_and_hook_paths_produce_identical_marked_readings() {
         assert_eq!(hook_usage.context_window, expected_window, "{label}");
 
         let ctx_reading = ctx_tokens.decode_reading(Timestamp::UNIX_EPOCH).reading;
-        let hook_reading = hook_usage.decode_reading(Timestamp::UNIX_EPOCH).reading;
+        let hook_reading = hook_usage.reading();
         assert_eq!(ctx_reading.is_some(), expected_shape.is_some(), "{label}");
         assert_eq!(hook_reading.is_some(), expected_shape.is_some(), "{label}");
         if let (Some(c), Some(h)) = (ctx_reading, hook_reading) {

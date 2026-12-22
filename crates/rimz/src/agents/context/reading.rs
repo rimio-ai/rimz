@@ -1048,8 +1048,7 @@ pub(crate) fn join_context_readings(
         .filter(|reading| reading.is_nonzero());
 
     let d_raw = usage
-        .decode_reading(Timestamp::UNIX_EPOCH)
-        .reading
+        .reading()
         .and_then(|reading| retired.filter_reading(reading))
         .and_then(|reading| {
             if compacted_unmeasured {
