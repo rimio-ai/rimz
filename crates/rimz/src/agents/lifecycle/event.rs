@@ -1,5 +1,3 @@
-//! Public lifecycle-event envelope and const-friendly signal filters.
-
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -7,10 +5,8 @@ use super::{LifecycleSignal, Transition, TransitionKind, TurnPhase};
 use crate::agents::AgentStatus;
 use crate::ids::{AgentKind, AgentSessionId, EventId, WorkspaceId};
 
-/// Current external lifecycle-event wire version.
 pub const LIFECYCLE_EVENT_VERSION: u32 = 1;
 
-/// One durable agent lifecycle transition, projected for reactors and streams.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct LifecycleEvent {
@@ -68,7 +64,6 @@ impl LifecycleEvent {
     }
 }
 
-/// Stable wire projection of the state machine's transition classification.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LifecycleTransition {
@@ -92,7 +87,6 @@ impl From<TransitionKind> for LifecycleTransition {
     }
 }
 
-/// Const-friendly set over the data-bearing [`LifecycleSignal`] variants.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SignalSet(u16);
 
@@ -135,13 +129,11 @@ impl SignalSet {
     }
 }
 
-/// Signals that release the head of a queued `--after` delivery.
 pub const DELIVERY_CHECKPOINT: SignalSet = SignalSet::REGISTERED
     .union(SignalSet::TURN_ENDED)
     .union(SignalSet::TURN_INTERRUPTED)
     .union(SignalSet::COMPACTION_ENDED);
 
-/// Signals that may satisfy a queued message's durable `--when` condition.
 pub const CONDITION_CHECKPOINT: SignalSet = SignalSet::REGISTERED
     .union(SignalSet::TURN_STARTED)
     .union(SignalSet::TURN_ENDED)

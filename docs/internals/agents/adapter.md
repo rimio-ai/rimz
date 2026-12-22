@@ -386,7 +386,7 @@ Because the observation an adapter emits is agent-agnostic, a new kind inherits 
 
 Adding a [`LifecycleSignal`](../../../crates/rimz/src/agents/lifecycle.rs) variant is deliberately harder than adding an adapter, because every variant costs an edge in one shared transition table. A new provider-observed variant needs both a concrete native event on a shipping provider that no existing variant plus enrichment expresses, and a distinct `(status, phase)` edge in `step`, landed with its edge test and the totality test extended. Anything short of both is enrichment on an existing signal.
 
-`CompactionEnded` and `TurnInterrupted` are the worked examples. `TurnInterrupted` lands a canceled turn at idle without a false success or failure. Amp, Codex, Droid, Grok, Muse, OMP, Pi, and Qoder emit it, among them Codex's interrupt hook and Pi's aborted settled outcome. A variant need not add a `LifecycleSignalKind`: `TurnInterrupted` declares coverage under `turn_ended`.
+`CompactionEnded` and `TurnInterrupted` are the worked examples. `TurnInterrupted` lands a canceled turn at idle without a false success or failure. Amp, Codex, DeepSeek, Droid, Grok, Muse, OMP, Pi, and Qoder emit it directly, among them Codex's interrupt hook and Pi's aborted settled outcome, and Antigravity records it through its statusline rest path (`crates/rimz/src/agents/state.rs::AgentState::provider_rest_observation`). A variant need not add a `LifecycleSignalKind`: `TurnInterrupted` declares coverage under `turn_ended`.
 
 ## See also
 
