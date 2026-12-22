@@ -320,11 +320,10 @@ fn not_tracked_hooks_pins_every_builtin_and_plugins() {
     let mut actual: Vec<_> = builtins
         .iter()
         .map(|adapter| {
-            let kind = adapter.spec().kind;
-            let installed_from_process_env = || adapter.hooks_installed(&env);
-            let reported =
-                not_tracked_hooks(adapter, &env).is_some() || installed_from_process_env();
-            (kind, reported)
+            (
+                adapter.spec().kind,
+                not_tracked_hooks(adapter, &env).is_some(),
+            )
         })
         .collect();
     actual.sort_unstable_by_key(|(kind, _)| *kind);

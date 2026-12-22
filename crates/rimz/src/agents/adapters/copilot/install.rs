@@ -51,67 +51,72 @@ impl ManagedIntegration for CopilotManagedIntegration {
         _options: crate::agents::HookInstallOptions,
     ) -> Vec<PathBuf> {
         super::paths::hooks_path(login_env)
-            .and_then(|hooks| Ok(outdated_files_at(&hooks, &super::paths::settings_path()?)))
+            .and_then(|hooks| {
+                Ok(outdated_files_at(
+                    &hooks,
+                    &super::paths::settings_path(login_env)?,
+                ))
+            })
             .unwrap_or_default()
     }
 
     fn install(
         &self,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallReport> {
         install(
-            &super::paths::hooks_path(_login_env)?,
-            &super::paths::settings_path()?,
+            &super::paths::hooks_path(login_env)?,
+            &super::paths::settings_path(login_env)?,
         )
     }
 
     fn preview(
         &self,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallPreview> {
         preview(
-            &super::paths::hooks_path(_login_env)?,
-            &super::paths::settings_path()?,
+            &super::paths::hooks_path(login_env)?,
+            &super::paths::settings_path(login_env)?,
         )
     }
 
-    fn uninstall(&self, _login_env: &BTreeMap<String, String>) -> Result<HookUninstallReport> {
+    fn uninstall(&self, login_env: &BTreeMap<String, String>) -> Result<HookUninstallReport> {
         uninstall(
-            &super::paths::hooks_path(_login_env)?,
-            &super::paths::settings_path()?,
+            &super::paths::hooks_path(login_env)?,
+            &super::paths::settings_path(login_env)?,
         )
     }
 
-    fn installed(&self, _login_env: &BTreeMap<String, String>) -> bool {
-        super::paths::hooks_path(_login_env)
-            .and_then(|hooks| Ok((hooks, super::paths::settings_path()?)))
+    fn installed(&self, login_env: &BTreeMap<String, String>) -> bool {
+        super::paths::hooks_path(login_env)
+            .and_then(|hooks| Ok((hooks, super::paths::settings_path(login_env)?)))
             .is_ok_and(|(hooks, settings)| installed(&hooks, &settings))
     }
 
-    fn managed_artifacts_present(&self, _login_env: &BTreeMap<String, String>) -> bool {
-        super::paths::hooks_path(_login_env)
-            .and_then(|hooks| Ok((hooks, super::paths::settings_path()?)))
+    fn managed_artifacts_present(&self, login_env: &BTreeMap<String, String>) -> bool {
+        super::paths::hooks_path(login_env)
+            .and_then(|hooks| Ok((hooks, super::paths::settings_path(login_env)?)))
             .is_ok_and(|(hooks, settings)| managed(&hooks, &settings))
     }
 
     fn wiring_input_paths(
         &self,
         _descriptor: &super::super::AgentSpec,
-        _login_env: &BTreeMap<String, String>,
+        login_env: &BTreeMap<String, String>,
     ) -> Vec<std::path::PathBuf> {
         [
-            super::paths::hooks_path(_login_env),
-            super::paths::settings_path(),
+            super::paths::hooks_path(login_env),
+            super::paths::settings_path(login_env),
         ]
         .into_iter()
         .flatten()
         .collect()
     }
 
-    fn wrapped_status_line_command(&self, _login_env: &BTreeMap<String, String>) -> Option<String> {
-        wrapped_statusline_command(&super::paths::settings_path().ok()?)
+    fn wrapped_status_line_command(&self, login_env: &BTreeMap<String, String>) -> Option<String> {
+        wrapped_statusline_command(&super::paths::settings_path(login_env).ok()?)
     }
 }
 

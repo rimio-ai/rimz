@@ -93,7 +93,7 @@ Install writes two artifacts as one change, through `CopilotManagedIntegration`:
 | Hook file | `$COPILOT_HOME/hooks/rimz.json`, else `~/.copilot/hooks/rimz.json` | `RIMZ_COPILOT_HOOKS` |
 | Statusline | the `statusLine` object in `$COPILOT_HOME/settings.json`, else `~/.copilot/settings.json` | `RIMZ_COPILOT_SETTINGS` |
 
-Both paths resolve from the RimZ process's own environment (`paths::hooks_path`, `paths::settings_path`). The login environment the caller passes is ignored, so install, uninstall, and readiness always act on the ambient Copilot home.
+Both paths resolve from the login environment the caller passes (`paths::hooks_path`, `paths::settings_path`), so a launch whose definition or project `env` sets `COPILOT_HOME` is checked against the home it runs in.
 
 The hook file is whole-file managed through its first-line `_rimz_managed` marker (`agents/managed_source.rs`). Install reclaims a marked file and refuses an unmarked file at the same path. The statusline is one reversible command object. Install refuses any existing `statusLine` that is not a command-mode object with a non-empty command. It wraps a foreign command by storing the complete prior value under `_rimz_wrapped`, and it canonicalizes an already-managed statusline without nesting. The managed object keeps the `padding` and `refreshInterval` rendering options. At run time `rimz statusline feed` passes the provider payload byte for byte to the wrapped command and forwards its stdout. It forwards a numeric exit status, and a wrapped command killed by a signal reports success.
 
@@ -253,7 +253,6 @@ A finalized session's cached entries keep their dollars until a `SPENDING_CACHE_
 
 `rimz coverage --wiring` prints the current wired, partial, and unsupported grid from `COPILOT_COVERAGE`. The gaps below are the ones whose reason the grid does not carry.
 
-- Install ignores the login environment. Hook and statusline paths resolve from the RimZ process, so a named account with its own `COPILOT_HOME` gets readiness, refresh, and launch refusal judged against the ambient home ([Install](#install)).
 - The settings probe is incomplete. It reads the three files in [Settings checks](#settings-checks), and not managed settings, organization-targeted Assisted defaults, environment variables, flags, or `.claude/settings*.json`.
 - Contradictory profiles stay contradictory. Raw `--plan`, `--autopilot`, or `--mode` arguments beside an ask profile are not reconciled beyond the existing permission-vector stripping.
 - Elicitation is asynchronous. Waiting can arrive after the user answers, and no event clears an elicitation, so clearing waits for later lifecycle activity. If `ask_user` also emits `elicitation_dialog`, its message may replace the question text and mint a fresh ask. Neither behaviour is captured.
