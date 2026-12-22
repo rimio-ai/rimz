@@ -179,6 +179,31 @@ impl crate::agents::capabilities::HookCapability for PluginAdapter {
             ask_kind: event.ask_kind,
             event_name: event_name.to_owned(),
         });
+        let (agent_id, parent_agent_id) = if event.is_subagent {
+            match resolve_subagent_identity(
+                self.spec.kind,
+                event_name,
+                envelope.agent_id.as_deref(),
+                envelope.session_id.as_deref(),
+                payload,
+            ) {
+                SubagentIdentity::Resolved {
+                    agent_id,
+                    parent_agent_id,
+                } => (Some(agent_id), Some(parent_agent_id)),
+                SubagentIdentity::Quarantined => return Ok(decoded),
+            }
+        } else {
+            match resolve_root_identity(
+                self.spec.kind,
+                event_name,
+                envelope.agent_id.as_deref(),
+                envelope.session_id.as_deref(),
+            ) {
+                RootIdentity::Root { agent_id } => (agent_id, None),
+                RootIdentity::ForeignChild => return Ok(decoded),
+            }
+        };
         decoded.set_policy(event.progress, event.session_ended);
         decoded.set_routing(
             HookRouting::split(
@@ -207,31 +232,6 @@ impl crate::agents::capabilities::HookCapability for PluginAdapter {
         }
         let Some(signal) = event.signal else {
             return Ok(decoded);
-        };
-        let (agent_id, parent_agent_id) = if event.is_subagent {
-            match resolve_subagent_identity(
-                self.spec.kind,
-                event_name,
-                envelope.agent_id.as_deref(),
-                envelope.session_id.as_deref(),
-                payload,
-            ) {
-                SubagentIdentity::Resolved {
-                    agent_id,
-                    parent_agent_id,
-                } => (Some(agent_id), Some(parent_agent_id)),
-                SubagentIdentity::Quarantined => return Ok(decoded),
-            }
-        } else {
-            match resolve_root_identity(
-                self.spec.kind,
-                event_name,
-                envelope.agent_id.as_deref(),
-                envelope.session_id.as_deref(),
-            ) {
-                RootIdentity::Root { agent_id } => (agent_id, None),
-                RootIdentity::ForeignChild => return Ok(decoded),
-            }
         };
         let mut observation =
             AgentLifecycleObservation::new(agent_id, signal).with_worktree_from_payload(payload);
