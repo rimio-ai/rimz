@@ -6158,13 +6158,16 @@ fn picker_test_cards() -> Vec<Candidate> {
         } else {
             PathBuf::from(format!("/workspace/worktrees/{wt}"))
         };
+        let pane_id = PaneId::from_parts(rimz::MuxName::Tmux, format!("%{pane_num}"));
+        let target = if agent {
+            format!("{handle}#{wt}")
+        } else {
+            pane_id.to_string()
+        };
         Candidate {
             id: id.to_owned(),
-            pane: Some(PaneId::from_parts(
-                rimz::MuxName::Tmux,
-                format!("%{pane_num}"),
-            )),
-            target: format!("{handle}#{wt}"),
+            pane: Some(pane_id),
+            target,
             focus_target: None,
             agent,
             compact: agent,
@@ -6802,7 +6805,7 @@ fn open_picker_names_the_opener_and_writes_canonical_placement_flags() {
     };
     for (opener, beside) in [
         (pane(2), "@level-kernel#root"),
-        (pane(6), "sh#alpha-clean"),
+        (pane(6), "sh"),
         (pane(9), "your pane"),
     ] {
         let mut state = open_picker(opener.clone(), "brain");
@@ -6828,7 +6831,49 @@ fn open_picker_names_the_opener_and_writes_canonical_placement_flags() {
             row_with("new pane, stay here", "--new-pane --bg"),
             "{opener}:\n{rendered}"
         );
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+        let wide = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+        let details = wide
+            .lines()
+            .filter_map(|line| line.split('│').nth(1))
+            .collect::<Vec<_>>()
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            details.contains(&format!("› open new pane beside {beside}")),
+            "{opener} form row:\n{wide}"
+        );
+        let narrow =
+            fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+        assert!(
+            narrow.contains(&format!("[new pane beside {beside}]")),
+            "{opener} narrow strip:\n{narrow}"
+        );
     }
+
+    let mut cards_state = PaletteState::new(Mode::Cards, Some(pane(6)), "room");
+    cards_state.refresh(picker_test_cards(), true);
+    press_text(&mut cards_state, "sh");
+    let cards_frame = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut cards_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        cards_frame.contains("$ rimz pane focus tmux:%6"),
+        "shell footer command must keep pane id:\n{cards_frame}"
+    );
+    cards_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let actions = cards_state.card_actions().expect("shell actions");
+    assert_eq!(
+        actions.rows().first().map(|row| row.right.as_str()),
+        Some("tmux:%6"),
+        "shell ACTIONS must keep pane id"
+    );
 
     let mut state = open_picker(pane(2), "brain");
     press_text(&mut state, "beside");

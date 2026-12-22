@@ -1163,6 +1163,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_new_open_picker_pane,
     },
     PaletteFixture {
+        name: "new.open-picker-shell",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_new_open_picker_shell,
+    },
+    PaletteFixture {
         name: "new.picked-before-profile",
         sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: false,
@@ -6455,6 +6461,73 @@ fn ready_new_beside_probe_coder() -> PaletteState {
 
 fn build_new_open_picker_pane() -> PaletteState {
     let mut state = ready_new_beside_probe_coder();
+    type_chars(&mut state, "brainstormer");
+    for _ in 0..4 {
+        press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    }
+    for _ in 0..2 {
+        press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    }
+    state
+}
+
+fn build_new_open_picker_shell() -> PaletteState {
+    let mut setup = places8(FoldedHistory::default());
+    if let Some(trees) = setup.trees.as_mut() {
+        trees.push(Tree {
+            name: "probe".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/probe"),
+            branch: "probe".to_owned(),
+        });
+    }
+    let mut cards = room16();
+    let checkout = PathBuf::from("/workspace/worktrees/probe");
+    cards.push(Candidate {
+        id: "proc-17".to_owned(),
+        pane: Some(pane(17)),
+        target: "tmux:%17".to_owned(),
+        focus_target: None,
+        agent: false,
+        compact: false,
+        label: "bash".to_owned(),
+        name: String::new(),
+        role: None,
+        kind: String::new(),
+        status: "idle".to_owned(),
+        description: String::new(),
+        row_description: String::new(),
+        lane: None,
+        worktree: "probe".to_owned(),
+        branch: "probe".to_owned(),
+        pr: None,
+        group_key: "channel:probe".to_owned(),
+        checkout: Some(checkout.clone()),
+        place: CardPlace::Worktree {
+            name: "probe".to_owned(),
+            path: checkout,
+        },
+        cohort: None,
+        team: None,
+        status_head: status_head_from_str(false, "idle"),
+        age_clock: RowAgeClock::None,
+        unread: false,
+        inbox_key: rest_inbox_key(17),
+        ask_kind: None,
+        ask_detail: None,
+        extra_asks: 0,
+        error_or_pause_reason: None,
+        unloaded: false,
+        model_display: None,
+        effort: None,
+        fast: false,
+        last_activity: None,
+        registered_at: None,
+        context_percent: None,
+        resumable: false,
+        plan_ask_id: None,
+    });
+    let mut state = PaletteState::new(Mode::New, Some(pane(17)), SESSION).with_launch(setup);
+    state.refresh(cards, true);
     type_chars(&mut state, "brainstormer");
     for _ in 0..4 {
         press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
