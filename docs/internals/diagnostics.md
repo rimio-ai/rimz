@@ -274,7 +274,7 @@ The consistency family checks each committed frame alone. Each check compares fi
 
 ### Real-world cross-checks
 
-The writer thread re-verifies the latest roster against the world every `OBSERVE_CROSSCHECK_TTL` (5 s). Per-row process probes obey the [hibernated hold](./sidebar/state.md#cadences), retaining confirmations between checks, and thaw restores probing on the next crosscheck. Two held probes report death or a missing hosted agent in about 60 to 120 s (`HIBERNATED_CHECK_TTL` is 60 s). It reads only what the producer already published (the workspace pane frame through the stat-gated cache read) and process liveness, so the producer stays the only external puller ([state.md](./sidebar/state.md#the-room-data-plane)).
+The writer thread re-verifies the latest roster against the world every `OBSERVE_CROSSCHECK_TTL` (5 s). Per-row process probes obey the [hibernated hold](./sidebar/state.md#cadences), retaining confirmations between checks, and waking restores probing on the next crosscheck. Two held probes report death or a missing hosted agent in about 60 to 120 s (`HIBERNATED_CHECK_TTL` is 60 s). It reads only what the producer already published (the workspace pane frame through the stat-gated cache read) and process liveness, so the producer stays the only external puller ([state.md](./sidebar/state.md#the-room-data-plane)).
 
 | Detector | Fires when |
 | --- | --- |

@@ -221,7 +221,7 @@ The rollup counts only assists that took effect. In the held dashboard and in `-
 | auto-approve | once-allow was pressed (`confirmed` or `unconfirmed`), counting under `auto_approvals` |
 | auto-continue, cache keepalive, smart-compaction reminder, ceiling compaction, idle compaction, flip compaction | it was delivered |
 | idle stop | the agent's pane closed, even with a cleanup error |
-| hibernation | it unloaded (`unloaded = true`) |
+| hibernation | it hibernated (`hibernated = true`; older records use `unloaded = true`) |
 | launch retry | the relaunch spawned |
 | auto-redeem | a window reset, since a stamp write that fails afterwards does not undo it |
 | GC and temp eviction | it has no top-level error, so a partial sweep counts |
@@ -244,10 +244,10 @@ The rollup counts only assists that took effect. In the held dashboard and in `-
 
 `soft_compact` counts the smart-compaction reminder under `soft_compacts` (`Compact reminder:`), only when delivered. A miss remains in `held.soft_compacts` and the forensic timeline. The `rimz agents compact` the agent then runs, and the continue queued behind it, add no assist: they are the caller's own command, recorded as message records.
 
-A held or failed attempt increments `held` under the count it would have joined (`AssistEvent::count_key`), and the timeline header prints it beside that count: `Auto-compact: N (M held)`. Legacy freeze and deepening hibernate records from older releases are neither counted nor held. Four projections are easy to get wrong:
+A held or failed attempt increments `held` under the count it would have joined (`AssistEvent::count_key`), and the timeline header prints it beside that count: `Auto-compact: N (M held)`. Legacy hibernation records from older releases are neither counted nor held. Four projections are easy to get wrong:
 
 - A temp eviction increments `tmp_evictions`, never `sweeps`, and the timeline header's `Temp evictions:` row is separate from `Auto-gc:` and carries its held attempts. Its bytes join `reclaimed_bytes`, so the `Auto-gc:` byte detail is the combined GC and temp-eviction total, and it prints only when the `Auto-gc:` row does. The timeline keeps the handle, workspace, allocated reclaimed bytes, optional latest owner end, measured free bytes, and floor. Temp-unit bytes count hardlinks once per tree, measured free space can lag removal, and snapshots can retain the blocks. Ordinary GC bytes are apparent sizes.
-- Automatic unloads increment `hibernations`, even when `reclaimed_bytes` is 0 (such as unloads off Linux), and `hibernate_reclaimed_bytes` sums their reclaimed bytes, kept apart from GC bytes. Legacy freeze and deepening records still parse and appear only under `--all`, without incrementing `hibernations`, `hibernate_reclaimed_bytes`, or `held`. Hibernate hold reasons enter `hibernate_holds`, the newest per `kind/agent_id`, whatever the record's outcome.
+- Automatic hibernations increment `hibernations`, even when `reclaimed_bytes` is 0 (such as off Linux), and `hibernate_reclaimed_bytes` sums their reclaimed bytes, kept apart from GC bytes. Legacy hibernation records from older releases still parse and appear only under `--all`, without incrementing `hibernations`, `hibernate_reclaimed_bytes`, or `held`. Hibernate hold reasons enter `hibernate_holds`, the newest per `kind/agent_id`, whatever the record's outcome.
 - `redeems` includes manual redemptions, which also count in `manual_redeems`. The `Auto-redeem:` row subtracts them, and no row prints manual redemptions, so their held attempts (`held.manual_redeems`) reach JSON only.
 - The five workflow counts print as one `Workflow:` row, and the molts print as `Molts:`.
 
