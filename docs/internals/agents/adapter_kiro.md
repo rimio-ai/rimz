@@ -53,7 +53,7 @@ Through the fresh fallback, a new session binds the unique closest same-director
 
 ### Install
 
-`rimz hooks install kiro` writes `<kiro-home>/hooks/rimz.json` whole, from the embedded `hooks.json`, through the shared `ManagedSource` with upgrades enabled. Global hook files fire in every workspace ([reference](../../externals/agent-adapter/kiro-reference.md#hooks)), so one file covers every room. `RIMZ_KIRO_HOOKS`, read from the process environment, overrides the path.
+`rimz hooks install kiro` writes `<kiro-home>/hooks/rimz.json` whole, from the embedded `hooks.json`, through the shared `ManagedSource`. Global hook files fire in every workspace ([reference](../../externals/agent-adapter/kiro-reference.md#hooks)), so one file covers every room. `RIMZ_KIRO_HOOKS`, read from the process environment, overrides the path.
 
 The Kiro home comes from the login env through `install::resolve_home`, and the same home serves configuration, skills (`skills/`), sessions (`sessions/`), and hooks:
 
