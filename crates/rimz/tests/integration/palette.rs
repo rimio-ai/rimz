@@ -1285,7 +1285,10 @@ fn palette_terminal_handoff_runs_command_and_returns_preserving_state() {
     std::thread::sleep(Duration::from_millis(50));
     terminal.write(b"\r");
 
-    wait_raw("handoff header", "$ rimz notes add handoff handoff-check");
+    wait_raw(
+        "handoff header",
+        "\x1b[?1049l$ rimz notes add handoff handoff-check",
+    );
     std::thread::sleep(Duration::from_millis(50));
     terminal.write(b"handoff note body\n\x04");
 
