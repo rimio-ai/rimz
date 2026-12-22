@@ -76,6 +76,7 @@ fn extra_out_falls_through_to_resets_then_spent() {
         None,
         Some(ExtraCredits::Disabled),
         Some(ExtraCredits::known(None, Some(0.0), None)),
+        Some(ExtraCredits::known(Some(0.0), None, Some(0.0))),
     ] {
         for spend_order in [SpendOrder::CreditsFirst, SpendOrder::ResetsFirst] {
             let facts = facts(100, extra.clone());
