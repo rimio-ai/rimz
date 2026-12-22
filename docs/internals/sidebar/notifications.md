@@ -235,7 +235,7 @@ RimZ writes no dock badge escape, because badge APIs differ per terminal and OS.
 
 ## The trace log
 
-The trace log records what reached delivery, because a tab `[!]` with no matching unread card leaves nothing else behind. It is `audit/notify.log.jsonl` in the workspace state directory (`~/.rimz/ws/<workspace-dir>/`), beside `audit/diag.log.jsonl`, and rotates at the same 1 MiB cap (`disk::retention::ROTATING_LOG_MAX_BYTES`). Records go through `DiagSink::trace_notify`, which is never rate-limited, and no correctness path reads them. Each record is an envelope (`rimz.notify_trace.v1`, build id, workspace id, session name, renderer instance id when a renderer wrote it, `at_ms`) around one event.
+The trace log records what reached delivery, because a tab `[!]` with no matching unread card leaves nothing else behind. It is `audit/notify.log.jsonl` in the workspace state directory (`~/.rimz/ws/<workspace-dir>/`), beside `audit/diag.log.jsonl`, and rotates at the same cap (`disk::retention::ROTATING_LOG_MAX_BYTES`). Records go through `DiagSink::trace_notify`, which is never rate-limited, and no correctness path reads them. Each record wraps one event in `crates/rimz/src/diag.rs::TraceEnvelope` under schema version `rimz.notify_trace.v1`.
 
 | `kind` | Writer | Fields |
 | --- | --- | --- |
