@@ -111,7 +111,7 @@ pub fn run(args: UninstallArgs, _globals: &GlobalFlags) -> Result<()> {
     let mut skill_links = Vec::new();
     for root in skill_roots {
         match skill_links::plan(&root, &chain, Desired::None) {
-            Ok(plan) if plan.has_owned_changes() => skill_links.push(plan),
+            Ok(plan) if !plan.actions().is_empty() => skill_links.push(plan),
             Ok(_) => {}
             Err(err) => failures.push(format!("plan skill link removal: {err}")),
         }
@@ -168,12 +168,12 @@ pub fn run(args: UninstallArgs, _globals: &GlobalFlags) -> Result<()> {
     for plan in &skill_links {
         match skill_links::apply(plan) {
             Ok(outcome) => {
-                if outcome.unlinked > 0 {
+                if !outcome.unlinked_names.is_empty() {
                     removed_skill_links = true;
                     writeln!(
                         stderr,
                         "Skill links: removed {} from {}",
-                        outcome.unlinked,
+                        outcome.unlinked_names.len(),
                         plan.root().display()
                     )?;
                 }
