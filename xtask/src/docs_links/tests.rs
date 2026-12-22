@@ -32,12 +32,13 @@ fn link_targets_skip_code_spans() {
 }
 
 #[test]
-fn heading_slugs_skip_fenced_code() {
-    let doc = "# Title\n```sh\n# not a heading\n```\n## Real Heading\n";
+fn heading_slugs_skip_fenced_code_and_tags() {
+    let doc = "# Title\n```sh\n# not a heading\n```\n#tag\n## Real Heading\n";
     let slugs = heading_slugs(doc);
     assert!(slugs.contains("title"));
     assert!(slugs.contains("real-heading"));
     assert!(!slugs.contains("not-a-heading"));
+    assert!(!slugs.contains("tag"));
 }
 
 #[test]

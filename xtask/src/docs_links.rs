@@ -151,7 +151,7 @@ fn heading_slugs(text: &str) -> BTreeSet<String> {
             continue;
         }
         let hashes = trimmed.chars().take_while(|&c| c == '#').count();
-        if !(1..=6).contains(&hashes) {
+        if !(1..=6).contains(&hashes) || !trimmed[hashes..].starts_with([' ', '\t']) {
             continue;
         }
         let title = trimmed[hashes..]

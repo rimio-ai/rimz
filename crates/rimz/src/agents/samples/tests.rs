@@ -3202,7 +3202,7 @@ fn markdown_heading_slugs(text: &str) -> BTreeSet<String> {
             continue;
         }
         let hashes = trimmed.chars().take_while(|&c| c == '#').count();
-        if !(1..=6).contains(&hashes) {
+        if !(1..=6).contains(&hashes) || !trimmed[hashes..].starts_with([' ', '\t']) {
             continue;
         }
         let title = trimmed[hashes..]
@@ -3251,6 +3251,14 @@ fn markdown_heading_slugs(text: &str) -> BTreeSet<String> {
         slugs.insert(slug);
     }
     slugs
+}
+
+#[test]
+fn markdown_heading_slugs_need_a_space_after_the_hashes() {
+    assert_eq!(
+        markdown_heading_slugs("#tag\n## Real Heading\n"),
+        BTreeSet::from(["real-heading".to_owned()])
+    );
 }
 
 fn checked_in_recipe_paths() -> Vec<std::path::PathBuf> {
