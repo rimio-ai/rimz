@@ -461,28 +461,16 @@ impl PresetArgMatcher {
         let mut index = 0;
         while index < argv.len() {
             let occurrence = match self {
-                Self::Flag(flags) | Self::TextFlag(flags) => flag_occurrence(flags, argv, index),
-                Self::AgentFile(flag) => flag_occurrence(std::slice::from_ref(flag), argv, index),
-                Self::ConfigKey { flags, key } => flags.iter().find_map(|flag| {
+                Self::Flag(flags) | Self::TextFlag(flags) => {
+                    flag_occurrence(flags, argv, index, Some)
+                }
+                Self::AgentFile(flag) => {
+                    flag_occurrence(std::slice::from_ref(flag), argv, index, Some)
+                }
+                Self::ConfigKey { flags, key } => {
                     let prefix = format!("{key}=");
-                    if argv[index] == *flag {
-                        argv.get(index + 1)
-                            .and_then(|value| value.strip_prefix(&prefix))
-                            .map(|value| PresetArgOccurrence {
-                                argv_range: index..index + 2,
-                                value: value.to_owned(),
-                            })
-                    } else {
-                        argv[index]
-                            .strip_prefix(flag)
-                            .and_then(|suffix| suffix.strip_prefix('='))
-                            .and_then(|value| value.strip_prefix(&prefix))
-                            .map(|value| PresetArgOccurrence {
-                                argv_range: index..index + 1,
-                                value: value.to_owned(),
-                            })
-                    }
-                }),
+                    flag_occurrence(flags, argv, index, |value| value.strip_prefix(&prefix))
+                }
                 Self::EnvPathVar(_) | Self::EnvConfigMember { .. } => None,
             };
             if let Some(occurrence) = occurrence {
@@ -497,22 +485,25 @@ impl PresetArgMatcher {
 }
 
 /// A named flag at `index`: `--flag VALUE` or `--flag=VALUE`.
-fn flag_occurrence(flags: &[String], argv: &[String], index: usize) -> Option<PresetArgOccurrence> {
+fn flag_occurrence<'a>(
+    flags: &[String],
+    argv: &'a [String],
+    index: usize,
+    parse_value: impl Fn(&'a str) -> Option<&'a str>,
+) -> Option<PresetArgOccurrence> {
     flags.iter().find_map(|flag| {
-        if argv[index] == *flag {
-            argv.get(index + 1).map(|value| PresetArgOccurrence {
-                argv_range: index..index + 2,
-                value: value.clone(),
-            })
+        let (argv_range, raw) = if argv[index] == *flag {
+            (index..index + 2, argv.get(index + 1)?.as_str())
         } else {
-            argv[index]
-                .strip_prefix(flag)
-                .and_then(|suffix| suffix.strip_prefix('='))
-                .map(|value| PresetArgOccurrence {
-                    argv_range: index..index + 1,
-                    value: value.to_owned(),
-                })
-        }
+            (
+                index..index + 1,
+                argv[index].strip_prefix(flag)?.strip_prefix('=')?,
+            )
+        };
+        parse_value(raw).map(|value| PresetArgOccurrence {
+            argv_range,
+            value: value.to_owned(),
+        })
     })
 }
 
