@@ -1,0 +1,169 @@
+{
+  "adapter": "pi",
+  "version": "1.9.1",
+  "scenario": "resume_clears_ask",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#extension-events, #events-the-adapter-wires, #rpiv-ask-user-question-questionnaire); verified at earendil-works/pi@v1.9.1 (commit 85d8aa1104042064da11f68c1f77cbd931dbb769): packages/coding-agent/src/core/agent-session.ts::{AgentSession::_beforeToolCall, AgentSession::getContextUsage (total_tokens counts the reply that made the call)}, packages/coding-agent/src/core/agent-session-runtime.ts::AgentSessionRuntime::switchSession (emits session_shutdown reason=resume for the outgoing placeholder session and session_start reason=resume for the resumed session), packages/coding-agent/src/core/extensions/types.ts::{SessionStartEvent, SessionShutdownEvent, ToolCallEvent}, @juicesharp/rpiv-ask-user-question@2.16.0: ask-user-question.ts::ASK_USER_QUESTION_TOOL_NAME, tool/types.ts::QuestionParamsSchema, and crates/rimz/src/agents/adapters/pi/extension.ts (envelope, session_start, before_agent_start, tool_call, session_shutdown handlers).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "a75bc7ceab018516",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000206",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "before_agent_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "before_agent_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "prompt": "Choose the rollout plan.",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000206",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "tool_call",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "tool_call",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000206",
+          "tool_call_id": "toolu_01askres00001",
+          "tool_input": {
+            "questions": [
+              {
+                "question": "Which rollout plan should we follow?",
+                "options": [
+                  {
+                    "label": "Canary",
+                    "description": "Roll out to a small slice first"
+                  },
+                  {
+                    "label": "Full",
+                    "description": "Roll out to all users"
+                  }
+                ]
+              }
+            ]
+          },
+          "tool_name": "ask_user_question",
+          "total_tokens": 1280
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5000,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000299",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6000,
+      "channel": {
+        "type": "hook",
+        "event": "session_shutdown",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_shutdown",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000299",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6050,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "resume",
+          "session_id": "00000000-0000-4000-8000-000000000206",
+          "total_tokens": 1280,
+          "input_tokens": 1200,
+          "output_tokens": 80,
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "total_cost_usd": 0.0048
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "idle",
+      "open_ask": {
+        "state": "absent"
+      },
+      "open_ask_event": "retired_resume",
+      "retired_ask_ordinal": 1
+    }
+  ]
+}

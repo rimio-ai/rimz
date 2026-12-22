@@ -1,0 +1,164 @@
+{
+  "adapter": "pi",
+  "version": "1.9.1",
+  "scenario": "error_retires_ask",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#extension-events, #events-the-adapter-wires, #extension-ui-prompt-events, #session-jsonl); verified at earendil-works/pi@v1.9.1 (commit 85d8aa1104042064da11f68c1f77cbd931dbb769): packages/coding-agent/src/core/extensions/runner.ts::{ExtensionRunner::wrapUIPromptContext, ExtensionRunner::withUIPrompt}, packages/agent/src/agent-loop.ts::runLoop, packages/coding-agent/src/core/agent-session.ts::AgentSession::_emitAgentSettled, packages/ai/src/api/anthropic-messages.ts::mapStopReason (refusal maps to stopReason error with errorMessage 'The model refused to complete the request'), packages/coding-agent/src/core/compaction/compaction.ts::estimateContextTokens (turn_end total_tokens skips a failed reply and estimates the context, 1345 as the captured turn_error turn recorded), and crates/rimz/src/agents/adapters/pi/extension.ts (envelope, session_start, before_agent_start, ui_prompt_start, turn_end, agent_end, agent_settled handlers).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "b4e635e2fdc2490a",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000205",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "before_agent_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "before_agent_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "prompt": "Confirm the target environment.",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000205",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1500,
+      "channel": {
+        "type": "hook",
+        "event": "ui_prompt_start",
+        "payload": {
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "ui_prompt_start",
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000205",
+          "total_tokens": 0,
+          "ui_prompt_id": "ui_prompt:1",
+          "ui_prompt_title": "Select target"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2500,
+      "channel": {
+        "type": "hook",
+        "event": "turn_end",
+        "payload": {
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "turn_end",
+          "input_tokens": 1200,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 0,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000205",
+          "total_cost_usd": 0.0036,
+          "total_tokens": 1345
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2550,
+      "channel": {
+        "type": "hook",
+        "event": "agent_end",
+        "payload": {
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "error_message": "T",
+          "fast": false,
+          "hook_event_name": "agent_end",
+          "input_tokens": 1200,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 0,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000205",
+          "stop_reason": "error",
+          "total_cost_usd": 0.0036,
+          "total_tokens": 1200
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2600,
+      "channel": {
+        "type": "hook",
+        "event": "agent_settled",
+        "payload": {
+          "cache_read_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "context_window": 1000000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "error_message": "The model refused to complete the request",
+          "fast": false,
+          "hook_event_name": "agent_settled",
+          "input_tokens": 1200,
+          "model": "claude-sonnet-4-6",
+          "model_provider": "anthropic",
+          "output_tokens": 0,
+          "provider": "anthropic",
+          "session_id": "00000000-0000-4000-8000-000000000205",
+          "stop_reason": "error",
+          "total_cost_usd": 0.0036,
+          "total_tokens": 1200
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "failed",
+      "open_ask": {
+        "state": "absent"
+      },
+      "open_ask_event": "retired_error_turn_end",
+      "retired_ask_ordinal": 1
+    }
+  ]
+}
