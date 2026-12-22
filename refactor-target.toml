@@ -101,7 +101,7 @@ upward-dependencies = [
     # and preflight caller then agrees on a worktree whatever repository root it passes.
     "worktree",
 ]
-surface-budget = 1613
+surface-budget = 1611
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -2142,8 +2142,8 @@ reason = "Queue outcome remains distinct from policy and the memory fit predicat
 
 [[verdict]]
 kind = "shape"
-key = "kind+path+std::fs::read_dir+to_str"
-reason = "The two share only a missing root read as empty and a per-entry I/O error map; each keeps its own error type (SkillErr, SandboxErr) and entry policy: agents::skills walks two roots first-wins and keeps only filtered SKILL.md directories, skipping non-UTF-8 names, while sandbox::skills lists every entry of one root, rejects non-UTF-8 names as InvalidPath, and optionally preserves the symlink kind for the mount view. One owner needs a per-caller error mapper and an entry-policy callback and saves no lines (pass 31d, re-keyed from the pass 26c four-scanner row)."
+key = "path+std::fs::read_dir+to_str"
+reason = "Four read_dir walkers share only directory iteration and UTF-8 name checks while keeping distinct error types and entry policies: agents::skills::skill_paths maps I/O errors to SkillErr, skips non-UTF-8 names and filters directories (plus optional symlinks); sandbox::skills::list_dir maps I/O errors to SandboxErr, rejects non-UTF-8 names as InvalidPath, skips broken symlinks and classifies owned links, symlinks and binds; agents::agent_file::prune and store::gc::temp_sweep::sweep_orphan_temps_under ignore I/O errors to prune stale agent files and aged orphan temps respectively. One owner needs per-caller error mappers and entry callbacks and saves no lines (pass 31d; re-keyed pass r1-017)."
 
 [[verdict]]
 kind = "guard"
@@ -2504,3 +2504,28 @@ reason = "AgentUsageSummary reading fields are private (35c947115b), so this one
 kind = "item"
 key = "agents::observation::MiddlewareStamp::new"
 reason = "Test-only constructor for non-evaluated MiddlewareStamp records whose assist_pending field is private (6f140b6bbd); inspect flags it vestigial because it has zero production callers, while tests in the library, binary (cli::agents_cmd::list::tests) and integration (tests/integration/resume.rs) crates require pub visibility (pass r1-016)."
+
+[[verdict]]
+kind = "item"
+key = "agents::tools::default_effort"
+reason = "Kept separate from pinned_default_effort rather than merged into one (kind, model, pinned) helper: every caller already knows whether it resolves an unpinned or kind-wide default (harness::spec::ResolvedProfile::fill_kind_defaults, harness::plan::finalize_agent_cell without a model, agents::model_catalog::effort_for_model without a pin) or a (name, pinned) pair where pinned_default_effort keeps name's effort on a kind with a kind-wide effort when pinned is unlisted (2bf2d8d04e); two Option parameters blur the two cases and invite swapping arguments (pass r1-017)."
+
+[[verdict]]
+kind = "item"
+key = "agents::tools::pinned_default_effort"
+reason = "Kept separate from default_effort so callers with a resolved (name, pinned) pair take required &str arguments and preserve the unlisted-pin fallback on kinds with a kind-wide effort (2bf2d8d04e) without confusing unpinned and pinned lookups (pass r1-017)."
+
+[[verdict]]
+kind = "item"
+key = "agents::transcript_fs::read_transcript_tail"
+reason = "The three tail readers stay separate: read_transcript_tail serves 20 production call sites across 12 adapter files that want only text, read_transcript_tail_with_status serves 7 production call sites across 4 files plus read_transcript_tail, and read_transcript_tail_with_budget has 1 outside caller (agents::adapters::claude::usage_from_tail_or_retry); merging them makes 20 callers pay for one (pass r1-017)."
+
+[[verdict]]
+kind = "item"
+key = "agents::transcript_fs::read_transcript_lines"
+reason = "Kept as the Option form of try_read_transcript_lines: 5 production call sites across 3 files (agents::capabilities, agents::adapters::droid, agents::adapters::kimi::wire) treat a failed read and no complete line alike, and would each repeat .ok().flatten() (pass r1-017)."
+
+[[verdict]]
+kind = "item"
+key = "agents::state::project_display"
+reason = "Keeps its positional &mut card-field parameters (with clippy::too_many_arguments allowed) for its sole production caller store::snapshot::view::aggregate::status; a request struct widens the surface without removing any argument (pass r1-017)."
