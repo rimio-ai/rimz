@@ -293,14 +293,18 @@ pub(super) fn collect_empty_dir(ws: Option<&rimz::ResolvedWorkspace>) -> super::
                 empty_dir::Verdict::ExactKey(gap) => {
                     (FolderTrust::Undecided(gap), EmptyDirCause::ExactKey, true)
                 }
-                empty_dir::Verdict::Fallback(trust) => {
-                    let cause = match &trust {
-                        FolderTrust::Restricted { .. } => EmptyDirCause::Restricted,
-                        FolderTrust::Undecided(gap) if gap.grant.is_ok() => EmptyDirCause::WiderKey,
-                        FolderTrust::Undecided(_) => EmptyDirCause::NotGrantable,
-                        FolderTrust::Decided => continue,
+                empty_dir::Verdict::Restricted { key } => (
+                    FolderTrust::Restricted { key },
+                    EmptyDirCause::Restricted,
+                    false,
+                ),
+                empty_dir::Verdict::Fallback(gap) => {
+                    let cause = if gap.grant.is_ok() {
+                        EmptyDirCause::WiderKey
+                    } else {
+                        EmptyDirCause::NotGrantable
                     };
-                    (trust, cause, false)
+                    (FolderTrust::Undecided(gap), cause, false)
                 }
             };
             // resolve_profile rejects unknown terminal providers before grouping by kind.
