@@ -1,10 +1,3 @@
-//! Durable diagnostics for pane-binding decisions.
-//!
-//! Hook stderr is not a reliable operator surface for daemon-routed agents, so
-//! binding decisions append compact JSONL records under the workspace audit
-//! directory. The log is diagnostic state: append-only within a size cap, rebuilt
-//! from fresh attempts, and never read by correctness code.
-
 use std::path::PathBuf;
 
 use crate::disk::paths::StatePaths;

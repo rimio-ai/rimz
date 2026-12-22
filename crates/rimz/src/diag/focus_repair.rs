@@ -1,5 +1,3 @@
-//! Durable diagnostics for automatic sidebar focus repair.
-
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -64,8 +62,6 @@ fn append_to(state_root: &Path, record: &FocusRepairRecord) {
     crate::disk::rotating::append(&log_path(state_root), MAX_BYTES, record);
 }
 
-/// Hand focus-repair evidence to a detached CLI writer so the renderer stays
-/// read-only on user-global diagnostic history.
 pub(crate) fn spawn_append(runtime: &RuntimePaths, record: &FocusRepairRecord) {
     #[cfg(test)]
     APPENDS.with(|appends| appends.set(appends.get() + 1));
