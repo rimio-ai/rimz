@@ -1834,18 +1834,13 @@ fn drop_unacknowledged_targets_pins_every_builtin_and_unknown_kind() {
     assert_eq!(builtins.len(), 18);
 
     let snapshot = snapshot_with_panes(Vec::new(), Vec::new());
-    let mut refused = Vec::new();
-    for kind in builtins
-        .iter()
-        .map(|definition| definition.spec().kind)
-        .chain(std::iter::once("unregistered-plugin"))
-    {
+    let run_kind = |kind: &'static str| {
         let mut row = agent("sess-ack", AgentStatus::Idle);
         row.kind = AgentKind::new_unchecked(kind);
         let mut pane = owner_pane("sess-ack", None);
         pane.kind = AgentKind::new_unchecked(kind);
 
-        for (label, target) in [
+        [
             (
                 "durable",
                 ResolvedTarget {
@@ -1860,15 +1855,97 @@ fn drop_unacknowledged_targets_pins_every_builtin_and_unknown_kind() {
                     agent: None,
                 },
             ),
-        ] {
+        ]
+        .map(|(label, target)| {
             let mut targets = vec![target];
             let mut missed = Vec::new();
             let err = drop_unacknowledged_targets(&mut targets, &snapshot, &mut missed);
-            if err.is_some() || targets.len() != 1 || !missed.is_empty() {
-                refused.push((kind, label, err.map(|err| err.to_string())));
+            let missed_reasons: Vec<_> = missed.into_iter().map(|(_, reason)| reason).collect();
+            (
+                kind,
+                label,
+                targets.len(),
+                err.map(|err| err.to_string()),
+                missed_reasons,
+            )
+        })
+    };
+
+    let mut refused = Vec::new();
+    for kind in builtins
+        .iter()
+        .map(|definition| definition.spec().kind)
+        .chain(std::iter::once("unregistered-plugin"))
+    {
+        for (kind, label, kept, err, missed) in run_kind(kind) {
+            if err.is_some() || kept != 1 || !missed.is_empty() {
+                refused.push((kind, label, err));
             }
         }
     }
     refused.sort_unstable();
     assert_eq!(refused, []);
+
+    let end_only_manifest = r#"protocol = 1
+kind = "endonlybot"
+display-name = "End Only Bot"
+process-names = ["endonlybot"]
+emits = ["session_start", "turn_end"]
+setup-doc = "README.md"
+"#;
+    let _plugins = crate::agents::registry::overlay_test_plugins(&[
+        (
+            "testbot",
+            crate::agents::registry::TEST_FULL_PLUGIN_MANIFEST,
+        ),
+        (
+            "minimalbot",
+            crate::agents::registry::TEST_MINIMAL_PLUGIN_MANIFEST,
+        ),
+        ("endonlybot", end_only_manifest),
+    ]);
+    let no_turn_reason = |kind: &str| {
+        format!(
+            "cannot deliver messages to {kind}: it declares no `turn_start` event to confirm delivery; type in the agent's pane instead"
+        )
+    };
+    let plugin_actual: Vec<_> = ["endonlybot", "minimalbot", "testbot"]
+        .into_iter()
+        .flat_map(run_kind)
+        .collect();
+    assert_eq!(
+        plugin_actual,
+        [
+            (
+                "endonlybot",
+                "durable",
+                0,
+                Some(no_turn_reason("endonlybot")),
+                vec![no_turn_reason("endonlybot")],
+            ),
+            (
+                "endonlybot",
+                "pane_only",
+                0,
+                Some(no_turn_reason("endonlybot")),
+                vec![no_turn_reason("endonlybot")],
+            ),
+            (
+                "minimalbot",
+                "durable",
+                0,
+                Some(no_turn_reason("minimalbot")),
+                vec![no_turn_reason("minimalbot")],
+            ),
+            (
+                "minimalbot",
+                "pane_only",
+                0,
+                Some(no_turn_reason("minimalbot")),
+                vec![no_turn_reason("minimalbot")],
+            ),
+            ("testbot", "durable", 1, None, Vec::new()),
+            ("testbot", "pane_only", 1, None, Vec::new()),
+        ]
+    );
 }

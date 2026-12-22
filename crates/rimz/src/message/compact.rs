@@ -1062,5 +1062,67 @@ mod tests {
         assert_eq!(unexpected, []);
         assert_eq!(no_command, ["amp", "unregistered-plugin"]);
         assert_eq!(no_turn_start, Vec::<&str>::new());
+
+        let no_turn_manifest = r#"protocol = 1
+kind = "noturnbot"
+display-name = "No Turn Bot"
+process-names = ["noturnbot"]
+emits = ["session_start", "turn_end"]
+setup-doc = "README.md"
+[launch]
+bin = "noturnbot"
+compact-command = "/compact"
+"#;
+        let _plugins = crate::agents::registry::overlay_test_plugins(&[
+            (
+                "testbot",
+                crate::agents::registry::TEST_FULL_PLUGIN_MANIFEST,
+            ),
+            (
+                "minimalbot",
+                crate::agents::registry::TEST_MINIMAL_PLUGIN_MANIFEST,
+            ),
+            ("noturnbot", no_turn_manifest),
+        ]);
+        let plugin_actual: Vec<_> = ["minimalbot", "noturnbot", "testbot"]
+            .into_iter()
+            .map(|kind| {
+                let mut agent = AgentState::stub(kind, "sess-compact-plugin", AgentStatus::Idle);
+                agent.pane = Some(crate::pane::PaneRef::from_id(PaneId::from_parts(
+                    crate::ids::MuxName::Zellij,
+                    "terminal_4",
+                )));
+                agent.compacting_since = Some(Timestamp::now());
+                let err = compact_agent(
+                    &workspace,
+                    &store,
+                    &agent,
+                    "@agent",
+                    None,
+                    CompactAsk::default(),
+                    MessageSender::Human,
+                )
+                .expect_err("compacting agent stops before mux I/O");
+                (kind, err.to_string())
+            })
+            .collect();
+        assert_eq!(
+            plugin_actual,
+            [
+                (
+                    "minimalbot",
+                    "minimalbot has no native compaction command".to_owned(),
+                ),
+                (
+                    "noturnbot",
+                    "noturnbot reports no durable turn starts, so RimZ cannot guarantee a compaction never follows a compaction; compact it in its own pane".to_owned(),
+                ),
+                (
+                    "testbot",
+                    "@agent: already compacting; wait for compaction to finish and take another turn"
+                        .to_owned(),
+                ),
+            ]
+        );
     }
 }
