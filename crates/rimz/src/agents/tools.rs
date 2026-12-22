@@ -1,9 +1,6 @@
-//! Definition model defaults and provider-neutral tool vocabulary.
-
 use super::definition::{CodeModeSwitch, DefinitionSpec, DefinitionTools};
 use super::{all_definitions, spec_by_kind};
 
-/// RimZ tool names beside Pi's, read forward by Pi's renderer and backward by parsing.
 pub(super) const PI_TOOL_NAMES: &[(&str, &str)] = &[
     ("Bash", "bash"),
     ("Read", "read"),
@@ -17,7 +14,6 @@ pub(super) const PI_TOOL_NAMES: &[(&str, &str)] = &[
     ("powershell", "powershell"),
 ];
 
-/// The RimZ spelling of a Pi-native tool name; any other name as written.
 pub(crate) fn canonical_tool_name(name: &str) -> &str {
     PI_TOOL_NAMES
         .iter()
@@ -25,15 +21,6 @@ pub(crate) fn canonical_tool_name(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-/// Parsed definition tools, rendered for the final launch provider.
-///
-/// Restriction text inside `Base(...)` is dropped at parse: only the bases and the `Agent(...)`
-/// type list reach a launch, and `restrictions` only records which bases carried one, for the
-/// notice that says it was dropped. A pack update's widening review compares those two lists
-/// alone, so a restriction that changes grants nothing it can see.
-///
-/// `rimz` is the RimZ grant of a `capabilities:` list, which rides on its tools value so that
-/// every rule that moves the tools moves the grant with them; a `tools:` list has none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolSet {
     bases: Vec<String>,
@@ -123,12 +110,10 @@ impl ToolSet {
         &self.bases
     }
 
-    /// The RimZ capabilities a `capabilities:` list grants; `None` for a `tools:` list.
     pub fn rimz(&self) -> Option<&[crate::config::RimzEntry]> {
         self.rimz.as_deref()
     }
 
-    /// These tools as the lowering of a `capabilities:` list that grants `grant`.
     #[must_use]
     pub fn with_rimz(mut self, grant: Vec<crate::config::RimzEntry>) -> Self {
         self.rimz = Some(grant);
@@ -148,8 +133,6 @@ fn definitions(kind: &str) -> DefinitionSpec {
     spec_by_kind(kind).map_or(DefinitionSpec::EMPTY, |spec| spec.launch.definitions)
 }
 
-/// Split a trailing `[qualifier]` suffix off a model spelling (e.g. `opus[1m]` -> `("opus",
-/// "1m")`).
 pub(super) fn split_variant(spelling: &str) -> Option<(&str, &str)> {
     let trimmed = spelling.strip_suffix(']')?;
     let (base, qualifier) = trimmed.rsplit_once('[')?;
@@ -219,8 +202,6 @@ pub(crate) fn default_effort(kind: &str, requested_model: Option<&str>) -> Optio
     spec_by_kind(kind).and_then(|spec| defaults_for_launch(&spec.launch, requested_model, None))
 }
 
-/// The defaults for `pinned`, the id a machine pin maps `name` to. On a kind with a kind-wide
-/// effort, an id the catalog does not list keeps `name`'s own effort.
 pub(crate) fn pinned_default_effort(kind: &str, name: &str, pinned: &str) -> Option<&'static str> {
     spec_by_kind(kind).and_then(|spec| defaults_for_launch(&spec.launch, Some(pinned), Some(name)))
 }
@@ -257,18 +238,12 @@ pub(crate) fn tools_required(kind: &str) -> bool {
     )
 }
 
-/// How a profile's lists reach a RimZ capability that also has a native tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RimzClaim {
-    /// An entry names the capability, in `mcps` or `skills`, or for `rimz-subagents` any
-    /// `subagents:` list.
     Named,
-    /// Only an `mcps` holding `*` or `rimz`, or no `mcps` at all.
     Blanket,
 }
 
-/// The provider tool `capability` stands in for: `Agent` for `rimz-subagents`; `None` for every
-/// other capability.
 pub(crate) fn native_tool(capability: crate::mcp::catalog::Capability) -> Option<&'static str> {
     use crate::mcp::catalog::Capability;
     match capability {
@@ -277,9 +252,6 @@ pub(crate) fn native_tool(capability: crate::mcp::catalog::Capability) -> Option
     }
 }
 
-/// The native tool `capability` stands in for, where a tools list's `bases` name it and a
-/// `kind` launch renders it (`applied_tools`): none on a kind that applies no tools list, nor
-/// for a tool the kind's renderer drops, as Pi drops `Agent`.
 pub(crate) fn native_claim(
     kind: &str,
     bases: &[String],
@@ -291,7 +263,6 @@ pub(crate) fn native_claim(
         .then_some(tool)
 }
 
-/// Whether a supplied tools list applies to this kind and excludes `Skill`.
 pub fn skills_lack_skill_tool(kind: &str, tools: Option<&ToolSet>) -> bool {
     tools.is_some_and(|tools| !tools.has("Skill"))
         && matches!(
@@ -302,23 +273,18 @@ pub fn skills_lack_skill_tool(kind: &str, tools: Option<&ToolSet>) -> bool {
         )
 }
 
-/// Whether `kind` applies a tools list only inside the agent file its system prompt rides.
 pub(crate) fn tools_ride_prompt(kind: &str) -> bool {
     matches!(definitions(kind).tools, DefinitionTools::RequiredFile(_))
 }
 
-/// Whether a definition's system prompt on `kind` appends to the provider's own prompt.
 pub(crate) fn system_prompt_appends(kind: &str) -> bool {
     definitions(kind).prompt_appends
 }
 
-/// Whether `kind` runs models named by other providers' vocabularies.
 pub fn runs_other_providers_models(kind: &str) -> bool {
     definitions(kind).runs_other_providers_models
 }
 
-/// Whether `kind`, named in `harness:`, keeps `model` though the model's id routes to another
-/// kind: the kind runs every provider's models, or the id carries one of its foreign prefixes.
 pub(crate) fn keeps_model(kind: &str, model: &str) -> bool {
     let definition = definitions(kind);
     definition.runs_other_providers_models
@@ -328,8 +294,6 @@ pub(crate) fn keeps_model(kind: &str, model: &str) -> bool {
             .any(|(prefix, _)| model.starts_with(prefix))
 }
 
-/// A launch's tool argv, with the kind's code-mode tools or argv when `code_mode` is on, and
-/// its off argv when the kind switches off by argv.
 pub(crate) fn render_launch_tool_args(
     kind: &str,
     tools: Option<&ToolSet>,
@@ -364,9 +328,6 @@ pub(crate) fn render_launch_tool_args(
     Ok((argv, notices))
 }
 
-/// The entries of a launch's `tools` list that a `kind` launch applies: the list less the
-/// entries whose base its argv drops, or `None` where the kind applies no list and runs its own
-/// default.
 pub fn applied_tools(kind: &str, tools: &[String]) -> Option<Vec<String>> {
     let notices = ToolSet::parse(tools)
         .and_then(|set| render_launch_tool_args(kind, Some(&set), None))

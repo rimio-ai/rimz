@@ -240,9 +240,6 @@ fn mode_fix_defaults_to_none_and_definition_reaches_override() {
     );
 }
 
-/// A login env over an empty scratch home. Copilot and Droid resolve their hook files from the
-/// process environment instead, so hooks another test leaves in the shared sandbox home read as
-/// installed here: the pins below count an installed kind with a checked or reported one.
 fn empty_home_env(dir: &std::path::Path) -> BTreeMap<String, String> {
     let home = dir.display().to_string();
     let config = dir.join("config").display().to_string();

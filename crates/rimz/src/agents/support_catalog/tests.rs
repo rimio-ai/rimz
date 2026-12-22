@@ -4016,7 +4016,6 @@ fn remaining_account_and_cache_clock_witnesses_match_and_serialize() {
         );
     }
 
-    // Multi-checkpoint ordered transition tests for `AccountSignedOut`.
     let login_ckpt = |status, panel_present, panel_logged_in| {
         samples::Step::Checkpoint(Box::new(Checkpoint {
             account_login: Some(samples::CheckpointAccountLogin {
@@ -4070,7 +4069,6 @@ fn remaining_account_and_cache_clock_witnesses_match_and_serialize() {
         "prior signed-in checkpoint without a panel must not satisfy the transition"
     );
 
-    // Multi-checkpoint ordered transition tests for `AccountCredentialSwitch`.
     let win_a = samples::CheckpointAccountWindow {
         duration_mins: Some(300),
         scope: None,

@@ -1,7 +1,3 @@
-//! Shared fixtures for the adapter unit tests: the exhaustive lifecycle-signal
-//! enumeration the totality tests sweep, and the hook-decode accessors every
-//! adapter suite drives its native payloads through.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -13,12 +9,8 @@ use crate::agents::{
     AgentLifecycleObservation, AskKind, BackgroundScriptReport, BackgroundShellReport, HookOutput,
 };
 
-/// Empty login environment for unit tests that build requests without account overrides.
 pub(crate) static EMPTY_ENV: BTreeMap<String, String> = BTreeMap::new();
 
-/// Two-home fixture for proving an adapter reads the passed `login_env` instead of the
-/// process environment. Sets `env_key` in the process env to `ambient` and puts `named`
-/// in `named_env`.
 pub(crate) struct AccountHomes {
     _dir: tempfile::TempDir,
     pub(crate) ambient: PathBuf,
@@ -45,8 +37,6 @@ impl AccountHomes {
         homes
     }
 
-    /// Bind `env_key` in the process env and `ambient_env` to `ambient.join(rel)` and in
-    /// `named_env` to `named.join(rel)`.
     pub(crate) fn bind_path(&mut self, env_key: &str, rel: &str) {
         let ambient = if rel.is_empty() {
             self.ambient.clone()
@@ -81,8 +71,6 @@ impl AccountHomes {
         }
     }
 
-    /// Write `rel` inside both `ambient` and `named`, creating parent directories, and return
-    /// the named file path.
     pub(crate) fn write_pair(&self, rel: &str, ambient: &str, named: &str) -> PathBuf {
         for (root, contents) in [(&self.ambient, ambient), (&self.named, named)] {
             let path = root.join(rel);
@@ -191,7 +179,6 @@ pub(super) fn outdated_json_source(
     assert!(source.outdated_files_at(&path).is_empty());
 }
 
-/// Check context attachment and return the native replies for adapter goldens.
 pub(crate) fn deadline_context_replies(
     kind: &str,
     post_event: &str,
@@ -220,8 +207,6 @@ pub(crate) fn deadline_context_replies(
     (post_reply, decoded.json_reply().cloned())
 }
 
-/// Attach prompt context to the adapter's prompt-submit sample and return the
-/// exact line the hook writes to stdout.
 pub(crate) fn prompt_context_stdout(kind: &str, prompt_event: &str) -> String {
     let adapter = crate::agents::definition_by_kind(kind).unwrap();
     let samples = adapter.conformance().classification;
@@ -236,9 +221,6 @@ pub(crate) fn prompt_context_stdout(kind: &str, prompt_event: &str) -> String {
     decoded.json_reply().unwrap().to_string()
 }
 
-/// Decode one native hook payload with an empty login environment, asserting the adapter
-/// accepted it. Adapter reads keyed on a provider home resolve nothing here; tests exercising
-/// them call [`HookCapability::decode_hook`] with an env naming the tempdir home.
 pub(crate) fn hook_output(
     adapter: &impl HookCapability,
     event: &str,
@@ -250,11 +232,6 @@ pub(crate) fn hook_output(
         .unwrap_or_else(|err| panic!("{kind} decodes {event}: {err}"))
 }
 
-/// Assert the `PostToolUse` payload `rimz hooks feed` queues for `payload`
-/// reads, after a serialize and parse round trip, as `payload` reads under every
-/// adapter call the apply path makes with it, and queues again unchanged. A
-/// background shell's start and a context reading's time are the decode's
-/// clock, so they are set aside.
 pub(crate) fn assert_queued_post_tool_use_reads_alike(
     adapter: &impl HookCapability,
     payload: &Value,
@@ -316,7 +293,6 @@ pub(crate) fn assert_queued_post_tool_use_reads_alike(
     );
 }
 
-/// The lifecycle observation a native hook payload produces, if any.
 pub(crate) fn hook_observation(
     adapter: &impl HookCapability,
     event: &str,
@@ -325,7 +301,6 @@ pub(crate) fn hook_observation(
     hook_output(adapter, event, payload).lifecycle().cloned()
 }
 
-/// The lifecycle observation a native hook payload must produce.
 pub(crate) fn hook_lifecycle(
     adapter: &impl HookCapability,
     event: &str,
@@ -336,7 +311,6 @@ pub(crate) fn hook_lifecycle(
         .unwrap_or_else(|| panic!("{kind} {event} observes lifecycle"))
 }
 
-/// The lifecycle signal a native hook payload must produce.
 pub(crate) fn hook_signal(
     adapter: &impl HookCapability,
     event: &str,
@@ -345,15 +319,10 @@ pub(crate) fn hook_signal(
     hook_lifecycle(adapter, event, payload).signal
 }
 
-/// Map a captured native Antigravity hook event and payload onto the catalog
-/// event name the installed RimZ hook command passes to `--event`.
 pub(crate) fn antigravity_catalog_event(native_event: &str, payload: &Value) -> &'static str {
     super::adapters::antigravity::catalog_event_for_capture(native_event, payload)
 }
 
-/// Every [`LifecycleSignal`] value, with each payload-carrying variant swept
-/// over its full flag space — the enumeration the state machine's totality
-/// tests fold through `step`.
 pub(crate) fn all_signals() -> Vec<LifecycleSignal> {
     let mut signals = vec![
         LifecycleSignal::Registered,

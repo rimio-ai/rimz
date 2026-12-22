@@ -1,23 +1,3 @@
-//! Shared filesystem utilities for the per-adapter full-history spend parsers.
-//!
-//! Each adapter's `spend.rs` owns its typed deserialization, path discovery,
-//! and JSONL parser ([`AgentDefinition::spending_sources`] /
-//! [`AgentDefinition::parse_spend`](super::AgentDefinition::parse_spend)); the
-//! consumer is [`super::spending`]. The walk helpers they share live here.
-//!
-//! This is the *full-history* read — distinct from the bounded-tail context
-//! gauge an adapter may read while decoding a lifecycle hook: that scans only the
-//! trailing window for the live row's `context_pct`/`total_tokens`; this walks
-//! the whole log for spend. Spend parsers are read-only and sidebar-safe — no
-//! store writes, run-wake, or broker imports (CI grep).
-//!
-//! Before identifying a transcript or spend file by its file name alone, read
-//! every adapter's `SpendingSource` globs: Kimi (`wire.jsonl`), Copilot
-//! (`events.jsonl`), Antigravity (`transcript_full.jsonl`), and Grok's spend
-//! file (`usage.json`) reuse fixed names across sessions.
-//!
-//! [`AgentDefinition::spending_sources`]: super::AgentDefinition::spending_sources
-
 use std::fs;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
@@ -45,7 +25,6 @@ pub(super) fn bytes_contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// Deserialize an optional object while treating non-object JSON values as absent.
 pub(super) fn deserialize_optional_object_lossy<'de, D, T>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error>
@@ -113,7 +92,6 @@ where
     deserializer.deserialize_any(Visitor(PhantomData))
 }
 
-/// Deserialize an optional unsigned integer from a JSON number or numeric string.
 pub(super) fn deserialize_optional_u64_lossy<'de, D>(
     deserializer: D,
 ) -> Result<Option<u64>, D::Error>
@@ -128,7 +106,6 @@ where
     }))
 }
 
-/// Deserialize an optional finite float from a JSON number or numeric string.
 pub(super) fn deserialize_optional_f64_lossy<'de, D>(
     deserializer: D,
 ) -> Result<Option<f64>, D::Error>
@@ -145,7 +122,6 @@ where
         .filter(|value| value.is_finite()))
 }
 
-/// Deserialize a non-empty optional string while treating other JSON values as absent.
 pub(super) fn deserialize_optional_string_lossy<'de, D>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error>
@@ -162,11 +138,6 @@ where
     }))
 }
 
-/// Read the trailing window of a transcript/rollout JSONL as lossy UTF-8, for
-/// tail-scanning the most recent records newest-first. The suffix starts at a
-/// record boundary. A newest record larger than the normal budget expands the
-/// read far enough to return that record whole; a valid final record needs no
-/// newline, while a torn final fragment stays out of the result.
 pub(super) fn read_transcript_tail(path: &Path) -> Option<String> {
     read_transcript_tail_with_status(path).map(|tail| tail.text)
 }
@@ -174,14 +145,9 @@ pub(super) fn read_transcript_tail(path: &Path) -> Option<String> {
 pub(super) struct TranscriptTail {
     pub(crate) text: String,
     pub(crate) torn_suffix: bool,
-    /// Whether the read began at byte zero of the file as sized at read time.
     pub(crate) whole_file: bool,
 }
 
-/// Length of the consumable JSONL prefix plus whether the unconsumed suffix
-/// contains non-whitespace bytes. Newline-terminated records are complete by
-/// the writer contract; a final record without a newline is complete only when
-/// it parses as one JSON value.
 fn complete_jsonl_prefix(bytes: &[u8]) -> (usize, bool) {
     let complete = bytes
         .iter()
@@ -197,9 +163,6 @@ fn complete_jsonl_prefix(bytes: &[u8]) -> (usize, bool) {
     )
 }
 
-/// The bounded transcript tail plus whether an incomplete final record was
-/// excluded and whether the read began at byte zero. Usage scans use the
-/// whole-file fact to distinguish zero from unknown.
 pub(super) fn read_transcript_tail_with_status(path: &Path) -> Option<TranscriptTail> {
     read_transcript_tail_with_budget(path, 64 * 1024)
 }
@@ -276,14 +239,6 @@ pub(super) fn read_transcript_tail_with_budget(path: &Path, budget: u64) -> Opti
     })
 }
 
-/// The consumable JSONL suffix of `path` past byte `offset`, plus the offset
-/// just past what was consumed — the incremental read transcript and spending
-/// parsers share. Consumes every newline-terminated line, and the trailing
-/// fragment only when it is complete JSON: a writer appends whole lines, so a
-/// torn write is a strict prefix of a JSON document and never parses — it stays
-/// unconsumed for the next pass (the event log's torn-line discipline), while a
-/// final line still missing only its newline is counted without waiting.
-/// `None` on any IO error or when nothing consumable lies past `offset`.
 pub(super) fn read_transcript_lines(path: &Path, offset: u64) -> Option<(Vec<u8>, u64)> {
     try_read_transcript_lines(path, offset).ok().flatten()
 }
@@ -305,7 +260,6 @@ pub(super) fn try_read_transcript_lines(
     Ok(Some((buf, offset + consumed as u64)))
 }
 
-/// A complete JSONL suffix, or a cold read when the resume anchor no longer matches.
 pub(super) struct AnchoredTranscript {
     pub(super) content: Vec<u8>,
     pub(super) offset: u64,
@@ -448,21 +402,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.jsonl");
         let mut f = fs::File::create(&path).unwrap();
-        // One full line, then a torn write (a strict JSON prefix).
         f.write_all(b"{\"a\":1}\n{\"b\":").unwrap();
         let (buf, next) = read_transcript_lines(&path, 0).expect("the full line is consumable");
         assert_eq!(buf, b"{\"a\":1}\n");
         assert_eq!(next, 8, "the torn fragment stays unconsumed");
 
-        // The tear heals: the rest of the line lands. No newline yet, but the
-        // fragment is complete JSON, so it is counted without waiting.
         f.write_all(b"2}").unwrap();
         let (buf, next) =
             read_transcript_lines(&path, next).expect("the healed line is consumable");
         assert_eq!(buf, b"{\"b\":2}");
         assert_eq!(next, 15);
 
-        // Nothing new past the cursor.
         assert!(read_transcript_lines(&path, next).is_none());
     }
 

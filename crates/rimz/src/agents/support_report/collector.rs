@@ -1,9 +1,3 @@
-//! Kind-neutral replay collector for the versioned adapter sample corpus.
-//!
-//! Reachable code: `cli/` is binary-only, so report values the CLI builds must come from a
-//! library projection; and `cargo xtask invariants` rejects `crate::sidebar` here despite
-//! `#[cfg(test)]` (only `tests.rs`, `*_tests.rs`, and `tests/` paths are exempt).
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
@@ -363,11 +357,8 @@ impl AskTracker {
     }
 }
 
-/// Adapters whose `spending_sources` ignores `login_env` and reads ambient host directories.
-/// Replay refuses history walks for these adapters instead of reading the host machine's home.
 const AMBIENT_SPEND_SOURCE_ADAPTERS: &[&str] = &["copilot", "kimi"];
 
-/// Projected card values observed at one checkpoint.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct CheckpointProjected {
     pub(super) status: Option<AgentStatus>,
@@ -465,7 +456,6 @@ pub(super) struct CheckpointProjected {
     pub(super) turn_interrupted: Option<bool>,
 }
 
-/// History fields projected through the production spending and transcript library seams.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ProjectedHistory {
     effort: Option<CheckpointHistoryEffort>,
@@ -482,7 +472,6 @@ struct ProjectedHistory {
     subagent_turn_dedup: Option<CheckpointSubagentTurnDedup>,
 }
 
-/// A sample checkpoint whose asserted fields did not match the projected card.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(super) struct UnmetCheckpoint {
     pub(super) checkpoint: usize,
@@ -635,7 +624,6 @@ pub(super) struct CatalogWitnessTrace {
     pub(super) matched: Vec<bool>,
 }
 
-/// Result of replaying one versioned sample through the production decoders and projection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ReplayedSample {
     pub(super) scenario: String,
@@ -644,14 +632,10 @@ pub(super) struct ReplayedSample {
     pub(super) checkpoints: Vec<CheckpointProjected>,
 }
 
-/// Mirror of CLI hook ingress's native-ask gate: drop an `AwaitingUser` decode when the adapter
-/// does not declare `capabilities.native_ask_ui`.
 pub(super) fn admit_decoded_hook(native_ask_ui: bool, decoded: &HookOutput) -> bool {
     !(decoded.class() == AgentHookClass::AwaitingUser && !native_ask_ui)
 }
 
-/// Seed a fresh temporary SQLite price cache from LiteLLM-shaped JSON and verify it opens as a
-/// live table rather than falling back to the build-embedded snapshot.
 fn seed_replay_pricing_cache_from_json(
     cache_path: &Path,
     raw: &str,
@@ -673,8 +657,6 @@ fn seed_replay_pricing_cache_from_json(
     Ok(())
 }
 
-/// Seed a fresh temporary SQLite price cache from the pinned replay price book and verify it
-/// opens as a live table rather than falling back to the build-embedded snapshot.
 pub(super) fn seed_replay_pricing_cache(cache_path: &Path) -> Result<(), String> {
     let prices_path = replay_prices_path();
     let raw = fs::read_to_string(&prices_path).map_err(|err| {
@@ -885,14 +867,10 @@ pub(super) fn trace_sample(sample: &Sample) -> Result<ReplayTrace, String> {
     trace.ok_or_else(|| "replay trace was not collected".to_owned())
 }
 
-/// Replay one sample from a fresh provider home and temporary event log, evaluating every
-/// checkpoint against the projected card at sample time.
 pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
     replay_sample_with_prices_json(sample, None)
 }
 
-/// Replay one sample using an explicit LiteLLM JSON price book when `prices_json` is `Some`, or
-/// the checked-in pinned replay book otherwise.
 pub(super) fn replay_sample_with_prices_json(
     sample: &Sample,
     prices_json: Option<&str>,
@@ -2623,8 +2601,6 @@ fn append_lifecycle_observation(
     Ok(planned)
 }
 
-/// The runtime projection of `store/snapshot/assemble.rs::finalize_snapshot`, evaluated at sample
-/// time `now` instead of the wall clock.
 fn runtime_snapshot<'a>(
     workspace_id: &WorkspaceId,
     agents: impl IntoIterator<Item = &'a AgentState>,
@@ -3727,8 +3703,6 @@ pub(super) fn normalize_lifecycle_clocks(
     }
 }
 
-/// Move a decoder-stamped hook turn-error marker from the wall clock onto the replay clock while
-/// preserving `refill_at`'s offset from `at` and leaving payload-sourced timestamps untouched.
 pub(super) fn normalize_hook_turn_error(
     marker: &mut AgentTurnError,
     wall_before: Timestamp,
@@ -3749,8 +3723,6 @@ fn shift_turn_error_clock(marker: &mut AgentTurnError, step_time: Timestamp) {
     }
 }
 
-/// Neutralize wall-clock instants stamped by `observe_context` while leaving transcript-origin
-/// instants untouched.
 fn normalize_agent_context(context: &mut AgentContext, step_time: Timestamp) {
     let raw_observed_at = context.observed_at;
     context.observed_at = step_time;

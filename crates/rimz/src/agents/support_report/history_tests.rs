@@ -1,6 +1,3 @@
-//! Fixture replay tests for the 14 History catalog elements, host managed-pricing isolation,
-//! ambient-env refusal, and shifted-years determinism.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -99,8 +96,6 @@ fn shift_json_date_strings(
 #[test]
 fn history_witness_fixture_cases_observe_all_fourteen_elements() {
     let cases = [
-        // Context-fill history figures on Claude without any live statusline counters so effort
-        // tokens prove transcript-backed EffortTokens directly.
         HistoryFixtureCase {
             name: "claude_context_fill_history_figures",
             adapter: "claude",
@@ -206,8 +201,6 @@ fn history_witness_fixture_cases_observe_all_fourteen_elements() {
                 }
             ]),
         },
-        // Readable user+assistant messages and named tool counts across stats, models, and
-        // providers on Claude tool_progress.
         HistoryFixtureCase {
             name: "claude_tool_progress_messages_and_tools",
             adapter: "claude",
@@ -348,7 +341,6 @@ fn history_witness_fixture_cases_observe_all_fourteen_elements() {
                 }
             ]),
         },
-        // Outside-RimZ spend with no hooks, statusline, or agent card.
         HistoryFixtureCase {
             name: "claude_outside_rimz_spend",
             adapter: "claude",
@@ -399,8 +391,6 @@ fn history_witness_fixture_cases_observe_all_fourteen_elements() {
                 }
             ]),
         },
-        // Project-origin spend with one in-workspace transcript and one out-of-workspace
-        // transcript.
         HistoryFixtureCase {
             name: "claude_spend_project_origin",
             adapter: "claude",
@@ -483,7 +473,6 @@ fn history_witness_fixture_cases_observe_all_fourteen_elements() {
                 }
             ]),
         },
-        // Fast-mode pricing on claude-opus-4-6 (6.0x fast multiplier from repo overrides).
         HistoryFixtureCase {
             name: "claude_fast_mode_pricing",
             adapter: "claude",
@@ -547,7 +536,6 @@ fn history_witness_fixture_cases_observe_all_fourteen_elements() {
                 }
             ]),
         },
-        // Spend deduplication for a replayed parent entry across a forked transcript.
         HistoryFixtureCase {
             name: "claude_spend_dedup",
             adapter: "claude",
@@ -634,8 +622,6 @@ fn history_witness_fixture_cases_observe_all_fourteen_elements() {
                 }
             ]),
         },
-        // Subagent historical spend counts companion subagent transcript in both stats and effort
-        // fold.
         HistoryFixtureCase {
             name: "claude_subagent_historical_spend",
             adapter: "claude",
@@ -772,7 +758,6 @@ fn history_witness_negative_fixture_cases_leave_elements_untested() {
     }
 
     let cases = [
-        // Readable messages negative: tool-only transcript emits no readable user/assistant pair.
         NegativeCase {
             name: "claude_tool_only_no_readable_messages",
             adapter: "claude",
@@ -842,8 +827,6 @@ fn history_witness_negative_fixture_cases_leave_elements_untested() {
                 }
             ]),
         },
-        // Outside-RimZ negative: spend with a RimZ lifecycle hook must NOT observe
-        // stats_outside_rimz.
         NegativeCase {
             name: "claude_inside_rimz_not_outside_spend",
             adapter: "claude",
@@ -905,8 +888,6 @@ fn history_witness_negative_fixture_cases_leave_elements_untested() {
                 }
             ]),
         },
-        // Project-origin negative: single in-workspace transcript with no out-of-scope control
-        // leaves spend_project_origin untested.
         NegativeCase {
             name: "claude_single_workspace_no_out_of_scope_control",
             adapter: "claude",
@@ -963,7 +944,6 @@ fn history_witness_negative_fixture_cases_leave_elements_untested() {
                 }
             ]),
         },
-        // Cache/pricing/timing negative: unpriced model without cache reads or timing.
         NegativeCase {
             name: "claude_unpriced_no_cache_no_timing",
             adapter: "claude",
@@ -1043,8 +1023,6 @@ fn history_witness_negative_fixture_cases_leave_elements_untested() {
                 }
             ]),
         },
-        // Fast-mode negative: fast speed flag on claude-sonnet-4-6 (no fast multiplier: 1.0x ==
-        // standard).
         NegativeCase {
             name: "claude_fast_flag_without_multiplier",
             adapter: "claude",
@@ -1108,8 +1086,6 @@ fn history_witness_negative_fixture_cases_leave_elements_untested() {
                 }
             ]),
         },
-        // Spend-dedup negative: two transcripts with distinct message/request ids drop no
-        // duplicate.
         NegativeCase {
             name: "claude_distinct_entries_no_dedup",
             adapter: "claude",
@@ -1180,8 +1156,6 @@ fn history_witness_negative_fixture_cases_leave_elements_untested() {
                 }
             ]),
         },
-        // Subagent spend negative: parent transcript only with no subagent companion leaves
-        // subagent_historical_spend untested.
         NegativeCase {
             name: "claude_parent_only_no_subagent_spend",
             adapter: "claude",
@@ -1240,8 +1214,6 @@ fn history_witness_negative_fixture_cases_leave_elements_untested() {
                 }
             ]),
         },
-        // Stats tool-counts negative: tool_progress transcript with zero tool_use blocks leaves
-        // stats_tool_counts untested.
         NegativeCase {
             name: "claude_no_tool_calls_in_transcript",
             adapter: "claude",
@@ -1330,8 +1302,6 @@ fn replay_isolates_claude_host_managed_pricing() {
     let _managed_root =
         pricing::managed_pricing_isolation::with_root_override(managed_dir.path().to_path_buf());
 
-    // Confirm the staged managed-settings override actually halves un-isolated Claude pricing on
-    // both `parse_spend` and `local_context_refresh`.
     let probe_dir = TempDir::new().unwrap();
     let pricing_path = probe_dir.path().join("pricing.sqlite");
     seed_replay_pricing_cache(&pricing_path).unwrap();
@@ -1401,10 +1371,6 @@ fn replay_isolates_claude_host_managed_pricing() {
         "un-isolated local_context_refresh spend_fold must observe the 0.5x managed multiplier ($0.003), got {unisolated_live_cost}"
     );
 
-    // Inside `replay_sample`, both `history_effort.cost_usd_micros` (via
-    // `slot_effort_breakdown_with_env`) and `history_stats.usd_micros` (via `walk_local` worker
-    // threads) must ignore the host managed-settings overlay and resolve the full pinned rate
-    // ($0.006 = 6000 micros).
     let loaded = loaded_fixture(
         "claude",
         "2.1.300",
@@ -1719,8 +1685,6 @@ fn fast_mode_pricing_rejects_one_hour_cache_writes_on_unit_fast_multiplier() {
         ])
     };
 
-    // An understated 5-minute reprice (9750) must be rejected against the true 1-hour standard
-    // rate (12000) and never observe fast-mode pricing.
     let understated = loaded_fixture(
         "claude",
         "2.1.300",
@@ -1751,7 +1715,6 @@ fn fast_mode_pricing_rejects_one_hour_cache_writes_on_unit_fast_multiplier() {
         "1-hour cache writes on a 1.0x fast model must not observe fast-mode pricing"
     );
 
-    // The honest checkpoint matches replay cleanly and stays untested because fast == standard.
     let honest = loaded_fixture(
         "claude",
         "2.1.300",
@@ -1777,9 +1740,6 @@ fn fast_mode_pricing_rejects_one_hour_cache_writes_on_unit_fast_multiplier() {
 
 #[test]
 fn fast_mode_pricing_rejects_codex_billed_split_difference_without_explicit_cache_read_price() {
-    // Model row omits `cache_read_input_token_cost`, so Codex bills cached input at the input
-    // rate via `codex_billed_split`, where a list-rate reprice would discount cache reads to 0.1x
-    // input. With a 1.0x fast multiplier, billed cost equals standard Codex cost (35000).
     let prices_without_cache_read = r#"{"gpt-5":{"input_cost_per_token":0.00000125,"output_cost_per_token":0.00001,"max_input_tokens":272000}}"#;
     let steps_with_standard_estimate = |fast_as_standard_usd_micros: u64| {
         json!([
@@ -2266,9 +2226,6 @@ fn fleet_only_tool_counts_without_model_or_provider_rows_do_not_observe_stats_to
         "fleet-only tool counts without named model and provider breakdowns must not observe stats_tool_counts"
     );
 
-    // Even when the checkpoint asserts `history_models` and `history_providers`, an unnamed `""`
-    // model bucket has no named model row and must still leave `history.stats_tool_counts`
-    // untested.
     let mut with_unnamed_model = loaded_fixture(
         "claude",
         "2.1.300",
@@ -2464,8 +2421,6 @@ fn model_only_tokens_per_sec_without_positive_provider_rate_does_not_observe_tok
         "model-only tokens_per_sec without a positive provider breakdown rate must not observe model_tokens_per_sec"
     );
 
-    // Even when `history_providers` is asserted alongside `history_models`, a zero provider rate
-    // must still leave `history.model_tokens_per_sec` untested.
     let mut with_zero_provider_rate = sample;
     let crate::agents::samples::Step::Checkpoint(checkpoint) =
         with_zero_provider_rate.sample.steps.last_mut().unwrap()

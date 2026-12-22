@@ -399,8 +399,6 @@ fn last_request_anchor_uses_tools_and_clamps_context_resets() {
         );
         assert_eq!(agent.request_key(), expected.map(ts));
     }
-    // The provider's record wins while no request input (a prompt, a tool result, a ping's
-    // open) landed after it; a stale record yields the estimate. The key stays the estimate.
     (
         agent.turn_started_at,
         agent.last_tool_at,
@@ -412,10 +410,6 @@ fn last_request_anchor_uses_tools_and_clamps_context_resets() {
         (Some(200), None, None, 200, true, 200),
         (Some(150), None, None, 200, false, 200),
         (Some(3_610), Some(3_600), Some(3_640), 3_610, true, 3_640),
-        // With no current record a closed ping counts from its open, which precedes its
-        // request, while its key stays the close. A newer, unclosed open does not move the
-        // estimate, a row from before `ping_opened_at` keeps the close, and a real request
-        // later than the ping wins.
         (Some(210), Some(3_600), Some(3_640), 3_600, false, 3_640),
         (None, Some(3_600), Some(3_640), 3_600, false, 3_640),
         (None, Some(3_700), Some(3_640), 3_640, false, 3_640),
@@ -1656,34 +1650,22 @@ fn activity_line_collapses_description_whitespace() {
     );
 }
 
-/// The context tier climbs calm → yellow → amber → red, taking the worse
-/// of two axes — fill percentage and absolute tokens. Defaults: the Yellow
-/// tier starts warming at 50% / 128k, amber starts at 80% / 256k, and red
-/// starts at 90% / 384k.
 #[test]
 fn context_severity_takes_the_worse_of_percent_and_tokens() {
     let bands = crate::config::ContextMeterConfig::default();
     let tier = |percent, tokens| ContextSeverity::classify(percent, tokens, &bands);
-    // Low fill, low tokens: calm.
     assert_eq!(tier(20, Some(50_000)), ContextSeverity::Calm);
-    // Just under both green-start bounds stays calm; the bound itself enters.
     assert_eq!(tier(49, Some(127_999)), ContextSeverity::Calm);
     assert_eq!(tier(50, Some(10_000)), ContextSeverity::Yellow);
     assert_eq!(tier(10, Some(128_000)), ContextSeverity::Yellow);
-    // The percentage ramp alone climbs through all four tiers.
     assert_eq!(tier(80, Some(10_000)), ContextSeverity::Amber);
     assert_eq!(tier(90, Some(10_000)), ContextSeverity::Red);
-    // Calm by percentage, but the token volume escalates it.
     assert_eq!(tier(20, Some(256_000)), ContextSeverity::Amber);
     assert_eq!(tier(20, Some(384_000)), ContextSeverity::Red);
-    // The worse severity wins regardless of which axis it comes from.
     assert_eq!(tier(89, Some(383_999)), ContextSeverity::Amber);
-    // No token reading falls back to the percentage ramp alone.
     assert_eq!(tier(80, None), ContextSeverity::Amber);
     assert_eq!(tier(10, None), ContextSeverity::Calm);
-    // An out-of-range percent clamps to full and reads red.
     assert_eq!(tier(200, None), ContextSeverity::Red);
-    // The tiers order, so a future hook threshold reads naturally.
     assert!(ContextSeverity::Amber > ContextSeverity::Yellow);
 }
 
@@ -2803,7 +2785,6 @@ fn agent_state_auto_approve_wire_stays_readable_by_four_mode_binaries() {
     let legacy: LegacyAgentState = serde_json::from_value(value).unwrap();
     assert_eq!(legacy.mode, Some(LegacyPermissionMode::Auto));
 
-    // Direct spelling still decodes cleanly.
     let mut direct = serde_json::to_value(&row).unwrap();
     direct["mode"] = serde_json::json!("auto-approve");
     direct.as_object_mut().unwrap().remove("auto_approve");
@@ -2813,7 +2794,6 @@ fn agent_state_auto_approve_wire_stays_readable_by_four_mode_binaries() {
         Some(crate::agents::PermissionMode::AutoApprove)
     );
 
-    // Other modes omit the additive `auto_approve` key.
     row.mode = Some(crate::agents::PermissionMode::Auto);
     let auto_value = serde_json::to_value(&row).unwrap();
     assert_eq!(auto_value["mode"], serde_json::json!("auto"));
@@ -2868,7 +2848,6 @@ fn agent_state_diff_review_wire_stays_readable_by_three_kind_binaries() {
         Some(LegacyAskKind::Permission)
     );
 
-    // Direct spelling still decodes cleanly.
     let mut direct = serde_json::to_value(&row).unwrap();
     direct["open_ask"]["kind"] = serde_json::json!("diff_review");
     direct["open_ask"]
@@ -2881,7 +2860,6 @@ fn agent_state_diff_review_wire_stays_readable_by_three_kind_binaries() {
         Some(AskKind::DiffReview)
     );
 
-    // Other ask kinds omit the additive `diff_review` key.
     for (kind, wire) in [
         (AskKind::Permission, "permission"),
         (AskKind::PlanApproval, "plan_approval"),
@@ -3427,12 +3405,9 @@ fn an_admitted_interruption_marker_releases_a_waiting_ask() {
         let has_key = agent.open_ask.as_ref().unwrap().native_key.is_some();
         assert!(agent.is_awaiting_input(), "keyed: {has_key}");
 
-        // Escape fires no hook, so the interruption marker on the next
-        // statusline push is the only evidence the prompt is gone.
         agent.context = Some(context_settle(Some(1_010), TurnSettleOutcome::Interrupted));
         assert!(!agent.is_awaiting_input(), "keyed: {has_key}");
 
-        // A marker older than the heartbeat belongs to a past turn.
         agent.context = Some(context_settle(Some(990), TurnSettleOutcome::Interrupted));
         assert!(agent.is_awaiting_input(), "keyed: {has_key}");
     }
@@ -3488,9 +3463,6 @@ fn displayed_turn_error_self_clears_when_marker_is_stale() {
     assert_eq!(failed.displayed_turn_error(now), None);
 }
 
-/// The bands come from `[theme.display.context_meter]`, so a custom set moves every
-/// edge; a misordered set degrades to the highest matching tier (the red
-/// band is checked first), never to a calmer one.
 #[test]
 fn context_severity_honours_custom_and_misordered_bands() {
     use crate::config::{ContextBand, ContextMeterConfig};
@@ -3530,8 +3502,6 @@ fn context_severity_honours_custom_and_misordered_bands() {
         ContextSeverity::Red
     );
 
-    // Red configured *below* yellow: a mid fill reaches the red band even
-    // though the calmer tiers do not — worst-first keeps the warning loud.
     let misordered = ContextMeterConfig {
         green: ContextBand {
             percent: 95,
@@ -3559,8 +3529,6 @@ fn context_severity_honours_custom_and_misordered_bands() {
 
 #[test]
 fn attention_predicates_split_actionable_from_parked() {
-    // The two intentional flavors: ranking spans the parked Paused,
-    // the triage/heat subset does not. Calm states are in neither.
     for status in [AgentStatus::Waiting, AgentStatus::Failed] {
         assert!(status.is_attention());
         assert!(status.is_actionable());
@@ -3593,7 +3561,6 @@ fn agent_status_round_trips_including_paused() {
         let back: AgentStatus = serde_json::from_str(&wire).unwrap();
         assert_eq!(status, back);
     }
-    // The derived state has a stable snake_case wire form like the rest.
     assert_eq!(
         serde_json::to_string(&AgentStatus::Paused).unwrap(),
         "\"paused\""
@@ -3644,7 +3611,6 @@ fn session_row_moves_a_provisional_key_only_to_its_one_unended_adopter() {
     other_kind.kind = AgentKind::new_unchecked("codex");
     assert_eq!(session_row_id(&[other_kind], &reservation), None);
 
-    // A swap's reservation moves to its launch's session at the swap's epoch only.
     let mut swap = AgentState::stub("claude", "launch_swap", AgentStatus::Running);
     swap.launch_id = Some("launch_closed".into());
     swap.epoch = 1;
@@ -3857,14 +3823,12 @@ fn provider_rest_observation_decides_interrupt_parked_end_shell_clear_and_noop()
     let foreground = rest_output(Some(ProviderRest::Foreground));
     let non_rest = rest_output(None);
 
-    // Non-rest hook output always returns None, even on a running row.
     assert_eq!(
         with_paths(test_agent(AgentStatus::Running, 1_000))
             .provider_rest_observation(&non_rest, reported_at),
         None
     );
 
-    // Open running turn with shell -> TurnInterrupted carrying empty shell snapshot and paths.
     let interrupted = with_shell(with_paths(test_agent(AgentStatus::Running, 1_000)))
         .provider_rest_observation(&foreground, reported_at)
         .expect("open turn interrupted even on foreground rest");
@@ -3886,8 +3850,6 @@ fn provider_rest_observation_decides_interrupt_parked_end_shell_clear_and_noop()
         Some(BackgroundShellReport::Snapshot { shells: Vec::new() })
     );
 
-    // Parked turn: Complete ends cleanly; Foreground with shell clears shell via AskResolved;
-    // Foreground without shell records nothing.
     let mut parked_with_shell = with_shell(with_paths(test_agent(AgentStatus::Running, 1_000)));
     parked_with_shell.phase = TurnPhase::Parked;
     let ended = parked_with_shell
@@ -3925,7 +3887,6 @@ fn provider_rest_observation_decides_interrupt_parked_end_shell_clear_and_noop()
         None
     );
 
-    // Resting row without shells records nothing; strict timestamp equality records nothing.
     assert_eq!(
         with_paths(test_agent(AgentStatus::Success, 1_000))
             .provider_rest_observation(&complete, reported_at),
@@ -3938,8 +3899,6 @@ fn provider_rest_observation_decides_interrupt_parked_end_shell_clear_and_noop()
     );
 }
 
-/// An interrupt settled after the queue withdraws an owed continue, except one owed past the
-/// stop, which marks the turn as RimZ's to end until the card ends.
 #[test]
 fn an_owed_continue_is_withdrawn_only_by_an_interrupt_settled_after_its_queue() {
     let queued_at = Timestamp::from_second(1_000).unwrap();
@@ -4250,10 +4209,6 @@ fn wait_released_at_restarts_the_child_stall_clock() {
         );
     }
 
-    // `wait_released_at` is stamped by `store::agent_context::update_record` when a waiting
-    // settle leaves the sidecar; see
-    // `waiting_settle_release_stamps_observation_time_across_write_shapes`
-    // in `crates/rimz/src/store/agent_context/tests/merge.rs`.
     child.context = Some(AgentContext {
         wait_released_at: Some(ts(2_900)),
         ..AgentContext::new("droid", ts(2_900))
@@ -4278,9 +4233,6 @@ fn newer_activity_or_open_turn_request_outranks_wait_release_clock() {
     let window = 1_800;
     let demotion = ParkDemotion::default();
 
-    // `wait_released_at` shape produced by
-    // `waiting_settle_release_stamps_observation_time_across_write_shapes`
-    // in `crates/rimz/src/store/agent_context/tests/merge.rs`.
     let mut child = test_agent(AgentStatus::Running, 3_000);
     child.parent_agent_id = Some("parent".into());
     child.launch_depth = Some(1);
@@ -4361,9 +4313,6 @@ fn project_display_stall_rung_takes_the_wait_release_clock() {
         ..AgentContext::new("codex", ts(2_900))
     });
 
-    // `wait_released_at` shape produced by
-    // `waiting_settle_release_stamps_observation_time_across_write_shapes`
-    // in `crates/rimz/src/store/agent_context/tests/merge.rs`.
     let mut released_root = test_agent(AgentStatus::Running, 1_000);
     released_root.context = Some(AgentContext {
         wait_released_at: Some(ts(2_900)),
@@ -4433,7 +4382,6 @@ fn wait_observed_at_resting_marker_precedence_and_admission() {
             }
         };
 
-    // Stands alone on Running when wait_observed_at > last_activity.
     let alone = make_ctx(Some(1_500), None, None);
     assert_eq!(
         settled_outcome(AgentStatus::Running, Some(&alone), ts(1_000)),
@@ -4444,8 +4392,6 @@ fn wait_observed_at_resting_marker_precedence_and_admission() {
     assert!(running.is_awaiting_input());
     assert_eq!(running.effective_status(ts(2_000)), AgentStatus::Waiting);
 
-    // Stands regardless of wait_released_at (earlier, equal, or later):
-    // releases clear wait_observed_at at the write instead of vetoing reads.
     for released in [1_499, 1_500, 1_501] {
         let ctx = make_ctx(Some(1_500), Some(released), None);
         assert_eq!(
@@ -4458,7 +4404,6 @@ fn wait_observed_at_resting_marker_precedence_and_admission() {
         assert_eq!(running.effective_status(ts(2_000)), AgentStatus::Waiting);
     }
 
-    // Beats an earlier settle; loses to a settle at the same or a later instant.
     let earlier_settle = make_ctx(
         Some(1_500),
         None,
@@ -4484,7 +4429,6 @@ fn wait_observed_at_resting_marker_precedence_and_admission() {
         assert_eq!(running.effective_status(ts(2_000)), AgentStatus::Success);
     }
 
-    // Gone once last_activity reaches or passes wait_observed_at.
     for activity in [1_500, 1_501] {
         assert_eq!(
             settled_outcome(AgentStatus::Running, Some(&alone), ts(activity)),
@@ -4496,7 +4440,6 @@ fn wait_observed_at_resting_marker_precedence_and_admission() {
         assert!(!active.is_awaiting_input());
     }
 
-    // Not admitted on any raw status other than Running.
     for status in [
         AgentStatus::Idle,
         AgentStatus::Success,

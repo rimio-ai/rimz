@@ -1,34 +1,17 @@
-//! Embedded built-in adapter support levels and area progress.
-//!
-//! Reporting only: only `rimz coverage` reads [`support_levels`]. No production
-//! runtime decision may read the embedded support report; runtime code must read
-//! typed capability facts on [`super::AgentDefinition`] directly.
-//! `cargo xtask invariants` enforces this boundary across production Rust under
-//! `crates/rimz/src`.
-
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-// The crate does not build without this file, so `cargo xtask support-report` cannot recreate a
-// deleted one: restore it from git first, then regenerate.
 const SUPPORT_REPORT_JSON: &str = include_str!("support_report/report.json");
 
-/// Overall support level earned by one built-in adapter at its tested version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SupportLevel {
-    /// One or more Usable-tier elements are not yet supplied.
     NotYetUsable,
-    /// Every Usable-tier element is supplied, with at least one applicable
-    /// element still untested.
     Usable,
-    /// Every Usable-tier element is supplied and zero applicable elements
-    /// remain untested.
     Full,
 }
 
-/// Outcome of a Usable-tier element that is not supplied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MissingOutcome {
@@ -36,7 +19,6 @@ pub enum MissingOutcome {
     Unsupported,
 }
 
-/// One missing Usable-tier element and why it is not supplied.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MissingElement {
@@ -44,7 +26,6 @@ pub struct MissingElement {
     pub outcome: MissingOutcome,
 }
 
-/// Supplied over applicable element count within one catalog area.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AreaProgress {
@@ -52,7 +33,6 @@ pub struct AreaProgress {
     pub applicable: usize,
 }
 
-/// Per-area supplied/applicable progress counts in canonical catalog order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgressByArea {
@@ -83,8 +63,6 @@ impl ProgressByArea {
     }
 }
 
-/// Embedded support level, missing Usable elements, and area progress for one
-/// built-in adapter.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdapterSupport {
     pub kind: String,
@@ -99,14 +77,10 @@ struct EmbeddedSupportReport {
     adapters: Vec<AdapterSupport>,
 }
 
-/// Return the embedded support summary for every built-in adapter in report order.
-///
-/// Reporting only: only `rimz coverage` calls this function.
 pub fn support_levels() -> &'static [AdapterSupport] {
     static LEVELS: OnceLock<Vec<AdapterSupport>> = OnceLock::new();
     LEVELS.get_or_init(|| {
-        // The checked-in report JSON is verified by `agents::support_report` and
-        // `agents::support_levels` tests against these exact deserialization types.
+        // This module's test parses the checked-in report.json into these types.
         serde_json::from_str::<EmbeddedSupportReport>(SUPPORT_REPORT_JSON)
             .unwrap_or_else(|err| panic!("parse embedded support_report/report.json: {err}"))
             .adapters

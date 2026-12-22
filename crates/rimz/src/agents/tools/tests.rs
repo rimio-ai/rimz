@@ -116,7 +116,6 @@ fn code_mode_appends_each_declared_tool_once_and_off_renders_as_today() {
         launch_in(kind, entries, on.then_some(true))
     };
     let read_bash: &[&str] = &["Read", "Bash"];
-    // Kind, profile tools, argv with code mode on, argv with it off.
     type Case = (
         &'static str,
         Option<&'static [&'static str]>,
@@ -166,19 +165,16 @@ fn code_mode_appends_each_declared_tool_once_and_off_renders_as_today() {
     for (kind, entries, on, off) in cases {
         assert_eq!(launch(kind, entries, true), on, "{kind} {entries:?} on");
         assert_eq!(launch(kind, entries, false), off, "{kind} {entries:?} off");
-        // Claude's off rides the env and Pi's the final argv, so the tools render as auto.
         assert_eq!(
             launch_in(kind, entries, Some(false)),
             off,
             "{kind} {entries:?}"
         );
     }
-    // Codex takes the switch as config argv after any tools list.
     for entries in [Some(read_bash), None] {
         let mut on = launch("codex", entries, false);
         on.extend(["-c".to_owned(), "features.code_mode_only=true".to_owned()]);
         assert_eq!(launch("codex", entries, true), on, "codex {entries:?}");
-        // Off renders both settings at the same position, over saved config values.
         let mut off = launch("codex", entries, false);
         off.extend(
             [
@@ -219,7 +215,6 @@ fn claude_tools_and_generated_planner_parity() {
         "LSP",
         "Skill",
     ]);
-    // Literal args the planner agent launches with.
     let expected =
         shlex::split("--tools 'Bash,Read,Grep,Glob,Edit,Write,AskUserQuestion,LSP,Skill'").unwrap();
     assert_eq!(
@@ -249,7 +244,6 @@ fn claude_tools_and_generated_planner_parity() {
             .to_string()
             .contains("known types: Explore, Plan, general-purpose, statusline-setup, fork")
     );
-    // Claude's `default` preset refuses in any case; on Codex `default` is a tool name.
     for preset in ["default", "Default"] {
         let error =
             render_launch_tool_args("claude", Some(&tools(&["Read", preset])), None).unwrap_err();
@@ -286,7 +280,6 @@ fn codex_tool_switches() {
 
 #[test]
 fn generated_implementer_parity() {
-    // Literal args the implementer agent launches with.
     let expected = shlex::split(r#"--strict-config -c 'web_search="disabled"' -c 'agents.enabled=false' -c 'features.goals=false' -c 'features.multi_agent_v2=false' -c 'features.shell_snapshot=true' -c 'features.shell_tool=true' -c 'features.skill_mcp_dependency_install=false' -c 'features.tool_call_mcp_elicitation=false' -c 'features.browser_use=false' -c 'features.browser_use_external=false' -c 'features.computer_use=false' -c 'features.in_app_browser=false' -c 'features.image_generation=false' -c 'features.tool_suggest=false' -c 'features.memories=false' -c 'features.default_mode_request_user_input=false' -c 'tools.experimental_request_user_input.enabled=false' -c 'skills.include_instructions=false'"#).unwrap();
     assert_eq!(
         render_launch_tool_args(
@@ -573,7 +566,6 @@ fn definition_effort_defaults_require_a_matcher() {
     assert_eq!([unsupported, supported], [None, Some("xhigh")]);
 }
 
-/// Every kind whose tools list renders the native question tool is one whose questions RimZ sees.
 #[test]
 fn unlisted_pin_keeps_name_effort_only_with_kind_wide_effort() {
     assert_eq!(default_effort("claude", None), Some("xhigh"));
@@ -607,9 +599,6 @@ fn every_kind_that_renders_the_native_question_tool_has_question_coverage() {
     }
 }
 
-/// A tools list names a capability's native tool where the kind renders it: `Agent` maps to
-/// `rimz-subagents` on kinds that render it (not Pi, which has no `Agent`, nor kinds that apply
-/// no tools list), and `rimz-ask` has no paired native tool.
 #[test]
 fn native_claim_reports_only_a_listed_subagent_tool() {
     use crate::mcp::catalog::Capability;
