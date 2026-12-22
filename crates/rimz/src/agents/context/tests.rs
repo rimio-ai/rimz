@@ -821,6 +821,21 @@ fn fixed_period_projection_steps_from_the_old_reset() {
 }
 
 #[test]
+fn a_window_without_a_length_never_rolls_forward() {
+    let now = Timestamp::from_second(2_000_000_000).unwrap();
+    for (duration_mins, fixed_period) in [(None, false), (Some(0), false), (Some(0), true)] {
+        let window = RateLimitWindow {
+            used_percentage: Some(40),
+            duration_mins,
+            resets_at: Some(now - SignedDuration::from_secs(60)),
+            fixed_period,
+            ..Default::default()
+        };
+        assert_eq!(window.clone().projected_at(now), window);
+    }
+}
+
+#[test]
 fn window_remaining_reads_full_before_the_clock_starts() {
     let now = Timestamp::from_second(2_000_000_000).unwrap();
     let reading = |used, resets_in: Option<i64>| RateLimitWindow {

@@ -1352,7 +1352,9 @@ impl RateLimitWindow {
 
     pub(crate) fn projected_at(self, now: Timestamp) -> Self {
         match (self.resets_at, self.duration_mins) {
-            (Some(resets_at), Some(mins)) if self.scope.is_none() && resets_at <= now => {
+            (Some(resets_at), Some(mins))
+                if mins > 0 && self.scope.is_none() && resets_at <= now =>
+            {
                 let resets_at = self.rolled_reset(resets_at, mins, now);
                 Self {
                     scope: self.scope,
@@ -1372,15 +1374,13 @@ impl RateLimitWindow {
 
     fn rolled_reset(&self, resets_at: Timestamp, mins: u32, now: Timestamp) -> Option<Timestamp> {
         let period = SignedDuration::from_secs(i64::from(mins) * 60);
-        let periods_passed = now
-            .duration_since(resets_at)
-            .as_secs()
-            .checked_div(period.as_secs());
-        let start = match periods_passed {
-            Some(periods) if self.fixed_period => resets_at
+        let start = if self.fixed_period {
+            let periods = now.duration_since(resets_at).as_secs() / period.as_secs();
+            resets_at
                 .checked_add(SignedDuration::from_secs(periods * period.as_secs()))
-                .ok()?,
-            _ => now,
+                .ok()?
+        } else {
+            now
         };
         start.checked_add(period).ok()
     }
