@@ -1308,6 +1308,26 @@ fn console_usage_cap_matches_only_the_provider_pattern() {
 }
 
 #[test]
+fn an_http_status_counts_only_right_after_its_marker() {
+    let cases = [
+        ("status 503", TurnErrorClass::PausedOverloaded),
+        ("error code: 429", TurnErrorClass::PausedRateLimit),
+        ("panic at src/foo.rs:503", TurnErrorClass::Failed),
+        ("https://gateway.example.com/500", TurnErrorClass::Failed),
+        ("status after 429 tokens", TurnErrorClass::Failed),
+        ("status 5030", TurnErrorClass::Failed),
+        ("substatus 503", TurnErrorClass::Failed),
+    ];
+    for (label, class) in cases {
+        assert_eq!(
+            TurnErrorClass::classify_label(Some(label)),
+            class,
+            "{label}"
+        );
+    }
+}
+
+#[test]
 fn turn_error_label_cap_trims_drops_blank_and_keeps_200_chars() {
     assert_eq!(cap_turn_error_label(""), None);
     assert_eq!(cap_turn_error_label(" \n\t "), None);
