@@ -231,13 +231,12 @@ pub(crate) fn native_claim(
 }
 
 pub fn skills_lack_skill_tool(kind: &str, tools: Option<&ToolSet>) -> bool {
-    tools.is_some_and(|tools| !tools.has("Skill"))
-        && matches!(
-            definitions(kind).tools,
-            DefinitionTools::Required(_)
-                | DefinitionTools::Optional(_)
-                | DefinitionTools::RequiredFile(_)
-        )
+    tools.is_some_and(|tools| {
+        !tools.has("Skill")
+            && !matches!(definitions(kind).tools, DefinitionTools::Ignored)
+            && !render_launch_tool_args(kind, Some(tools), None)
+                .is_ok_and(|(_, notices)| notices.contains(&ToolNotice::NotApplied))
+    })
 }
 
 pub(crate) fn tools_ride_prompt(kind: &str) -> bool {

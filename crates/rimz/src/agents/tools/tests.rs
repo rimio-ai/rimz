@@ -8,24 +8,42 @@ fn tools(entries: &[&str]) -> ToolSet {
 fn skills_require_a_supplied_applied_tools_list_without_skill() {
     let without_skill = tools(&["Read", "Bash"]);
     let with_skill = tools(&["Skill", "Read"]);
-    let actual: Vec<_> = ["claude", "codex", "pi", "opencode", "omp"]
-        .into_iter()
-        .map(|kind| {
-            (
-                kind,
-                [None, Some(&without_skill), Some(&with_skill)]
-                    .map(|tools| skills_lack_skill_tool(kind, tools)),
-            )
-        })
-        .collect();
+    let empty = tools(&[]);
+    let unknown = tools(&["Nope"]);
+    let actual: Vec<_> = [
+        "claude",
+        "codex",
+        "pi",
+        "antigravity",
+        "grok",
+        "opencode",
+        "omp",
+    ]
+    .into_iter()
+    .map(|kind| {
+        (
+            kind,
+            [
+                None,
+                Some(&without_skill),
+                Some(&with_skill),
+                Some(&empty),
+                Some(&unknown),
+            ]
+            .map(|tools| skills_lack_skill_tool(kind, tools)),
+        )
+    })
+    .collect();
     assert_eq!(
         actual,
         [
-            ("claude", [false, true, false]),
-            ("codex", [false, true, false]),
-            ("pi", [false, true, false]),
-            ("opencode", [false, false, false]),
-            ("omp", [false, false, false]),
+            ("claude", [false, true, false, true, true]),
+            ("codex", [false, true, false, true, true]),
+            ("pi", [false, true, false, true, true]),
+            ("antigravity", [false, true, false, true, true]),
+            ("grok", [false, true, false, false, false]),
+            ("opencode", [false, false, false, false, false]),
+            ("omp", [false, false, false, false, false]),
         ]
     );
 }

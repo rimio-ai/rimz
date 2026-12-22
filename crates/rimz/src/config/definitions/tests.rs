@@ -4611,6 +4611,26 @@ fn skills_are_structural_without_a_library_and_deduplicated() {
     definition(
         root.path(),
         "agents/probe.md",
+        "harness: grok\ntools: [Read]\nskills: [one]",
+        "",
+    );
+    error(root.path(), "lists no Skill tool");
+    for unapplied in ["[]", "[Nope]"] {
+        definition(
+            root.path(),
+            "agents/probe.md",
+            &format!("harness: grok\ntools: {unapplied}\nskills: [one]"),
+            "",
+        );
+        assert_eq!(
+            clean(root.path()).agent_profiles.0["probe"].skills,
+            Some(vec!["one".parse().unwrap()]),
+            "{unapplied}"
+        );
+    }
+    definition(
+        root.path(),
+        "agents/probe.md",
         "harness: pi\nskills: null",
         "",
     );

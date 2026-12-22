@@ -549,6 +549,9 @@ fn tools_determine_skill_callability_after_layering_and_rebase() {
         ("pi", None, None, false),
         ("claude", Some(vec!["Bash"]), Some("opencode"), false),
         ("omp", Some(vec!["Read"]), None, false),
+        ("grok", Some(vec!["Read"]), None, true),
+        ("grok", Some(vec![]), None, false),
+        ("grok", Some(vec!["Nope"]), None, false),
     ] {
         let tools_line = tools.map_or(String::new(), |t| format!("tools: [{}]\n", t.join(", ")));
         let base_file = format!("---\ndescription: {kind} base\n---\n{kind} house.\n");
