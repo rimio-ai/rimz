@@ -750,6 +750,15 @@ fn measure_store_scan_size(
         .prefix("ss")
         .tempdir_in("/tmp")
         .unwrap();
+    let stray_git = work
+        .path()
+        .ancestors()
+        .map(|dir| dir.join(".git"))
+        .find(|git| git.exists());
+    assert_eq!(
+        stray_git, None,
+        "a `.git` above the project makes the PR refresh rewrite a lane file: remove it"
+    );
     let tick_base = jiff::Timestamp::from_second(10_000).unwrap();
     let room = seed_store_scan_room(
         home,
