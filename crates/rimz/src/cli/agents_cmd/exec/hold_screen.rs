@@ -60,7 +60,7 @@ impl HoldTheme {
             muted: palette.muted,
             faint: palette.faint,
             alarm: palette.alarm,
-            hibernating_glyph: glyphs(GlyphRole::CardUnloaded),
+            hibernating_glyph: glyphs(GlyphRole::CardHibernating),
             seam_glyph: glyphs(GlyphRole::Seam),
         }
     }

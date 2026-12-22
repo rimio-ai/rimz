@@ -4417,6 +4417,58 @@ fn hibernate_after_defaults_to_6h_and_retires_deep_and_unload_after() {
 }
 
 #[test]
+fn retired_card_unloaded_theme_glyphs_warn_with_hibernating_fix() {
+    let dir = tempdir().unwrap();
+    let path = write_named(
+        &dir,
+        THEME_FILE,
+        "[theme.glyphs.unicode.card]\nunloaded = 'U'\nhibernating = 'H'\n\
+         [theme.glyphs.nerd_font.card]\nunloaded = 'u'\nhibernating = 'h'\n",
+    );
+    let loaded = load_no_fragments(&path).unwrap();
+    for (set, expected_fix) in [
+        (
+            "unicode",
+            "use `theme.glyphs.unicode.card.hibernating` instead",
+        ),
+        (
+            "nerd_font",
+            "use `theme.glyphs.nerd_font.card.hibernating` instead",
+        ),
+    ] {
+        let key = format!("theme.glyphs.{set}.card.unloaded");
+        let warning = loaded
+            .notices
+            .unknown_keys
+            .iter()
+            .find(|w| w.key == key)
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing retired warning for {key}: {:?}",
+                    loaded.notices.unknown_keys
+                )
+            });
+        let rendered = warning.to_string();
+        assert!(rendered.contains("is retired"), "{rendered}");
+        assert!(rendered.contains(expected_fix), "{rendered}");
+    }
+    assert_eq!(
+        loaded
+            .theme
+            .glyphs
+            .glyph("unicode", GlyphRole::CardHibernating),
+        Some("H")
+    );
+    assert_eq!(
+        loaded
+            .theme
+            .glyphs
+            .glyph("nerd_font", GlyphRole::CardHibernating),
+        Some("h")
+    );
+}
+
+#[test]
 fn duration_over_ceiling_refusals_keep_display_text() {
     let startup_err = AgentsConfig {
         startup_relaunch_wait: "25h".to_owned(),

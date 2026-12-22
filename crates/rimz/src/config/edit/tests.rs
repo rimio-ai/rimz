@@ -8064,6 +8064,8 @@ fn nested_paths_under_leaf_and_unknown_struct_fields_are_unknown_keys() {
         "agents.hibernate.after.extra",
         "agents.hibernate.deep_after",
         "agents.hibernate.unload_after",
+        "theme.glyphs.unicode.card.unloaded",
+        "theme.glyphs.nerd_font.card.unloaded",
     ] {
         assert!(
             matches!(

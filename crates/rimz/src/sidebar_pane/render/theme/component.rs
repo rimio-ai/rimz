@@ -251,8 +251,7 @@ pub(crate) enum Component {
     MessageQueued,
     /// Active per-pane typing hold on an agent card.
     Typing,
-    /// Unloaded-hibernation badge on an agent card.
-    CardUnloaded,
+    CardHibernating,
     /// A card whose close began: every line of it takes this tone until it leaves.
     CardClosing,
     /// The stall glyph and word while any resource is active.
@@ -387,7 +386,7 @@ impl Component {
         Component::RequestRetry,
         Component::MessageQueued,
         Component::Typing,
-        Component::CardUnloaded,
+        Component::CardHibernating,
         Component::CardClosing,
         Component::StallLeadActive,
         Component::StallLeadFading,
@@ -457,7 +456,7 @@ impl Component {
             Compaction | PipelineRevisited | WorkflowParked | BookingFix | PermissionTool
             | PlanBody | PermissionModeAuto => palette.warn,
             WorktreePrBadge | StoreLabel | TokenTotal | ProcCpu | WindowLarge | MessageQueued
-            | CardUnloaded | PermissionModePlan => palette.cool,
+            | CardHibernating | PermissionModePlan => palette.cool,
             TeamLabel
             | SubagentHeader
             | WaitHeader

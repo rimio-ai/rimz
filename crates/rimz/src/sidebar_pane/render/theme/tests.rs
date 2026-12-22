@@ -466,7 +466,7 @@ fn components_resolve_concretely_and_collapse_under_no_color() {
         assert_eq!(
             [
                 Component::MessageQueued,
-                Component::CardUnloaded,
+                Component::CardHibernating,
                 Component::Typing,
             ]
             .map(|component| theme.component(component)),

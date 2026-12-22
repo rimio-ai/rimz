@@ -1021,7 +1021,7 @@ fn card_status_segments(
     if card.hibernating {
         segs.push((" · ".to_owned(), theme.muted()));
         segs.push((
-            format!("hibernating {}", theme.glyph(GlyphRole::CardUnloaded)),
+            format!("hibernating {}", theme.glyph(GlyphRole::CardHibernating)),
             theme.muted(),
         ));
     }
@@ -2707,7 +2707,7 @@ fn card_strip_text(
     if card.hibernating {
         return format!(
             "{head} · hibernating {} · ⏎ wakes it in about a second",
-            theme.glyph(GlyphRole::CardUnloaded)
+            theme.glyph(GlyphRole::CardHibernating)
         );
     }
     let mut parts = vec![head];
