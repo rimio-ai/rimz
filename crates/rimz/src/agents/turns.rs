@@ -177,6 +177,11 @@ pub fn turn_openers(
             .find_map(|index| opener_run(&entries, &taken, index, latest, &words));
         if let Some(run) = run {
             taken[run.clone()].fill(true);
+            if let Some(ingress) = &entries[run.start].ingress {
+                for (taken, entry) in taken.iter_mut().zip(&entries) {
+                    *taken |= entry.ingress.as_ref() == Some(ingress);
+                }
+            }
             openers[turn] = Some(entries[run.start].clone());
         }
     }
@@ -239,7 +244,8 @@ mod tests {
         let (kind, agent_id) = agent();
         let base: Timestamp = "2026-06-01T00:00:00Z".parse().unwrap();
         let at = |seconds: i64| base + SignedDuration::from_secs(seconds);
-        let [human_led, other_submission, third_submission] = [(); 3].map(|()| EventId::new());
+        let [human_led, other_submission, third_submission, headered_tail] =
+            [(); 4].map(|()| EventId::new());
         let line = |text: &str, seconds: i64, from: Option<&str>, ingress: Option<&EventId>| {
             let mut entry = TranscriptEntry::new(
                 at(seconds),
@@ -275,6 +281,9 @@ mod tests {
             line("one", 2401, rimz, Some(&other_submission)),
             line("two", 2401, Some("@coder"), Some(&third_submission)),
             line("retry me", 2600, Some("@coder"), None),
+            line("kick off", 3201, rimz, Some(&headered_tail)),
+            line("resume", 3201, Some("@planner"), Some(&headered_tail)),
+            line("resume", 3210, None, None),
             header_entry,
             other_agent,
             other_kind,
@@ -303,6 +312,8 @@ mod tests {
             (at(2800), "read the plan"),
             (at(2810), "read the plan"),
             (at(3000), "plan the rollout"),
+            (at(3200), "kick off"),
+            (at(3208), "resume"),
         ];
 
         let openers = turn_openers(&paths, &kind, &agent_id, &turns).unwrap();
@@ -326,6 +337,8 @@ mod tests {
                 Some((at(2800), EntryOrigin::Agent)),
                 None,
                 None,
+                Some((at(3201), EntryOrigin::Harness)),
+                Some((at(3210), EntryOrigin::Human)),
             ]
         );
     }
