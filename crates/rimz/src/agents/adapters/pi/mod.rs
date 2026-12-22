@@ -54,7 +54,9 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use super::AskKind;
-use super::context::{AgentContext, AgentCost, AgentRateLimits, AgentTokenUsage};
+use super::context::{
+    AgentContext, AgentCost, AgentRateLimits, AgentTokenUsage, AgentTurnError, cap_turn_error_label,
+};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
     DecoderObservations, HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
@@ -1105,6 +1107,13 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
                 .flatten()
                 .as_deref()
                 .and_then(non_empty_trimmed),
+        );
+        decoded.set_turn_error(
+            (event_name == "agent_settled" && parsed.stop_reason.as_deref() != Some("aborted"))
+                .then_some(parsed.error_message.as_deref())
+                .flatten()
+                .and_then(cap_turn_error_label)
+                .map(|label| AgentTurnError::classified(Timestamp::now(), Some(label), None)),
         );
         decoded.attach_lifecycle(observation);
         Ok(decoded)
