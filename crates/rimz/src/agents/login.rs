@@ -223,12 +223,10 @@ impl ProviderLogin {
             return BTreeMap::new();
         };
         let adapter = crate::agents::find_definition(self.kind.as_str());
-        let env_key = adapter
-            .filter(|_| home.shared)
-            .and_then(|adapter| adapter.shared_login_home_env_key())
-            .unwrap_or(home.env_key);
-        let mut overrides =
-            BTreeMap::from([(env_key.to_owned(), home.path.to_string_lossy().into_owned())]);
+        let mut overrides = BTreeMap::from([(
+            home.env_key.to_owned(),
+            home.path.to_string_lossy().into_owned(),
+        )]);
         let databases = adapter
             .filter(|_| home.shared)
             .and_then(|adapter| adapter.shared_database_home_env_key())
@@ -472,6 +470,9 @@ impl LoginCatalog {
                     && let Some(home) = &mut login.home
                 {
                     home.shared = true;
+                    if let Some(env_key) = shared_login_home_env_key(&kind) {
+                        home.env_key = env_key;
+                    }
                 }
                 logins.insert(login.key(), login);
             }
