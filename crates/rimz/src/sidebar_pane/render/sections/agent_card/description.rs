@@ -278,10 +278,14 @@ pub(super) fn description_spans(
 ) -> Vec<Span<'static>> {
     let theme = ctx.theme;
     let mut left = Vec::new();
-    match row
-        .as_agent()
-        .map_or(CardDescription::None, |agent| agent.description(ctx.now))
-    {
+    let description = match row.as_agent() {
+        Some(agent) => agent
+            .wake_error
+            .clone()
+            .map_or_else(|| agent.description(ctx.now), CardDescription::Error),
+        None => CardDescription::None,
+    };
+    match description {
         CardDescription::Error(label) => left.extend(body_spans(theme, attention, &label, true)),
         CardDescription::Retrying(label) => left.push(Span::styled(
             label,
@@ -319,6 +323,7 @@ pub(super) fn awaiting_first_prompt(row: &SidebarRow) -> bool {
     };
     matches!(row.status().unwrap_or(AgentStatus::Idle), AgentStatus::Idle)
         && agent.prompt.is_none()
+        && agent.wake_error.is_none()
         && agent.predecessor_end_reason().is_none()
         && agent
             .description

@@ -45,6 +45,54 @@ fn hibernation_preserves_sleeping_in_consumer_tallies_and_ranking() {
 }
 
 #[test]
+fn a_refused_wake_changes_only_the_flag_on_its_card() {
+    let build = |wake_error: Option<&str>| {
+        let agents = [
+            ("resting", AgentStatus::Idle),
+            ("done", AgentStatus::Success),
+            ("waiting", AgentStatus::Waiting),
+            ("broken", AgentStatus::Failed),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, (id, status))| {
+            let mut state = agent("claude", id, status, ordinal as i64).worktree("/repo/main");
+            if matches!(status, AgentStatus::Idle | AgentStatus::Success) {
+                state.hibernation = Some(crate::agents::state::Hibernation {
+                    since: ago(30),
+                    reclaimed_bytes: 200,
+                    wake_error: wake_error.map(str::to_owned),
+                    next_wake_at: None,
+                });
+            }
+            state
+        })
+        .collect();
+        room_with_agent_panes(agents)
+    };
+    let refused = build(Some("login expired"));
+    for id in ["resting", "done"] {
+        assert_eq!(
+            row(&refused, id).as_agent().unwrap().wake_error.as_deref(),
+            Some("login expired")
+        );
+    }
+    let mut stripped = refused;
+    for card in stripped
+        .rows_mut()
+        .filter_map(crate::store::snapshot::SidebarRow::as_agent_mut)
+    {
+        card.wake_error = None;
+    }
+    let calm = build(None);
+    assert_eq!(
+        serde_json::to_value(&stripped.worktree_groups).unwrap(),
+        serde_json::to_value(&calm.worktree_groups).unwrap(),
+        "order, attention scores, status counts, and rows are those of the resting agent"
+    );
+}
+
+#[test]
 fn parked_working_wait_projects_running_and_keeps_phase() {
     for age_secs in [60, default_stall_secs() + 60] {
         let mut session = agent("claude", "sleeper", AgentStatus::Running, 0)

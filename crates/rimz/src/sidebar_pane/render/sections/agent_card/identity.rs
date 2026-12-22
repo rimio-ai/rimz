@@ -43,7 +43,11 @@ pub(super) fn agent_lead_cell(
     attention: CardAttention,
     head_step: u64,
 ) -> Span<'static> {
-    let role = row.status_head();
+    let role = if row.as_agent().is_some_and(|card| card.wake_error.is_some()) {
+        AnimationRole::Failed
+    } else {
+        row.status_head()
+    };
     Span::styled(
         role_glyph(theme, role, head_step),
         agent_lead_style_with_attention(theme, role, attention),

@@ -629,6 +629,8 @@ pub struct AgentCard {
     pub handle: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hibernating: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_error: Option<String>,
     /// The launch team copied from the rollup. Row sorting treats it as the
     /// cohort key ahead of `launch_group`; a finished pod receipt leads with
     /// the name when every stamped member shares it.
@@ -819,6 +821,7 @@ impl Default for AgentCard {
             auto_compact: None,
             handle: None,
             hibernating: false,
+            wake_error: None,
             team: None,
             launch_group: None,
             launch_ordinal: None,
@@ -1232,6 +1235,12 @@ impl AgentCard {
                 agent.profile.as_deref(),
             ),
             hibernating: agent.hibernation.is_some() && !agent.hibernation_transition,
+            wake_error: agent
+                .hibernation
+                .as_ref()
+                .filter(|_| !agent.hibernation_transition)
+                .and_then(|hibernation| hibernation.wake_error.as_deref())
+                .and_then(crate::agents::single_line_description),
             team: agent.team.clone(),
             launch_group: agent.launch_group.clone(),
             launch_ordinal: agent.launch_ordinal,
