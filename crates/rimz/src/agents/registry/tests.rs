@@ -154,7 +154,6 @@ fn auto_compact_enforcer_pins_every_builtin() {
     assert_eq!(actual, expected);
 }
 
-/// Pi's definition with its deliver recipes replaced.
 fn pi_with_deliver(deliver: Option<DeliverRecipes>) -> AgentDefinition {
     use crate::agents::ActionRecipes;
     use crate::agents::capabilities::*;
@@ -457,8 +456,6 @@ fn compact_command_carries_the_brief_for_the_agent_seat() {
 
 #[test]
 fn registry_resolves_kinds_without_collisions() {
-    // Every kind round-trips through resolution, an unknown kind errors, and
-    // no two adapters claim the same kind.
     for adapter in BUILTINS {
         let kind = adapter.spec().kind;
         assert_eq!(
@@ -499,7 +496,6 @@ fn command_agent_kind_combines_descriptors_with_process_policy() {
         ("claude", Some("claude")),
         ("agy", Some("antigravity")),
         ("antigravity", None),
-        // No adapter claims the generic `agent` name.
         ("agent", None),
         ("kiro-cli-chat", Some("kiro")),
         ("kiro-cli-term", None),
@@ -686,10 +682,6 @@ fn ordinary_adapters_accept_default_hook_ingress_ownership() {
 
 #[test]
 fn adapters_without_a_manual_compaction_command_declare_compaction_unsupported() {
-    // `--smart-compact` types this into the agent's composer; every wired
-    // agent exposes a slash command (`/compact`, Qwen's `/compress`), so
-    // a new adapter that forgets to opt in fails
-    // here rather than silently never compacting.
     for adapter in BUILTINS {
         if let Some(recipe) = adapter
             .plan_compact(crate::agents::CompactRequest::Plain)
@@ -703,7 +695,7 @@ fn adapters_without_a_manual_compaction_command_declare_compaction_unsupported()
                 adapter.spec().coverage.get(IntegrationConcern::Compaction),
                 ConcernCoverage::Unsupported { .. }
             ),
-            "missing compact command for {}",
+            "missing compact command for {} (`--smart-compact` types a slash command into the composer; add a compact recipe or declare Compaction unsupported)",
             adapter.spec().kind
         );
     }
@@ -858,7 +850,6 @@ const KIRO_ID: &str = "sess_019a1699-334b-76a3-a907-f58a8fde9cd6";
 const DUTY: &str = r#"/home/me/.cargo/bin/rimz agents supervise-duty --request {"duty":"compact"}"#;
 const DRAINER: &str = "/home/me/.cargo/bin/rimz hooks drain --project-root /repo";
 
-/// The exec wrapper's argv for a resume in `plan_exec_argv`'s shape.
 fn exec_wrapper(kind: &str, session: &str) -> String {
     format!(
         "/home/me/.cargo/bin/rimz agents exec {kind} --request-file \
@@ -866,13 +857,11 @@ fn exec_wrapper(kind: &str, session: &str) -> String {
     )
 }
 
-/// The same wrapper after a park re-exec.
 fn parked_exec_wrapper(kind: &str, session: &str) -> String {
     let wrapper = exec_wrapper(kind, session);
     format!("{wrapper} --supervise /tmp/rimz/run/supervise.json")
 }
 
-/// Walk a fixture tree of `(pid, cmdline, children)` rows from pid 1.
 fn walk(tree: &[(u32, Option<&str>, &[u32])]) -> Option<String> {
     let row = |pid| tree.iter().find(|(row, ..)| *row == pid);
     resumed_session_id_for_root_with(
@@ -1052,7 +1041,6 @@ fn resume_probe_preserves_resumes_through_shells_wrappers_and_launchers() {
             "{parent}"
         );
     }
-    // Grok's npm shim spawns the native binary with its own arguments.
     let native = format!("/home/u/.grok/bin/{grok}");
     let shim = format!("node /usr/lib/node_modules/@xai-official/grok/bin/{grok}");
     let npx = format!("npx @xai-official/{grok}");
@@ -1522,4 +1510,30 @@ fn pi_with_context_reading(
         ..*base
     };
     AgentDefinition::new(Box::leak(Box::new(Stub(Box::leak(Box::new(spec))))))
+}
+
+#[test]
+fn runtime_apply_variant_args_replaces_and_clears_leading_variant_prefix() {
+    let base = find_runtime("opencode").expect("opencode runtime");
+    let mini = find_runtime("opencode-mini").expect("opencode-mini runtime");
+    let prefix: Vec<String> = mini
+        .variant
+        .expect("opencode-mini variant")
+        .args
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+    assert!(!prefix.is_empty());
+
+    let mut args = vec!["--model".to_owned(), "gpt-5.5".to_owned()];
+    mini.apply_variant_args(&mut args);
+    let mut expected = prefix.clone();
+    expected.extend(["--model".to_owned(), "gpt-5.5".to_owned()]);
+    assert_eq!(args, expected);
+
+    mini.apply_variant_args(&mut args);
+    assert_eq!(args, expected);
+
+    base.apply_variant_args(&mut args);
+    assert_eq!(args, vec!["--model".to_owned(), "gpt-5.5".to_owned()]);
 }

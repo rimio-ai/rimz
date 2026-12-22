@@ -1,5 +1,3 @@
-//! Provider-neutral runtime-control and daemon coordination services.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -11,9 +9,6 @@ pub enum RuntimeControlReadiness {
     Blocked(crate::blocker::Blocker),
 }
 
-/// What a host's own records say about the process serving one project root.
-/// Providers that keep no such record answer `Unknown`, which readers treat as
-/// "no evidence either way" rather than as a failure.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RuntimeControlLiveness {
     #[default]
@@ -22,15 +17,10 @@ pub enum RuntimeControlLiveness {
     Up,
 }
 
-/// What a provider daemon under one login's home holds that writes that
-/// home's session history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DaemonSessions {
-    /// No daemon writes history under the home: none runs, or it holds none.
     Clear,
-    /// The daemon under the home holds this many live sessions.
     Live(std::num::NonZeroUsize),
-    /// A daemon runs under the home and its sessions could not be read.
     Unknown,
 }
 
@@ -61,8 +51,6 @@ pub(crate) fn readiness(
     })
 }
 
-/// Ask an enabled host whether it is still serving `project_root`. Read-only
-/// and bounded — a sidebar tick can afford it.
 pub fn host_liveness(
     kind: &str,
     project_root: &std::path::Path,
@@ -79,8 +67,6 @@ pub(crate) fn ensure(kind: &str, enabled: bool, login_env: &BTreeMap<String, Str
     }
 }
 
-/// Fill a host's launch preconditions without starting it, so a readiness gate
-/// judges the state the host will actually start with.
 pub(crate) fn prepare(kind: &str, enabled: bool, login_env: &BTreeMap<String, String>) {
     if let Some(definition) = super::find_definition(kind) {
         definition.prepare_runtime_control(enabled, login_env);
@@ -108,21 +94,14 @@ pub(crate) fn wiring_input_path(
     super::find_definition(kind)?.runtime_control_wiring_input_path(login_env)
 }
 
-/// Ceiling on one realtime provider account-usage read. A stale socket costs
-/// little before the caller falls back to its cached reading.
 #[cfg(test)]
 pub(crate) const MAX_REALTIME_ACCOUNT_USAGE_DURATION: std::time::Duration =
     std::time::Duration::from_secs(10);
 
-/// The binary [`serve_broker`] hosts, when its provider is installed. `None`
-/// means a room opens no broker pane.
 pub(crate) fn installed_broker_bin() -> Option<PathBuf> {
     super::adapters::codex::broker::installed_bin()
 }
 
-/// Host one session's provider broker until the pane closes or `should_stop` fires.
-/// Codex is the only provider with a warm app-server to hold; the entry stays
-/// neutral so `cli/` never reaches past the private-adapter boundary.
 pub fn serve_broker(
     session_name: Option<&str>,
     socket_path: &std::path::Path,

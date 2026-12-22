@@ -1,5 +1,3 @@
-//! Provider-neutral process-plugin discovery, validation, and conformance API.
-
 pub use super::adapters::plugin::{
     LoadedPlugins, PluginCheckReport, PluginDiagnostic, PluginLoadError, ProbeCheckReport,
     ProbeCheckStatus, ProbeDiagnostic, ReplayCheckReport, ReplayFinalState, ReplayRow,

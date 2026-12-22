@@ -1,9 +1,3 @@
-//! The agent registry — the single registration point.
-//!
-//! Built-ins live in `BUILTINS`; validated machine-tier process plugins join
-//! them through [`all_definitions`]. Every behavioral dispatch site resolves
-//! through this module, so no consumer grows a per-agent match arm.
-
 use std::collections::BTreeMap;
 
 use super::adapters::amp::AmpAdapter;
@@ -50,7 +44,6 @@ static MUSE: AgentDefinition = AgentDefinition::new(&MuseAdapter);
 static MINIMAX: AgentDefinition = AgentDefinition::new(&MiniMaxAdapter);
 static DEEPSEEK: AgentDefinition = AgentDefinition::new(&DeepSeekAdapter);
 
-/// Every built-in definition, in stable display order.
 pub(super) static BUILTINS: &[&AgentDefinition] = &[
     &CLAUDE,
     &CODEX,
@@ -72,7 +65,6 @@ pub(super) static BUILTINS: &[&AgentDefinition] = &[
     &DEEPSEEK,
 ];
 
-/// Every built-in and valid machine-tier plugin definition, in display order.
 pub fn all_definitions() -> impl Iterator<Item = &'static AgentDefinition> {
     let builtins = BUILTINS.iter().copied();
     let loaded = super::adapters::plugin::loaded()
@@ -89,15 +81,10 @@ pub fn all_definitions() -> impl Iterator<Item = &'static AgentDefinition> {
     }
 }
 
-/// Resolve a definition for the `--source <agent>` CLI tag.
 pub fn definition_by_kind(kind: &str) -> Result<&'static AgentDefinition> {
     find_definition(kind).ok_or_else(|| AgentErr::Unknown(kind.to_owned()))
 }
 
-/// [`definition_by_kind`] for callers that treat an unknown kind as absence.
-/// Matches kinds and aliases only, never a named launch variant or a profile
-/// name; a caller that can receive a runtime name resolves it with
-/// [`find_runtime`].
 pub fn find_definition(kind: &str) -> Option<&'static AgentDefinition> {
     let matches = |definition: &&AgentDefinition| {
         definition.spec().kind == kind || definition.spec().aliases.contains(&kind)
@@ -115,7 +102,6 @@ pub fn find_definition(kind: &str) -> Option<&'static AgentDefinition> {
     })
 }
 
-/// An executable runtime, retaining its canonical kind and optional launch form.
 #[derive(Clone, Copy)]
 pub struct Runtime {
     pub(crate) definition: &'static AgentDefinition,
@@ -132,27 +118,17 @@ impl Runtime {
             .map_or_else(|| self.kind(), |variant| variant.name)
     }
 
-    /// Whether this harness can run an explicit `model` (D7: `--model`, profile/role `model:`, or
-    /// `model: inherit`): `model` names no provider, names this harness's kind, or this harness's
-    /// kind keeps foreign-prefix / multi-provider models. Tier entries under a `--harness` pin use
-    /// [`Runtime::runs_tier_model`] instead so single-provider harnesses skip unowned names.
     pub(crate) fn runs_model(self, model: &str) -> bool {
         let kind = self.kind();
         super::definition_model_kind(model)
             .is_none_or(|implied| implied == kind || super::keeps_model(kind, model))
     }
 
-    /// Whether a tier entry `model` qualifies under a `--harness` pin (D1): `model` belongs to
-    /// this harness's kind or this harness keeps it via [`super::keeps_model`] (multi-provider
-    /// harnesses keep unowned entries; single-provider harnesses skip them). Explicit `--model`
-    /// validation uses [`Runtime::runs_model`] instead.
     pub(crate) fn runs_tier_model(self, model: &str) -> bool {
         let kind = self.kind();
         super::definition_model_kind(model) == Some(kind) || super::keeps_model(kind, model)
     }
 
-    /// Replace any leading variant argv prefix for this kind with this runtime's own variant
-    /// args (clearing an inherited variant when `self.variant` is `None`).
     pub(crate) fn apply_variant_args(self, args: &mut Vec<String>) {
         if let Some(prefix_len) = self
             .definition
@@ -180,7 +156,6 @@ impl Runtime {
     }
 }
 
-/// Unknown `--harness` value: names the bad value and every registered runtime.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("unknown harness `{value}`; valid harnesses: {}", valid.join(", "))]
 pub struct UnknownHarnessErr {
@@ -188,8 +163,6 @@ pub struct UnknownHarnessErr {
     valid: Vec<&'static str>,
 }
 
-/// Resolve a `--harness` value to its registered provider runtime (kind, alias, or launch
-/// variant). Never looks up a profile name.
 pub fn resolve_harness(raw: &str) -> std::result::Result<Runtime, UnknownHarnessErr> {
     let trimmed = raw.trim();
     find_runtime(trimmed).ok_or_else(|| UnknownHarnessErr {
@@ -198,8 +171,6 @@ pub fn resolve_harness(raw: &str) -> std::result::Result<Runtime, UnknownHarness
     })
 }
 
-/// Resolve an optional harness string (JSON or config input), treating absent or blank values as
-/// `None`.
 pub fn resolve_optional_harness(
     raw: Option<&str>,
 ) -> std::result::Result<Option<Runtime>, UnknownHarnessErr> {
@@ -226,7 +197,6 @@ impl PartialEq for Runtime {
 
 impl Eq for Runtime {}
 
-/// Resolve a kind, alias, or named launch variant without widening kind lookups.
 pub fn find_runtime(name: &str) -> Option<Runtime> {
     all_definitions().find_map(|definition| {
         let spec = definition.spec();
@@ -248,7 +218,6 @@ pub fn find_runtime(name: &str) -> Option<Runtime> {
     })
 }
 
-/// Canonical kinds and their named launch variants, in display order.
 pub fn runtime_names() -> impl Iterator<Item = &'static str> {
     all_definitions().flat_map(|definition| {
         let spec = definition.spec();
@@ -262,33 +231,20 @@ pub fn runtime_names() -> impl Iterator<Item = &'static str> {
     })
 }
 
-/// The static definition for `kind`, for sites that need only const data
-/// (branding, capabilities, tool tables) without the behavioral trait.
-/// Plugin kinds are included, so the lookup goes through
-/// `adapters::plugin::loaded`, which reads `$RIMZ_HOME/agents.d` once per process.
-/// A lookup only built-ins can answer, such as a field every plugin spec leaves
-/// empty, scans `BUILTINS` instead.
 pub fn spec_by_kind(kind: &str) -> Option<&'static AgentSpec> {
     find_definition(kind).map(AgentDefinition::spec)
 }
 
-/// Whether a recorded `(kind, session_id)` session can resume: the id is a real session id
-/// rather than a provisional launch placeholder, and the kind's adapter resumes that id.
 pub fn session_resumable(kind: &str, session_id: &crate::ids::AgentSessionId) -> bool {
     !session_id.is_provisional()
         && find_definition(kind).is_some_and(|definition| definition.resumes_session(session_id))
 }
 
-/// Whether `(kind, session_id)` launches fresh only because the provider has not reported its
-/// session yet: the id is a provisional launch placeholder and the kind resumes. A kind that
-/// never resumes is reported as such, since a later restart would not resume it either.
 pub(crate) fn session_not_recorded(kind: &str, session_id: &crate::ids::AgentSessionId) -> bool {
     session_id.is_provisional()
         && find_definition(kind).is_some_and(|definition| definition.supports_resume())
 }
 
-/// Plan a key-driven delivery request for `kind`; an unknown kind takes the unverified fallback
-/// recipes.
 pub fn plan_deliver(
     kind: &crate::ids::AgentKind,
     request: super::DeliverRequest,
@@ -299,8 +255,6 @@ pub fn plan_deliver(
     )
 }
 
-/// Plan an interactive compaction command request for `kind`; an unknown kind plans
-/// [`super::ActionPlan::Unsupported`].
 pub fn plan_compact(
     kind: &crate::ids::AgentKind,
     request: super::CompactRequest,
@@ -311,7 +265,6 @@ pub fn plan_compact(
     )
 }
 
-/// The native trigger and model capacity, with any configured count the provider lowered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeCompaction {
     pub point: u64,
@@ -320,7 +273,6 @@ pub struct NativeCompaction {
     pub lowered: Option<u64>,
 }
 
-/// Resolve display limits from a reported usable window and model-matched catalog facts.
 pub(super) fn native_compaction(
     kind: &str,
     configured: Option<u64>,
@@ -348,23 +300,18 @@ pub(super) fn native_compaction(
     None
 }
 
-/// The compaction command for `agent`, carrying the harness brief for its
-/// seat; `None` when its adapter has no native compaction command.
 pub fn compact_command(agent: &AgentState, harness: &HarnessConfig) -> Option<String> {
     plan_compact(&agent.kind, super::CompactRequest::Plain)
         .recipe()
         .map(|recipe| recipe.render(harness.compact_instruction(agent.compact_seat())))
 }
 
-/// How long RimZ's fallback for a usage-limit park waits past the reset: the adapter's grace for
-/// a provider that resumes itself there, zero for any other.
 pub(crate) fn usage_limit_fallback_grace(agent: &AgentState) -> std::time::Duration {
     find_definition(agent.kind.as_str())
         .and_then(|definition| definition.native_auto_continue_grace())
         .unwrap_or_default()
 }
 
-/// Why an adapter cannot take the mid-turn smart-compaction reminder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SoftCompactSkip {
@@ -387,28 +334,12 @@ impl std::fmt::Display for SoftCompactSkip {
     }
 }
 
-/// Who enforces an `auto-compact` context ceiling on an agent kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutoCompactEnforcer {
-    /// The provider CLI enforces the ceiling through its native window switch.
     Native,
-    /// RimZ watches occupied context and hard-compacts a busy agent at the ceiling, on a kind
-    /// whose interrupt delivery recipe is verified ([`ActionPlan::Available`]).
-    ///
-    /// [`ActionPlan::Available`]: super::ActionPlan::Available
     Rimz,
 }
 
-/// Derive who enforces an `auto-compact` ceiling on `definition`, or `None` when
-/// neither the provider nor RimZ can enforce one. RimZ enforces it where the provider has no
-/// native window switch, does not run its own unconfigurable built-in auto-compaction
-/// (`LaunchSpec::native_auto_compact`), takes part in compaction ([`soft_compact_skip`] is
-/// `None`), and its interrupt delivery recipe is verified ([`AgentDefinition::plan_deliver`]
-/// returns [`ActionPlan::Available`] for [`DeliverRequest::Interrupt`]), since enforcing
-/// interrupts a busy agent with a key that must stop it and a stop its decoder must report.
-///
-/// [`ActionPlan::Available`]: super::ActionPlan::Available
-/// [`DeliverRequest::Interrupt`]: super::DeliverRequest::Interrupt
 pub fn auto_compact_enforcer(definition: &AgentDefinition) -> Option<AutoCompactEnforcer> {
     let launch = &definition.spec().launch;
     if launch.presets.auto_compact.is_some() {
@@ -424,7 +355,6 @@ pub fn auto_compact_enforcer(definition: &AgentDefinition) -> Option<AutoCompact
     .then_some(AutoCompactEnforcer::Rimz)
 }
 
-/// Derive reminder participation from the adapter's declared compact recipe and capabilities.
 pub fn soft_compact_skip(definition: &AgentDefinition) -> Option<SoftCompactSkip> {
     if !definition
         .plan_compact(super::CompactRequest::Plain)
@@ -445,9 +375,6 @@ pub fn soft_compact_skip(definition: &AgentDefinition) -> Option<SoftCompactSkip
     None
 }
 
-/// Why `definition` takes no mid-turn smart-compaction reminder: a [`soft_compact_skip`] reason,
-/// or no hook-context reply to carry it. Only the reminder needs the reply, so the auto-compact
-/// ceiling still reads [`soft_compact_skip`] alone.
 pub fn reminder_skip(definition: &AgentDefinition) -> Option<SoftCompactSkip> {
     soft_compact_skip(definition).or_else(|| {
         definition
@@ -459,9 +386,6 @@ pub fn reminder_skip(definition: &AgentDefinition) -> Option<SoftCompactSkip> {
     })
 }
 
-/// Compose the smart-compaction reminder body: an agent whose work ends in this turn finishes
-/// and rests, and one with work left writes it down and compacts itself, through
-/// `mcp(self_compact)` when its launch serves that tool and `rimz agents compact @me` otherwise.
 pub fn compact_reminder(self_compact_tool: bool) -> String {
     let compact = if self_compact_tool {
         "`mcp(self_compact)`"
@@ -475,13 +399,10 @@ pub fn compact_reminder(self_compact_tool: bool) -> String {
     )
 }
 
-/// Display-order kinds — the walk doctor and the wiring probes iterate.
 pub fn known_kinds() -> impl Iterator<Item = &'static str> {
     all_definitions().map(|definition| definition.spec().kind)
 }
 
-/// Agent kind for an interactive command, after shell syntax and process
-/// wrappers are normalized by `crate::proc::command`.
 pub(crate) fn command_agent_kind(command: &str) -> Option<&'static str> {
     command_agent_kind_with_comm(command, None)
 }
@@ -506,10 +427,6 @@ pub(crate) fn command_agent_kind_with_comm(
         .then(|| adapter.spec().kind)
 }
 
-/// Whether `command` can be the requested agent kind after caller-owned durable
-/// identity already established that kind. This admits an ambiguous executable
-/// basename for liveness and provider-local enrichment; generic process
-/// classification continues through [`command_agent_kind`] and abstains.
 pub(crate) fn command_may_be_agent_kind(command: &str, kind: &str) -> bool {
     let Some(adapter) = find_definition(kind) else {
         return false;
@@ -518,9 +435,6 @@ pub(crate) fn command_may_be_agent_kind(command: &str, kind: &str) -> bool {
     adapter_matches_program(adapter, program) && adapter.is_interactive_process(command)
 }
 
-/// Candidate kind for best-effort enrichment that cannot create agent truth.
-/// Provider-local discovery uses this to find inputs for a hook-bound session;
-/// pane presence and routing stay on [`command_agent_kind`].
 pub(crate) fn command_agent_kind_candidate(command: &str) -> Option<&'static str> {
     let program = crate::proc::command::effective_program_info(command);
     let adapter = all_definitions().find(|adapter| adapter_matches_program(adapter, program))?;
@@ -578,8 +492,6 @@ fn adapter_for_comm(comm: &str) -> Option<&'static AgentDefinition> {
     matches.next().is_none().then_some(adapter)
 }
 
-/// Adapter-owned enrichment environment for a new room. Backends receive one
-/// opaque map and remain independent of provider protocols.
 pub(crate) fn room_env(runtime: &crate::disk::paths::RuntimePaths) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     for adapter in all_definitions() {
@@ -588,8 +500,6 @@ pub(crate) fn room_env(runtime: &crate::disk::paths::RuntimePaths) -> BTreeMap<S
     env
 }
 
-/// Dispatch a command line to the one adapter that recognizes its native
-/// resume syntax. Multiple matches abstain rather than guessing identity.
 pub(crate) fn resumed_session_id_from_cmdline(cmdline: &str) -> Option<AgentSessionId> {
     let mut matches =
         all_definitions().filter_map(|adapter| adapter.resumed_session_id_from_cmdline(cmdline));
@@ -597,11 +507,6 @@ pub(crate) fn resumed_session_id_from_cmdline(cmdline: &str) -> Option<AgentSess
     matches.next().is_none().then_some(session)
 }
 
-/// Find a resumed session in the pane root's shallow process chain, following
-/// [`crate::proc::command::sole_agent_child`] at each step so sibling agents cannot donate
-/// an unrelated session identity. Pass exec wrappers and wrapper prefixes, but
-/// stop at the provider's own process without listing its children. A no-id
-/// answer settles only when no other agent-classified wrapper was passed.
 pub(crate) fn resumed_session_id_for_root(root_pid: u32) -> ResumeProbe {
     resume_probe_for_root_with(root_pid, &crate::proc::cmdline, &crate::proc::children)
 }
@@ -655,9 +560,6 @@ fn resume_probe_for_root_with(
     ResumeProbe::Unsettled
 }
 
-/// The walk's answer at the provider's own process. A JS launcher hands its
-/// script's argv to the agent, which may be a native child it spawns (Grok's npm
-/// shim), so that argv is read as the agent's own.
 fn provider_resume(command: &str, through_prefix: bool) -> ResumeProbe {
     if let Some(session) = crate::proc::command::launched_script_command(command)
         .and_then(resumed_session_id_from_cmdline)
@@ -671,10 +573,6 @@ fn provider_resume(command: &str, through_prefix: bool) -> ResumeProbe {
     }
 }
 
-/// An agent-classified process on the resume walk: the provider's own process,
-/// RimZ's exec wrapper, whose provider argv is fixed for its life, or another
-/// prefix (`sudo`, `time`, a shell `-c` script) that may start a different
-/// command after its current child.
 enum ResumeHop {
     Provider,
     ExecWrapper,
@@ -716,8 +614,6 @@ fn test_overlay_definitions() -> Vec<&'static AgentDefinition> {
     TEST_PLUGIN_OVERLAY.with(|slot| slot.borrow().clone())
 }
 
-/// Full protocol-1 plugin manifest shared across plugin unit tests and kind-keyed
-/// reader pins.
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
 pub const TEST_FULL_PLUGIN_MANIFEST: &str = r#"protocol = 1
@@ -741,8 +637,6 @@ resume = ["testbot", "--resume", "{session_id}"]
 compact-command = "/compact"
 "#;
 
-/// Minimal protocol-1 plugin manifest (`session_start` only) shared across plugin
-/// unit tests and kind-keyed reader pins.
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
 pub const TEST_MINIMAL_PLUGIN_MANIFEST: &str = r#"protocol = 1
@@ -753,8 +647,6 @@ emits = ["session_start"]
 setup-doc = "README.md"
 "#;
 
-/// Thread-local guard that removes overlaid test plugin definitions and deletes
-/// their temporary manifest root on drop.
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
 pub struct TestPluginOverlay {
@@ -764,7 +656,6 @@ pub struct TestPluginOverlay {
 
 #[cfg(test)]
 impl TestPluginOverlay {
-    /// Temporary manifest root holding the overlaid test plugins.
     pub(super) fn root(&self) -> &std::path::Path {
         &self.root
     }
@@ -780,9 +671,6 @@ impl Drop for TestPluginOverlay {
     }
 }
 
-/// Load protocol-1 plugin manifests through [`super::adapters::plugin::load_from_root`]
-/// and expose them to [`all_definitions`], [`find_definition`], and [`spec_by_kind`]
-/// on the current thread until the returned guard drops.
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
 pub fn overlay_test_plugins(manifests: &[(&str, &str)]) -> TestPluginOverlay {
@@ -796,7 +684,6 @@ pub fn overlay_test_plugins(manifests: &[(&str, &str)]) -> TestPluginOverlay {
         "rimz-test-plugins-{}-{nanos}-{seq}",
         std::process::id()
     ));
-    // Test-only fixture helper gated behind test/testkit; temp directory I/O must succeed.
     std::fs::create_dir_all(&root).expect("create test plugin root");
     for (dir_name, manifest) in manifests {
         let plugin_dir = root.join(dir_name);
@@ -815,8 +702,6 @@ pub fn overlay_test_plugins(manifests: &[(&str, &str)]) -> TestPluginOverlay {
     TestPluginOverlay { root, previous }
 }
 
-/// Load the standard full (`testbot`) and minimal (`minimalbot`) protocol-1
-/// plugin manifests through the production loader into the thread-local overlay.
 #[cfg(test)]
 pub(crate) fn overlay_standard_test_plugins() -> TestPluginOverlay {
     overlay_test_plugins(&[

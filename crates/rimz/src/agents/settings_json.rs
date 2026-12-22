@@ -1,5 +1,3 @@
-//! Strict JSON-object settings I/O shared by hook installers.
-
 use std::path::Path;
 
 use serde_json::{Map, Value};
@@ -8,8 +6,6 @@ use crate::disk::atomic;
 
 use super::{AgentErr, Result, provider_file};
 
-/// Parses the object in `text`, after one leading UTF-8 byte order mark; an
-/// empty or whitespace-only document parses as an empty object.
 pub(super) fn parse_json_object(
     agent: &'static str,
     path: &Path,
@@ -37,8 +33,6 @@ pub(super) fn parse_json_object(
     }
 }
 
-/// Reads the object at `path`, after one leading UTF-8 byte order mark; a rewrite through
-/// `render_json` writes none.
 pub(super) fn read_json_object(agent: &'static str, path: &Path) -> Result<Map<String, Value>> {
     match super::locate::read_optional_file(agent, path)? {
         Some(text) => parse_json_object(agent, path, &text),
@@ -369,5 +363,53 @@ mod transaction_tests {
     #[test]
     fn post_publish_second_failure_preserves_both_symlinks_and_removes_second_target() {
         assert_symlink_rollback(false, Some(b"{  \"user\": true }\n"), true);
+    }
+
+    #[test]
+    fn parse_json_object_skips_one_bom_treats_blank_as_empty_and_rejects_non_objects() {
+        let path = Path::new("/tmp/settings.json");
+
+        for blank in ["", "   \n\t ", "\u{feff}", "\u{feff}  \n"] {
+            let parsed = parse_json_object("claude", path, blank).expect("blank parses as empty");
+            assert!(parsed.is_empty(), "{blank:?}");
+        }
+
+        let bom = parse_json_object("claude", path, "\u{feff}{\"a\":1}").expect("single BOM");
+        assert_eq!(bom.get("a"), Some(&serde_json::json!(1)));
+
+        let double_bom =
+            parse_json_object("claude", path, "\u{feff}\u{feff}{\"a\":1}").unwrap_err();
+        assert!(matches!(double_bom, AgentErr::InstallParse { .. }));
+
+        for (raw, expected_type) in [
+            ("[]", "array"),
+            ("null", "null"),
+            ("42", "number"),
+            ("true", "bool"),
+            ("\"text\"", "string"),
+        ] {
+            let err = parse_json_object("claude", path, raw).unwrap_err();
+            match err {
+                AgentErr::Install { reason, .. } => {
+                    assert_eq!(
+                        reason,
+                        format!(
+                            "expected JSON object at the top level of /tmp/settings.json; found {expected_type}"
+                        ),
+                        "{raw}"
+                    );
+                }
+                other => panic!("expected AgentErr::Install for {raw}, got {other:?}"),
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, "\u{feff}{\"key\":\"value\"}").unwrap();
+        let read = read_json_object("claude", &file).unwrap();
+        assert_eq!(read.get("key"), Some(&serde_json::json!("value")));
+        let rendered = render_json("claude", &read).unwrap();
+        assert!(!rendered.starts_with('\u{feff}'));
+        assert!(rendered.ends_with('\n'));
     }
 }
