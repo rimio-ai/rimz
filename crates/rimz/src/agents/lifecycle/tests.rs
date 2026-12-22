@@ -503,8 +503,6 @@ fn turn_reports_correlate_with_the_started_turn_id() {
         };
         assert!(replayed.is_superseded_turn_report(), "{late:?}");
     }
-    // Pin the persisted wire string directly so rewording the constant cannot
-    // silently break crash-recovery replay of older event-log receipts.
     assert_eq!(
         TransitionKind::from_replay(&LifecycleTransition::Ignored {
             reason: "turn report for a turn a later start superseded".to_owned(),
@@ -885,8 +883,6 @@ fn activity_evidence_reconciles_only_running_and_resting_states() {
                 "tool used outside a running turn",
                 "tool used before session registered",
             ),
-            // The unnamed, non-mutating keyed shape Claude, Qwen, Grok, Copilot,
-            // and Pi emit still proves activity and recovers a missed start.
             (
                 LifecycleSignal::ToolUsed {
                     effect: ToolEffect::Observed,
@@ -1136,11 +1132,6 @@ fn compaction_bracket_follows_trigger_and_counts_one_close() {
     );
 }
 
-/// A dismissed ask reaches RimZ through no hook of its own, so the row keeps
-/// painting `?` until some later signal disproves it. `PreCompact` is that
-/// proof — compaction runs only once the native prompt has released the pane —
-/// so it clears the waiting row and lets the compacting head paint. Every other
-/// prior status still rides underneath the head untouched.
 #[test]
 fn compaction_clears_a_waiting_row_and_preserves_every_other_status() {
     let waiting = state(AgentStatus::Waiting, TurnPhase::Idle, false);
@@ -1161,8 +1152,6 @@ fn compaction_clears_a_waiting_row_and_preserves_every_other_status() {
         )
     );
 
-    // The manual `/compact` that follows rests the row to idle, the way it does
-    // from any other running state.
     assert_next(
         "manual close after the cleared wait",
         Some(cleared.next),
@@ -1592,9 +1581,6 @@ fn a_terminal_childs_late_start_still_closes_an_open_bracket() {
     }
 }
 
-/// Every compaction signal against every prior status, from an open bracket.
-/// Waiting releases to running; only a successful manual close rests a running
-/// row; every other cell preserves the prior (a missing prior reads idle).
 #[test]
 fn compaction_status_table_covers_every_trigger_outcome_and_prior() {
     use AgentStatus::{Failed, Idle, Paused, Running, Success, Waiting};
