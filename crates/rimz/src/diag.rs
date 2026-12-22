@@ -569,6 +569,70 @@ mod tests {
     }
 
     #[test]
+    fn notify_trace_line_keeps_wire_field_order_and_omits_absent_instance_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = workspace_id();
+        let sink = DiagSink::under(dir.path().to_path_buf(), ws.clone(), "s", None);
+        let event = NotifyTraceEvent::BellRing {
+            notification_kind: "success".to_owned(),
+            fired: true,
+            recheck_unread: true,
+            panes: Vec::new(),
+            suppressed: None,
+        };
+
+        sink.trace_notify_at_ms(event.clone(), 1_000);
+
+        let path = crate::StatePaths::class_path(
+            dir.path(),
+            crate::disk::paths::Class::Audit,
+            "notify.log.jsonl",
+        );
+        let raw = std::fs::read_to_string(path).unwrap();
+        let lines: Vec<_> = raw.lines().collect();
+        assert_eq!(lines.len(), 1, "{raw}");
+        let build = crate::build_id::current().unwrap();
+        let expected = format!(
+            r#"{{"v":"rimz.notify_trace.v1","build":{},"workspace_id":{},"session_name":"s","at_ms":1000,"event":{}}}"#,
+            serde_json::to_string(build).unwrap(),
+            serde_json::to_string(&ws).unwrap(),
+            serde_json::to_string(&event).unwrap(),
+        );
+        assert_eq!(lines[0], expected);
+    }
+
+    #[test]
+    fn focus_trace_line_keeps_wire_field_order_with_instance_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = workspace_id();
+        let instance_id = SidebarInstanceId::parse("sb_019e8c565bbd708097fce9514f79da04").unwrap();
+        let sink = DiagSink::under(
+            dir.path().to_path_buf(),
+            ws.clone(),
+            "s",
+            Some(instance_id.clone()),
+        );
+        let event = focus_trace::FocusTraceEvent::CardCommandRefused {
+            reason: "busy".to_owned(),
+        };
+
+        sink.trace_focus_at_ms(event.clone(), std::collections::HashSet::new(), 1_000);
+
+        let raw = std::fs::read_to_string(focus_trace::log_path(dir.path())).unwrap();
+        let lines: Vec<_> = raw.lines().collect();
+        assert_eq!(lines.len(), 1, "{raw}");
+        let build = crate::build_id::current().unwrap();
+        let expected = format!(
+            r#"{{"v":"rimz.focus_trace.v1","build":{},"workspace_id":{},"session_name":"s","instance_id":{},"at_ms":1000,"event":{}}}"#,
+            serde_json::to_string(build).unwrap(),
+            serde_json::to_string(&ws).unwrap(),
+            serde_json::to_string(&instance_id).unwrap(),
+            serde_json::to_string(&event).unwrap(),
+        );
+        assert_eq!(lines[0], expected);
+    }
+
+    #[test]
     fn recent_records_merges_generations_filters_versions_and_sorts() {
         let workspace_id = WorkspaceId::from_project_root(Path::new("/diag-recent-records"));
         let state = crate::StatePaths::for_workspace(workspace_id.clone()).unwrap();
