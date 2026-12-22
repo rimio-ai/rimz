@@ -131,7 +131,12 @@ pub(super) fn dispatch(args: HibernateArgs, globals: &GlobalFlags) -> Result<()>
             return Ok(None);
         }
         let fresh_focused = pane_is_focused(backend.as_ref(), &session_name, &pane_id);
-        Ok(Some((fresh_agent.clone(), fresh_focused)))
+        let mut fresh_agent = fresh_agent.clone();
+        rimz::store::agent_context::attach_rest_certificates(
+            ctx.runtime(),
+            std::slice::from_mut(&mut fresh_agent),
+        );
+        Ok(Some((fresh_agent, fresh_focused)))
     })
     .with_context(|| format!("hibernating {handle}"))?;
 

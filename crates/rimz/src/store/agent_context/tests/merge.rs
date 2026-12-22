@@ -2204,3 +2204,71 @@ fn rejected_older_observed_frame_leaves_sidecar_window_unchanged() {
     assert_eq!(tokens.reading_observed_at(), Some(t(20)));
     assert_eq!(stored.context.observed_at, t(20));
 }
+
+#[test]
+fn attach_rest_certificates_loads_context_for_live_resting_roots() {
+    let (_dir, rt) = runtime();
+    let mut ctx = AgentContext::new("claude", ts(200));
+    ctx.recorded_request_at = Some(ts(200));
+    for id in ["idle", "success", "parked", "ended", "subagent"] {
+        write_record(&rt, &AgentContextRecord::new("claude", id, ctx.clone())).unwrap();
+    }
+
+    let seed = |id: &str, status: AgentStatus| {
+        AgentState::seed(
+            crate::ids::AgentKind::new_unchecked("claude"),
+            crate::ids::AgentSessionId::from(id),
+            status,
+            ts(100),
+        )
+    };
+    let mut idle = seed("idle", AgentStatus::Idle);
+    let mut success = seed("success", AgentStatus::Success);
+    let mut parked = seed("parked", AgentStatus::Running);
+    parked.phase = crate::agents::TurnPhase::Parked;
+    let mut ended = seed("ended", AgentStatus::Idle);
+    ended.ended_at = Some(ts(150));
+    let mut subagent = seed("subagent", AgentStatus::Idle);
+    subagent.parent_agent_id = Some("idle".into());
+
+    attach_rest_certificates(
+        &rt,
+        [
+            &mut idle,
+            &mut success,
+            &mut parked,
+            &mut ended,
+            &mut subagent,
+        ],
+    );
+
+    for (label, row) in [("idle", &idle), ("success", &success), ("parked", &parked)] {
+        assert_eq!(
+            row.context
+                .as_ref()
+                .and_then(|context| context.recorded_request_at),
+            Some(ts(200)),
+            "{label}"
+        );
+        assert!(row.holds_open_turn(), "{label}");
+        assert_eq!(
+            row.effective_status(ts(250)),
+            AgentStatus::Running,
+            "{label}"
+        );
+    }
+    assert!(ended.context.is_none());
+    assert!(subagent.context.is_none());
+
+    let cleared = AgentContext::new("claude", ts(300));
+    write_record(&rt, &AgentContextRecord::new("claude", "success", cleared)).unwrap();
+    attach_rest_certificates(&rt, std::iter::once(&mut success));
+    assert_eq!(
+        success
+            .context
+            .as_ref()
+            .and_then(|context| context.recorded_request_at),
+        None
+    );
+    assert!(!success.holds_open_turn());
+}
