@@ -1,0 +1,136 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "late_tool_after_stop",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #code-mode-and-background-terminals); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/core/src/tools/code_mode/delegate.rs::{CodeModeDispatchBroker::start_turn_worker, CodeModeCellDelegate} (spawns each nested call as its own task and keeps the step that advertised it, so a call can finish after its exec cell yields and its turn ends), codex-rs/core/src/tasks/mod.rs::Session::on_task_finished (a turn that ends normally terminates no cell; only an interrupt does), codex-rs/core/src/hook_runtime.rs::{inspect_pending_input, run_pre_tool_use_hooks, run_post_tool_use_hooks, run_turn_stop_hooks} (PostToolUse carries the originating turn_id), codex-rs/core/tests/suite/code_mode.rs::code_mode_background_keeps_running_on_later_turn (a nested call acts under the ended turn's id), codex-rs/core/src/tools/code_mode/mod.rs::format_script_status (Script running with cell ID on a yield), codex-rs/core/src/tools/context.rs::function_tool_response (a single text item is written as a string), codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs::ExecCommandHandler::{pre_tool_use_payload, post_tool_use_payload} (Bash), codex-rs/core/src/session/turn.rs::{run_turn, TurnCompletionHooks::run_stop} (Stop precedes task_complete), codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, PreToolUseCommandInput, PostToolUseCommandInput, StopCommandInput}, codex-rs/protocol/src/protocol.rs::{SessionMeta, EventMsg::TurnStarted, TurnContextItem, EventMsg::TurnComplete}, and codex-rs/models-manager/models.json (gpt-6.2-sol, tool_mode code_mode_only). Initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, the initial session_file step also contained turn_context, the exec custom_tool_call and its Script running output stood around PreToolUse, tool payloads carried the command and its response, and Stop carried stop_hook_active and last_assistant_message.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "44e37cd931e064d1",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000045.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000045",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000045",
+          "turn_id": "turn-0049",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000045.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Start the parser tests and carry on."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000045",
+          "turn_id": "turn-0049",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000045.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PreToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "Bash",
+          "tool_use_id": "exec-000016",
+          "tool_input": {}
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3000,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000045",
+          "turn_id": "turn-0049",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000045.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "Stop",
+          "model": "gpt-6.2-sol"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000045.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:03.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_complete",
+              "last_agent_message": "T"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6000,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000045",
+          "turn_id": "turn-0049",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000045.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PostToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "Bash",
+          "tool_use_id": "exec-000016",
+          "tool_input": {}
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success"
+    }
+  ]
+}

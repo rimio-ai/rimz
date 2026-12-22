@@ -1,0 +1,341 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "tool_progress",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #tool-names, #rollout-records); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, PreToolUseCommandInput, PostToolUseCommandInput, StopCommandInput}, codex-rs/core/src/hook_runtime.rs::{inspect_pending_input, run_pre_tool_use_hooks, run_post_tool_use_hooks, run_turn_stop_hooks, hook_permission_mode}, codex-rs/core/src/tools/code_mode/delegate.rs::CodeModeCellDelegate::invoke_tool and codex-rs/core/src/tools/registry.rs::{ToolRegistry::dispatch, apply_pre_tool_use, apply_post_tool_use} (nested exec_command and apply_patch inside a code-mode exec cell emit PreToolUse and PostToolUse hooks), codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs::ExecCommandHandler::{pre_tool_use_payload, post_tool_use_payload} (Bash), codex-rs/core/src/tools/handlers/apply_patch.rs::ApplyPatchHandler::{pre_tool_use_payload, post_tool_use_payload} (apply_patch), codex-rs/core/src/session/turn.rs::{run_turn, TurnCompletionHooks::run_stop} and codex-rs/core/src/tasks/mod.rs::Session::on_task_finished (Stop fires before task_complete), codex-rs/protocol/src/models.rs::ResponseItem::CustomToolCall (exec), codex-rs/protocol/src/items.rs::{TurnItem::UserMessage, TurnItem::AgentMessage, AgentMessageContent::Text}, codex-rs/protocol/src/protocol.rs::{SessionMeta, EventMsg::TurnStarted, TurnContextItem, EventMsg::ItemCompleted, EventMsg::TokenCount, EventMsg::TurnComplete}, codex-rs/rollout/src/policy.rs::persisted_rollout_item (paginated threads persist UserMessage and AgentMessage via item_completed), and codex-rs/models-manager/models.json (gpt-6.2-sol, tool_mode code_mode_only). Before minimization by `cargo xtask sample-trim`, the custom_tool_call row carried call_id and exec input, and PreToolUse and PostToolUse carried tool_input command bodies and tool_response strings.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "bf3e76df540152d8",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000012.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000012",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "turn_context",
+            "payload": {
+              "cwd": "/workspace/sample",
+              "model": "gpt-6.2-sol"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000012",
+          "turn_id": "turn-0013",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000012.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Inspect notes.txt and update beta to delta."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000012.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "item_completed",
+              "item": {
+                "type": "UserMessage",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Inspect notes.txt and update beta to delta."
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "phase": "reasoning"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000012.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:01.000Z",
+            "type": "response_item",
+            "payload": {
+              "type": "custom_tool_call",
+              "name": "exec"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000012",
+          "turn_id": "turn-0013",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000012.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PreToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "Bash",
+          "tool_input": {},
+          "tool_use_id": "exec-000007"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000012",
+          "turn_id": "turn-0013",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000012.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PostToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "Bash",
+          "tool_input": {},
+          "tool_use_id": "exec-000007"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "phase": "reasoning",
+      "tool_calls": {
+        "Bash": 1
+      },
+      "last_activity_offset_ms": 2000
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3000,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000012",
+          "turn_id": "turn-0013",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000012.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PreToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "apply_patch",
+          "tool_input": {},
+          "tool_use_id": "exec-000008"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4000,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000012",
+          "turn_id": "turn-0013",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000012.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PostToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "apply_patch",
+          "tool_input": {},
+          "tool_use_id": "exec-000008"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "phase": "acting",
+      "tool_calls": {
+        "Bash": 1,
+        "apply_patch": 1
+      },
+      "last_activity_offset_ms": 4000
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000012.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:05.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "token_count",
+              "info": {
+                "total_token_usage": {
+                  "input_tokens": 12000,
+                  "cached_input_tokens": 4000,
+                  "output_tokens": 600,
+                  "reasoning_output_tokens": 100,
+                  "total_tokens": 12600
+                },
+                "last_token_usage": {
+                  "input_tokens": 12000,
+                  "cached_input_tokens": 4000,
+                  "cache_write_input_tokens": 0,
+                  "output_tokens": 600,
+                  "reasoning_output_tokens": 100,
+                  "total_tokens": 12600
+                },
+                "model_context_window": 475000
+              }
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:05.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "item_completed",
+              "item": {
+                "type": "AgentMessage",
+                "content": [
+                  {
+                    "type": "Text",
+                    "text": "Updated beta to delta in notes.txt."
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6000,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000012",
+          "turn_id": "turn-0013",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000012.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "Stop",
+          "model": "gpt-6.2-sol"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 6000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000012.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:06.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_complete",
+              "last_agent_message": "U"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "history_messages": [
+        {
+          "role": "user",
+          "text": "Inspect notes.txt and update beta to delta."
+        },
+        {
+          "role": "assistant",
+          "text": "Updated beta to delta in notes.txt."
+        }
+      ],
+      "history_stats": {
+        "sessions": 1,
+        "input": 8000,
+        "output": 600,
+        "cache_write": 0,
+        "cache_read": 4000,
+        "cache_hit_pct": 33,
+        "usd_micros": 0,
+        "tool_calls": 1,
+        "tools": {
+          "exec": 1
+        }
+      },
+      "history_models": {
+        "gpt-6.2-sol": {
+          "tokens": 12600,
+          "usd_micros": 0,
+          "tool_calls": 1,
+          "tools": {
+            "exec": 1
+          }
+        }
+      },
+      "history_providers": {
+        "codex": {
+          "sessions": 1,
+          "tokens": 12600,
+          "usd_micros": 0,
+          "tool_calls": 1,
+          "tools": {
+            "exec": 1
+          }
+        }
+      }
+    }
+  ]
+}

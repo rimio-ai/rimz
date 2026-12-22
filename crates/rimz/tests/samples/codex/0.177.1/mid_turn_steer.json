@@ -1,0 +1,96 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "mid_turn_steer",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #rollout-records); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/schema.rs::UserPromptSubmitCommandInput, codex-rs/core/src/hook_runtime.rs::{inspect_pending_input, hook_permission_mode}, codex-rs/core/src/session/turn.rs::{run_turn, run_hooks_and_record_input_entries} (steered mid-turn user input passes PersistContext::SteeredUserInput through inspect_pending_input, firing a second UserPromptSubmit with the same turn_id before recording the steered message), codex-rs/history/src/lib.rs::RolloutLine, codex-rs/history/src/rollout_payload.rs::RolloutItemWire, codex-rs/protocol/src/protocol.rs::{SessionMeta, EventMsg::TurnStarted, TurnStartedEvent, TurnContextItem, EventMsg::ItemCompleted, ItemCompletedEvent}, codex-rs/protocol/src/items.rs::{TurnItem::UserMessage, UserMessageItem}, codex-rs/rollout/src/policy.rs::persisted_rollout_item, codex-rs/rollout/src/rollout_file_name.rs::RolloutFileName, and codex-rs/models-manager/models.json (gpt-6.2-sol, effective 95% window 475000). Initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, the initial session_file step also contained turn_context ahead of UserPromptSubmit, and the session_file step at offset 1000 held event_msg item_completed UserMessage.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "0b9ba4a38c18ef7f",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000006.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000006",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000006",
+          "turn_id": "turn-0006",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000006.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Audit the billing retry loop."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "first_prompt": "Audit the billing retry loop.",
+      "prompt": "Audit the billing retry loop.",
+      "activity_description": "Audit the billing retry loop."
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000006.jsonl",
+        "rows": []
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000006",
+          "turn_id": "turn-0006",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000006.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Focus on backoff jitter first."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "first_prompt": "Audit the billing retry loop.",
+      "prompt": "Focus on backoff jitter first.",
+      "activity_description": "Focus on backoff jitter first."
+    }
+  ]
+}

@@ -3781,15 +3781,15 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 4,
+          "supplied": 27,
           "applicable": 43
         },
         "live_figures": {
-          "supplied": 8,
+          "supplied": 9,
           "applicable": 15
         },
         "history": {
-          "supplied": 4,
+          "supplied": 6,
           "applicable": 14
         },
         "account": {
@@ -3805,7 +3805,7 @@
           "applicable": 23
         },
         "control": {
-          "supplied": 8,
+          "supplied": 9,
           "applicable": 10
         },
         "launch": {
@@ -3987,7 +3987,62 @@
               "unmet": []
             },
             {
+              "scenario": "conversation_rewind",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "denial_vs_interrupt",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "fast_mode_toggle",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "fresh_clear",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "hookless_turn_error",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "late_tool_after_stop",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "manual_compact",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "mid_turn_steer",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "model_switch",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "overload_pause",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "permission_waiting",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "pre_tool_progress",
               "provenance": "source-derived",
               "unmet": []
             },
@@ -3997,12 +4052,47 @@
               "unmet": []
             },
             {
+              "scenario": "same_pane_fork",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "session_title",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "tool_loop",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "tool_progress",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "turn_ends",
               "provenance": "source-derived",
               "unmet": []
             },
             {
+              "scenario": "turn_error",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "turn_limit",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
               "scenario": "turn_starts",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "usage_limit_pause",
               "provenance": "source-derived",
               "unmet": []
             }
@@ -4031,7 +4121,9 @@
               "provenance": "source-derived"
             },
             "state.mid_turn_description_updates": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "mid_turn_steer",
+              "provenance": "source-derived"
             },
             "state.turn_ends": {
               "state": "observed",
@@ -4039,34 +4131,52 @@
               "provenance": "source-derived"
             },
             "state.turn_error_label": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "turn_error",
+              "provenance": "source-derived"
             },
             "state.turn_limit_outcome": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "turn_limit",
+              "provenance": "source-derived"
             },
             "state.denial_vs_interrupt": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "denial_vs_interrupt",
+              "provenance": "source-derived"
             },
             "state.pre_tool_activity": {
               "state": "untested"
             },
             "state.current_tool": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "pre_tool_progress",
+              "provenance": "source-derived"
             },
             "state.tool_call_counted": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "tool_progress",
+              "provenance": "source-derived"
             },
             "state.tool_loop_warning": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "tool_loop",
+              "provenance": "source-derived"
             },
             "state.tool_effect_phase": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "tool_progress",
+              "provenance": "source-derived"
             },
             "state.manual_compact_starts": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "manual_compact",
+              "provenance": "source-derived"
             },
             "state.compaction_finishes": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "manual_compact",
+              "provenance": "source-derived"
             },
             "state.clean_session_exit": {
               "state": "untested"
@@ -4075,26 +4185,36 @@
               "state": "untested"
             },
             "state.hookless_turn_error": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "hookless_turn_error",
+              "provenance": "source-derived"
             },
             "state.no_request_alert": {
               "state": "unsupported",
               "reason": "request_starts_unrecorded"
             },
             "state.follows_fresh_clear": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "fresh_clear",
+              "provenance": "source-derived"
             },
             "state.follows_same_pane_fork": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "same_pane_fork",
+              "provenance": "source-derived"
             },
             "state.follows_compact_rotation": {
               "state": "untested"
             },
             "state.rewind_updates_card": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "conversation_rewind",
+              "provenance": "source-derived"
             },
             "state.model_live_switches": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "model_switch",
+              "provenance": "source-derived"
             },
             "state.reasoning_effort": {
               "state": "observed",
@@ -4105,31 +4225,47 @@
               "state": "untested"
             },
             "state.fast_mode_live": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "fast_mode_toggle",
+              "provenance": "source-derived"
             },
             "state.session_title_description": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "session_title",
+              "provenance": "source-derived"
             },
             "state.usage_limit_pauses": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "usage_limit_pause",
+              "provenance": "source-derived"
             },
             "state.overload_pauses": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "overload_pause",
+              "provenance": "source-derived"
             },
             "state.late_tool_ignored": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "late_tool_after_stop",
+              "provenance": "source-derived"
             },
             "state.editing_phase": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "tool_progress",
+              "provenance": "source-derived"
             },
             "state.non_edit_progress": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "tool_progress",
+              "provenance": "source-derived"
             },
             "state.hookless_review_settles": {
               "state": "untested"
             },
             "state.manual_compact_releases": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "manual_compact",
+              "provenance": "source-derived"
             },
             "state.safety_outage_pauses": {
               "state": "untested"
@@ -4165,7 +4301,9 @@
               "provenance": "source-derived"
             },
             "live_figures.post_compaction_estimate": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "manual_compact",
+              "provenance": "source-derived"
             },
             "live_figures.latest_fresh_input": {
               "state": "observed",
@@ -4222,7 +4360,9 @@
               "provenance": "source-derived"
             },
             "history.replay_readable_messages": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "tool_progress",
+              "provenance": "source-derived"
             },
             "history.stats_outside_rimz": {
               "state": "untested"
@@ -4256,7 +4396,9 @@
               "state": "untested"
             },
             "history.stats_tool_counts": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "tool_progress",
+              "provenance": "source-derived"
             },
             "history.model_tokens_per_sec": {
               "state": "untested"
@@ -4464,7 +4606,9 @@
               "state": "untested"
             },
             "control.interrupt_confirmed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "denial_vs_interrupt",
+              "provenance": "source-derived"
             }
           }
         }

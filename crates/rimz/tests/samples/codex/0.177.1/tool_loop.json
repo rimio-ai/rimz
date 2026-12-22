@@ -1,0 +1,144 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "tool_loop",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #tool-names); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, PreToolUseCommandInput, PostToolUseCommandInput}, codex-rs/core/src/hook_runtime.rs::{inspect_pending_input, run_pre_tool_use_hooks, run_post_tool_use_hooks, hook_permission_mode}, codex-rs/core/src/tools/registry.rs::{ToolRegistry::dispatch_any_with_state, apply_pre_tool_use, apply_post_tool_use}, codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs::ExecCommandHandler::{pre_tool_use_payload, post_tool_use_payload} (maps exec_command to Bash with identical tool_input { command }), codex-rs/protocol/src/protocol.rs::{SessionMeta, EventMsg::TurnStarted, TurnContextItem}, codex-rs/rollout/src/rollout_file_name.rs::RolloutFileName, and codex-rs/models-manager/models.json (gpt-6.2-sol, tool_mode code_mode_only). Initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, the initial session_file step also contained turn_context ahead of UserPromptSubmit, and PostToolUse carried tool_response.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "1239dccfe88b15ce",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000013.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000013",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000013",
+          "turn_id": "turn-0014",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000013.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Verify the failing parser test."
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000013",
+          "turn_id": "turn-0014",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000013.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PreToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "Bash",
+          "tool_input": {},
+          "tool_use_id": "exec-000009"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000013",
+          "turn_id": "turn-0014",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000013.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PostToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "Bash",
+          "tool_input": {
+            "command": "cargo test --lib parser"
+          },
+          "tool_use_id": "exec-000009"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3000,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000013",
+          "turn_id": "turn-0014",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000013.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PreToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "Bash",
+          "tool_input": {},
+          "tool_use_id": "exec-000010"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4000,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000013",
+          "turn_id": "turn-0014",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000013.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PostToolUse",
+          "model": "gpt-6.2-sol",
+          "tool_name": "Bash",
+          "tool_input": {
+            "command": "cargo test --lib parser"
+          },
+          "tool_use_id": "exec-000010"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "tool_repeat": {
+        "tool": "Bash",
+        "count": 2
+      }
+    }
+  ]
+}

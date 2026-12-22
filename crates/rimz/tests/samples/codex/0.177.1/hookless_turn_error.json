@@ -1,0 +1,85 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "hookless_turn_error",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #rollout-records); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/schema.rs::UserPromptSubmitCommandInput, codex-rs/core/src/hook_runtime.rs::{inspect_pending_input, hook_permission_mode}, codex-rs/core/src/session/turn.rs::{run_turn, run_hooks_and_record_input_entries}, codex-rs/core/src/tasks/mod.rs::Session::on_task_finished (an errored turn fires no Stop hook and writes event_msg task_complete with last_agent_message null and error), codex-rs/protocol/src/protocol.rs::{SessionMeta, EventMsg::TurnStarted, TurnStartedEvent, TurnContextItem, EventMsg::TurnComplete, TurnCompleteEvent, ErrorEvent, CodexErrorInfo::Unauthorized}, codex-rs/protocol/src/error.rs::{CodexErr::to_codex_protocol_error, CodexErrorDetails::RefreshTokenFailed}, codex-rs/login/src/auth/manager.rs::REFRESH_TOKEN_UNKNOWN_MESSAGE (the error text), codex-rs/rollout/src/rollout_file_name.rs::RolloutFileName, and codex-rs/models-manager/models.json (gpt-6.2-sol, effective 95% window 475000). Initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, the initial session_file step also contained turn_context ahead of UserPromptSubmit.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "a0bfb630aed1c383",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000008.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000008",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000008",
+          "turn_id": "turn-0008",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000008.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Summarize the authentication flow."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000008.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:01.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_complete",
+              "error": {
+                "message": "Your access token could not be refreshed. Please log out and sign in again."
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "failed",
+      "turn_error_label": "Your access token could not be refreshed. Please log out and sign in again."
+    }
+  ]
+}
