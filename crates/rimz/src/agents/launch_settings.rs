@@ -1,12 +1,5 @@
-//! The one `--settings` document a launch carries. A provider that takes a JSON settings
-//! object on its command line merges every RimZ contribution into the last `--settings` in
-//! argv, inline or a file, and emits that one document again.
-
 use std::path::{Path, PathBuf};
 
-/// Merge into the last `--settings` in `args` (or an empty object), replace every
-/// occurrence with the result, and return the private artifact to publish when the source
-/// was a file, `private_inline` is set, or `pending` already holds one.
 pub(in crate::agents) fn merge_settings(
     cwd: &Path,
     artifact_dir: &Path,
@@ -77,8 +70,6 @@ pub(in crate::agents) fn merge_settings(
     Ok(None)
 }
 
-/// Union `additions` into the string array `object[section][key]`, keeping first
-/// occurrences.
 pub(in crate::agents) fn union_settings_array(
     object: &mut serde_json::Map<String, serde_json::Value>,
     section: &str,
