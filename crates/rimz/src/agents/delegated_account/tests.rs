@@ -395,6 +395,38 @@ fn pi_opencode_usage_selection_keeps_scope_expiry_identity_and_adapter_domains()
 }
 
 #[test]
+fn openai_oauth_with_an_account_id_and_no_tokens_keeps_its_account_key() {
+    for (adapter, provider, credential) in [
+        (
+            Adapter::Pi,
+            "openai-codex",
+            serde_json::json!({"type":"oauth","access":"","refresh":"","accountId":"acct"}),
+        ),
+        (
+            Adapter::OpenCode,
+            "openai",
+            serde_json::json!({
+                "type":"oauth","access":"","refresh":"","metadata":{"accountID":"acct"}
+            }),
+        ),
+    ] {
+        let loaded = Credentials {
+            stamp: Some(42),
+            entries: Ok(
+                serde_json::from_value(serde_json::json!({ provider: credential })).unwrap(),
+            ),
+        };
+        let AccountProbe::Found(account) =
+            probe_account(adapter, loaded, || UsedProvider::Named(provider.into()))
+        else {
+            panic!("the stored credential is found")
+        };
+        assert_eq!(account.metered, Some(true));
+        assert_eq!(account.account_key.as_deref(), Some("acct"), "{provider}");
+    }
+}
+
+#[test]
 fn pi_opencode_usage_selection_handles_api_key_unsupported_empty_and_malformed_maps() {
     assert!(matches!(
         select_usage(
