@@ -9,7 +9,7 @@ use crate::agents::context::reading::{CallSplit, ContextReading};
 use crate::agents::context::{PricedRequest, SubagentUsageCursor};
 use crate::agents::pricing::{PriceBook, TokenSplit};
 use crate::agents::spending::{SplitPrice, lookup_split_price, should_replace_usage_duplicate};
-use crate::agents::transcript_fs::read_anchored_transcript;
+use crate::agents::transcript_fs::try_read_anchored_transcript;
 
 use super::spend::{ClaudeEntry, ClaudeUsage, priced_entry, request_split};
 use super::subagents::subagents_dir;
@@ -53,7 +53,7 @@ pub(super) fn advance_cursor(
         .cloned()
         .unwrap_or_else(|| fresh.clone());
 
-    let read = read_anchored_transcript(&path, cursor.offset, cursor.anchor)?;
+    let read = try_read_anchored_transcript(&path, cursor.offset, cursor.anchor).ok()?;
     if read.rewritten {
         cursor = fresh;
     }

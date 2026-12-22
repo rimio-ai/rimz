@@ -19,10 +19,9 @@ pub enum TranscriptRole {
     Assistant,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranscriptMessage {
     pub role: TranscriptRole,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<Timestamp>,
     pub text: String,
 }
@@ -32,7 +31,7 @@ pub struct TranscriptMessage {
 /// JSONL adapters interpret this as a byte offset. Row-oriented stores can
 /// interpret the same monotonic value as a row id while keeping callers
 /// independent of the provider's storage format.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TranscriptPosition(u64);
 
 impl TranscriptPosition {
