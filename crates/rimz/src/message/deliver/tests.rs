@@ -779,6 +779,34 @@ fn receiver_readiness_holds_a_refused_or_unconfirmed_receiver_at_every_gate_and_
             Some("refused_last"),
         ),
         (
+            "a refusal stamped with the alias the current model resolved from",
+            {
+                let mut resolved = refused_ping("claude-fable-5-2", now, 2 * minute);
+                let context = resolved.context.as_mut().unwrap();
+                context.turn_error.as_mut().unwrap().model = Some("fable".to_owned());
+                resolved
+            },
+            read_at(now - 30 * minute),
+            Some("unconfirmed"),
+        ),
+        (
+            "a refusal stamped with another model",
+            {
+                let mut switched = refused_ping("claude-fable-5-2", now, 2 * minute);
+                let context = switched.context.as_mut().unwrap();
+                context.turn_error.as_mut().unwrap().model = Some("opus".to_owned());
+                switched
+            },
+            read_at(now - 30 * minute),
+            None,
+        ),
+        (
+            "a refusal stamped with a model that names nothing, as the current one does",
+            refused_ping("[1m]", now, 2 * minute),
+            read_at(now - 30 * minute),
+            None,
+        ),
+        (
             "a read since that shows the account spent",
             refused_ping("claude-fable-5-2", now, 2 * minute),
             read_used_at(100, now - minute),

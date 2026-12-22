@@ -202,10 +202,11 @@ fn rests_outside_a_budget_park(agent: &AgentState, status: AgentStatus) -> bool 
 }
 
 fn marker_on(marker: &AgentTurnError, model: &str) -> bool {
-    marker
-        .model
-        .as_deref()
-        .is_none_or(|stamp| parsed_model_key(stamp) == parsed_model_key(model))
+    marker.model.as_deref().is_none_or(|stamp| {
+        parsed_model_key(stamp)
+            .zip(parsed_model_key(model))
+            .is_some_and(|(stamp, model)| stamp.covers(&model))
+    })
 }
 
 #[derive(Default)]
