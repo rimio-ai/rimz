@@ -293,6 +293,34 @@ fn maps_every_canonical_lifecycle_event() {
 }
 
 #[test]
+fn a_dropped_child_event_carries_nothing_that_reaches_its_parent() {
+    let adapter = adapter();
+    for (event, agent_id, field) in [
+        ("tool_use", "child", ("tool_name", "write")),
+        ("awaiting_input", "child", ("ask", "question")),
+        ("turn_end", "child", ("final_message", "done")),
+        ("session_end", "child", ("reason", "exit")),
+        ("context", "child", ("model", "model-1")),
+        ("subagent_start", "root", ("model", "model-1")),
+    ] {
+        let mut value = payload(event);
+        value["agent_id"] = json!(agent_id);
+        value[field.0] = json!(field.1);
+        let decoded = adapter
+            .decode_hook(event, &value, &BTreeMap::new())
+            .expect("test hook decodes");
+        assert_eq!(decoded.lifecycle(), None, "{event}");
+        assert_eq!(decoded.event_agent_id(), None, "{event}");
+        assert_eq!(decoded.context_agent_id(), None, "{event}");
+        assert_eq!(decoded.observed_context(), None, "{event}");
+        assert_eq!(decoded.final_message(), None, "{event}");
+        assert!(decoded.questions().is_empty(), "{event}");
+        assert!(!decoded.records_progress(), "{event}");
+        assert!(!decoded.ends_session(), "{event}");
+    }
+}
+
+#[test]
 fn historical_discovery_requires_transcripts_and_spend_probe() {
     let transcript_only = transcript_adapter(false);
     assert_eq!(
