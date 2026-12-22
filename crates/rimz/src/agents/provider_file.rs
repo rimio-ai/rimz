@@ -39,7 +39,7 @@ pub(super) fn remove_file(path: &Path) -> atomic::Result<()> {
 }
 
 pub(crate) fn create_empty_if_absent(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
     const MODE: u32 = 0o600;
 
@@ -54,7 +54,7 @@ pub(crate) fn create_empty_if_absent(path: &Path) -> std::io::Result<()> {
         .mode(MODE)
         .open(path)
     {
-        Ok(_) => Ok(()),
+        Ok(file) => file.set_permissions(std::fs::Permissions::from_mode(MODE)),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             let meta = std::fs::symlink_metadata(path)?;
             if meta.is_file() {
@@ -292,6 +292,36 @@ mod tests {
         );
         assert_eq!(fs::read_link(&cycle_a).unwrap(), Path::new("cycle-b"));
         assert_eq!(fs::read_link(&cycle_b).unwrap(), Path::new("cycle-a"));
+    }
+
+    #[test]
+    fn create_empty_if_absent_keeps_0600_under_a_strict_umask() {
+        if std::env::var_os("RIMZ_TEST_STRICT_UMASK").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "agents::provider_file::tests::create_empty_if_absent_keeps_0600_under_a_strict_umask",
+                    "--nocapture",
+                ])
+                .env("RIMZ_TEST_STRICT_UMASK", "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o277));
+        create_empty_if_absent(&path).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]
