@@ -282,16 +282,8 @@ pub(super) fn command(value: &Value) -> Option<&str> {
     }
 }
 
-fn display(value: &Value) -> String {
-    match value {
-        Value::String(command) => command.clone(),
-        Value::Object(object) => object
-            .get("command")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| value.to_string()),
-        other => other.to_string(),
-    }
+pub(super) fn display(value: &Value) -> String {
+    command(value).map_or_else(|| value.to_string(), ToOwned::to_owned)
 }
 
 #[cfg(test)]
@@ -329,6 +321,19 @@ mod tests {
             upsert(&mut root, &spec);
             assert!(strip(&mut root, &spec));
             assert_eq!(Value::Object(root), after);
+        }
+    }
+
+    #[test]
+    fn a_blank_command_is_displayed_as_its_json() {
+        for value in [json!({"type": "command", "command": ""}), json!("")] {
+            let root = Map::from_iter([("statusLine".to_owned(), value.clone())]);
+            assert_eq!(
+                classify(&root, &spec(&["statusLine"])),
+                Some(StatusLineChange::Wrapping {
+                    original: value.to_string()
+                })
+            );
         }
     }
 }
