@@ -160,7 +160,7 @@ impl<'a> Pane<'a> {
     }
 
     fn event(&self, kind: &str) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + WAIT;
         loop {
             let events = self.events();
             if let Some(event) = events.iter().find(|event| event["kind"] == kind) {
