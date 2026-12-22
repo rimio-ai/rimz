@@ -189,12 +189,7 @@ fn run_drain(project_root: PathBuf, once: bool) -> Result<()> {
 fn run_feed(source: String, event: Option<String>, globals: &GlobalFlags) -> Result<()> {
     let result = run_feed_inner(source.clone(), event.clone(), globals);
     if let Err(error) = &result {
-        rimz::diag::hook_feed::append(&rimz::diag::hook_feed::Record {
-            at: jiff::Timestamp::now(),
-            source,
-            event,
-            error: format!("{error:#}"),
-        });
+        rimz::diag::hook_feed::append(&source, event.as_deref(), &format!("{error:#}"));
     }
     result
 }
