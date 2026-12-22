@@ -2684,7 +2684,7 @@
           "applicable": 14
         },
         "account": {
-          "supplied": 2,
+          "supplied": 12,
           "applicable": 14
         },
         "asks": {
@@ -2869,6 +2869,11 @@
           "version": "2.1.345",
           "scenarios": [
             {
+              "scenario": "account_status",
+              "provenance": "synthetic",
+              "unmet": []
+            },
+            {
               "scenario": "ask_answered",
               "provenance": "captured",
               "unmet": []
@@ -2881,6 +2886,11 @@
             {
               "scenario": "background_shells",
               "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "billing_mode",
+              "provenance": "synthetic",
               "unmet": []
             },
             {
@@ -2914,6 +2924,11 @@
               "unmet": []
             },
             {
+              "scenario": "credential_switch",
+              "provenance": "synthetic",
+              "unmet": []
+            },
+            {
               "scenario": "denial_vs_interrupt",
               "provenance": "captured",
               "unmet": []
@@ -2929,6 +2944,11 @@
               "unmet": []
             },
             {
+              "scenario": "extra_credits",
+              "provenance": "synthetic",
+              "unmet": []
+            },
+            {
               "scenario": "fast_mode_toggle",
               "provenance": "captured",
               "unmet": []
@@ -2939,8 +2959,18 @@
               "unmet": []
             },
             {
+              "scenario": "gateway_spend_limit",
+              "provenance": "synthetic",
+              "unmet": []
+            },
+            {
               "scenario": "interrupted_subagent",
               "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "lapsed_subscription",
+              "provenance": "synthetic",
               "unmet": []
             },
             {
@@ -2951,6 +2981,11 @@
             {
               "scenario": "mid_turn_steer",
               "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "model_sub_limit",
+              "provenance": "synthetic",
               "unmet": []
             },
             {
@@ -3446,10 +3481,14 @@
               "state": "untested"
             },
             "account.subscription_plan": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "synthetic"
             },
             "account.billing_mode": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "billing_mode",
+              "provenance": "synthetic"
             },
             "account.signed_out_status": {
               "state": "observed",
@@ -3457,31 +3496,47 @@
               "provenance": "captured"
             },
             "account.five_hour_window": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "synthetic"
             },
             "account.weekly_window": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "synthetic"
             },
             "account.other_duration_windows": {
               "state": "untested"
             },
             "account.model_sub_limit": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "model_sub_limit",
+              "provenance": "synthetic"
             },
             "account.extra_credits": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "extra_credits",
+              "provenance": "synthetic"
             },
             "account.gateway_spend_limit": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "gateway_spend_limit",
+              "provenance": "synthetic"
             },
             "account.weekly_allowance_size": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "synthetic"
             },
             "account.lapsed_subscription": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "lapsed_subscription",
+              "provenance": "synthetic"
             },
             "account.credential_change_isolation": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "credential_switch",
+              "provenance": "synthetic"
             },
             "asks.waiting_clears": {
               "state": "observed",

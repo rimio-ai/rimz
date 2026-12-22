@@ -1783,8 +1783,8 @@ fn claude_gateway_spend_limit_sample(clock_epoch: Timestamp) -> Sample {
                     0,
                     json!({
                         "loggedIn": true,
-                        "authMethod": "claude.ai",
-                        "subscriptionType": "enterprise"
+                        "authMethod": "third_party",
+                        "apiProvider": "gateway"
                     }),
                 ),
             }),

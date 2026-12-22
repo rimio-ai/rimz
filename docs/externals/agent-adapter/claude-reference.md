@@ -27,7 +27,8 @@ Coverage is depth on what RimZ wires and breadth as an index. The hook events, s
 | Side questions and prompt suggestions | <https://code.claude.com/docs/en/interactive-mode> | 2026-12-12 |
 | Built-in tools and commands | <https://code.claude.com/docs/en/tools-reference>, <https://code.claude.com/docs/en/commands> | 2026-12-11 |
 | Release history and version boundaries | <https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md> | 2026-12-11 |
-| Released implementation | [2.1.345 Linux x64 package](https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.345.tgz). Literals cited at 2.1.345 were read from the native Linux x64 build of that version on the capture host, whose `--version` prints `2.1.345 (Claude Code)` | 2026-12-11; the package URL was resolved, not unpacked |
+| Released implementation | [2.1.345 Linux x64 package](https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.345.tgz). Literals cited at 2.1.345 were read from the native Linux x64 build of that version on the capture host, whose `--version` prints `2.1.345 (Claude Code)` (sha256 `ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6`). The page cites object layouts, constants, and comparisons decoded from it as the 2.1.345 binary, and its embedded `claude-code.d.ts` by name | 2026-12-11; the package URL was resolved, not unpacked |
+| Released types | `package/sdk.d.ts` in [`@anthropic-ai/claude-agent-sdk` 0.3.345](https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.3.345.tgz) (tarball sha256 `bff7cd850854d7f696b312d969ec26f6b8651c17dd443df50b22e2ab669952c7`), whose manifest names the 2.1.345 Linux x64 build by the sha256 above. The page cites it as SDK 0.3.345 | 2026-12-22 |
 | Live captures | 98 capture cases of 2.1.345 terminal and `-p` sessions on one Linux host: hook payloads, statusline frames, transcripts, and screens. The page cites them as 2.1.345 captures | 2026-12-11; three cases on 2026-12-12, dated inline |
 | Earlier binary-only observations | [2.1.270 npm package](https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.270.tgz). Historical observations name their build inline. The Linux bridge schema below was rechecked at 2.1.296 and the auth status JSON at 2.1.345 | dated inline |
 
@@ -473,8 +474,8 @@ Each field means the following ([available data](https://code.claude.com/docs/en
 | `fast_mode` | whether fast mode is on |
 | `effort.level` | live effort level, including `/effort` changes; Ultracode reports `xhigh` |
 | `thinking.enabled` | whether extended thinking is on |
-| `rate_limits.{five_hour,seven_day}.{used_percentage,resets_at}` | claude.ai window fill from 0 to 100, and reset in Unix epoch seconds |
-| `rate_limits.spend_limit.{used_percentage,resets_at}` | Claude apps gateway spend limit; can exceed 100; 2.1.251 and later |
+| `rate_limits.{five_hour,seven_day}.{used_percentage,resets_at}` | claude.ai window fill from 0 to 100 (at most one decimal in the 2.1.345 binary and `claude-code.d.ts`), and reset in Unix epoch seconds. Each window is omitted when absent; `rate_limits` itself is omitted when all three windows are absent |
+| `rate_limits.spend_limit.{used_percentage,resets_at}` | Claude apps gateway spend limit; 0 to 100 with at most one decimal and can exceed 100; 2.1.251 and later, confirmed in the 2.1.345 binary and `claude-code.d.ts` |
 | `rate_limits.spend_limit.{used_usd,limit_usd,period}` | estimated spend and cap in USD, and `daily`, `weekly`, or `monthly`. All three fields can be absent. Requires client and gateway 2.1.284 or later |
 | `vim.mode` | `NORMAL`, `INSERT`, `VISUAL`, or `VISUAL LINE` |
 | `agent.name` | agent name under `--agent` or agent settings |
@@ -868,22 +869,23 @@ The same report observed `organization.seat_tier = "team_standard"` on `GET http
 
 ## Auth surface
 
-`claude auth status` prints the login as JSON by default, or text with `--text`, and exits 0 when logged in and 1 when not ([CLI reference](https://code.claude.com/docs/en/cli-reference)). The docs publish no field list. The field list was checked against the 2.1.296 Linux package's JSON construction and against `claude auth status` output from 2.1.345 in an isolated configuration home on 2026-12-11; token-source and identity mappings below follow the 2.1.310 bundle. What RimZ reads from them is [adapter_claude.md → Account and balance](../../internals/agents/adapter_claude.md#account-and-balance).
+`claude auth status` prints the login as JSON by default, or text with `--text`, and exits 0 when logged in and 1 when not ([CLI reference](https://code.claude.com/docs/en/cli-reference)). The docs publish no field list. The field list was checked against the 2.1.296 Linux package's JSON construction, an object layout in the 2.1.345 binary whose keys match it, and `claude auth status` output from 2.1.345 in an isolated configuration home on 2026-12-11; token-source and identity mappings below follow the 2.1.310 bundle. What RimZ reads from them is [adapter_claude.md → Account and balance](../../internals/agents/adapter_claude.md#account-and-balance).
 
 | Field | Meaning |
 | --- | --- |
 | `loggedIn` | whether a login is present |
-| `authMethod` | `claude.ai` for the legacy subscription credential, `api_key_helper` for `apiKeyHelper`, and `oauth_token` for a profile-store Console login or an environment/FD token. A stored API key reports `api_key` from 2.1.286 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21286)); older keys report `apiKey`. Signed-out output from 2.1.345 reports `none` |
-| `apiProvider` | API provider in use |
-| `subscriptionType` | plan tier, such as `max` or `pro` |
+| `authMethod` | `claude.ai` for the legacy subscription credential, `api_key_helper` for `apiKeyHelper`, `oauth_token` for a profile-store Console login or an environment/FD token, and `third_party` for a third-party or gateway login (such as `apiProvider: "gateway"`, 2.1.310 bundle). A stored API key reports `api_key` from 2.1.286 ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21286)); older keys report `apiKey`. Signed-out output from 2.1.345 reports `none` |
+| `apiProvider` | API provider in use (`firstParty`, `bedrock`, `vertex`, `foundry`, `anthropicAws`, `anthropicGoogleCloud`, `mantle`, or `gateway` in SDK 0.3.345) |
+| `subscriptionType` | plan tier, such as `pro`, `max`, `team`, or `enterprise` (SDK 0.3.345) |
 | `email`, `orgId`, `orgName` | account identity |
 | `analyticsDisabled` | whether analytics are off |
 | `configDirectory`, `projectsDirectory` | resolved config and projects directories. `configDirectory` since 2.1.268 |
 | `forcedLoginMethod` | present when a forced login method is configured |
 | `allowedProviders` | present when provider policy defines the allowed set |
-| `apiKeySource` | present when the client identifies an API-key source |
+| `apiKeySource` | present when the client identifies an API-key source (`ANTHROPIC_API_KEY`, `apiKeyHelper`, `/login managed key`, or `none` in SDK 0.3.345) |
 | `loginExpiresAt` | the date a stored claude.ai sign-in ends, `null` without one; 2.1.318 and later ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.345/CHANGELOG.md#21318)) |
 | `consoleProfileSignInOffered` | Boolean printed by 2.1.345 in signed-in and signed-out output; the docs do not describe it |
+| `planTier`, `storedClaudeAiLogin`, `storedLoginOrganizationUuid`, `analyticsPending`, `gatewaySignInOffered`, `hybridSignInOffered`, `organizationSignInOrgId`, `organizationSignInEnded` | further keys of the matching 2.1.345 binary object layout; values and presence conditions are not established |
 
 Identity fields depend on the login. A `claude.ai` login includes `email`, `orgId`, `orgName`, and `subscriptionType`, each nullable. An `oauth_token` login, including a Console profile, prints none of those fields. A stored API key can include the three identity fields. A gateway login adds only `email`. Ordinary environment API-key logins omit those identity fields and `subscriptionType`.
 
@@ -905,18 +907,21 @@ Claude Code stores the login in `.credentials.json` under the config directory: 
 
 The Keychain item is a generic password with account `$USER` and service `Claude Code-credentials`. Under `CLAUDE_CONFIG_DIR`, the service gains a suffix of the first 8 hex characters of the SHA-256 of the directory, as in `Claude Code-credentials-1a2b3c4d`. The item name is read from the 2.1.270 binary.
 
-The file holds a root `claudeAiOauth` object; the docs publish no schema. Token fields below were read from the 2.1.270 binary; subscription metadata was checked in the [Claude Code 2.1.306 package](https://www.npmjs.com/package/@anthropic-ai/claude-code/v/2.1.306):
+The file holds a root `claudeAiOauth` object; the docs publish no schema. Token fields below were read from the 2.1.270 binary, subscription metadata was checked in the [Claude Code 2.1.306 package](https://www.npmjs.com/package/@anthropic-ai/claude-code/v/2.1.306), and the extended object layout was checked in the 2.1.345 binary:
 
 | Field | Meaning |
 | --- | --- |
 | `accessToken` | bearer token for API calls |
 | `refreshToken` | token Claude Code uses to refresh `accessToken` |
 | `expiresAt` | expiry in epoch milliseconds |
+| `refreshTokenExpiresAt` | refresh-token expiry present in the 2.1.345 `claudeAiOauth` object layout |
 | `scopes[]` | granted scopes, such as `user:profile` |
 | `subscriptionType` | cached subscription family, such as `max` or `pro` |
-| `rateLimitTier` | cached rate-limit tier; observed Max values are `default_claude_max_5x` and `default_claude_max_20x` |
+| `subscriptionTypeSource`, `subscriptionTypeVerifiedAt` | cached subscription provenance and verification timestamp stored in the 2.1.345 `claudeAiOauth` object layout |
+| `rateLimitTier` | cached rate-limit tier; observed Max values are `default_claude_max_5x` and `default_claude_max_20x` (both literals appear in 2.1.345, and 2.1.345 compares `rateLimitTier` against `default_claude_max_20x`) |
+| `clientId` | OAuth client identifier present in the 2.1.345 `claudeAiOauth` object layout |
 
-The 2.1.306 bundle takes `rateLimitTier` from `/api/oauth/profile`'s `organization.rate_limit_tier` and stores it beside `subscriptionType` on sign-in, token refresh, and profile re-verification. Its 20x check requires both `subscriptionType === "max"` and `rateLimitTier === "default_claude_max_20x"`. These are cached metadata, not a fresh profile read; [issue 87419](https://github.com/anthropics/claude-code/issues/87419) records a credential tier lagging the profile until another login.
+The 2.1.306 bundle takes `rateLimitTier` from `/api/oauth/profile`'s `organization.rate_limit_tier` and stores it beside `subscriptionType` on sign-in, token refresh, and profile re-verification. Its 20x check requires both `subscriptionType === "max"` and `rateLimitTier === "default_claude_max_20x"` (same comparison in the 2.1.345 binary). A 12-key layout in 2.1.345 also carries `accountUuid` and `organizationUuid`, though whether disk writes include those two keys is unverified. These are cached metadata, not a fresh profile read; [issue 87419](https://github.com/anthropics/claude-code/issues/87419) records a credential tier lagging the profile until another login.
 
 ### OAuth profile endpoint
 
@@ -926,20 +931,22 @@ On 2026-10-31, a live profile returned `organization.plan_display_name = "Ultra"
 
 ### OAuth usage endpoint
 
-`GET https://api.anthropic.com/api/oauth/usage` returns the plan usage windows for an OAuth login. It needs `Authorization: Bearer <accessToken>` and `anthropic-beta: oauth-2025-04-20`. Claude Code 2.1.270 calls it with a 5-second timeout, and also as `/api/oauth/usage?at_wall=1&skip_spend=1`. No public schema exists, and the binary does not fix the units of `utilization`, `percent`, or the credit fields. These are the fields the 2.1.270 client reads; live responses carry more:
+`GET https://api.anthropic.com/api/oauth/usage` returns the plan usage windows for an OAuth login. It needs `Authorization: Bearer <accessToken>` and `anthropic-beta: oauth-2025-04-20`. Claude Code 2.1.270 calls it with a 5-second timeout, and also as `/api/oauth/usage?at_wall=1&skip_spend=1`; the 2.1.345 binary carries `/api/oauth/usage?skip_spend=1`, `/api/oauth/usage?cedar_ember=1&skip_spend=1`, `/api/oauth/usage?at_wall=1&skip_spend=1`, and `/api/oauth/usage?kind_fountain=1`. No public HTTP schema exists; while the 2.1.270 binary did not fix field units, SDK 0.3.345 fixes all three: window `utilization` is 0 to 100, `limits[].percent` is 0 to 100, and `extra_usage` `used_credits` and `monthly_limit` are in minor units of `currency` (cents for USD). These are the fields the 2.1.270 and 2.1.345 clients read; live responses carry more:
 
 ```json
 {
   "five_hour": { "utilization": 12.5, "resets_at": "2026-09-21T14:13:20Z" },
   "seven_day": { "utilization": 37, "resets_at": "2026-09-27T09:06:40Z" },
-  "extra_usage": { "is_enabled": true, "used_credits": 725, "monthly_limit": 5000 },
+  "extra_usage": { "is_enabled": true, "used_credits": 725, "monthly_limit": 5000, "currency": "USD" },
   "limits": [
     {
       "kind": "weekly_scoped",
       "group": "weekly",
       "percent": 58,
       "resets_at": "2026-09-27T09:06:40Z",
-      "scope": { "model": { "display_name": "Fable" } }
+      "scope": { "model": { "display_name": "Fable" }, "surface": null },
+      "severity": "normal",
+      "is_active": false
     }
   ]
 }
@@ -947,10 +954,10 @@ On 2026-10-31, a live profile returned `organization.plan_display_name = "Ultra"
 
 | Field | Meaning |
 | --- | --- |
-| `five_hour`, `seven_day` | window with `utilization` and `resets_at` |
+| `five_hour`, `seven_day` | window with `utilization` (0 to 100) and `resets_at` (ISO 8601 string or null) |
 | `extra_usage.is_enabled` | whether paid extra usage is on |
-| `extra_usage.used_credits`, `monthly_limit` | extra usage spent and its cap |
-| `limits[]` | limit entries with `kind`, `group`, `percent`, `resets_at` (an ISO 8601 string), and `scope`. The client treats a `kind: "weekly_scoped"` entry with a string `scope.model.display_name` as a per-model weekly cap |
+| `extra_usage.used_credits`, `monthly_limit`, `currency` | extra usage spent and its cap in minor units of `currency` (cents for USD in SDK 0.3.345) |
+| `limits[]` | limit entries with `kind`, `group`, `percent` (0 to 100), `resets_at` (ISO 8601 string or null), `scope` (`model` and `surface`, each optional or null `{display_name}`), `severity` (`normal`, `warning`, or `critical`), and `is_active` (boolean). The client treats a `kind: "weekly_scoped"` entry with a string `scope.model.display_name` as a per-model weekly cap |
 
 Live captures on 2026-11-01 with the `claude-cli/2.1.316 (external, cli)` User-Agent showed two shapes. An account without a 5h limit returned `five_hour: null`, a `seven_day` object, and `weekly_all` plus `weekly_scoped` rows in `limits[]`, without a `session` row. An active Pro account returned `five_hour` and `seven_day` objects, with a `session` row beside `weekly_all`. The 2.1.316 client's `/usage` renderers gate "Current session" on a present `five_hour` with non-null `utilization`, not on the `limits[]` session row. An idle Pro/Team/Max account was not observed: that its unstarted window is a present object such as `{ "utilization": 0, "resets_at": null }`, rather than null, remains an inference.
 
@@ -966,7 +973,7 @@ curl -fsS 'https://api.anthropic.com/api/oauth/usage' \
   -A 'claude-cli/2.1.316 (external, cli)'
 ```
 
-An authenticated usage-endpoint capture on 2026-10-10 returned HTTP 403 with this body (request ID elided): `{"type":"error","error":{"type":"permission_error","message":"OAuth authentication is currently not allowed for this organization.","details":{"error_visibility":"user_facing","error_code":"oauth_not_allowed_for_organization"}},"request_id":"req_…"}`. The machine-readable code sits at `error.details.error_code`; `error.type` carries the class and `error.message` the human text. Source: a local curl capture against a lapsed account. This differs from a 401 credential rejection. The capture does not establish a `StopFailure.error` mapping.
+An authenticated usage-endpoint capture on 2026-10-10 returned HTTP 403 with this body (request ID elided): `{"type":"error","error":{"type":"permission_error","message":"OAuth authentication is currently not allowed for this organization.","details":{"error_visibility":"user_facing","error_code":"oauth_not_allowed_for_organization"}},"request_id":"req_…"}`. The machine-readable code sits at `error.details.error_code`; `error.type` carries the class and `error.message` the human text. Source: a local curl capture against a lapsed account. The 2.1.345 binary compares HTTP 403 and `serverErrorCode` with `oauth_not_allowed_for_organization` in one predicate, which appears to belong to the managed-policy fetch; how it treats this 403 on the usage request is not established, so the body rests on the capture alone. This differs from a 401 credential rejection. The capture does not establish a `StopFailure.error` mapping.
 
 With the `cedar_ember=1` query parameter, live probes on 2026-09-26 returned banked limit resets in the same body, without changing windows or `extra_usage`. The 2.1.283 binary's User-Agent format is `claude-cli/<version> (external, cli)`. Probes with a different product prefix or without the suffix returned `ineligible_reason: "surface"`; `unknown`, 2.1.173, and 2.1.270 with the suffix returned `"cli_version"`, while 2.1.283 returned `eligible: true`. The exact minimum version was not established. An abridged eligible response:
 
@@ -1131,19 +1138,19 @@ One row per catalog observation element that applies to Claude Code, in catalog 
 | `history.subagent_historical_spend` | subagent transcripts ([Subagents and background work](#subagents-and-background-work), [Transcript JSONL](#transcript-jsonl)) | `native_subagent` |
 | `history.stats_tool_counts` | `tool_use` blocks of assistant lines ([Transcript JSONL](#transcript-jsonl)) | `tool_progress` |
 | `history.model_tokens_per_sec` | assistant `usage` and `timestamp` ([Transcript JSONL](#transcript-jsonl)) | `context_fill` |
-| `account.provider_login_id` | `email` and `orgId` ([Auth surface](#auth-surface)), and the profile ([OAuth profile endpoint](#oauth-profile-endpoint)) | untested: login ruling |
-| `account.subscription_plan` | `subscriptionType` ([Auth surface](#auth-surface), [Credentials](#credentials)), the profile ([OAuth profile endpoint](#oauth-profile-endpoint)), and the lineup ([Plans](#plans)) | untested: login ruling |
-| `account.billing_mode` | `authMethod` and `apiKeySource` ([Auth surface](#auth-surface)) | untested: login ruling |
+| `account.provider_login_id` | `email` and `orgId` ([Auth surface](#auth-surface)), and the profile ([OAuth profile endpoint](#oauth-profile-endpoint)) | untested: reader gap (RimZ hashes email and org id and keeps neither) |
+| `account.subscription_plan` | `subscriptionType` ([Auth surface](#auth-surface), [Credentials](#credentials)), the profile ([OAuth profile endpoint](#oauth-profile-endpoint)), and the lineup ([Plans](#plans)) | `account_status` |
+| `account.billing_mode` | `authMethod` and `apiKeySource` ([Auth surface](#auth-surface)) | `billing_mode` |
 | `account.signed_out_status` | `loggedIn` and the exit code of `claude auth status` ([Auth surface](#auth-surface)) | `signed_out` |
-| `account.five_hour_window` | `rate_limits.five_hour` ([Field reference](#field-reference)) and `five_hour` ([OAuth usage endpoint](#oauth-usage-endpoint)) | untested: login ruling |
-| `account.weekly_window` | `rate_limits.seven_day` ([Field reference](#field-reference)) and `seven_day` ([OAuth usage endpoint](#oauth-usage-endpoint)) | untested: login ruling |
+| `account.five_hour_window` | `rate_limits.five_hour` ([Field reference](#field-reference)) and `five_hour` ([OAuth usage endpoint](#oauth-usage-endpoint)) | `account_status` |
+| `account.weekly_window` | `rate_limits.seven_day` ([Field reference](#field-reference)) and `seven_day` ([OAuth usage endpoint](#oauth-usage-endpoint)) | `account_status` |
 | `account.other_duration_windows` | no upstream surface: the statusline's subscriber windows are `five_hour` and `seven_day` ([available data](https://code.claude.com/docs/en/statusline#available-data), [Field reference](#field-reference)), and the 2.1.345 build groups the usage endpoint's `limits[]` rows under `session` and `weekly` ([OAuth usage endpoint](#oauth-usage-endpoint)) |  |
-| `account.model_sub_limit` | `weekly_scoped` entries of `limits[]` ([OAuth usage endpoint](#oauth-usage-endpoint)) | untested: login ruling |
-| `account.extra_credits` | `extra_usage` ([OAuth usage endpoint](#oauth-usage-endpoint)) | untested: login ruling |
-| `account.gateway_spend_limit` | `rate_limits.spend_limit` ([Field reference](#field-reference)) | untested: login ruling |
-| `account.weekly_allowance_size` | `rateLimitTier` ([Credentials](#credentials)), the profile tier ([OAuth profile endpoint](#oauth-profile-endpoint)), and plan sizes ([Plans](#plans)) | untested: login ruling |
-| `account.lapsed_subscription` | the usage endpoint's HTTP 403 `oauth_not_allowed_for_organization`, captured against a lapsed account ([OAuth usage endpoint](#oauth-usage-endpoint)), and the `StopFailure.error` values `oauth_org_not_allowed` and `billing_error` ([Hooks RimZ wires](#hooks-rimz-wires), [Transcript death certificate](#transcript-death-certificate)) | untested: login ruling |
-| `account.credential_change_isolation` | the stored login ([Credentials](#credentials)) and its identity ([Auth surface](#auth-surface)) | untested: login ruling |
+| `account.model_sub_limit` | `weekly_scoped` entries of `limits[]` ([OAuth usage endpoint](#oauth-usage-endpoint)) | `model_sub_limit` |
+| `account.extra_credits` | `extra_usage` ([OAuth usage endpoint](#oauth-usage-endpoint)) | `extra_credits` |
+| `account.gateway_spend_limit` | `rate_limits.spend_limit` ([Field reference](#field-reference)) | `gateway_spend_limit` |
+| `account.weekly_allowance_size` | `rateLimitTier` ([Credentials](#credentials)), the profile tier ([OAuth profile endpoint](#oauth-profile-endpoint)), and plan sizes ([Plans](#plans)) | `account_status` |
+| `account.lapsed_subscription` | the usage endpoint's HTTP 403 `oauth_not_allowed_for_organization`, captured against a lapsed account ([OAuth usage endpoint](#oauth-usage-endpoint)), and the `StopFailure.error` values `oauth_org_not_allowed` and `billing_error` ([Hooks RimZ wires](#hooks-rimz-wires), [Transcript death certificate](#transcript-death-certificate)) | `lapsed_subscription` |
+| `account.credential_change_isolation` | the stored login ([Credentials](#credentials)) and its identity ([Auth surface](#auth-surface)) | `credential_switch` |
 | `asks.waiting_clears` | `PostToolUse` after the answer ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `ask_answered` |
 | `asks.permission_waiting` | `PermissionRequest` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `permission_waiting` |
 | `asks.shell_permission_listed` | `PermissionRequest` for `Bash` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `permission_waiting` |
