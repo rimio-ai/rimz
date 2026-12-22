@@ -653,6 +653,28 @@ fn a_bracketed_spelling_of_a_hidden_cached_id_keeps_its_known_efforts() {
 }
 
 #[test]
+fn a_variant_routed_ahead_of_its_base_takes_the_bases_provider() {
+    let (_dir, paths) = temp_paths();
+    let login = ProviderLogin::default_for(AgentKind::new_unchecked("codex")).key();
+    write_codex_cache(
+        &paths,
+        &login,
+        &[("o3-probe", false, &["low", "medium"])],
+        &[],
+    );
+    let config: MachineConfig =
+        toml::from_str("[tiers]\njunior = [\"o3-probe[1m]\", \"o3-probe[1m][b]\"]").unwrap();
+    let catalog = ModelCatalog::build(&config, &paths, |kind| {
+        (kind == "codex").then(|| login.clone())
+    });
+    for name in ["o3-probe[1m]", "o3-probe[1m][b]"] {
+        let entry = catalog.entry_for(name).unwrap();
+        assert_eq!(entry.provider.as_deref(), Some("codex"), "{name}");
+        assert!(entry.fast, "{name}");
+    }
+}
+
+#[test]
 fn nested_variants_stay_listed_after_their_base() {
     let (_dir, paths) = temp_paths();
     let config: MachineConfig = toml::from_str(

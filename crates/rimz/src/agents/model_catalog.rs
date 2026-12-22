@@ -87,6 +87,7 @@ impl ModelCatalog {
             &mut work,
         );
         collect_cached_catalog_entries(&cached_catalogs, &mut work);
+        infer_missing_providers(&models, &mut work);
 
         resolve_display_tiers(&config.tiers, &models, &mut work);
         let entries = finalize_and_sort(work, &cached_catalogs, &models);
@@ -332,7 +333,7 @@ fn infer_provider_with_variant(
     }
     let mut candidate = spelling;
     while let Some((base, _)) = split_variant(candidate) {
-        if let Some(idx) = find_model_index(work, base, |_| true) {
+        if let Some(idx) = find_model_index(work, base, |entry| entry.provider.is_some()) {
             return work[idx].provider.clone();
         }
         candidate = base;
@@ -435,6 +436,18 @@ fn collect_cached_catalog_entries(
             entry.adapter_order = after_adapter_table + position;
             work.push(entry);
         }
+    }
+}
+
+fn infer_missing_providers(models: &ModelsConfig, work: &mut [WorkEntry]) {
+    for idx in 0..work.len() {
+        if work[idx].provider.is_some() {
+            continue;
+        }
+        let provider = infer_provider_with_variant(work, models, &work[idx].name);
+        let id = inferred_id(provider.as_deref(), &work[idx].name);
+        work[idx].provider = provider;
+        work[idx].id = work[idx].id.take().or(id);
     }
 }
 
