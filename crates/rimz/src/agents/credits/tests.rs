@@ -545,8 +545,6 @@ fn extra_credits_usable_until_proven_exhausted() {
 
 #[test]
 fn extra_credits_remaining_percentage() {
-    // Remaining percentage works from either a used or a remaining figure,
-    // and is None when neither pins the balance against the limit.
     assert_eq!(
         ExtraCredits::known(Some(12.0), None, Some(50.0)).remaining_percentage(),
         Some(76)
@@ -636,4 +634,22 @@ fn http_replay_serves_captured_responses_and_fails_unmatched_offline_without_ret
         );
     }
     assert!(!http_replay::is_active());
+}
+
+#[test]
+fn url_host_strips_scheme_userinfo_and_path_components() {
+    assert_eq!(
+        url_host("https://user:secret@api.anthropic.com:443/api/oauth/usage?a=1#frag"),
+        "api.anthropic.com:443"
+    );
+    assert_eq!(
+        url_host("https://api.openai.com/v1/usage?token=xyz"),
+        "api.openai.com"
+    );
+    assert_eq!(
+        url_host("http://tok@127.0.0.1:8080#section"),
+        "127.0.0.1:8080"
+    );
+    assert_eq!(url_host("https://example.test?token=xyz"), "example.test");
+    assert_eq!(url_host("chatgpt.com/backend-api/wham"), "chatgpt.com");
 }
