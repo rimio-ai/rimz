@@ -67,9 +67,9 @@ use launch::{
 };
 use model::{
     Action, CLOSED_WINDOW, CONTINUE_FOCUS_POLL_INTERVAL, CatalogLoadApply, ChildOutcome, ClosedRow,
-    ClosedState, ContinueFocusDecision, Effect, KeyOutcome, LaunchChildOutcome, Notice, NoticeTone,
-    PaletteEvent, PaletteState, RevalidationDecision, RevalidationTick, RoomRoster, command_line,
-    room_roster_with_root_at,
+    ClosedState, ConfigWatch, ContinueFocusDecision, Effect, KeyOutcome, LaunchChildOutcome,
+    Notice, NoticeTone, PaletteEvent, PaletteState, RevalidationDecision, RevalidationTick,
+    RoomRoster, command_line, room_roster_with_root_at,
 };
 use new_draft::{LaunchingSummary, PreviewEnv, PreviewRequest, PreviewWorker, has_extra_flag};
 use output::{
@@ -1408,12 +1408,19 @@ fn run_terminal(
         cursor::MoveTo(0, 0)
     )?;
     let no_color = rimz::tui::no_color();
+    let config_watch = ConfigWatch::new(
+        MachineConfig::config_path(),
+        MachineConfig::theme_path(),
+        rimz::mux::room_settings::keys_record_path(ctx.runtime(), mux),
+    );
     let mut saved_theme_config = ThemeConfig::load_lenient();
     let mut detected_truecolor: Option<bool> = None;
     let mut saved_theme =
         resolve_palette_theme(&saved_theme_config, no_color, &mut detected_truecolor);
     let mut preview_theme_cache: Option<(String, PaletteTheme)> = None;
-    let mut state = open_palette_state(mode, opener, &ctx.workspace.session_name).with_mux(mux);
+    let mut state = open_palette_state(mode, opener, &ctx.workspace.session_name)
+        .with_mux(mux)
+        .with_config_watch(config_watch);
     let last_launch = ctx.runtime().palette_last_launch_path();
     let tab_select_endpoint = popup_child
         .then(|| rimz::mux::own_pane_id(mux))
@@ -1530,6 +1537,9 @@ fn run_terminal(
         }
         if state.mode() == Mode::Commands {
             driver.mark_dirty(state.ensure_commands_loaded(Timestamp::now()));
+        }
+        if driver.first_frame_drawn && !driver.defer_first_refresh && now >= driver.next_refresh {
+            driver.mark_dirty(state.check_watched_config_files());
         }
         driver.load_keys_before_draw(&mut state, &mut applied_keys_loader, read_applied_keys());
         if state.take_theme_reload_needed() {

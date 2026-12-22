@@ -392,6 +392,10 @@ fn keys_paths(runtime: &RuntimePaths, mux: MuxName) -> (PathBuf, PathBuf) {
     }
 }
 
+pub fn keys_record_path(runtime: &RuntimePaths, mux: MuxName) -> PathBuf {
+    keys_paths(runtime, mux).0
+}
+
 pub(super) fn read_keys_file(path: &std::path::Path) -> Option<KeysRecordFile> {
     let bytes = std::fs::read(path).ok()?;
     serde_json::from_slice::<KeysRecordFile>(&bytes)

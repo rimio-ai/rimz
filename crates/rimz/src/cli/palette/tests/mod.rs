@@ -45548,3 +45548,454 @@ fn new_options_without_profile_keep_leading_space_and_front_cursor() {
     press_text(&mut team_pick, "forge");
     assert_eq!(team_pick.query, "+forge --bg");
 }
+
+fn write_file_atomically(path: &std::path::Path, contents: &[u8]) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("create parent dir");
+    }
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    std::fs::write(&tmp, contents).expect("write temp file");
+    std::fs::rename(&tmp, path).expect("rename temp file");
+}
+
+fn write_applied_keys_record_file(
+    runtime: &rimz::RuntimePaths,
+    mux: rimz::MuxName,
+    keymap: &rimz::config::keys::RoomKeymap,
+) {
+    let path = rimz::mux::room_settings::keys_record_path(runtime, mux);
+    let applied = rimz::mux::room_settings::AppliedKeymap {
+        fingerprint: keymap.fingerprint(),
+        keymap_name: keymap.keymap_name().map(str::to_owned),
+        room_style: keymap.room_style(),
+        applied_at_ms: 1_700_000_000_000,
+    };
+    let payload = serde_json::json!({
+        "version": 1,
+        "applied": applied,
+    });
+    write_file_atomically(&path, payload.to_string().as_bytes());
+}
+
+fn with_watched_palette_env(
+    body: impl FnOnce(&std::path::Path, &std::path::Path, &rimz::RuntimePaths, ConfigWatch),
+) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    let theme_path = dir.path().join("theme.toml");
+    let runtime = rimz::RuntimePaths::under(
+        rimz::ids::WorkspaceId::from_project_root(dir.path()),
+        dir.path(),
+    )
+    .expect("runtime paths");
+    let record_path = rimz::mux::room_settings::keys_record_path(&runtime, rimz::MuxName::Zellij);
+    let mut env = std::collections::BTreeMap::new();
+    env.insert(
+        "RIMZ_HOME".to_owned(),
+        dir.path().to_string_lossy().into_owned(),
+    );
+    rimz::utils::env::with_frame(env, dir.path().to_path_buf(), || {
+        write_file_atomically(
+            &config_path,
+            b"[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n",
+        );
+        write_file_atomically(&theme_path, b"[theme]\nscheme = \"default\"\n");
+        let rimz_km = rimz::config::MachineConfig::reload_settings_lenient().room_keymap();
+        write_applied_keys_record_file(&runtime, rimz::MuxName::Zellij, &rimz_km);
+        let watch = ConfigWatch::new(config_path.clone(), theme_path.clone(), record_path);
+        body(&config_path, &theme_path, &runtime, watch);
+    });
+}
+
+#[test]
+fn watched_config_and_record_reread_on_same_tab_select_and_keep_selection() {
+    use ratatui::backend::TestBackend;
+
+    with_watched_palette_env(|config_path, _theme_path, runtime, watch| {
+        let mut state = PaletteState::new(Mode::Keys, None, "rimz-7552")
+            .with_mux(rimz::MuxName::Zellij)
+            .with_config_watch(watch);
+        let mut driver = LoopDriver::new(true, Instant::now());
+        let mut loader = AppliedKeysLoader::new();
+        let theme = PaletteTheme::resolve(&ThemeConfig::default(), false, false);
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let read_record = || {
+            let rt = runtime.clone();
+            move || rimz::mux::room_settings::applied_keys(&rt, rimz::MuxName::Zellij)
+        };
+
+        driver.load_keys_before_draw(&mut state, &mut loader, read_record());
+        let _ = driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap();
+        assert!(!state.entries().iter().any(|e| e.id == "key:reload"));
+
+        driver.dirty = false;
+        assert_eq!(
+            driver.apply_palette_event_at(
+                PaletteEvent::SelectTab(Mode::Keys),
+                &mut state,
+                Some(Instant::now()),
+            ),
+            None,
+            "unchanged files on same-tab select must be a no-op"
+        );
+        assert!(!driver.dirty);
+
+        write_file_atomically(
+            config_path,
+            b"[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"tmux\"\n",
+        );
+        assert_eq!(
+            driver.apply_palette_event_at(
+                PaletteEvent::SelectTab(Mode::Keys),
+                &mut state,
+                Some(Instant::now()),
+            ),
+            Some(KeyOutcome::Continue),
+            "same-tab select after config edit must reload"
+        );
+        assert!(driver.dirty);
+        assert_eq!(
+            state.entries().get(state.selected).map(|e| e.id.as_str()),
+            Some("key:reload")
+        );
+        driver.load_keys_before_draw(&mut state, &mut loader, read_record());
+        let _ = driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap();
+        let frame = fixtures::buffer_text(terminal.backend().buffer());
+        assert!(frame.contains("rebind open rooms now"), "{frame}");
+        assert!(
+            frame.contains("this room still has the old keys: ↻ reload applies these"),
+            "{frame}"
+        );
+
+        driver.dirty = false;
+        assert_eq!(
+            driver.apply_palette_event_at(
+                PaletteEvent::SelectTab(Mode::Keys),
+                &mut state,
+                Some(Instant::now()),
+            ),
+            None
+        );
+
+        state.set_query("?card".to_owned());
+        let target_idx = state
+            .entries()
+            .iter()
+            .position(|e| e.label == "Next card")
+            .expect("Next card row");
+        state.selected = target_idx.max(1);
+        let moved_id = state.entries()[state.selected].id.clone();
+
+        write_file_atomically(
+            config_path,
+            b"[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"vim\"\n",
+        );
+        assert_eq!(
+            driver.apply_palette_event_at(
+                PaletteEvent::SelectTab(Mode::Keys),
+                &mut state,
+                Some(Instant::now()),
+            ),
+            Some(KeyOutcome::Continue)
+        );
+        driver.load_keys_before_draw(&mut state, &mut loader, read_record());
+        assert_eq!(
+            state.entries().get(state.selected).map(|e| e.id.as_str()),
+            Some(moved_id.as_str()),
+            "moved selection must stay on the same row id"
+        );
+
+        let vim_km = rimz::config::MachineConfig::reload_settings_lenient().room_keymap();
+        write_applied_keys_record_file(runtime, rimz::MuxName::Zellij, &vim_km);
+        state.set_query("?".to_owned());
+        assert_eq!(
+            driver.apply_palette_event_at(
+                PaletteEvent::SelectTab(Mode::Keys),
+                &mut state,
+                Some(Instant::now()),
+            ),
+            Some(KeyOutcome::Continue)
+        );
+        driver.load_keys_before_draw(&mut state, &mut loader, read_record());
+        let _ = driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap();
+        let promoted_frame = fixtures::buffer_text(terminal.backend().buffer());
+        assert!(!promoted_frame.contains("rebind open rooms now"));
+        assert!(!promoted_frame.contains("this room still has the old keys"));
+
+        let ids: std::collections::HashSet<String> =
+            state.entries().into_iter().map(|e| e.id).collect();
+        assert_eq!(
+            ids.len(),
+            state.entries().len(),
+            "every Keys entry must carry a unique id"
+        );
+    });
+
+    with_watched_palette_env(|config_path, _theme_path, runtime, watch| {
+        let mut state = PaletteState::new(Mode::Keys, None, "rimz-7552")
+            .with_mux(rimz::MuxName::Zellij)
+            .with_config_watch(watch);
+        let mut driver = LoopDriver::new(true, Instant::now());
+        let mut loader = AppliedKeysLoader::new();
+        let read_record = || {
+            let rt = runtime.clone();
+            move || rimz::mux::room_settings::applied_keys(&rt, rimz::MuxName::Zellij)
+        };
+        driver.load_keys_before_draw(&mut state, &mut loader, read_record());
+        assert_eq!(state.selected, 0);
+        assert!(!state.entries().iter().any(|e| e.id == "key:reload"));
+
+        state.handle_event(PaletteEvent::SelectTab(Mode::Cards), 10, None);
+        write_file_atomically(
+            config_path,
+            b"[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n[keys.bind.normal]\n\"Alt+j\" = \"none\"\n\"Alt+l\" = \"card.next\"\n",
+        );
+        state.handle_event(PaletteEvent::SelectTab(Mode::Keys), 10, None);
+        driver.load_keys_before_draw(&mut state, &mut loader, read_record());
+        assert_eq!(
+            state.entries().get(state.selected).map(|e| e.id.as_str()),
+            Some("key:reload"),
+            "returning to Keys after leaving at row 0 must select new reload row"
+        );
+
+        let rimz_rebound = rimz::config::MachineConfig::reload_settings_lenient().room_keymap();
+        write_applied_keys_record_file(runtime, rimz::MuxName::Zellij, &rimz_rebound);
+        state.handle_event(PaletteEvent::SelectTab(Mode::Keys), 10, None);
+        driver.load_keys_before_draw(&mut state, &mut loader, read_record());
+        assert!(!state.entries().iter().any(|e| e.id == "key:reload"));
+
+        let next_card_idx = state
+            .entries()
+            .iter()
+            .position(|e| {
+                e.key_row
+                    .as_deref()
+                    .is_some_and(|r| r.mode_label == "normal mode" && r.action_id == "card.next")
+            })
+            .expect("Next card row in normal mode");
+        assert!(next_card_idx > 0);
+        state.selected = next_card_idx;
+        state.handle_event(PaletteEvent::SelectTab(Mode::Cards), 10, None);
+        write_file_atomically(
+            config_path,
+            b"[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n[keys.bind.normal]\n\"Alt+j\" = \"none\"\n\"Alt+l\" = \"card.next\"\n\"Alt+k\" = \"none\"\n\"Alt+h\" = \"card.prev\"\n",
+        );
+        state.handle_event(PaletteEvent::SelectTab(Mode::Keys), 10, None);
+        driver.load_keys_before_draw(&mut state, &mut loader, read_record());
+        let kept_moved = state
+            .entries()
+            .get(state.selected)
+            .and_then(|e| e.key_row.as_deref().cloned())
+            .expect("selected key row");
+        assert_eq!(kept_moved.action_id, "card.next");
+        assert_eq!(kept_moved.chord_display, "Alt+l");
+
+        let with_prev_rebound =
+            rimz::config::MachineConfig::reload_settings_lenient().room_keymap();
+        write_applied_keys_record_file(runtime, rimz::MuxName::Zellij, &with_prev_rebound);
+        state.handle_event(PaletteEvent::SelectTab(Mode::Keys), 10, None);
+        driver.load_keys_before_draw(&mut state, &mut loader, read_record());
+        assert!(!state.entries().iter().any(|e| e.id == "key:reload"));
+
+        write_file_atomically(
+            config_path,
+            b"[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n[keys.bind.normal]\n\"Alt+j\" = \"none\"\n\"Alt+m\" = \"card.next\"\n\"Alt+k\" = \"none\"\n\"Alt+h\" = \"card.prev\"\n\"Alt+i\" = \"card.prev\"\n",
+        );
+        state.handle_event(PaletteEvent::SelectTab(Mode::Keys), 10, None);
+        driver.load_keys_before_draw(&mut state, &mut loader, read_record());
+        let selected_row = state
+            .entries()
+            .get(state.selected)
+            .and_then(|e| e.key_row.as_deref().cloned())
+            .expect("selected key row");
+        assert_eq!(
+            selected_row.action_id, "card.next",
+            "moved selection must follow a row even when its own chord changes and reload inserts at top"
+        );
+        assert_eq!(selected_row.chord_display, "Alt+m");
+        let after_entries = state.entries();
+        let prev_count = after_entries
+            .iter()
+            .filter(|e| {
+                e.key_row
+                    .as_deref()
+                    .is_some_and(|r| r.mode_label == "normal mode" && r.action_id == "card.prev")
+            })
+            .count();
+        assert_eq!(prev_count, 2);
+        let unique_ids: std::collections::HashSet<&str> =
+            after_entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(unique_ids.len(), after_entries.len());
+    });
+}
+
+#[test]
+fn watched_theme_keys_switch_and_refresh_reloads() {
+    use ratatui::backend::TestBackend;
+
+    with_watched_palette_env(|_config_path, theme_path, _runtime, watch| {
+        let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552")
+            .with_mux(rimz::MuxName::Zellij)
+            .with_config_watch(watch);
+        state.ensure_commands_loaded(Timestamp::now());
+        assert!(!state.take_theme_reload_needed());
+
+        write_file_atomically(theme_path, b"[theme]\nscheme = \"Catppuccin Mocha\"\n");
+        assert_eq!(
+            state.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, None),
+            Some(KeyOutcome::Continue)
+        );
+        assert!(state.take_theme_reload_needed());
+        let rendered =
+            fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+        assert!(
+            rendered
+                .lines()
+                .any(|line| line.contains("Theme") && line.contains("Catppuccin Mocha")),
+            "quick settings must reflect updated theme.toml:\n{rendered}"
+        );
+    });
+
+    with_watched_palette_env(|config_path, theme_path, runtime, watch| {
+        let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552")
+            .with_mux(rimz::MuxName::Zellij)
+            .with_config_watch(watch);
+        let mut driver = LoopDriver::new(false, Instant::now());
+        let mut loader = AppliedKeysLoader::new();
+        let theme = PaletteTheme::resolve(&ThemeConfig::default(), false, false);
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let read_record = || {
+            let rt = runtime.clone();
+            move || rimz::mux::room_settings::applied_keys(&rt, rimz::MuxName::Zellij)
+        };
+
+        let _ = driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap();
+        driver.load_room_keymap_if_ready(&mut state);
+        driver.load_applied_keys(&mut state, &mut loader, read_record());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while loader.is_pending() {
+            loader.poll(&mut state);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        write_file_atomically(
+            config_path,
+            b"[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"tmux\"\n",
+        );
+        assert_eq!(
+            state.handle_key(KeyCode::Char('?'), KeyModifiers::NONE, 10),
+            KeyOutcome::Continue
+        );
+        driver.load_keys_before_draw(&mut state, &mut loader, read_record());
+        let _ = driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap();
+        assert!(
+            fixtures::buffer_text(terminal.backend().buffer()).contains("rebind open rooms now"),
+            "switching to Keys by typing `?` must check watched files before draw"
+        );
+
+        let tmux_km = rimz::config::MachineConfig::reload_settings_lenient().room_keymap();
+        write_applied_keys_record_file(runtime, rimz::MuxName::Zellij, &tmux_km);
+        write_file_atomically(theme_path, b"[theme]\nscheme = \"Catppuccin Mocha\"\n");
+        assert!(state.check_watched_config_files());
+        assert!(state.take_theme_reload_needed());
+        driver.mark_dirty(true);
+        driver.load_keys_before_draw(&mut state, &mut loader, read_record());
+        let _ = driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap();
+        assert!(
+            !fixtures::buffer_text(terminal.backend().buffer()).contains("rebind open rooms now"),
+            "on Keys, refresh reload must land record re-read before next draw"
+        );
+
+        state.set_query(String::new());
+        write_file_atomically(
+            config_path,
+            b"[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n",
+        );
+        state.set_query("?".to_owned());
+        driver.load_keys_before_draw(&mut state, &mut loader, read_record());
+        assert!(state.entries().iter().any(|e| e.id == "key:reload"));
+    });
+}
+
+#[test]
+fn watched_file_reload_does_not_disturb_open_setting_picker_output_view_or_action() {
+    with_watched_palette_env(|config_path, _theme_path, _runtime, watch| {
+        let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552")
+            .with_mux(rimz::MuxName::Zellij)
+            .with_config_watch(watch);
+        state.ensure_commands_loaded(Timestamp::now());
+
+        let theme_idx = state
+            .entries()
+            .iter()
+            .position(|e| e.id == "setting:theme.scheme")
+            .expect("Theme setting row");
+        state.selected = theme_idx;
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+        press_text(&mut state, "no");
+        let picker_before = state
+            .setting_picker()
+            .map(|p| (p.setting.key, p.filter.clone(), p.selected.clone()));
+
+        write_file_atomically(
+            config_path,
+            b"[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"tmux\"\n",
+        );
+        assert_eq!(
+            state.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, None),
+            Some(KeyOutcome::Continue)
+        );
+        assert_eq!(
+            state
+                .setting_picker()
+                .map(|p| (p.setting.key, p.filter.clone(), p.selected.clone())),
+            picker_before
+        );
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+        state.open_output_view_from_commands(vec!["doctor".to_owned()], false, false);
+        let output = state.output_view_mut().expect("output view");
+        output
+            .lines
+            .extend(["line 1", "line 2", "line 3", "line 4", "line 5"].map(str::to_owned));
+        output.status = super::output::OutputStatus::Exited {
+            code: Some(0),
+            elapsed: Duration::from_millis(5),
+        };
+        output.scroll.offset = 2;
+        write_file_atomically(
+            config_path,
+            b"[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n",
+        );
+        assert!(state.check_watched_config_files());
+        assert_eq!(state.output_view().map(|v| v.scroll.offset), Some(2));
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+        state.begin_act(&["reload".to_owned()], "reload".to_owned());
+        write_file_atomically(
+            config_path,
+            b"[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"tmux\"\n",
+        );
+        assert_eq!(
+            state.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, None),
+            None,
+            "tab select stays dropped during a running action"
+        );
+        assert!(state.check_watched_config_files());
+        assert!(state.is_act_running());
+    });
+}
