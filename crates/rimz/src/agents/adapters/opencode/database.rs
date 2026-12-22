@@ -283,21 +283,20 @@ mod tests {
     #[test]
     fn unreadable_credentials_are_unavailable_not_logged_out() {
         use crate::agents::account::{AccountProbe, AccountProbeError};
-        use crate::agents::delegated_account::{Adapter, Config, probe_account};
+        use crate::agents::delegated_account::{Adapter, UsedProvider, probe_account};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("opencode.db");
-        let load_path = path.clone();
-        let config = Config {
-            adapter: Adapter::OpenCode,
-            load_credentials: Box::new(move || load_credentials_at(&load_path)),
-            used_provider: Box::new(|| crate::agents::delegated_account::UsedProvider::Silent),
-            api_key_types: &["key"],
-            account_key_domain: b"test",
-        };
-        assert!(matches!(probe_account(&config), AccountProbe::LoggedOut));
+        assert!(matches!(
+            probe_account(Adapter::OpenCode, load_credentials_at(&path), || {
+                UsedProvider::Silent
+            }),
+            AccountProbe::LoggedOut
+        ));
         std::fs::write(&path, b"not a SQLite database").unwrap();
         assert!(matches!(
-            probe_account(&config),
+            probe_account(Adapter::OpenCode, load_credentials_at(&path), || {
+                UsedProvider::Silent
+            }),
             AccountProbe::Unavailable(AccountProbeError::ReadFailed)
         ));
     }

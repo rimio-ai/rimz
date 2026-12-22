@@ -71,26 +71,6 @@ fn reading_expectations_keep_static_windows_and_direct_metered_accounts() {
     }
 }
 
-fn config(adapter: Adapter, used: Option<&str>, domain: &'static [u8]) -> Config<'static> {
-    let used = used.map(str::to_owned);
-    Config {
-        adapter,
-        load_credentials: Box::new(|| Credentials {
-            stamp: None,
-            entries: Ok(BTreeMap::new()),
-        }),
-        used_provider: Box::new(move || {
-            used.clone()
-                .map_or(UsedProvider::Silent, UsedProvider::Named)
-        }),
-        api_key_types: match adapter {
-            Adapter::Pi => &["api_key"],
-            Adapter::OpenCode => &["key"],
-        },
-        account_key_domain: domain,
-    }
-}
-
 fn future_ms() -> u64 {
     unix_now_ms() + 60_000
 }
@@ -107,18 +87,22 @@ fn go_sessions_link_console_credentials_but_exact_credentials_win() {
                 "type":kind, "access":"exact", "expires":future_ms()
             });
         }
-        let mut config = config(Adapter::OpenCode, Some("opencode-go"), b"open");
-        let display_body = body.clone();
-        config.load_credentials = Box::new(move || Credentials {
+        let loaded = Credentials {
             stamp: Some(42),
-            entries: Ok(serde_json::from_value(display_body.clone()).unwrap()),
-        });
-        let AccountProbe::Found(account) = probe_account(&config) else {
+            entries: Ok(serde_json::from_value(body.clone()).unwrap()),
+        };
+        let AccountProbe::Found(account) = probe_account(Adapter::OpenCode, loaded, || {
+            UsedProvider::Named("opencode-go".into())
+        }) else {
             panic!("Go session should select a stored credential")
         };
-        let usage = select_usage(body.to_string().as_bytes(), &config)
-            .map(|selected| selected.provider)
-            .map_err(|error| matches!(error, Error::ApiKeyOnly { .. }));
+        let usage = select_usage(
+            body.to_string().as_bytes(),
+            Adapter::OpenCode,
+            Some("opencode-go"),
+        )
+        .map(|selected| selected.provider)
+        .map_err(|error| matches!(error, Error::ApiKeyOnly { .. }));
         (account.sub_provider, usage)
     });
     assert_eq!(
@@ -136,12 +120,13 @@ fn console_oauth_has_display_only_scope_and_leaves_the_plan_to_usage() {
     let surfaces =
         [Adapter::OpenCode, Adapter::Pi].map(|adapter| adapter.has_quota_surface("opencode"));
     assert_eq!(surfaces, [true, false]);
-    let mut config = config(Adapter::OpenCode, Some("opencode"), b"open");
-    config.load_credentials = Box::new(|| Credentials {
+    let loaded = Credentials {
         stamp: Some(42),
         entries: Ok(serde_json::from_str(r#"{"opencode":{"type":"oauth"}}"#).unwrap()),
-    });
-    let AccountProbe::Found(account) = probe_account(&config) else {
+    };
+    let AccountProbe::Found(account) = probe_account(Adapter::OpenCode, loaded, || {
+        UsedProvider::Named("opencode".into())
+    }) else {
         panic!("Console credential should select an account")
     };
     assert_eq!(
@@ -170,7 +155,8 @@ fn console_org_changes_account_identity_without_exposing_it() {
         }});
         let selected = select_usage(
             body.to_string().as_bytes(),
-            &config(Adapter::OpenCode, Some("opencode"), b"open"),
+            Adapter::OpenCode,
+            Some("opencode"),
         )
         .unwrap();
         selected.account_key
@@ -200,29 +186,15 @@ fn pi_opencode_display_selection_preserves_exact_labels_and_leaves_silence_undec
     let selected = select_display(&credentials, Some("openai"), Adapter::OpenCode).unwrap();
     assert_eq!(selected.0, "openai");
     assert_eq!(
-        provider_label(
-            &config(Adapter::OpenCode, None, b"open"),
-            selected.0,
-            selected.1.kind.as_deref()
-        ),
+        provider_label(Adapter::OpenCode, selected.0, selected.1.kind.as_deref()),
         "OpenAI API Key"
     );
     assert_eq!(
-        provider_label(
-            &config(Adapter::OpenCode, None, b"open"),
-            "opencode",
-            Some("external")
-        ),
+        provider_label(Adapter::OpenCode, "opencode", Some("external")),
         "OpenCode External"
     );
-    assert_eq!(
-        provider_label(&config(Adapter::Pi, None, b"pi"), "custom", None),
-        "custom"
-    );
-    assert_eq!(
-        provider_label(&config(Adapter::Pi, None, b"pi"), "opencode", None),
-        "opencode"
-    );
+    assert_eq!(provider_label(Adapter::Pi, "custom", None), "custom");
+    assert_eq!(provider_label(Adapter::Pi, "opencode", None), "opencode");
     assert!(select_display(&credentials, None, Adapter::OpenCode).is_none());
 }
 
@@ -299,13 +271,11 @@ fn classification_covers_named_fallback_and_silent_for_both_adapters() {
             if count == 2 {
                 body["openai"] = serde_json::json!({"type": "oauth"});
             }
-            let mut config = config(adapter, None, b"test");
-            config.used_provider = Box::new(move || resolution.clone());
-            config.load_credentials = Box::new(move || Credentials {
+            let loaded = Credentials {
                 stamp: Some(42),
-                entries: Ok(serde_json::from_value(body.clone()).unwrap()),
-            });
-            let AccountProbe::Found(account) = probe_account(&config) else {
+                entries: Ok(serde_json::from_value(body).unwrap()),
+            };
+            let AccountProbe::Found(account) = probe_account(adapter, loaded, || resolution) else {
                 panic!("nonempty credentials should be found")
             };
             actual.push((
@@ -327,16 +297,17 @@ fn classification_covers_named_fallback_and_silent_for_both_adapters() {
 
 #[test]
 fn credentials_classify_every_provider_without_nesting_or_exposing_secrets() {
-    let mut config = config(Adapter::Pi, Some("openai-codex"), b"pi");
-    config.load_credentials = Box::new(|| Credentials {
+    let loaded = Credentials {
         stamp: Some(42),
         entries: Ok(serde_json::from_value(serde_json::json!({
             "anthropic": {"type": "api_key", "key": "private-key"},
             "openai-codex": {"type": "oauth", "access": "private-token", "accountId": "acct"}
         }))
         .unwrap()),
-    });
-    let AccountProbe::Found(account) = probe_account(&config) else {
+    };
+    let AccountProbe::Found(account) = probe_account(Adapter::Pi, loaded, || {
+        UsedProvider::Named("openai-codex".into())
+    }) else {
         panic!("account")
     };
     assert_eq!(account.credentials.len(), 2);
@@ -374,17 +345,13 @@ fn pi_opencode_usage_selection_keeps_scope_expiry_identity_and_adapter_domains()
         future_ms(),
         future_ms()
     );
-    let pi = select_usage(json.as_bytes(), &config(Adapter::Pi, Some("openai"), b"pi")).unwrap();
+    let pi = select_usage(json.as_bytes(), Adapter::Pi, Some("openai")).unwrap();
     assert_eq!(
         pi.account_key,
-        hashed_account_key(b"pi", "access-token", "o")
+        hashed_account_key(b"rimz/pi-oauth-account-key/v1", "access-token", "o")
     );
     assert_eq!(pi.scope, ProviderAccountScope::default());
-    let opencode = select_usage(
-        json.as_bytes(),
-        &config(Adapter::OpenCode, Some("openai"), b"open"),
-    )
-    .unwrap();
+    let opencode = select_usage(json.as_bytes(), Adapter::OpenCode, Some("openai")).unwrap();
     assert_eq!(opencode.account_key, "acct");
     assert_eq!(
         opencode.scope,
@@ -394,34 +361,25 @@ fn pi_opencode_usage_selection_keeps_scope_expiry_identity_and_adapter_domains()
         r#"{{"openai-codex":{{"type":"oauth","access":"c","expires":{},"accountId":"codex-acct"}}}}"#,
         future_ms()
     );
-    let codex = select_usage(codex.as_bytes(), &config(Adapter::Pi, None, b"pi")).unwrap();
+    let codex = select_usage(codex.as_bytes(), Adapter::Pi, None).unwrap();
     assert_eq!(codex.account_key, "codex-acct");
     assert_eq!(
         codex.scope,
         ProviderAccountScope::sub_provider("openai", "oauth")
     );
 
-    let first = select_usage(
-        json.as_bytes(),
-        &config(Adapter::Pi, Some("anthropic"), b"pi"),
-    )
-    .unwrap();
+    let first = select_usage(json.as_bytes(), Adapter::Pi, Some("anthropic")).unwrap();
     let rotated = format!(
         r#"{{"anthropic":{{"type":"oauth","access":"rotated","refresh":"stable","expires":{}}}}}"#,
         future_ms()
     );
-    let rotated = select_usage(rotated.as_bytes(), &config(Adapter::Pi, None, b"pi")).unwrap();
+    let rotated = select_usage(rotated.as_bytes(), Adapter::Pi, None).unwrap();
     let access_only = format!(
         r#"{{"anthropic":{{"type":"oauth","access":"access-only","expires":{}}}}}"#,
         future_ms()
     );
-    let access_only =
-        select_usage(access_only.as_bytes(), &config(Adapter::Pi, None, b"pi")).unwrap();
-    let other = select_usage(
-        json.as_bytes(),
-        &config(Adapter::OpenCode, Some("anthropic"), b"opencode"),
-    )
-    .unwrap();
+    let access_only = select_usage(access_only.as_bytes(), Adapter::Pi, None).unwrap();
+    let other = select_usage(json.as_bytes(), Adapter::OpenCode, Some("anthropic")).unwrap();
     assert_eq!(first.provider, "anthropic");
     assert_eq!(first.account_key, rotated.account_key);
     assert_ne!(first.account_key, access_only.account_key);
@@ -431,7 +389,7 @@ fn pi_opencode_usage_selection_keeps_scope_expiry_identity_and_adapter_domains()
 
     let expired = br#"{"anthropic":{"type":"oauth","access":"a","expires":1}}"#;
     assert!(matches!(
-        select_usage(expired, &config(Adapter::Pi, None, b"pi")),
+        select_usage(expired, Adapter::Pi, None),
         Err(Error::TokenExpired { .. })
     ));
 }
@@ -441,16 +399,17 @@ fn pi_opencode_usage_selection_handles_api_key_unsupported_empty_and_malformed_m
     assert!(matches!(
         select_usage(
             br#"{"openai":{"type":"api_key","key":"k"}}"#,
-            &config(Adapter::Pi, Some("openai"), b"pi")
+            Adapter::Pi,
+            Some("openai"),
         ),
         Err(Error::ApiKeyOnly { .. })
     ));
     assert!(matches!(
-        select_usage(br#"{}"#, &config(Adapter::OpenCode, None, b"open")),
+        select_usage(br#"{}"#, Adapter::OpenCode, None),
         Err(Error::NoCredentials { .. })
     ));
     assert!(matches!(
-        select_usage(b"not json", &config(Adapter::Pi, None, b"pi")),
+        select_usage(b"not json", Adapter::Pi, None),
         Err(Error::Parse { .. })
     ));
     let outcomes: Vec<_> = [Adapter::Pi, Adapter::OpenCode]
@@ -461,9 +420,8 @@ fn pi_opencode_usage_selection_handles_api_key_unsupported_empty_and_malformed_m
                 "openai": {"type": "oauth", "access": "o", "expires": future_ms()}
             }))
             .unwrap();
-            let config = config(adapter, None, b"test");
             [None, Some("openai"), Some("unlisted")].map(|provider| {
-                select_usage_entries(&credentials, &config, provider)
+                select_usage_entries(&credentials, adapter, || UsedProvider::Silent, provider)
                     .ok()
                     .map(|selected| selected.provider)
             })
@@ -486,14 +444,16 @@ fn pi_opencode_usage_selection_handles_api_key_unsupported_empty_and_malformed_m
 fn pi_opencode_account_probe_handles_files_and_adapter_specific_keys() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
-    let mut pi = config(Adapter::Pi, Some("openai"), b"pi");
-    let auth_path = path.clone();
-    pi.load_credentials = Box::new(move || load_auth_file(&auth_path, Adapter::Pi));
-    assert!(matches!(probe_account(&pi), AccountProbe::LoggedOut));
+    let probe_pi = || {
+        probe_account(Adapter::Pi, load_auth_file(&path, Adapter::Pi), || {
+            UsedProvider::Named("openai".into())
+        })
+    };
+    assert!(matches!(probe_pi(), AccountProbe::LoggedOut));
 
     std::fs::write(&path, b"not json").unwrap();
     assert!(matches!(
-        probe_account(&pi),
+        probe_pi(),
         AccountProbe::Unavailable(AccountProbeError::UnparseableOutput)
     ));
 
@@ -506,7 +466,7 @@ fn pi_opencode_account_probe_handles_files_and_adapter_specific_keys() {
         }"#,
     )
     .unwrap();
-    let AccountProbe::Found(account) = probe_account(&pi) else {
+    let AccountProbe::Found(account) = probe_pi() else {
         panic!("pi account")
     };
     assert_eq!(account.plan.as_deref(), Some("OpenAI API Key"));
@@ -521,7 +481,7 @@ fn pi_opencode_account_probe_handles_files_and_adapter_specific_keys() {
         ),
     )
     .unwrap();
-    let AccountProbe::Found(account) = probe_account(&pi) else {
+    let AccountProbe::Found(account) = probe_pi() else {
         panic!("pi OAuth account")
     };
     assert_eq!(account.plan.as_deref(), Some("OpenAI OAuth"));
@@ -538,9 +498,11 @@ fn pi_opencode_account_probe_handles_files_and_adapter_specific_keys() {
     )
     .unwrap();
 
-    let mut opencode = config(Adapter::OpenCode, Some("opencode"), b"open");
-    opencode.load_credentials = Box::new(move || load_auth_file(&path, Adapter::OpenCode));
-    let AccountProbe::Found(account) = probe_account(&opencode) else {
+    let AccountProbe::Found(account) = probe_account(
+        Adapter::OpenCode,
+        load_auth_file(&path, Adapter::OpenCode),
+        || UsedProvider::Named("opencode".into()),
+    ) else {
         panic!("opencode account")
     };
     assert_eq!(account.plan.as_deref(), Some("OpenCode External"));
@@ -559,19 +521,22 @@ fn active_provider_resolves_only_after_valid_nonempty_auth() {
     RESOLVER_CALLS.store(0, Ordering::Relaxed);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
-    let mut config = config(Adapter::OpenCode, None, b"open");
-    let auth_path = path.clone();
-    config.load_credentials = Box::new(move || load_auth_file(&auth_path, Adapter::OpenCode));
-    config.used_provider = Box::new(counted_openai_provider);
+    let probe = || {
+        probe_account(
+            Adapter::OpenCode,
+            load_auth_file(&path, Adapter::OpenCode),
+            counted_openai_provider,
+        )
+    };
 
-    assert!(matches!(probe_account(&config), AccountProbe::LoggedOut));
+    assert!(matches!(probe(), AccountProbe::LoggedOut));
     std::fs::write(&path, b"not json").unwrap();
     assert!(matches!(
-        probe_account(&config),
+        probe(),
         AccountProbe::Unavailable(AccountProbeError::UnparseableOutput)
     ));
     std::fs::write(&path, b"{}").unwrap();
-    assert!(matches!(probe_account(&config), AccountProbe::LoggedOut));
+    assert!(matches!(probe(), AccountProbe::LoggedOut));
     assert_eq!(RESOLVER_CALLS.load(Ordering::Relaxed), 0);
 
     std::fs::write(
@@ -579,7 +544,7 @@ fn active_provider_resolves_only_after_valid_nonempty_auth() {
         br#"{"anthropic":{"type":"oauth"},"openai":{"type":"key"}}"#,
     )
     .unwrap();
-    let AccountProbe::Found(account) = probe_account(&config) else {
+    let AccountProbe::Found(account) = probe() else {
         panic!("valid credentials should select an account")
     };
     assert_eq!(account.sub_provider.as_deref(), Some("openai"));
@@ -615,13 +580,15 @@ fn opencode_2_5_1_credential_metadata_account_id_sets_account_id_without_changin
         }
     });
 
-    let mut opencode = config(Adapter::OpenCode, Some("opencode"), b"open");
-    let oc_body = body.clone();
-    opencode.load_credentials = Box::new(move || Credentials {
+    let credentials = || Credentials {
         stamp: Some(42),
-        entries: Ok(serde_json::from_value(oc_body.clone()).unwrap()),
-    });
-    let AccountProbe::Found(oc_account) = probe_account(&opencode) else {
+        entries: Ok(serde_json::from_value(body.clone()).unwrap()),
+    };
+    let used_provider = || UsedProvider::Named("opencode".to_owned());
+
+    let AccountProbe::Found(oc_account) =
+        probe_account(Adapter::OpenCode, credentials(), used_provider)
+    else {
         panic!("OpenCode Console credential should select an account")
     };
     assert_eq!(oc_account.account_id.as_deref(), Some("usr_sample_1"));
@@ -631,12 +598,8 @@ fn opencode_2_5_1_credential_metadata_account_id_sets_account_id_without_changin
     );
     assert_eq!(oc_account.credentials["openai"].account_id, None);
 
-    let mut pi = config(Adapter::Pi, Some("opencode"), b"pi");
-    pi.load_credentials = Box::new(move || Credentials {
-        stamp: Some(42),
-        entries: Ok(serde_json::from_value(body.clone()).unwrap()),
-    });
-    let AccountProbe::Found(pi_account) = probe_account(&pi) else {
+    let AccountProbe::Found(pi_account) = probe_account(Adapter::Pi, credentials(), used_provider)
+    else {
         panic!("Pi credential should select an account")
     };
     assert_eq!(pi_account.account_id, None);

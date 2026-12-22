@@ -30,17 +30,23 @@ impl Adapter {
         }
     }
 
+    fn api_key_types(self) -> &'static [&'static str] {
+        match self {
+            Self::Pi => &["api_key"],
+            Self::OpenCode => &["key"],
+        }
+    }
+
+    fn account_key_domain(self) -> &'static [u8] {
+        match self {
+            Self::Pi => b"rimz/pi-oauth-account-key/v1",
+            Self::OpenCode => b"rimz/opencode-oauth-account-key/v1",
+        }
+    }
+
     pub(super) fn has_quota_surface(self, provider: &str) -> bool {
         quota_surface(self, provider).is_some()
     }
-}
-
-pub(super) struct Config<'a> {
-    pub(crate) adapter: Adapter,
-    pub(crate) load_credentials: Box<dyn Fn() -> Credentials + 'a>,
-    pub(crate) used_provider: Box<dyn Fn() -> UsedProvider + 'a>,
-    pub(crate) api_key_types: &'static [&'static str],
-    pub(crate) account_key_domain: &'static [u8],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,8 +172,11 @@ impl AccountUsageReportable for Error {
     }
 }
 
-pub(super) fn probe_account(config: &Config<'_>) -> AccountProbe {
-    let loaded = (config.load_credentials)();
+pub(super) fn probe_account(
+    adapter: Adapter,
+    loaded: Credentials,
+    used_provider: impl FnOnce() -> UsedProvider,
+) -> AccountProbe {
     let credentials = match loaded.entries {
         Ok(credentials) => credentials,
         Err(Error::NoCredentials { .. }) => return AccountProbe::LoggedOut,
@@ -177,9 +186,9 @@ pub(super) fn probe_account(config: &Config<'_>) -> AccountProbe {
     if credentials.is_empty() {
         return AccountProbe::LoggedOut;
     }
-    let used_provider = (config.used_provider)();
-    let mut account = match select_display(&credentials, used_provider.provider(), config.adapter) {
-        Some((provider, credential)) => credential_account(config, provider, credential),
+    let used_provider = used_provider();
+    let mut account = match select_display(&credentials, used_provider.provider(), adapter) {
+        Some((provider, credential)) => credential_account(adapter, provider, credential),
         None => AgentAccount {
             sub_provider: used_provider.provider().map(str::to_owned),
             metered: used_provider.provider().map(|_| false),
@@ -191,7 +200,7 @@ pub(super) fn probe_account(config: &Config<'_>) -> AccountProbe {
     account.credentials = credentials
         .iter()
         .map(|(provider, credential)| {
-            let mut account = credential_account(config, provider, credential);
+            let mut account = credential_account(adapter, provider, credential);
             account.credentials_updated_at_ms = loaded.stamp;
             (provider.clone(), account)
         })
@@ -199,33 +208,29 @@ pub(super) fn probe_account(config: &Config<'_>) -> AccountProbe {
     AccountProbe::Found(account)
 }
 
-fn credential_account(
-    config: &Config<'_>,
-    provider: &str,
-    credential: &Credential,
-) -> AgentAccount {
+fn credential_account(adapter: Adapter, provider: &str, credential: &Credential) -> AgentAccount {
     let kind = credential.kind.as_deref();
     let scope = (kind == Some("oauth"))
-        .then(|| oauth_scope(config.adapter, provider))
+        .then(|| oauth_scope(adapter, provider))
         .flatten()
         .unwrap_or_default();
-    let account_id = (config.adapter == Adapter::OpenCode)
+    let account_id = (adapter == Adapter::OpenCode)
         .then_some(credential.metadata.account_id.as_deref())
         .flatten()
         .and_then(super::non_empty_trimmed);
     AgentAccount {
         account_id,
         account_key: (kind == Some("oauth"))
-            .then(|| credential_account_key(config, &scope, credential))
+            .then(|| credential_account_key(adapter, &scope, credential))
             .flatten(),
         scope,
-        plan: match (config.adapter, provider, kind) {
+        plan: match (adapter, provider, kind) {
             (Adapter::OpenCode, "opencode", Some("oauth")) => None,
-            _ => Some(provider_label(config, provider, kind)),
+            _ => Some(provider_label(adapter, provider, kind)),
         },
         metered: if kind == Some("oauth") {
             Some(true)
-        } else if kind.is_some_and(|kind| config.api_key_types.contains(&kind)) {
+        } else if kind.is_some_and(|kind| adapter.api_key_types().contains(&kind)) {
             Some(false)
         } else {
             None
@@ -236,15 +241,16 @@ fn credential_account(
 }
 
 pub(super) fn probe_account_usage(
-    config: &Config<'_>,
+    adapter: Adapter,
+    loaded: Credentials,
+    used_provider: impl FnOnce() -> UsedProvider,
     login_env: &BTreeMap<String, String>,
     sub_provider: Option<&str>,
 ) -> AccountUsageProbe {
-    let loaded = (config.load_credentials)();
     let stamp = loaded.stamp;
     let selected = loaded
         .entries
-        .and_then(|entries| select_usage_entries(&entries, config, sub_provider));
+        .and_then(|entries| select_usage_entries(&entries, adapter, used_provider, sub_provider));
     let selected = match selected {
         Ok(selected) => selected,
         Err(error) => {
@@ -254,7 +260,7 @@ pub(super) fn probe_account_usage(
                     credentials_stamp: stamp,
                     ..Default::default()
                 },
-                config.adapter.name(),
+                adapter.name(),
             );
         }
     };
@@ -263,11 +269,11 @@ pub(super) fn probe_account_usage(
         account_key: Some(selected.account_key.clone()),
         credentials_stamp: stamp,
     };
-    let result = match quota_surface(config.adapter, &selected.provider) {
+    let result = match quota_surface(adapter, &selected.provider) {
         Some(QuotaSurface::Anthropic) => {
             super::adapters::claude::oauth_usage::fetch_usage_with_token(&selected.access_token)
                 .map_err(|source| Error::Claude {
-                    adapter: config.adapter.name(),
+                    adapter: adapter.name(),
                     source,
                 })
         }
@@ -276,7 +282,7 @@ pub(super) fn probe_account_usage(
             selected.account_id.as_deref(),
         )
         .map_err(|source| Error::Codex {
-            adapter: config.adapter.name(),
+            adapter: adapter.name(),
             source,
         }),
         Some(QuotaSurface::Go) => super::adapters::opencode::go_usage::fetch_usage_with_token(
@@ -285,15 +291,15 @@ pub(super) fn probe_account_usage(
             login_env,
         )
         .map_err(|source| Error::Go {
-            adapter: config.adapter.name(),
+            adapter: adapter.name(),
             source,
         }),
         None => Err(Error::UnsupportedProvider {
-            adapter: config.adapter.name(),
+            adapter: adapter.name(),
             provider: selected.provider,
         }),
     };
-    super::credits::map_account_usage_probe(result, identity, config.adapter.name())
+    super::credits::map_account_usage_probe(result, identity, adapter.name())
 }
 
 fn select_display<'a>(
@@ -353,38 +359,52 @@ pub(super) fn load_auth_file(path: &Path, adapter: Adapter) -> Credentials {
 }
 
 #[cfg(test)]
-fn select_usage(bytes: &[u8], config: &Config<'_>) -> Result<SelectedCredential, Error> {
+fn select_usage(
+    bytes: &[u8],
+    adapter: Adapter,
+    used: Option<&str>,
+) -> Result<SelectedCredential, Error> {
     let credentials: BTreeMap<String, Credential> =
         serde_json::from_slice(bytes).map_err(|source| Error::Parse {
-            adapter: config.adapter.name(),
+            adapter: adapter.name(),
             source,
         })?;
-    select_usage_entries(&credentials, config, None)
+    select_usage_entries(
+        &credentials,
+        adapter,
+        || {
+            used.map_or(UsedProvider::Silent, |provider| {
+                UsedProvider::Named(provider.to_owned())
+            })
+        },
+        None,
+    )
 }
 
 fn select_usage_entries(
     credentials: &BTreeMap<String, Credential>,
-    config: &Config<'_>,
+    adapter: Adapter,
+    used_provider: impl FnOnce() -> UsedProvider,
     sub_provider: Option<&str>,
 ) -> Result<SelectedCredential, Error> {
     if credentials.is_empty() {
         return Err(Error::NoCredentials {
-            adapter: config.adapter.name(),
+            adapter: adapter.name(),
         });
     }
     let used_provider = sub_provider
         .map(|provider| UsedProvider::Named(provider.to_owned()))
-        .unwrap_or_else(|| (config.used_provider)());
+        .unwrap_or_else(used_provider);
     let Some((provider, credential)) =
-        select_display(credentials, used_provider.provider(), config.adapter)
+        select_display(credentials, used_provider.provider(), adapter)
     else {
         return Err(Error::NoCredentials {
-            adapter: config.adapter.name(),
+            adapter: adapter.name(),
         });
     };
     if credential.kind.as_deref() != Some("oauth") {
         return Err(Error::ApiKeyOnly {
-            adapter: config.adapter.name(),
+            adapter: adapter.name(),
         });
     }
     let access_token = credential
@@ -392,14 +412,14 @@ fn select_usage_entries(
         .clone()
         .filter(|token| !token.is_empty())
         .ok_or(Error::NoCredentials {
-            adapter: config.adapter.name(),
+            adapter: adapter.name(),
         })?;
     if credential
         .expires
         .is_none_or(|expires| expires <= unix_now_ms() as i64)
     {
         return Err(Error::TokenExpired {
-            adapter: config.adapter.name(),
+            adapter: adapter.name(),
         });
     }
     let account_id = credential
@@ -413,10 +433,10 @@ fn select_usage_entries(
         .org_id
         .clone()
         .filter(|id| !id.is_empty());
-    let scope = oauth_scope(config.adapter, provider).unwrap_or_default();
+    let scope = oauth_scope(adapter, provider).unwrap_or_default();
     let account_key =
-        credential_account_key(config, &scope, credential).ok_or(Error::NoCredentials {
-            adapter: config.adapter.name(),
+        credential_account_key(adapter, &scope, credential).ok_or(Error::NoCredentials {
+            adapter: adapter.name(),
         })?;
     Ok(SelectedCredential {
         provider: provider.clone(),
@@ -429,7 +449,7 @@ fn select_usage_entries(
 }
 
 fn credential_account_key(
-    config: &Config<'_>,
+    adapter: Adapter,
     scope: &ProviderAccountScope,
     credential: &Credential,
 ) -> Option<String> {
@@ -444,7 +464,7 @@ fn credential_account_key(
             .filter(|token| !token.is_empty())
     })?;
     let fallback = hashed_account_key(
-        config.account_key_domain,
+        adapter.account_key_domain(),
         refresh_token
             .as_ref()
             .map_or("access-token", |_| "refresh-token"),
@@ -468,7 +488,7 @@ fn credential_account_key(
             .filter(|id| !id.is_empty())
     {
         Some(hashed_account_key(
-            config.account_key_domain,
+            adapter.account_key_domain(),
             "console-org",
             &format!("{fallback}\0{org_id}"),
         ))
@@ -522,8 +542,8 @@ fn oauth_scope(adapter: Adapter, provider: &str) -> Option<ProviderAccountScope>
     })
 }
 
-fn provider_label(config: &Config<'_>, provider: &str, kind: Option<&str>) -> String {
-    let name = match (config.adapter, provider) {
+fn provider_label(adapter: Adapter, provider: &str, kind: Option<&str>) -> String {
+    let name = match (adapter, provider) {
         (Adapter::OpenCode, "opencode") => "OpenCode",
         (Adapter::OpenCode, "deepseek") => "DeepSeek",
         (_, provider) => match provider {
@@ -536,8 +556,8 @@ fn provider_label(config: &Config<'_>, provider: &str, kind: Option<&str>) -> St
     };
     match kind {
         Some("oauth") => format!("{name} OAuth"),
-        Some(kind) if config.api_key_types.contains(&kind) => format!("{name} API Key"),
-        Some("external") if config.adapter == Adapter::OpenCode => format!("{name} External"),
+        Some(kind) if adapter.api_key_types().contains(&kind) => format!("{name} API Key"),
+        Some("external") if adapter == Adapter::OpenCode => format!("{name} External"),
         _ => name.to_owned(),
     }
 }

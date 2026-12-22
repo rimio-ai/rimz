@@ -11,35 +11,26 @@ use sha2::{Digest, Sha256};
 
 use super::spend::pi_session_roots;
 use crate::agents::capabilities::LaunchCapability;
-use crate::agents::delegated_account::{Adapter, Config, UsedProvider};
+use crate::agents::delegated_account::{
+    Adapter, UsedProvider, load_auth_file, probe_account, probe_account_usage,
+};
 use crate::agents::{AccountUsageProbe, read_transcript_tail};
 
-const ACCOUNT_KEY_DOMAIN: &[u8] = b"rimz/pi-oauth-account-key/v1";
 const INPUTS_STAMP_DOMAIN: &[u8] = b"rimz/pi-account-inputs/v1";
 const MAX_SESSION_HEADER_BYTES: usize = 1024 * 1024;
 const MAX_PROVIDER_CANDIDATES: usize = 32;
 
-fn config(login_env: &BTreeMap<String, String>) -> Option<Config<'static>> {
-    let home = super::PiAdapter.config_home(login_env)?;
-    let roots = pi_session_roots(login_env);
-    Some(Config {
-        adapter: Adapter::Pi,
-        load_credentials: Box::new(move || {
-            crate::agents::delegated_account::load_auth_file(&home.join("auth.json"), Adapter::Pi)
-        }),
-        used_provider: Box::new(move || resolve_provider_from(&roots)),
-        api_key_types: &["api_key"],
-        account_key_domain: ACCOUNT_KEY_DOMAIN,
-    })
-}
-
 pub(super) fn probe(login_env: &BTreeMap<String, String>) -> crate::agents::account::AccountProbe {
-    config(login_env).map_or(crate::agents::account::AccountProbe::LoggedOut, |config| {
-        crate::agents::delegated_account::probe_account(&config)
-    })
+    let Some(home) = super::PiAdapter.config_home(login_env) else {
+        return crate::agents::account::AccountProbe::LoggedOut;
+    };
+    probe_account(
+        Adapter::Pi,
+        load_auth_file(&home.join("auth.json"), Adapter::Pi),
+        || used_provider(login_env),
+    )
 }
 
-#[cfg(test)]
 pub(super) fn used_provider(login_env: &BTreeMap<String, String>) -> UsedProvider {
     resolve_provider_from(&pi_session_roots(login_env))
 }
@@ -48,11 +39,15 @@ pub(super) fn probe_usage(
     login_env: &BTreeMap<String, String>,
     sub_provider: Option<&str>,
 ) -> AccountUsageProbe {
-    config(login_env).map_or(
-        AccountUsageProbe::NoCredentials(Default::default()),
-        |config| {
-            crate::agents::delegated_account::probe_account_usage(&config, login_env, sub_provider)
-        },
+    let Some(home) = super::PiAdapter.config_home(login_env) else {
+        return AccountUsageProbe::NoCredentials(Default::default());
+    };
+    probe_account_usage(
+        Adapter::Pi,
+        load_auth_file(&home.join("auth.json"), Adapter::Pi),
+        || used_provider(login_env),
+        login_env,
+        sub_provider,
     )
 }
 
