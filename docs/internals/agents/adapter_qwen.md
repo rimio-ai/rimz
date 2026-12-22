@@ -211,7 +211,7 @@ The transcript counts explicit and implicit cache hits together in `cachedConten
 
 ### Live cost
 
-The statusline's `metrics.models` counters give the card a live session cost (`StatuslinePayload::cost`, `CostCoverage::Session`). Each key's leading `[provider]` decoration is stripped, and each nonzero bucket is priced on its own and summed. One unpriced bucket suppresses the whole figure rather than publishing a partial subtotal. Empty and zero buckets are ignored. The figure uses API token rates, never provider billing or subscription valuation, so an off-book model or a plan without token rates shows no live cost.
+The statusline's `metrics.models` counters give the card a live session cost (`StatuslinePayload::cost`). Each key's leading `[provider]` decoration is stripped, and each nonzero bucket is priced on its own and summed. One unpriced bucket suppresses the whole figure rather than publishing a partial subtotal. Empty and zero buckets are ignored. The figure uses API token rates, never provider billing or subscription valuation, so an off-book model or a plan without token rates shows no live cost.
 
 ## Known gaps
 

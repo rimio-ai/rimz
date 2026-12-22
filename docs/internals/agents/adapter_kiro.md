@@ -152,7 +152,6 @@ A pending wait is a pane-only native wait. It is never a routable RimZ ask, and 
 - The settle is `Interrupted` at a cancelled `turn_end`, `NativeWait` at the current wait's start, or cleared.
 - The turn error is `TurnErrorClass::Failed` at a failed `turn_end`, or cleared.
 - `modelId`, `effortLevel`, and `title` from `session.json` set the model, effort, and session name, and each absent field clears its value.
-- The token fields follow `LocalContextPatch::authoritative_current`, which keeps an established gauge.
 
 ## Account and balance
 
