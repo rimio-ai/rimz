@@ -167,7 +167,7 @@ fn live_credentials_seen<'de, D: serde::Deserializer<'de>>(
 /// Reading instants, in Unix milliseconds, of the shared account facts a
 /// [`ProviderRecord`] holds: the plan (with its display name), metering, and
 /// the account id. Version needs none: the newest version wins.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AccountStamps {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -194,7 +194,7 @@ pub struct AccountStamps {
 /// Where an account reading comes from. Only a probe reads the login's own
 /// credentials, so a live reading switches the record to another identity only
 /// where no probe stated the stored one, and a usage reading never does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum ReadingSource {
     Probe,
     Live,

@@ -9,7 +9,7 @@ use std::fmt;
 use crate::pane::keys::{KeyStep, NamedKey};
 
 /// Outcome of planning one action request for an agent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ActionPlan<R> {
     /// Backed by a recipe verified against the agent.
     Available(R),
@@ -75,7 +75,7 @@ impl fmt::Display for DeliverRequest {
 /// [`ActionPlan::Unsupported`]. An adapter whose keys have not been verified against the live
 /// agent leaves [`ActionRecipes::deliver`] `None` instead, planning
 /// [`ActionPlan::UnverifiedFallback`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct DeliverRecipes {
     pub(super) send_now: Option<&'static [KeyStep]>,
     pub(super) queue: Option<&'static [KeyStep]>,
@@ -188,7 +188,7 @@ impl CompactRecipe {
 }
 
 /// Static per-adapter action recipes read by pure planners on [`super::AgentDefinition`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct ActionRecipes {
     /// Verified delivery recipes, or `None` when composer keys have not been verified against
     /// the agent (every [`DeliverRequest`] plans [`ActionPlan::UnverifiedFallback`]).

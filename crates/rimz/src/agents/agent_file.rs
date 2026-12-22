@@ -34,7 +34,7 @@ pub struct AgentFileInput<'a> {
 
 /// In-place transform applied to a surviving `rimz-*.md` regular file beside a published
 /// agent file.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub(super) struct SiblingMigrator {
     /// Fast check over the first [`MIGRATE_PREFIX_LEN`] bytes; returns `true` when the file
     /// needs no migration without reading its remainder.
@@ -44,7 +44,7 @@ pub(super) struct SiblingMigrator {
 }
 
 /// A planned agent file: where it goes, the name the provider selects it by, and its bytes.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AgentFile {
     pub path: PathBuf,
     pub name: String,
@@ -77,7 +77,6 @@ impl AgentFile {
 
 /// Directory-only upkeep (prune stale `rimz-*.md` files and migrate surviving siblings) for a
 /// launch or hook install that publishes no new [`AgentFile`].
-#[derive(Clone, Debug)]
 pub struct AgentFileMaintenance {
     pub(super) dir: PathBuf,
     pub(super) migrate_sibling: Option<SiblingMigrator>,
@@ -90,7 +89,7 @@ impl AgentFileMaintenance {
 }
 
 /// Why the provider could not read a planned agent file, and the command that fixes it.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 #[error("{reason}; run `{fix}`")]
 pub struct AgentFileRefusal {
     pub reason: String,

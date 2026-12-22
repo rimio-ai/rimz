@@ -332,7 +332,7 @@ impl Default for HookInstallOptions {
 }
 
 /// A provider setting that prevents an explicitly requested capability.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct SettingsConflict {
     pub path: PathBuf,
     pub key: &'static str,
@@ -431,7 +431,7 @@ pub enum PresetArgMatcher {
     AgentFile(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct PresetArgOccurrence {
     pub(crate) argv_range: std::ops::Range<usize>,
     pub(crate) value: String,
@@ -596,7 +596,7 @@ impl HookIngressOwner {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum HookIngressDecision {
     Ignore(HookIngressIgnoreReason),
     Accept(HookIngressOwner),
@@ -1263,13 +1263,13 @@ pub struct RefreshSpawn {
 /// Dynamic remote-control state read from the agent's own machine-local
 /// settings and the already-published account cache. Static capability still
 /// lives in [`AgentSpec`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct RemoteControlStatus {
     /// Existing pane sessions auto-enable their own remote-control surface.
     pub pane_auto: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum TurnLifecycleNeed {
     None,
     Required,

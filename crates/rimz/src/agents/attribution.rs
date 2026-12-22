@@ -231,7 +231,7 @@ pub struct AttributionRequest<'a> {
     pub now: Timestamp,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 enum Slot {
     Role { team: String, role: String },
     Cohort { group: String, ordinal: u32 },
@@ -242,7 +242,7 @@ enum Slot {
     Orphan(Box<Slot>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq, Hash)]
 struct SlotKey {
     channel: Option<LaneName>,
     kind: AgentKind,
@@ -708,7 +708,7 @@ fn split_seat_records<'a>(records: &[&'a AgentState]) -> SeatRecords<'a> {
     SeatRecords { identity, children }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Default)]
 struct ConversationCounts {
     asks: u64,
     asks_answered: u64,
