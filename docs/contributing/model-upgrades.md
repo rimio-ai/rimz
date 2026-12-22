@@ -1,6 +1,6 @@
 # Model upgrades
 
-What to change when a provider ships a new model. The work splits by who resolves the alias a definition names: Claude Code resolves its own, and RimZ resolves Codex's and Antigravity's. Pi's per-route fast lists need an explicit entry. Pricing follows on its own, with two narrow exceptions.
+What to change when a provider ships a new model. The work splits by who resolves the alias a definition names: Claude Code resolves its own, and RimZ resolves Codex's and Antigravity's. Pi's per-route fast lists need an explicit entry. Pricing follows on its own, with three narrow exceptions.
 
 ## Claude: fable, opus, sonnet, haiku
 
@@ -47,15 +47,16 @@ For definitions naming `tier:`, edit the ordered model list in machine config; s
 
 ## Pricing, for either provider
 
-Usually nothing. An unpriced model resolves to no price, never to its predecessor's: `PriceBook::price` rejects a purely numeric version bump ([Resolving a model](../internals/agents/spending.md#resolving-a-model)). Once the spend walk records the model, the unknown-model chase refetches LiteLLM and models.dev on a 30-minute gate. The embedded snapshot seeds only a missing or unusable shared table; an existing table never layers a binary's snapshot beneath its rows. `cargo xtask dist` refreshes that fresh-install seed before every release build ([The refresh](../internals/agents/spending.md#the-refresh)). Run `cargo xtask pricing-refresh` by hand only to ship a seed price before the next release.
+Usually nothing. An unpriced model resolves to no price, never to its predecessor's: `PriceBook::price` rejects a purely numeric version bump ([Resolving a model](../internals/agents/spending.md#resolving-a-model)). Once a spend walk records the model, the unknown-model chase refetches LiteLLM and models.dev on the next walk, unless a fetch was attempted in the last 30 minutes. While the model stays unpriced it waits 30 minutes before the next fetch, then doubles the wait after each miss up to 24 hours; a newly seen unknown model resets the wait to 30 minutes. The embedded snapshot seeds only a shared table that is missing or fails the version and `meta` checks in `crates/rimz/src/agents/pricing/sqlite.rs::Table::open`. A table with intact `meta` rows and damaged prices still opens, and its models read as unpriced; an existing opened table never layers a binary's snapshot beneath its rows. `cargo xtask dist` refreshes that fresh-install seed before every release build ([The refresh](../internals/agents/spending.md#the-refresh)). Run `cargo xtask pricing-refresh` by hand only to ship a seed price before the next release.
 
 A model priced by its provider in models.dev needs no code edit. The shared projection keeps the eight first-party bare catalogues and adds every provider's priced rows under scoped `provider/model` keys, with provider hyphens replaced by underscores and the model id unchanged. $0 rows are included, and LiteLLM wins per field on collisions. OpenCode tries exact matches before related-model fallbacks, with provider-scoped names before bare names within each pass; Pi and OMP keep their existing lookups, and Hermes has no price lookup.
 
 The snapshot, `crates/rimz/pricing/litellm-pricing.json`, is generated and gitignored, so a fresh worktree has none and its builds embed an empty price book: check a key against the primary checkout's copy, or run `cargo xtask pricing-refresh` first.
 
-Two cases need an edit, both in `crates/rimz/src/agents/pricing/`:
+Three cases need an edit, all in `crates/rimz/src/agents/pricing/`:
 
-- **Fast mode.** When the model has a fast or priority tier and neither source publishes its list-price multiplier, add the ratio to `fast-multiplier-overrides.json`: `exact` for one id, `normalized_prefix` for a family with dated or namespaced variants. An entry stops applying once upstream publishes the value ([Rates the sources leave unpublished](../internals/agents/spending.md#rates-the-sources-leave-unpublished)). Cached pricing rows mask a new override until the next weekly refresh. Codex plan-burn multipliers live in the Codex adapter, not in this file.
+- **Fast mode.** When the model has a fast or priority tier and neither source publishes its list-price multiplier, add the ratio to `fast-multiplier-overrides.json`: `exact` for one id, `normalized_prefix` for a family with dated or namespaced variants. An entry stops applying once upstream publishes the value ([Rates the sources leave unpublished](../internals/agents/spending.md#rates-the-sources-leave-unpublished)). Cached pricing rows mask a new override until the next successful refresh, weekly or from the unknown-model chase. Codex plan-burn multipliers live in the Codex adapter, not in this file.
+- **Cache rates.** When neither source publishes a model's cache rate and the provider's ratio to input differs from the default, add the ratio to `cache-rate-ratios.json`. The `gpt-5` prefix also matches later `gpt-5.*` models.
 - **Long-context tier.** When the model bills a higher rate past a request-size threshold, add it to `LONG_CONTEXT_CANARIES` in `source.rs`, so `pricing-refresh --check` fails if a later projection drops the tier. Adding a model without such a tier makes that check fail for a false reason.
 
 ## What stays as it is
