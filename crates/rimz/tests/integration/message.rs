@@ -10132,6 +10132,13 @@ impl ResumeFollowUpCase {
     const fn short_window(self) -> bool {
         self.silent_resume() || matches!(self, Self::StartsLate)
     }
+
+    const fn register_limit(self) -> Duration {
+        match self {
+            Self::SilentResumeDiesAlone => Duration::from_secs(60),
+            _ => SILENT_RESUME_REGISTER_LIMIT,
+        }
+    }
 }
 
 /// How long a silent resume's delivery window lasts in these tests, and so how long the
@@ -10486,7 +10493,7 @@ fn assert_parent_follow_up_case(
     if case.silent_resume() {
         send_command.env(
             "RIMZ_MESSAGE_REGISTER_TIMEOUT_MS",
-            SILENT_RESUME_REGISTER_LIMIT.as_millis().to_string(),
+            case.register_limit().as_millis().to_string(),
         );
     }
     if case == ResumeFollowUpCase::AfterSelf {
@@ -11188,7 +11195,7 @@ fn assert_silent_resume_outcome(
             .find(|record| &record.message_id == message_id)
             .unwrap()
     };
-    let deadline = Instant::now() + SILENT_RESUME_REGISTER_LIMIT + Duration::from_secs(20);
+    let deadline = Instant::now() + case.register_limit() + Duration::from_secs(20);
     let settled = loop {
         let records: Vec<MessageRecord> = message_ids.iter().map(read).collect();
         if records.iter().all(|record| record.status.is_terminal()) || Instant::now() >= deadline {

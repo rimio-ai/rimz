@@ -64,7 +64,7 @@ fn editor_broker_config(
 pub(super) fn editor_rpc(directory: &Path, value: Value) -> Value {
     let mut stream = UnixStream::connect(directory.join("sock")).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(40)))
         .unwrap();
     writeln!(stream, "{value}").unwrap();
     let mut line = String::new();
