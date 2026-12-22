@@ -122,9 +122,6 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
             plan_capacity("ultra", &["max_20x"], 1000),
         ],
     }),
-    // An Anthropic OAuth subscription is the account Claude meters, so a
-    // multi-provider client (Pi) on that sub shares this budget.
-    sub_providers: &["anthropic"],
     expected_windows: &["5h", "7d"],
     tools: ToolClassification {
         input_key: Some("tool_input"),

@@ -219,7 +219,6 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
             },
         ],
     }),
-    sub_providers: &[],
     expected_windows: &[],
     tools: ToolClassification {
         input_key: None,

@@ -40,7 +40,6 @@ static MINIMAX_SPEC: AgentSpec = AgentSpec {
     },
     plan_label: PlanLabel::Prefixed { prefix: "MiniMax" },
     plan_capacities: None,
-    sub_providers: &[],
     expected_windows: &[],
     tools: ToolClassification {
         input_key: Some("tool_input"),

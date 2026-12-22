@@ -44,7 +44,6 @@ static AMP_DESCRIPTOR: AgentSpec = AgentSpec {
     },
     plan_label: PlanLabel::TitleCaseOnly,
     plan_capacities: None,
-    sub_providers: &[],
     expected_windows: &[],
     tools: ToolClassification {
         input_key: None,

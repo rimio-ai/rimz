@@ -634,7 +634,7 @@ impl LaunchSpec {
 
     /// Model-specific effort ceiling from the catalog entry's `max_effort` or a matching
     /// `foreign_prefixes` rule, if any.
-    pub(super) fn effort_ceiling(self, model: Option<&str>) -> Option<&'static str> {
+    fn effort_ceiling(self, model: Option<&str>) -> Option<&'static str> {
         let model = model?;
         super::tools::find_definition_model(self.definitions.models, model)
             .and_then(|entry| entry.max_effort)
@@ -1315,11 +1315,6 @@ pub struct AgentSpec {
     /// Weekly capacity per subscription plan, keyed by raw plan tier; `None`
     /// when the provider's plans are not sized.
     pub plan_capacities: Option<PlanCapacities>,
-    /// Subscription provider ids whose account budget this agent meters, as a
-    /// multi-provider client's auth file names them (Pi's `auth.json` keys:
-    /// `anthropic`, `openai`, …). Used for account labeling and
-    /// provider-specific probes.
-    pub sub_providers: &'static [&'static str],
     /// Budget-window labels a metered account of this kind reports, ordered
     /// short-to-long and matching the rendered `window_label` form (`5h`,
     /// `7d`). The dashboard paints these as placeholder tracks before the
@@ -1394,7 +1389,7 @@ pub struct AgentDefinition {
 
 #[derive(Debug, thiserror::Error)]
 #[error("invalid agent definition `{kind}`: {reason}")]
-pub struct DefinitionValidationError {
+pub(super) struct DefinitionValidationError {
     kind: &'static str,
     reason: String,
 }
@@ -1469,7 +1464,7 @@ impl AgentDefinition {
         })
     }
 
-    pub fn validate(&self) -> Result<(), DefinitionValidationError> {
+    pub(super) fn validate(&self) -> Result<(), DefinitionValidationError> {
         let spec = self.spec();
         let invalid = |reason: String| DefinitionValidationError {
             kind: spec.kind,
@@ -1772,7 +1767,7 @@ pub struct PlanCapacity {
 
 impl PlanCapacities {
     /// The plan an exact raw tier names; `None` for a tier no plan lists.
-    pub(crate) fn resolve(&self, tier: &str) -> Option<&PlanCapacity> {
+    fn resolve(&self, tier: &str) -> Option<&PlanCapacity> {
         self.plans.iter().find(|plan| plan.tiers.contains(&tier))
     }
 
@@ -1939,13 +1934,15 @@ pub enum ConcernCoverage {
 }
 
 impl ConcernCoverage {
-    pub const fn is_wired(self) -> bool {
+    #[cfg(test)]
+    pub(super) const fn is_wired(self) -> bool {
         matches!(self, Self::Wired { .. })
     }
 
     /// The reason-like text: the via for wired, the gap for partial, the
     /// unsupported reason — what the matrix prints after the concern label.
-    pub const fn detail(self) -> &'static str {
+    #[cfg(test)]
+    pub(super) const fn detail(self) -> &'static str {
         match self {
             Self::Wired { via } => via,
             Self::Partial { gap, .. } => gap,
@@ -1979,7 +1976,8 @@ impl HookCoverage {
 
     /// The reason-like text: event for native, gap for derived, reason for
     /// absent — what the matrix prints after the signal label.
-    pub const fn detail(self) -> &'static str {
+    #[cfg(test)]
+    pub(super) const fn detail(self) -> &'static str {
         match self {
             Self::Native { event } => event,
             Self::Derived { gap, .. } => gap,
@@ -2017,7 +2015,7 @@ pub struct CoverageAnnotations {
 }
 
 impl CoverageAnnotations {
-    pub const fn get(self, concern: IntegrationConcern) -> ConcernCoverage {
+    pub(super) const fn get(self, concern: IntegrationConcern) -> ConcernCoverage {
         match concern {
             IntegrationConcern::TurnLifecycle => self.turn_lifecycle,
             IntegrationConcern::Permission => self.permission,
@@ -2115,17 +2113,20 @@ pub enum CapabilityLevel {
 }
 
 impl CapabilityLevel {
-    pub const fn is_full(self) -> bool {
+    #[cfg(test)]
+    pub(super) const fn is_full(self) -> bool {
         matches!(self, Self::Full { .. })
     }
 
-    pub const fn is_unsupported(self) -> bool {
+    #[cfg(test)]
+    pub(super) const fn is_unsupported(self) -> bool {
         matches!(self, Self::Unsupported { .. })
     }
 
     /// The text the matrix prints after the capability label: what a full cell
     /// gives, what a partial cell still lacks, why an unsupported cell is empty.
-    pub const fn detail(self) -> &'static str {
+    #[cfg(test)]
+    pub(super) const fn detail(self) -> &'static str {
         match self {
             Self::Full { note } => note,
             Self::Partial { limit, .. } => limit,
@@ -2150,7 +2151,7 @@ pub struct UserCoverage {
 }
 
 impl UserCoverage {
-    pub const fn get(self, capability: UserCapability) -> CapabilityLevel {
+    pub(super) const fn get(self, capability: UserCapability) -> CapabilityLevel {
         match capability {
             UserCapability::State => self.state,
             UserCapability::Live => self.live,
@@ -2161,7 +2162,8 @@ impl UserCoverage {
         }
     }
 
-    pub fn iter(self) -> impl Iterator<Item = (UserCapability, CapabilityLevel)> {
+    #[cfg(test)]
+    pub(super) fn iter(self) -> impl Iterator<Item = (UserCapability, CapabilityLevel)> {
         UserCapability::ALL
             .into_iter()
             .map(move |capability| (capability, self.get(capability)))
@@ -2185,7 +2187,7 @@ pub struct LifecycleAnnotations {
 }
 
 impl LifecycleAnnotations {
-    pub const fn get(self, signal: LifecycleSignalKind) -> HookCoverage {
+    pub(super) const fn get(self, signal: LifecycleSignalKind) -> HookCoverage {
         match signal {
             LifecycleSignalKind::Registered => self.registered,
             LifecycleSignalKind::TurnStarted => self.turn_started,
@@ -2481,11 +2483,6 @@ pub struct RemoteControlCapability {
 }
 
 impl AgentSpec {
-    /// Declared support for one product concern.
-    pub const fn concern_coverage(&self, concern: IntegrationConcern) -> ConcernCoverage {
-        self.coverage.get(concern)
-    }
-
     /// Whether RimZ installs and manages hooks this adapter executes.
     pub const fn has_wired_hook_install(&self) -> bool {
         matches!(self.capabilities.hook_install, HookInstallSupport::Managed)
@@ -2576,7 +2573,7 @@ impl AgentSpec {
     /// Returns `None` when the adapter declares no input key or the payload
     /// carries neither a name nor input there, keeping repeat detection off
     /// instead of falling back to an imprecise name-only key.
-    pub fn tool_signature(&self, payload: &Value) -> Option<String> {
+    pub(super) fn tool_signature(&self, payload: &Value) -> Option<String> {
         let name = payload.get("tool_name").and_then(Value::as_str)?.trim();
         if name.is_empty() {
             return None;

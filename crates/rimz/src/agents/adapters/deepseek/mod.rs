@@ -57,7 +57,6 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
     },
     plan_label: PlanLabel::Prefixed { prefix: "DeepSeek" },
     plan_capacities: None,
-    sub_providers: &[],
     expected_windows: &[],
     tools: ToolClassification {
         input_key: None,

@@ -55,7 +55,6 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
     },
     plan_label: PlanLabel::Prefixed { prefix: "Grok" },
     plan_capacities: None,
-    sub_providers: &[],
     expected_windows: &[],
     tools: ToolClassification {
         input_key: None,

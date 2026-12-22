@@ -47,7 +47,7 @@ A plugin's spec must outlive the process like a built-in's `static` spec, becaus
 | Spec field | Plugin value |
 | --- | --- |
 | `bin_names` | the kind alone |
-| `aliases`, `sub_providers`, `expected_windows`, `tools.blocking` | empty |
+| `aliases`, `expected_windows`, `tools.blocking` | empty |
 | `plan_label` | `TitleCaseOnly` |
 | `plan_capacities` | none |
 | `tool_rules`, `host_skills` | `Unsupported` |

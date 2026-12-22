@@ -1620,7 +1620,7 @@ fn capability_honesty() {
                 IntegrationConcern::UserQuestion,
             ]
             .into_iter()
-            .any(|concern| adapter.spec().concern_coverage(concern).is_wired()),
+            .any(|concern| adapter.spec().coverage.get(concern).is_wired()),
             "{kind} blocking classification must match ask coverage"
         );
 
@@ -1661,7 +1661,7 @@ fn coverage_is_complete_and_honest() {
         let native_events = conformance.native_event_names();
 
         for concern in IntegrationConcern::ALL {
-            let coverage = definition.concern_coverage(concern);
+            let coverage = definition.coverage.get(concern);
             assert!(
                 !coverage.detail().trim().is_empty(),
                 "{kind} {concern:?} coverage must explain its wire, derivation gap, or unsupported reason"
@@ -2130,7 +2130,7 @@ fn assert_coverage_honest(
 }
 
 fn coverage_for(adapter: &AgentDefinition, concern: IntegrationConcern) -> ConcernCoverage {
-    adapter.spec().concern_coverage(concern)
+    adapter.spec().coverage.get(concern)
 }
 
 fn hook_coverage_for(adapter: &AgentDefinition, signal_kind: LifecycleSignalKind) -> HookCoverage {

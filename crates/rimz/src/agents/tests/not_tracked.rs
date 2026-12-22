@@ -116,7 +116,6 @@ fn adapter(hooks: Hooks, discovery: LocalSessionDiscovery, wired: bool) -> Agent
         },
         plan_label: definition::PlanLabel::TitleCaseOnly,
         plan_capacities: None,
-        sub_providers: &[],
         expected_windows: &[],
         tools: ToolClassification {
             input_key: None,

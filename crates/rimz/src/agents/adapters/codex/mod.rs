@@ -177,9 +177,6 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
             },
         ],
     }),
-    // An OpenAI OAuth subscription is the ChatGPT account Codex meters; Pi's
-    // auth file names it `openai` (legacy installs `openai-codex`).
-    sub_providers: &["openai", "openai-codex"],
     expected_windows: &["5h", "7d"],
     tools: ToolClassification {
         input_key: Some("tool_input"),

@@ -90,9 +90,6 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
     // brand prefix is honest — the tier renders bare.
     plan_label: PlanLabel::TitleCaseOnly,
     plan_capacities: None,
-    // Pi is the multi-provider client: it runs *on* other providers'
-    // subscriptions rather than metering one of its own.
-    sub_providers: &[],
     expected_windows: &[],
     // Pi's built-in tool set: `edit`/`write` edit files; the Unix `bash` and
     // optional Windows `powershell` tools mutate without editing, so the

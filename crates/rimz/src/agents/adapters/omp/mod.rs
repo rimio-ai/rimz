@@ -351,7 +351,6 @@ static OMP_DESCRIPTOR: AgentSpec = AgentSpec {
     },
     plan_label: definition::PlanLabel::TitleCaseOnly,
     plan_capacities: None,
-    sub_providers: &[],
     expected_windows: &[],
     tool_rules: skills::ToolRules::Unsupported,
     host_skills: skills::HostSkills::Unsupported,

@@ -36,7 +36,6 @@ static HERMES_SPEC: AgentSpec = AgentSpec {
     },
     plan_label: PlanLabel::Prefixed { prefix: "Hermes" },
     plan_capacities: None,
-    sub_providers: &[],
     expected_windows: &[],
     tool_rules: crate::agents::skills::ToolRules::Unsupported,
     host_skills: crate::agents::skills::HostSkills::Unsupported,
