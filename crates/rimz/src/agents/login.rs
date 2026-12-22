@@ -744,7 +744,7 @@ impl ProviderLogin {
                 Err(BirthLoginErr::HooksMissing {
                     kind,
                     name,
-                    home: path,
+                    home: adapter.config_home(&env).unwrap_or(path),
                 })
             }
             Err(crate::agents::HookPreflightErr::HooksUntrusted { hooks, fix }) => {
