@@ -4188,6 +4188,8 @@ fn emitted_signal_reaches_the_matching_wait_consumer() {
     assert_eq!(message.text.lines().nth(2), Some("outcome: failure"));
     assert!(message.text.ends_with("\n\nInspect deployment"));
 
+    #[cfg(target_os = "linux")]
+    wait_for_loop_runs_to_exit(&env, "ci-wait");
     let show = loop_ok(&env, &["loop", "show", "ci-wait"]);
     assert!(
         show.starts_with("ci-wait · ○ waiting\n")
