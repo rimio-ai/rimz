@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 const LOCAL_SESSION_DISCOVERY_BACKSTOP: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ProviderPathState {
+enum ProviderPathState {
     Missing,
     File,
     Directory,
@@ -20,8 +20,8 @@ pub(super) enum ProviderPathState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ProviderPathStamp {
-    pub(super) state: ProviderPathState,
-    pub(super) len: u64,
+    state: ProviderPathState,
+    len: u64,
     pub(super) modified: Option<SystemTime>,
 }
 
@@ -110,17 +110,17 @@ impl StampedPaths {
             .map(|entry| (entry.path.as_path(), &entry.stamp))
     }
 
-    pub(super) fn all_stable(&self) -> bool {
+    fn all_stable(&self) -> bool {
         self.entries.iter().all(|entry| entry.stamp.is_stable())
     }
 
-    pub(super) fn unchanged(&self) -> bool {
+    fn unchanged(&self) -> bool {
         self.entries.iter().all(|entry| {
             entry.stamp.is_stable() && ProviderPathStamp::read(&entry.path) == entry.stamp
         })
     }
 
-    pub(super) fn recapture(&self) -> Self {
+    fn recapture(&self) -> Self {
         Self {
             entries: self
                 .entries
@@ -247,7 +247,7 @@ impl<K, V> Default for StableValueCache<K, V> {
 
 impl<K, V> StableValueCache<K, V>
 where
-    K: Eq + Hash + Clone,
+    K: Eq + Hash,
     V: Clone,
 {
     pub(super) fn get(&self, key: &K) -> Option<&V> {
@@ -361,7 +361,7 @@ pub(super) mod testkit {
         COUNTS.set((stats + 1, listings, reads));
     }
 
-    pub(in crate::agents) fn listing() {
+    pub(super) fn listing() {
         let (stats, listings, reads) = COUNTS.get();
         COUNTS.set((stats, listings + 1, reads));
     }
