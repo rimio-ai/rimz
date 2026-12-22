@@ -75,5 +75,10 @@ pub(in crate::atlas) fn resolve_module(
             directory,
         });
     }
+    if path.is_some() {
+        bail!(
+            "atlas {command} {flag} `{raw}` matches no measured production module; code under `#[cfg(test)]` counts as tests"
+        );
+    }
     bail!("atlas {command} {flag} `{raw}` does not match a Rust module")
 }
