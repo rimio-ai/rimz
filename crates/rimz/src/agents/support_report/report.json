@@ -6002,7 +6002,7 @@
           "applicable": 14
         },
         "account": {
-          "supplied": 1,
+          "supplied": 8,
           "applicable": 14
         },
         "asks": {
@@ -6207,6 +6207,11 @@
           "version": "2.5.1",
           "scenarios": [
             {
+              "scenario": "account_status",
+              "provenance": "synthetic",
+              "unmet": []
+            },
+            {
               "scenario": "ask_answered",
               "provenance": "captured",
               "unmet": []
@@ -6219,6 +6224,11 @@
             {
               "scenario": "background_shells",
               "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "billing_mode",
+              "provenance": "source-derived",
               "unmet": []
             },
             {
@@ -6259,6 +6269,11 @@
             {
               "scenario": "conversation_rewind",
               "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "credential_switch",
+              "provenance": "source-derived",
               "unmet": []
             },
             {
@@ -6314,6 +6329,11 @@
             {
               "scenario": "network_permission",
               "provenance": "captured",
+              "unmet": []
+            },
+            {
+              "scenario": "other_rate_window",
+              "provenance": "source-derived",
               "unmet": []
             },
             {
@@ -6698,13 +6718,19 @@
               "state": "untested"
             },
             "account.provider_login_id": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "synthetic"
             },
             "account.subscription_plan": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "synthetic"
             },
             "account.billing_mode": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "billing_mode",
+              "provenance": "source-derived"
             },
             "account.signed_out_status": {
               "state": "observed",
@@ -6712,13 +6738,19 @@
               "provenance": "captured"
             },
             "account.five_hour_window": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "synthetic"
             },
             "account.weekly_window": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "account_status",
+              "provenance": "synthetic"
             },
             "account.other_duration_windows": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "other_rate_window",
+              "provenance": "source-derived"
             },
             "account.model_sub_limit": {
               "state": "untested"
@@ -6737,7 +6769,9 @@
               "state": "untested"
             },
             "account.credential_change_isolation": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "credential_switch",
+              "provenance": "source-derived"
             },
             "asks.waiting_clears": {
               "state": "observed",

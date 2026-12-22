@@ -766,7 +766,7 @@ reason = "requires both an active subscription login and API-key login"
 
 [[skip]]
 slug = "other_rate_window"
-reason = "OpenCode Go probe exposes no non-5h/non-7d timed quota window"
+reason = "requires an active paid OpenCode Go subscription (GET /zen/go/v1/usage exposes a monthly window)"
 
 [[skip]]
 slug = "credential_switch"
@@ -810,11 +810,11 @@ reason = "OpenCode reports per-model context windows rather than a fallback defa
 
 [[skip]]
 slug = "model_sub_limit"
-reason = "OpenCode Console does not expose model-scoped sub-limits"
+reason = "OpenCode Console exposes per-model spend budgets via GET /api/policies/current-budgets (per: model), which RimZ does not read yet"
 
 [[skip]]
 slug = "gateway_spend_limit"
-reason = "OpenCode Console gateway limits are monthly rather than durationless spend limits"
+reason = "OpenCode Console exposes workspace spend budgets via GET /api/policies/current-budgets, which RimZ does not read yet"
 
 [[skip]]
 slug = "extra_credits"

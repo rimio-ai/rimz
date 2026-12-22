@@ -1,0 +1,80 @@
+{
+  "adapter": "opencode",
+  "version": "2.5.1",
+  "scenario": "other_rate_window",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-storage-and-credentials, #go-usage-and-console-budgets); anomalyco/opencode v2.5.1 (commit d98c6c183c72d0f9aa66108721b2a27c04936df2: credential DDL packages/core/src/database/schema.gen.ts, OAuth row packages/core/src/plugin/provider/opencode.ts::credential, and GET /zen/go/v1/usage GoUsage/GoMeter schema packages/core/src/usage-limits.ts::readGo plus services/site/src/docs/content/console/go.mdx documenting rolling, weekly, and monthly meters). Tokens, account ids, and org ids are placeholders.",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "ac8361d887048042",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "sqlite",
+        "root": "home",
+        "path": ".local/share/opencode/opencode.db",
+        "tables": {
+          "credential": {
+            "ddl": "CREATE TABLE `credential` (\n          `id` text PRIMARY KEY,\n          `integration_id` text,\n          `label` text NOT NULL,\n          `value` text NOT NULL,\n          `connector_id` text,\n          `method_id` text,\n          `active` integer,\n          `time_created` integer NOT NULL,\n          `time_updated` integer NOT NULL\n        )",
+            "rows": [
+              {
+                "active": 1,
+                "id": "cred_sample_1",
+                "integration_id": "opencode",
+                "label": "",
+                "time_created": 1797033600000,
+                "time_updated": 1797033600000,
+                "value": {
+                  "type": "oauth",
+                  "access": "tok-opencode-sample",
+                  "refresh": "ref-opencode-sample",
+                  "expires": 1797037200000,
+                  "metadata": {
+                    "accountID": "acct_sample_1",
+                    "orgID": "org_sample_1"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 500,
+      "channel": {
+        "type": "probe_response",
+        "response": {
+          "transport": "http",
+          "url": "https://opencode.ai/zen/go/v1/usage",
+          "status": 200,
+          "body": "{\"usage\":{\"rolling\":{\"status\":\"ok\",\"percent\":30,\"resetsAt\":\"2026-12-12T03:00:00.000Z\"},\"weekly\":{\"status\":\"ok\",\"percent\":60,\"resetsAt\":\"2026-12-14T00:00:00.000Z\"},\"monthly\":{\"status\":\"ok\",\"percent\":50,\"resetsAt\":\"2027-01-01T00:00:00.000Z\"}}}"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "offset_ms": 10000,
+      "account_windows": [
+        {
+          "duration_mins": 300,
+          "used_percentage": 30,
+          "resets_at_offset_ms": 10800000
+        },
+        {
+          "duration_mins": 10080,
+          "used_percentage": 60,
+          "resets_at_offset_ms": 172800000
+        },
+        {
+          "duration_mins": 43200,
+          "used_percentage": 50,
+          "resets_at_offset_ms": 1728000000
+        }
+      ]
+    }
+  ]
+}
