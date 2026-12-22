@@ -1,5 +1,3 @@
-//! Host skill discovery and provider-owned per-launch skill and permission settings.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -9,8 +7,6 @@ use crate::packs::{
 };
 use crate::utils::path::normalize_path_lexical;
 
-/// The project skills a launch reaches: the skill directories under `<checkout>/.agents/skills`,
-/// and the folder under the checkout the launched kind reads project skills from by itself.
 #[derive(Clone, Debug)]
 pub(crate) struct ProjectTier {
     checkout: PathBuf,
@@ -52,7 +48,6 @@ impl ProjectTier {
         self.checkout.join(".agents/skills")
     }
 
-    /// The folder under the checkout the kind reads project skills from by itself.
     pub(crate) fn native_folder(&self) -> Option<PathBuf> {
         match self.reads {
             crate::agents::ProjectSkills::Native => Some(self.root()),
@@ -72,8 +67,6 @@ impl ProjectTier {
         }
     }
 
-    /// The folder whose project skills a launch's inventory holds: the tier in a scoped view,
-    /// which merges it for a kind that does not read it, else the kind's native folder.
     pub(crate) fn folder(&self, scoped: bool) -> Option<PathBuf> {
         if scoped {
             Some(self.root())
@@ -82,7 +75,6 @@ impl ProjectTier {
         }
     }
 
-    /// Whether the kind loads its user root's copy of a name over its native folder's.
     pub(crate) fn user_first(&self) -> bool {
         matches!(
             self.reads,
@@ -93,8 +85,6 @@ impl ProjectTier {
         )
     }
 
-    /// The refusal of listed `name`, resolved to `skill`, when its author marks it user-only
-    /// for the kind.
     pub(crate) fn user_only(&self, name: &SkillName, skill: &Path) -> Option<SkillErr> {
         let marked = is_user_only(skill, self.manual, |path| std::fs::read_to_string(path));
         matches!(marked, Ok(true)).then(|| SkillErr::UserOnly {
@@ -128,14 +118,11 @@ impl ProjectTier {
         roots
     }
 
-    /// Whether the tier holds `name` and the kind does not read the tier.
     fn holds_unread(&self, name: &SkillName) -> bool {
         self.reads != crate::agents::ProjectSkills::Native
             && self.root().join(name.as_str()).join("SKILL.md").exists()
     }
 
-    /// The refusal of a host launch whose inventory lacks listed `name`, when only this tier,
-    /// which the kind does not read, holds it; `None` when the tier cannot supply it.
     pub(crate) fn only_unread_copy(&self, name: &SkillName) -> Option<SkillErr> {
         if !self.holds_unread(name) {
             return None;
@@ -359,16 +346,12 @@ pub enum HostSkills {
 #[derive(Clone, Copy, Debug)]
 pub enum ToolRules {
     Unsupported,
-    /// `translate` is one rule in the provider's grammar, `None` where it has none; adapters
-    /// merge translated rules inside `LaunchCapability::configure_launch_settings`.
     Settings {
         translate: fn(&crate::config::ToolRule) -> Option<String>,
     },
 }
 
 impl ToolRules {
-    /// The rules a launch leaves out because the provider's grammar has no translation for
-    /// them. An unsupported provider applies none, which its own warning covers.
     pub fn untranslated(self, rules: &[crate::config::ToolRule]) -> Vec<&crate::config::ToolRule> {
         match self {
             Self::Unsupported => Vec::new(),
@@ -380,7 +363,6 @@ impl ToolRules {
     }
 }
 
-/// Publication path, settings, and original source path for chained-merge diagnostics.
 pub(crate) type LaunchSettingsArtifact = (PathBuf, serde_json::Value, PathBuf);
 
 type RenderHostSkills = fn(
@@ -450,8 +432,6 @@ pub enum LaunchSettingsErr {
     ConflictingKey { key: ProviderSkillKey },
 }
 
-/// The skills named by `keep` in RimZ's inventory order: the provider root, then the
-/// `project` folder, then the RimZ skill chain. The first copy of a name wins.
 pub(crate) fn enumerate(
     provider_root: Option<&Path>,
     project: Option<&Path>,
@@ -481,9 +461,6 @@ pub(crate) fn enumerate(
     Ok(inventory)
 }
 
-/// The skills a launch of `project`'s kind resolves, in the order its enforcer reads them: the
-/// provider root, the project folder of its inventory (the tier in a `scoped` view), the RimZ
-/// skill chain, then in a scoped view the kind's native folder, which the view leaves native.
 pub(crate) fn launch_inventory(
     provider_root: Option<&Path>,
     project: Option<&ProjectTier>,
@@ -506,9 +483,6 @@ pub(crate) fn launch_inventory(
     Ok(inventory)
 }
 
-/// The skills project folder `root` supplies to RimZ: none when it is the provider root, which
-/// RimZ reads as that, and never a `rimz-*` name, which only the provider root and the chain
-/// supply. A link into RimZ's state is the project's own skill here.
 fn project_folder(
     root: &Path,
     provider_root: Option<&Path>,
@@ -520,7 +494,6 @@ fn project_folder(
     scan(root, None, |name| !name.starts_with("rimz-") && keep(name))
 }
 
-/// Whether `a` and `b` name one directory, by their canonical paths where both resolve.
 pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
@@ -528,8 +501,6 @@ pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The skills in a project folder whose names satisfy `keep`. An entry without a `SKILL.md`
-/// or a broken link is skipped, as the library read skips one.
 pub(crate) fn project_skills(
     root: &Path,
     keep: impl Fn(&str) -> bool,
@@ -537,9 +508,6 @@ pub(crate) fn project_skills(
     scan(root, None, keep)
 }
 
-/// The skills on disk under a provider root and the RimZ skill chain whose names
-/// satisfy `keep`. A root that is missing or cannot be read adds nothing, so the
-/// set holds what the readable roots establish.
 fn skills_on_disk(
     provider_root: Option<&Path>,
     chain: Option<&SkillChain>,
@@ -561,9 +529,6 @@ fn skills_on_disk(
     provider.chain(library.skills.into_keys()).collect()
 }
 
-/// The `rimz-*` skills on disk under a provider root and the RimZ skill chain. A root
-/// that is missing or cannot be read adds nothing, so the set holds what the
-/// readable roots establish.
 pub fn rimz_skills(
     provider_root: Option<&Path>,
     chain: Option<&SkillChain>,
@@ -774,10 +739,6 @@ fn read_skill(
     Ok(Some(SkillDir { name, source, path }))
 }
 
-/// Whether a launch's skill policy makes skill `name` callable: never when `withheld` names it;
-/// under a `capabilities:` `grant`, the skill of a capability of RimZ's MCP server only when the
-/// grant names it; any other, a `rimz-*` skill alone included, as `listed` says. Each enforcer
-/// applies it to the inventory it enumerates itself.
 pub(crate) fn launch_callable(
     listed: Option<&[SkillName]>,
     withheld: &[&str],
@@ -799,17 +760,12 @@ pub(crate) fn launch_callable(
     }
 }
 
-/// Failure while reading or parsing a skill's `SKILL.md` or `agents/openai.yaml` user-only
-/// marker.
 #[derive(Debug)]
 pub(crate) enum SkillMarkerErr {
     Unreadable { path: PathBuf, message: String },
     Invalid { path: PathBuf, message: String },
 }
 
-/// Whether `skill_dir` marks itself user-only for `marker`, reading files through `read_text`
-/// so callers with a read cache reuse it. Always reads `SKILL.md` so an unreadable skill file
-/// fails even when `marker` is [`crate::agents::ManualSkill::Unsupported`].
 pub(crate) fn is_user_only<S, E>(
     skill_dir: &Path,
     marker: crate::agents::ManualSkill,
@@ -870,15 +826,6 @@ where
     }
 }
 
-/// Whether skill `name` is installed, readable, non-conflicting, and model-callable for
-/// `adapter` in `env`, without colliding with an unlisted skill in `listed`.
-///
-/// The collision check mirrors the two enforcers so an optional seat-added entry is dropped
-/// before either enforcer would refuse the launch: `HostSkills::apply`
-/// (`LaunchSettingsErr::ConflictingKey` when two directories share one `ProviderSkillKey`
-/// with opposing policies) and `crate::sandbox::skills::plan_view`
-/// (`SandboxErr::ConflictingSkillAliases` when two directory names resolve to the same
-/// canonical `source` with opposing policies).
 pub(crate) fn is_model_callable_on_disk(
     name: &str,
     adapter: &crate::agents::AgentDefinition,
@@ -911,8 +858,6 @@ pub(crate) fn is_model_callable_on_disk(
         },
         HostSkills::Unsupported => None,
     };
-    // Mirrors `HostSkills::apply` (`LaunchSettingsErr::ConflictingKey`) and
-    // `crate::sandbox::skills::plan_view` (`SandboxErr::ConflictingSkillAliases`).
     for (other_name, other) in &inventory.skills {
         if other_name == name || listed.iter().any(|skill| skill.as_str() == other_name) {
             continue;
@@ -944,8 +889,6 @@ impl HostSkills {
         paths: (&Path, &Path),
         args: &mut Vec<String>,
     ) -> Result<(HostSkillPlan, Option<LaunchSettingsArtifact>), LaunchSettingsErr> {
-        // A kind without a switch is unenforced, so it reads the inventory only to refuse a
-        // listed name whose copy sits in a tier the kind never reads, and only for those names.
         let switch = matches!(self, Self::Switch { .. });
         let tier_listed = |name: &str| {
             listed.into_iter().flatten().any(|listed| {
@@ -969,7 +912,6 @@ impl HostSkills {
         };
         for name in listed.into_iter().flatten() {
             if let Some(found) = inventory.skills.get(name.as_str()) {
-                // Without a switch no list is enforced, so no marker is checked either.
                 if let Some(refusal) = project
                     .filter(|_| switch)
                     .and_then(|project| project.user_only(name, &found.path))
@@ -987,7 +929,6 @@ impl HostSkills {
             if let Some(refusal) = project.and_then(|project| project.only_unread_copy(name)) {
                 return Err(refusal.into());
             }
-            // Without a checkout the launch's own compile decides a name no other root holds.
             let Some(project) = project.filter(|_| switch) else {
                 continue;
             };

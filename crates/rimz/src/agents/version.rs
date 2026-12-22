@@ -1,17 +1,3 @@
-//! Shared CLI version probing for agent adapters.
-//!
-//! Adapter-specific transports (statusline, app-server context, account files)
-//! report a version per live session. This module is the cheap out-of-band
-//! source: run `<binary> --version`, capture both streams, and parse the
-//! conventional leading version token where a caller needs ordering. Where
-//! several sources disagree, `newest_version` picks the one to show.
-//! Agent CLI releases have disagreed on the stream, so the probe reads both.
-//! Successful output is reused per invoked `PATH` entry and the stamp of the
-//! file it reaches for this process; failures remain retryable and changed
-//! binaries are reprobed. A version-manager shim whose file never changes
-//! (`mise use`, `volta pin`) keeps its first answer until the process exits.
-//! The cache lock never spans a subprocess, so concurrent cold probes can race.
-
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::process::Stdio;
@@ -23,8 +9,6 @@ use crate::disk::parse_cache::{FileStamp, StampedPath};
 static VERSION_OUTPUTS: LazyLock<Mutex<HashMap<StampedPath, (String, String)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// A simple three-part CLI version. Agent CLIs do not need semver metadata for
-/// RimZ's gates; ordered numeric major/minor/patch is the contract.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct CliVersion {
     pub major: u64,
@@ -88,10 +72,6 @@ impl FromStr for CliVersion {
     }
 }
 
-/// The newest of several reported versions of one CLI, returned as written;
-/// blank candidates are ignored. A string that parses as a [`CliVersion`]
-/// outranks one that does not, the greater `CliVersion` wins, and the greater
-/// string breaks what remains, so the answer never depends on input order.
 pub(crate) fn newest_version<'a>(candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     candidates
         .into_iter()
@@ -99,28 +79,19 @@ pub(crate) fn newest_version<'a>(candidates: impl IntoIterator<Item = &'a str>) 
         .max_by_key(|candidate| (candidate.parse::<CliVersion>().ok(), *candidate))
 }
 
-/// Run `<binary> --version` with captured stdio. Any failure is an absent
-/// version, not account truth or a launch precondition on its own.
 pub(super) fn probe_cli_version(binary: impl AsRef<OsStr>) -> Option<CliVersion> {
     probe_cli_version_with(binary, parse_conventional_cli_version)
 }
 
-/// Run `<binary> --version` and pass its two output streams to the adapter's
-/// parser. Keeping the streams separate lets branded CLIs recognize their own
-/// banner without scanning unrelated release or upgrade prose.
 pub(super) fn probe_cli_version_with<T>(
     binary: impl AsRef<OsStr>,
     parse: impl FnOnce(&str, &str) -> Option<T>,
 ) -> Option<T> {
     let binary = binary.as_ref();
-    // Keyed on the invoked path, not its symlink target: a multicall shim
-    // (Volta, mise) dispatches on `argv[0]`, so its links are distinct tools.
     let identity = crate::utils::env::which(binary).ok().and_then(|path| {
         let stamp = FileStamp::from_metadata(&std::fs::metadata(&path).ok()?);
         Some(StampedPath { path, stamp })
     });
-    // Sample replay answers the probe from captured output, which the host binary's cached streams
-    // must not stand in for.
     #[cfg(test)]
     let identity = identity.filter(|_| !crate::proc::replay::is_active());
     if let Some((stdout, stderr)) = identity.as_ref().and_then(|identity| {
@@ -156,9 +127,6 @@ pub(super) fn probe_cli_version_with<T>(
     parse(&streams.0, &streams.1)
 }
 
-/// Pick the version from a `--version` probe's two streams. Scan both for the
-/// first parseable version token so older Pi releases that used stderr remain
-/// compatible with current releases that use stdout.
 pub(super) fn conventional_cli_version(stdout: &str, stderr: &str) -> Option<String> {
     parse_conventional_cli_version(stdout, stderr).map(|version| version.to_string())
 }
@@ -170,14 +138,10 @@ fn parse_conventional_cli_version(stdout: &str, stderr: &str) -> Option<CliVersi
         .find_map(|token| token.parse::<CliVersion>().ok())
 }
 
-/// Run `<binary> --version` and parse the first full semver token (including
-/// prerelease tags such as `0.2.2-rc.5`) across both streams.
 pub(super) fn probe_semver_version(binary: impl AsRef<OsStr>) -> Option<semver::Version> {
     probe_cli_version_with(binary, parse_semver_version)
 }
 
-/// Pick the first full semver token across stdout and stderr, stripping a
-/// leading `v` prefix when present.
 fn parse_semver_version(stdout: &str, stderr: &str) -> Option<semver::Version> {
     stdout
         .split_whitespace()
@@ -200,7 +164,6 @@ pub struct LaunchVersionErr {
     minimum: CliVersion,
 }
 
-/// Check the resolved launch binary, abstaining when its version is unreadable.
 pub fn check_launch_version_floor(
     adapter: &super::AgentDefinition,
     path: &std::path::Path,
@@ -432,7 +395,6 @@ mod tests {
 
     #[test]
     fn picks_conventional_version_from_either_stream_and_abstains_on_raw_prose() {
-        // Claude and Codex print `--version` to stdout; the first parseable token wins.
         assert_eq!(
             conventional_cli_version("2.1.173 (Claude Code)\n", "").as_deref(),
             Some("2.1.173")
@@ -441,7 +403,6 @@ mod tests {
             conventional_cli_version("codex-cli 0.139.0\n", "").as_deref(),
             Some("0.139.0")
         );
-        // Older Pi releases printed `--version` to stderr; keep accepting it.
         assert_eq!(
             conventional_cli_version("", "0.78.1\n").as_deref(),
             Some("0.78.1")

@@ -1,9 +1,3 @@
-//! Support report assembly, JSON rendering, and accepted-baseline verification.
-//!
-//! Joins the element catalog ([`super::support_catalog`]), pure action support reports
-//! ([`super::action_report::action_report`]), and replayed sample corpus outcomes into the
-//! checked-in JSON report and hand-owned accepted baseline. Reporting only.
-
 mod account_tests;
 #[cfg(test)]
 mod capture_finalize;
@@ -38,7 +32,6 @@ use collector::{ReplayedSample, UnmetCheckpoint, replay_sample, replay_sample_wi
 
 const REPORT_SCHEMA_VERSION: u32 = 3;
 
-/// Full support report serialized to `crates/rimz/src/agents/support_report/report.json`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct SupportReport {
     schema_version: u32,
@@ -47,7 +40,6 @@ struct SupportReport {
     adapters: Vec<AdapterReport>,
 }
 
-/// One built-in adapter's level summary, action support, and versioned replay outcomes.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct AdapterReport {
     #[serde(flatten)]
@@ -56,7 +48,6 @@ struct AdapterReport {
     versions: Vec<VersionReport>,
 }
 
-/// One action variant entry derived directly from [`action_report`].
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct ActionReportEntry {
     id: &'static str,
@@ -65,7 +56,6 @@ struct ActionReportEntry {
     reason: Option<&'static str>,
 }
 
-/// Replayed scenarios and observation element verdicts for one `(adapter, version)`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct VersionReport {
     version: String,
@@ -73,7 +63,6 @@ struct VersionReport {
     elements: OrderedElementOutcomes,
 }
 
-/// Replay result for one sample scenario at one version.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct ScenarioReport {
     scenario: String,
@@ -81,8 +70,6 @@ struct ScenarioReport {
     unmet: Vec<UnmetCheckpoint>,
 }
 
-/// Observation element outcome in schema version 3 (`observed`, `unsupported`, `not_applicable`,
-/// or `untested`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum ElementOutcome {
@@ -97,7 +84,6 @@ enum ElementOutcome {
     Untested,
 }
 
-/// Observation element outcomes serialized as a JSON object in catalog order.
 #[derive(Debug, PartialEq, Eq)]
 struct OrderedElementOutcomes(Vec<(&'static str, ElementOutcome)>);
 
@@ -114,19 +100,16 @@ impl Serialize for OrderedElementOutcomes {
     }
 }
 
-/// Parsed accepted baseline file (`crates/rimz/tests/support-report/accepted.txt`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AcceptedBaseline {
     header_comments: Vec<String>,
     keys: BTreeSet<String>,
 }
 
-/// Path to the checked-in support report JSON embedded by `support_levels`.
 fn report_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agents/support_report/report.json")
 }
 
-/// Path to the hand-owned accepted baseline.
 fn baseline_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support-report/accepted.txt")
 }
@@ -136,7 +119,6 @@ struct ReplayedVersion<'a> {
     entries: Vec<(&'a LoadedSample, ReplayedSample)>,
 }
 
-/// Replay `loaded` samples and assemble the complete [`SupportReport`].
 fn build_report(loaded: &[LoadedSample]) -> Result<SupportReport, String> {
     build_report_with_elements(loaded, OBSERVATION_ELEMENTS)
 }
@@ -390,9 +372,6 @@ fn summarize_adapter_support(
     })
 }
 
-/// Resolve one observation element outcome with precedence
-/// `not_applicable > unsupported > observed/untested`, failing if sample evidence contradicts a
-/// catalog `Except` list or typed capability fact.
 fn resolve_element_outcome(
     element: &ObservationElement,
     spec: &AgentSpec,
@@ -437,7 +416,6 @@ fn resolve_element_outcome(
     }
 }
 
-/// Render `report` as deterministic pretty JSON with a single trailing newline.
 fn render_report_json(report: &SupportReport) -> Result<String, String> {
     let mut json = serde_json::to_string_pretty(report)
         .map_err(|err| format!("serializing support report: {err}"))?;
@@ -445,7 +423,6 @@ fn render_report_json(report: &SupportReport) -> Result<String, String> {
     Ok(json)
 }
 
-/// Collect the sorted set of accepted-baseline keys produced by `report`.
 fn replayed_keys(report: &SupportReport) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
     for adapter in &report.adapters {
@@ -469,7 +446,6 @@ fn replayed_keys(report: &SupportReport) -> BTreeSet<String> {
     keys
 }
 
-/// Parse an `accepted.txt` baseline document; `#` comments are allowed in the header only.
 fn parse_baseline(raw: &str) -> Result<AcceptedBaseline, String> {
     let mut header_comments = Vec::new();
     let mut in_header = true;
@@ -515,7 +491,6 @@ fn validate_baseline_key(line: &str) -> Result<(), &'static str> {
     }
 }
 
-/// Read and parse `accepted.txt` from disk, failing if missing or unreadable.
 fn read_baseline(path: &Path) -> Result<AcceptedBaseline, String> {
     let raw = fs::read_to_string(path)
         .map_err(|err| format!("cannot read accepted baseline `{}`: {err}", path.display()))?;
@@ -523,7 +498,6 @@ fn read_baseline(path: &Path) -> Result<AcceptedBaseline, String> {
         .map_err(|err| format!("invalid accepted baseline `{}`: {err}", path.display()))
 }
 
-/// Render an accepted baseline in canonical sorted order with a trailing newline.
 fn render_baseline(baseline: &AcceptedBaseline) -> String {
     let mut out = String::new();
     for comment in &baseline.header_comments {
@@ -537,8 +511,6 @@ fn render_baseline(baseline: &AcceptedBaseline) -> String {
     out
 }
 
-/// Verify that `report_path` matches `rendered_json` and `baseline_path` contains every replayed
-/// key.
 fn verify_drift(
     rendered_json: &str,
     replayed: &BTreeSet<String>,
@@ -581,8 +553,6 @@ fn verify_drift(
     ))
 }
 
-/// Update `report_path` and append any newly replayed keys to `baseline_path` (sorted set union).
-/// Refuses when `baseline_path` is missing or unreadable, and never removes an existing key.
 fn update_checked_in(
     rendered_json: &str,
     replayed: &BTreeSet<String>,
@@ -606,7 +576,6 @@ fn update_checked_in(
     Ok(())
 }
 
-/// Verify that the replay did not lose any key recorded in `baseline`.
 fn verify_no_losses(
     replayed: &BTreeSet<String>,
     baseline: &AcceptedBaseline,

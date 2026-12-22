@@ -1,9 +1,3 @@
-//! Adapter support element catalog for replay verification and reporting.
-//!
-//! Single home for the catalog's area taxonomy, applicability rules, checked and unchecked
-//! observation elements, action elements derived from [`ActionVariant::ALL`], and the ordered
-//! `USABLE` element list. Reporting only: no production runtime decision reads this catalog.
-
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 
@@ -21,7 +15,6 @@ use super::samples::{
 use super::state::{AgentStatus, degraded_subagent_label};
 use super::transcript::TranscriptRole;
 
-/// Functional area grouping catalog elements, in serialized report order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Area {
@@ -36,7 +29,6 @@ pub(super) enum Area {
 }
 
 impl Area {
-    /// All eight areas in canonical serialized order.
     pub(super) const ALL: [Self; 8] = [
         Self::State,
         Self::LiveFigures,
@@ -48,7 +40,6 @@ impl Area {
         Self::Launch,
     ];
 
-    /// Stable serialized area identifier.
     pub(super) const fn id(self) -> &'static str {
         match self {
             Self::State => "state",
@@ -62,7 +53,6 @@ impl Area {
         }
     }
 
-    /// Area owning one [`ActionFamily`].
     pub(super) const fn for_action_family(family: ActionFamily) -> Self {
         match family {
             ActionFamily::Deliver | ActionFamily::Compact | ActionFamily::InjectContext => {
@@ -76,340 +66,132 @@ impl Area {
     }
 }
 
-/// Which built-in adapters a catalog element applies to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Applicability {
-    /// Applies to every built-in adapter.
     Always,
-    /// Applies to every built-in adapter except the documented canonical kinds listed here.
     Except(&'static [&'static str]),
-    /// Applies unless the adapter's action report reports `no_request_path`.
     UnlessNoRequestPath,
 }
 
 impl Applicability {
-    /// Whether this applicability rule explicitly excepts built-in adapter `kind`.
     pub(super) fn excepts(self, kind: &str) -> bool {
         matches!(self, Self::Except(kinds) if kinds.contains(&kind))
     }
 }
 
-/// Checkpoint assertion that witnesses an observation element during corpus replay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CheckWitness {
-    /// A checkpoint in the scenario asserts this projected card [`AgentStatus`].
     Status(AgentStatus),
-    /// A checkpoint in the scenario asserts one of these projected card [`AgentStatus`] values.
     StatusIn(&'static [AgentStatus]),
-    /// A checkpoint in the scenario asserts `context_fill_pct`.
     ContextFillPct,
-    /// A checkpoint in the scenario asserts whether the synthetic pane holds a projected card.
     CardPresent(bool),
-    /// A checkpoint in the scenario asserts this `agent_row_count`.
     AgentRowCount(usize),
-    /// A checkpoint in the scenario asserts a non-provisional `row_id`.
     RowId,
-    /// A checkpoint in the scenario asserts `pane_id`.
     PaneId,
-    /// A checkpoint in the scenario asserts `first_prompt`.
     FirstPrompt,
-    /// A checkpoint in the scenario asserts `prompt`.
     Prompt,
-    /// A checkpoint in the scenario asserts `activity_description`.
     ActivityDescription,
-    /// A checkpoint in the scenario asserts `turn_error_label`.
     TurnErrorLabel,
-    /// A checkpoint in the scenario asserts this projected card [`TurnPhase`].
     Phase(TurnPhase),
-    /// A checkpoint in the scenario asserts non-empty `tool_calls` with nonzero counts.
     ToolCalls,
-    /// A checkpoint in the scenario asserts `tool_repeat` with `count >= 2`.
     ToolRepeat,
-    /// A checkpoint in the scenario asserts this `compacting` flag value.
     Compacting(bool),
-    /// A checkpoint in the scenario asserts `compaction_count >= 1`.
     CompactionCount,
-    /// A checkpoint in the scenario asserts `model`.
     Model,
-    /// A checkpoint in the scenario asserts `effort`.
     Effort,
-    /// A checkpoint in the scenario asserts this `thinking_enabled` flag value.
     ThinkingEnabled(bool),
-    /// A checkpoint in the scenario asserts this `fast` flag value.
     Fast(bool),
     PermissionMode,
     SessionEndReason,
     RequestRetry,
-    /// A checkpoint in the scenario asserts `last_activity_offset_ms` strictly later than the
-    /// `offset_ms` of the input before the input the checkpoint follows (never matches with fewer
-    /// than two inputs before the checkpoint).
     LastActivityOffsetMs,
-    /// A checkpoint in the scenario asserts `registered_at_offset_ms`.
     RegisteredAtOffsetMs,
-    /// A checkpoint in the scenario asserts positive `reported_context_window` (`size` and
-    /// `capacity`), proving an adapter-reported window rather than descriptor fallback.
     ReportedContextWindow,
-    /// A checkpoint in the scenario asserts `compaction_scale` with nonzero `compact_at`, positive
-    /// fill, and a compaction-scaled reading that differs from full-window scaling.
     CompactionScale,
-    /// A checkpoint in the scenario asserts `post_compaction_estimate` while `compacted_unmeasured`
-    /// is true with positive token and basis-point estimates.
     PostCompactionEstimate,
-    /// A checkpoint in the scenario asserts nonzero `latest_fresh_input_tokens`.
     LatestFreshInputTokens,
-    /// A checkpoint in the scenario asserts nonzero `latest_output_tokens`.
     LatestOutputTokens,
-    /// A checkpoint in the scenario asserts nonzero `latest_cache_read_tokens`.
     LatestCacheReadTokens,
-    /// A checkpoint in the scenario asserts nonzero `latest_cache_write_tokens`.
     LatestCacheWriteTokens,
-    /// A checkpoint in the scenario asserts non-zero `session_usage`.
     SessionUsage,
-    /// A checkpoint in the scenario asserts `session_cache_hit_pct` in `1..=100`.
     SessionCacheHitPct,
-    /// A checkpoint in the scenario asserts `session_elapsed` with both durations nonzero.
     SessionElapsed,
-    /// A checkpoint in the scenario asserts `session_lines_changed` with at least one nonzero side.
     SessionLinesChanged,
-    /// One checkpoint in the scenario asserts `status == Running` paired with nonzero
-    /// `cost_usd_micros`.
     RunningSessionCost,
-    /// One checkpoint in the scenario asserts nonzero `default_context_window` paired with nonzero
-    /// `context_fill_pct` before the agent reports a window.
     DefaultWindowFill,
-    /// A checkpoint in the scenario asserts `prompt_cache_clock` with a finite `ceiling_secs` and
-    /// a `last_request_offset_ms` against the sample clock.
     PromptCacheClock,
-    /// A checkpoint in the scenario asserts a non-empty `account_id`.
     AccountId,
-    /// A checkpoint in the scenario asserts `account_plan` with non-empty `tier` and `label`.
     AccountPlan,
-    /// A checkpoint in the scenario asserts `account_metered` equal to the carried boolean for a
-    /// signed-in, decided login.
     AccountMetered(bool),
-    /// Ordered checkpoints in the scenario assert an earlier signed-in `account_login`
-    /// (`status == LoggedIn`, present panel with `panel_logged_in == true`) followed by a later
-    /// signed-out `account_login` (`status == LoggedOut`, present panel with
-    /// `panel_logged_in == false`).
     AccountSignedOut,
-    /// A checkpoint in the scenario asserts an unscoped 5-hour (`duration_mins == 300`) window
-    /// with both usage percentage (`0..=100`) and reset offset in `account_windows`.
     AccountFiveHourWindow,
-    /// A checkpoint in the scenario asserts an unscoped weekly (`duration_mins == 10_080`) window
-    /// with both usage percentage (`0..=100`) and reset offset in `account_windows`.
     AccountWeeklyWindow,
-    /// A checkpoint in the scenario asserts an unscoped timed window with positive duration other
-    /// than 5 hours (`300`) or a week (`10_080`), with usage percentage (`0..=100`) and reset
-    /// offset in `account_windows`.
     AccountOtherDurationWindow,
-    /// A checkpoint in the scenario asserts a model-scoped (`model:<name>` with non-empty label,
-    /// never `spend`) window with usage percentage (`0..=100`) and reset offset in
-    /// `account_windows`.
     AccountModelSubLimit,
-    /// A checkpoint in the scenario asserts provider-backed `account_extra_credits` carrying a
-    /// used or remaining micro-USD amount or `unlimited`, never `disabled` or a bare ceiling.
     AccountExtraCredits,
-    /// A checkpoint in the scenario asserts a durationless window in the spend scope (`id ==
-    /// "spend"`, `label == "$"`) with known usage percentage (`0..=100`) in `account_windows`.
     AccountGatewaySpendLimit,
-    /// A checkpoint in the scenario asserts `account_capacity` with non-empty `key` and `unit`
-    /// and positive `units`.
     AccountCapacity,
-    /// One checkpoint in the scenario asserts `account_entitlement == Lapsed` paired with
-    /// `account_login` showing a signed-in login and a present panel with `panel_logged_in ==
-    /// true`.
     AccountLapsedSubscription,
-    /// Ordered checkpoints in the scenario switch to a distinct positive `account_key_ordinal`
-    /// where no later distinct-key checkpoint carries any unexpired earlier window reading and at
-    /// least one distinct-key pair leaves an unexpired earlier window's `(duration_mins, scope)`
-    /// slot empty on the later checkpoint, proving exclusion rather than overwrite.
     AccountCredentialSwitch,
-    /// A checkpoint in the scenario asserts `history_effort` with nonzero `display_total`.
     HistoryEffortTokens,
-    /// A checkpoint in the scenario asserts a non-empty relative `history_transcript_path`.
     HistoryTranscriptPath,
-    /// A checkpoint in the scenario asserts `history_messages` containing at least one readable
-    /// user message and at least one readable assistant message.
     HistoryReadableMessages,
-    /// One checkpoint in the scenario asserts `history_outside_rimz == true` paired with nonzero
-    /// `history_stats` spend and sessions.
     HistoryOutsideRimzSpend,
-    /// One checkpoint in the scenario asserts nonzero `history_workspace_stats` paired with
-    /// strictly larger fleet `history_stats`, proving origin scoping separated in-scope from
-    /// out-of-scope sessions.
     HistoryWorkspaceSpend,
-    /// A checkpoint in the scenario asserts `history_stats` with nonzero fresh input
-    /// (`input > cache_write`) and nonzero `output`.
     HistoryInputOutput,
-    /// A checkpoint in the scenario asserts `history_stats` with nonzero `cache_read` and a
-    /// positive `cache_hit_pct` (`1..=100`).
     HistoryCacheReads,
-    /// One checkpoint in the scenario asserts nonzero `cache_write` and positive priced
-    /// `cache_write_usd_micros` in both `history_stats` and `history_effort`.
     HistoryCacheWrites,
-    /// A checkpoint in the scenario asserts `history_models` containing a non-empty model id with
-    /// positive `usd_micros`.
     HistoryModelSpendDollars,
-    /// A checkpoint in the scenario asserts `history_fast_pricing` with both fast and standard
-    /// entries where fast billed dollars strictly exceed standard pricing of the same tokens.
     HistoryFastModePricing,
-    /// A checkpoint in the scenario asserts `history_spend_dedup` where counted entries and tokens
-    /// are positive and strictly below raw parsed entries and tokens.
     HistorySpendDedup,
-    /// A checkpoint in the scenario asserts `history_subagent_spend` with nonzero counted subagent
-    /// entries/tokens in `walk_local` paired with nonzero subagent effort in
-    /// `slot_effort_breakdown`.
     HistorySubagentSpend,
-    /// One checkpoint in the scenario asserts nonzero `tool_calls` and named tool counts summing
-    /// to `tool_calls` across `history_stats`, a named `history_models` row, and a named
-    /// `history_providers` row.
     HistoryStatsToolCounts,
-    /// One checkpoint in the scenario asserts positive `tokens_per_sec` on both a named
-    /// `history_models` row and a named `history_providers` row.
     HistoryModelTokensPerSec,
-    /// An ordered pair of checkpoints: an earlier checkpoint asserts `status: waiting` with a
-    /// present `open_ask` (`ordinal >= 1`), and a later checkpoint asserts a non-waiting `status`,
-    /// `open_ask: absent`, a retired `open_ask_event`, and `retired_ask_ordinal` matching that
-    /// earlier waited ask's ordinal.
     WaitingAskCleared,
-    /// A single checkpoint asserts `status: waiting` together with a listed blocking ask of this
-    /// [`AskKind`] (`ordinal >= 1`).
     WaitingWithListedBlockingAsk(AskKind),
-    /// A single checkpoint asserts a present question `open_ask` (`ordinal >= 1`) together with
-    /// `extra_questions >= 1`.
     QuestionExtraCount,
-    /// A single checkpoint asserts `status: running`, non-empty `queued_asks` (each with
-    /// `ordinal >= 1` and non-empty `detail`), and every queued ask listed in `listed_asks` with
-    /// `delivery: async`, `kind: question`, and matching ordinal and detail.
     RunningWithQueuedAsks,
-    /// A single checkpoint asserts `status: success` together with `open_ask: absent`.
     SuccessWithoutOpenAsk,
-    /// A single checkpoint asserts `status: waiting`, a present `open_ask` (`ordinal >= 1`), and
-    /// `open_ask_event: kept_unrelated_tool` (a kept `ToolUsed` for another tool left this keyed
-    /// ask intact).
     WaitingAskKeptAfterUnrelatedTool,
-    /// A single checkpoint asserts a `status` in the allowed set, `open_ask: absent`, and
-    /// `open_ask_event: retired_error_turn_end`.
     AskRetiredByErrorWithStatusIn(&'static [AgentStatus]),
-    /// A single checkpoint asserts `status: idle`, `open_ask: absent`, and
-    /// `open_ask_event: retired_resume`.
     AskRetiredByResume,
-    /// A single checkpoint asserts `status: waiting`, a present `open_ask` (`ordinal >= 1`), and
-    /// `open_ask_event: kept_parked_turn_end`.
     WaitingAskKeptAfterParkedTurnEnd,
-    /// A single checkpoint asserts `status: waiting`, a present question `open_ask`
-    /// (`ordinal >= 1`), and `ask_detail_present: false`.
     WaitingDetailFreeQuestion,
-    /// A single checkpoint asserts a listed question ask (`ordinal >= 1`, `kind: question`) with a
-    /// non-empty preceding-assistant `context` and a non-empty question text, both joined from the
-    /// RimZ transcript (never satisfied by the synthetic fallback).
     ListedQuestionWithContext,
-    /// A single checkpoint asserts a listed question ask (`ordinal >= 1`, `kind: question`) with
-    /// at least one option carrying both a non-empty `label` and a non-empty `description`.
     ListedQuestionWithDescribedOption,
-    /// A single checkpoint asserts a listed question ask (`ordinal >= 1`, `kind: question`) with
-    /// at least one question marked `multi_select: true`.
     ListedQuestionMultiSelect,
-    /// A single checkpoint asserts a non-empty answer recorded in the RimZ transcript
-    /// (`recorded_answers`) for an ask opened earlier in the replay (`ask_ordinal >= 1`).
     RecordedAskAnswer,
-    /// A single checkpoint asserts `status: running` (out of waiting without ending the turn) and
-    /// `permission_settled: true` (`AgentState::permission_settled`, proof matched to the current
-    /// open permission ask).
     AutoReviewPermissionSettled,
-    /// A single checkpoint asserts `folder_trust` is `undecided` or `restricted` with a non-empty
-    /// `answer_location`.
     UntrustedFolderGuidance,
-    /// A single checkpoint asserts `hook_trust` is `hooks_untrusted` with non-empty `hooks`,
-    /// `fix`, and consent `choice` remedy.
     HooksUntrustedWithRemedy,
-    /// A single checkpoint asserts a provider-native child in `sub_agents` with `status` in
-    /// `{success, failed}`.
     NativeChildSettled,
-    /// A single checkpoint asserts a provider-native child in `sub_agents` whose `name` is
-    /// non-empty and differs from [`degraded_subagent_label`] for its `id`.
     NativeChildNamed,
-    /// A single checkpoint asserts a provider-native child in `sub_agents` with a non-empty
-    /// `model`.
     NativeChildModel,
-    /// A single checkpoint asserts a provider-native child in `sub_agents` with a non-empty
-    /// `effort`.
     NativeChildEffort,
-    /// A single checkpoint asserts a provider-native child in `sub_agents` with nonzero `tokens`.
     NativeChildTokens,
-    /// A single checkpoint asserts a provider-native child in `sub_agents` actively working
-    /// (`status: running`, `compacting: false`, `phase` in `{reasoning, acting}`).
     NativeChildWorking,
-    /// A single checkpoint asserts a provider-native child in `sub_agents` with `compacting: true`.
     NativeChildCompacting,
-    /// A single checkpoint asserts a provider-native child in `sub_agents` parked on background
-    /// work (`status: running`, `phase: parked`, `compacting: false`).
     NativeChildParked,
-    /// A single checkpoint asserts a provider-native child in `sub_agents` with this exact
-    /// [`AgentStatus`].
     NativeChildStatus(AgentStatus),
     NativeChildOutcome(SubagentOutcome),
-    /// A single checkpoint asserts a provider-native child advancing `last_activity_offset_ms`
-    /// past `prior_input_offset_ms` while running in `{reasoning, acting}`, nonzero
-    /// `child_tool_calls`, and parent `tool_calls` asserted without counting at least one child
-    /// tool.
     NativeChildToolActivity,
-    /// A single checkpoint asserts a provider-native child with `compacting: true` while parent
-    /// `compacting` is `false`.
     NativeChildCompactingIsolated,
-    /// A single checkpoint asserts a provider-native child with `status: running` and
-    /// `compaction_count >= 1`.
     NativeChildCompactionCount,
-    /// A single checkpoint asserts parent `status: running` with `phase: parked`.
     ParentParkedRunning,
-    /// A single checkpoint asserts parent `phase != parked` and `parent_left_parked: true` on the
-    /// edge leaving Parked once background children, shells, and scripts empty (either a
-    /// `<task-notification>` `TurnStarted` or a non-excluded leaving edge, never `AwaitingInput`).
     ParentLeftParked,
-    /// A single checkpoint asserts a listed entry in `background_shells` with a non-empty `label`
-    /// and its `started_at_offset_ms`.
     BackgroundShellListed,
-    /// A single checkpoint asserts `background_shells: []` with
-    /// `background_shell_removed_by_report: true` (removed by a `Finished` or authoritative
-    /// `Snapshot` report).
     BackgroundShellRemoved,
-    /// A single checkpoint asserts at least one entry in `shown_scripts` with a non-empty `label`
-    /// and its `started_at_offset_ms`.
     BackgroundScriptShown,
-    /// A single checkpoint asserts `status: waiting`, a present `open_ask` (`ordinal >= 1`),
-    /// `shown_scripts: []`, and `yielding_scripts >= 1`.
     BackgroundScriptYieldsToOpenAsk,
-    /// A single checkpoint asserts `delegated_wait: present` naming a provider-native child in
-    /// `sub_agents` whose `status` is `waiting`, together with a child-owned permission entry in
-    /// `listed_asks` for that same `child_id` (`ordinal >= 1`, `kind: permission`).
     ChildWaitingDelegated,
-    /// A single checkpoint asserts a listed question ask in `listed_asks` owned by a child
-    /// (`owner: { scope: "child", child_id }`, `ordinal >= 1`, `kind: question`).
     ChildQuestionListed,
-    /// A single checkpoint asserts parent `status != waiting`, `open_ask: absent`,
-    /// `open_ask_event: retired_subagent_ask_answered`, and a provider-native child present in
-    /// `sub_agents`.
     ParentWaitClearedByChild,
-    /// A single checkpoint asserts non-empty `interrupted_native_children` matching a
-    /// provider-native child in `sub_agents` whose `status` is neither `running` nor `waiting`.
     InterruptedNativeChildStopped,
-    /// A single checkpoint asserts a provider-native child in `sub_agents` with a non-empty
-    /// `description`.
     NativeChildDescription,
-    /// A single checkpoint asserts `subagent_turn_dedup` proving both `rimz stats` and `rimz
-    /// agents show` effort deduplicated a replayed parent turn out of companion child / sidechain
-    /// work (strict token and priced-dollar reduction) while retaining positive parent and child
-    /// own spend.
     SubagentTurnDedup,
-    /// A single checkpoint asserts a provider-native child in `sub_agents` with nonzero
-    /// `cost_micro_usd`.
     NativeChildCost,
-    /// A single checkpoint asserts `subagent_heading` with `count >= 1` paired with nonzero summed
-    /// `cost_micro_usd`.
     SubagentHeadingCountAndCost,
-    /// A single checkpoint asserts `status: idle` with `turn_interrupted: true`, proving the
-    /// current started turn settled via an interrupt rather than a startup or resume reset.
     IdleAfterTurnInterrupted,
     CurrentTool,
     PermissionTool,
@@ -417,10 +199,6 @@ pub(super) enum CheckWitness {
 }
 
 impl CheckWitness {
-    /// Whether `checkpoint` asserts this witness.
-    ///
-    /// `prior_input_offset_ms` is the `offset_ms` of the input before the input `checkpoint`
-    /// follows (`None` when fewer than two inputs precede `checkpoint`).
     pub(super) fn matches(
         self,
         checkpoint: &Checkpoint,
@@ -1193,7 +971,6 @@ impl CheckWitness {
         }
     }
 
-    /// Whether an ordered sequence of sample `steps` witnesses this requirement.
     pub(super) fn matches_steps(self, steps: &[Step]) -> bool {
         if self == Self::WaitingAskCleared {
             let mut waited_ordinals = std::collections::BTreeSet::new();
@@ -1545,30 +1322,22 @@ impl Serialize for CheckWitness {
     }
 }
 
-/// Replay check binding an observation element to one scenario and its checkpoint witnesses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(super) struct ElementCheck {
     pub(super) scenario: &'static str,
     pub(super) witnesses: &'static [CheckWitness],
 }
 
-/// Structural reason an observation element cannot be proven by sample replay channels alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum NotReplayProvableReason {
-    /// Predicate depends on live launch or pane process recognition that synthetic replay panes
-    /// bypass.
     NeedsLiveLaunch,
-    /// Predicate depends on a live provider background server (daemon owner or loaded-session
-    /// evidence) outside the local replay channels.
     NeedsProviderServer,
 }
 
 impl NotReplayProvableReason {
-    /// Every defined not-replay-provable reason in canonical order.
     #[cfg(test)]
     pub(super) const ALL: [Self; 2] = [Self::NeedsLiveLaunch, Self::NeedsProviderServer];
 
-    /// Stable snake_case identifier serialized into `elements[].not_replay_provable`.
     pub(super) const fn id(self) -> &'static str {
         match self {
             Self::NeedsLiveLaunch => "needs_live_launch",
@@ -1577,23 +1346,13 @@ impl NotReplayProvableReason {
     }
 }
 
-/// Typed capability fact on [`AgentSpec`] proving an observation element cannot be provided.
-///
-/// Each variant names the runtime-read fact that proves the element unsupported, never hand-drawn
-/// coverage annotations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum ObservationUnsupportedReason {
-    /// `Capabilities::request_start_record.covers(Some(version))` is false.
     RequestStartsUnrecorded,
-    /// `AgentSpec::tools.input_key` is `None`.
     NoToolInputKey,
-    /// `Capabilities::daemon_hooked_sessions` is false.
     NoDaemonHookedSessions,
-    /// `AgentSpec::default_context_window` is `None`.
     NoDefaultContextWindow,
-    /// `AgentSpec::plan_capacities` is `None`.
     NoPlanCapacities,
-    /// `Capabilities::permission_before_auto_review` is false.
     NoAutoReviewPermission,
     NoPreToolActivity,
     NoCurrentTool,
@@ -1615,7 +1374,6 @@ pub(super) enum ObservationUnsupportedReason {
 }
 
 impl ObservationUnsupportedReason {
-    /// Every defined observation unsupported reason in canonical order.
     #[cfg(test)]
     pub(super) const ALL: [Self; 23] = [
         Self::RequestStartsUnrecorded,
@@ -1643,7 +1401,6 @@ impl ObservationUnsupportedReason {
         Self::NoAccountLoginSurface,
     ];
 
-    /// Stable snake_case identifier serialized into `ElementOutcome::Unsupported`.
     pub(super) const fn id(self) -> &'static str {
         match self {
             Self::RequestStartsUnrecorded => "request_starts_unrecorded",
@@ -1672,8 +1429,6 @@ impl ObservationUnsupportedReason {
         }
     }
 
-    /// Whether this typed fact proves the element unsupported for `spec` at `version` (or across
-    /// all versions when `version` is `None`).
     pub(super) fn applies(self, spec: &AgentSpec, version: Option<&str>) -> bool {
         match self {
             Self::RequestStartsUnrecorded => match version {
@@ -1719,7 +1474,6 @@ impl ObservationUnsupportedReason {
     }
 }
 
-/// One adapter-supplied observational catalog element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ObservationElement {
     pub(super) id: &'static str,
@@ -1733,7 +1487,6 @@ pub(super) struct ObservationElement {
 }
 
 impl ObservationElement {
-    /// Construct an unchecked observation element applicable to all built-in adapters.
     pub(super) const fn new(
         id: &'static str,
         row: &'static str,
@@ -1752,13 +1505,11 @@ impl ObservationElement {
         }
     }
 
-    /// Restrict applicability to built-in adapters outside `kinds` (documented n/a cells only).
     pub(super) const fn except(mut self, kinds: &'static [&'static str]) -> Self {
         self.applicability = Applicability::Except(kinds);
         self
     }
 
-    /// Bind this element to a replay scenario and required checkpoint witnesses.
     pub(super) const fn with_check(
         mut self,
         scenario: &'static str,
@@ -1771,20 +1522,17 @@ impl ObservationElement {
         self
     }
 
-    /// Mark this element as structurally unprovable by sample replay channels alone.
     pub(super) const fn not_replay_provable(mut self, reason: NotReplayProvableReason) -> Self {
         self.not_replay_provable = Some(reason);
         self
     }
 
-    /// Bind this element to the typed capability fact proving it unsupported on an adapter.
     pub(super) const fn unsupported_if(mut self, reason: ObservationUnsupportedReason) -> Self {
         self.unsupported_if = Some(reason);
         self
     }
 }
 
-/// One RimZ-to-agent action catalog element derived from [`ActionVariant`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ActionElement {
     pub(super) variant: ActionVariant,
@@ -1806,7 +1554,6 @@ impl ActionElement {
     }
 }
 
-/// One entry in the unified catalog (either an observation or an action element).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CatalogElement {
     Observation(ObservationElement),
@@ -1870,7 +1617,6 @@ impl Serialize for CatalogElement {
     }
 }
 
-/// Ordered list of the eight Usable-tier element ids.
 pub(super) const USABLE: [&str; 8] = [
     "state.turn_starts",
     "state.turn_ends",
@@ -1882,9 +1628,7 @@ pub(super) const USABLE: [&str; 8] = [
     "deliver.queue",
 ];
 
-/// Adapter-supplied observation elements, grouped in [`Area::ALL`] order.
 pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
-    // State (43)
     ObservationElement::new(
         "state.card_before_first_prompt",
         "S1",
@@ -2347,7 +2091,6 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         ],
     )
     .unsupported_if(ObservationUnsupportedReason::NoRequestRetry),
-    // LiveFigures (15)
     ObservationElement::new(
         "live_figures.context_fill",
         "F1",
@@ -2459,7 +2202,6 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     )
     .with_check("default_window_fill", &[CheckWitness::DefaultWindowFill])
     .unsupported_if(ObservationUnsupportedReason::NoDefaultContextWindow),
-    // History (14)
     ObservationElement::new(
         "history.details_effort_tokens",
         "F25",
@@ -2558,7 +2300,6 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "rimz stats model and provider breakdowns (SpendWindow::tokens_per_sec and ModelJson::tokens_per_sec) show retrospective output tokens per second from CachedEntry::timing.",
     )
     .with_check("context_fill", &[CheckWitness::HistoryModelTokensPerSec]),
-    // Account (13)
     ObservationElement::new(
         "account.provider_login_id",
         "F46",
@@ -2668,7 +2409,6 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "Projected provider panel (SidebarProviderPanel::account_key and SidebarProviderPanel::windows) excludes readings from a prior account_key or before the credential-change floor.",
     )
     .with_check("credential_switch", &[CheckWitness::AccountCredentialSwitch]),
-    // Asks (26)
     ObservationElement::new(
         "asks.waiting_clears",
         "S64",
@@ -2931,7 +2671,6 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         ],
     )
     .unsupported_if(ObservationUnsupportedReason::NoPlanBody),
-    // Subagents (23; B10, B21, B30 reach no surface)
     ObservationElement::new(
         "subagents.child_appears_at_start",
         "B1",
@@ -3151,7 +2890,6 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         &[CheckWitness::NativeChildOutcome(SubagentOutcome::Cancelled)],
     )
     .unsupported_if(ObservationUnsupportedReason::NoNativeChildOutcome),
-    // Control (1)
     ObservationElement::new(
         "control.interrupt_confirmed",
         "C14",
@@ -3164,7 +2902,6 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     ),
 ];
 
-/// Every action element, derived from [`ActionVariant::ALL`] in canonical order.
 pub(super) fn action_elements() -> Vec<ActionElement> {
     ActionVariant::ALL
         .into_iter()
@@ -3172,7 +2909,6 @@ pub(super) fn action_elements() -> Vec<ActionElement> {
         .collect()
 }
 
-/// Every catalog element in canonical report order (observations, then actions).
 pub(super) fn elements() -> Vec<CatalogElement> {
     OBSERVATION_ELEMENTS
         .iter()
@@ -3182,7 +2918,6 @@ pub(super) fn elements() -> Vec<CatalogElement> {
         .collect()
 }
 
-/// Ordered check scenario slugs belonging to the [`USABLE`] elements.
 pub(super) fn usable_check_scenarios() -> Vec<&'static str> {
     USABLE
         .iter()

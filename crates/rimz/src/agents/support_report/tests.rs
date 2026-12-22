@@ -28,10 +28,6 @@ use crate::agents::{AgentHookClass, PROVIDER_REST_EVENT};
 
 const UPDATE_ENV: &str = "RIMZ_SUPPORT_REPORT";
 
-/// Drift gate for the checked-in support report and accepted baseline.
-///
-/// Leaf name is kept unique in the workspace because `cargo xtask support-report` selects it by
-/// exact name with `RIMZ_SUPPORT_REPORT=update` in its task-scoped sandbox environment.
 #[test]
 fn checked_in_support_report_matches_replay() {
     let loaded = corpus().expect("checked-in sample corpus loads");
@@ -285,8 +281,6 @@ fn loss_check_rejects_deleted_scenario_version_and_unmet_checkpoint_until_baseli
     };
     fs::write(&baseline_path, render_baseline(&full_baseline)).unwrap();
 
-    // Pick a scenario target from the fixture corpus's own replay whose version has a sibling
-    // scenario and whose replay observed an element.
     let (target_adapter, target_version, target_scenario, target_element_id) = full_report
         .adapters
         .iter()
@@ -326,7 +320,6 @@ fn loss_check_rejects_deleted_scenario_version_and_unmet_checkpoint_until_baseli
     let target_element_key =
         format!("{target_adapter} {target_version} element {target_element_id}");
 
-    // 1. Deleted scenario file fails naming both scenario and element keys; dropping them passes.
     let missing_scenario_dir = TempDir::new().unwrap();
     seed_hermetic_loss_corpus(missing_scenario_dir.path());
     fs::remove_file(missing_scenario_dir.path().join(target_rel_path)).unwrap();
@@ -352,7 +345,6 @@ fn loss_check_rejects_deleted_scenario_version_and_unmet_checkpoint_until_baseli
     verify_no_losses(&keys_after_scenario_delete, &trimmed, &baseline_path)
         .expect("removing deleted scenario keys from baseline accepts the loss");
 
-    // 2. Deleted version directory fails naming the version's keys; dropping them passes.
     let (drop_adapter, drop_version) = full_report
         .adapters
         .iter()
@@ -401,8 +393,6 @@ fn loss_check_rejects_deleted_scenario_version_and_unmet_checkpoint_until_baseli
     verify_no_losses(&keys_after_version_delete, &trimmed_version, &baseline_path)
         .expect("removing deleted version keys from baseline accepts the loss");
 
-    // 3. Unmet checkpoint fails naming the lost element key while keeping the scenario key;
-    //    dropping that element key from the baseline passes.
     let prior_checkpoints = target_entry
         .sample
         .steps
@@ -530,7 +520,6 @@ fn replay_applies_provider_rest_on_statusline_and_hook_channels() {
         })
     };
 
-    // 1. Mid-turn statusline rest records context first, then interrupts the open turn.
     let s1 = "00000000-0000-4000-8000-000000000201";
     write_fixture_sample(
         dir.path(),
@@ -549,7 +538,6 @@ fn replay_applies_provider_rest_on_statusline_and_hook_channels() {
         ]),
     );
 
-    // 2. Post-Stop statusline rest keeps Success while still recording its context reading.
     let s2 = "00000000-0000-4000-8000-000000000202";
     write_fixture_sample(
         dir.path(),
@@ -569,7 +557,6 @@ fn replay_applies_provider_rest_on_statusline_and_hook_channels() {
         ]),
     );
 
-    // 3. Mid-turn PROVIDER_REST_EVENT hook interrupts the open turn.
     let s3 = "00000000-0000-4000-8000-000000000203";
     write_fixture_sample(
         dir.path(),
@@ -591,7 +578,6 @@ fn replay_applies_provider_rest_on_statusline_and_hook_channels() {
         ]),
     );
 
-    // 4. Post-Stop PROVIDER_REST_EVENT hook changes nothing.
     let s4 = "00000000-0000-4000-8000-000000000204";
     write_fixture_sample(
         dir.path(),
@@ -614,7 +600,6 @@ fn replay_applies_provider_rest_on_statusline_and_hook_channels() {
         ]),
     );
 
-    // 5. Strict timestamp order: a rest at the same instant as the hook leaves the turn open.
     let s5 = "00000000-0000-4000-8000-000000000205";
     write_fixture_sample(
         dir.path(),
@@ -676,7 +661,6 @@ fn verify_drift_rejects_missing_report_mutated_report_and_missing_baseline_key()
         "claude 1.0.0 scenario turn_starts".to_owned(),
     ]);
 
-    // 1. Missing report file.
     fs::write(
         &baseline_path,
         "# Header\nclaude 1.0.0 element state.turn_starts\nclaude 1.0.0 scenario turn_starts\n",
@@ -689,7 +673,6 @@ fn verify_drift_rejects_missing_report_mutated_report_and_missing_baseline_key()
         "unexpected missing-report error: {err}"
     );
 
-    // 2. Mutated report file.
     let mutated = format!(
         "{{\n  \"schema_version\": {}\n}}\n",
         REPORT_SCHEMA_VERSION + 1
@@ -704,7 +687,6 @@ fn verify_drift_rejects_missing_report_mutated_report_and_missing_baseline_key()
         "unexpected mutated-report error: {err}"
     );
 
-    // 3. Baseline lacking a replayed key.
     fs::write(&report_path, &rendered).unwrap();
     fs::write(
         &baseline_path,
@@ -720,7 +702,6 @@ fn verify_drift_rejects_missing_report_mutated_report_and_missing_baseline_key()
         "unexpected missing-key error: {err}"
     );
 
-    // Clean pair succeeds.
     fs::write(
         &baseline_path,
         "# Header\nclaude 1.0.0 element state.turn_starts\nclaude 1.0.0 scenario turn_starts\n",
@@ -898,7 +879,6 @@ fn v2_outcomes_classify_not_applicable_unsupported_and_untested() {
     let report = build_report(&loaded).expect("v3 fixture corpus replays");
     assert_eq!(report.schema_version, 3);
 
-    // Sample-less adapters keep versions empty.
     let grok = report
         .adapters
         .iter()
@@ -906,7 +886,6 @@ fn v2_outcomes_classify_not_applicable_unsupported_and_untested() {
         .expect("grok adapter present");
     assert!(grok.versions.is_empty());
 
-    // Excepted elements read `not_applicable` and serialize as `{"state": "not_applicable"}`.
     for (adapter, version, element) in [
         ("claude", "2.1.296", "asks.auto_review_settles"),
         ("claude", "2.1.296", "asks.hook_trust_consent"),
@@ -926,7 +905,6 @@ fn v2_outcomes_classify_not_applicable_unsupported_and_untested() {
         );
     }
 
-    // Typed-unsupported elements read `unsupported` with the fact id, version-aware where needed.
     for (adapter, version, element, reason) in [
         (
             "claude",
@@ -1007,7 +985,6 @@ fn v2_outcomes_classify_not_applicable_unsupported_and_untested() {
         );
     }
 
-    // Version floor met, missing samples, and elements without an exact fact stay `untested`.
     for (adapter, version, element) in [
         ("claude", "2.1.300", "state.no_request_alert"),
         ("claude", "2.1.296", "state.turn_ends"),
@@ -1025,7 +1002,6 @@ fn v2_outcomes_classify_not_applicable_unsupported_and_untested() {
         );
     }
 
-    // Observed sample still yields Observed.
     assert!(matches!(
         find_outcome(&report, "claude", "2.1.296", "state.turn_starts"),
         ElementOutcome::Observed {
@@ -1047,7 +1023,6 @@ fn v2_precedence_and_contradiction_errors() {
     );
     let loaded = corpus_from(dir.path()).expect("contradiction fixture loads");
 
-    // 1. Precedence: not_applicable beats unsupported when both apply and no sample observes it.
     let precedence_elements = [ObservationElement::new(
         "state.both_except_and_unsupported",
         "T1",
@@ -1068,7 +1043,6 @@ fn v2_precedence_and_contradiction_errors() {
         ElementOutcome::NotApplicable
     );
 
-    // 2. Contradiction: sample observes an element excepted by the catalog.
     let excepted_observed = [ObservationElement::new(
         "state.turn_starts",
         "S7",
@@ -1087,7 +1061,6 @@ fn v2_precedence_and_contradiction_errors() {
         "unexpected except contradiction error: {err}"
     );
 
-    // 3. Contradiction: sample observes an element proven unsupported by a typed fact.
     let unsupported_observed = [ObservationElement::new(
         "state.turn_starts",
         "S7",
@@ -1167,12 +1140,6 @@ fn shift_epoch_seconds(value: &mut Value, delta_secs: i64) {
     }
 }
 
-/// Pins wall-clock independence of today's checked-in Codex corpus.
-///
-/// Replay cannot reach `enumerate_window_rollouts` while `synthetic_live_pane` sets no process
-/// start; the adapter pane-level test
-/// (`pane_discovery_uses_caller_clock_for_date_window_far_from_wall_clock`) guards the
-/// `discover_pane_sessions` clock seam directly.
 #[test]
 fn codex_samples_replay_identically_with_timestamps_shifted_years_away() {
     let checked_in = corpus().expect("checked-in corpus loads");
@@ -1208,7 +1175,6 @@ fn codex_samples_replay_identically_with_timestamps_shifted_years_away() {
     }
 
     let samples_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples");
-    // Both target years are leap years so any future Feb 29 sample date stays valid.
     for target_year in [2016u16, 2036u16] {
         let shifted_dir = TempDir::new().unwrap();
         let mut shifted_count = 0usize;
@@ -1317,8 +1283,6 @@ fn support_levels_classify_not_yet_usable_usable_and_full() {
         .filter(|entry| entry.sample.adapter == "claude")
         .collect();
 
-    // 1. Full: all 5 Usable observations observed + 1 typed-unsupported + 1 excepted observation,
-    //    and Claude's actions have zero unverified_fallback entries.
     let full_elements = [
         observation_by_id("state.turn_starts"),
         observation_by_id("state.turn_ends"),
@@ -1337,7 +1301,6 @@ fn support_levels_classify_not_yet_usable_usable_and_full() {
     );
     assert_eq!(claude_full.summary.level, SupportLevel::Full);
     assert!(claude_full.summary.missing.is_empty());
-    // state has 2 observed + 1 unsupported = 2/3 (unsupported stays in denominator).
     assert_eq!(
         claude_full.summary.progress.state,
         AreaProgress {
@@ -1345,7 +1308,6 @@ fn support_levels_classify_not_yet_usable_usable_and_full() {
             applicable: 3,
         }
     );
-    // asks has 2 observed + 1 excepted observation + 3 available answer actions = 5/5.
     assert_eq!(
         claude_full.summary.progress.asks,
         AreaProgress {
@@ -1354,7 +1316,6 @@ fn support_levels_classify_not_yet_usable_usable_and_full() {
         }
     );
 
-    // 2. Usable: adding one untested applicable observation drops Full to Usable.
     let mut usable_elements = full_elements.to_vec();
     usable_elements.push(observation_by_id("state.hand_started_session"));
     let usable_report = build_report_with_elements(&claude_samples, &usable_elements)
@@ -1370,7 +1331,6 @@ fn support_levels_classify_not_yet_usable_usable_and_full() {
         }
     );
 
-    // 3. NotYetUsable with both Unsupported and Untested missing Usable elements.
     let dir = TempDir::new().unwrap();
     write_fixture_sample(
         dir.path(),
@@ -1425,7 +1385,6 @@ fn progress_excludes_not_applicable_and_treats_unverified_fallback_as_untested()
     let antigravity = find_adapter(&report, "antigravity");
     let amp = find_adapter(&report, "amp");
 
-    // Excepted observations shrink the applicable denominator.
     assert_eq!(codex.summary.progress.state.applicable, 43);
     assert_eq!(antigravity.summary.progress.state.applicable, 42);
     assert_eq!(codex.summary.progress.asks.applicable, 29);
@@ -1450,8 +1409,6 @@ fn progress_excludes_not_applicable_and_treats_unverified_fallback_as_untested()
         subagent_observations
     );
 
-    // unverified_fallback deliver actions on Amp count as untested: in missing (Untested) and in
-    // control's applicable denominator, not supplied.
     assert_eq!(amp.summary.level, SupportLevel::NotYetUsable);
     assert_eq!(
         amp.summary.missing,
@@ -1476,8 +1433,6 @@ fn progress_excludes_not_applicable_and_treats_unverified_fallback_as_untested()
         }
     );
 
-    // A non-Usable unverified_fallback action keeps an otherwise complete adapter at Usable,
-    // whereas adapter_unsupported allows Full.
     let claude_spec = definition_by_kind("claude")
         .expect("claude built-in")
         .spec();
@@ -1544,8 +1499,6 @@ fn progress_excludes_not_applicable_and_treats_unverified_fallback_as_untested()
 #[test]
 fn tested_version_picks_newest_by_semver_not_lexical_order() {
     let dir = TempDir::new().unwrap();
-    // Lexically "1.5.9" > "1.5.14", but semver puts 1.5.14 newer. Give them disjoint observations
-    // so the test proves both tested_version and outcomes come from 1.5.14.
     write_fixture_sample(
         dir.path(),
         "claude",
@@ -1588,8 +1541,6 @@ fn tested_version_picks_newest_by_semver_not_lexical_order() {
 
 #[test]
 fn sampleless_adapter_resolves_typed_unsupported_and_not_applicable() {
-    // 1. Full catalog with zero samples: Antigravity still excludes excepted elements and keeps its
-    //    available deliver actions while missing the 5 untested observation Usable elements.
     let empty_report = build_report(&[]).expect("empty corpus builds");
     let antigravity = find_adapter(&empty_report, "antigravity");
     assert_eq!(antigravity.summary.tested_version, None);
@@ -1622,8 +1573,6 @@ fn sampleless_adapter_resolves_typed_unsupported_and_not_applicable() {
         ]
     );
 
-    // 2. Typed unsupported facts still resolve on sample-less adapters, while version-floored
-    //    RequestStartRecord::Recorded { since: Some(_) } stays untested without a version.
     let custom_elements = [
         observation_by_id("state.turn_starts")
             .unsupported_if(ObservationUnsupportedReason::RequestStartsUnrecorded),
@@ -1686,7 +1635,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
     };
 
     vec![
-        // S1: Status(Idle) + RowId
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -1706,7 +1654,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S4: Status(Idle) + RowId + PaneId
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -1738,7 +1685,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S7 + S8: FirstPrompt + Prompt + ActivityDescription
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -1760,7 +1706,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S11: StatusIn([Failed, Paused]) + TurnErrorLabel via hook turn_error merge (StopFailure)
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -1787,7 +1732,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S50: Status(Paused) + TurnErrorLabel via Antigravity Stop.error quota merge
         WitnessFixtureCase {
             adapter: "antigravity",
             version: "1.5.25",
@@ -1839,9 +1783,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S18 + S20 + S62 + S63: Claude plain PreToolUse is dropped by the store writer (so
-        // last_activity stays at 0); PostToolUse advances activity, ToolCalls, and
-        // Phase(Reasoning/Acting).
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -1901,8 +1842,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S17: DeepSeek tool_start carries .progress(), moving last_activity before tool_end even
-        // while the store writer drops plain observed ToolUsed.
         WitnessFixtureCase {
             adapter: "deepseek",
             version: "0.2.2",
@@ -1945,7 +1884,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S19: ToolRepeat via agent_activity join
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -1978,7 +1916,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S25 + S26 + S66: Compacting(true/false) + CompactionCount + Status(Idle)
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -2019,7 +1956,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S29: CardPresent(true/false) via RuntimeProjection::runtime_from_refs
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -2049,7 +1985,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S36: RowId + AgentRowCount(1) after /clear via synthetic pane row + reap_stale_sessions
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -2080,7 +2015,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S39: RowId + RegisteredAtOffsetMs across Codex compact rotation
         WitnessFixtureCase {
             adapter: "codex",
             version: "0.163.0",
@@ -2141,7 +2075,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S41: Model live switch
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -2174,7 +2107,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S10 + S42: Effort
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -2206,7 +2138,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S43: ThinkingEnabled(true)
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -2230,7 +2161,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S44: Fast(true) + Fast(false)
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -2464,7 +2394,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S47: ActivityDescription from session_name
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -2488,7 +2417,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S35: Checkpoint offset_ms past default 60s window -> Waiting + TurnErrorLabel
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -2514,7 +2442,6 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S70: SideConversation leaves synthetic pane card untouched
         WitnessFixtureCase {
             adapter: "codex",
             version: "0.163.0",
@@ -2905,7 +2832,6 @@ fn hook_turn_error_clock_normalization_shifts_refill_at_by_same_delta() {
         Some(step_time.checked_add(expected_refill_span).unwrap())
     );
 
-    // Payload-sourced timestamps outside [wall_before, wall_after] stay untouched.
     let mut payload_marker = marker.clone();
     let unrelated_step: jiff::Timestamp = "2030-01-01T00:00:00Z".parse().unwrap();
     normalize_hook_turn_error(&mut payload_marker, wall_before, wall_after, unrelated_step);
@@ -2959,8 +2885,6 @@ fn claude_pre_tool_progress_without_activity_advance_leaves_s17_untested() {
             }
         ]),
     );
-    // Pairing with a full `tool_progress` sample at the same version proves S63 still observes
-    // from `PostToolUse` while S17 stays untested.
     let tool_progress = state_witness_fixture_cases()
         .into_iter()
         .find(|case| case.adapter == "claude" && case.scenario == "tool_progress")
@@ -2972,8 +2896,6 @@ fn claude_pre_tool_progress_without_activity_advance_leaves_s17_untested() {
         tool_progress.scenario,
         tool_progress.steps,
     );
-    // A single-input `pre_tool_progress` capture has fewer than two inputs before the checkpoint,
-    // so `LastActivityOffsetMs` must not match even when `last_activity_offset_ms` is nonzero.
     write_fixture_sample(
         dir.path(),
         "deepseek",
@@ -3078,8 +3000,6 @@ fn live_figures_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
         })
     };
     vec![
-        // Context fill, reported window, latest token split, elapsed times, and native statusline
-        // cost while Running on Claude.
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -3144,8 +3064,6 @@ fn live_figures_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // Context fill, reported window, compaction-point scale, latest token split, session
-        // totals/cache hit, and pinned-book rollout pricing while Running on Codex.
         WitnessFixtureCase {
             adapter: "codex",
             version: "0.163.0",
@@ -3270,8 +3188,6 @@ fn live_figures_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // Context fill, reported window, session totals/cache hit, elapsed times, and pinned-book
-        // statusline context_cost on Copilot.
         WitnessFixtureCase {
             adapter: "copilot",
             version: "0.0.420",
@@ -3344,7 +3260,6 @@ fn live_figures_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // PostCompactionEstimate on Claude manual_compact.
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -3412,7 +3327,6 @@ fn live_figures_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // SessionLinesChanged on Claude tool_progress (added and removed).
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -3450,7 +3364,6 @@ fn live_figures_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // SessionLinesChanged on Copilot tool_progress (addition-only edit).
         WitnessFixtureCase {
             adapter: "copilot",
             version: "0.0.420",
@@ -3494,7 +3407,6 @@ fn live_figures_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // DefaultWindowFill on Claude before any window is reported.
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
@@ -3587,11 +3499,7 @@ fn live_figures_witness_kinds_observe_through_fixture_replay() {
 
 #[test]
 fn live_figures_negative_witness_cases_leave_elements_untested() {
-    // 1. Baseline zero/non-differing/split-checkpoint values match projection cleanly yet leave
-    //    their respective LiveFigures elements Untested.
     let dir = TempDir::new().unwrap();
-    // Codex: 100%-clamped compaction scale equals Window, zero cache write, and uncached session
-    // 0% cache hit.
     write_fixture_sample(
         dir.path(),
         "codex",
@@ -3694,7 +3602,6 @@ fn live_figures_negative_witness_cases_leave_elements_untested() {
             }
         ]),
     );
-    // Claude context_fill: zero api duration, cost only after Stop, and zero fresh input.
     write_fixture_sample(
         dir.path(),
         "claude",
@@ -3772,7 +3679,6 @@ fn live_figures_negative_witness_cases_leave_elements_untested() {
             }
         ]),
     );
-    // Claude tool_progress: baseline 0/0 lines changed.
     write_fixture_sample(
         dir.path(),
         "claude",
@@ -3818,7 +3724,6 @@ fn live_figures_negative_witness_cases_leave_elements_untested() {
             }
         ]),
     );
-    // Copilot context_fill: zero session usage and zero cost while running.
     write_fixture_sample(
         dir.path(),
         "copilot",
@@ -3912,11 +3817,7 @@ fn live_figures_negative_witness_cases_leave_elements_untested() {
         );
     }
 
-    // 2. Fallback / contradiction guards: reported context window cannot be met by descriptor
-    //    fallback, post-compaction estimate requires a boundary estimate, and default-window fill
-    //    cannot be met once a window is reported (either via statusline or via lifecycle `[1m]`).
     let guard_dir = TempDir::new().unwrap();
-    // ReportedContextWindow negative: Claude with descriptor fallback only (no statusline window).
     write_fixture_sample(
         guard_dir.path(),
         "claude",
@@ -3946,7 +3847,6 @@ fn live_figures_negative_witness_cases_leave_elements_untested() {
             }
         ]),
     );
-    // PostCompactionEstimate negative: Claude manual_compact without a postTokens compact_boundary.
     write_fixture_sample(
         guard_dir.path(),
         "claude",
@@ -4005,7 +3905,6 @@ fn live_figures_negative_witness_cases_leave_elements_untested() {
             }
         ]),
     );
-    // DefaultWindowFill negative: statusline reported 200k window matching default.
     write_fixture_sample(
         guard_dir.path(),
         "claude",
@@ -4048,7 +3947,6 @@ fn live_figures_negative_witness_cases_leave_elements_untested() {
             }
         ]),
     );
-    // DefaultWindowFill negative: lifecycle `[1m]` reported 1M window, no statusline.
     write_fixture_sample(
         guard_dir.path(),
         "claude",
@@ -4092,8 +3990,6 @@ fn live_figures_negative_witness_cases_leave_elements_untested() {
             }
         ]),
     );
-    // DefaultWindowFill negative: lifecycle price-book `max_input_tokens: 1_000_000` via
-    // `attach_model_context_window`, no statusline.
     write_fixture_sample(
         guard_dir.path(),
         "claude",

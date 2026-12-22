@@ -1,5 +1,3 @@
-//! Per-turn transcript and spend projection, and the RimZ transcript entry that opened each turn.
-
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
@@ -44,9 +42,6 @@ pub struct TurnRecord {
     pub outcome: TurnOutcome,
 }
 
-/// Group one session's normalized transcript and spend rows by user turn.
-/// User records without a timestamp cannot anchor spend boundaries and are
-/// omitted rather than reported with a fabricated time.
 pub fn session_turns(
     messages: &[TranscriptMessage],
     entries: &[CachedEntry],
@@ -126,30 +121,10 @@ pub fn session_turns(
         .collect()
 }
 
-/// How long before the provider's turn start the hook may record its opener entry: the
-/// hook and the provider stamp the same moment from two clocks, measured at most about a
-/// second apart.
 const OPENER_LEAD: SignedDuration = SignedDuration::from_secs(10);
 
-/// How long after the provider's turn start the hook may record its opener entry. The
-/// hook stamps the entry when its frame applies, and Antigravity reports a steered
-/// prompt on a later lifecycle frame, up to 140 s after the turn start in the room's
-/// records; five minutes leaves that lag room to double.
 const OPENER_LAG: SignedDuration = SignedDuration::from_secs(5 * 60);
 
-/// The RimZ transcript entry that opened each of one agent's turns, given as the
-/// provider's turn start and the text of the prompt's first section (a header's body,
-/// or the whole bare section).
-///
-/// The text is sanitized as the hook sanitizes a prompt before recording it, then
-/// compared, whitespace aside, with one entry or with the in-order run of entries one
-/// submission wrote for a batch of pasted members (the entries share an `ingress` where
-/// the hook frame carried one); the run's first entry is the opener. An entry pairs only
-/// with a turn of its agent that started between five minutes before the entry and ten
-/// seconds after it, and only once. Turns take their entries in time order, so two turns
-/// of the same text pair with that text's entries in the order both were written. Only
-/// the weekly buckets from the earliest turn's window to the latest turn's are read, and
-/// an unreadable one is an error, never an absent entry.
 pub fn turn_openers(
     paths: &StatePaths,
     kind: &AgentKind,
@@ -208,8 +183,6 @@ pub fn turn_openers(
     Ok(openers)
 }
 
-/// The run of untaken entries from `start` whose words, joined in order, are `words`:
-/// one entry, or the members one submission wrote for a pasted batch.
 fn opener_run(
     entries: &[TranscriptEntry],
     taken: &[bool],

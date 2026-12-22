@@ -1,10 +1,3 @@
-//! Test-path bridge from sample replay to [`crate::sidebar::refresh::replay`] plus account replay
-//! tests.
-//!
-//! Kept in a `*_tests.rs` file so `cargo xtask invariants`'s
-//! `ensure_agents_do_not_depend_on_sidebar` gate keeps `collector.rs` free of any `crate::sidebar`
-//! import while replay tests still drive the real production sidebar account fold.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -27,12 +20,8 @@ use crate::proc::replay::CapturedSubprocess;
 use crate::proc::testkit::spawn_count;
 use crate::store::snapshot::SidebarSnapshot;
 
-/// Adapters whose account probes read ambient process env (`std::env`) outside `login_env`.
-/// Replay refuses them on account assertions rather than probing host state.
 const AMBIENT_ENV_ADAPTERS: &[&str] = &["amp", "copilot", "kimi"];
 
-/// Captured subprocess and HTTP probe responses accumulated during one sample replay.
-/// A later `probe_response` for the same request key replaces the earlier one.
 #[derive(Clone, Debug, Default)]
 pub(super) struct ReplayProbeCapture {
     pub(super) subprocess: BTreeMap<(String, Vec<String>), CapturedSubprocess>,
@@ -71,7 +60,6 @@ impl ReplayProbeCapture {
     }
 }
 
-/// Account fields projected from the folded [`crate::sidebar::refresh::replay::ReplayAccountView`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ProjectedAccount {
     pub(super) account_id: Option<String>,
@@ -85,7 +73,6 @@ pub(super) struct ProjectedAccount {
     pub(super) account_key_ordinal: Option<u32>,
 }
 
-/// Stamp prompt-cache countdown clocks on projected cards through the production keep-warm fold.
 pub(super) fn project_cache_clocks_for_replay(
     snapshot: &mut SidebarSnapshot,
     runtime: &RuntimePaths,
@@ -118,8 +105,6 @@ pub(super) fn probe_account_identity_for_trace(
     })
 }
 
-/// Fold `agent`'s account state through the production sidebar chain at `checkpoint_time` under
-/// thread-local clock, subprocess, and HTTP replay guards.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn fold_account_for_replay(
     agent: &AgentDefinition,
@@ -270,10 +255,6 @@ pub(super) fn fold_account_for_replay(
         crate::agents::Entitlement::Lapsed { .. } => CheckpointAccountEntitlement::Lapsed,
     });
 
-    // Panel-scoped key first (delegated credentials and session-keyed adapters like Claude);
-    // fall back to the folded record's key only while a panel is present so non-delegated
-    // adapters whose hooks never stamp `AgentState::account_key` (Codex, Grok, DeepSeek) still
-    // report the same credential owner identity that governs `panel.windows` isolation.
     let raw_account_key = view.panel.as_ref().and_then(|panel| {
         panel
             .account_key
@@ -1965,9 +1946,6 @@ fn claude_credential_switch_sample(clock_epoch: Timestamp) -> Sample {
             }),
             Step::Input(InputStep {
                 offset_ms: 12_500,
-                // Resume (not `clear`) keeps the earlier session alive alongside the new-key
-                // session on the single synthetic pane so its late statusline reaches
-                // `account_windows` and must be excluded by the production account-key guard.
                 channel: claude_session_start("00000000-0000-4000-8000-000000000692", "resume"),
             }),
             Step::Input(InputStep {
@@ -1991,8 +1969,6 @@ fn claude_credential_switch_sample(clock_epoch: Timestamp) -> Sample {
                 offset_ms: 14_000,
                 channel: claude_usage_probe(503, json!({ "error": "service_unavailable" })),
             }),
-            // The new account key's first usage probe fails, so no fresh reading exists: the old
-            // windows must be excluded, leaving every earlier slot empty.
             Step::Checkpoint(Box::new(Checkpoint {
                 offset_ms: Some(15_000),
                 account_key_ordinal: Some(2),
@@ -2015,7 +1991,6 @@ fn claude_credential_switch_sample(clock_epoch: Timestamp) -> Sample {
                     }),
                 ),
             }),
-            // The new account key's usage probe has answered.
             Step::Checkpoint(Box::new(Checkpoint {
                 offset_ms: Some(20_000),
                 account_key_ordinal: Some(2),
@@ -2035,9 +2010,6 @@ fn claude_credential_switch_sample(clock_epoch: Timestamp) -> Sample {
                 ]),
                 ..Checkpoint::default()
             })),
-            // Stale statusline from the old-key session, newer than the new key's answered probe
-            // and with higher utilization (34% > 12%). The probe after it fails, so recency alone
-            // cannot mask a missing account-key guard.
             Step::Input(InputStep {
                 offset_ms: 25_000,
                 channel: ChannelInput::Statusline {
@@ -2280,7 +2252,6 @@ fn billing_mode_requires_both_modes_and_rejects_unknown_default_false() {
         );
     }
 
-    // Negative 1: single mode (only unmetered) is not enough for billing_mode.
     let mut single_mode = claude_billing_mode_sample(epoch);
     single_mode.steps.truncate(3);
     let single_report = build_report(&[loaded(single_mode)]).expect("single-mode replays");
@@ -2296,8 +2267,6 @@ fn billing_mode_requires_both_modes_and_rejects_unknown_default_false() {
         "one billing mode alone must not observe account.billing_mode"
     );
 
-    // Negative 2: unknown metering (`account.metered == None`) defaults `panel.metered` to false,
-    // so replay must leave `account_metered` absent instead of letting default false pass.
     let unknown_metering = Sample {
         adapter: "codex".to_owned(),
         version: "0.118.0".to_owned(),
@@ -2378,7 +2347,6 @@ fn signed_out_status_observes_explicit_logout_and_rejects_unavailable_or_missing
         }
     );
 
-    // Negative 1: failed probe produces Unavailable, not LoggedOut.
     let unavailable_probe = Sample {
         adapter: "claude".to_owned(),
         version: "2.1.89".to_owned(),
@@ -2423,7 +2391,6 @@ fn signed_out_status_observes_explicit_logout_and_rejects_unavailable_or_missing
         "Unavailable must not observe account.signed_out_status"
     );
 
-    // Negative 2: logged out with no session has panel_present=false, so witness rejects it.
     let sessionless_logout = Sample {
         adapter: "claude".to_owned(),
         version: "2.1.89".to_owned(),
@@ -2464,8 +2431,6 @@ fn signed_out_status_observes_explicit_logout_and_rejects_unavailable_or_missing
         "absent panel must not observe account.signed_out_status"
     );
 
-    // Negative 3: a single logged-out checkpoint with no prior signed-in checkpoint cannot prove
-    // a sign-out transition.
     let single_logout = Sample {
         adapter: "claude".to_owned(),
         version: "2.1.89".to_owned(),
@@ -2535,8 +2500,6 @@ fn other_duration_windows_observes_nonstandard_duration_and_rejects_standard_win
         }
     );
 
-    // Negative: standard 5h and 7d windows under scenario `other_rate_window` do not observe
-    // account.other_duration_windows.
     let mut standard_only = codex_account_status_sample(epoch);
     standard_only.scenario = "other_rate_window".to_owned();
     let standard_report =
@@ -2577,7 +2540,6 @@ fn model_sub_limit_observes_model_scoped_window_and_rejects_unscoped_or_spend() 
         }
     );
 
-    // Negative 1: unscoped windows only do not observe account.model_sub_limit.
     let mut unscoped = claude_account_status_sample(epoch);
     unscoped.scenario = "model_sub_limit".to_owned();
     let unscoped_report = build_report(&[loaded(unscoped)]).expect("unscoped replays");
@@ -2586,7 +2548,6 @@ fn model_sub_limit_observes_model_scoped_window_and_rejects_unscoped_or_spend() 
         &ElementOutcome::Untested
     );
 
-    // Negative 2: spend-scoped gateway window does not observe account.model_sub_limit.
     let mut spend_only = claude_gateway_spend_limit_sample(epoch);
     spend_only.scenario = "model_sub_limit".to_owned();
     let spend_report = build_report(&[loaded(spend_only)]).expect("spend window replays");
@@ -2624,7 +2585,6 @@ fn extra_credits_observes_provider_amounts_and_rejects_disabled_bare_ceiling_or_
         );
     }
 
-    // Negative 1: disabled extra_usage does not observe account.extra_credits.
     let five_hour_reset = epoch + SignedDuration::from_millis(FIVE_HOUR_RESET_OFFSET_MS);
     let mut disabled = claude_extra_credits_sample(epoch);
     disabled.steps[3] = Step::Input(InputStep {
@@ -2653,8 +2613,6 @@ fn extra_credits_observes_provider_amounts_and_rejects_disabled_bare_ceiling_or_
         &ElementOutcome::Untested
     );
 
-    // Negative 2: bare ceiling with neither used nor remaining does not observe
-    // account.extra_credits.
     let mut bare_limit = claude_extra_credits_sample(epoch);
     bare_limit.steps[3] = Step::Input(InputStep {
         offset_ms: 1_500,
@@ -2687,7 +2645,6 @@ fn extra_credits_observes_provider_amounts_and_rejects_disabled_bare_ceiling_or_
         &ElementOutcome::Untested
     );
 
-    // Negative 3: unmetered API-key login does not project provider extra credits.
     let api_key_credits = Sample {
         adapter: "claude".to_owned(),
         version: "2.1.89".to_owned(),
@@ -2767,8 +2724,6 @@ fn gateway_spend_limit_observes_spend_window_and_rejects_reset_only_or_timed_quo
         }
     );
 
-    // Negative 1: reset-only spend_limit without used_percentage does not observe
-    // account.gateway_spend_limit.
     let spend_reset = epoch + SignedDuration::from_millis(DAILY_RESET_OFFSET_MS);
     let mut reset_only = claude_gateway_spend_limit_sample(epoch);
     reset_only.steps[2] = Step::Input(InputStep {
@@ -2801,7 +2756,6 @@ fn gateway_spend_limit_observes_spend_window_and_rejects_reset_only_or_timed_quo
         &ElementOutcome::Untested
     );
 
-    // Negative 2: timed 5h quota does not observe account.gateway_spend_limit.
     let mut timed_only = claude_account_status_sample(epoch);
     timed_only.scenario = "gateway_spend_limit".to_owned();
     let timed_report = build_report(&[loaded(timed_only)]).expect("timed quota replays");
@@ -2834,7 +2788,6 @@ fn lapsed_subscription_observes_lapsed_while_logged_in_and_rejects_plain_403() {
         }
     );
 
-    // Negative: plain HTTP 403 without `oauth_not_allowed_for_organization` stays Ok.
     let mut plain_403 = claude_lapsed_subscription_sample(epoch);
     plain_403.steps[3] = Step::Input(InputStep {
         offset_ms: 1_500,
@@ -2899,7 +2852,6 @@ fn credential_change_isolation_observes_key_switch_and_rejects_same_key_or_carri
         );
     }
 
-    // Negative 1: account key does not change across checkpoints (even though windows update).
     let five_hour_b = epoch + SignedDuration::from_millis(SWITCHED_FIVE_HOUR_RESET_OFFSET_MS);
     let weekly_b = epoch + SignedDuration::from_millis(SWITCHED_WEEKLY_RESET_OFFSET_MS);
     let mut same_key = claude_credential_switch_sample(epoch);
@@ -2963,9 +2915,6 @@ fn credential_change_isolation_observes_key_switch_and_rejects_same_key_or_carri
         "unchanged account_key_ordinal must not observe credential isolation"
     );
 
-    // Negative 2: the key switches while the staged usage response keeps answering with the first
-    // account's numbers, so the later checkpoint shows the same readings under the new key. The
-    // witness cannot tell that from a carried reading and must not observe.
     let mut carried = claude_credential_switch_sample(epoch);
     carried.citation = "carried-reading negative credential switch fixture".to_owned();
     carried.steps.truncate(6);
@@ -3036,8 +2985,6 @@ fn credential_change_isolation_observes_key_switch_and_rejects_same_key_or_carri
         "carried prior window readings must not observe credential isolation"
     );
 
-    // Negative 3: production drops prior readings when the post-switch checkpoint expects them to
-    // carry over with no new probe.
     let mut expects_carry = claude_credential_switch_sample(epoch);
     expects_carry.steps[11] = Step::Checkpoint(Box::new(Checkpoint {
         offset_ms: Some(15_000),
@@ -3094,7 +3041,6 @@ fn credential_change_isolation_rejects_overwrite_only_and_carried_middle_checkpo
     let five_hour_b = epoch + SignedDuration::from_millis(SWITCHED_FIVE_HOUR_RESET_OFFSET_MS);
     let weekly_b = epoch + SignedDuration::from_millis(SWITCHED_WEEKLY_RESET_OFFSET_MS);
 
-    // Negative: overwrite-only switch where every later slot is filled by a fresh probe.
     let mut overwrite_only = claude_credential_switch_sample(epoch);
     overwrite_only.citation =
         "overwrite-only credential switch fixture with no empty slot".to_owned();
@@ -3182,9 +3128,6 @@ fn credential_change_isolation_rejects_overwrite_only_and_carried_middle_checkpo
         "overwrite-only switch with every later slot filled must not observe credential isolation"
     );
 
-    // Negative: A(W) -> B(still W) -> B(V). The staged usage response still answers with W at
-    // the middle checkpoint, which reads as a carried W and must stay untested even though the
-    // final checkpoint replaces W with V.
     let mut carried_middle = claude_credential_switch_sample(epoch);
     carried_middle.citation =
         "carried-middle credential switch fixture A(W) -> B(W) -> B(V)".to_owned();
@@ -3324,7 +3267,6 @@ fn prompt_cache_countdown_observes_clock_with_request_and_rejects_ttl_only_or_of
         );
     }
 
-    // Negative 1: open turn without Stop or recorded api-request projects TTL-only clock.
     let ttl_only = Sample {
         adapter: "claude".to_owned(),
         version: "2.1.89".to_owned(),
@@ -3367,7 +3309,6 @@ fn prompt_cache_countdown_observes_clock_with_request_and_rejects_ttl_only_or_of
         "TTL-only clock without last_request_offset_ms must not observe prompt_cache_countdown"
     );
 
-    // Negative 2: Antigravity has PromptCacheLifetime::Off, so card.cache stays None.
     let antigravity_off = Sample {
         adapter: "antigravity".to_owned(),
         version: "1.5.25".to_owned(),

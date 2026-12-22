@@ -1,8 +1,3 @@
-//! Adapter-normalized provider-native transcript message types.
-//!
-//! Adapters normalize their native transcript files into [`TranscriptMessage`].
-//! The durable RimZ-owned cross-provider transcript log lives in [`crate::transcript`].
-
 use std::path::Path;
 
 use jiff::Timestamp;
@@ -14,7 +9,6 @@ use super::AgentDefinition;
 #[serde(rename_all = "snake_case")]
 pub enum TranscriptRole {
     User,
-    /// Human input inside an open turn, not a new turn's prompt.
     Steering,
     Assistant,
 }
@@ -26,11 +20,6 @@ pub struct TranscriptMessage {
     pub text: String,
 }
 
-/// Adapter-owned position in a provider-native transcript source.
-///
-/// JSONL adapters interpret this as a byte offset. Row-oriented stores can
-/// interpret the same monotonic value as a row id while keeping callers
-/// independent of the provider's storage format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TranscriptPosition(u64);
 
@@ -46,17 +35,12 @@ impl TranscriptPosition {
     }
 }
 
-/// One incremental page of normalized assistant output.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TranscriptPage {
     pub next: TranscriptPosition,
     pub messages: Vec<String>,
 }
 
-/// Incremental reader for adapter-normalized assistant messages in one session.
-///
-/// The source identity includes the session id because row-backed adapters can
-/// keep many conversations at one transcript path.
 #[derive(Debug)]
 pub struct TranscriptCursor {
     path: Option<String>,

@@ -181,9 +181,6 @@ fn is_model_callable_on_disk_drops_same_directory_alias_and_shared_provider_key(
     ]);
     let msg_name: SkillName = "rimz-message".parse().unwrap();
 
-    // Branch 1: two names pointing at the same canonical directory (Claude keys by
-    // directory name, so `other-alias` and `rimz-message` have distinct provider keys
-    // and only the canonical-source check catches the collision).
     let claude_msg = claude_skills.join("rimz-message");
     std::fs::create_dir_all(&claude_msg).unwrap();
     std::fs::write(
@@ -213,8 +210,6 @@ fn is_model_callable_on_disk_drops_same_directory_alias_and_shared_provider_key(
         "listing both aliases removes the collision"
     );
 
-    // Branch 2: two distinct directories sharing one provider key (Codex keys by
-    // frontmatter `name`, so separate directories collide only on the provider-key check).
     let codex_msg = codex_skills.join("rimz-message");
     let codex_dup = codex_skills.join("duplicate");
     for dir in [&codex_msg, &codex_dup] {
@@ -237,7 +232,6 @@ fn is_model_callable_on_disk_drops_same_directory_alias_and_shared_provider_key(
     );
 }
 
-/// A checkout whose `.agents/skills` holds a skill directory for each of `names`.
 fn project_checkout(names: &[&str]) -> tempfile::TempDir {
     let checkout = tempfile::tempdir().unwrap();
     for name in names {
@@ -493,7 +487,6 @@ fn a_kind_without_a_switch_reads_only_the_listed_names() {
     let home = tempfile::tempdir().unwrap();
     let chain = SkillChain::from_home(home.path());
     std::fs::create_dir_all(&chain.library).unwrap();
-    // A link to itself fails every read of its SKILL.md.
     std::os::unix::fs::symlink("unreadable", chain.library.join("unreadable")).unwrap();
     let checkout = project_checkout(&["proj"]);
     assert!(
