@@ -26,6 +26,7 @@ use rimz::config::{AnimationRole, CombinationKey, MachineConfig};
 use rimz::ids::{AskId, MuxName, PaneId};
 use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
 use rimz::mux::room_settings::{RoomKeysRecord, RoomKeysState};
+use rimz::proc::stream::EndKind;
 use rimz::store::snapshot::{
     AgentCard, CardDescription, InboxKey, InboxTier, NeedsYou, NeedsYouAsk, PrStack, ProcessCard,
     ProcessState, RowCard, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
@@ -4555,9 +4556,6 @@ impl PaletteState {
                     .output_view()
                     .is_some_and(|view| !view.status.is_running())
                 {
-                    return false;
-                }
-                if !matches!(self.takeover, Some(BodyTakeover::Output(_))) {
                     return false;
                 }
                 self.takeover = None;
@@ -11178,15 +11176,23 @@ impl PaletteState {
         (Some(parsed), form, None)
     }
 
-    pub(super) fn finish_output_view_run(&mut self) {
+    pub(super) fn finish_output_view_run(&mut self, end: EndKind) {
         let Some(view) = self.output_view() else {
             return;
         };
-        if view.command_path == "reload" {
-            let succeeded = matches!(
-                view.status,
-                super::output::OutputStatus::Exited { code: Some(0), .. }
-            );
+        let is_reload = view.command_path == "reload";
+        let succeeded = matches!(end, EndKind::Exited(status) if status.success());
+        if view.canceling {
+            let notice = ActOutcome::from_end(
+                end,
+                &view.command_path,
+                view.lines.iter().map(String::as_str),
+            )
+            .into_notice(&view.command_path);
+            self.set_plain_notice(notice);
+            self.close_output_back();
+        }
+        if is_reload {
             self.finish_reload_run(succeeded);
         }
     }

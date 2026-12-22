@@ -56,16 +56,9 @@ pub(super) enum OutputStatus {
     Running {
         elapsed: Duration,
         frame: usize,
-        canceling: bool,
     },
     Exited {
         code: Option<i32>,
-        elapsed: Duration,
-    },
-    Canceled {
-        elapsed: Duration,
-    },
-    Killed {
         elapsed: Duration,
     },
     CouldNotStart {
@@ -110,6 +103,7 @@ pub(super) struct OutputViewState {
     pub(super) lines: VecDeque<String>,
     pub(super) dropped_lines: u64,
     pub(super) status: OutputStatus,
+    pub(super) canceling: bool,
     pub(super) wrap: bool,
     pub(super) follow: bool,
     pub(super) scroll: ScrollState,
@@ -159,8 +153,8 @@ impl OutputViewState {
             status: OutputStatus::Running {
                 elapsed: Duration::ZERO,
                 frame: 0,
-                canceling: false,
             },
+            canceling: false,
             wrap: true,
             follow: stream_follow_default,
             scroll: ScrollState::default(),
@@ -209,8 +203,8 @@ impl OutputViewState {
         self.status = OutputStatus::Running {
             elapsed: Duration::ZERO,
             frame: 0,
-            canceling: false,
         };
+        self.canceling = false;
         self.follow = self.stream_follow_default;
         self.scroll = ScrollState::default();
         self.horiz_scroll = 0;
@@ -308,8 +302,11 @@ impl OutputViewState {
         let step_page = page_size.max(1);
         match code {
             KeyCode::Esc => {
-                if let OutputStatus::Running { canceling, .. } = &mut self.status {
-                    *canceling = true;
+                if self.status.is_running() {
+                    if self.canceling {
+                        return OutputKeyAction::Continue;
+                    }
+                    self.canceling = true;
                     return OutputKeyAction::CancelRunning;
                 }
                 OutputKeyAction::Back
@@ -699,6 +696,61 @@ pub(super) enum ActOutcome {
     Canceled { command_path: String, killed: bool },
 }
 
+impl ActOutcome {
+    pub(super) fn from_end<'a>(
+        end: EndKind,
+        command_path: &str,
+        lines: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
+        match end {
+            EndKind::Exited(status) if status.success() => Self::Success,
+            EndKind::Exited(status) => {
+                let mut joined = String::new();
+                for (idx, line) in lines.into_iter().enumerate() {
+                    if idx > 0 {
+                        joined.push('\n');
+                    }
+                    joined.push_str(line);
+                }
+                Self::Failed {
+                    notice: format_act_failure_notice(command_path, status.code(), &joined),
+                }
+            }
+            EndKind::Canceled => Self::Canceled {
+                command_path: command_path.to_owned(),
+                killed: false,
+            },
+            EndKind::Killed => Self::Canceled {
+                command_path: command_path.to_owned(),
+                killed: true,
+            },
+        }
+    }
+
+    pub(super) fn into_notice(self, command_path: &str) -> Notice {
+        match self {
+            Self::Success => Notice {
+                tone: NoticeTone::Muted,
+                text: format!("{command_path} finished before esc could cancel it"),
+            },
+            Self::Failed { notice } => Notice {
+                tone: NoticeTone::Alarm,
+                text: notice,
+            },
+            Self::Canceled {
+                command_path,
+                killed,
+            } => {
+                let verb = if killed { "killed" } else { "canceled" };
+                Notice {
+                    tone: NoticeTone::Muted,
+                    text: format!("{verb} {command_path}"),
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ActPoll {
     Running {
@@ -733,7 +785,7 @@ impl RunningOutput {
         drain_canceled_child(self.child);
     }
 
-    pub(super) fn poll_into(&mut self, view: &mut OutputViewState) -> (bool, bool) {
+    pub(super) fn poll_into(&mut self, view: &mut OutputViewState) -> (bool, Option<EndKind>) {
         let rev = self.child.revision();
         let out = self.child.output();
         poll_into_locked(
@@ -751,7 +803,7 @@ impl RunningOutput {
         &mut self,
         view: &mut OutputViewState,
         after_lock: impl FnOnce(&StreamChild),
-    ) -> (bool, bool) {
+    ) -> (bool, Option<EndKind>) {
         let rev = self.child.revision();
         let out = self.child.output();
         after_lock(&self.child);
@@ -773,7 +825,7 @@ fn poll_into_locked<'a>(
     view: &mut OutputViewState,
     mut rev: u64,
     mut out: StreamOutput<'a>,
-) -> (bool, bool) {
+) -> (bool, Option<EndKind>) {
     let mut changed = false;
     let outcome = out.outcome();
     if outcome.is_some() {
@@ -797,51 +849,38 @@ fn poll_into_locked<'a>(
     }
 
     if let Some(end) = outcome {
-        view.status = match end.kind {
-            EndKind::Exited(status) => OutputStatus::Exited {
-                code: status.code(),
-                elapsed: end.elapsed,
+        view.status = OutputStatus::Exited {
+            code: match end.kind {
+                EndKind::Exited(status) => status.code(),
+                EndKind::Canceled | EndKind::Killed => None,
             },
-            EndKind::Canceled => OutputStatus::Canceled {
-                elapsed: end.elapsed,
-            },
-            EndKind::Killed => OutputStatus::Killed {
-                elapsed: end.elapsed,
-            },
+            elapsed: end.elapsed,
         };
-        return (true, true);
+        return (true, Some(end.kind));
     }
 
     let elapsed = out.elapsed();
     let frame = (elapsed.as_millis() / SPINNER_TICK.as_millis()) as usize;
-    let canceling = out.is_canceling();
-    let (prev_visible, prev_secs, prev_frame, prev_canceling) = match view.status {
+    let (prev_visible, prev_secs, prev_frame) = match view.status {
         OutputStatus::Running {
             elapsed: prev_e,
             frame: prev_f,
-            canceling: prev_c,
         } => (
-            prev_c || prev_e >= OUTPUT_RUNNING_SHOW_AFTER,
+            view.canceling || prev_e >= OUTPUT_RUNNING_SHOW_AFTER,
             prev_e.as_secs(),
             prev_f % SPINNER_FRAMES.len(),
-            prev_c,
         ),
-        _ => (false, 0, 0, false),
+        _ => (false, 0, 0),
     };
-    let now_visible = canceling || elapsed >= OUTPUT_RUNNING_SHOW_AFTER;
+    let now_visible = view.canceling || elapsed >= OUTPUT_RUNNING_SHOW_AFTER;
     if now_visible != prev_visible
-        || canceling != prev_canceling
         || (now_visible
             && (elapsed.as_secs() != prev_secs || frame % SPINNER_FRAMES.len() != prev_frame))
     {
         changed = true;
     }
-    view.status = OutputStatus::Running {
-        elapsed,
-        frame,
-        canceling,
-    };
-    (changed, false)
+    view.status = OutputStatus::Running { elapsed, frame };
+    (changed, None)
 }
 
 pub(super) fn sync_output_lines<'a>(
@@ -998,31 +1037,12 @@ impl RunningAct {
         if let Some(end) = out.outcome() {
             drop(out);
             out = self.child.output();
-            let outcome = match end.kind {
-                EndKind::Exited(status) if status.success() => ActOutcome::Success,
-                EndKind::Exited(status) => {
-                    let (head, tail) = out.as_slices();
-                    let mut joined = String::new();
-                    for (idx, line) in head.iter().chain(tail.iter()).enumerate() {
-                        if idx > 0 {
-                            joined.push('\n');
-                        }
-                        joined.push_str(line);
-                    }
-                    let notice =
-                        format_act_failure_notice(&self.command_path, status.code(), &joined);
-                    ActOutcome::Failed { notice }
-                }
-                EndKind::Canceled => ActOutcome::Canceled {
-                    command_path: self.command_path.clone(),
-                    killed: false,
-                },
-                EndKind::Killed => ActOutcome::Canceled {
-                    command_path: self.command_path.clone(),
-                    killed: true,
-                },
-            };
-            return ActPoll::Done(outcome);
+            let (head, tail) = out.as_slices();
+            return ActPoll::Done(ActOutcome::from_end(
+                end.kind,
+                &self.command_path,
+                head.iter().chain(tail.iter()).map(String::as_str),
+            ));
         }
         let elapsed = out.elapsed();
         let frame = (elapsed.as_millis() / SPINNER_TICK.as_millis()) as usize;
@@ -1255,16 +1275,12 @@ fn build_input_status_spans(
     };
 
     match &view.status {
-        OutputStatus::Running {
-            elapsed,
-            frame,
-            canceling,
-        } => {
-            if !canceling && *elapsed < OUTPUT_RUNNING_SHOW_AFTER {
+        OutputStatus::Running { elapsed, frame } => {
+            if !view.canceling && *elapsed < OUTPUT_RUNNING_SHOW_AFTER {
                 return Vec::new();
             }
             let spinner = SPINNER_FRAMES[frame % SPINNER_FRAMES.len()];
-            let label = if *canceling {
+            let label = if view.canceling {
                 format!(" canceling · {}", format_elapsed(*elapsed))
             } else if view.follow {
                 format!(" {} · following", format_elapsed(*elapsed))
@@ -1302,18 +1318,6 @@ fn build_input_status_spans(
             };
             spans.push((text, theme.alarm()));
             spans
-        }
-        OutputStatus::Canceled { elapsed } => {
-            vec![(
-                format!("■ canceled · {}", format_output_elapsed(*elapsed)),
-                theme.warn(),
-            )]
-        }
-        OutputStatus::Killed { elapsed } => {
-            vec![(
-                format!("■ killed · {}", format_output_elapsed(*elapsed)),
-                theme.warn(),
-            )]
         }
         OutputStatus::CouldNotStart { .. } => {
             vec![("✗ could not start".to_owned(), theme.alarm())]

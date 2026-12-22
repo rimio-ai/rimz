@@ -37908,7 +37908,6 @@ fn output_view_keys_scrolling_wrap_and_follow() {
         view.status = super::output::OutputStatus::Running {
             elapsed: Duration::from_secs(5),
             frame: 0,
-            canceling: false,
         };
     }
 
@@ -38213,7 +38212,6 @@ fn output_view_status_lines_dropped_marker_and_empty_state() {
     state.output_view_mut().expect("view").status = super::output::OutputStatus::Running {
         elapsed: Duration::from_millis(80),
         frame: 0,
-        canceling: false,
     };
     let fast_frame =
         fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
@@ -38252,26 +38250,6 @@ fn output_view_status_lines_dropped_marker_and_empty_state() {
         "L frame must include line count and status:\n{trunc_frame}"
     );
 
-    state.output_view_mut().expect("view").status = super::output::OutputStatus::Canceled {
-        elapsed: Duration::from_secs(44),
-    };
-    let canceled_frame =
-        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
-    assert!(
-        canceled_frame.contains("■ canceled · 44s"),
-        "canceled status must render ■ canceled · 44s:\n{canceled_frame}"
-    );
-
-    state.output_view_mut().expect("view").status = super::output::OutputStatus::Killed {
-        elapsed: Duration::from_secs(49),
-    };
-    let killed_frame =
-        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
-    assert!(
-        killed_frame.contains("■ killed · 49s"),
-        "killed status must render ■ killed · 49s:\n{killed_frame}"
-    );
-
     state.fail_output_start("permission denied".to_owned());
     let start_fail_frame =
         fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
@@ -38279,6 +38257,240 @@ fn output_view_status_lines_dropped_marker_and_empty_state() {
         start_fail_frame.contains("✗ could not start")
             && start_fail_frame.contains("✗ could not start: permission denied"),
         "start failure must show header status and alarm notice:\n{start_fail_frame}"
+    );
+}
+
+#[test]
+fn output_view_esc_cancels_self_closes_and_reports_notices() {
+    use rimz::proc::stream::EndKind;
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let exit_0 = EndKind::Exited(std::process::ExitStatus::from_raw(0));
+    let exit_1 = EndKind::Exited(std::process::ExitStatus::from_raw(1 << 8));
+
+    let make_commands_output = || {
+        let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+        state.with_command_keymap(fixture_rimz_keymap(""));
+        state.with_command_history(Vec::new());
+        state.set_query(">agents logs".to_owned());
+        state.open_output_view_from_commands(
+            vec![
+                "agents".to_owned(),
+                "logs".to_owned(),
+                "@alpha".to_owned(),
+                "-n".to_owned(),
+                "40".to_owned(),
+            ],
+            true,
+            true,
+        );
+        state
+    };
+
+    let mut state = make_commands_output();
+    let running_footer = footer_row(&mut state, 100, 30);
+    assert!(
+        running_footer.contains("esc cancel") && running_footer.contains("/ find"),
+        "running wrapped footer must show esc cancel and / find: {running_footer:?}"
+    );
+
+    state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 20);
+    assert!(state.output_view().expect("view").find_active);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 20),
+        KeyOutcome::Continue,
+        "Esc while find is open on running output must clear find without canceling"
+    );
+    let view = state.output_view().expect("view");
+    assert!(!view.find_active);
+    assert!(view.status.is_running() && !view.canceling);
+
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 20),
+        KeyOutcome::CancelOutput
+    );
+    let canceling_wrapped = footer_row(&mut state, 100, 30);
+    assert!(
+        !canceling_wrapped.contains("esc") && canceling_wrapped.contains("/ find"),
+        "canceling wrapped footer must drop esc hint and keep / find: {canceling_wrapped:?}"
+    );
+    state.handle_key(KeyCode::Char('w'), KeyModifiers::NONE, 20);
+    let canceling_unwrapped = footer_row(&mut state, 100, 30);
+    assert!(
+        !canceling_unwrapped.contains("esc")
+            && canceling_unwrapped.contains("← → scroll")
+            && canceling_unwrapped.contains("w wrap"),
+        "canceling unwrapped footer must drop esc hint: {canceling_unwrapped:?}"
+    );
+
+    state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 20);
+    assert!(state.output_view().expect("view").find_active);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 20),
+        KeyOutcome::Continue
+    );
+    assert!(!state.output_view().expect("view").find_active);
+
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 20),
+        KeyOutcome::Continue,
+        "second Esc while already canceling must do nothing"
+    );
+
+    state.finish_output_view_run(EndKind::Canceled);
+    assert!(
+        state.output_view().is_none(),
+        "canceled running output must close back to Commands"
+    );
+    assert_eq!(state.query, ">agents logs");
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "canceled agents logs".to_owned(),
+        })
+    );
+
+    let mut killed = make_commands_output();
+    assert_eq!(
+        killed.handle_key(KeyCode::Esc, KeyModifiers::NONE, 20),
+        KeyOutcome::CancelOutput
+    );
+    killed.finish_output_view_run(EndKind::Killed);
+    assert!(killed.output_view().is_none());
+    assert_eq!(
+        killed.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "killed agents logs".to_owned(),
+        })
+    );
+
+    let mut finished_ok = make_commands_output();
+    assert_eq!(
+        finished_ok.handle_key(KeyCode::Esc, KeyModifiers::NONE, 20),
+        KeyOutcome::CancelOutput
+    );
+    finished_ok.output_view_mut().expect("view").status = super::output::OutputStatus::Exited {
+        code: Some(0),
+        elapsed: Duration::from_millis(80),
+    };
+    finished_ok.finish_output_view_run(exit_0);
+    assert!(finished_ok.output_view().is_none());
+    assert_eq!(
+        finished_ok.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "agents logs finished before esc could cancel it".to_owned(),
+        })
+    );
+
+    let mut finished_err = make_commands_output();
+    assert_eq!(
+        finished_err.handle_key(KeyCode::Esc, KeyModifiers::NONE, 20),
+        KeyOutcome::CancelOutput
+    );
+    {
+        let view = finished_err.output_view_mut().expect("view");
+        view.set_lines_for_test(vec!["error: unknown agent @alpha".to_owned()], 0);
+        view.status = super::output::OutputStatus::Exited {
+            code: Some(1),
+            elapsed: Duration::from_millis(80),
+        };
+    }
+    finished_err.finish_output_view_run(exit_1);
+    assert!(finished_err.output_view().is_none());
+    assert_eq!(
+        finished_err.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: "unknown agent @alpha · exit 1".to_owned(),
+        })
+    );
+
+    let mut normal_exit = make_commands_output();
+    normal_exit.output_view_mut().expect("view").status = super::output::OutputStatus::Exited {
+        code: Some(0),
+        elapsed: Duration::from_millis(80),
+    };
+    normal_exit.finish_output_view_run(exit_0);
+    assert!(
+        normal_exit.output_view().is_some(),
+        "normal exit without Esc must keep output view open"
+    );
+    assert!(normal_exit.active_notice().is_none());
+
+    let mut keys_state = PaletteState::new(Mode::Keys, None, "rimz-7552");
+    keys_state.with_keys_data(super::keys::KeysData::new(
+        fixture_rimz_keymap(""),
+        rimz::config::keys::sidebar::SidebarKeymap::default(),
+        Vec::new(),
+    ));
+    keys_state.open_output_view_from_keys(vec!["doctor".to_owned()], false, false);
+    assert_eq!(
+        keys_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 20),
+        KeyOutcome::CancelOutput
+    );
+    keys_state.finish_output_view_run(EndKind::Canceled);
+    assert!(keys_state.output_view().is_none());
+    assert_eq!(keys_state.mode(), Mode::Keys);
+    assert_eq!(
+        keys_state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "canceled doctor".to_owned(),
+        })
+    );
+
+    let mut actions_stay = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    actions_stay.refresh(cards(), true);
+    actions_stay.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    actions_stay.open_output_view_from_actions(vec![
+        "agents".to_owned(),
+        "show".to_owned(),
+        "@alpha".to_owned(),
+    ]);
+    assert_eq!(
+        actions_stay.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::CancelOutput
+    );
+    actions_stay.finish_output_view_run(EndKind::Canceled);
+    assert!(actions_stay.output_view().is_none());
+    assert!(actions_stay.card_actions().is_some());
+    assert_eq!(
+        actions_stay.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "canceled agents show".to_owned(),
+        })
+    );
+
+    let mut actions_gone = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    actions_gone.refresh(cards(), true);
+    actions_gone.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    actions_gone.open_output_view_from_actions(vec![
+        "agents".to_owned(),
+        "show".to_owned(),
+        "@alpha".to_owned(),
+    ]);
+    assert_eq!(
+        actions_gone.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::CancelOutput
+    );
+    let remaining: Vec<_> = cards()
+        .into_iter()
+        .filter(|row| row.id != pane(1).to_string())
+        .collect();
+    actions_gone.refresh(remaining, true);
+    actions_gone.finish_output_view_run(EndKind::Canceled);
+    assert!(actions_gone.output_view().is_none());
+    assert!(actions_gone.card_actions().is_none());
+    assert_eq!(
+        actions_gone.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "@coder#feature left the room".to_owned(),
+        })
     );
 }
 
@@ -38434,7 +38646,7 @@ fn output_and_act_real_child_k4_cancel_and_k13_null_stdin() {
     let ready_deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < ready_deadline {
         let (_, finished) = running.poll_into(&mut view);
-        assert!(!finished, "loop exited prematurely");
+        assert!(finished.is_none(), "loop exited prematurely");
         if view.lines.iter().any(|l| l == "ready") {
             break;
         }
@@ -38448,20 +38660,23 @@ fn output_and_act_real_child_k4_cancel_and_k13_null_stdin() {
     let cancel_started = Instant::now();
     running.cancel();
     let cancel_deadline = Instant::now() + Duration::from_secs(5);
-    let mut finished = false;
+    let mut end = None;
     while Instant::now() < cancel_deadline {
         let (_, done) = running.poll_into(&mut view);
-        if done {
-            finished = true;
+        if done.is_some() {
+            end = done;
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(finished, "K4: child did not finish after SIGINT cancel");
+    assert_eq!(
+        end,
+        Some(rimz::proc::stream::EndKind::Canceled),
+        "K4: SIGINT should yield EndKind::Canceled, got {end:?}"
+    );
     assert!(
-        matches!(view.status, super::output::OutputStatus::Canceled { .. }),
-        "K4: SIGINT should yield Canceled, got {:?}",
-        view.status
+        !view.status.is_running(),
+        "a run that ends without Esc must not leave its view running"
     );
     assert!(
         cancel_started.elapsed() < Duration::from_secs(2),
@@ -38567,7 +38782,7 @@ fn output_and_act_poll_flushes_deferred_lines_on_exit_race() {
         std::fs::write(&out_gate, b"go").expect("release output child");
         let _ = child.wait();
     });
-    assert!(finished, "output child must finish during poll");
+    assert!(finished.is_some(), "output child must finish during poll");
     assert!(
         view.lines.iter().any(|line| line == "final-line"),
         "deferred trailing output line must not be lost when exit races with poll lock; got {:?}",
@@ -39647,6 +39862,10 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
         state
     };
 
+    use std::os::unix::process::ExitStatusExt as _;
+    let exit_0 = rimz::proc::stream::EndKind::Exited(std::process::ExitStatus::from_raw(0));
+    let exit_1 = rimz::proc::stream::EndKind::Exited(std::process::ExitStatus::from_raw(1 << 8));
+
     let mut via_output = make_pending();
     via_output.set_query(">reload".to_owned());
     via_output.open_output_view_from_commands(vec!["reload".to_owned()], true, false);
@@ -39655,7 +39874,7 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
             code: Some(0),
             elapsed: Duration::from_millis(50),
         };
-    via_output.finish_output_view_run();
+    via_output.finish_output_view_run(exit_0);
     via_output.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     assert!(
         !via_output
@@ -39727,7 +39946,7 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
             code: Some(0),
             elapsed: Duration::from_millis(50),
         };
-    rec_output.finish_output_view_run();
+    rec_output.finish_output_view_run(exit_0);
     assert!(
         rec_output.take_room_keys_reload_needed(),
         "Commands >reload exiting 0 must schedule a fresh applied-keys read"
@@ -39778,7 +39997,7 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
             code: Some(0),
             elapsed: Duration::from_millis(50),
         };
-    rec_stale.finish_output_view_run();
+    rec_stale.finish_output_view_run(exit_0);
     assert!(rec_stale.take_room_keys_reload_needed());
     assert!(
         rec_stale.apply_room_keys_record(
@@ -39824,11 +40043,17 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
     );
 
     let elapsed = Duration::from_millis(50);
-    let run_output = |state: &mut PaletteState, status: super::output::OutputStatus| {
+    let run_output = |state: &mut PaletteState, end: rimz::proc::stream::EndKind| {
         state.set_query(">reload".to_owned());
         state.open_output_view_from_commands(vec!["reload".to_owned()], true, false);
-        state.output_view_mut().expect("output view").status = status;
-        state.finish_output_view_run();
+        if let rimz::proc::stream::EndKind::Exited(status) = end {
+            state.output_view_mut().expect("output view").status =
+                super::output::OutputStatus::Exited {
+                    code: status.code(),
+                    elapsed,
+                };
+        }
+        state.finish_output_view_run(end);
     };
     let finish_act = |state: &mut PaletteState, outcome: super::output::ActOutcome| {
         state.begin_act(&["reload".to_owned()], "reload".to_owned());
@@ -39838,19 +40063,13 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
     type Finish<'a> = &'a dyn Fn(&mut PaletteState);
     let unfinished: [(&str, Finish); 5] = [
         ("output view exit 1", &|state| {
-            run_output(
-                state,
-                super::output::OutputStatus::Exited {
-                    code: Some(1),
-                    elapsed,
-                },
-            );
+            run_output(state, exit_1);
         }),
         ("output view canceled", &|state| {
-            run_output(state, super::output::OutputStatus::Canceled { elapsed });
+            run_output(state, rimz::proc::stream::EndKind::Canceled);
         }),
         ("output view killed", &|state| {
-            run_output(state, super::output::OutputStatus::Killed { elapsed });
+            run_output(state, rimz::proc::stream::EndKind::Killed);
         }),
         ("Act failed", &|state| {
             finish_act(
@@ -39924,13 +40143,7 @@ fn commands_reload_clears_pending_reload_warning_and_keys_row() {
             "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n",
         )
         .expect("revert the config in a shell");
-        run_output(
-            &mut state,
-            super::output::OutputStatus::Exited {
-                code: Some(1),
-                elapsed,
-            },
-        );
+        run_output(&mut state, exit_1);
         assert!(
             !state.is_pending_reload(),
             "a finished reload re-reads saved keys, so an outside revert clears the warning"
@@ -41178,7 +41391,7 @@ fn round6_p6_output_and_plan_lead_with_esc_back_and_protect_enter_at_60x16() {
             "{name} must put esc back before ⏎ rerun: {footer:?}"
         );
     }
-    for name in ["output.canceled", "output.failed"] {
+    for name in ["output.empty", "output.failed"] {
         let mut state = build_fixture_state(name);
         let footer = footer_row(&mut state, 60, 16);
         let esc_pos = footer
@@ -41871,7 +42084,7 @@ fn m5_digest_capped_output_stream_preserves_scroll_without_resanitizing() {
     let deadline = Instant::now() + Duration::from_secs(10);
     while view.lines.len() < 10_000 {
         let (_, done) = running.poll_into(&mut view);
-        assert!(!done, "child exited before gate");
+        assert!(done.is_none(), "child exited before gate");
         assert!(Instant::now() < deadline, "initial 10k lines timed out");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -41884,7 +42097,7 @@ fn m5_digest_capped_output_stream_preserves_scroll_without_resanitizing() {
     let done_deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let (_, done) = running.poll_into(&mut view);
-        if done {
+        if done.is_some() {
             break;
         }
         assert!(Instant::now() < done_deadline, "burst exit timed out");

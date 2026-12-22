@@ -737,10 +737,10 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_output_failed,
     },
     PaletteFixture {
-        name: "output.canceled",
+        name: "commands.output-canceled",
         sizes: &[FixtureSize::S],
         isolated_home: false,
-        build: build_output_canceled,
+        build: build_commands_output_canceled,
     },
     PaletteFixture {
         name: "output.start-failed",
@@ -5636,7 +5636,6 @@ fn build_output_running() -> PaletteState {
     view.status = OutputStatus::Running {
         elapsed: Duration::from_secs(41),
         frame: 0,
-        canceling: false,
     };
     state
 }
@@ -5679,13 +5678,25 @@ fn build_output_failed() -> PaletteState {
     state
 }
 
-fn build_output_canceled() -> PaletteState {
-    let mut state = build_output_running();
-    let view = state.output_view_mut().expect("output view");
-    view.follow = false;
-    view.status = OutputStatus::Canceled {
-        elapsed: Duration::from_secs(44),
-    };
+fn build_commands_output_canceled() -> PaletteState {
+    let mut state = build_commands_catalog();
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.open_output_view_from_commands(
+        vec![
+            "agents".to_owned(),
+            "logs".to_owned(),
+            "@ux-palette-r4".to_owned(),
+            "-n".to_owned(),
+            "40".to_owned(),
+        ],
+        true,
+        false,
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::CancelOutput
+    );
+    state.finish_output_view_run(rimz::proc::stream::EndKind::Canceled);
     state
 }
 

@@ -1628,11 +1628,11 @@ fn run_terminal_loop(
         } else if let Some(running) = running_output.as_mut()
             && let Some(view) = state.output_view_mut()
         {
-            let (changed, finished) = running.poll_into(view);
+            let (changed, end) = running.poll_into(view);
             driver.mark_dirty(changed);
-            if finished {
+            if let Some(end) = end {
                 running_output = None;
-                state.finish_output_view_run();
+                state.finish_output_view_run(end);
             }
         }
         if let Some(running) = running_act.as_ref() {

@@ -1160,26 +1160,22 @@ fn palette_output_view_cancels_events_follow_on_esc_and_returns() {
 
     let cancel_started = Instant::now();
     terminal.write(b"\x1b");
-    let canceled = wait("events follow canceled", &|screen| {
-        screen.contains("■ canceled")
-    });
+    let back = wait(
+        "events follow canceled and returned to commands",
+        &|screen| {
+            !screen.contains("events follow › output")
+                && screen.contains("> events follow")
+                && screen.contains("canceled events follow")
+        },
+    );
     assert!(
         cancel_started.elapsed() < Duration::from_secs(2),
         "K4: SIGINT should stop rimz events follow cleanly before 2s SIGTERM escalation"
     );
     assert!(
-        !canceled.contains("■ killed"),
-        "K4: clean SIGINT exit must report canceled, not killed:\n{canceled}"
+        !back.contains("killed events follow"),
+        "K4: clean SIGINT exit must report canceled, not killed:\n{back}"
     );
-    assert!(
-        canceled.contains("events follow › output"),
-        "first Esc while running must stay in output view:\n{canceled}"
-    );
-
-    terminal.write(b"\x1b");
-    let back = wait("second Esc returns to commands", &|screen| {
-        !screen.contains("events follow › output") && screen.contains("> events follow")
-    });
     assert!(
         back.contains("[> Commands]"),
         "must stay on Commands tab:\n{back}"

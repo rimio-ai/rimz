@@ -1719,14 +1719,16 @@ fn footer_hints(
             return one(vec![hint("⏎", "next"), hint("esc", "clear")]);
         }
         if output.status.is_running() {
-            if output.wrap {
-                return one(vec![hint("esc", "cancel"), hint("/", "find")]);
+            let mut hints = Vec::new();
+            if !output.canceling {
+                hints.push(hint("esc", "cancel"));
             }
-            return one(vec![
-                hint("esc", "cancel"),
-                hint("← →", "scroll"),
-                hint("w", "wrap"),
-            ]);
+            if output.wrap {
+                hints.push(hint("/", "find"));
+            } else {
+                hints.extend([hint("← →", "scroll"), hint("w", "wrap")]);
+            }
+            return one(hints);
         }
         if output.status.is_static() {
             if output.wrap {
