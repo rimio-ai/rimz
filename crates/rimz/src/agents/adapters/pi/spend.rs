@@ -28,8 +28,10 @@
 //!                           "cost": { "total": 0.042 } } } }
 //! ```
 //!
-//! No cross-file deduplication is needed: Pi sessions are per-conversation
-//! single files and do not exhibit the btw/sidechain replay pattern.
+//! Cross-file deduplication keys every usage-bearing entry with a non-empty
+//! `id` as `pi:<id_len>:<id>:<timestamp>`, so sessions produced by Pi's
+//! `SessionManager.forkFrom` or `createBranchedSession` count copied entries
+//! once across files while entries without an `id` stay unkeyed.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -51,6 +53,8 @@ use crate::agents::transcript_fs::{
 
 #[derive(Deserialize)]
 struct PiEntry {
+    #[serde(default, deserialize_with = "deserialize_optional_string_lossy")]
+    id: Option<String>,
     #[serde(default, deserialize_with = "deserialize_optional_string_lossy")]
     model: Option<String>,
     #[serde(default, deserialize_with = "deserialize_optional_string_lossy")]
@@ -304,6 +308,7 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
         }
         let mut cached = CachedEntry {
             model: model.map(|model| model.as_str().into()),
+            dedup_key: pi_entry_dedup_key(entry.id.as_deref(), ts),
             ..CachedEntry::new(ts_secs, cost, &split)
         };
         // Pi's durable session shape records each call once on the assistant
@@ -329,6 +334,12 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
         update: SpendUpdate::Extend,
         read_error: None,
     }
+}
+
+fn pi_entry_dedup_key(id: Option<&str>, timestamp: &str) -> Option<Box<str>> {
+    let id = id.map(str::trim).filter(|id| !id.is_empty())?;
+    let timestamp = timestamp.trim();
+    Some(format!("pi:{}:{id}:{timestamp}", id.len()).into_boxed_str())
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -571,5 +582,110 @@ mod tests {
         assert_eq!((entry.input, entry.output, entry.cache_read), (100, 70, 30));
         let expected = 100.0 * 0.000001 + 70.0 * 0.000002 + 30.0 * 0.0000001;
         assert!((entry.cost_usd - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn pi_1_9_1_forked_entries_deduplicate_across_files_by_id_and_timestamp() {
+        let dir = TempDir::new().unwrap();
+        let parent_path = dir
+            .path()
+            .join("2026-06-02T10-00-00-000Z_parent-session.jsonl");
+        let fork_path = dir
+            .path()
+            .join("2026-06-02T10-05-00-000Z_forked-session.jsonl");
+        let shared_lines = [
+            r#"{"type":"message","id":"a1b2c3d4","parentId":null,"timestamp":"2026-06-02T10:00:00.125Z","message":{"role":"assistant","model":"gpt-5","usage":{"input":100,"output":50,"cost":{"total":0.10}}}}"#,
+            r#"{"type":"message","id":"e5f6a7b8","parentId":"a1b2c3d4","timestamp":"2026-06-02T10:01:00.250Z","message":{"role":"toolResult","usage":{"output":20,"cost":{"total":0.20}}}}"#,
+            r#"{"type":"compaction","id":"c9d0e1f2","parentId":"e5f6a7b8","timestamp":"2026-06-02T10:02:00.375Z","usage":{"cacheRead":30,"cost":{"total":0.30}}}"#,
+            r#"{"type":"branch_summary","id":"11223344","parentId":"c9d0e1f2","timestamp":"2026-06-02T10:03:00.500Z","usage":{"cacheWrite":40,"cost":{"total":0.40}}}"#,
+            r#"{"type":"usage","id":"55667788","parentId":"11223344","kind":"cache_warming","model":"pi-priced-model","timestamp":"2026-06-02T10:04:00.625Z","usage":{"input":50,"cost":{"total":0.50}}}"#,
+        ];
+        let mut parent_file = std::fs::File::create(&parent_path).unwrap();
+        writeln!(
+            parent_file,
+            r#"{{"type":"session","version":3,"id":"parent-session","timestamp":"2026-06-02T09:59:00.000Z","cwd":"/repo"}}"#
+        )
+        .unwrap();
+        for line in shared_lines {
+            writeln!(parent_file, "{line}").unwrap();
+        }
+
+        let mut fork_file = std::fs::File::create(&fork_path).unwrap();
+        writeln!(
+            fork_file,
+            r#"{{"type":"session","version":3,"id":"forked-session","parentSession":"{}","timestamp":"2026-06-02T10:05:00.000Z","cwd":"/repo"}}"#,
+            parent_path.display()
+        )
+        .unwrap();
+        for line in shared_lines {
+            writeln!(fork_file, "{line}").unwrap();
+        }
+        writeln!(
+            fork_file,
+            r#"{{"type":"message","id":"99aabbcc","parentId":"55667788","timestamp":"2026-06-02T10:06:00.000Z","message":{{"role":"assistant","model":"gpt-5","usage":{{"input":200,"output":80,"cost":{{"total":0.60}}}}}}}}"#
+        )
+        .unwrap();
+
+        let parent_entries = parse(&parent_path, None, &prices()).entries;
+        let fork_entries = parse(&fork_path, None, &prices()).entries;
+        assert_eq!(parent_entries.len(), 5);
+        assert_eq!(fork_entries.len(), 6);
+        for (parent, forked) in parent_entries.iter().zip(fork_entries.iter()) {
+            let key = parent
+                .dedup_key
+                .as_deref()
+                .expect("usage-bearing entry with id gets a dedup key");
+            assert!(key.starts_with("pi:"), "{key}");
+            assert_eq!(forked.dedup_key.as_deref(), Some(key));
+        }
+
+        let mut dedup = crate::agents::spending::SidechainDedup::default();
+        for entry in parent_entries.iter().chain(fork_entries.iter()) {
+            dedup.insert(entry);
+        }
+        let counted = dedup.into_counted();
+        assert_eq!(counted.len(), 6);
+        let total_cost: f64 = counted.iter().map(|entry| entry.cost_usd).sum();
+        assert!((total_cost - 2.10).abs() < 1e-9, "got {total_cost}");
+
+        let distinct_path = dir.path().join("distinct.jsonl");
+        let mut distinct_file = std::fs::File::create(&distinct_path).unwrap();
+        for line in [
+            r#"{"type":"message","id":"same-ts-a","timestamp":"2026-06-02T11:00:00.100Z","message":{"role":"assistant","usage":{"input":10,"cost":{"total":0.10}}}}"#,
+            r#"{"type":"message","id":"same-ts-b","timestamp":"2026-06-02T11:00:00.100Z","message":{"role":"assistant","usage":{"input":10,"cost":{"total":0.10}}}}"#,
+            r#"{"type":"message","id":"same-id","timestamp":"2026-06-02T11:00:00.100Z","message":{"role":"assistant","usage":{"input":10,"cost":{"total":0.10}}}}"#,
+            r#"{"type":"message","id":"same-id","timestamp":"2026-06-02T11:00:00.200Z","message":{"role":"assistant","usage":{"input":10,"cost":{"total":0.10}}}}"#,
+            r#"{"type":"message","id":"a:b","timestamp":"2026-06-02T11:00:00.300Z","message":{"role":"assistant","usage":{"input":10,"cost":{"total":0.10}}}}"#,
+            r#"{"type":"message","id":"a","timestamp":"2026-06-02T11:00:00.300Z","message":{"role":"assistant","usage":{"input":10,"cost":{"total":0.10}}}}"#,
+        ] {
+            writeln!(distinct_file, "{line}").unwrap();
+        }
+        let distinct_entries = parse(&distinct_path, None, &prices()).entries;
+        assert_eq!(distinct_entries.len(), 6);
+        let mut distinct_dedup = crate::agents::spending::SidechainDedup::default();
+        for entry in &distinct_entries {
+            assert!(entry.dedup_key.is_some());
+            distinct_dedup.insert(entry);
+        }
+        assert_eq!(distinct_dedup.into_counted().len(), 6);
+
+        let keyless_path = dir.path().join("keyless.jsonl");
+        let mut keyless_file = std::fs::File::create(&keyless_path).unwrap();
+        for line in [
+            r#"{"type":"message","timestamp":"2026-06-02T12:00:00.000Z","message":{"role":"assistant","usage":{"input":10,"cost":{"total":0.10}}}}"#,
+            r#"{"type":"message","id":"","timestamp":"2026-06-02T12:00:00.000Z","message":{"role":"assistant","usage":{"input":10,"cost":{"total":0.10}}}}"#,
+            r#"{"type":"message","id":"   ","timestamp":"2026-06-02T12:00:00.000Z","message":{"role":"assistant","usage":{"input":10,"cost":{"total":0.10}}}}"#,
+            r#"{"type":"message","id":123,"timestamp":"2026-06-02T12:00:00.000Z","message":{"role":"assistant","usage":{"input":10,"cost":{"total":0.10}}}}"#,
+        ] {
+            writeln!(keyless_file, "{line}").unwrap();
+        }
+        let keyless_entries = parse(&keyless_path, None, &prices()).entries;
+        assert_eq!(keyless_entries.len(), 4);
+        let mut keyless_dedup = crate::agents::spending::SidechainDedup::default();
+        for entry in &keyless_entries {
+            assert_eq!(entry.dedup_key, None);
+            keyless_dedup.insert(entry);
+        }
+        assert_eq!(keyless_dedup.into_counted().len(), 4);
     }
 }
