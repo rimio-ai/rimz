@@ -365,6 +365,42 @@ fn resident_launch_assist_written_before_takeover_still_loads() {
 }
 
 #[test]
+fn wake_recoveries_count_and_name_the_refusals_they_ended() {
+    let records = [1, 3]
+        .into_iter()
+        .map(|refusals| {
+            serde_json::from_value::<AssistRecord>(serde_json::json!({
+                "at": "2026-01-01T00:00:00Z", "assist": "wake_recovery",
+                "kind": "codex", "agent_id": "sess-1", "label": "@otter",
+                "refusals": refusals
+            }))
+            .expect("wake recovery assist wire format")
+        })
+        .collect();
+    let stats = AssistStats::from_records("all", records);
+    assert_effect_counts(&stats);
+    let json = serde_json::to_value(&stats).unwrap();
+    assert_eq!(json["rollup"]["wake_recoveries"], 2);
+    assert_eq!(json["events"][0]["assist"], "wake_recovery");
+    let rows = category_rows(&stats.rollup, CategoryMode::Dashboard);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].contains("Wake recovery:"), "{rows:?}");
+    let utc = jiff::tz::TimeZone::UTC;
+    let lines = stats
+        .events
+        .iter()
+        .map(|event| benefit_line(event, &utc))
+        .collect::<Vec<_>>();
+    for text in [
+        "@otter woke on its own after 1 refused wake",
+        "@otter woke on its own after 3 refused wakes",
+    ] {
+        assert!(lines.iter().any(|line| line.ends_with(text)), "{lines:?}");
+    }
+    assert!(forensic_line(&stats.events[0], &utc).ends_with("agent sess-1"));
+}
+
+#[test]
 fn launch_retries_count_relaunches_and_preserve_spawn_failures() {
     let records = [(false, 999), (false, 1000), (true, 17_250)]
         .into_iter()

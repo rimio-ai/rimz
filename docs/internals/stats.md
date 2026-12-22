@@ -223,6 +223,7 @@ The rollup counts only assists that took effect. In the held dashboard and in `-
 | idle stop | the agent's pane closed, even with a cleanup error |
 | hibernation | it hibernated (`hibernated = true`; older records use `unloaded = true`) |
 | launch retry | the relaunch spawned |
+| wake recovery | always: the wrapper writes a record only after the provider proved it started |
 | auto-redeem | a window reset, since a stamp write that fails afterwards does not undo it |
 | GC and temp eviction | it has no top-level error, so a partial sweep counts |
 | port forward | it has no error: the local supervisor opened the forward |
