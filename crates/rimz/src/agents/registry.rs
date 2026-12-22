@@ -118,7 +118,7 @@ pub fn find_definition(kind: &str) -> Option<&'static AgentDefinition> {
 /// An executable runtime, retaining its canonical kind and optional launch form.
 #[derive(Clone, Copy)]
 pub struct Runtime {
-    pub definition: &'static AgentDefinition,
+    pub(crate) definition: &'static AgentDefinition,
     pub variant: Option<&'static super::Variant>,
 }
 
@@ -315,13 +315,13 @@ pub fn plan_compact(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeCompaction {
     pub point: u64,
-    pub capacity: u64,
+    pub(crate) capacity: u64,
     pub raw_window: u64,
     pub lowered: Option<u64>,
 }
 
 /// Resolve display limits from a reported usable window and model-matched catalog facts.
-pub fn native_compaction(
+pub(super) fn native_compaction(
     kind: &str,
     configured: Option<u64>,
     window: u64,
@@ -762,11 +762,10 @@ pub struct TestPluginOverlay {
     previous: Vec<&'static AgentDefinition>,
 }
 
-#[cfg(any(test, feature = "testkit"))]
+#[cfg(test)]
 impl TestPluginOverlay {
     /// Temporary manifest root holding the overlaid test plugins.
-    #[doc(hidden)]
-    pub fn root(&self) -> &std::path::Path {
+    pub(super) fn root(&self) -> &std::path::Path {
         &self.root
     }
 }
@@ -818,9 +817,8 @@ pub fn overlay_test_plugins(manifests: &[(&str, &str)]) -> TestPluginOverlay {
 
 /// Load the standard full (`testbot`) and minimal (`minimalbot`) protocol-1
 /// plugin manifests through the production loader into the thread-local overlay.
-#[cfg(any(test, feature = "testkit"))]
-#[doc(hidden)]
-pub fn overlay_standard_test_plugins() -> TestPluginOverlay {
+#[cfg(test)]
+pub(crate) fn overlay_standard_test_plugins() -> TestPluginOverlay {
     overlay_test_plugins(&[
         ("testbot", TEST_FULL_PLUGIN_MANIFEST),
         ("minimalbot", TEST_MINIMAL_PLUGIN_MANIFEST),
