@@ -1809,10 +1809,12 @@ fn realtime_cost_matches_coverage() {
 
 #[test]
 fn wiring_inputs_cover_every_provider_file_used_for_admission() {
-    let login_env = crate::agents::ambient_env();
+    let login_env = BTreeMap::from([("HOME".to_owned(), "/home/user".to_owned())]);
     for adapter in BUILTINS {
         let kind = adapter.spec().kind;
-        let paths = adapter.wiring_input_paths(&login_env);
+        let paths = crate::utils::env::with_frame(login_env.clone(), PathBuf::from("/"), || {
+            adapter.wiring_input_paths(&login_env)
+        });
         match kind {
             "claude" | "deepseek" | "grok" | "kiro" => assert!(
                 paths.is_empty(),
