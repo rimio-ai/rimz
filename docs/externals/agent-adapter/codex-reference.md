@@ -876,7 +876,7 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | `state.follows_compact_rotation` | no upstream surface (compaction runs in place on the same session id: [`core/src/compact.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/compact.rs)) | |
 | `state.rewind_updates_card` | [Rollout files](#rollout-files), [Method index](#method-index) | untested: login ruling |
 | `state.model_live_switches` | [Common input](#common-input), [Rollout records](#rollout-records) | untested: login ruling |
-| `state.reasoning_effort` | [Rollout records](#rollout-records), [Read methods](#read-methods) | untested: login ruling |
+| `state.reasoning_effort` | [Rollout records](#rollout-records), [Read methods](#read-methods) | `turn_ends` |
 | `state.thinking_label` | no upstream surface (reasoning uses named `ReasoningEffort` levels without a separate boolean thinking toggle: [`protocol/src/openai_models.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/openai_models.rs)) | |
 | `state.fast_mode_live` | [CLI config overrides](#cli-config-overrides), [Rollout records](#rollout-records) | untested: login ruling |
 | `state.session_title_description` | [Session index](#session-index), [Read methods](#read-methods) | untested: login ruling |
@@ -942,7 +942,7 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | `asks.auto_review_settles` | [Permission profiles and approval review](#permission-profiles-and-approval-review), [Events](#events), [Code mode and background terminals](#code-mode-and-background-terminals) | untested: login ruling |
 | `asks.plan_approval_waiting` | [Questions and plan approval](#questions-and-plan-approval) | untested: login ruling |
 | `asks.question_waiting` | [Questions and plan approval](#questions-and-plan-approval), [Events](#events) | `question_waiting` |
-| `asks.question_context_shown` | [Questions and plan approval](#questions-and-plan-approval), [Rollout records](#rollout-records) | untested: login ruling |
+| `asks.question_context_shown` | [Questions and plan approval](#questions-and-plan-approval), [Rollout records](#rollout-records) | untested: reader gap (decode_hook sets final_message only on Stop, not from the rollout tail on request_user_input PreToolUse) |
 | `asks.question_options_shown` | [Questions and plan approval](#questions-and-plan-approval) | `question_waiting` |
 | `asks.multi_select_marked` | no upstream surface (`RequestUserInputQuestion` has mutually exclusive choices and no `multiSelect` field: [`protocol/src/request_user_input.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/request_user_input.rs)) | |
 | `asks.extra_questions_count` | [Questions and plan approval](#questions-and-plan-approval) | untested: login ruling |

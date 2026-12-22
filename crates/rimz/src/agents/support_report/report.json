@@ -3776,12 +3776,12 @@
     },
     {
       "kind": "codex",
-      "tested_version": "0.163.0",
+      "tested_version": "0.177.1",
       "level": "usable",
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 3,
+          "supplied": 4,
           "applicable": 43
         },
         "live_figures": {
@@ -3979,7 +3979,7 @@
       ],
       "versions": [
         {
-          "version": "0.163.0",
+          "version": "0.177.1",
           "scenarios": [
             {
               "scenario": "context_fill",
@@ -4097,7 +4097,9 @@
               "state": "untested"
             },
             "state.reasoning_effort": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "turn_ends",
+              "provenance": "source-derived"
             },
             "state.thinking_label": {
               "state": "untested"

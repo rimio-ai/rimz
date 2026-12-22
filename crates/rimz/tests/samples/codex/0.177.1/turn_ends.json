@@ -1,0 +1,107 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "turn_ends",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #rollout-records); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/schema.rs::{UserPromptSubmitCommandInput, StopCommandInput}, codex-rs/core/src/hook_runtime.rs::{inspect_pending_input, run_turn_stop_hooks, hook_permission_mode}, codex-rs/history/src/lib.rs::{RolloutLine, CodexHarnessMetadata}, codex-rs/history/src/rollout_payload.rs::RolloutItemWire, codex-rs/protocol/src/protocol.rs::{SessionMeta, EventMsg::TurnStarted, TurnStartedEvent, TurnContextItem, EventMsg::TurnComplete, TurnCompleteEvent}, codex-rs/protocol/src/models.rs::ResponseItem::ConfigurationUpdate, codex-rs/protocol/src/models/configuration_update.rs::ConfigurationReasoning, codex-rs/core/src/session/turn_context.rs::TurnContext::context_item_with_mode (omits turn_context.effort at model default), codex-rs/core/src/session/reasoning_effort.rs::Session::record_reasoning_effort_override (writes harness-authored configuration_update with effective effort when startup prewarm in codex-rs/core/src/session/startup_prewarm.rs has not already pinned the matching request effort), codex-rs/core/src/session/mod.rs::Session::record_context_updates_and_set_reference_context_item, codex-rs/core/src/session/turn.rs::{run_turn, run_hooks_and_record_input_entries, TurnCompletionHooks::run_stop} (orders configuration_update after UserPromptSubmit and Stop before task_complete), codex-rs/core/src/tasks/mod.rs::Session::on_task_finished (emits task_complete after run_turn and Stop), codex-rs/rollout/src/recorder.rs::write_session_meta, codex-rs/rollout/src/rollout_file_name.rs::RolloutFileName, and codex-rs/models-manager/models.json (gpt-6.2-sol, default_reasoning_level low). Initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit. Before minimization by `cargo xtask sample-trim`, the initial session_file step also contained turn_context omitting effort ahead of UserPromptSubmit, and event_msg task_complete followed Stop.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "b32633dae6c9cb15",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000002.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "session_meta",
+            "payload": {
+              "id": "019b0000-0000-7000-8000-000000000002",
+              "cwd": "/workspace/sample",
+              "source": "cli"
+            }
+          },
+          {
+            "timestamp": "2026-12-11T12:00:00.000Z",
+            "type": "event_msg",
+            "payload": {
+              "type": "task_started",
+              "model_context_window": 475000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000002",
+          "turn_id": "turn-0002",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000002.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Summarize the module layout."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000002.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-12-11T12:00:01.000Z",
+            "type": "response_item",
+            "payload": {
+              "type": "configuration_update",
+              "reasoning": {
+                "effort": "low"
+              }
+            },
+            "metadata": {
+              "harness_authored_configuration": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000002",
+          "turn_id": "turn-0002",
+          "transcript_path": "{{provider_home}}/sessions/2026/12/11/rollout-2026-12-11T12-00-00-019b0000-0000-7000-8000-000000000002.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "Stop",
+          "model": "gpt-6.2-sol"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "open_ask": {
+        "state": "absent"
+      },
+      "effort": "low"
+    }
+  ]
+}

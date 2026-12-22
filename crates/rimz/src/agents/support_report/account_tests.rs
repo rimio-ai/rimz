@@ -3494,7 +3494,7 @@ fn context_fill_samples_without_a_request_record_project_no_prompt_cache_request
     let samples = corpus().expect("checked-in corpus loads");
     let expected = [
         (
-            "codex/0.163.0/context_fill.json",
+            "codex/0.177.1/context_fill.json",
             Some(CheckpointPromptCacheClock {
                 ceiling_secs: 1800,
                 last_request_offset_ms: None,

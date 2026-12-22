@@ -1,0 +1,36 @@
+{
+  "adapter": "codex",
+  "version": "0.177.1",
+  "scenario": "turn_starts",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events); verified at openai/codex@rust-v0.177.1 (commit 68bee04c62461278e97c4b88a9b04770aaa8539b, 2026-12-11): codex-rs/hooks/src/schema.rs::UserPromptSubmitCommandInput, codex-rs/core/src/hook_runtime.rs::{inspect_pending_input, hook_permission_mode}, and codex-rs/core/src/session/turn.rs::{run_turn, run_hooks_and_record_input_entries} (UserPromptSubmit fires at turn start before user input is recorded); model gpt-6.2-sol from codex-rs/models-manager/models.json. Initial SessionStart (source startup, run_pending_session_start_hooks) is omitted because the scenario begins at UserPromptSubmit.",
+  "clock_epoch": "2026-12-11T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "trim_stamp": "cd9b50b1ef8303e0",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019b0000-0000-7000-8000-000000000001",
+          "turn_id": "turn-0001",
+          "transcript_path": null,
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-6.2-sol",
+          "prompt": "Summarize the module layout."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "first_prompt": "Summarize the module layout.",
+      "prompt": "Summarize the module layout.",
+      "activity_description": "Summarize the module layout."
+    }
+  ]
+}
