@@ -610,6 +610,20 @@ fn migration_removes_owned_skill_links_and_preserves_user_entries() {
 }
 
 #[test]
+fn moving_skills_to_the_native_home_removes_owned_links() {
+    let home = Fixture::new("claude");
+    fs::create_dir_all(home.named.join("skills/user")).unwrap();
+    symlink(
+        crate::disk::paths::skills_library_under(&crate::disk::paths::agents_home()).join("owned"),
+        home.named.join("skills/owned"),
+    )
+    .unwrap();
+    let report = home.run(false);
+    assert_eq!(report.moved, ["skills"]);
+    assert_eq!(names(&home.native.join("skills")), ["user"]);
+}
+
+#[test]
 fn a_standalone_account_shares_settings_alone_and_rerun_changes_nothing() {
     for (kind, files, dirs) in [
         ("codex", &["config.toml", "AGENTS.md"][..], &["rules"][..]),

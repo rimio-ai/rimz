@@ -134,7 +134,7 @@ Codex keeps `models_cache.json` private because its local context refresh reads 
 | a real entry the native home lacks | move it into the native home, then link. Across filesystems it stays in the account home with a warning |
 | any other entry | set it aside under `<home>/.rimz-aside/<UTC timestamp>/`, then link |
 
-Any failed identity lookup takes the set-aside path, including a dangling absolute link. Before a `skills` directory moves or is set aside, RimZ removes its own skill links from it (`skill_links::plan` with no desired links). Before a file is set aside, the adapter may carry provider state across (`adopt_shared_file`): Codex copies `[hooks.state]` entries the native `config.toml` lacks, so hook trust survives.
+Any failed identity lookup takes the set-aside path, including a dangling absolute link. RimZ removes its own skill links from a `skills` directory before setting it aside, and only after a move into the native home succeeds, so a directory left local on another filesystem keeps them (`crates/rimz/src/agents/account_links.rs::unlink_owned_skills`). Before a file is set aside, the adapter may carry provider state across (`adopt_shared_file`): Codex copies `[hooks.state]` entries the native `config.toml` lacks, so hook trust survives.
 
 A link into the native home left in the account home at a name the mode does not share is stale and removed. A link that points anywhere else stays. A stale link at an unshared name is a defect in either mode: the provider must own that name per home. RimZ removes it without consulting the live-writer gate and reports a warning line, printed by `accounts add` (`ShareReport`'s `Display`) and recorded as diagnostic maintenance at launch. The reconciler removes nothing but links.
 
