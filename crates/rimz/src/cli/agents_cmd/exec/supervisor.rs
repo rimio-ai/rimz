@@ -2368,8 +2368,8 @@ pub(super) fn hold_loop_with(
             on_tick(resized, last_entry.as_ref());
             continue;
         }
-        if let Some(entry) = unrecorded.as_ref() {
-            match rimz::store::hibernate::record(paths, entry.clone()) {
+        if let Some(entry) = unrecorded.as_mut() {
+            match rimz::harness::hibernate::record_rest(paths, runtime, entry) {
                 Ok(()) => *unrecorded = None,
                 Err(error) => {
                     tracing::debug!(%error, "could not write the hibernation entry back");

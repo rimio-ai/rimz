@@ -3242,20 +3242,19 @@ fn record_failed_wake(
         refusal::bounded(&format!("{error:#}")),
         jiff::Timestamp::now(),
     );
-    let unrecorded = record_hibernating_entry(paths, own_pane, request);
-    rimz::harness::hibernate::clear_wake_pending(runtime, own_pane);
-    unrecorded
+    record_hibernating_entry(paths, runtime, own_pane, request)
 }
 
 #[cfg(unix)]
 fn record_hibernating_entry(
     paths: &rimz::StatePaths,
+    runtime: &rimz::RuntimePaths,
     own_pane: &rimz::ids::PaneId,
-    request: &rimz::harness::launch::HibernateHoldRequest,
+    request: &mut rimz::harness::launch::HibernateHoldRequest,
 ) -> Option<rimz::store::hibernate::Entry> {
     let pid = std::process::id();
     rimz::harness::hibernate::clear_pane_closing(paths, own_pane);
-    let entry = rimz::store::hibernate::Entry {
+    let mut entry = rimz::store::hibernate::Entry {
         kind: request.kind.clone(),
         agent_id: request.agent_id.clone(),
         pane_id: own_pane.clone(),
@@ -3268,7 +3267,9 @@ fn record_hibernating_entry(
         wrapper_pid: Some(pid),
         wrapper_start: rimz::proc::process_start_token(pid),
     };
-    let error = rimz::store::hibernate::record(paths, entry.clone()).err()?;
+    let recorded = rimz::harness::hibernate::record_rest(paths, runtime, &mut entry);
+    request.restart = entry.restart.clone();
+    let error = recorded.err()?;
     tracing::warn!(%error, "could not record the hibernating agent; its hold keeps trying");
     Some(entry)
 }
@@ -3280,7 +3281,7 @@ fn attach_and_record_hibernating(
     own_pane: &rimz::ids::PaneId,
     request: &mut rimz::harness::launch::HibernateHoldRequest,
 ) -> Result<Option<rimz::store::hibernate::Entry>> {
-    let unrecorded = record_hibernating_entry(paths, own_pane, request);
+    let unrecorded = record_hibernating_entry(paths, runtime, own_pane, request);
     if let Some(store) = rimz::Store::open_existing(paths.clone(), runtime.clone()) {
         let login = store
             .audit_rows()
@@ -3329,7 +3330,6 @@ fn attach_and_record_hibernating(
             }
         }
     }
-    rimz::harness::hibernate::clear_wake_pending(runtime, own_pane);
     Ok(unrecorded)
 }
 

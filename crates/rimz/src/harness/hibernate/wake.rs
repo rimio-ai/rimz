@@ -683,6 +683,26 @@ fn own_rest_lock(paths: &crate::StatePaths) -> Option<crate::disk::lock::Workspa
     .ok()
 }
 
+pub fn record_rest(
+    paths: &crate::StatePaths,
+    runtime: &crate::RuntimePaths,
+    entry: &mut crate::store::hibernate::Entry,
+) -> Result<(), HibernateErr> {
+    let _guard = own_rest_lock(paths);
+    let known = entry.restart.as_ref().map(|order| order.ordered_at);
+    if let Some(newer) = crate::store::hibernate::read(paths)
+        .into_iter()
+        .find(|standing| standing.pane_id == entry.pane_id)
+        .and_then(|standing| standing.restart)
+        .filter(|order| !order.tried && Some(order.ordered_at) != known)
+    {
+        entry.restart = Some(newer);
+    }
+    crate::store::hibernate::record(paths, entry.clone())?;
+    clear_wake_pending(runtime, &entry.pane_id);
+    Ok(())
+}
+
 pub fn record_hold_wake(
     paths: &crate::StatePaths,
     runtime: &crate::RuntimePaths,
