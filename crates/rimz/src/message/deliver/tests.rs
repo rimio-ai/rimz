@@ -703,6 +703,41 @@ use crate::ids::WorkspaceId;
 use crate::store::snapshot::PaneAgent;
 
 #[test]
+fn a_receiver_asleep_in_the_middle_of_a_turn_waits_for_its_wake_not_its_turn() {
+    let now = Timestamp::from_second(10_000).unwrap();
+    for status in [AgentStatus::Running, AgentStatus::Waiting] {
+        let mut asleep = agent("session", status);
+        asleep.waiting_since = (status == AgentStatus::Waiting).then_some(now);
+        asleep.hibernation = Some(crate::agents::state::Hibernation {
+            since: now,
+            reclaimed_bytes: 4096,
+            wake_error: Some("login expired".to_owned()),
+            next_wake_at: Some(now),
+        });
+        assert!(
+            receiver_readiness(&asleep, DeliveryGate::Done, false, now).accepts_prompt(),
+            "{status:?}"
+        );
+        let live = snapshot(asleep.clone(), true, now);
+        let queued = message(&asleep, 1, "wake up");
+        let candidacy = delivery_candidate(
+            std::slice::from_ref(&queued),
+            &live,
+            &queued.message_id,
+            DeliveryPolicy::Boundary,
+            now,
+        );
+        assert!(
+            matches!(
+                candidacy,
+                Candidacy::Refused(DeliveryVerdict::ProviderStarting)
+            ),
+            "{status:?}"
+        );
+    }
+}
+
+#[test]
 fn receiver_readiness_unifies_gate_waiting_and_force() {
     let now = Timestamp::now();
     let idle = agent("sess-idle", AgentStatus::Idle);

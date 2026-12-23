@@ -231,6 +231,7 @@ struct ShimOptions {
     retried: bool,
     restarts_itself: bool,
     new_session_when_fresh: bool,
+    loses_its_worktree_when_stopped: bool,
 }
 
 const REFUSAL: &str = "This session is in Code Mode, which isn't available right now: \
@@ -373,6 +374,12 @@ fn spawn_hibernate_fixture(opts: ShimOptions) -> Option<HibernateFixture> {
             transcript.display(),
             worktree.display(),
             rimz_bin.display(),
+        )
+    } else if opts.loses_its_worktree_when_stopped {
+        format!(
+            "trap 'mv \"{}\" \"{}\"; exit 0' TERM\n",
+            worktree.display(),
+            env.home_root.join("moved-worktree").display(),
         )
     } else {
         String::new()
@@ -2408,6 +2415,56 @@ fn a_message_reaches_the_new_session_of_an_agent_whose_conversation_is_gone() {
             assert_eq!(typed(&fx.inbox_log).matches("fresh-payload").count(), 1);
         }
         assert_eq!(start_count(&fx.starts_log), 2, "{kind}");
+    }
+}
+
+#[test]
+fn a_message_retries_the_wake_of_an_agent_refused_in_the_middle_of_its_turn() {
+    for (conversation_gone, worktree_gone) in [(false, false), (true, false), (false, true)] {
+        let Some(fx) = spawn_hibernate_fixture(ShimOptions {
+            busy_after_start: true,
+            read_inbox: true,
+            retried: true,
+            new_session_when_fresh: true,
+            loses_its_worktree_when_stopped: worktree_gone,
+            ..Default::default()
+        }) else {
+            return;
+        };
+        if conversation_gone {
+            std::fs::remove_file(fx.env.home_root.join("hibernate-transcript.jsonl")).unwrap();
+        }
+        if !worktree_gone {
+            std::fs::write(&fx.refuse_file, format!("{REFUSAL}\n")).unwrap();
+        }
+        let refused = fx.restart();
+        assert!(!refused.status.success(), "{refused:?}");
+        fx.focus(&fx.control_pane);
+        if worktree_gone {
+            let rows = fx
+                .env
+                .store()
+                .runtime_projection(rimz::RuntimeScope::Audit)
+                .unwrap()
+                .agents;
+            assert_eq!(rows[0].status, AgentStatus::Running);
+        }
+        fx.rimz()
+            .args(["--mux", "tmux", "message", &fx.handle, "mid-turn-payload"])
+            .assert_success_within_timeout("message a refused agent");
+        wait_until("a second refusal", || fx.refusals() >= 2);
+        assert!(fx.recoveries().is_empty(), "a refused wake is no recovery");
+        if worktree_gone {
+            std::fs::rename(fx.env.home_root.join("moved-worktree"), &fx.worktree).unwrap();
+        } else {
+            std::fs::remove_file(&fx.refuse_file).unwrap();
+        }
+        wait_until("the message to arrive", || {
+            std::fs::read_to_string(&fx.inbox_log)
+                .unwrap_or_default()
+                .contains("mid-turn-payload")
+        });
+        wait_until("the recovery assist", || fx.recoveries().len() == 1);
     }
 }
 

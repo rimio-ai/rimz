@@ -95,11 +95,14 @@ pub(super) fn receiver_readiness(
     snapshot: &SidebarSnapshot,
     card_status: &CardStatus,
 ) -> ReceiverReadiness {
+    let compacting = agent.is_compacting(now);
+    let sleeping = agent.is_hibernating();
     ReceiverReadiness {
         status: super::gate_status(gate, agent, now, snapshot, card_status),
-        compacting: agent.is_compacting(now),
-        gate_open: gate_open_for_agent(gate, agent, force, now, snapshot, card_status),
-        waiting: !force && agent.is_awaiting_input(),
+        compacting,
+        gate_open: gate_open_for_agent(gate, agent, force, now, snapshot, card_status)
+            || (sleeping && gate != DeliveryGate::Resume && !compacting),
+        waiting: !force && !sleeping && agent.is_awaiting_input(),
         held: card_status.held(snapshot, agent, now),
     }
 }
