@@ -503,7 +503,7 @@ impl<'de> Deserialize<'de> for ToolCounts {
 pub struct CachedEntry {
     /// Unix timestamp (seconds) the entry was recorded, parsed from the JSONL
     /// `timestamp` via `super::time::iso_to_unix_secs`. Drives local-day window bucketing
-    /// in `super::aggregate::accum`.
+    /// in `super::aggregate::TallyWindows::reached`.
     #[serde(rename = "t")]
     pub ts_secs: u64,
     #[serde(rename = "u")]
