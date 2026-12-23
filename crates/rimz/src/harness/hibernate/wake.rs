@@ -420,7 +420,7 @@ fn wake_with(
     if matches!(trigger, WakeTrigger::Sync(_)) {
         crate::disk::atomic::write_temp_then_rename_cache(
             &wake_stamp_path(runtime, Some(pane)),
-            &WakeStamp::Sync(jiff::Timestamp::now()),
+            &jiff::Timestamp::now(),
         )?;
     }
     if entries.is_empty() {
@@ -468,7 +468,7 @@ fn wake_with(
         if dwelt
             && let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(
                 &wake_stamp_path(runtime, Some(pane)),
-                &WakeStamp::Focus { focus: woken_at },
+                &woken_at,
             )
         {
             tracing::debug!(%error, "failed to record hibernation focus wake stamp");

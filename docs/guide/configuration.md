@@ -1023,7 +1023,7 @@ To wake one, do whatever you would do with a running agent:
 - Go to its pane or click its card. It wakes after about a second, so passing through a tab wakes nothing.
 - Message it. RimZ wakes it and delivers once the provider is ready. `rimz answer`, `rimz pane send`, and `rimz pane focus` wake it too.
 
-A wake starts the provider again, so it takes a few seconds, needs a working login, and may ask again for a permission you had allowed for the session. An agent you only looked at hibernates again about 10 seconds after you leave. One you messaged stays awake for the full idle time.
+A wake starts the provider again, so it takes a few seconds, needs a working login, and may ask again for a permission you had allowed for the session. A woken agent stays awake for the full idle time, whether you messaged it or only looked at it.
 
 When the provider refuses to start, for example because its login expired, the agent stays hibernated with its session and its queued messages. Its card leads with `!`, and the card and the pane give the provider's reason. Fix the cause and press a key in the pane to try again at once. RimZ also tries by itself after 1, 2, and 4 minutes, then every 8, but only while the agent has your focus or a message waiting. When the saved conversation is gone, the wake starts a fresh session in the same pane and says why.
 

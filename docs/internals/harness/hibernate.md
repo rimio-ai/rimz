@@ -90,7 +90,7 @@ An automatic wake that works after a refusal is an assist (`crates/rimz/src/harn
 
 A hold that only a new wrapper or a new rest can clear is remembered (`execute.rs::classify_hold`). Without that, each pass would start a helper for every idle agent that can never hibernate. Give a new hold its class there.
 
-**The wake grace** keeps a woken agent from going straight back to sleep, and its length follows what the user did. A look costs the user nothing, so `WakeStamp::Focus` ends `FOCUS_GRACE` after they leave the pane. A message, an answer, or a command is use, so `WakeStamp::Sync` lasts one full threshold.
+**The wake grace** keeps a woken agent from going straight back to sleep: every wake, a look included, holds the agent awake for one full threshold (`hibernate.rs::wake_stamp_holds`). A shorter grace after a look would stop the provider soon after the user leaves, which drops a half-typed draft and makes every glance one more resume that can be refused.
 
 ## Agents an older release froze
 
@@ -103,6 +103,7 @@ Once no supported upgrade starts from a release that froze, delete it whole, wit
 - On Zellij, the mouse wheel over a focused sleeping pane wakes it. Zellij sends the wheel as arrow keys, and turning alternate scroll (mode 1007) off does not stop it.
 - A provider that stays open when its session is missing never counts as refusing. Only an exit does.
 - A kind with no conversation check (`crates/rimz/src/harness/resume_preflight.rs::resume_session_present`) cannot be refused before the stop, so a lost conversation shows only at the wake.
+- The key that wakes an agent counts as typing in its pane, and so does the rest of a sentence, which can reach the provider without its first letters. A waiting message lands once `harness.typing_hold` ends.
 - A done card turns idle once a wake is tried, refused or not, because the wake is recorded as a resume.
 - An older wrapper drops a restart order. An agent that restarts itself under one stays asleep until its next wake, since no command is left to put the order back.
 

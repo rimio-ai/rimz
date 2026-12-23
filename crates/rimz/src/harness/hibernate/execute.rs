@@ -570,7 +570,7 @@ pub(crate) fn order_restart(
         clear_pane_closing(store.paths(), pane);
         crate::disk::atomic::write_temp_then_rename_cache(
             &wake_stamp_path(runtime, Some(pane)),
-            &WakeStamp::Sync(jiff::Timestamp::now()),
+            &jiff::Timestamp::now(),
         )?;
         let stops = standing.is_none();
         let entry = standing.unwrap_or_else(|| {

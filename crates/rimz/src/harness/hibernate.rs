@@ -8,7 +8,6 @@ use crate::config::{MachineConfig, RemoteControlConfig};
 use crate::ids::{AgentKind, AgentSessionId, PaneId};
 use crate::{Store, store::StoreErr};
 
-const FOCUS_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 const TRANSIENT_BACKOFF_INITIAL: std::time::Duration = std::time::Duration::from_secs(60);
 const TRANSIENT_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 const WAKE_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(8 * 60);
@@ -46,8 +45,7 @@ pub(super) struct RuntimeReads<'a> {
     pane_session_name: Option<&'a str>,
     resolved_session_name: std::cell::OnceCell<Option<String>>,
     focus_anchor: std::cell::OnceCell<Option<crate::mux::focus_anchor::FocusAnchor>>,
-    workspace_wake_stamp: std::cell::OnceCell<Option<WakeStamp>>,
-    focus_trail: std::cell::OnceCell<FocusTrail>,
+    workspace_wake_stamp: std::cell::OnceCell<Option<jiff::Timestamp>>,
     wake_pending_dir_exists: std::cell::OnceCell<bool>,
     verdicts: CachedVerdicts<'a>,
 }
@@ -61,7 +59,6 @@ impl<'a> RuntimeReads<'a> {
             resolved_session_name: std::cell::OnceCell::new(),
             focus_anchor: std::cell::OnceCell::new(),
             workspace_wake_stamp: std::cell::OnceCell::new(),
-            focus_trail: std::cell::OnceCell::new(),
             wake_pending_dir_exists: std::cell::OnceCell::new(),
             verdicts: CachedVerdicts::Lazy(std::cell::OnceCell::new()),
         }
@@ -80,13 +77,6 @@ impl<'a> RuntimeReads<'a> {
     pub(super) fn with_verdicts(runtime: &'a crate::RuntimePaths, verdicts: &'a Verdicts) -> Self {
         Self {
             verdicts: CachedVerdicts::Borrowed(verdicts),
-            ..Self::new(runtime)
-        }
-    }
-
-    fn with_focus_trail(runtime: &'a crate::RuntimePaths, trail: FocusTrail) -> Self {
-        Self {
-            focus_trail: std::cell::OnceCell::from(trail),
             ..Self::new(runtime)
         }
     }
@@ -142,15 +132,10 @@ impl<'a> RuntimeReads<'a> {
         })
     }
 
-    fn workspace_wake_stamp(&self) -> Option<&WakeStamp> {
-        self.workspace_wake_stamp
+    fn workspace_wake_stamp(&self) -> Option<jiff::Timestamp> {
+        *self
+            .workspace_wake_stamp
             .get_or_init(|| read_wake_stamp(self.runtime, None))
-            .as_ref()
-    }
-
-    fn focus_trail(&self) -> &FocusTrail {
-        self.focus_trail
-            .get_or_init(|| read_focus_trail(self.runtime))
     }
 
     fn active_wake_pending(
@@ -607,7 +592,6 @@ fn hibernate_idle_agents_with(
     mut spawn: impl FnMut(&Path) -> bool,
     wake: impl FnMut(&PaneId),
 ) {
-    let focus_trail = update_focus_trail(runtime, snapshot.focused_pane.as_ref(), snapshot.now);
     let entries = crate::store::hibernate::read(paths);
     if let Some(pane) = &snapshot.focused_pane {
         let event = crate::wakeup::events::SidebarEvent::FocusChanged {
@@ -635,8 +619,8 @@ fn hibernate_idle_agents_with(
     if !policy.configured() {
         return;
     }
-    let reads = RuntimeReads::with_focus_trail(runtime, focus_trail)
-        .with_session(snapshot.pane_session_name.as_deref(), Some(paths));
+    let reads =
+        RuntimeReads::new(runtime).with_session(snapshot.pane_session_name.as_deref(), Some(paths));
     let mut entry_by_agent: std::collections::HashMap<
         (&AgentKind, &AgentSessionId),
         &crate::store::hibernate::Entry,
@@ -899,14 +883,10 @@ fn wake_stamp_path(runtime: &crate::RuntimePaths, pane: Option<&PaneId>) -> Path
     runtime.live_path("hibernate").join(name)
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(untagged)]
-enum WakeStamp {
-    Sync(jiff::Timestamp),
-    Focus { focus: jiff::Timestamp },
-}
-
-fn read_wake_stamp(runtime: &crate::RuntimePaths, pane: Option<&PaneId>) -> Option<WakeStamp> {
+fn read_wake_stamp(
+    runtime: &crate::RuntimePaths,
+    pane: Option<&PaneId>,
+) -> Option<jiff::Timestamp> {
     std::fs::read(wake_stamp_path(runtime, pane))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -918,67 +898,13 @@ fn wake_stamp_holds(
     after: std::time::Duration,
     now: jiff::Timestamp,
 ) -> bool {
-    if let Some(WakeStamp::Sync(at)) = reads.workspace_wake_stamp()
-        && now.duration_since(*at).as_nanos() < after.as_nanos() as i128
-    {
-        return true;
-    }
-    let Some(pane) = pane else {
-        return false;
-    };
-    let (at, grace) = match read_wake_stamp(reads.runtime(), Some(pane)) {
-        Some(WakeStamp::Sync(at)) => (at, after),
-        Some(WakeStamp::Focus { focus }) => (
-            reads
-                .focus_trail()
-                .departed
-                .get(pane)
-                .copied()
-                .unwrap_or(focus)
-                .max(focus),
-            FOCUS_GRACE,
-        ),
-        None => return false,
-    };
-    now.duration_since(at).as_nanos() < grace.as_nanos() as i128
-}
-
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct FocusTrail {
-    focused: Option<PaneId>,
-    departed: std::collections::HashMap<PaneId, jiff::Timestamp>,
-}
-
-fn read_focus_trail(runtime: &crate::RuntimePaths) -> FocusTrail {
-    std::fs::read(runtime.live_path("hibernate").join("focus.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
-fn update_focus_trail(
-    runtime: &crate::RuntimePaths,
-    focused: Option<&PaneId>,
-    now: jiff::Timestamp,
-) -> FocusTrail {
-    let mut trail = read_focus_trail(runtime);
-    if trail.focused.as_ref() == focused {
-        return trail;
-    }
-    trail
-        .departed
-        .retain(|_, at| now.duration_since(*at).as_nanos() < FOCUS_GRACE.as_nanos() as i128);
-    if let Some(previous) = trail.focused.take() {
-        trail.departed.insert(previous, now);
-    }
-    trail.focused = focused.cloned();
-    if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(
-        &runtime.live_path("hibernate").join("focus.json"),
-        &trail,
-    ) {
-        tracing::debug!(%error, "failed to record hibernation focus trail");
-    }
-    trail
+    [
+        reads.workspace_wake_stamp(),
+        pane.and_then(|pane| read_wake_stamp(reads.runtime(), Some(pane))),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|woken_at| now.duration_since(woken_at).as_nanos() < after.as_nanos() as i128)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
