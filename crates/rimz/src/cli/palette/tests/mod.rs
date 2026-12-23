@@ -6476,6 +6476,46 @@ fn tab_and_shift_tab_cycle_all_fields_wrap_and_skip_unavailable() {
 }
 
 #[test]
+fn erasing_a_picker_filter_restores_the_opening_row_and_tab_commits_nothing() {
+    for (erase, modifiers) in [
+        (KeyCode::Backspace, KeyModifiers::NONE),
+        (KeyCode::Char('u'), KeyModifiers::CONTROL),
+    ] {
+        let mut new = picker_test_state(None, FoldedHistory::default());
+        type_text(&mut new, "brain");
+        new.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        let opened = new.field.clone();
+        assert!(opened.is_some());
+        press_text(&mut new, "n");
+        assert_ne!(new.field, opened);
+        new.handle_key(erase, modifiers, 10);
+        assert_eq!(new.field, opened);
+        new.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        assert_eq!(new.query, "+brain");
+
+        let mut commands = PaletteState::new(Mode::Commands, Some(pane(1)), "rimz-7552");
+        commands.with_command_keymap(fixture_rimz_keymap(""));
+        commands.refresh(cards(), true);
+        commands.set_query(">stats --window week".to_owned());
+        commands.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        let picker_state = |state: &PaletteState| {
+            state
+                .command_field()
+                .filter(|field| !field.is_text_editor())
+                .map(|field| (field.text.clone(), field.selected.clone(), field.touched))
+        };
+        let opened = picker_state(&commands);
+        assert!(opened.is_some());
+        press_text(&mut commands, "t");
+        assert_ne!(picker_state(&commands), opened);
+        commands.handle_key(erase, modifiers, 10);
+        assert_eq!(picker_state(&commands), opened);
+        commands.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        assert_eq!(commands.query, ">stats --window week");
+    }
+}
+
+#[test]
 fn picker_preview_does_not_mutate_query_and_esc_or_empty_backspace_restores() {
     let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
     let mut state = picker_test_state(opener, FoldedHistory::default());
