@@ -1104,3 +1104,34 @@ fn a_stuck_lock_holder_does_not_keep_a_user_out() {
     assert!(read_wake_pending(&runtime, &entry.pane_id).is_some());
     assert!(hibernate::read(&paths).is_empty());
 }
+
+#[test]
+fn recording_a_rest_adopts_a_newer_order_and_ends_the_wake_once_it_lands() {
+    let (_dir, paths, runtime, _sock, mut entry) = fixture();
+    let newer = order("newer");
+    hibernate::record(
+        &paths,
+        Entry {
+            restart: Some(newer.clone()),
+            ..entry.clone()
+        },
+    )
+    .unwrap();
+    entry.restart = Some(crate::agents::state::RestartOrder {
+        tried: true,
+        ..order("tried")
+    });
+    wake(&runtime, &entry);
+    let record = std::fs::read(&paths.hibernation).unwrap();
+    std::fs::write(&paths.hibernation, "broken").unwrap();
+    record_rest(&paths, &runtime, &mut entry).unwrap_err();
+    assert!(
+        read_wake_pending(&runtime, &entry.pane_id).is_some(),
+        "with no entry on record the marker still says the agent sleeps"
+    );
+    std::fs::write(&paths.hibernation, record).unwrap();
+    record_rest(&paths, &runtime, &mut entry).unwrap();
+    assert_eq!(entry.restart, Some(newer));
+    assert_eq!(hibernate::read(&paths), [entry.clone()]);
+    assert!(read_wake_pending(&runtime, &entry.pane_id).is_none());
+}

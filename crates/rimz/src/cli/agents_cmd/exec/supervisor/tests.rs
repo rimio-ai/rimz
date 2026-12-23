@@ -1918,6 +1918,16 @@ mod hibernate_hold_tests {
         sig_rx.set_nonblocking(true).unwrap();
         let entry = rimz::store::hibernate::read(&paths).remove(0);
         std::fs::write(&paths.hibernation, "broken").unwrap();
+        rimz::harness::hibernate::record_wake_pending(
+            &runtime,
+            &pane,
+            &kind,
+            &agent_id,
+            Some(std::process::id()),
+            None,
+            true,
+            None,
+        );
 
         let mut unrecorded = Some(entry.clone());
         let mut ticks = 0;
@@ -1941,6 +1951,11 @@ mod hibernate_hold_tests {
                 }
                 if rimz::store::hibernate::read(&paths) == [entry.clone()] {
                     written_back = true;
+                    assert_eq!(
+                        rimz::harness::hibernate::requested_wake(&runtime, &pane),
+                        (false, None),
+                        "the failed wake's marker outlived the entry that ends it"
+                    );
                     rimz::store::hibernate::withdraw(&paths, &kind, &agent_id).unwrap();
                 }
             },
