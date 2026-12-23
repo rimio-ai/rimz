@@ -1,120 +1,65 @@
 # MiniMax Code adapter
 
-MiniMax Code (`minimax`, alias `mcode`) integrates through native plugin hooks alone. Root-session lifecycle, turns, tool calls, tool approvals, and compaction reach RimZ. Transcripts, context gauges, spend, account probes, and child-agent cards do not. It is the one built-in whose hook runner scrubs the launch environment, so its hooks restore that environment before they resolve any RimZ path ([Hook command and owner environment](#hook-command-and-owner-environment)). The user-facing marks and launch tables live in [agent support](../../reference/agent-support.md), and upstream evidence with its release boundaries lives in [minimax-reference.md](../../externals/agent-adapter/minimax-reference.md).
+> Read [model.md](./model.md) for the provider-neutral agent model and [adapter.md](./adapter.md) for the integration layer every adapter implements. User-facing marks and launch tables are in [agent support](../../reference/agent-support.md), and upstream evidence with its release boundaries is in [minimax-reference.md](../../externals/agent-adapter/minimax-reference.md).
 
-## Code map
-
-| Anchor | Owns |
-| --- | --- |
-| `crates/rimz/src/agents/adapters/minimax/mod.rs::MINIMAX_SPEC` | Identity, process names, capabilities, tool classes, and launch argv. |
-| `crates/rimz/src/agents/adapters/minimax/mod.rs::MiniMaxAdapter` | Data-directory resolution, interactive-command recognition, the system-text channel, and hook decoding. |
-| `crates/rimz/src/agents/adapters/minimax/mod.rs::HOOKS` | The nine installed events, their timeouts, and the conformance corpus. |
-| `crates/rimz/src/agents/adapters/minimax/install.rs::MiniMaxIntegration` | Package install, preview, detection, upgrade, and removal. |
-| `crates/rimz/src/cli/hooks.rs::HooksArgs::restore_owner_env` | The re-exec under the restored environment, reached from `crates/rimz/src/cli/mod.rs::restore_hook_environment` before CLI startup. |
+MiniMax Code (`minimax`, alias `mcode`) integrates through native plugin hooks alone. Root-session lifecycle, turns, tool calls, tool approvals, and compaction reach RimZ; transcripts, context gauges, spend, account probes, and child-agent cards do not. Because `mcode` scrubs its hook environment, MiniMax is the only built-in whose hooks restore the owner's launch environment before resolving RimZ paths ([Hook command and owner environment](#hook-command-and-owner-environment)).
 
 ## Data directory
 
-The data directory is the account home, and three environment variables bear on it, each for a different consumer:
+`crates/rimz/src/agents/adapters/minimax/mod.rs::MiniMaxAdapter::config_home_env_keys` exports only `MINIMAX_DATA_DIR` so named RimZ account homes move credentials, sessions, configuration, and plugins together through upstream's public variable. `hook_env_keys` also captures upstream's legacy `MAVIS_DATA_DIR` into hook frames so the drainer resolves legacy homes the same way `config_home` does.
 
-| Variable | Declared in | Role |
-| --- | --- | --- |
-| `MINIMAX_DATA_DIR` | `MiniMaxAdapter::config_home`, `config_home_env_keys` | First choice when trimmed and nonempty. The only key a named RimZ account home sets, so credentials, sessions, configuration, and plugins move together. |
-| `MAVIS_DATA_DIR` | `config_home`, `hook_env_keys` | Upstream's legacy variable and the second choice. Listed in `hook_env_keys` so a captured hook frame carries it to the drainer. |
-| `HOME` | `config_home` | Fallback `$HOME/.minimax`. Install fails with `$HOME is not set` when neither variable nor `HOME` resolves. |
-
-Upstream's `~/.minimax-<profile>` directories are outside the verified launch surface, and RimZ never selects one. MiniMax declares no skill root (`skills_home` returns `None`) and no host skill switch (`HostSkills::Unsupported`), so a profile `skills` list refuses under scoped isolation and warns and runs unrestricted on the host.
+Upstream's `~/.minimax-<profile>` directories stay outside the verified launch surface (`config_home` never selects one). `skills_home` returns `None` and `MINIMAX_SPEC` declares `HostSkills::Unsupported` because MiniMax has no RimZ-managed skill root or host skill switch, so a profile `skills` list refuses under scoped isolation and runs unrestricted with a warning on the host.
 
 ## Native package
 
-`rimz hooks install minimax` owns the directory `<dataDir>/plugins/rimz` whole. It writes three regular files, in this order, so mcode never sees a manifest whose dependencies are missing:
+`crates/rimz/src/agents/adapters/minimax/install.rs::MiniMaxIntegration` owns `<dataDir>/plugins/rimz` as a native package following the pinned source's strict manifest schema, so `mcode` discovers `rimz@local` enabled by default without an enable command. `files` writes the embedded one-pixel raster `icon.png` (required by the native manifest) and `hooks/rimz.json` before `.minimax-plugin/plugin.json` so `mcode` never observes a manifest whose dependencies are missing.
 
-| File | Content |
-| --- | --- |
-| `icon.png` | An embedded one-pixel PNG. The native manifest requires a real raster icon. |
-| `hooks/rimz.json` | One command handler for each of the nine events in [Hook events](#hook-events). |
-| `.minimax-plugin/plugin.json` | The manifest: `schemaVersion` 1, name `rimz`, version `1.0.0`, author `RimZ`, category `Other`, the icon and hook paths, a description, and empty `exampleQueries`, `apps`, `mcpServers`, and `skills` arrays. |
+Ownership in `crates/rimz/src/agents/adapters/minimax/install.rs::check_package` is structural, with no marker field, so manifest schema validation stays intact. A present manifest must name `rimz` by author `RimZ`, and a manifestless directory is accepted only when it contains no foreign entries, allowing an interrupted install to resume without overwriting a user plugin.
 
-The manifest keeps to the pinned source's strict field set. mcode discovers the package as `rimz@local`, enabled by default, so install has no enable step.
+Detection cannot see `mcode`'s disabled-plugin state because that state lives in a private SQLite table that RimZ neither reads nor writes (`MiniMaxIntegration` keeps the default empty `crates/rimz/src/agents/managed_source.rs::ManagedIntegration::hooks_disabled`). A byte-correct package therefore still reports installed while disabled in `mcode`, and a reinstall does not re-enable it; recovery requires `mcode plugin enable rimz@local` under the same data-directory environment.
 
-Ownership is structural (`crates/rimz/src/agents/adapters/minimax/install.rs::check_package`), with no marker field. Every operation first refuses a package directory, `hooks/`, or `.minimax-plugin/` that is a symlink or a file. With a manifest present, the package is RimZ's only when the manifest names `rimz` with author `RimZ`. Without one, the directory is RimZ's only when it holds nothing beyond the three file paths and their two directories, which lets an interrupted install resume. A foreign package refuses install, preview, and uninstall with an instruction to move it aside.
-
-| Operation | Behaviour |
-| --- | --- |
-| Install | Writes each file whose bytes differ, so a repeat install writes nothing. |
-| Preview | Shows the two JSON files. The icon has no text diff. |
-| Detection (`installed`) | True only when all three paths are regular files with the embedded bytes. `outdated_files` lists differing or missing package files while the managed directory exists. |
-| Uninstall | Removes `plugins/rimz` recursively. Sibling plugins and user configuration stay. |
-
-Detection cannot see mcode's own enabled state. That state lives in a private SQLite table, which RimZ neither reads nor writes, and MiniMax implements no `hooks_disabled`. A byte-correct package therefore reports installed while mcode has the plugin disabled, and a reinstall does not change it. The fix is `mcode plugin enable rimz@local`, run with the same data-directory environment.
+Two discrepancies in `MiniMaxIntegration` are known: `managed_artifacts_present` checks `path.exists()` without calling `check_package` (so a foreign package at that path is selected by `rimz hooks uninstall` and aborts uninstall), and `install` writes through symlinked package files whereas `installed` and `outdated_files` require regular files.
 
 ## Hook command and owner environment
 
-Every handler runs `RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source minimax` with a 10-second timeout, and SessionEnd's is 2 seconds. Both sit below upstream's 15-second event and 3-second teardown budgets. Every reply is byte-empty stdout with exit 0. RimZ sends no permission decision, block, or added context.
+Each handler timeout in `crates/rimz/src/agents/adapters/minimax/mod.rs::HOOKS` and `crates/rimz/src/agents/adapters/minimax/install.rs::files` leaves margin under upstream's normal and `SessionEnd` budgets, and every reply is byte-empty stdout with exit 0 so RimZ stays observation-only.
 
-mcode runs hooks with an allowlisted environment that drops `RIMZ_*`, `XDG_RUNTIME_DIR`, and the mux pane variables. Restoring only the frame identity would not be enough: the feed would still resolve its RimZ home and runtime sockets outside the room. So MiniMax's `hook_inherits_env` returns `false`, and on Unix the feed restores the owner's whole environment before it reads stdin or any RimZ path:
+`mcode` runs hooks with an allowlisted environment that drops `RIMZ_*`, `XDG_RUNTIME_DIR`, and mux pane variables. Restoring frame identity alone would still resolve RimZ home and runtime sockets outside the room, so `crates/rimz/src/agents/adapters/minimax/mod.rs::MiniMaxAdapter::hook_inherits_env` returns `false`, triggering `crates/rimz/src/cli/mod.rs::restore_hook_environment` from `crates/rimz/src/main.rs::main` before observability initialization reads the RimZ home.
 
-1. `crates/rimz/src/main.rs` calls `restore_hook_environment` before it installs reporting, which itself reads the RimZ home.
-2. `hook_owner_env` looks the source up among the built-ins only, since loading process plugins would resolve the RimZ home too early.
-3. It takes the owner from `RIMZ_AGENT_PID`, which the handler stamps from the hook shell's parent. Upstream source places that parent in the TUI process itself.
-4. It checks that the owner's `comm` is one of the declared process names (`AgentSpec::runs_as`), reads the owner's environment, then checks `comm` again, so an owner that changed during the read is refused.
-5. `HooksArgs::restore_owner_env` re-executes `rimz` with the same arguments under that environment, plus the original `RIMZ_AGENT_PID` and the marker `RIMZ_HOOK_ENV_RESTORED=1`. The marker stops a second restore.
+`crates/rimz/src/agents/definition.rs::hook_owner_env` looks up built-ins only so process-plugin loading does not resolve the RimZ home too early. It checks the stamped `RIMZ_AGENT_PID` process `comm` against `AgentSpec::runs_as` both before and after reading `/proc/<pid>/environ` to reject PID reuse during the read, then adds `RIMZ_HOOK_ENV_RESTORED=1` so `crates/rimz/src/cli/hooks.rs::HooksArgs::restore_owner_env` re-execs only once. On failure, `restore_hook_environment` warns on stderr and continues with the scrubbed environment, which can land the event outside the intended room; off Unix, no restore occurs.
 
-A missing or invalid pid, a `comm` mismatch, an unreadable environment, or a failed exec prints `rimz: cannot restore hook owner environment: ...` on stderr, and the feed continues with the scrubbed environment. The event can then land outside the intended room. Off Unix, no restore happens.
+`crates/rimz/src/agents/adapters/minimax/mod.rs::MINIMAX_SPEC` declares `minimax-code` and `node` in `process_names`, omitting `node-MainThread` (observed during 0.6.12 Linux startup before `mcode` sets `process.title`) because `crates/rimz/src/proc/command.rs::is_launcher` abstains on `node` but not on `node-MainThread`, so declaring it would misclassify unrelated Node processes ([adapter playbook](../../contributing/agent-adapters.md#step-5--implement-the-hook-wire-and-install)). A hook firing while the TUI still carries `node-MainThread` therefore fails owner verification; whether `SessionStart` can fire that early is unverified. Pane classification (`crates/rimz/src/agents/registry.rs::command_agent_kind_with_comm`) inspects the command line and is unaffected.
 
-The declared process names are `minimax-code` and the shared runtime name `node`. On Linux, 0.6.12 showed `node-MainThread` during startup and `minimax-code` afterwards. `node-MainThread` is not declared, so a hook that fires while the TUI still carries that name fails owner verification. Whether SessionStart can fire that early is unverified. Pane classification is unaffected: `registry::command_agent_kind_with_comm` decides from the command line, so `node /usr/local/bin/mcode` is MiniMax under either name and `node server.js` is not.
-
-`MiniMaxAdapter::is_interactive_process` treats `mcode` as interactive unless the first positional word, or the word after `--`, is a subcommand: `init`, `exec`, `acp`, `login`, `logout`, `update`, `telemetry`, `provider`, `plugin`, or `help`, or the retired `git`, `changes`, or `projects`. It skips the values of `--model`, `-m`, `--session`, `--resume`, and the four system-prompt flags.
+`crates/rimz/src/agents/adapters/minimax/mod.rs::MiniMaxAdapter::is_interactive_process` short-circuits `from_exec_wrapper` to `true` because `rimz agents exec minimax` launches only the interactive CLI and its own wrapper flags are not `mcode`'s. Otherwise it treats `mcode` as interactive unless the first positional token (or token after `--`) is a non-interactive subcommand. Known limits: shell-wrapped subcommands (such as `sh -c 'mcode exec ...'`) read interactive, and unclosed quotes fail `shlex::split` ahead of the exec-wrapper check and return `false`.
 
 ## Hook events
 
-`MiniMaxAdapter::decode_hook` drops every payload that carries `agent_id`, before it reads any session identity. A native child sends its own `mvs_` session id and no parent session id, so accepting its events would register the child as a second root in the parent's pane. Child tool events and child approvals drop with them, and SubagentStart and SubagentStop are not installed. The parent's `task` tool calls are the only sign of child work.
+`crates/rimz/src/agents/adapters/minimax/mod.rs::MiniMaxAdapter::decode_hook` drops every payload carrying `agent_id` before reading `session_id` because native children send their own `mvs_` session id with no parent id; accepting them would register each child as a second root in the parent's pane. `SubagentStart` and `SubagentStop` are not installed, leaving the parent's `task` tool calls as the only signal of child work.
 
-| Native event | Lifecycle signal | Notes |
-| --- | --- | --- |
-| `SessionStart` | `Registered`, or `CompactionEnded { auto: None, echo: true }` for source `compact` | Startup, resume, clear, and fork all register. `Registered` sets the card idle; source `compact` is a compaction echo. |
-| `UserPromptSubmit` | `TurnStarted` | Sets the sanitized prompt and the card's task. |
-| `PreToolUse` | `ToolUsed` | Activity only on the lifecycle signal (no tool name, mutate, or edit count); also attaches the running tool name and target for the card from `tool_name`, `tool_input`, and `cwd`. |
-| `PostToolUse` | `ToolUsed` | Counts `tool_name`. `bash`, `write`, `edit`, and `task` mutate, and `write` and `edit` edit files. |
-| `PermissionRequest` | `AwaitingInput(Permission)` | Installed synchronous; attaches `permission_tool` from `tool_name`, `tool_input`, and `cwd`. The user answers in the pane, since `rimz answer` is unsupported. |
-| `Stop` | `TurnEnded` | Never errored. `last_assistant_message`, when present, is the supervised run's final message. |
-| `PreCompact` | `Compacting` | No gauge or summary follows. |
-| `PostCompact` | `CompactionEnded` | `trigger` sets the automatic flag. |
-| `SessionEnd` | `Ended` | Resume and clear end the old session before the new SessionStart. |
+`SessionStart` can repeat inside one session because upstream reports plugin activation with source `startup`. A mid-turn activation re-registers the card and `crates/rimz/src/agents/lifecycle.rs::map_status` resets it to idle, dropping an active compaction or permission wait until the next signal; whether hot reload on package rewrite triggers this is unverified.
 
-SessionStart can repeat inside one session, and that repeat is not harmless. Upstream reports a plugin activation as source `startup`, so an activation mid-turn re-registers the card, and `crates/rimz/src/agents/lifecycle.rs::map_status` resets it to idle, dropping a compaction or permission wait until the next signal. Whether a package rewrite's hot reload reactivates the plugin is unverified.
+Automatic compaction emits both `PostCompact` and `SessionStart(source=compact)`, so `decode_hook` marks the `SessionStart` compaction end with `echo: true` so only `PostCompact` counts and retires ([the compaction bracket](./model.md#the-compaction-bracket)).
 
-A permission wait clears at the next tool or settle signal. Native questions and plan approvals have no verified hook, so they never mark the card waiting. Automatic compaction sends `PostCompact` and `SessionStart` with source `compact`; `SessionStart` carries `echo: true`, so only `PostCompact` counts and retires ([the compaction bracket](./model.md#the-compaction-bracket)).
+`PermissionRequest` installs synchronous and clears on the next tool or settle signal, with no `rimz answer` path. MiniMax supplies no permission key, so `MiniMaxAdapter` leaves `tool_call_resolved` false and `Stop` does not record progress; the next real tool opens new work without a synthetic closing `ToolUsed` reopening a settled turn. Native questions and plan approvals have no verified hook and never mark the card waiting (`decode_hook`).
 
-Beyond the table, every mapped event carries the payload's `model` onto the card, and mux-session death comes from the shared exec wrapper. `registers_lazily` is true, so a MiniMax session can be present without a stamped pane, and the sidebar binds it to its pane by cwd.
+`Stop` does not close every turn: failed and cancelled turns emit no `Stop`, leaving a live card working until the next prompt or `SessionEnd` and a supervised run waiting out its deadline. A hook continuation after `Stop` reuses the same `turn_id`, so its trailing tools keep the closed verdict until another lifecycle boundary or later `Stop`. RimZ reads no private turn tables and maps no background parking or idle notification.
 
-Stop does not close every turn. A failed or cancelled turn sends no Stop, so the card stays working until the next prompt or SessionEnd, and a supervised run waits out its deadline. A hook continuation can also resume work after Stop under the same turn id. Its tools are treated as trailing output from the closed turn, so the row keeps its verdict until another lifecycle boundary; a later Stop for that turn still applies. RimZ reads no private turn tables and maps no background parking or idle notification.
+`MINIMAX_SPEC` sets `registers_lazily` so an unstamped MiniMax session binds to its pane by `cwd` in the sidebar, and mux-session death comes from the shared exec wrapper.
 
 ## Launch and resume
 
-| Action | Argv |
-| --- | --- |
-| Launch with a prompt | `mcode -- <prompt>` |
-| Resume a recorded root session | `mcode --session <mvs_id>` |
-| Bare provider resume (picker) | `mcode --session` |
-| Model | `--model <provider/model[#variant]>` (`-m` is recognised in raw args) |
-| Manual compaction | `/compact`, with an optional trailing instruction |
+In `crates/rimz/src/agents/adapters/minimax/mod.rs::MINIMAX_SPEC`, prompts follow `--` so a leading dash is not parsed as an option, but `--` does not suppress Commander's subcommand dispatch (`mcode -- exec` still runs headless); a single-word prompt equal to a subcommand has no verified positional form. Forking, importing unrecorded sessions, effort, fast mode, and auto-compaction windows are unsupported, and message keys rely on the unverified default fallback ([message keys](../../reference/agent-support.md#message-keys)).
 
-Forking and importing an unrecorded session are unsupported. No effort, fast-mode, or auto-compaction-window switch is declared, and its message keys use the unverified default fallback: delivery presses those keys, and they have not been checked against MiniMax Code ([message keys](../../reference/agent-support.md#message-keys)).
+`MiniMaxAdapter::append_system_text_channel` and `MINIMAX_SPEC`'s `system_prompt_file` share the `--append-system-prompt` and `--append-system-prompt-file` inline slot, so RimZ's composed prompt appends to MiniMax's native prompt instead of replacing it (bounded by `crates/rimz/src/harness/prompt_compose.rs::TEXT_PROMPT_LIMIT`). Because `mcode` rejects both append flags together, `crates/rimz/src/harness/launch.rs::merge_appended_system_text` folds launch reminders into that single inline slot. `MiniMaxAdapter::system_prompt_arg_matchers` identifies the file-flag form for that fold and lets launch-plan prompt hashing include raw `--system-prompt` and `--system-prompt-file` passthrough arguments.
 
-The `--` separator lets a prompt start with a dash: logged-out 0.6.12 reached the TUI with `mcode -- -probe`, while `mcode -probe` failed. It does not stop Commander's subcommand dispatch, so `mcode -- exec` still runs headless. A prompt equal to one of the subcommand words above has no verified positional form. Authenticated submission, other prompt forms, and native resume eligibility are unverified.
-
-Launch reminders go through `--append-system-prompt` (`SystemTextChannel::TextFlag`). A launch's system prompt (`--system-prompt-file`, profile body, or composed prompt) rides the same flag as text (`StaticPresetMatcher::TextFlag`), held to 120 KiB (`crates/rimz/src/harness/prompt_compose.rs::TEXT_PROMPT_LIMIT`) before the reminder joins: on MiniMax it adds to the native system prompt, where most adapters replace it. mcode gives the inline flag and `--append-system-prompt-file` one slot, so `crates/rimz/src/harness/launch.rs::merge_appended_system_text` appends the reminder, after a blank line, to the last occurrence in that slot: the composed prompt, or a raw arg. A last occurrence in the file form is read from disk, and the merge then replaces every occurrence with one inline argument. A last occurrence that is inline takes the reminder in place, and an earlier raw occurrence stays in argv. A composed prompt replaces a raw `--append-system-prompt` or `--append-system-prompt-file`. The replacing `--system-prompt` and `--system-prompt-file` flags are recognised in raw args and pass through.
-
-Every permission mode's argument vector is empty. The TUI has no `--permission` or `--config` switch, and RimZ does not edit the global `config.yaml` to impose a per-launch mode. The user picks the mode with `permissionMode` in `<dataDir>/config.yaml` (default `auto`), `/permission`, or Alt+M. Plan Mode is separate and has no verified launch flag. Because MiniMax Code has no launch Yolo flag or delayed press, `auto-approve` remaps to `auto` and stays manual, so permission prompts can stall an unattended seat.
+`MINIMAX_SPEC` leaves every permission mode's argv empty because the `mcode` TUI has no `--permission` or `--config` flag and RimZ does not edit global `<dataDir>/config.yaml` per launch. Users pick modes in `config.yaml`, `/permission`, or Alt+M, and Plan Mode has no verified launch flag. Because MiniMax has neither a launch `yolo` flag nor delayed press support, `auto-approve` resolves to `auto` (`crates/rimz/src/agents/definition.rs::LaunchPermissionArgs::resolve_mode`) and stays manual, so permission prompts can stall an unattended seat.
 
 ## Context, history, cost, and account
 
-Only the hook's live model reaches the card. The hook's `transcript_path` points to a temporary projection that can be deleted or null, and the durable messages sit in private SQLite under an unverified nested schema. RimZ therefore has no transcript discovery, history parser, context refresh, token gauge, spend parser, account probe, or quota window for MiniMax (see the `minimax` row in [adapter.md](./adapter.md#context-reading-decision-table)).
+`crates/rimz/src/agents/adapters/minimax/mod.rs::MiniMaxAdapter` leaves transcript, context, spending, and account capabilities empty (see the `minimax` row in [adapter.md](./adapter.md#context-reading-decision-table)). Hook `transcript_path` points to a temporary projection that can be deleted or null, and durable messages live in private SQLite under an unverified nested schema.
 
-`default_model` is `None`. Upstream's default, `minimax/MiniMax-M3.1-Flash-Preview`, has no RimZ price, and a declared default must pass pricing coverage. Native cost fields are nullable and aggregates zero-filled, which establishes neither dollar semantics nor account isolation, so no dollar figure is inferred.
+`MINIMAX_SPEC` leaves `default_model` as `None` because upstream's default model has no PriceBook entry and every declared default must pass pricing coverage. Native cost fields are nullable and aggregates zero-filled, establishing neither dollar semantics nor account isolation, so no dollar figure is inferred.
 
-## Tests and verification boundary
+## Verification boundary
 
-The unit tests in `crates/rimz/src/agents/adapters/minimax/tests.rs` cover the child drop, byte-empty replies, malformed payloads, lifecycle through the real fold, permission open, settle, and close, package ownership, resume, idempotence, and drift, data-directory precedence, and launch argv and process identity. The integration tests in `crates/rimz/tests/integration/hooks/minimax.rs` cover two things. `scrubbed_hook_restores_the_room_pane_and_supervised_run` runs the test binary as a fake `minimax-code` parent that fires the real hook under a scrubbed environment, and proves the event lands in the room, binds the pane, and settles a supervised run. `installed_detection_ignores_the_mux_config_home_pin` proves detection agrees with install under each data-directory variable.
-
-The isolated 0.6.12 live check proved package discovery and the enabled `rimz@local` status. It proved no hook execution, since logged-out mcode fires no hooks. Authenticated turns, the real hook parent, hot reload, child sessions, compaction, and account semantics stay source-backed or unverified, as the [upstream reference](../../externals/agent-adapter/minimax-reference.md#remaining-verification) records.
+The isolated 0.6.12 probe verified local package discovery and default-enabled `rimz@local` status, but logged-out `mcode` fires no hooks. Authenticated turns, the live hook parent, hot reload, child sessions, compaction, and account semantics stay source-backed or unverified ([minimax-reference.md](../../externals/agent-adapter/minimax-reference.md#remaining-verification)).

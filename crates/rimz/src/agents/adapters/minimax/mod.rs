@@ -1,9 +1,3 @@
-//! MiniMax Code native plugin hooks.
-//!
-//! Hooks supply root-session, turn, tool, permission, and compaction signals. Child payloads have
-//! no parent identity, and the temporary hook transcript is not a history source. Failed and
-//! cancelled turns emit no Stop.
-
 mod install;
 
 #[cfg(test)]
@@ -117,8 +111,6 @@ static MINIMAX_SPEC: AgentSpec = AgentSpec {
         presets: PresetMatchers {
             code_mode: CodeModeSwitch::Unsupported,
             model: Some(StaticPresetMatcher::Flag(&["--model", "-m"])),
-            // mcode gives both forms one slot, and the launch reminder joins the
-            // composed prompt there, so the prompt rides inline.
             system_prompt_file: Some(StaticPresetMatcher::TextFlag(&[
                 "--append-system-prompt",
                 "--append-system-prompt-file",
@@ -253,8 +245,6 @@ impl LaunchCapability for MiniMaxAdapter {
             return false;
         };
         let program = crate::proc::command::effective_program_info(command);
-        // RimZ's `rimz agents exec minimax` wrapper launches the interactive CLI
-        // only, and its own flags are not mcode's.
         if program.from_exec_wrapper {
             return true;
         }
