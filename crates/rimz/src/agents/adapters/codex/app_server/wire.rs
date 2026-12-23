@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::agents::adapters::codex::account::{
     UsageCredits, UsageWindow, normalize_credits, normalize_usage, parse_balance,
 };
-use crate::agents::context::{AgentAccount, AgentContext, AgentRateLimits, WindowSource};
+use crate::agents::context::WindowSource;
 use crate::agents::{AccountUsageSnapshot, RedeemEffect, ResetCredits, non_empty_trimmed};
 
 use super::transport::AppServerErr;
@@ -236,33 +236,6 @@ pub(super) fn thread_summary_from_raw(thread: RawThreadSummary) -> Option<Thread
     (preview.is_some() || name.is_some()).then_some(ThreadSummary { preview, name })
 }
 
-/// Project the gathered read-only parts onto the transport-agnostic record.
-/// Pure and deterministic so it is unit-testable from canned JSON; `observed_at`
-/// is stamped by the caller. Codex has no read-only source for the actual
-/// reasoning effort, tokens, cost, PR, thinking toggle, output style, or vim mode
-/// — those stay `None`.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn into_context(
-    source: &str,
-    rate_limits: Option<AgentRateLimits>,
-    account: Option<AgentAccount>,
-    model: Option<MatchedModel>,
-    thread: Option<ThreadSummary>,
-    agent_version: Option<String>,
-    observed_at: Timestamp,
-) -> AgentContext {
-    AgentContext {
-        session_name: thread.as_ref().and_then(|thread| thread.name.clone()),
-        session_preview: thread.as_ref().and_then(|thread| thread.preview.clone()),
-        model_id: model.as_ref().map(|model| model.id.clone()),
-        model_display_name: model.as_ref().map(|model| model.display_name.clone()),
-        agent_version,
-        rate_limits: rate_limits.map(|limits| limits.stamped_at(observed_at)),
-        account,
-        ..AgentContext::new(source, observed_at)
-    }
-}
-
 /// Map Codex's positional rate-limit windows onto the provider-agnostic shape.
 /// Each window carries its own `windowDurationMins`, so they need no bucketing —
 /// the dashboard labels and ages each by its length. Codex reports a 5-hour
@@ -282,6 +255,7 @@ pub(super) fn collect_usage(parsed: RateLimitsResponse) -> AccountUsageSnapshot 
                 .as_ref()
                 .and_then(|credits| normalize_credits(credits_input(credits)))
         });
+    let reset_credits = collect_reset_credits(&parsed);
     let mut usage = normalize_usage(
         parsed.rate_limits.plan_type,
         [parsed.rate_limits.primary, parsed.rate_limits.secondary]
@@ -301,6 +275,7 @@ pub(super) fn collect_usage(parsed: RateLimitsResponse) -> AccountUsageSnapshot 
         None,
     );
     usage.extra_credits = extra_credits;
+    usage.reset_credits = reset_credits;
     usage
 }
 
@@ -313,7 +288,7 @@ fn credits_input(credits: &CreditsWire) -> UsageCredits {
     }
 }
 
-pub(super) fn collect_reset_credits(parsed: &RateLimitsResponse) -> Option<ResetCredits> {
+fn collect_reset_credits(parsed: &RateLimitsResponse) -> Option<ResetCredits> {
     let reset = parsed.rate_limit_reset_credits.as_ref()?;
     let count = reset
         .available_count
