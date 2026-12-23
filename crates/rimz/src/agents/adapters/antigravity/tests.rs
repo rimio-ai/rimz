@@ -12327,11 +12327,9 @@ fn room_roots_and_notes_write_rules_resolve_symlinks_and_keep_missing_paths() {
     );
 }
 
-/// `apply_read_dirs` canonicalizes symlinked directories, deduplicates while keeping existing
-/// allow and deny rules intact, and merges into either inline `--settings` or a private artifact.
 #[cfg(unix)]
 #[test]
-fn apply_read_dirs_unions_canonical_rules_into_inline_and_file_settings() {
+fn apply_dirs_unions_canonical_rules_into_inline_and_file_settings() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let real_git = root.join("repo/.git");
@@ -12358,7 +12356,16 @@ fn apply_read_dirs_unions_canonical_rules_into_inline_and_file_settings() {
         &mut args,
         None,
         false,
-        |object| permissions::apply_read_dirs(object, [link_git.as_path(), other_git.as_path()]),
+        |object| {
+            permissions::apply_dirs(
+                object,
+                "read_file",
+                [
+                    super::folder_trust::canonical(&link_git),
+                    super::folder_trust::canonical(&other_git),
+                ],
+            )
+        },
     )
     .unwrap();
     assert!(artifact.is_none());
@@ -12395,7 +12402,13 @@ fn apply_read_dirs_unions_canonical_rules_into_inline_and_file_settings() {
         &mut args,
         None,
         false,
-        |object| permissions::apply_read_dirs(object, [link_git.as_path()]),
+        |object| {
+            permissions::apply_dirs(
+                object,
+                "read_file",
+                [super::folder_trust::canonical(&link_git)],
+            )
+        },
     )
     .unwrap();
     let (_, value, source) = artifact.expect("file source stays a private artifact");

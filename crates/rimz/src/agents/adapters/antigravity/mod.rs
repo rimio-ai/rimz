@@ -794,44 +794,11 @@ impl crate::agents::capabilities::LaunchCapability for AntigravityAdapter {
     fn configure_launch_settings(
         &self,
         request: &crate::agents::capabilities::LaunchSettingsRequest<'_>,
-        (cwd, artifact_dir): (&Path, &Path),
+        paths: (&Path, &Path),
         extra_args: &mut Vec<String>,
         artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
     ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
-        let ask = permissions::take_ask_pin(&ASK_SETTINGS, extra_args);
-        *artifact = crate::agents::launch_settings::merge_settings(
-            cwd,
-            artifact_dir,
-            extra_args,
-            artifact.as_ref(),
-            false,
-            |object| {
-                permissions::apply_modes(object, ask);
-                permissions::apply_tool_rules(object, request.allowed_tools)?;
-                if request.routine_rimz_dirs.is_some() {
-                    permissions::apply_routine_rimz(object)?;
-                }
-                folder_trust::apply_bridge(request.login_env, cwd, object)?;
-                permissions::apply_write_dirs(object, request.notes_dirs.iter().copied())?;
-                if let Some(roots) = request.permission_roots {
-                    permissions::apply_write_dirs(object, roots.iter().map(PathBuf::as_path))?;
-                    if let Some(common_dir) = crate::worktree::common_git_dir(cwd) {
-                        permissions::apply_read_dirs(object, [common_dir.as_path()])?;
-                    }
-                    let skill_dirs = permissions::skill_read_dirs(
-                        request.login_env,
-                        request.skill_home,
-                        request.skill_chain,
-                    );
-                    permissions::apply_read_dirs_as_written(
-                        object,
-                        skill_dirs.iter().map(PathBuf::as_path),
-                    )?;
-                }
-                Ok(())
-            },
-        )?;
-        Ok(())
+        permissions::configure_launch_settings(request, paths, extra_args, artifact)
     }
 
     /// `--sandbox` confines agy's terminal commands to the workspace and added dirs, with no
