@@ -73,10 +73,15 @@ pub(super) fn current_publication(
     if !provider.is_current_version() {
         return None;
     }
-    let workspace = RequestContext::new(runtime, request)
-        .published_workspace()
-        .or_else(|| sole_published_workspace_cache(runtime))
-        .unwrap_or_default();
+    let context = RequestContext::new(runtime, request);
+    let workspace = if context.scope_hash.is_some() {
+        context
+            .published_workspace()
+            .or_else(|| sole_published_workspace_cache(runtime))
+            .unwrap_or_default()
+    } else {
+        Default::default()
+    };
     Some(SpendingCaches {
         provider,
         workspace,

@@ -438,6 +438,28 @@ fn current_publication_serves_sole_mismatched_sidecar() {
 }
 
 #[test]
+fn current_publication_leaves_unscoped_requests_without_workspace_tally() {
+    let (_dir, runtime) = published_workspace_fixture();
+    publish_workspace(&runtime, &"a".repeat(64), 12.5);
+
+    let global = SpendingServiceRequest::global(HeadlineSpec::default());
+    let served_global = super::current_publication(&runtime, &global).unwrap();
+    assert_eq!(
+        served_global.workspace,
+        Default::default(),
+        "a global request must not inherit an unrelated workspace sidecar"
+    );
+
+    let empty_scope = service_request(&runtime, None, &HeadlineSpec::default());
+    let served_empty = super::current_publication(&runtime, &empty_scope).unwrap();
+    assert_eq!(
+        served_empty.workspace,
+        Default::default(),
+        "an empty-scope workspace request must not inherit an unrelated workspace sidecar"
+    );
+}
+
+#[test]
 fn current_publication_defaults_for_two_mismatched_sidecars() {
     let (dir, runtime) = published_workspace_fixture();
     publish_workspace(&runtime, &"a".repeat(64), 12.5);
