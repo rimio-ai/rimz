@@ -197,7 +197,7 @@ Two captured turns show the order inside a turn (captured on 2.12.1):
 - Plain reply: `user`, `turn_start`, `assistant` (`Say`), `session_metadata` (`contextUsage`), `usage_summary`, `session_event` (`session_pause`, `success`), `turn_end` (`end_turn`), `session_start`.
 - Approved write: `user`, `turn_start`, `pending_interaction` (`tool_approval`), `session_metadata`, `interaction_resolved` (`selected`, `accept`), `tool_call` (`fs_write`, `approved`), `tool_result` (`success: true`), `assistant` (`Say`), `session_metadata`, `session_event` (`session_pause`), `turn_end`, `session_start`.
 
-A 2.21.4 fixture also records `fetch_cloud_config` before `turn_start`. Treat pre-turn tool records as valid.
+A 2.21.4 fixture (`stock_shell_2_21_4`) also records `fetch_cloud_config` before `turn_start` and writes `tool_call` with `status: "completed"` rather than `"approved"`. Treat pre-turn tool records as valid.
 
 A captured 2.21.4 turn that failed with `ModelThrottleError` wrote `user`, `turn_start`, `session_metadata`, `usage_summary` (`failed`), `session_event` (`session_pause`, `failed`), and `turn_end` (`error`), with no `assistant` record. `session_start` still followed the first turn. On 2.21.4, `/compact` wrote a `tombstone` and an `assistant` record under the same session id. No denial, cancellation, or `user_input` question turn was captured.
 
@@ -250,7 +250,7 @@ Since 2.25.0, `SessionEnd` means runtime teardown. It no longer aliases `Stop`. 
 
 Since 2.28.0, tool matchers accept categories `read`, `write`, `shell`, `web`, and `spec`. Source selectors include `@builtin`, `@mcp`, `@powers`, `@<server>`, and `@<server>/<tool>` ([Hook types](https://kiro.dev/docs/hooks/types/)). Plain selectors also fall back to a regex against the internal tool ID. File matchers remain regexes. `UserPromptSubmit` does not evaluate its matcher (engine bundle, matcher dispatch).
 
-`Stop` runs when the turn graph reaches its stop step. Errors and cancellation can bypass it. Captured 2.12.1 turns invoke it per execution, before `turn_end`. A captured 2.21.4 throttled turn fired no `Stop`, and `/compact` fired no hook. These live observations were not repeated on 2.30.0.
+`Stop` runs when the turn graph reaches its stop step. Errors and cancellation can bypass it. Captured 2.12.1 turns invoke it per execution, before `turn_end`. Captured 2.21.4 turns (`stock_shell_2_21_4`) record `ContextualHookInvoked` rows in `messages.jsonl` after `assistant` (`Say`) and before `turn_end`. A captured 2.21.4 throttled turn fired no `Stop`, and `/compact` fired no hook. These live observations were not repeated on 2.30.0.
 
 The engine's server entry points still set `workspaceTrusted` to true, despite the hook module's untrusted-workspace suppression path. The engine command action substitutes `${WORKSPACE_ROOT}` with the session cwd. It does not substitute `{{filePath}}`, which older docs described (engine bundle, command action).
 
