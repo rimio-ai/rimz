@@ -195,7 +195,7 @@ pub(super) fn install_into(path: &Path) -> Result<HookInstallReport> {
     })
 }
 
-pub(super) fn preview_install_at(path: &Path) -> Result<HookInstallPreview> {
+fn preview_install_at(path: &Path) -> Result<HookInstallPreview> {
     let existed = path.exists();
     let original_config = read_optional_file("codex", path)?;
     let (root, installed) = install_candidate(path)?;
@@ -264,7 +264,7 @@ pub(super) fn hooks_installed_at(path: &Path) -> bool {
         .all(|hook| has_rimz_hook_command(&root, hook.event))
 }
 
-pub(super) fn managed_artifacts_at(path: &Path) -> bool {
+fn managed_artifacts_at(path: &Path) -> bool {
     read_existing_table(path).is_ok_and(|root| {
         has_any_rimz_hook_command(&root)
             || root

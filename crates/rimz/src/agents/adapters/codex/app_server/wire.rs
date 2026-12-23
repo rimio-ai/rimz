@@ -20,32 +20,32 @@ use super::transport::AppServerErr;
 #[serde(rename_all = "camelCase")]
 pub(super) struct RateLimitsResponse {
     #[serde(default)]
-    pub(super) rate_limits: RateLimitSnapshot,
+    rate_limits: RateLimitSnapshot,
     #[serde(default)]
-    pub(super) credits: Option<CreditsWire>,
+    credits: Option<CreditsWire>,
     #[serde(default)]
-    pub(super) rate_limit_reset_credits: Option<ResetCreditsWire>,
+    rate_limit_reset_credits: Option<ResetCreditsWire>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct RateLimitSnapshot {
+struct RateLimitSnapshot {
     #[serde(default)]
-    pub(super) primary: Option<RawWindow>,
+    primary: Option<RawWindow>,
     #[serde(default)]
-    pub(super) secondary: Option<RawWindow>,
+    secondary: Option<RawWindow>,
     /// The account's plan tier (`plus`, `pro`, `team`, …), reported alongside
     /// the windows. Account-scoped, so the provider dashboard reads it from the
     /// freshest session and uses it to label the block + mark it metered.
     #[serde(default)]
-    pub(super) plan_type: Option<String>,
+    plan_type: Option<String>,
     #[serde(default)]
-    pub(super) credits: Option<CreditsWire>,
+    credits: Option<CreditsWire>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct CreditsWire {
+struct CreditsWire {
     #[serde(default)]
     balance: Option<Value>,
     #[serde(default, alias = "has_credits")]
@@ -58,7 +58,7 @@ pub(super) struct CreditsWire {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct RawWindow {
+struct RawWindow {
     #[serde(default)]
     used_percent: Option<i64>,
     #[serde(default)]
@@ -69,7 +69,7 @@ pub(super) struct RawWindow {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct ResetCreditsWire {
+struct ResetCreditsWire {
     #[serde(default)]
     available_count: Option<u64>,
     #[serde(default)]
@@ -142,9 +142,9 @@ pub(super) struct ThreadListResponse {
 #[serde(rename_all = "camelCase")]
 pub(super) struct RawThreadSummary {
     #[serde(default)]
-    pub(super) id: String,
+    id: String,
     #[serde(default)]
-    pub(super) session_id: Option<String>,
+    session_id: Option<String>,
     #[serde(default)]
     preview: Option<String>,
     #[serde(default)]

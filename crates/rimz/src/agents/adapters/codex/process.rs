@@ -26,7 +26,7 @@ enum CodexProcessRole {
 /// match, and no session records RimZ's own `rimz codex app-server …` broker or
 /// proxy as its hook owner — so a stray codex-server pid that no session points
 /// at simply never matches.
-pub fn codex_daemon_pids() -> BTreeSet<u32> {
+pub(super) fn codex_daemon_pids() -> BTreeSet<u32> {
     crate::proc::list_processes()
         .into_iter()
         .filter(|process| is_codex_daemon_cmdline(&process.cmdline))
@@ -35,7 +35,7 @@ pub fn codex_daemon_pids() -> BTreeSet<u32> {
 }
 
 /// Whether `pid` is the per-user Codex app-server daemon.
-pub fn pid_is_codex_daemon(pid: u32) -> bool {
+pub(super) fn pid_is_codex_daemon(pid: u32) -> bool {
     crate::proc::cmdline(pid).is_some_and(|cmdline| is_codex_daemon_cmdline(&cmdline))
 }
 
@@ -52,7 +52,7 @@ fn is_codex_daemon_cmdline(cmdline: &str) -> bool {
 /// deliberately narrow: daemon/app-server surfaces are excluded by
 /// the process-role classifier, and the session id is accepted only when it is the
 /// token immediately after `resume`.
-pub fn codex_resumed_session_id_from_cmdline(cmdline: &str) -> Option<AgentSessionId> {
+pub(super) fn codex_resumed_session_id_from_cmdline(cmdline: &str) -> Option<AgentSessionId> {
     if codex_process_role(cmdline) != CodexProcessRole::Interactive {
         return None;
     }

@@ -53,7 +53,7 @@ use serde_json::{Value, json};
 
 use crate::agents::context::{AgentAccount, AgentContext};
 
-pub mod daemon;
+pub(super) mod daemon;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -86,7 +86,9 @@ const APP_SERVER_DEADLINE: Duration = Duration::from_secs(6);
 const REFRESH_THROTTLE_SECS: i64 = 20;
 
 /// Whether app-server-owned context fields need another refresh.
-pub fn app_server_due(record: Option<&crate::agents::context::record::AgentContextRecord>) -> bool {
+pub(super) fn app_server_due(
+    record: Option<&crate::agents::context::record::AgentContextRecord>,
+) -> bool {
     let now = Timestamp::now().as_second();
     record
         .and_then(|record| record.rate_limits_observed_at)
@@ -96,7 +98,7 @@ pub fn app_server_due(record: Option<&crate::agents::context::record::AgentConte
 /// Merge app-server-owned fields onto the record while preserving
 /// transcript-owned context. Pure over the record value: the caller owns the
 /// lock and the durable write.
-pub fn merge_app_server_context(
+pub(super) fn merge_app_server_context(
     record: &mut crate::agents::context::record::AgentContextRecord,
     context: &AgentContext,
 ) -> bool {
@@ -142,15 +144,15 @@ const DAEMON_PROBE_DEADLINE: Duration = Duration::from_secs(2);
 const CODEX_APP_SERVER_SOCK_ENV: &str = "RIMZ_CODEX_APP_SERVER_SOCK";
 const LOADED_THREADS_MAX_PAGES: usize = 16;
 
-pub(crate) struct CodexAppServer<T: JsonRpcTransport> {
+pub(super) struct CodexAppServer<T: JsonRpcTransport> {
     transport: T,
     /// The `userAgent` the server returned at `initialize`, e.g.
     /// `"rimz/0.135.0 (Ubuntu ...)"` — its version token is the Codex version.
     user_agent: Option<String>,
 }
 
-pub(crate) struct AppServerObservation {
-    pub(crate) context: AgentContext,
+pub(super) struct AppServerObservation {
+    pub(super) context: AgentContext,
     account_usage: Option<crate::AccountUsageSnapshot>,
 }
 
@@ -249,7 +251,7 @@ fn catalog_from_attempts<T: JsonRpcTransport>(
     )
 }
 
-/// [`CodexAppServer::observe`] on the first attempt that serves the login. Each
+/// `CodexAppServer::observe` on the first attempt that serves the login. Each
 /// attempt has its own budget: the short probe for a warm socket, the cold-spawn
 /// budget for a spawn.
 fn observe_from_attempts<T: JsonRpcTransport>(
@@ -283,7 +285,7 @@ pub(in crate::agents) fn max_observe_duration() -> Duration {
         .sum()
 }
 
-pub(crate) enum Transport {
+pub(super) enum Transport {
     Framed(FramedTransport),
     Ws(Box<WsTransport>),
 }
@@ -335,7 +337,7 @@ impl CodexAppServer<Transport> {
     /// the per-user daemon control socket, then a fresh cold-spawned
     /// `app-server`. `None` when none do (codex missing, not runnable, protocol
     /// mismatch) — best-effort.
-    pub(crate) fn observe_login(
+    pub(super) fn observe_login(
         broker_socket: Option<&Path>,
         login_env: &BTreeMap<String, String>,
         session_id: Option<&str>,
@@ -520,7 +522,7 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
             .filter(|model| !model.display_name.is_empty()))
     }
 
-    pub(super) fn model_catalog(
+    fn model_catalog(
         &mut self,
     ) -> Result<Vec<crate::agents::capabilities::ModelCatalogEntry>, AppServerErr> {
         let mut entries = Vec::new();
@@ -628,7 +630,7 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
     /// prior windows/plan and still gets model, thread, and version. Optional
     /// model and thread reads tolerate both JSON-RPC and protocol errors via
     /// [`best_effort`]. Assumes [`Self::handshake`] already ran.
-    pub(crate) fn observe(
+    fn observe(
         &mut self,
         session_id: Option<&str>,
         model_hint: Option<&str>,
