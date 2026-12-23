@@ -101,6 +101,7 @@ pub(super) struct ClaudeUsage {
     #[serde(default, deserialize_with = "lenient_opt_u64")]
     cache_read_input_tokens: Option<u64>,
     pub(super) speed: Option<String>,
+    #[serde(default)]
     cache_creation: Option<CacheCreation>,
     #[serde(default)]
     pub(super) iterations: Vec<ClaudeUsageIteration>,

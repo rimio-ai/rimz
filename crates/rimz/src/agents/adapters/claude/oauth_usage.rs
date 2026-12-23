@@ -205,14 +205,14 @@ struct ClaudeOauthCredentials {
     account_key: String,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 struct CredentialsFile {
     claude_ai_oauth: Option<ClaudeAiOauth>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 struct ClaudeAiOauth {
     access_token: Option<String>,
     refresh_token: Option<String>,
@@ -463,7 +463,8 @@ impl ResetCreditAction for ClaudeResetCreditAction {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct LimitWire {
     kind: Option<String>,
     percent: Option<f64>,
@@ -471,13 +472,15 @@ struct LimitWire {
     scope: Option<serde_json::Value>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct WindowWire {
     utilization: Option<f64>,
     resets_at: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct ExtraUsageWire {
     is_enabled: Option<bool>,
     used_credits: Option<f64>,
