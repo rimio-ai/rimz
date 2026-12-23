@@ -1,12 +1,9 @@
-//! Pi questionnaire asks: questions from the `ask_user_question` tool input,
-//! answers from its tool details, and the key plan that answers in the pane.
-
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::agents::{AnswerActions, AnswerStep, OptionRef, QuestionAnswers};
+use crate::agents::{AnswerActions, AnswerStep, OptionRef, QuestionAnswers, non_empty_trimmed};
 use crate::pane::keys::NamedKey;
-use crate::transcript::{AskAnswer, AskQuestion};
+use crate::transcript::AskAnswer;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -25,16 +22,6 @@ struct PiAskAnswer {
     notes: Option<String>,
 }
 
-pub(super) fn question_detail(tool_name: &str, tool_input: &Value) -> Option<Vec<AskQuestion>> {
-    if tool_name != "ask_user_question" {
-        return None;
-    }
-    super::super::question::questions(
-        tool_input,
-        super::super::question::PreviewPolicy::NonEmptyString,
-    )
-}
-
 pub(super) fn answer_detail(payload: &Value) -> Option<Vec<AskAnswer>> {
     let details: ToolDetails = Deserialize::deserialize(payload.get("tool_details")?).ok()?;
     if details.cancelled {
@@ -46,14 +33,14 @@ pub(super) fn answer_detail(payload: &Value) -> Option<Vec<AskAnswer>> {
         .filter_map(|answer| {
             let chosen = match answer.kind.as_deref()? {
                 "option" | "custom" => {
-                    vec![answer.answer.as_deref().and_then(non_empty)?]
+                    vec![answer.answer.as_deref().and_then(non_empty_trimmed)?]
                 }
                 "multi" => answer
                     .selected
                     .unwrap_or_default()
                     .into_iter()
-                    .filter_map(|selected| non_empty(&selected))
-                    .chain(answer.answer.as_deref().and_then(non_empty))
+                    .filter_map(|selected| non_empty_trimmed(&selected))
+                    .chain(answer.answer.as_deref().and_then(non_empty_trimmed))
                     .collect(),
                 _ => return None,
             };
@@ -61,9 +48,9 @@ pub(super) fn answer_detail(payload: &Value) -> Option<Vec<AskAnswer>> {
                 return None;
             }
             Some(AskAnswer {
-                question: answer.question.as_deref().and_then(non_empty),
+                question: answer.question.as_deref().and_then(non_empty_trimmed),
                 chosen,
-                note: answer.notes.as_deref().and_then(non_empty),
+                note: answer.notes.as_deref().and_then(non_empty_trimmed),
             })
         })
         .collect::<Vec<_>>();
@@ -132,9 +119,4 @@ fn plan_questions(answers: QuestionAnswers<'_>) -> Result<Vec<AnswerStep>, Strin
         steps.push(AnswerStep::Key(NamedKey::Enter));
     }
     Ok(steps)
-}
-
-fn non_empty(value: &str) -> Option<String> {
-    let value = value.trim();
-    (!value.is_empty()).then(|| value.to_owned())
 }

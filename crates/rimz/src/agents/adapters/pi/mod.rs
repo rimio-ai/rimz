@@ -774,10 +774,9 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
         // UI. Ordinary tool calls remain neutral, and headless calls cannot
         // strand a waiting row.
         let has_ui = payload.get("has_ui").and_then(Value::as_bool) != Some(false);
+        let tool_name = payload.get("tool_name").and_then(Value::as_str);
         let ask_kind = match event_name {
-            "tool_call" if has_ui => self
-                .spec()
-                .blocking_tool_kind(payload.get("tool_name").and_then(Value::as_str)),
+            "tool_call" if has_ui => self.spec().blocking_tool_kind(tool_name),
             "ui_prompt_start" if has_ui => Some(AskKind::Question),
             _ => None,
         };
@@ -787,25 +786,29 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
             HookRouting::session(agent_id.map(Into::into))
                 .with_worktree(optional_payload_string(payload, &["worktree_path", "cwd"])),
         );
-        let questions = if event_name == "tool_call" && has_ui {
-            payload
-                .get("tool_name")
-                .and_then(Value::as_str)
-                .and_then(|tool_name| ask::question_detail(tool_name, payload.get("tool_input")?))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let questions =
+            if event_name == "tool_call" && has_ui && tool_name == Some("ask_user_question") {
+                payload
+                    .get("tool_input")
+                    .and_then(|input| {
+                        super::question::questions(
+                            input,
+                            super::question::PreviewPolicy::NonEmptyString,
+                        )
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
         let ui_prompt_title = (event_name == "ui_prompt_start" && has_ui)
-            .then(|| optional_payload_string(payload, &["ui_prompt_title"]))
+            .then(|| payload.get("ui_prompt_title").and_then(Value::as_str))
             .flatten()
-            .and_then(|title| non_empty_trimmed(&title));
+            .and_then(non_empty_trimmed);
         decoded.set_ask(questions, ui_prompt_title.clone());
         decoded.set_native_answers(
-            (event_name == "tool_execution_end"
-                && payload.get("tool_name").and_then(Value::as_str) == Some("ask_user_question"))
-            .then(|| ask::answer_detail(payload))
-            .flatten(),
+            (event_name == "tool_execution_end" && tool_name == Some("ask_user_question"))
+                .then(|| ask::answer_detail(payload))
+                .flatten(),
         );
         if matches!(event_name, "subagent_started" | "subagent_stopped") {
             let (signal, subagent_outcome) = if event_name == "subagent_started" {
@@ -851,21 +854,22 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
                 .with_worktree_from_payload(payload);
             observation.parent_agent_id = Some(parent_agent_id);
             observation.subagent_outcome = subagent_outcome;
-            observation.task = optional_payload_string(payload, &["subagent_label"])
-                .and_then(|value| non_empty_trimmed(&value));
+            observation.task = payload
+                .get("subagent_label")
+                .and_then(Value::as_str)
+                .and_then(non_empty_trimmed);
             decoded.attach_lifecycle(observation);
             return Ok(decoded);
         }
+        let parsed = payloads::parse_payload(payload);
         if payload_has_context_observation(payload) || event_name == "session_compact" {
             decoded.set_observed_context(pi_observed_context_for_event(
                 self.spec().kind,
                 Some(event_name),
-                payload,
+                &parsed,
             ));
         }
 
-        let parsed = payloads::parse_payload(payload);
-        let tool_name = payload.get("tool_name").and_then(Value::as_str);
         if event_name == "tool_call" && ask_kind.is_none() {
             let cwd = decoded.routing().worktree_path().map(str::to_owned);
             decoded.set_tool_start(crate::agent_activity::ToolUse::from_parts(
@@ -885,26 +889,25 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
                 parked_on_background: false,
                 turn_id: None,
             }),
-            "tool_call" => ask_kind.map(|kind| LifecycleSignal::AwaitingInput {
-                extra_questions: 0,
-                kind,
-                ask_id: None,
-                detail: None,
-                native_key: optional_payload_string(payload, &["tool_call_id"]),
-                granted_mode: None,
-                permission_tool: None,
-                plan_excerpt: None,
-            }),
-            "ui_prompt_start" => ask_kind.map(|kind| LifecycleSignal::AwaitingInput {
-                extra_questions: 0,
-                kind,
-                ask_id: None,
-                detail: ui_prompt_title,
-                native_key: optional_payload_string(payload, &["ui_prompt_id"]),
-                granted_mode: None,
-                permission_tool: None,
-                plan_excerpt: None,
-            }),
+            "tool_call" | "ui_prompt_start" => {
+                ask_kind.map(|kind| LifecycleSignal::AwaitingInput {
+                    extra_questions: 0,
+                    kind,
+                    ask_id: None,
+                    detail: ui_prompt_title,
+                    native_key: optional_payload_string(
+                        payload,
+                        &[if event_name == "tool_call" {
+                            "tool_call_id"
+                        } else {
+                            "ui_prompt_id"
+                        }],
+                    ),
+                    granted_mode: None,
+                    permission_tool: None,
+                    plan_excerpt: None,
+                })
+            }
             // Unnamed, so the closed dialog clears only its own keyed wait and
             // never counts as a tool call.
             "ui_prompt_end" => Some(LifecycleSignal::ToolUsed {
@@ -913,14 +916,6 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
                 native_key: optional_payload_string(payload, &["ui_prompt_id"]),
                 turn_id: None,
             }),
-            "tool_execution_end" if tool_name == Some("ask_user_question") => {
-                Some(LifecycleSignal::ToolUsed {
-                    effect: ToolEffect::Observed,
-                    name: tool_name.map(ToOwned::to_owned),
-                    native_key: optional_payload_string(payload, &["tool_call_id"]),
-                    turn_id: None,
-                })
-            }
             "tool_execution_end" => Some(LifecycleSignal::ToolUsed {
                 effect: self.spec().tool_effect(payload),
                 name: tool_name.map(ToOwned::to_owned),
@@ -928,22 +923,16 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
                 turn_id: None,
             }),
             "session_before_compact" => Some(LifecycleSignal::Compacting),
-            "session_compact" => Some(LifecycleSignal::CompactionEnded {
-                auto: parsed
-                    .compaction_reason
-                    .as_ref()
-                    .and_then(payloads::PiCompactionReason::auto_flag),
-                failed: false,
-                echo: false,
-            }),
-            "session_compact_failed" => Some(LifecycleSignal::CompactionEnded {
-                auto: parsed
-                    .compaction_reason
-                    .as_ref()
-                    .and_then(payloads::PiCompactionReason::auto_flag),
-                failed: true,
-                echo: false,
-            }),
+            "session_compact" | "session_compact_failed" => {
+                Some(LifecycleSignal::CompactionEnded {
+                    auto: parsed
+                        .compaction_reason
+                        .as_ref()
+                        .and_then(payloads::PiCompactionReason::auto_flag),
+                    failed: event_name == "session_compact_failed",
+                    echo: false,
+                })
+            }
             "session_shutdown" => Some(LifecycleSignal::Ended),
             _ => None,
         };
@@ -1014,7 +1003,9 @@ impl crate::agents::capabilities::TranscriptCapability for PiAdapter {
 
 impl crate::agents::capabilities::ContextCapability for PiAdapter {
     fn observe_context(&self, source: &str, payload: &Value) -> Option<super::ContextObservation> {
-        pi_observed_context(source, payload)
+        let event_name = payload.get("hook_event_name").and_then(Value::as_str);
+        let parsed = payloads::parse_payload(payload);
+        pi_observed_context_for_event(source, event_name, &parsed)
     }
 }
 
@@ -1098,22 +1089,16 @@ fn pi_reading(parsed: &payloads::PiHookPayload, observed_at: Timestamp) -> Optio
     .map(|call| ContextReading::from_call(call, observed_at))
 }
 
-fn pi_observed_context(source: &str, payload: &Value) -> Option<super::ContextObservation> {
-    let event_name = payload.get("hook_event_name").and_then(Value::as_str);
-    pi_observed_context_for_event(source, event_name, payload)
-}
-
 fn pi_observed_context_for_event(
     source: &str,
     event_name: Option<&str>,
-    payload: &Value,
+    parsed: &payloads::PiHookPayload,
 ) -> Option<super::ContextObservation> {
-    let parsed = payloads::parse_payload(payload);
     let agent_id = parsed.session_id.clone()?;
     let model_provider = parsed.model_provider.as_deref().and_then(non_empty_trimmed);
     let sub_provider = parsed.provider.as_deref().and_then(non_empty_trimmed);
     let observed_at = Timestamp::now();
-    let tokens = if let Some(reading) = pi_reading(&parsed, observed_at) {
+    let tokens = if let Some(reading) = pi_reading(parsed, observed_at) {
         Some(AgentTokenUsage::from_reading(reading).with_context_window(parsed.context_window))
     } else if event_name == Some("session_compact") {
         Some(AgentTokenUsage::cleared(observed_at).with_context_window(parsed.context_window))
@@ -1148,11 +1133,11 @@ fn pi_observed_context_for_event(
         return None;
     }
     let context = AgentContext {
-        session_name: parsed.session_name,
-        model_id: parsed.model,
+        session_name: parsed.session_name.clone(),
+        model_id: parsed.model.clone(),
         model_provider,
         sub_provider,
-        effort: parsed.effort,
+        effort: parsed.effort.clone(),
         fast: parsed.fast,
         last_cache_write: parsed.last_cache_write,
         cost,
