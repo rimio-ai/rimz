@@ -6,7 +6,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use tracing::warn;
 
 use super::manifest::PluginManifest;
-use super::probes::resolve_executable;
+use super::probes::{resolve_dir, resolve_executable};
 use super::{PluginAdapter, build_adapter};
 use crate::agents::AgentDefinition;
 
@@ -54,18 +54,19 @@ pub fn loaded() -> &'static LoadedPlugins {
 }
 
 fn loaded_for_root(root: &Path) -> &'static LoadedPlugins {
+    let root = resolve_dir(root);
     if let Ok(cache) = PLUGINS.lock()
-        && let Some(loaded) = cache.get(root)
+        && let Some(loaded) = cache.get(&root)
     {
         return loaded;
     }
-    let loaded = load_from_root(root);
+    let loaded = load_from_root(&root);
     for error in &loaded.errors {
         warn!(path = %error.path.display(), error = %error.error, "agent plugin skipped");
     }
     let mut cache = PLUGINS.lock().unwrap_or_else(PoisonError::into_inner);
     cache
-        .entry(root.to_path_buf())
+        .entry(root)
         .or_insert_with(|| Box::leak(Box::new(loaded)))
 }
 
@@ -74,7 +75,8 @@ pub fn plugins_root() -> PathBuf {
 }
 
 pub fn load_from_root(root: &Path) -> LoadedPlugins {
-    let mut manifest_paths = fs::read_dir(root)
+    let root = resolve_dir(root);
+    let mut manifest_paths = fs::read_dir(&root)
         .ok()
         .into_iter()
         .flatten()
@@ -114,10 +116,7 @@ pub fn load_from_root(root: &Path) -> LoadedPlugins {
                 continue;
             }
         };
-        let plugin_dir = path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf();
+        let plugin_dir = resolve_dir(path.parent().unwrap_or_else(|| Path::new(".")));
         let diagnostic = valid_diagnostic(&path, &plugin_dir, &manifest);
         let adapter: &'static PluginAdapter = build_adapter(manifest, plugin_dir);
         let definition = Box::leak(Box::new(AgentDefinition::new(adapter)));
@@ -266,5 +265,90 @@ mod tests {
 
         assert!(loaded.errors.is_empty());
         assert_eq!(loaded.definitions.len(), 1);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn relative_plugin_root_resolves_bundle_probes_and_launch_commands_to_absolute_paths() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use crate::agents::capabilities::LaunchCapability as _;
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("relbot");
+        let probes = dir.join("probes");
+        let bin_dir = dir.join("bin");
+        fs::create_dir_all(&probes).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::write(dir.join("README.md"), "setup").unwrap();
+        let version_probe = probes.join("version");
+        fs::write(&version_probe, "#!/bin/sh\nprintf '2.0.0\\n'\n").unwrap();
+        fs::set_permissions(&version_probe, fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = bin_dir.join("relbot");
+        fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            dir.join("agent.toml"),
+            r#"protocol = 1
+kind = "relbot"
+display-name = "Rel Bot"
+process-names = ["relbot"]
+emits = ["session_start"]
+setup-doc = "README.md"
+
+[launch]
+bin = "./bin/relbot"
+resume = ["./bin/relbot", "--resume", "{session_id}"]
+
+[probes]
+version = ["./probes/version"]
+"#,
+        )
+        .unwrap();
+
+        let cwd = std::env::current_dir().unwrap();
+        let up_depth = cwd
+            .components()
+            .filter(|component| matches!(component, std::path::Component::Normal(_)))
+            .count();
+        let mut rel_root = PathBuf::new();
+        for _ in 0..up_depth {
+            rel_root.push("..");
+        }
+        rel_root.push(root.path().strip_prefix("/").unwrap());
+        assert!(!rel_root.is_absolute());
+
+        let report = super::super::check::check_from_root(&rel_root, "relbot", None, None)
+            .expect("check under relative root");
+        assert!(report.passed(), "relative-root probe check must pass");
+        let loaded = load_from_root(&rel_root);
+        let adapter = loaded.plugin_adapters[0];
+        let launch = adapter.launch_command(&[], None).expect("launch argv");
+        assert!(Path::new(&launch[0]).is_absolute(), "{launch:?}");
+        let resume = adapter
+            .resume_command("s1", Path::new("/tmp"))
+            .expect("resume argv");
+        assert!(Path::new(&resume[0]).is_absolute(), "{resume:?}");
+    }
+
+    #[test]
+    fn load_from_root_resolves_relative_root_against_active_hook_frame() {
+        let frame_root = tempfile::tempdir().unwrap();
+        let agents_dir = frame_root.path().join("agents.d");
+        write_plugin(&agents_dir, "framebot");
+
+        let loaded = crate::utils::env::with_frame(
+            std::collections::BTreeMap::new(),
+            frame_root.path().to_path_buf(),
+            || load_from_root(Path::new("agents.d")),
+        );
+
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert_eq!(loaded.definitions.len(), 1);
+        assert_eq!(loaded.definitions[0].spec().kind, "framebot");
+        assert_eq!(
+            loaded.plugin_adapters[0].plugin_dir,
+            agents_dir.join("framebot")
+        );
     }
 }
