@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::agents::transcript_fs::deserialize_optional_u64_lossy;
@@ -42,50 +42,35 @@ struct LegacyProjection {
     custom_models: Option<Vec<Value>>,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct CustomModel {
-    #[serde(deserialize_with = "string_only")]
-    id: Option<String>,
-    #[serde(rename = "displayName", deserialize_with = "string_only")]
-    display_name: Option<String>,
-    #[serde(deserialize_with = "string_only")]
-    model: Option<String>,
-    #[serde(deserialize_with = "string_only")]
-    provider: Option<String>,
-    #[serde(rename = "baseUrl", deserialize_with = "is_string")]
-    has_base_url: bool,
-    #[serde(rename = "bedrock", deserialize_with = "is_object")]
-    has_bedrock: bool,
-    #[serde(rename = "apiKey", deserialize_with = "is_placeholder_key")]
-    placeholder_key: bool,
-    #[serde(deserialize_with = "deserialize_optional_u64_lossy")]
-    index: Option<u64>,
-    #[serde(
-        rename = "maxContextLimit",
-        deserialize_with = "deserialize_optional_u64_lossy"
-    )]
-    max_context_limit: Option<u64>,
+struct EntrySchema {
+    id: Option<&'static str>,
+    display_name: &'static str,
+    base_url: &'static str,
+    api_key: &'static str,
+    index: Option<&'static str>,
+    max_context_limit: &'static str,
+    empty_display_name_falls_back: bool,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct LegacyCustomModel {
-    #[serde(deserialize_with = "string_only")]
-    model_display_name: Option<String>,
-    #[serde(deserialize_with = "string_only")]
-    model: Option<String>,
-    #[serde(deserialize_with = "string_only")]
-    provider: Option<String>,
-    #[serde(rename = "base_url", deserialize_with = "is_string")]
-    has_base_url: bool,
-    #[serde(rename = "bedrock", deserialize_with = "is_object")]
-    has_bedrock: bool,
-    #[serde(rename = "api_key", deserialize_with = "is_placeholder_key")]
-    placeholder_key: bool,
-    #[serde(deserialize_with = "deserialize_optional_u64_lossy")]
-    max_context_limit: Option<u64>,
-}
+const CURRENT_SCHEMA: EntrySchema = EntrySchema {
+    id: Some("id"),
+    display_name: "displayName",
+    base_url: "baseUrl",
+    api_key: "apiKey",
+    index: Some("index"),
+    max_context_limit: "maxContextLimit",
+    empty_display_name_falls_back: false,
+};
+
+const LEGACY_SCHEMA: EntrySchema = EntrySchema {
+    id: None,
+    display_name: "model_display_name",
+    base_url: "base_url",
+    api_key: "api_key",
+    index: None,
+    max_context_limit: "max_context_limit",
+    empty_display_name_falls_back: true,
+};
 
 /// One entry that survived Droid's load filter, before its id is assigned.
 struct LoadedModel {
@@ -107,47 +92,43 @@ struct CatalogEntry {
     max_context_limit: Option<u64>,
 }
 
-trait Loadable {
-    fn load(self) -> Option<LoadedModel>;
+fn load_entry(entry: Value, schema: &EntrySchema) -> Option<LoadedModel> {
+    let entry = entry.as_object()?;
+    let model = entry.get("model").and_then(Value::as_str)?;
+    let provider = entry.get("provider").and_then(Value::as_str)?;
+    let has_base_url = entry.get(schema.base_url).is_some_and(Value::is_string);
+    let has_bedrock = entry.get("bedrock").is_some_and(Value::is_object);
+    let placeholder_key = entry
+        .get(schema.api_key)
+        .and_then(Value::as_str)
+        .is_some_and(|key| PLACEHOLDER_API_KEYS.contains(&key));
+    if !(has_base_url || has_bedrock) || placeholder_key {
+        return None;
+    }
+    let name = entry
+        .get(schema.display_name)
+        .and_then(Value::as_str)
+        .filter(|name| !schema.empty_display_name_falls_back || !name.is_empty())
+        .unwrap_or(model)
+        .to_owned();
+    Some(LoadedModel {
+        stored_id: schema
+            .id
+            .and_then(|key| entry.get(key))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        name,
+        model: model.to_owned(),
+        index: schema
+            .index
+            .and_then(|key| parse_optional_u64(entry.get(key))),
+        max_context_limit: parse_optional_u64(entry.get(schema.max_context_limit)),
+        provider_supported: supported_provider(provider),
+    })
 }
 
-impl Loadable for CustomModel {
-    fn load(self) -> Option<LoadedModel> {
-        let model = self.model?;
-        let provider = self.provider?;
-        if !(self.has_base_url || self.has_bedrock) || self.placeholder_key {
-            return None;
-        }
-        Some(LoadedModel {
-            stored_id: self.id,
-            name: self.display_name.unwrap_or_else(|| model.clone()),
-            model,
-            index: self.index,
-            max_context_limit: self.max_context_limit,
-            provider_supported: supported_provider(&provider),
-        })
-    }
-}
-
-impl Loadable for LegacyCustomModel {
-    fn load(self) -> Option<LoadedModel> {
-        let model = self.model?;
-        let provider = self.provider?;
-        if !(self.has_base_url || self.has_bedrock) || self.placeholder_key {
-            return None;
-        }
-        Some(LoadedModel {
-            stored_id: None,
-            name: self
-                .model_display_name
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| model.clone()),
-            model,
-            index: None,
-            max_context_limit: self.max_context_limit,
-            provider_supported: supported_provider(&provider),
-        })
-    }
+fn parse_optional_u64(value: Option<&Value>) -> Option<u64> {
+    deserialize_optional_u64_lossy(value?).ok().flatten()
 }
 
 pub(super) fn resolve_model(
@@ -233,7 +214,7 @@ fn folder_catalog(settings: &Path) -> Option<Vec<CatalogEntry>> {
     let legacy = read_optional::<LegacyProjection>(&settings.with_file_name("config.json"))
         .flatten()
         .and_then(|projection| projection.custom_models)
-        .and_then(load_list::<LegacyCustomModel>)
+        .and_then(|entries| load_list(entries, &LEGACY_SCHEMA))
         .unwrap_or_default();
     let legacy = assign_ids(legacy);
     for entry in legacy {
@@ -252,19 +233,16 @@ fn folder_catalog(settings: &Path) -> Option<Vec<CatalogEntry>> {
 fn current_list(projection: Option<SettingsProjection>) -> Option<Option<Vec<LoadedModel>>> {
     match projection.and_then(|projection| projection.custom_models) {
         None => Some(None),
-        Some(entries) => load_list::<CustomModel>(entries).map(Some),
+        Some(entries) => load_list(entries, &CURRENT_SCHEMA).map(Some),
     }
 }
 
 /// One file's entries after Droid's load filter, or `None` when an entry names
 /// a provider Droid rejects.
-fn load_list<T: serde::de::DeserializeOwned + Loadable>(
-    entries: Vec<Value>,
-) -> Option<Vec<LoadedModel>> {
+fn load_list(entries: Vec<Value>, schema: &EntrySchema) -> Option<Vec<LoadedModel>> {
     let loaded = entries
         .into_iter()
-        .filter_map(|entry| serde_json::from_value::<T>(entry).ok())
-        .filter_map(Loadable::load)
+        .filter_map(|entry| load_entry(entry, schema))
         .collect::<Vec<_>>();
     loaded
         .iter()
@@ -336,34 +314,6 @@ fn resolved(entry: &CatalogEntry) -> Option<ResolvedModel> {
 fn non_empty(value: &str) -> Option<&str> {
     let value = value.trim();
     (!value.is_empty()).then_some(value)
-}
-
-fn string_only<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
-    Ok(match Option::<Value>::deserialize(deserializer)? {
-        Some(Value::String(value)) => Some(value),
-        _ => None,
-    })
-}
-
-fn is_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    Ok(matches!(
-        Option::<Value>::deserialize(deserializer)?,
-        Some(Value::String(_))
-    ))
-}
-
-fn is_object<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    Ok(matches!(
-        Option::<Value>::deserialize(deserializer)?,
-        Some(Value::Object(_))
-    ))
-}
-
-fn is_placeholder_key<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    Ok(matches!(
-        Option::<Value>::deserialize(deserializer)?,
-        Some(Value::String(key)) if PLACEHOLDER_API_KEYS.contains(&key.as_str())
-    ))
 }
 
 #[cfg(test)]
