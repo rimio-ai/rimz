@@ -1661,6 +1661,37 @@ fn sessions_of_one_launch_fold_into_one_seat() {
 }
 
 #[test]
+fn a_launch_takes_the_slot_of_its_earliest_dated_session() {
+    let session = |id: &str, launch: &str, named: bool, registered| {
+        let mut session = agent(Path::new("/repo/lane"), id, "claude", registered);
+        session.launch_id = Some(AgentSessionId::from(launch));
+        session.name = named.then(|| "fix".to_owned());
+        session.name_explicit = named;
+        session
+    };
+    let first = session("first", "launch", true, 10);
+    let mut undated = session("second", "launch", false, 20);
+    undated.registered_at = None;
+    let mut tied = session("second", "launch", false, 20);
+    tied.registered_at = first.registered_at;
+    let relaunched = session("third", "relaunch", true, 50);
+
+    let mut seats = Vec::new();
+    for (case, second) in [("undated", undated), ("tied", tied)] {
+        let forward = [&first, &second, &relaunched];
+        let reversed = [&relaunched, &second, &first];
+        for records in [forward, reversed] {
+            let groups = slot_groups(&records, &unbounded_lifetimes(records));
+            seats.push((case, groups.len()));
+        }
+    }
+    assert_eq!(
+        seats,
+        [("undated", 1), ("undated", 1), ("tied", 1), ("tied", 1)]
+    );
+}
+
+#[test]
 fn launches_sharing_a_recycled_pane_stay_distinct() {
     let [first, second] = ["first", "second"].map(|id| {
         let mut agent = agent(Path::new("/repo/lane"), id, "claude", 10);
