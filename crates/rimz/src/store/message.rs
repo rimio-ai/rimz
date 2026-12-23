@@ -111,8 +111,8 @@ pub enum HarnessNotice {
     /// The leader of an agent-launched reporting team, reported when its board reaches Done or
     /// the cohort ends before Done.
     TeamReport,
-    /// A launched child `rimz agents restart` handed to a replacement pane with its run
-    /// still open; queued for its parent once per handover.
+    /// A launched child `rimz agents restart` restarted with its run still
+    /// open; queued for its parent once per restart.
     SubagentRestarted,
     /// A launched child silent past the stall window; queued for its parent once per run.
     SubagentStalled,
