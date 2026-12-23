@@ -1904,6 +1904,43 @@ fn hibernating_wrapper_holds_under_4_mib() {
 }
 
 #[test]
+fn an_agent_resumed_after_its_sleeping_wrapper_died_is_awake_and_gets_its_messages() {
+    let Some(fx) = spawn_hibernate_fixture(ShimOptions {
+        complete_turn: true,
+        read_inbox: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    fx.hibernate();
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(fx.wrapper_pid.cast_signed()),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .unwrap();
+    wait_until("the wrapper to die", || {
+        rimz::proc::process_liveness(fx.wrapper_pid, None) == rimz::proc::ProcessLiveness::Dead
+    });
+
+    fx.rimz()
+        .args(["--mux", "tmux", "agents", "resume", &fx.handle])
+        .assert_success_within_timeout("resume after the wrapper died");
+    wait_until("the resumed provider", || start_count(&fx.starts_log) == 2);
+    wait_until("the dead wrapper's entry to go", || {
+        rimz::store::hibernate::read(fx.env.store().paths()).is_empty()
+    });
+
+    fx.rimz()
+        .args(["--mux", "tmux", "message", &fx.handle, "hello-resumed"])
+        .assert_success_within_timeout("message to the resumed agent");
+    wait_until("the message to arrive", || {
+        fx.env.drain_hooks();
+        std::fs::read_to_string(&fx.inbox_log)
+            .is_ok_and(|inbox| inbox.lines().any(|line| line.contains("hello-resumed")))
+    });
+}
+
+#[test]
 fn message_to_hibernating_agent_resumes_and_delivers_once_after_provider_ready() {
     let Some(fx) = spawn_hibernate_fixture(ShimOptions {
         complete_turn: true,

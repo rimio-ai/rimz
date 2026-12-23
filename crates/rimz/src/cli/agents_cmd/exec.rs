@@ -491,6 +491,14 @@ fn launch_and_supervise(
         {
             attached_swap.clone_from(&attach_target);
         }
+        if let Err(error) = invocation.store().and_then(|store| {
+            Ok(rimz::harness::hibernate::withdraw_dead_entries_at(
+                store.paths(),
+                &std::collections::BTreeSet::from([target.clone()]),
+            )?)
+        }) {
+            tracing::warn!(%error, "could not withdraw a resumed agent's old hibernation entry");
+        }
     }
     let warning_target = attach_target
         .as_ref()

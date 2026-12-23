@@ -21,7 +21,7 @@ A sleeping hold wakes when its entry is gone. Every wake from outside the pane i
 
 `hibernate.lock` serializes a stop against a wake. A wake that cannot get it in time goes ahead without it (`crates/rimz/src/harness/hibernate/wake.rs::wake_workspace_unlocked`), because a stuck holder must not keep a user out of an agent, and then holds off automatic hibernation for the whole room for one threshold.
 
-An entry whose wrapper is dead describes a pane nobody holds. `reconcile_at` drops these when a live room is entered. A room that died is rebuilt first: [rebirth](./fleet.md#rebirth) reopens each recovered sleeper as a hold, starting no provider, and its reconcile spares exactly those entries.
+An entry whose wrapper is dead describes a pane nobody holds. `reconcile_at` drops these when a live room is entered, and the wrapper of a resumed agent drops its own agent's (`wake.rs::withdraw_dead_entries_at`), since one left standing holds back every message. A room that died is rebuilt first: [rebirth](./fleet.md#rebirth) reopens each recovered sleeper as a hold, starting no provider, and its reconcile spares exactly those entries.
 
 ## The hold and the wake
 

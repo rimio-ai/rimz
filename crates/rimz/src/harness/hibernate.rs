@@ -25,11 +25,12 @@ pub use release_frozen::{
 };
 mod wake;
 pub(crate) use wake::ensure_loaded_pane;
+pub(super) use wake::reconcile_keeping_hibernating_at;
 pub use wake::{
     ClosingWithdrawal, PaneWithdrawal, ReconcileReport, WakeCause, Woken, reconcile_at,
-    record_hold_wake, wake_pane, wake_pane_at, wake_request, withdraw_pane_for_close,
+    record_hold_wake, wake_pane, wake_pane_at, wake_request, withdraw_dead_entries_at,
+    withdraw_pane_for_close,
 };
-pub(super) use wake::{reconcile_keeping_hibernating_at, withdraw_dead_hibernating_at};
 
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::harness) use execute::session_persistence_hold_from_argv;
