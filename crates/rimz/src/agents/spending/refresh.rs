@@ -12,8 +12,8 @@ use crate::ids::LoginKey;
 
 use super::aggregate::stamp_file_origin;
 use super::aggregate::{
-    cold_parse_out_of_window, normalized_absolute_path, within_raw_retain_window,
-    within_widest_window,
+    cold_parse_out_of_window, normalized_absolute_path, within_raw_retain_age,
+    within_widest_window_age,
 };
 use super::cache::{
     CachedEntry, FileCacheEntry, SpendCursor, SpendParse, SpendUpdate, SpendingDiskCache,
@@ -379,7 +379,7 @@ fn fold_spending_parse_job(
                 .map(|entry| (entry.message_id.as_deref(), entry.request_id.as_deref()))
                 .collect();
             parsed.entries.retain(|fresh| {
-                within_raw_retain_window(fresh.ts_secs, job.now_secs)
+                within_raw_retain_age(fresh.ts_secs, job.now_secs)
                     && ((fresh.message_id.is_none() && fresh.request_id.is_none())
                         || !kept_keys
                             .contains(&(fresh.message_id.as_deref(), fresh.request_id.as_deref())))
@@ -481,7 +481,7 @@ pub fn recorded_unknown_models(
                 entry
                     .unknown_models
                     .iter()
-                    .filter(|(_, ts_secs)| within_widest_window(**ts_secs, now_secs))
+                    .filter(|(_, ts_secs)| within_widest_window_age(**ts_secs, now_secs))
                     .map(|(model, _)| model.clone()),
             );
         }
@@ -495,7 +495,7 @@ pub(crate) fn has_healed_unknown(
     now_secs: u64,
 ) -> bool {
     entry.unknown_models.iter().any(|(model, ts_secs)| {
-        within_widest_window(*ts_secs, now_secs) && prices.price(model).is_some()
+        within_widest_window_age(*ts_secs, now_secs) && prices.price(model).is_some()
     })
 }
 

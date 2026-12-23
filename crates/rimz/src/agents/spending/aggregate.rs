@@ -145,6 +145,8 @@ pub(crate) const SKIP_PARSE_MARGIN_SECS: u64 = 2 * 86_400;
 
 pub(crate) const RAW_RETAIN_SECS: u64 = 8 * 86_400;
 
+const FUTURE_SKEW_TOLERANCE_SECS: u64 = 300;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SpendWindowMode {
@@ -294,6 +296,7 @@ pub(super) fn aggregate_counted_rollups(
         .winners
         .iter()
         .map(|location| resolve_counted(&table, *location))
+        .filter(|row| within_future_tolerance(row.entry.ts_secs, now_secs))
         .collect::<Vec<_>>();
     let cutoffs = CountedCutoffs::from_events(&counted, user_inputs, now_secs, spec);
     let mut spending = Spending::default();
@@ -532,7 +535,8 @@ fn aggregate_scoped_rollups(
         .winners
         .iter()
         .filter(|location| in_scope[location.file_index])
-        .map(|location| resolve_counted(table, *location));
+        .map(|location| resolve_counted(table, *location))
+        .filter(|row| within_future_tolerance(row.entry.ts_secs, now_secs));
     let contested = &rows
         .contested
         .iter()
@@ -669,7 +673,9 @@ fn add_spending_sessions<'a>(
     for file in table.iter().flatten() {
         let login = &file.file.login;
         for entry in &file.cache.entries {
-            if recorded.is_some_and(|index| index.replaces(login, entry.ts_secs)) {
+            if !within_future_tolerance(entry.ts_secs, windows.now_secs)
+                || recorded.is_some_and(|index| index.replaces(login, entry.ts_secs))
+            {
                 continue;
             }
             let session = file.session_key(entry);
@@ -776,6 +782,9 @@ fn add_scoped_sessions<'a>(
     let mut deduped_sessions = FastHashMap::<SessionKey<'a>, SidechainDedup<'a, ()>>::default();
     for file in files {
         for entry in &file.cache.entries {
+            if !within_future_tolerance(entry.ts_secs, windows.now_secs) {
+                continue;
+            }
             let session = file.session_key(entry);
             threads
                 .entry(session)
@@ -1272,11 +1281,18 @@ fn burst_cutoff(
     activity: impl Iterator<Item = u64>,
     now_secs: u64,
 ) -> u64 {
-    let mut events = prompts.map(|ts| (ts, true)).collect::<Vec<_>>();
+    let mut events = prompts
+        .filter(|ts| within_future_tolerance(*ts, now_secs))
+        .map(|ts| (ts, true))
+        .collect::<Vec<_>>();
     if events.is_empty() {
         return NO_BURST_CUTOFF;
     }
-    events.extend(activity.map(|ts| (ts, false)));
+    events.extend(
+        activity
+            .filter(|ts| within_future_tolerance(*ts, now_secs))
+            .map(|ts| (ts, false)),
+    );
     events.sort_unstable();
 
     let mut newer = now_secs;
@@ -1329,16 +1345,28 @@ impl TallyWindows {
     }
 }
 
-pub(crate) fn within_widest_window(ts_secs: u64, now_secs: u64) -> bool {
+fn within_future_tolerance(ts_secs: u64, now_secs: u64) -> bool {
+    ts_secs <= now_secs.saturating_add(FUTURE_SKEW_TOLERANCE_SECS)
+}
+
+pub(super) fn within_widest_window_age(ts_secs: u64, now_secs: u64) -> bool {
     now_secs.saturating_sub(ts_secs) < WIDEST_SPEND_WINDOW_SECS
+}
+
+pub(crate) fn within_widest_window(ts_secs: u64, now_secs: u64) -> bool {
+    within_future_tolerance(ts_secs, now_secs) && within_widest_window_age(ts_secs, now_secs)
 }
 
 pub(crate) fn cold_parse_out_of_window(mtime_secs: u64, now_secs: u64) -> bool {
     mtime_secs.saturating_add(WIDEST_SPEND_WINDOW_SECS + SKIP_PARSE_MARGIN_SECS) < now_secs
 }
 
-pub(crate) fn within_raw_retain_window(ts_secs: u64, now_secs: u64) -> bool {
+pub(super) fn within_raw_retain_age(ts_secs: u64, now_secs: u64) -> bool {
     now_secs.saturating_sub(ts_secs) < RAW_RETAIN_SECS
+}
+
+pub(crate) fn within_raw_retain_window(ts_secs: u64, now_secs: u64) -> bool {
+    within_future_tolerance(ts_secs, now_secs) && within_raw_retain_age(ts_secs, now_secs)
 }
 
 pub(super) fn session_key<'a>(

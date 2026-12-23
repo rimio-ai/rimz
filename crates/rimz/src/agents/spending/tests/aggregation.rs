@@ -396,6 +396,14 @@ fn hourly_chart_cells_use_wall_clock_hours_and_only_recent_raw_rows() {
             BTreeMap::from([(String::new(), 3.0)]),
         );
         assert_eq!(result.chart.hours, expected, "hour cells at {now}");
+        assert!(
+            !result.days.contains_key(&(today + 1)),
+            "a +1 day future row must not create a future day cell at {now}"
+        );
+        assert_eq!(
+            result.spending.total.day.usd, 4.0,
+            "a +1 day future row must not count in day spend at {now}"
+        );
         assert_eq!(
             result
                 .chart
@@ -506,6 +514,14 @@ fn chart_cells_conserve_local_days_and_seven_day_blocks_with_bounded_history() {
             .days
             .keys()
             .all(|day| (today - 29..=today).contains(day))
+    );
+    assert!(
+        !result.days.contains_key(&(today + 1)),
+        "a +1 day future row must not create a future day cell"
+    );
+    assert_eq!(
+        result.spending.total.year.usd, 26.0,
+        "a +1 day future row must not count in year spend"
     );
     assert!(
         result
@@ -3059,4 +3075,227 @@ fn keyed_day_and_month_windows_count_only_the_dedup_winners_session() {
     assert_eq!(result.provider_day["claude"].sessions, 1);
     assert_eq!(result.login_month[login].sessions, 1);
     assert_eq!(result.login_day[login].usd, 1.0);
+}
+
+#[test]
+fn future_rows_past_skew_tolerance_are_excluded_from_windows_history_and_effort() {
+    use super::super::session_effort::{SessionEffortEvent, SessionEffortRecord};
+    use super::super::session_roles::{self, SessionRole, SessionRoleRecord};
+    use crate::disk::paths::RuntimePaths;
+    use crate::ids::{AgentKind, WorkspaceId};
+
+    const SKEW_SECS: u64 = 300;
+    const KIMI_MICROSECOND_TS_SECS: u64 = 1_750_000_000_000;
+
+    assert!(aggregate::within_widest_window(NOW_SECS + 1, NOW_SECS));
+    assert!(aggregate::within_raw_retain_window(NOW_SECS + 1, NOW_SECS));
+    assert!(aggregate::within_widest_window(
+        NOW_SECS + SKEW_SECS,
+        NOW_SECS
+    ));
+    assert!(aggregate::within_raw_retain_window(
+        NOW_SECS + SKEW_SECS,
+        NOW_SECS
+    ));
+    assert!(
+        !aggregate::within_widest_window(NOW_SECS + SKEW_SECS + 1, NOW_SECS),
+        "timestamp 301s in the future must fall outside the widest window"
+    );
+    assert!(
+        !aggregate::within_raw_retain_window(NOW_SECS + SKEW_SECS + 1, NOW_SECS),
+        "timestamp 301s in the future must fall outside the raw-retain window"
+    );
+    assert!(!aggregate::within_widest_window(
+        KIMI_MICROSECOND_TS_SECS,
+        NOW_SECS
+    ));
+    assert!(!aggregate::within_raw_retain_window(
+        KIMI_MICROSECOND_TS_SECS,
+        NOW_SECS
+    ));
+    assert!(!aggregate::within_widest_window(u64::MAX, NOW_SECS));
+    assert!(!aggregate::within_raw_retain_window(u64::MAX, NOW_SECS));
+    assert!(aggregate::within_widest_window(u64::MAX, u64::MAX));
+    assert!(aggregate::within_raw_retain_window(u64::MAX, u64::MAX));
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths =
+        RuntimePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
+    let now_at = Timestamp::from_second(NOW_SECS as i64).unwrap();
+    for (session, profile) in [
+        ("at-bound", "within-role"),
+        ("past-bound", "past-role"),
+        ("kimi-micros", "micro-role"),
+    ] {
+        session_roles::record(
+            &paths,
+            &SessionRoleRecord {
+                kind: AgentKind::new_unchecked("claude"),
+                session: session.into(),
+                at: now_at,
+                role: SessionRole::Subagent {
+                    profile: profile.into(),
+                    owner: None,
+                },
+            },
+        )
+        .unwrap();
+    }
+    let effort_segment =
+        paths.shared_session_effort(now_at.to_zoned_datetime(jiff::tz::TimeZone::UTC).date());
+    std::fs::create_dir_all(effort_segment.parent().unwrap()).unwrap();
+    let mut effort_bytes = Vec::new();
+    for (session, second, active_ms) in [
+        ("at-bound", NOW_SECS + SKEW_SECS, 50),
+        ("past-bound", NOW_SECS + SKEW_SECS + 1, 75),
+    ] {
+        serde_json::to_writer(
+            &mut effort_bytes,
+            &SessionEffortRecord {
+                kind: AgentKind::new_unchecked("claude"),
+                session: session.into(),
+                at: Timestamp::from_second(second as i64).unwrap(),
+                event: SessionEffortEvent::Active { active_ms },
+            },
+        )
+        .unwrap();
+        effort_bytes.push(b'\n');
+    }
+    std::fs::write(&effort_segment, effort_bytes).unwrap();
+    let history = session_roles::load_history(&paths.spending_history, NOW_SECS);
+
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let transcript = project.join("session.jsonl");
+    let mut at_bound = cached_entry(NOW_SECS + SKEW_SECS, 2.0, "at-bound");
+    at_bound.model = Some("within-skew".into());
+    at_bound.input = 10;
+    at_bound.output = 0;
+    at_bound.cache_write = 0;
+    let mut mixed_future = cached_entry(KIMI_MICROSECOND_TS_SECS, 50.0, "at-bound");
+    mixed_future.model = Some("mixed-future".into());
+    let mut past_bound = cached_entry(NOW_SECS + SKEW_SECS + 1, 5.0, "past-bound");
+    past_bound.model = Some("past-skew".into());
+    let mut micro_row = cached_entry(KIMI_MICROSECOND_TS_SECS, 99.0, "kimi-micros");
+    micro_row.model = Some("kimi-micros".into());
+    micro_row.input = 100;
+    micro_row.output = 50;
+    micro_row.cache_write = 0;
+
+    let mut file_entry = cached_file(
+        &transcript,
+        vec![at_bound, mixed_future, past_bound, micro_row],
+    );
+    file_entry.1.origin_path = Some(project.clone());
+    let cache = SpendingDiskCache {
+        files: HashMap::from([file_entry]),
+        ..Default::default()
+    };
+    let files = vec![spending_file(claude_adapter(), transcript)];
+    let counted = CountedRows::new(&files, &cache);
+    let scope = SpendScope::from_roots(Some(&project), &[]);
+    let prompts = [
+        user_input(NOW_SECS - 60, "claude", Some(&project)),
+        user_input(NOW_SECS + SKEW_SECS + 10, "claude", Some(&project)),
+    ];
+    let spec = HeadlineSpec {
+        mode: SpendWindowMode::Session,
+        timezone: Some("UTC".into()),
+    };
+    let result = aggregate_counted_rollups(
+        &files,
+        &cache,
+        &counted,
+        Some(&scope),
+        HeadlineContext {
+            user_inputs: &prompts,
+            now_secs: NOW_SECS,
+            spec: &spec,
+        },
+        HistoryContext {
+            roles: Some(&history),
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(result.session_start_secs, Some(NOW_SECS - 60));
+    for (name, window) in [
+        ("headline", &result.spending.total.headline),
+        ("day", &result.spending.total.day),
+        ("week", &result.spending.total.week),
+        ("month", &result.spending.total.month),
+        ("year", &result.spending.total.year),
+    ] {
+        assert_eq!(window.usd, 2.0, "future rows must not count in {name}");
+        assert_eq!(window.tokens, 10, "future tokens must not count in {name}");
+        assert_eq!(
+            window.sessions, 1,
+            "future row in same session must not poison {name} session count"
+        );
+    }
+    assert_eq!(result.workspace.tally.headline.usd, 2.0);
+    assert_eq!(result.workspace.tally.year.usd, 2.0);
+    assert_eq!(result.workspace.tally.year.sessions, 1);
+    assert_eq!(result.provider_day["claude"].usd, 2.0);
+    assert_eq!(result.login_day[&files[0].login].usd, 2.0);
+    assert_eq!(result.login_month[&files[0].login].usd, 2.0);
+
+    let today = local_day_index(NOW_SECS, Some("UTC")).unwrap();
+    assert_eq!(result.days.len(), 1);
+    assert_eq!(result.days[&today].usd, 2.0);
+    assert_eq!(
+        result.models.keys().cloned().collect::<Vec<_>>(),
+        vec!["within-skew".to_owned()],
+        "rows past skew tolerance must not create model entries"
+    );
+    assert_eq!(result.models["within-skew"].tally.year.usd, 2.0);
+    assert_eq!(
+        result.roles.subagents.keys().cloned().collect::<Vec<_>>(),
+        vec!["within-role".to_owned()],
+        "rows past skew tolerance must not create role entries"
+    );
+    assert_eq!(result.roles.subagents["within-role"].tally.year.usd, 2.0);
+    assert_eq!(
+        result.roles.subagents["within-role"].effort.year.active_ms,
+        50
+    );
+
+    let kimi_wire = dir.path().join("kimi/sessions/hash/session-id/wire.jsonl");
+    std::fs::create_dir_all(kimi_wire.parent().unwrap()).unwrap();
+    std::fs::write(
+        &kimi_wire,
+        "{\"type\":\"usage.record\",\"time\":1750000000000000,\"model\":\"moonshot/kimi-k2.5\",\"usageScope\":\"turn\",\"usage\":{\"inputOther\":100,\"output\":50}}\n",
+    )
+    .unwrap();
+    let kimi_files = vec![spending_file(
+        crate::agents::definition_by_kind("kimi").unwrap(),
+        kimi_wire,
+    )];
+    let kimi_result = SpendingWalker::new().walk_local(
+        &paths.shared_spending_cursor_path(),
+        &WalkRequest {
+            history: &paths.spending_history,
+            files: &kimi_files,
+            prices: &PriceBook::default(),
+            now_secs: NOW_SECS,
+            origin_overrides: &HashMap::new(),
+            user_inputs: &[],
+            scope: None,
+            spec: &spec,
+        },
+        &mut SilentWalk,
+    );
+    for (name, window) in [
+        ("day", &kimi_result.spending.total.day),
+        ("week", &kimi_result.spending.total.week),
+        ("month", &kimi_result.spending.total.month),
+        ("year", &kimi_result.spending.total.year),
+    ] {
+        assert_eq!(
+            window.tokens, 0,
+            "Kimi microsecond row must not count in {name}"
+        );
+    }
+    assert!(kimi_result.days.is_empty());
+    assert!(kimi_result.models.is_empty());
 }
