@@ -544,3 +544,33 @@ fn extension_dialog_waits_until_its_own_prompt_end() {
     assert_eq!(resumed.next.status, AgentStatus::Running);
     assert!(resumed.waiting_cleared);
 }
+
+#[test]
+fn tool_call_ask_ignores_ui_prompt_title() {
+    let decoded = decode(
+        "tool_call",
+        &json!({
+            "session_id": "sess-1",
+            "tool_call_id": "ask-call",
+            "tool_name": "ask_user_question",
+            "has_ui": true,
+            "ui_prompt_title": "Should not leak"
+        }),
+    );
+    assert_eq!(decoded.class(), AgentHookClass::AwaitingUser);
+    assert!(decoded.questions().is_empty());
+    assert_eq!(decoded.ask_detail(), None);
+    assert_eq!(
+        decoded.lifecycle().map(|obs| obs.signal.clone()),
+        Some(LifecycleSignal::AwaitingInput {
+            extra_questions: 0,
+            kind: AskKind::Question,
+            ask_id: None,
+            detail: None,
+            native_key: Some("ask-call".to_owned()),
+            granted_mode: None,
+            permission_tool: None,
+            plan_excerpt: None,
+        })
+    );
+}

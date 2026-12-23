@@ -271,4 +271,22 @@ mod tests {
         assert_eq!(kinds(first), ["alphabot"]);
         assert_eq!(kinds(second), ["betabot"]);
     }
+
+    #[test]
+    fn an_absolute_setup_doc_loads() {
+        let root = tempfile::tempdir().unwrap();
+        write_plugin(root.path(), "alphabot");
+        let dir = root.path().join("alphabot");
+        let manifest = dir.join("agent.toml");
+        let readme = dir.join("README.md").display().to_string();
+        let absolute = fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("README.md", &readme);
+        fs::write(&manifest, absolute).unwrap();
+
+        let loaded = load_from_root(root.path());
+
+        assert!(loaded.errors.is_empty());
+        assert_eq!(loaded.definitions.len(), 1);
+    }
 }

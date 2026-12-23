@@ -431,6 +431,36 @@ fn missing_turn_id_scopes_fallback_dedup_key_to_session() {
 }
 
 #[test]
+fn undecodable_value_under_an_unnamed_key_leaves_the_usage_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let session_dir = dir.path().join("agent-host/sessions/s1");
+    std::fs::create_dir_all(&session_dir).unwrap();
+    let usage_path = session_dir.join("usage.json");
+    let turn = turn_json(TurnFixture {
+        number: 1,
+        turn_id: "t1",
+        model: "grok-4.7",
+        input: 1_000,
+        cache_read: 0,
+        cache_create: 0,
+        output: 10,
+        ticks: None,
+    });
+
+    for object in ["/session", "/turns/0", "/turns/0/modelUsage/grok-4.7"] {
+        let mut usage: serde_json::Value =
+            serde_json::from_str(&usage_envelope("s1", vec![turn.clone()])).unwrap();
+        usage.pointer_mut(object).unwrap()["laterKey"] = json!("LONE_SURROGATE");
+        let text = usage.to_string().replace("LONE_SURROGATE", r"\ud800");
+        std::fs::write(&usage_path, text).unwrap();
+
+        let parsed = parse(&usage_path, None, &PriceBook::fixture());
+        assert_eq!(parsed.update, SpendUpdate::Replace, "{object}");
+        assert_eq!(parsed.entries.len(), 1, "{object}");
+    }
+}
+
+#[test]
 fn mid_rewrite_malformed_or_whitespace_usage_preserves_cached_entries() {
     let dir = tempfile::tempdir().unwrap();
     let sdir = dir.path().join("agent-host/sessions/s1");
@@ -890,4 +920,88 @@ fn session_turns_pairs_grok_turns_across_same_minute_overlap_subagent_rewind_and
         assert_eq!(child_turns[0].cost_usd, None);
         assert_eq!(child_turns[0].outcome, TurnOutcome::Done);
     }
+}
+
+#[test]
+fn blank_session_id_falls_back_through_hint_then_directory_for_parse_and_session_turns() {
+    use crate::agents::capabilities::{SpendingCapability, TranscriptCapability};
+
+    let dir = tempfile::tempdir().unwrap();
+    let agent_host = dir.path().join("agent-host");
+    let session_dir = agent_host.join("sessions/dir-id");
+    let depths_dir = agent_host.join("grok-task-depths");
+    std::fs::create_dir_all(&session_dir).unwrap();
+    std::fs::create_dir_all(&depths_dir).unwrap();
+
+    let mut turn = turn_json(TurnFixture {
+        number: 1,
+        turn_id: "",
+        model: "grok-4.7",
+        input: 1_000,
+        cache_read: 0,
+        cache_create: 0,
+        output: 20,
+        ticks: Some(1_000_000_000),
+    });
+    turn.as_object_mut().unwrap().remove("turnId");
+    turn["endedAt"] = json!("2026-12-01T23:25:17Z");
+
+    let usage_path = session_dir.join("usage.json");
+    std::fs::write(&usage_path, usage_envelope("   ", vec![turn.clone()])).unwrap();
+
+    let prices = PriceBook::fixture();
+    let adapter = super::super::GrokAdapter;
+    let parsed = adapter.parse_spend(&usage_path, None, &prices);
+    assert_eq!(parsed.entries.len(), 1);
+    assert_eq!(parsed.entries[0].thread_id.as_deref(), Some("dir-id"));
+    assert_eq!(
+        parsed.entries[0].dedup_key.as_deref(),
+        Some("grok:dir-id:turn-1:grok-4.7")
+    );
+
+    let messages = vec![
+        TranscriptMessage {
+            role: TranscriptRole::User,
+            at: Some("2026-12-01T23:25:00Z".parse().unwrap()),
+            text: "hello".to_owned(),
+        },
+        TranscriptMessage {
+            role: TranscriptRole::Assistant,
+            at: None,
+            text: "world".to_owned(),
+        },
+    ];
+
+    std::fs::write(depths_dir.join("dir-id"), "1").unwrap();
+    assert!(
+        adapter
+            .parse_spend(&usage_path, None, &prices)
+            .entries
+            .is_empty()
+    );
+
+    let with_hint = adapter.session_turns(&usage_path, &messages, &[], "hint-id", false, &prices);
+    assert_eq!(with_hint.len(), 1);
+    assert_eq!(with_hint[0].fresh_input, 1_000);
+    assert_eq!(with_hint[0].cost_usd, Some(0.1));
+
+    let without_hint = adapter.session_turns(&usage_path, &messages, &[], "   ", false, &prices);
+    assert_eq!(without_hint.len(), 1);
+    assert_eq!(without_hint[0].fresh_input, 0);
+    assert_eq!(without_hint[0].cost_usd, None);
+
+    std::fs::write(&usage_path, usage_envelope("  file-id  ", vec![turn])).unwrap();
+    let parsed_file_id = adapter.parse_spend(&usage_path, None, &prices);
+    assert_eq!(parsed_file_id.entries.len(), 1);
+    assert_eq!(
+        parsed_file_id.entries[0].thread_id.as_deref(),
+        Some("file-id")
+    );
+
+    std::fs::write(depths_dir.join("file-id"), "1").unwrap();
+    let file_id_beats_hint =
+        adapter.session_turns(&usage_path, &messages, &[], "hint-id", false, &prices);
+    assert_eq!(file_id_beats_hint.len(), 1);
+    assert_eq!(file_id_beats_hint[0].fresh_input, 0);
+    assert_eq!(file_id_beats_hint[0].cost_usd, None);
 }

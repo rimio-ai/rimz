@@ -1564,6 +1564,172 @@ fn local_context_refresh_excludes_inherited_fork_tokens_and_subagent_usage() {
 }
 
 #[test]
+fn local_context_refresh_without_session_aggregate_folds_all_six_counters() {
+    let dir = tempfile::tempdir().unwrap();
+    let grok_home = dir.path().join(".grok");
+    let full_dir = grok_home.join("agent-host/sessions/no-agg-full");
+    let total_only_dir = grok_home.join("agent-host/sessions/no-agg-total-only");
+    let zero_dir = grok_home.join("agent-host/sessions/no-agg-zero");
+    let pricing = dir.path().join("pricing.v1.sqlite");
+    for d in [&full_dir, &total_only_dir, &zero_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    crate::agents::PriceBook::write_fixture_cache(&pricing);
+
+    std::fs::write(
+        full_dir.join("usage.json"),
+        json!({
+            "sessionId": "no-agg-full",
+            "updatedAt": "2026-12-01T23:30:34Z",
+            "turns": [
+                {
+                    "turnNumber": 1,
+                    "endedAt": "2026-12-01T23:25:17Z",
+                    "turnId": "t1",
+                    "inputTokens": 10_000,
+                    "outputTokens": 50,
+                    "cachedReadTokens": 3_000,
+                    "cacheCreationTokens": 500,
+                    "reasoningTokens": 15,
+                    "totalTokens": 10_050,
+                    "primaryModelId": "grok-4.7"
+                },
+                {
+                    "turnNumber": 2,
+                    "endedAt": "2026-12-01T23:30:34Z",
+                    "turnId": "t2",
+                    "inputTokens": 4_000,
+                    "outputTokens": 40,
+                    "cachedReadTokens": 1_000,
+                    "cacheCreationTokens": 500,
+                    "reasoningTokens": 25,
+                    "totalTokens": 4_040,
+                    "primaryModelId": "grok-4.7"
+                },
+                {
+                    "turnNumber": 3,
+                    "turnId": "t-incomplete",
+                    "inputTokens": 99_999,
+                    "outputTokens": 999,
+                    "reasoningTokens": 500,
+                    "totalTokens": 100_998,
+                    "usageIsIncomplete": true
+                },
+                {
+                    "turnNumber": 4,
+                    "turnId": "t-zero",
+                    "inputTokens": 0,
+                    "outputTokens": 0,
+                    "cachedReadTokens": 0,
+                    "cacheCreationTokens": 0,
+                    "reasoningTokens": 0,
+                    "totalTokens": 0
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    std::fs::write(
+        total_only_dir.join("usage.json"),
+        json!({
+            "sessionId": "no-agg-total-only",
+            "turns": [
+                {
+                    "turnNumber": 1,
+                    "turnId": "t-total",
+                    "inputTokens": 0,
+                    "outputTokens": 0,
+                    "cachedReadTokens": 0,
+                    "cacheCreationTokens": 0,
+                    "reasoningTokens": 0,
+                    "totalTokens": 50
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    std::fs::write(
+        zero_dir.join("usage.json"),
+        json!({
+            "sessionId": "no-agg-zero",
+            "turns": [
+                {
+                    "turnNumber": 1,
+                    "turnId": "t-zero",
+                    "inputTokens": 0,
+                    "outputTokens": 0,
+                    "cachedReadTokens": 0,
+                    "cacheCreationTokens": 0,
+                    "reasoningTokens": 0,
+                    "totalTokens": 0
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let login_env = BTreeMap::from([(
+        "GROK_HOME".to_owned(),
+        grok_home.to_string_lossy().into_owned(),
+    )]);
+    let ctx_for = |agent_id| LocalContextRefreshCtx {
+        open_permission_since: None,
+        prior_permission_settle: None,
+        login_env: &login_env,
+        agent_id,
+        model_hint: None,
+        prior_session_name: None,
+        prior_model_display_name: None,
+        current_transcript_path: None,
+        prior_transcript_path: None,
+        prior_transcript_stat: None,
+        prior_spend_fold: None,
+        prior_model_context_limits_key: None,
+        shared_pricing_cache_path: &pricing,
+    };
+
+    let full_usage = GrokAdapter
+        .local_context_refresh(RefreshTrigger::Tick, &ctx_for("no-agg-full"))
+        .expect("no-agg-full refresh")
+        .context
+        .tokens
+        .into_value()
+        .and_then(|t| t.session_usage)
+        .expect("no-agg-full session_usage");
+    assert_eq!(full_usage.input_tokens, Some(9_000));
+    assert_eq!(full_usage.cache_read_input_tokens, Some(4_000));
+    assert_eq!(full_usage.cache_creation_input_tokens, Some(1_000));
+    assert_eq!(full_usage.output_tokens, Some(50));
+    assert_eq!(full_usage.thinking_tokens, Some(40));
+
+    let total_only_usage = GrokAdapter
+        .local_context_refresh(RefreshTrigger::Tick, &ctx_for("no-agg-total-only"))
+        .expect("no-agg-total-only refresh")
+        .context
+        .tokens
+        .into_value()
+        .and_then(|t| t.session_usage)
+        .expect("total-only session_usage");
+    assert_eq!(total_only_usage.input_tokens, Some(0));
+    assert_eq!(total_only_usage.output_tokens, Some(0));
+    assert_eq!(total_only_usage.thinking_tokens, None);
+
+    let zero_usage = GrokAdapter
+        .local_context_refresh(RefreshTrigger::Tick, &ctx_for("no-agg-zero"))
+        .expect("no-agg-zero refresh")
+        .context
+        .tokens
+        .into_value()
+        .and_then(|t| t.session_usage);
+    assert_eq!(zero_usage, None);
+}
+
+#[test]
 fn session_only_local_refresh_preserves_window_and_monotonic_session_totals() {
     let dir = tempfile::tempdir().unwrap();
     let grok_home = dir.path().join(".grok");
@@ -3480,6 +3646,22 @@ fn live_permission_mode_decodes_root_hooks_isolates_children_and_preserves_grant
     );
     assert_eq!(
         snake_only
+            .observed_context()
+            .and_then(|obs| obs.context.permission_mode),
+        Some(LivePermissionMode::Plan)
+    );
+
+    let blank_camel = hook_output(
+        &adapter,
+        "UnknownFutureHook",
+        &json!({
+            "sessionId": "grok-root",
+            "permissionMode": "  ",
+            "permission_mode": "plan",
+        }),
+    );
+    assert_eq!(
+        blank_camel
             .observed_context()
             .and_then(|obs| obs.context.permission_mode),
         Some(LivePermissionMode::Plan)
