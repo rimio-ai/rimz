@@ -2,29 +2,29 @@
 
 > Read [model.md](./model.md) for the provider-neutral agent model and [adapter.md](./adapter.md) for the integration layer every adapter implements. The upstream protocol and 1.4.9 captures are in [muse-reference.md](../../externals/agent-adapter/muse-reference.md#149-capture), and user-facing limits are in [agent-support.md](../../reference/agent-support.md#muse).
 
-Managed command hooks are Muse's only signal source. Muse Code 1.4.9 is both the version floor and the only captured release, and every capture ran Muse's offline `echo` provider, which calls no tools. Model tool calls, native approvals, `StopFailure`, model-spawned children, compaction, and real usage have not been observed, so their mappings rest on documented payload shapes ([1.4.9 capture](../../externals/agent-adapter/muse-reference.md#149-capture)).
+Managed command hooks are Muse's only signal source. Muse Code 1.4.9 is both the version floor and the only captured release, and every capture ran Muse's offline `echo` provider, which calls no tools. Model tool calls, native approvals, and `StopFailure` have not been observed, so their mappings rest on documented payload shapes ([1.4.9 capture](../../externals/agent-adapter/muse-reference.md#149-capture)). Model-spawned children, compaction, and real usage have not been observed either: RimZ maps no child and no usage, and reads compaction only from `SessionStart(source=compact)`.
 
 ## Hooks
 
 `crates/rimz/src/agents/adapters/muse/install.rs::render_hooks` omits a `RIMZ_AGENT_PID=$PPID` stamp so the hook command stays shell-neutral; owner discovery walks process ancestors instead ([Hook environment and owner](#hook-environment-and-owner)). Every reply is silent because empty stdout with exit 0 is Muse's documented neutral reply. Only `Interrupt` installs async because Muse 1.4.9 skips a synchronous `Interrupt` handler with an error, while `PermissionRequest` installs synchronous so its Waiting state cannot arrive after the tool finishes.
 
-In `crates/rimz/src/agents/adapters/muse/mod.rs::MuseAdapter::decode_hook`, both `Interrupt` and `Stop` record Muse's native `turn_id` because Muse emits no `Stop` for an interrupted turn; closing the turn stops a late tool report from reopening Running. Tool ids starting with `user_shell_` mark explicit `!` shell input typed by the user, which has no model turn around it, so `decode_hook` drops the lifecycle signal to keep resting cards idle.
+In `crates/rimz/src/agents/adapters/muse/mod.rs::MuseAdapter::decode_hook`, `Stop`, `StopFailure`, and `Interrupt` each close the turn under Muse's native `turn_id`, so a late tool report cannot reopen Running. `Interrupt` has to close the turn itself because Muse emits no `Stop` for an interrupted one. Tool ids starting with `user_shell_` mark explicit `!` shell input typed by the user, which has no model turn around it, so `decode_hook` drops the lifecycle signal to keep resting cards idle.
 
-Tool approvals route to Muse's pane and have no `rimz answer` path because `PermissionRequest` exposes no question text or options that RimZ extracts. Clarifying questions have no captured hook and do not raise Waiting (`MuseAdapter::decode_hook`). Three approval properties remain unverified: whether the silent reply preserves Muse's native approval UI, whether `PermissionRequest` fires before or after Muse's approval judge decides, and hook latency before the prompt renders.
+Tool approvals are answered in Muse's pane. They have no `rimz answer` path because `MuseAdapter` declares no `AnswerActions`: no native approval prompt has been captured, so no key sequence is verified. Clarifying questions have no captured hook and do not raise Waiting (`MuseAdapter::decode_hook`). Three approval properties remain unverified: whether the silent reply preserves Muse's native approval UI, whether `PermissionRequest` fires before or after Muse's approval judge decides, and hook latency before the prompt renders.
 
 Muse runs internal reminder children (`skill-reminder`, `goal-reminder`, `verify-reminder`) on ordinary turns, and their hook payloads put the child id in `session_id` while `MUSE_SESSION_ID` stays the root. `crates/rimz/src/agents/adapters/muse/mod.rs::MuseAdapter::hook_ingress` therefore drops hooks before store work whenever `MUSE_SESSION_ID` and `MUSE_THREAD_ID` are both set and differ. Model-spawned children have not been captured, so RimZ projects no child cards.
 
-`crates/rimz/src/agents/adapters/muse/mod.rs::MUSE_HOOKS` omits `SubagentStart` and `SubagentStop` (which would report only internal reminder children) as well as per-LLM-call hooks, `PostToolBatch`, compaction hooks, and delayed `Notification`, because each lacks a capture or a RimZ consumer.
+`crates/rimz/src/agents/adapters/muse/mod.rs::MUSE_HOOKS` omits `SubagentStart` and `SubagentStop` (captured only for internal reminder children) as well as per-LLM-call hooks, `PostToolBatch`, compaction hooks, and delayed `Notification`, because each lacks a capture or a RimZ consumer.
 
 ## Install
 
 Ownership in `crates/rimz/src/agents/adapters/muse/install.rs::MuseManagedIntegration` is structural (`owns_settings` checks that `managed_hooks_path` points to RimZ's `rimz-hooks.json`), with no `_rimz_managed` or `_rimz_sync` marker, because Muse 1.4.9 skips any hook group or handler carrying either key. Muse therefore cannot use the marker-based shared JSON installer. [The hook command reference](../../reference/cli/hooks-trust.md#what-install-writes) lists the user-visible edits.
 
-`crates/rimz/src/agents/adapters/muse/install.rs::refuse_old_cli` enforces the 1.4.9 floor because 1.4.9 is the oldest captured release. `settings_candidate` refuses an existing `settings.json` whose `schema_version` is not `1` because Muse refuses to start on it and RimZ does not repair broken settings, and refuses when `managed_hooks_path` names another file so RimZ does not displace another managed hook source. Because `install_blocker` delegates to `preview`, detected installs skip a blocked Muse install while `rimz hooks install muse` reports the refusal ([adapter.md](./adapter.md#hook-install)).
+`crates/rimz/src/agents/adapters/muse/install.rs::refuse_old_cli` enforces the 1.4.9 floor because 1.4.9 is the oldest captured release. `settings_candidate` refuses an existing `settings.json` whose `schema_version` is not `1`, because Muse refuses to start on it and RimZ does not repair broken settings. It also refuses when `managed_hooks_path` names another file, so RimZ never displaces another managed hook source. `install_at` writes `rimz-hooks.json` before `settings.json`, because Muse accepts a `managed_hooks_path` that names a missing file and then runs no hooks. Because `install_blocker` delegates to `preview`, detected installs skip a blocked Muse install while `rimz hooks install muse` reports the refusal ([adapter.md](./adapter.md#hook-install)).
 
-Two discrepancies in `MuseManagedIntegration` are known: `installed` checks whether `managed_hooks_env_vars` is a superset of `passthrough_names`, while `outdated_files` compares the array for exact equality; `uninstall_at` keys `removed_events` solely on whether `rimz-hooks.json` existed, even when `settings.json` alone was cleaned up.
+Two discrepancies in `MuseManagedIntegration` are known. `installed` accepts extra names in `managed_hooks_env_vars`, while `outdated_files` wants an exact match, so a settings file with extra names is listed as outdated only when something else is stale. `uninstall_at` reports removed events only when `rimz-hooks.json` existed, even if it cleaned up `settings.json` alone.
 
-Install reads only user `settings.json` and never reads Muse's enterprise policy planes (`MuseManagedIntegration::installed`), so a passing detection does not prove hooks run under an enterprise policy. Whether a policy can override `managed_hooks_path` or `managed_hooks_env_vars` is unestablished upstream; `muse config status` is Muse's own policy inspection command.
+Of Muse's settings, RimZ reads only the user `settings.json` and never the enterprise policy planes (`MuseManagedIntegration::installed`), so a passing detection does not prove hooks run under an enterprise policy. Whether a policy can override `managed_hooks_path` or `managed_hooks_env_vars` is unestablished upstream.
 
 ### Hook environment and owner
 
@@ -36,7 +36,7 @@ Without a PID stamp, `crates/rimz/src/hook_drain/owner.rs::hook_agent_pid` walks
 
 ## Launch
 
-In `crates/rimz/src/agents/adapters/muse/mod.rs::MUSE_DESCRIPTOR`, `Auto` passes `--permission-profile :auto-review` explicitly so a launch never inherits the user's default profile, and `Yolo` passes only `--yolo` because Muse refuses `--permission-profile` alongside `--approval-mode` or `--yolo`. Because Muse has no separate `auto-approve` mode, `AutoApproveSupport::RunsAsYolo` runs `auto-approve` as `--yolo` with a warning.
+In `crates/rimz/src/agents/adapters/muse/mod.rs::MUSE_DESCRIPTOR`, `Auto` passes `--permission-profile :auto-review` explicitly, so an Auto launch does not depend on the user's default profile. `Yolo` passes only `--yolo`, because Muse refuses `--permission-profile` alongside `--approval-mode` or `--yolo`. Because Muse has no separate `auto-approve` mode, `AutoApproveSupport::RunsAsYolo` runs `auto-approve` as `--yolo` with a warning.
 
 Prompts follow `--` so a leading hyphen is not parsed as an option, but a single-word prompt equal to a Muse subcommand (such as `muse -- resume`) still runs that subcommand; multi-word prompts avoid the collision.
 
@@ -52,7 +52,6 @@ Named accounts are unsupported because Muse exposes no config-home override of i
 
 ## Known gaps
 
-- Model tool calls, native approvals, `StopFailure`, and model-spawned children map from documented shapes only, and `:read-only` enforcement at a real tool call is untested.
+- Model tool calls, native approvals, and `StopFailure` map from documented shapes only, and `:read-only` enforcement at a real tool call is untested.
+- Model-spawned children have never been captured, and RimZ shows no card for them.
 - `/compact` was unavailable under `echo`, so whether Muse fires `SessionStart(source=compact)` is unverified and no compaction hook is installed.
-- Native approval UI preservation under silent hook replies, `PermissionRequest` ordering relative to Muse's approval judge, and enterprise policy overrides over managed-hook settings are unverified.
-- A one-word prompt matching a Muse subcommand runs that subcommand even after `--`.
