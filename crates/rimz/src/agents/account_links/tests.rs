@@ -1688,6 +1688,18 @@ fn a_daemon_refuses_the_unlink_of_a_directory_only_while_it_holds_or_hides_sessi
 }
 
 #[test]
+fn a_standalone_antigravity_account_keeps_links_into_the_default_home() {
+    let home = Fixture::new("antigravity");
+    fs::create_dir_all(home.native.join("brain")).unwrap();
+    for name in ["brain", "custom.lock"] {
+        symlink(home.native.join(name), home.named.join(name)).unwrap();
+    }
+    let report = home.run(false);
+    assert_eq!(names(&home.named), ["brain", "custom.lock"]);
+    assert_eq!(report.to_string(), "");
+}
+
+#[test]
 fn reconciling_a_shared_antigravity_account_sets_non_login_entries_aside_without_links() {
     let home = Fixture::new("antigravity");
     fs::create_dir_all(home.native.join("conversations")).unwrap();
