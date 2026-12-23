@@ -51,8 +51,7 @@ use super::{
     AgentLifecycleObservation, AgentTurnError, AnswerActions, BackgroundShellReport,
     ClassifiedHook, HookOutput, HookRouting, LocalSessionObservation, PermissionDecision, Result,
     SanitizedPrompt, SpawnedSubagent, SubagentCorrelation, SubagentCorrelationInput,
-    SubagentIdentity, SubagentSpawnInput, TranscriptMessage, TurnErrorClass, non_empty_trimmed,
-    resolve_subagent_identity, sanitize_user_prompt,
+    SubagentSpawnInput, TranscriptMessage, TurnErrorClass, non_empty_trimmed,
 };
 #[cfg(test)]
 use crate::agents::PermissionMode;
@@ -665,62 +664,11 @@ impl crate::agents::capabilities::HookCapability for AntigravityAdapter {
         &self,
         input: SubagentCorrelationInput<'_>,
     ) -> Option<SubagentCorrelation> {
-        let (child_id, parent_id) = match resolve_subagent_identity(
-            self.spec().kind,
-            "transcript_correlation",
-            Some(input.child_agent_id.as_str()),
-            Some(input.parent_agent_id.as_str()),
-            &Value::Null,
-        ) {
-            SubagentIdentity::Resolved {
-                agent_id,
-                parent_agent_id,
-            } => (agent_id, parent_agent_id),
-            SubagentIdentity::Quarantined => return None,
-        };
-        let parent_transcript = input
-            .parent_transcript_path
-            .map(Path::to_path_buf)
-            .or_else(|| session::transcript_for_session(parent_id.as_str(), input.login_env))?;
-        let correlated = session::correlate_subagent(
-            &parent_transcript,
-            parent_id.as_str(),
-            input.parent_workspace?,
-            child_id.as_str(),
-            input.child_workspace?,
-            input.login_env,
-        )?;
-        let role = non_empty_trimmed(&correlated.role);
-        let prompt = sanitize_user_prompt(Some(&correlated.prompt));
-        Some(SubagentCorrelation {
-            agent_name: non_empty_trimmed(&correlated.type_name),
-            role: role.clone(),
-            task: role.or_else(|| prompt.clone()),
-            prompt,
-            model: None,
-        })
+        session::correlate_subagent(input)
     }
 
     fn spawned_subagents(&self, input: SubagentSpawnInput<'_>) -> Vec<SpawnedSubagent> {
-        let Some(parent_workspace) = input.parent_workspace else {
-            return Vec::new();
-        };
-        let Some(parent_transcript) =
-            input
-                .parent_transcript_path
-                .map(Path::to_path_buf)
-                .or_else(|| {
-                    session::transcript_for_session(input.parent_agent_id.as_str(), input.login_env)
-                })
-        else {
-            return Vec::new();
-        };
-        session::spawned_subagents(
-            &parent_transcript,
-            input.parent_agent_id.as_str(),
-            parent_workspace,
-            input.login_env,
-        )
+        session::spawned_subagents(input)
     }
 }
 
