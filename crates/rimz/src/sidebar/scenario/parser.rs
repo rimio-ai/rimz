@@ -480,6 +480,9 @@ fn reachable(
             .capabilities
             .observes_native_child_lifecycle(),
         IntegrationConcern::UserQuestion => !definition.spec().capabilities.observes_question_ask(),
+        IntegrationConcern::RichContext => {
+            !definition.spec().capabilities.allows_scenario_set_model()
+        }
         concern => matches!(
             definition.concern_coverage(concern),
             ConcernCoverage::Unsupported { .. }

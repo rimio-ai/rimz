@@ -64,6 +64,7 @@ A plugin's spec must outlive the process like a built-in's `static` spec, becaus
 | `capabilities.direct_account_usage` | true when an account probe is declared |
 | `capabilities.local_session_discovery` | `Unsupported` |
 | `capabilities.transcript_tail_context`, `context_lags_compaction`, `lifecycle_reports_fill`, `daemon_hooked_sessions`, `transcript_origin_override`, `prompt_context`, `hook_context`, `remote_control`, `permission_before_auto_review`, `request_start_record` | off |
+| `capabilities.allows_scenario_set_model` | true when `emits` includes `context` |
 | `capabilities.observations` | `crates/rimz/src/agents/definition.rs::DecoderObservations`: `question_ask` is `emits.contains("awaiting_input") && native-ask-ui`, `native_child_lifecycle` is `subagents && emits.contains("subagent_start") && emits.contains("subagent_end")`, `live_permission_mode`/`session_end_reason`/`request_retry` are `false` (absent from protocol 1), and every other field defaults `true` |
 | `capabilities.same_pane_session` | `KeepPrimary` |
 | `launch` | `LaunchSpec::EMPTY` without a `[launch]` table. The two `launch.*` rows below hold only with one |

@@ -412,6 +412,7 @@ static OMP_DESCRIPTOR: AgentSpec = AgentSpec {
             background_sessions: false,
         },
         request_start_record: definition::RequestStartRecord::Unrecorded,
+        allows_scenario_set_model: true,
         observations: definition::DecoderObservations {
             pre_tool_activity: true,
             current_tool: false,

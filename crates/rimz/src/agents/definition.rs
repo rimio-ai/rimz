@@ -1949,11 +1949,20 @@ pub struct Capabilities {
     pub same_pane_session: SamePaneSessionPolicy,
     pub remote_control: RemoteControlCapability,
     pub request_start_record: RequestStartRecord,
+    #[cfg_attr(
+        not(feature = "testkit"),
+        expect(dead_code, reason = "read only by sidebar::scenario under testkit")
+    )]
+    pub(in crate::agents) allows_scenario_set_model: bool,
     pub(in crate::agents) observations: DecoderObservations,
 }
 
 #[cfg(feature = "testkit")]
 impl Capabilities {
+    pub(crate) const fn allows_scenario_set_model(&self) -> bool {
+        self.allows_scenario_set_model
+    }
+
     pub(crate) const fn observes_native_child_lifecycle(&self) -> bool {
         self.observations.native_child_lifecycle
     }

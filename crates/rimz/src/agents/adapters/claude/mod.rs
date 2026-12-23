@@ -182,6 +182,7 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
         request_start_record: RequestStartRecord::Recorded {
             since: Some(CliVersion::new(2, 1, 300)),
         },
+        allows_scenario_set_model: true,
         observations: DecoderObservations {
             pre_tool_activity: true,
             current_tool: true,

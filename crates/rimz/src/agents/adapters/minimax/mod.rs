@@ -84,6 +84,7 @@ static MINIMAX_SPEC: AgentSpec = AgentSpec {
             background_sessions: false,
         },
         request_start_record: RequestStartRecord::Unrecorded,
+        allows_scenario_set_model: true,
         observations: DecoderObservations {
             pre_tool_activity: true,
             current_tool: true,
