@@ -284,6 +284,23 @@ fn a_swap_with_both_panes_listed_answers_the_holder_for_the_agent_and_each_sessi
 }
 
 #[test]
+fn a_session_replaced_in_the_middle_of_its_turn_never_takes_the_pane_of_its_holder() {
+    let fixture = Fixture::new();
+    let old = launch_session(&fixture, "claude", "sess-old", 0, Some("terminal_1"));
+    let mut new = launch_session(&fixture, "claude", "sess-new", 1, Some("terminal_1"));
+    new.status = AgentStatus::Idle;
+    let read = fixture.read(vec![old, new], listed(&["terminal_1"]));
+    let kind = AgentKind::new_unchecked("claude");
+    let answer = read.agent_hosting(&kind, &"launch_agent".into());
+    assert_eq!(holder_id(&answer), Some("sess-new".to_owned()));
+    assert_eq!(answer.hosting, pane_of("terminal_1"));
+    assert_eq!(
+        read.session_hosting(&kind, &"sess-old".into()),
+        Hosting::Nowhere
+    );
+}
+
+#[test]
 fn a_holder_of_another_kind_answers_for_the_agent_asked_by_its_old_kind() {
     let fixture = Fixture::new();
     let mut old = launch_session(&fixture, "codex", "sess-codex", 0, None);
