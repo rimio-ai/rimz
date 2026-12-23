@@ -174,6 +174,7 @@ fn children_have_split_routing_and_parented_start_stop() {
     let tool = hook_output(&QoderAdapter, "PostToolUse", &payload);
     assert_eq!(tool.event_agent_id().map(|id| id.as_str()), Some("child"));
     assert_eq!(tool.context_agent_id().map(|id| id.as_str()), Some("root"));
+    assert!(tool.lifecycle().is_none());
     for (event, signal) in [
         ("SubagentStart", LifecycleSignal::SubagentStarted),
         (

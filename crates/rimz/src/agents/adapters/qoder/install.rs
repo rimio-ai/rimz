@@ -1,5 +1,3 @@
-//! Managed JSON hooks with the closed-event-schema release floor.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 

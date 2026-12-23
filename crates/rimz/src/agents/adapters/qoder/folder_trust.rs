@@ -1,5 +1,3 @@
-//! Read-only folder decisions and strict, explicitly approved trust previews.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -37,8 +35,6 @@ pub(super) fn folder_trust(cwd: &Path, env: &BTreeMap<String, String>) -> Folder
     FolderTrust::Undecided(FolderTrustGap { path, key, grant })
 }
 
-/// Qoder's own match: folder trust switched off, or a trusted or additional
-/// directory that is `key` or a component-wise ancestor of it.
 fn trusts(settings: &Value, key: &Path) -> bool {
     if settings.pointer("/security/folderTrust/enabled") == Some(&Value::Bool(false)) {
         return true;

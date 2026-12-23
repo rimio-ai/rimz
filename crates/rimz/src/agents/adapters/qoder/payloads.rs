@@ -1,5 +1,3 @@
-//! Consumed fields on Qoder's Claude-shaped native hook envelopes.
-
 use serde::Deserialize;
 
 use crate::agents::hook_types::{CompactTrigger, HookEventCommon, SessionSource};

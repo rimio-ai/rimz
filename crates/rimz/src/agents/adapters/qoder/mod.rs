@@ -1,5 +1,3 @@
-//! Qoder's native hook and interactive launch adapter.
-
 mod folder_trust;
 mod install;
 mod payloads;
