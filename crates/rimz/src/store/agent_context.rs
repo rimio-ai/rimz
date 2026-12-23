@@ -90,6 +90,7 @@ pub fn write(
         turn_error_observed,
         request_retry_observed: false,
         permission_mode_observed: false,
+        session_name_observed: false,
     };
     write_observation(runtime, kind, &observation, owner_started_at, |_| true).map(|_| ())
 }

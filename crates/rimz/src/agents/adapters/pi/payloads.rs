@@ -170,6 +170,10 @@ pub(super) fn parse_payload(payload: &Value) -> PiHookPayload {
             .get("session_id")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
+        session_name: payload
+            .get("session_name")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
         rate_limits: payload
             .get("rate_limits")
             .or_else(|| payload.get("rateLimits"))

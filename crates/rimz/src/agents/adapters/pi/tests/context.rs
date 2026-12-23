@@ -556,3 +556,109 @@ fn decode_hook_observes_session_name_cache_write_rate_limits_tokens_and_fast_onl
         );
     }
 }
+
+#[test]
+fn session_info_changed_without_session_name_clears_stored_name() {
+    let t0 = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let t1 = jiff::Timestamp::from_second(1_700_000_010).unwrap();
+    let t2 = jiff::Timestamp::from_second(1_700_000_020).unwrap();
+
+    for clear_payload in [
+        json!({"session_id": "sess-1"}),
+        json!({"session_id": "sess-1", "session_name": serde_json::Value::Null}),
+        json!({"session_id": "sess-1", "session_name": "   "}),
+    ] {
+        let mut record = crate::agents::context::record::AgentContextRecord::new(
+            "pi",
+            "sess-1",
+            AgentContext {
+                session_name: Some("Old title".to_owned()),
+                model_id: Some("gpt-5".to_owned()),
+                ..AgentContext::new("pi", t0)
+            },
+        );
+        let cleared = decode("session_info_changed", &clear_payload)
+            .take_observed_context()
+            .expect("session_info_changed clear must emit a context observation");
+        assert_eq!(cleared.context.session_name, None);
+        assert!(record.merge_context_observation("pi", cleared, t1));
+        assert_eq!(record.context.session_name, None);
+        assert_eq!(record.context.model_id.as_deref(), Some("gpt-5"));
+    }
+
+    let mut malformed_sibling = crate::agents::context::record::AgentContextRecord::new(
+        "pi",
+        "sess-1",
+        AgentContext {
+            session_name: Some("Old title".to_owned()),
+            ..AgentContext::new("pi", t0)
+        },
+    );
+    let sibling_obs = decode(
+        "session_info_changed",
+        &json!({
+            "session_id": "sess-1",
+            "session_name": "New",
+            "total_cost_usd": "bad"
+        }),
+    )
+    .take_observed_context()
+    .expect("session_info_changed with valid session_name and malformed sibling");
+    assert!(malformed_sibling.merge_context_observation("pi", sibling_obs, t1));
+    assert_eq!(
+        malformed_sibling.context.session_name.as_deref(),
+        Some("New")
+    );
+
+    let mut wrong_type = crate::agents::context::record::AgentContextRecord::new(
+        "pi",
+        "sess-1",
+        AgentContext {
+            session_name: Some("Old title".to_owned()),
+            ..AgentContext::new("pi", t0)
+        },
+    );
+    assert!(
+        decode(
+            "session_info_changed",
+            &json!({"session_id": "sess-1", "session_name": 123}),
+        )
+        .take_observed_context()
+        .is_none()
+    );
+    let wrong_type_with_limits = decode(
+        "session_info_changed",
+        &json!({
+            "session_id": "sess-1",
+            "session_name": 123,
+            "rate_limits": [{"used_percentage": 50}]
+        }),
+    )
+    .take_observed_context()
+    .expect("session_info_changed with malformed session_name and valid rate_limits");
+    assert!(wrong_type.merge_context_observation("pi", wrong_type_with_limits, t1));
+    assert_eq!(
+        wrong_type.context.session_name.as_deref(),
+        Some("Old title")
+    );
+
+    let mut preserved = crate::agents::context::record::AgentContextRecord::new(
+        "pi",
+        "sess-1",
+        AgentContext {
+            session_name: Some("Kept title".to_owned()),
+            ..AgentContext::new("pi", t0)
+        },
+    );
+    let model_only = decode(
+        "model_select",
+        &json!({"session_id": "sess-1", "model": "gpt-5.5"}),
+    )
+    .take_observed_context()
+    .expect("model_select context");
+    assert!(preserved.merge_context_observation("pi", model_only, t2));
+    assert_eq!(
+        preserved.context.session_name.as_deref(),
+        Some("Kept title")
+    );
+}

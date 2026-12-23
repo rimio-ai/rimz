@@ -518,6 +518,7 @@ pub(super) struct TracedContextObservation {
     pub(super) turn_error_observed: bool,
     pub(super) request_retry_observed: bool,
     pub(super) permission_mode_observed: bool,
+    pub(super) session_name_observed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -810,6 +811,7 @@ impl TraceNormalizer {
             turn_error_observed: obs.turn_error_observed,
             request_retry_observed: obs.request_retry_observed,
             permission_mode_observed: obs.permission_mode_observed,
+            session_name_observed: obs.session_name_observed,
         })
     }
 

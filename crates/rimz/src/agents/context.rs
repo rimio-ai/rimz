@@ -157,6 +157,7 @@ pub struct ContextObservation {
     pub turn_error_observed: bool,
     pub request_retry_observed: bool,
     pub permission_mode_observed: bool,
+    pub session_name_observed: bool,
 }
 
 impl ContextObservation {
@@ -170,6 +171,7 @@ impl ContextObservation {
             turn_error_observed: false,
             request_retry_observed: false,
             permission_mode_observed: false,
+            session_name_observed: false,
         })
     }
 }

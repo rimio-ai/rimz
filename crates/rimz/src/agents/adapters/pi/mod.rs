@@ -777,6 +777,7 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
         decoded.set_observed_context(pi_observed_context_for_event(
             self.spec().kind,
             Some(event_name),
+            payload,
             &parsed,
         ));
 
@@ -913,7 +914,7 @@ impl crate::agents::capabilities::ContextCapability for PiAdapter {
     fn observe_context(&self, source: &str, payload: &Value) -> Option<super::ContextObservation> {
         let event_name = payload.get("hook_event_name").and_then(Value::as_str);
         let parsed = payloads::parse_payload(payload);
-        pi_observed_context_for_event(source, event_name, &parsed)
+        pi_observed_context_for_event(source, event_name, payload, &parsed)
     }
 }
 
@@ -996,9 +997,15 @@ fn pi_reading(parsed: &payloads::PiHookPayload, observed_at: Timestamp) -> Optio
 fn pi_observed_context_for_event(
     source: &str,
     event_name: Option<&str>,
+    payload: &Value,
     parsed: &payloads::PiHookPayload,
 ) -> Option<super::ContextObservation> {
     let agent_id = parsed.session_id.clone()?;
+    let session_name = parsed.session_name.as_deref().and_then(non_empty_trimmed);
+    let session_name_observed = event_name == Some("session_info_changed")
+        && payload
+            .get("session_name")
+            .is_none_or(|value| value.is_null() || value.is_string());
     let model_provider = parsed.model_provider.as_deref().and_then(non_empty_trimmed);
     let sub_provider = parsed.provider.as_deref().and_then(non_empty_trimmed);
     let observed_at = Timestamp::now();
@@ -1027,7 +1034,8 @@ fn pi_observed_context_for_event(
     if parsed.model.is_none()
         && model_provider.is_none()
         && sub_provider.is_none()
-        && parsed.session_name.is_none()
+        && session_name.is_none()
+        && !session_name_observed
         && parsed.effort.is_none()
         && parsed.fast.is_none()
         && parsed.last_cache_write.is_none()
@@ -1038,7 +1046,7 @@ fn pi_observed_context_for_event(
         return None;
     }
     let context = AgentContext {
-        session_name: parsed.session_name.clone(),
+        session_name,
         model_id: parsed.model.clone(),
         model_provider,
         sub_provider,
@@ -1050,7 +1058,9 @@ fn pi_observed_context_for_event(
         rate_limits,
         ..AgentContext::new(source, observed_at)
     };
-    super::ContextObservation::new(agent_id, context)
+    let mut observation = super::ContextObservation::new(agent_id, context)?;
+    observation.session_name_observed = session_name_observed;
+    Some(observation)
 }
 
 fn pi_extension_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
