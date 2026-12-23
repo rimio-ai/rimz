@@ -714,3 +714,211 @@ fn usage_response_lifts_missing_five_hour_for_dynamic_month() {
     assert!(windows[0].lifted);
     assert_eq!(windows[1].duration_mins, Some(43_800));
 }
+
+#[test]
+fn reset_credit_redeemer_pins_offer_consume_codes_and_refresh() {
+    use crate::agents::account::RedemptionCode;
+    use crate::agents::capabilities::AccountCapability;
+    use crate::agents::credits::http_replay::{self, CapturedHttp};
+
+    let redeem = CodexAdapter
+        .reset_credit_redeemer()
+        .expect("codex reset credit redeemer");
+    let ok = |body: &str| CapturedHttp {
+        status: 200,
+        body: body.to_owned(),
+    };
+    let status = |code: u16| CapturedHttp {
+        status: code,
+        body: String::new(),
+    };
+    let temp_login = |base_url: Option<&str>| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("auth.json"),
+            r#"{"tokens":{"access_token":"tok-1","account_id":"acct-1"}}"#,
+        )
+        .unwrap();
+        if let Some(base_url) = base_url {
+            std::fs::write(
+                dir.path().join("config.toml"),
+                format!("chatgpt_base_url = \"{base_url}\"\n"),
+            )
+            .unwrap();
+        }
+        let env = BTreeMap::from([(
+            "CODEX_HOME".to_owned(),
+            dir.path().to_string_lossy().into_owned(),
+        )]);
+        (dir, env)
+    };
+
+    let offer_usage = r#"{
+        "plan_type": "pro",
+        "rate_limit": {
+            "primary_window": { "used_percent": 100, "reset_at": 1780092691, "limit_window_seconds": 18000 },
+            "secondary_window": { "used_percent": 20, "reset_at": 1780186207, "limit_window_seconds": 604800 }
+        },
+        "credits": { "balance": "250" }
+    }"#;
+    let offer_credits = r#"{
+        "available_count": 2,
+        "credits": [
+            { "id": "undated", "status": "available", "expires_at": null },
+            { "id": "later", "status": "available", "expires_at": "2026-07-08T00:00:00Z" },
+            { "id": "used", "status": "redeemed", "expires_at": "2026-07-01T00:00:00Z" },
+            { "id": "earlier", "status": "available", "expires_at": "2026-07-06T06:30:00Z" }
+        ]
+    }"#;
+    let refreshed_usage = r#"{
+        "plan_type": "pro",
+        "rate_limit": {
+            "primary_window": { "used_percent": 0, "reset_at": 1780110691, "limit_window_seconds": 18000 }
+        },
+        "credits": { "balance": "250" }
+    }"#;
+    let refreshed_credits = r#"{
+        "available_count": 1,
+        "credits": [
+            { "id": "later", "status": "available", "expires_at": "2026-07-08T00:00:00Z" }
+        ]
+    }"#;
+
+    let (_dir, env) = temp_login(None);
+    let make_offer = || {
+        let _guard = http_replay::enter(BTreeMap::from([
+            (usage_url(None), ok(offer_usage)),
+            (reset_credits_url(None), ok(offer_credits)),
+        ]));
+        redeem(&env).expect("redeem offer")
+    };
+
+    let offer = make_offer();
+    let capacity = offer.capacity.as_ref().expect("offer capacity");
+    assert_eq!(capacity.windows.len(), 2);
+    assert_eq!(capacity.windows[0].used_percentage, Some(100));
+    assert_eq!(capacity.windows[1].used_percentage, Some(20));
+    assert_eq!(offer.credits.count, 2);
+    assert_eq!(
+        offer.credits.soonest_expiry,
+        Some("2026-07-06T06:30:00Z".parse::<Timestamp>().unwrap())
+    );
+    assert_eq!(
+        offer.extra_credits,
+        Some(ExtraCredits::known(None, Some(10.0), None))
+    );
+
+    let (origin, server) = serve_once(r#"{"code":"nothing_to_reset","windows_reset":0}"#);
+    let (_loopback_dir, loopback_env) = temp_login(Some(&origin));
+    let loopback_offer = {
+        let _guard = http_replay::enter(BTreeMap::from([
+            (usage_url(Some(&origin)), ok(offer_usage)),
+            (reset_credits_url(Some(&origin)), ok(offer_credits)),
+        ]));
+        redeem(&loopback_env).expect("loopback offer")
+    };
+    let loopback_result = loopback_offer.consume("req-soonest").unwrap();
+    assert_eq!(loopback_result.outcome, RedemptionCode::NothingToReset);
+    assert_eq!(loopback_result.windows_reset, 0);
+    assert!(loopback_result.refreshed.is_none());
+    assert!(loopback_result.refresh_error.is_none());
+    let request = server.join().unwrap();
+    assert!(
+        request.ends_with(r#"{"redeem_request_id":"req-soonest","credit_id":"earlier"}"#),
+        "unexpected consume request: {request}"
+    );
+
+    for (wire, expected, windows_reset) in [
+        ("reset", RedemptionCode::Reset, 2),
+        ("nothing_to_reset", RedemptionCode::NothingToReset, 0),
+        ("no_credit", RedemptionCode::NoCredit, 0),
+        ("already_redeemed", RedemptionCode::AlreadyRedeemed, 0),
+        ("future_code", RedemptionCode::Unknown, 4),
+        ("cooldown", RedemptionCode::Unknown, 0),
+    ] {
+        let offer = make_offer();
+        let _guard = http_replay::enter(BTreeMap::from([
+            (
+                consume_url(None),
+                ok(&format!(
+                    r#"{{"code":"{wire}","windows_reset":{windows_reset}}}"#
+                )),
+            ),
+            (usage_url(None), ok(refreshed_usage)),
+            (reset_credits_url(None), ok(refreshed_credits)),
+        ]));
+        let result = offer.consume("req-code").unwrap();
+        assert_eq!(result.outcome, expected, "{wire}");
+        assert_eq!(result.windows_reset, windows_reset, "{wire}");
+        if expected == RedemptionCode::Reset {
+            assert_eq!(result.refresh_error, None);
+            let (identity, refreshed) = result.refreshed.expect("refreshed snapshot");
+            assert_eq!(identity.account_key.as_deref(), Some("acct-1"));
+            assert_eq!(
+                refreshed.rate_limits.as_ref().unwrap().windows[0].used_percentage,
+                Some(0)
+            );
+            assert_eq!(refreshed.reset_credits.as_ref().map(|c| c.count), Some(1));
+        } else {
+            assert!(result.refreshed.is_none(), "{wire}");
+            assert!(result.refresh_error.is_none(), "{wire}");
+        }
+    }
+
+    let bad_code_offer = make_offer();
+    let _guard = http_replay::enter(BTreeMap::from([(
+        consume_url(None),
+        ok(r#"{"code":123,"windows_reset":0}"#),
+    )]));
+    let Err(parse_err) = bad_code_offer.consume("req-non-string") else {
+        panic!("non-string consume code must fail to parse");
+    };
+    assert!(
+        parse_err.contains("parsing codex OAuth credentials, config, or usage response"),
+        "unexpected parse error: {parse_err}"
+    );
+    drop(_guard);
+
+    let failed_refresh_offer = make_offer();
+    let _guard = http_replay::enter(BTreeMap::from([
+        (
+            consume_url(None),
+            ok(r#"{"code":"reset","windows_reset":1}"#),
+        ),
+        (usage_url(None), status(500)),
+    ]));
+    let failed_refresh = failed_refresh_offer.consume("req-fail-refresh").unwrap();
+    assert_eq!(failed_refresh.outcome, RedemptionCode::Reset);
+    assert_eq!(failed_refresh.windows_reset, 1);
+    assert!(failed_refresh.refreshed.is_none());
+    assert_eq!(
+        failed_refresh.refresh_error.as_deref(),
+        Some("codex OAuth usage HTTP status 500 (host chatgpt.com)")
+    );
+    drop(_guard);
+
+    let failed_credits_offer = make_offer();
+    let _guard = http_replay::enter(BTreeMap::from([
+        (
+            consume_url(None),
+            ok(r#"{"code":"reset","windows_reset":1}"#),
+        ),
+        (usage_url(None), ok(refreshed_usage)),
+        (reset_credits_url(None), status(500)),
+    ]));
+    let failed_credits = failed_credits_offer.consume("req-fail-credits").unwrap();
+    assert_eq!(failed_credits.outcome, RedemptionCode::Reset);
+    assert_eq!(failed_credits.refresh_error, None);
+    let (_, refreshed) = failed_credits.refreshed.expect("refreshed snapshot");
+    assert!(refreshed.rate_limits.is_some());
+    assert_eq!(refreshed.reset_credits, None);
+
+    let crate::agents::AccountUsageProbe::Found {
+        snapshot: probed, ..
+    } = CodexAdapter.probe_account_usage(&env)
+    else {
+        panic!("expected probe usage snapshot");
+    };
+    assert!(probed.rate_limits.is_some());
+    assert_eq!(probed.reset_credits, None);
+}

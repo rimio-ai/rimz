@@ -3372,3 +3372,58 @@ fn codex_0_177_1_configuration_update_effort_precedence_and_cross_turn_scan() {
     }
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn scan_transcript_tail_reading_update_skips_empty_usage_and_orders_compaction() {
+    use crate::agents::context::reading::{CallSplit, ContextReading};
+
+    let t1: Timestamp = "2026-07-13T10:00:01Z".parse().unwrap();
+    let t2: Timestamp = "2026-07-13T10:00:05Z".parse().unwrap();
+    let fallback: Timestamp = "2026-07-13T12:00:00Z".parse().unwrap();
+    let expected_call = CallSplit::new(Some(1_000), None, Some(200), Some(40)).unwrap();
+
+    let usage_t1 = r#"{"timestamp":"2026-07-13T10:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1200,"cached_input_tokens":200,"output_tokens":40,"total_tokens":1240},"model_context_window":258400}}}"#;
+    let usage_t2 = r#"{"timestamp":"2026-07-13T10:00:05Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1200,"cached_input_tokens":200,"output_tokens":40,"total_tokens":1240},"model_context_window":258400}}}"#;
+    let usage_no_ts = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1200,"cached_input_tokens":200,"output_tokens":40,"total_tokens":1240},"model_context_window":258400}}}"#;
+    let zero_usage = r#"{"timestamp":"2026-07-13T10:00:09Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"total_tokens":0},"model_context_window":258400}}}"#;
+    let omitted_usage = r#"{"timestamp":"2026-07-13T10:00:09Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":42},"model_context_window":258400}}}"#;
+    let compacted_t1 = r#"{"timestamp":"2026-07-13T10:00:01Z","type":"event_msg","payload":{"type":"context_compacted"}}"#;
+    let compacted_t2 = r#"{"timestamp":"2026-07-13T10:00:05Z","type":"event_msg","payload":{"type":"context_compacted"}}"#;
+    let compacted_no_ts = r#"{"type":"event_msg","payload":{"type":"context_compacted"}}"#;
+
+    let reading_of = |lines: &[&str]| {
+        let tail = lines.join("\n");
+        let usage = scan_transcript_tail(&tail, TranscriptScanNeed::UsageOnly).into_usage();
+        match usage.reading_update(fallback) {
+            CodexReading::Reading(reading) => (Some(reading), None),
+            CodexReading::Cleared(at) => (None, Some(at)),
+            CodexReading::None => (None, None),
+        }
+    };
+
+    assert_eq!(
+        reading_of(&[usage_t1, zero_usage]),
+        (Some(ContextReading::from_call(expected_call, t1)), None)
+    );
+    assert_eq!(
+        reading_of(&[usage_t1, omitted_usage]),
+        (Some(ContextReading::from_call(expected_call, t1)), None)
+    );
+    assert_eq!(reading_of(&[usage_t1, compacted_t2]), (None, Some(t2)));
+    assert_eq!(
+        reading_of(&[usage_t1, compacted_t2, zero_usage]),
+        (None, Some(t2))
+    );
+    assert_eq!(
+        reading_of(&[compacted_t1, usage_t2]),
+        (Some(ContextReading::from_call(expected_call, t2)), None)
+    );
+    assert_eq!(
+        reading_of(&[usage_no_ts]),
+        (
+            Some(ContextReading::from_call(expected_call, fallback)),
+            None
+        )
+    );
+    assert_eq!(reading_of(&[compacted_no_ts]), (None, Some(fallback)));
+}

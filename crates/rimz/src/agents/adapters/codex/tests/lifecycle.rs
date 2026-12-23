@@ -1779,3 +1779,55 @@ fn codex_0_177_1_stop_reads_same_turn_plan_before_task_complete_and_ignores_earl
     }
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn child_identity_per_event_distinguishes_child_from_root_through_decode_hook() {
+    let shared_events = [
+        ("UserPromptSubmit", json!({ "prompt": "continue" })),
+        ("PreToolUse", json!({ "tool_name": "shell" })),
+        ("PermissionRequest", json!({ "tool_name": "shell" })),
+        ("PostToolUse", json!({ "tool_name": "shell" })),
+        ("PreCompact", json!({ "trigger": "auto" })),
+        ("PostCompact", json!({ "trigger": "auto" })),
+    ];
+    let subagent_only_events = [("SubagentStart", json!({})), ("SubagentStop", json!({}))];
+
+    for (event, base) in shared_events.iter().chain(subagent_only_events.iter()) {
+        let mut distinct = base.clone();
+        let obj = distinct.as_object_mut().unwrap();
+        obj.insert("session_id".into(), json!("sess-root"));
+        obj.insert("agent_id".into(), json!("child-1"));
+        obj.insert("agent_type".into(), json!("review"));
+        let child = hook_observation(&CodexAdapter, event, &distinct)
+            .unwrap_or_else(|| panic!("{event} with distinct agent_id must resolve to child"));
+        assert_eq!(child.agent_id.as_deref(), Some("child-1"), "{event}");
+        assert_eq!(
+            child.parent_agent_id.as_deref(),
+            Some("sess-root"),
+            "{event}"
+        );
+    }
+
+    for (event, base) in &shared_events {
+        let mut same_id = base.clone();
+        let obj = same_id.as_object_mut().unwrap();
+        obj.insert("session_id".into(), json!("sess-root"));
+        obj.insert("agent_id".into(), json!("sess-root"));
+        obj.insert("agent_type".into(), json!("review"));
+        let root = hook_observation(&CodexAdapter, event, &same_id)
+            .unwrap_or_else(|| panic!("{event} with agent_id == session_id must resolve to root"));
+        assert_eq!(root.agent_id.as_deref(), Some("sess-root"), "{event}");
+        assert_eq!(root.parent_agent_id, None, "{event}");
+    }
+
+    for (event, base) in &subagent_only_events {
+        let mut same_id = base.clone();
+        let obj = same_id.as_object_mut().unwrap();
+        obj.insert("session_id".into(), json!("sess-root"));
+        obj.insert("agent_id".into(), json!("sess-root"));
+        assert!(
+            hook_observation(&CodexAdapter, event, &same_id).is_none(),
+            "{event} with agent_id == session_id must be quarantined"
+        );
+    }
+}
