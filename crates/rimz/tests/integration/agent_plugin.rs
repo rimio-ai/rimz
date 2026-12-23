@@ -22,6 +22,22 @@ fn plugin_scaffold_registry_doctor_and_start_warnings_work_end_to_end() {
             && !env.rimz_home().join("agents.d/fallback").exists(),
         "reserved kind must refuse without a scaffold: {reserved:?}"
     );
+    for builtin in ["claude", "agy", "mcode", "opencode-mini"] {
+        let collision = env
+            .rimz()
+            .args(["agents", "register", builtin])
+            .bounded_output()
+            .expect("refuse built-in kind, alias, or variant");
+        let stderr = String::from_utf8_lossy(&collision.stderr);
+        let expected =
+            format!("agent kind `{builtin}` is built in and cannot be registered as a plugin");
+        assert!(
+            !collision.status.success()
+                && stderr.contains(&expected)
+                && !env.rimz_home().join("agents.d").join(builtin).exists(),
+            "{builtin} must refuse without a scaffold (expected {expected:?}): {collision:?}"
+        );
+    }
     let output = env
         .rimz()
         .args(["agents", "register", "testbot"])

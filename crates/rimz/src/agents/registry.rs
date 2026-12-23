@@ -65,6 +65,20 @@ pub(super) static BUILTINS: &[&AgentDefinition] = &[
     &DEEPSEEK,
 ];
 
+pub(super) fn is_builtin_name(name: &str) -> bool {
+    BUILTINS.iter().any(|definition| {
+        let spec = definition.spec();
+        spec.kind == name
+            || spec.aliases.contains(&name)
+            || spec
+                .launch
+                .definitions
+                .variants
+                .iter()
+                .any(|variant| variant.name == name)
+    })
+}
+
 pub fn all_definitions() -> impl Iterator<Item = &'static AgentDefinition> {
     let builtins = BUILTINS.iter().copied();
     let loaded = super::adapters::plugin::loaded()
