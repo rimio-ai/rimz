@@ -2011,6 +2011,77 @@ fn swap_reservations_keep_the_agent_and_refuse_what_cannot_stand() {
 }
 
 #[test]
+fn an_attach_is_refused_once_its_reservation_failed_unless_it_already_stood() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(dir.path());
+    let store = Store::open(
+        StatePaths::under(id.clone(), dir.path()).unwrap(),
+        RuntimePaths::under(id, dir.path()).unwrap(),
+    )
+    .unwrap();
+    let scope = AgentLaunchScope {
+        session_name: "session".into(),
+        cwd: dir.path().into(),
+        branch: None,
+        description: None,
+    };
+    let kind = AgentKind::new_unchecked("codex");
+    let attach = |epoch: Option<u32>, pane: &str| {
+        store.attach_agent_pane(
+            &kind,
+            &"sess-a".into(),
+            Some(&"launch_a".into()),
+            &crate::ids::LoginName::default(),
+            "session",
+            &crate::ids::PaneId::parse(pane).unwrap(),
+            runtime::current_process_owner(RuntimeOwnerKind::Agent, "sess-a"),
+            None,
+            None,
+            Some(&LaunchParams {
+                epoch,
+                ..LaunchParams::default()
+            }),
+        )
+    };
+    let source = || {
+        let rows = store.audit_rows().unwrap();
+        rows.iter()
+            .find(|row| row.agent_id == "sess-a")
+            .unwrap()
+            .clone()
+    };
+    attach(None, "tmux:%1").unwrap();
+    let reserve = |key: &str| {
+        store
+            .begin_agent_swap(
+                &source(),
+                &launch_request(key, AgentLaunchName::Mint),
+                scope.clone(),
+            )
+            .unwrap()
+    };
+    let late = reserve("launch_b");
+    let late = late.single_identity().unwrap();
+    store.abort_agent_swap(late, &scope).unwrap();
+    let before = source();
+    let refused = attach(late.launch.epoch, "tmux:%2").unwrap_err();
+    assert!(
+        matches!(&refused, StoreErr::AgentLaunchIdentity(message)
+            if message.contains("was cancelled or failed before its replacement bound")),
+        "{refused}"
+    );
+    assert_eq!(source(), before, "the agent stays in its old pane");
+
+    let stood = reserve("launch_c");
+    let stood = stood.single_identity().unwrap();
+    attach(stood.launch.epoch, "tmux:%3").unwrap();
+    store
+        .fail_agent_launch(stood, "session", dir.path())
+        .unwrap();
+    attach(stood.launch.epoch, "tmux:%3").unwrap();
+}
+
+#[test]
 fn a_cancelled_or_abandoned_swap_frees_the_launch_and_cannot_bind_late() {
     let dir = tempfile::tempdir().unwrap();
     let id = WorkspaceId::from_project_root(dir.path());

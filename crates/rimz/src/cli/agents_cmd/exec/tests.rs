@@ -35,6 +35,167 @@ fn a_restart_abandons_its_run_when_the_session_or_the_turn_does_not_go_on() {
     );
 }
 
+#[cfg(unix)]
+pub(super) fn restart_order(second: i64, tried: bool) -> rimz::agents::state::RestartOrder {
+    rimz::agents::state::RestartOrder {
+        ordered_at: jiff::Timestamp::from_second(second).unwrap(),
+        tried,
+        account: None,
+        continue_session: true,
+        no_continue: false,
+        run: None,
+        abandons_run: None,
+        unbriefed: false,
+    }
+}
+
+#[cfg(unix)]
+struct RestingRoom {
+    _dir: tempfile::TempDir,
+    workspace: rimz::ResolvedWorkspace,
+    store: rimz::Store,
+    source: rimz::agents::AgentState,
+}
+
+#[cfg(unix)]
+impl RestingRoom {
+    fn new() -> Self {
+        use rimz::store::writer::{AgentLaunchName, AgentLaunchScope};
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let workspace = test_workspace(&root);
+        let paths = rimz::StatePaths::for_project_root(&root).unwrap();
+        let runtime = rimz::RuntimePaths::for_state(&paths).unwrap();
+        let store = rimz::Store::open(paths, runtime).unwrap();
+        store.record_workspace(&workspace).unwrap();
+        let launched = store
+            .begin_agent_launch_batch(
+                &[claude_launch(
+                    "launch_a",
+                    AgentLaunchName::Explicit("otter".into()),
+                )],
+                AgentLaunchScope {
+                    session_name: "room".into(),
+                    cwd: root.clone(),
+                    branch: None,
+                    description: None,
+                },
+            )
+            .unwrap();
+        store
+            .bind_agent_launch(
+                launched.single_identity().unwrap(),
+                "room",
+                &root,
+                &rimz::ids::PaneId::parse("tmux:%1").unwrap(),
+                None,
+            )
+            .unwrap();
+        let source = store.audit_rows().unwrap().iter().next().unwrap().clone();
+        Self {
+            _dir: dir,
+            workspace,
+            store,
+            source,
+        }
+    }
+
+    fn hold(&self, epoch: Option<u32>) -> rimz::harness::launch::HibernateHoldRequest {
+        rimz::harness::launch::HibernateHoldRequest {
+            workspace_id: self.workspace.workspace_id.clone(),
+            session_name: "room".into(),
+            project_root: self.workspace.project_root.clone(),
+            kind: self.source.kind.clone(),
+            agent_id: self.source.agent_id.clone(),
+            launch_id: Some(self.source.launch_key().clone()),
+            name: None,
+            handle: None,
+            epoch,
+            cwd: None,
+            entered_worktree: None,
+            close_pane_on_exit: false,
+            attach_on_start: true,
+            wake_error: None,
+            wake_retry: None,
+            restart: None,
+            since: None,
+            reclaimed_bytes: 0,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn claude_launch(
+    id: &str,
+    name: rimz::store::writer::AgentLaunchName,
+) -> rimz::store::writer::AgentLaunchRequest {
+    rimz::store::writer::AgentLaunchRequest {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: id.into(),
+        name,
+        launch: LaunchParams::default(),
+        run_id: None,
+        prompt: None,
+        login: rimz::store::writer::LaunchLogin::RoomDefault,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replacement_that_comes_too_late_neither_attaches_nor_takes_the_run() {
+    let room = RestingRoom::new();
+    let scope = rimz::store::writer::AgentLaunchScope {
+        session_name: "room".into(),
+        cwd: room.workspace.project_root.clone(),
+        branch: None,
+        description: None,
+    };
+    let reserved = room
+        .store
+        .begin_agent_swap(
+            &room.source,
+            &claude_launch("launch_b", rimz::store::writer::AgentLaunchName::Mint),
+            scope.clone(),
+        )
+        .unwrap();
+    let identity = reserved.single_identity().unwrap();
+    room.store.abort_agent_swap(identity, &scope).unwrap();
+    let paths = room.store.paths();
+    let run = RunRecord::new(
+        paths.workspace_id.clone(),
+        room.source.kind.clone(),
+        PermissionMode::Auto,
+        "work".into(),
+        room.workspace.project_root.clone(),
+    );
+    rimz::harness::run::create(paths, &run).unwrap();
+    let mut hold = room.hold(identity.launch.epoch);
+    hold.restart = Some(rimz::agents::state::RestartOrder {
+        run: Some(run.run_id.clone()),
+        ..restart_order(1, false)
+    });
+    let refused = attach_and_record_hibernating(
+        paths,
+        room.store.runtime_paths(),
+        &rimz::ids::PaneId::parse("tmux:%2").unwrap(),
+        &mut hold,
+    );
+    let kept = rimz::harness::run::load(paths, &run.run_id).unwrap();
+    assert_eq!(kept.handed_over_from, None);
+    let refused = format!("{:#}", refused.unwrap_err());
+    assert!(
+        refused.contains("was cancelled or failed before its replacement bound"),
+        "{refused}"
+    );
+    assert_eq!(rimz::store::hibernate::read(paths), []);
+    let rows = room.store.audit_rows().unwrap();
+    let agent = rows
+        .iter()
+        .find(|row| row.agent_id == room.source.agent_id)
+        .unwrap();
+    assert_eq!(agent, &room.source, "the agent still runs in its old pane");
+}
+
 /// A restart that asked for a continue gets one, and so does a team leader resumed
 /// while its board has no open stage, unless the stage re-wake stands in for it, the restart
 /// passed `--no-continue`, or the configured text is blank; any other resume gets none.
