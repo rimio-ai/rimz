@@ -641,20 +641,10 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
             at,
             outcome: super::TurnSettleOutcome::Interrupted,
         });
-        let raw_permission_mode = (!is_child)
-            .then(|| {
-                parsed.permission_mode.clone().or_else(|| {
-                    payload
-                        .get("permission_mode")
-                        .and_then(Value::as_str)
-                        .and_then(non_empty_trimmed)
-                })
-            })
-            .flatten();
-        let permission_mode_observed = raw_permission_mode.is_some();
-        let permission_mode = raw_permission_mode
-            .as_deref()
-            .and_then(payloads::decode_live_mode);
+        let raw_mode = payloads::raw_permission_mode(&parsed, payload);
+        let live_mode = raw_mode.as_deref().and_then(payloads::decode_live_mode);
+        let permission_mode_observed = !is_child && raw_mode.is_some();
+        let permission_mode = (!is_child).then_some(live_mode).flatten();
         if let Some(agent_id) = root_id.as_deref()
             && (settle.is_some() || permission_mode_observed)
         {
@@ -672,7 +662,7 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
             }
             decoded.set_observed_context(observation);
         }
-        let Some(signal) = lifecycle_signal(self.spec(), &canonical, &parsed) else {
+        let Some(signal) = lifecycle_signal(self.spec(), &canonical, &parsed, live_mode) else {
             return Ok(decoded);
         };
         let is_subagent = canonical == "SubagentStart";
@@ -1024,6 +1014,7 @@ fn lifecycle_signal(
     spec: &AgentSpec,
     event_name: &str,
     payload: &payloads::HookPayload,
+    live_mode: Option<crate::agents::LivePermissionMode>,
 ) -> Option<LifecycleSignal> {
     let inside_child = payload.subagent_type.is_some();
     let turn_id = || (!inside_child).then(|| payload.prompt_id.clone()).flatten();
@@ -1056,7 +1047,7 @@ fn lifecycle_signal(
                 detail: payloads::notification_label(payload).map(ToOwned::to_owned),
                 native_key: payload.prompt_id.clone(),
                 granted_mode: (kind == AskKind::Permission)
-                    .then(|| payload.granted_mode())
+                    .then(|| live_mode.and_then(payloads::granted_mode))
                     .flatten(),
                 permission_tool: None,
                 plan_excerpt: None,

@@ -3593,6 +3593,29 @@ fn live_permission_mode_decodes_root_hooks_isolates_children_and_preserves_grant
         Some(LivePermissionMode::Plan)
     );
 
+    let snake_perm = hook_output(
+        &adapter,
+        "Notification",
+        &json!({
+            "sessionId": "grok-root",
+            "notificationType": "permission_prompt",
+            "message": "Tool permission requested",
+            "permission_mode": "auto",
+        }),
+    );
+    assert_eq!(
+        snake_perm
+            .observed_context()
+            .and_then(|obs| obs.context.permission_mode),
+        Some(LivePermissionMode::Auto)
+    );
+    let LifecycleSignal::AwaitingInput { granted_mode, .. } =
+        snake_perm.lifecycle().unwrap().signal
+    else {
+        panic!("snake_case permission_prompt must emit AwaitingInput");
+    };
+    assert_eq!(granted_mode, Some(PermissionMode::Auto));
+
     let idle_with_mode = hook_output(
         &adapter,
         "Notification",

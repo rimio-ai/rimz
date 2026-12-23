@@ -57,22 +57,29 @@ pub(super) fn decode_end_reason(raw: &str) -> Option<crate::agents::SessionEndRe
     }
 }
 
+pub(super) fn raw_permission_mode(parsed: &HookPayload, payload: &Value) -> Option<String> {
+    parsed.permission_mode.clone().or_else(|| {
+        payload
+            .get("permission_mode")
+            .and_then(Value::as_str)
+            .and_then(crate::agents::non_empty_trimmed)
+    })
+}
+
+pub(super) fn granted_mode(
+    mode: crate::agents::LivePermissionMode,
+) -> Option<crate::agents::PermissionMode> {
+    use crate::agents::{LivePermissionMode, PermissionMode};
+    match mode {
+        LivePermissionMode::Auto => Some(PermissionMode::Auto),
+        LivePermissionMode::Ask => Some(PermissionMode::Ask),
+        LivePermissionMode::Plan => Some(PermissionMode::Plan),
+        LivePermissionMode::Yolo => Some(PermissionMode::Yolo),
+        LivePermissionMode::AcceptEdits => None,
+    }
+}
+
 impl HookPayload {
-    fn live_mode(&self) -> Option<crate::agents::LivePermissionMode> {
-        decode_live_mode(self.permission_mode.as_deref()?)
-    }
-
-    pub(super) fn granted_mode(&self) -> Option<crate::agents::PermissionMode> {
-        use crate::agents::{LivePermissionMode, PermissionMode};
-        match self.live_mode()? {
-            LivePermissionMode::Auto => Some(PermissionMode::Auto),
-            LivePermissionMode::Ask => Some(PermissionMode::Ask),
-            LivePermissionMode::Plan => Some(PermissionMode::Plan),
-            LivePermissionMode::Yolo => Some(PermissionMode::Yolo),
-            LivePermissionMode::AcceptEdits => None,
-        }
-    }
-
     pub(super) fn has_pending_background_work(&self) -> bool {
         self.background_tasks
             .as_deref()
