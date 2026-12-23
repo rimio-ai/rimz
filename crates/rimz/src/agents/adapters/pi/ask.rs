@@ -5,14 +5,14 @@ use crate::agents::{AnswerActions, AnswerStep, OptionRef, QuestionAnswers, non_e
 use crate::pane::keys::NamedKey;
 use crate::transcript::AskAnswer;
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
 struct ToolDetails {
     answers: Vec<PiAskAnswer>,
     cancelled: bool,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
 struct PiAskAnswer {
     question: Option<String>,
