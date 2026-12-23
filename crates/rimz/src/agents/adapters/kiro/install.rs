@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use super::{KIRO_HOOKS, KIRO_MANAGED_SOURCE};
-use crate::agents::managed_source::RIMZ_MANAGED_MARKER;
+use crate::agents::managed_source::file_is_rimz_managed;
 use crate::agents::version::{CliVersion, probe_cli_version};
 use crate::agents::{
     AgentErr, HookInstallFilePreview, HookInstallPreview, HookInstallReport, HookUninstallReport,
@@ -177,10 +177,7 @@ pub(super) fn managed_at(path: &Path) -> bool {
 /// Kiro feed command.
 fn legacy_owned(path: &Path) -> Result<bool> {
     Ok(read_optional_file(AGENT, path)?.is_some_and(|text| {
-        !text
-            .lines()
-            .next()
-            .is_some_and(|line| line.contains(RIMZ_MANAGED_MARKER))
+        !file_is_rimz_managed(&text)
             && serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|config| {
                 config
                     .get("hooks")
