@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use crate::RuntimePaths;
 use crate::agents::capabilities::{
     ModelAliasMove, ModelAliasRequest, ModelAliasResolution, ModelAliasRung, ModelCatalogEntry,
-    ModelCatalogErr, ModelCatalogSource,
 };
 use crate::disk::{atomic, lock::WorkspaceLock};
 use crate::ids::LoginKey;
@@ -42,33 +41,49 @@ impl CatalogCache {
         now.checked_sub(self.fetched_at)
             .is_some_and(|age| age < FRESH_MS)
     }
-
-    fn write(&self, path: &Path) -> Result<(), atomic::AtomicErr> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| atomic::AtomicErr::Io {
-                path: parent.to_owned(),
-                source,
-            })?;
-        }
-        atomic::write_temp_then_rename(path, self)
-    }
 }
 
-struct AppServerSource;
+#[cfg(test)]
+type CatalogOverride = Box<dyn FnMut() -> Result<Vec<ModelCatalogEntry>, String>>;
 
-impl ModelCatalogSource for AppServerSource {
-    fn fetch(
-        &mut self,
-        paths: &RuntimePaths,
-        login_env: &BTreeMap<String, String>,
-    ) -> Result<Vec<ModelCatalogEntry>, ModelCatalogErr> {
-        super::app_server::CodexAppServer::fetch_catalog(
-            Some(&paths.codex_app_server_socket_path()),
-            login_env,
-            CATALOG_BUDGET,
-        )
-        .map_err(|err| ModelCatalogErr::Unavailable(err.to_string()))
+#[cfg(test)]
+thread_local! {
+    static CATALOG_OVERRIDE: std::cell::RefCell<Option<CatalogOverride>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(in crate::agents) fn with_catalog_source<R>(
+    source: impl FnMut() -> Result<Vec<ModelCatalogEntry>, String> + 'static,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct Guard(Option<CatalogOverride>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            CATALOG_OVERRIDE.with(|cell| *cell.borrow_mut() = self.0.take());
+        }
     }
+    let previous = CATALOG_OVERRIDE.with(|cell| cell.borrow_mut().replace(Box::new(source)));
+    let _guard = Guard(previous);
+    f()
+}
+
+fn fetch_catalog(
+    paths: &RuntimePaths,
+    login_env: &BTreeMap<String, String>,
+) -> Result<Vec<ModelCatalogEntry>, String> {
+    #[cfg(test)]
+    if let Some(result) =
+        CATALOG_OVERRIDE.with(|cell| cell.borrow_mut().as_mut().map(|source| source()))
+    {
+        return result;
+    }
+    super::app_server::CodexAppServer::fetch_catalog(
+        Some(&paths.codex_app_server_socket_path()),
+        login_env,
+        CATALOG_BUDGET,
+    )
+    .map_err(|err| err.to_string())
 }
 
 fn family(id: &str) -> Option<(Vec<String>, String)> {
@@ -168,10 +183,7 @@ fn select<'a>(
     ))
 }
 
-pub(super) fn resolve(
-    request: ModelAliasRequest<'_>,
-    source: Option<&mut dyn ModelCatalogSource>,
-) -> Option<ModelAliasResolution> {
+pub(super) fn resolve(request: ModelAliasRequest<'_>) -> Option<ModelAliasResolution> {
     let baked = super::DEFINITIONS
         .models
         .iter()
@@ -198,10 +210,7 @@ pub(super) fn resolve(
             .and_then(|cache| cache.failed_error.clone())
             .unwrap_or_else(|| "recent catalog fetch failed".into());
     } else if !cache.as_ref().is_some_and(|cache| cache.fresh(now)) {
-        match source
-            .unwrap_or(&mut AppServerSource)
-            .fetch(request.paths, request.login_env)
-        {
+        match fetch_catalog(request.paths, request.login_env) {
             Ok(catalog) => {
                 let usable = select(&catalog, baked, request.effort).is_some();
                 if !usable {
@@ -224,7 +233,7 @@ pub(super) fn resolve(
                     cache_updated = true;
                 }
             }
-            Err(err) => reason = err.to_string(),
+            Err(err) => reason = err,
         }
         if !reason.is_empty() {
             refresh_failure = Some(reason.clone());
@@ -255,7 +264,7 @@ pub(super) fn resolve(
         )];
         if cache_updated
             && let Some(cache) = &cache
-            && let Err(err) = cache.write(&path)
+            && let Err(err) = atomic::write_temp_then_rename(&path, cache)
         {
             warnings.push(format!(
                 "cannot save codex model catalog: {err}; check cache directory permissions"
@@ -314,7 +323,7 @@ pub(super) fn resolve(
         let changed = cache.targets.get(request.alias) != Some(&head);
         cache.targets.insert(request.alias.into(), head);
         if (cache_updated || changed)
-            && let Err(err) = cache.write(&path)
+            && let Err(err) = atomic::write_temp_then_rename(&path, cache)
         {
             movement = None;
             warnings.push(format!(
@@ -329,12 +338,6 @@ pub(super) fn resolve(
         movement,
         refresh_failure,
     })
-}
-
-#[cfg(test)]
-fn known_model(paths: &RuntimePaths, login: &LoginKey, id: &str) -> Option<bool> {
-    use crate::agents::capabilities::LaunchCapability as _;
-    super::CodexAdapter.known_catalog_model(paths, login, id)
 }
 
 pub(super) fn cached_catalog(

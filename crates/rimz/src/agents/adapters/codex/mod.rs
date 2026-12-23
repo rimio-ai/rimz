@@ -47,6 +47,8 @@ pub(in crate::agents) use app_server::max_observe_duration;
 pub(in crate::agents) use broker::serve as serve_broker;
 #[cfg(any(test, feature = "testkit"))]
 pub(in crate::agents) use install::trust_hook_config_for_test;
+#[cfg(test)]
+pub(in crate::agents) use model_alias::with_catalog_source as with_model_catalog_source;
 pub(in crate::agents) use oauth_usage::{CodexOauthUsageErr, fetch_usage_with_token};
 
 pub(crate) use crate::agents::capabilities::*;
@@ -1228,9 +1230,8 @@ impl crate::agents::capabilities::LaunchCapability for CodexAdapter {
     fn resolve_model_alias(
         &self,
         request: crate::agents::capabilities::ModelAliasRequest<'_>,
-        source: Option<&mut dyn crate::agents::capabilities::ModelCatalogSource>,
     ) -> Option<crate::agents::capabilities::ModelAliasResolution> {
-        model_alias::resolve(request, source)
+        model_alias::resolve(request)
     }
 
     fn cached_model_catalog(

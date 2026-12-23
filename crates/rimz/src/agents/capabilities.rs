@@ -655,11 +655,7 @@ pub trait LaunchCapability: CoreCapability {
             .any(|entry| entry.name == name && entry.name != entry.id)
     }
 
-    fn resolve_model_alias(
-        &self,
-        _request: ModelAliasRequest<'_>,
-        _source: Option<&mut dyn ModelCatalogSource>,
-    ) -> Option<ModelAliasResolution> {
+    fn resolve_model_alias(&self, _request: ModelAliasRequest<'_>) -> Option<ModelAliasResolution> {
         None
     }
 
@@ -920,20 +916,6 @@ pub struct ModelCatalogEntry {
 pub struct CachedModelCatalog {
     pub entries: Vec<ModelCatalogEntry>,
     pub targets: BTreeMap<String, String>,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum ModelCatalogErr {
-    #[error("{0}")]
-    Unavailable(String),
-}
-
-pub trait ModelCatalogSource {
-    fn fetch(
-        &mut self,
-        paths: &crate::RuntimePaths,
-        login_env: &BTreeMap<String, String>,
-    ) -> std::result::Result<Vec<ModelCatalogEntry>, ModelCatalogErr>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -14284,7 +14284,6 @@ fn only_short_names_resolve_as_model_aliases() {
                 login_env: &EMPTY_ENV,
                 paths: &paths,
             },
-            None,
         );
         assert_eq!(
             resolved.map(|resolution| resolution.id),

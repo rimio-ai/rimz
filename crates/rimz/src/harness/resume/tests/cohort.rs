@@ -1180,7 +1180,6 @@ fn check_cohort_alias_replay(override_model: Option<&str>) {
             &runtime,
             &crate::agents::ProviderLogin::default_for(agent.kind.clone()),
             Some(&agent),
-            None,
             &Default::default(),
         )
         .unwrap();

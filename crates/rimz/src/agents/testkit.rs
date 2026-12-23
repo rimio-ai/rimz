@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::agents::capabilities::HookCapability;
+use crate::agents::capabilities::{HookCapability, ModelCatalogEntry};
 use crate::agents::lifecycle::{LifecycleSignal, ToolEffect};
 use crate::agents::{
     AgentLifecycleObservation, AskKind, BackgroundScriptReport, BackgroundShellReport, HookOutput,
@@ -321,6 +321,13 @@ pub(crate) fn hook_signal(
 
 pub(crate) fn antigravity_catalog_event(native_event: &str, payload: &Value) -> &'static str {
     super::adapters::antigravity::catalog_event_for_capture(native_event, payload)
+}
+
+pub(crate) fn with_codex_model_catalog<R>(
+    source: impl FnMut() -> Result<Vec<ModelCatalogEntry>, String> + 'static,
+    f: impl FnOnce() -> R,
+) -> R {
+    super::adapters::codex::with_model_catalog_source(source, f)
 }
 
 pub(crate) fn all_signals() -> Vec<LifecycleSignal> {
