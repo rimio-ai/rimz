@@ -94,6 +94,52 @@ fn request_rejects_relative_paths_and_normalizes_absolute_roots() {
 }
 
 #[test]
+fn admit_connection_rejects_malformed_workspace_id_without_panicking() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let owner_runtime =
+        RuntimePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
+    owner_runtime.ensure_dirs().unwrap();
+    let namespace = SpendingServiceNamespace::for_runtime(&owner_runtime);
+
+    for malformed in ["ws_12", "not-a-workspace", "ws_zzzzzzzzzzzzzzzzzzzzzzzz"] {
+        let mut payload = serde_json::to_value(
+            SpendingServiceRequest::global(HeadlineSpec::default())
+                .with_namespace(namespace.clone()),
+        )
+        .unwrap();
+        payload["workspace_id"] = serde_json::json!(malformed);
+
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let busy = Arc::new(AtomicBool::new(false));
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let line = format!("{}\n", serde_json::to_string(&payload).unwrap());
+        let reply = std::thread::scope(|scope| {
+            let client_handle = scope.spawn(move || {
+                client.write_all(line.as_bytes()).unwrap();
+                client.flush().unwrap();
+                read_json_line::<SpendingServiceFrame>(&mut BufReader::new(client))
+            });
+            admit_connection(server, &owner_runtime, &namespace, &sender, &busy).unwrap();
+            client_handle.join().unwrap()
+        })
+        .unwrap();
+        let SpendingServiceFrame::Error(failure) = reply else {
+            panic!("malformed workspace_id {malformed} must fail admission");
+        };
+        assert_eq!(failure.code, SpendingServiceErrorCode::InvalidRequest);
+        assert!(receiver.try_recv().is_err());
+        assert!(!busy.load(Ordering::Acquire));
+
+        let request: SpendingServiceRequest = serde_json::from_value(payload).unwrap();
+        assert_eq!(
+            request.validate(&namespace).unwrap_err().code,
+            SpendingServiceErrorCode::InvalidRequest,
+            "validate must reject malformed workspace_id {malformed}"
+        );
+    }
+}
+
+#[test]
 fn framed_protocol_round_trips_result() {
     let frame = SpendingServiceFrame::Complete(Box::default());
     let mut bytes = Vec::new();

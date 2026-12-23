@@ -176,6 +176,14 @@ impl SpendingServiceRequest {
     }
 
     fn normalize_inputs(mut self) -> std::result::Result<Self, SpendingServiceFailure> {
+        if let Some(workspace_id) = &self.workspace_id {
+            WorkspaceId::parse(workspace_id.as_str()).map_err(|error| {
+                SpendingServiceFailure::new(
+                    SpendingServiceErrorCode::InvalidRequest,
+                    error.to_string(),
+                )
+            })?;
+        }
         if self.workspace_id.is_none()
             && (self.project_root.is_some()
                 || !self.worktree_roots.is_empty()
