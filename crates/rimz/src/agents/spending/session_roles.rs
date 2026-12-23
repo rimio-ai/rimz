@@ -24,7 +24,7 @@ pub enum AgentSeat {
 }
 
 impl AgentSeat {
-    pub fn from_identity(
+    pub(crate) fn from_identity(
         profile: Option<&str>,
         team: Option<&str>,
         role: Option<&str>,
@@ -50,7 +50,7 @@ pub enum SubagentOwner {
     Solo { profile: String },
 }
 
-pub fn resolve_owner(
+pub(crate) fn resolve_owner(
     agents: &[crate::agents::AgentState],
     launch_id: &AgentSessionId,
 ) -> Option<SubagentOwner> {

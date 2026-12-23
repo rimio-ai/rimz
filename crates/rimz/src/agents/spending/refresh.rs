@@ -432,7 +432,11 @@ pub(crate) enum SplitPrice {
 /// Resolve one model/split pair without imposing a consumer's missing-price
 /// policy. Historical spending keeps unpriced tokens at zero dollars, while
 /// exact display figures hide until the same lookup resolves.
-pub(crate) fn lookup_split_price(prices: &PriceBook, model: &str, split: TokenSplit) -> SplitPrice {
+pub(in crate::agents) fn lookup_split_price(
+    prices: &PriceBook,
+    model: &str,
+    split: TokenSplit,
+) -> SplitPrice {
     if !is_priceable_model_name(model) {
         return SplitPrice::NotPriceable;
     }
@@ -468,7 +472,7 @@ pub(crate) fn record_unknown_model(
 /// model name at all (empty, or a `<…>` placeholder), leaving the caller its
 /// own policy: `?` to drop the entry, `.unwrap_or(0.0)` to keep its tokens at
 /// zero cost.
-pub(crate) fn price_split(
+pub(in crate::agents) fn price_split(
     prices: &PriceBook,
     model: &str,
     split: TokenSplit,

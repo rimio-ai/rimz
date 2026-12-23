@@ -293,7 +293,7 @@ mod spending_caches_json {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SpendingServiceErrorCode {
+enum SpendingServiceErrorCode {
     InvalidRequest,
     InvalidPath,
     VersionMismatch,
@@ -306,8 +306,8 @@ pub enum SpendingServiceErrorCode {
 #[derive(Clone, Debug, Serialize, Deserialize, thiserror::Error)]
 #[error("{message}")]
 pub struct SpendingServiceFailure {
-    pub code: SpendingServiceErrorCode,
-    pub message: String,
+    code: SpendingServiceErrorCode,
+    message: String,
 }
 
 impl SpendingServiceFailure {

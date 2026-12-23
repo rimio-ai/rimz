@@ -1,17 +1,12 @@
 //! UTC timestamp and civil-date helpers shared by spending parsers and rollups.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 pub(in crate::agents) fn iso_to_unix_ms(ts: &str) -> Option<u64> {
     let timestamp: jiff::Timestamp = ts.parse().ok()?;
     u64::try_from(timestamp.as_millisecond()).ok()
 }
 
 pub fn unix_secs_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    crate::utils::time::unix_now_ms() / 1_000
 }
 
 /// Format a Unix timestamp in seconds as a UTC date: `"YYYY-MM-DD"`.
@@ -77,9 +72,6 @@ fn timezone_offset_secs(bytes: &[u8]) -> i64 {
     sign * (hours * 3_600 + minutes * 60)
 }
 
-/// Days since the Unix epoch (1970-01-01 = 0) for a civil date — the inverse of
-/// [`civil_date_from_epoch_days`]. Howard Hinnant's algorithm:
-/// <http://howardhinnant.github.io/date_algorithms.html>
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -90,10 +82,6 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// Convert days since the Unix epoch (1970-01-01 = 0) to `"YYYY-MM-DD"`.
-///
-/// Uses Howard Hinnant's civil-from-days algorithm:
-/// <http://howardhinnant.github.io/date_algorithms.html>
 fn civil_date_from_epoch_days(z: i64) -> String {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;

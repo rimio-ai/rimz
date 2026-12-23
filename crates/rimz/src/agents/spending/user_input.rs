@@ -28,11 +28,11 @@ pub struct UserInputRecord {
     pub origin: Option<PathBuf>,
 }
 
-pub fn append(record: &UserInputRecord) {
+pub(crate) fn append(record: &UserInputRecord) {
     append_in(&logs_dir(), record);
 }
 
-pub fn append_in(state_root: &Path, record: &UserInputRecord) {
+pub(crate) fn append_in(state_root: &Path, record: &UserInputRecord) {
     let mut record = record.clone();
     record.origin = record.origin.as_deref().and_then(|origin| {
         let origin = crate::utils::path::normalize_path_lexical(origin);

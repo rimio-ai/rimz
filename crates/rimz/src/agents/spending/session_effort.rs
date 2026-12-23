@@ -94,7 +94,7 @@ impl SessionEffortRecord {
 }
 
 #[must_use = "durability barrier; check the result"]
-pub fn record(paths: &RuntimePaths, record: &SessionEffortRecord) -> Result<(), AtomicErr> {
+pub(crate) fn record(paths: &RuntimePaths, record: &SessionEffortRecord) -> Result<(), AtomicErr> {
     let date = Timestamp::now()
         .to_zoned_datetime(jiff::tz::TimeZone::UTC)
         .date();
