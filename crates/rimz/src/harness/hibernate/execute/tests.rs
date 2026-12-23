@@ -309,3 +309,57 @@ fn repeated_transient_refusal_within_one_rest_raises_attempts_and_retry_at() {
         "new rest resets settled transient attempts to 1 at 60s from settlement: {reset:?}"
     );
 }
+
+#[test]
+fn only_a_readable_record_without_the_entry_says_the_pane_is_closing() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = crate::StatePaths::under(
+        WorkspaceId::from_project_root(dir.path()),
+        &dir.path().join("state"),
+    )
+    .unwrap();
+    let ordered = Entry {
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: "session".into(),
+        pane_id: "tmux:%3".parse().unwrap(),
+        since: jiff::Timestamp::UNIX_EPOCH,
+        reclaimed_bytes: 0,
+        wake_error: None,
+        wake_retry: None,
+        restart: Some(crate::agents::state::RestartOrder {
+            ordered_at: jiff::Timestamp::from_second(1).unwrap(),
+            tried: false,
+            account: None,
+            continue_session: true,
+            no_continue: false,
+            run: None,
+            abandons_run: None,
+            unbriefed: false,
+        }),
+        stage: Stage::Stopping,
+        wrapper_pid: None,
+        wrapper_start: None,
+    };
+    let resting = Entry {
+        restart: None,
+        stage: Stage::Hibernating,
+        ..ordered.clone()
+    };
+    assert_eq!(
+        publish_hibernating_if_stopping(&paths, resting.clone()).unwrap(),
+        None
+    );
+    crate::store::hibernate::record(&paths, ordered.clone()).unwrap();
+    let published = Entry {
+        stage: Stage::Hibernating,
+        ..ordered
+    };
+    assert_eq!(
+        publish_hibernating_if_stopping(&paths, resting.clone()).unwrap(),
+        Some(published.clone())
+    );
+    assert_eq!(crate::store::hibernate::read(&paths), [published]);
+    std::fs::write(&paths.hibernation, "broken").unwrap();
+    let error = publish_hibernating_if_stopping(&paths, resting).unwrap_err();
+    assert!(error.to_string().contains("cannot be read"), "{error}");
+}

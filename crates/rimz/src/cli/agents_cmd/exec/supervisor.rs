@@ -371,6 +371,7 @@ impl ParkState {
             outcome,
             terminal_grace,
             startup_deaths,
+            hold: None,
         }
     }
 }
@@ -927,17 +928,23 @@ fn run_loop(
                 wrapper_start: rimz::proc::process_start_token(pid),
                 ..entry.clone()
             };
-            if !rimz::harness::hibernate::publish_hibernating_if_stopping(&paths, published)
-                .context("publishing hibernating stage under hibernate.lock")?
+            let (restart, published) =
+                match rimz::harness::hibernate::publish_hibernating_if_stopping(&paths, published) {
+                    Ok(Some(published)) => (published.restart, true),
+                    Ok(None) => break (outcome, Duration::ZERO, None),
+                    Err(error) => {
+                        tracing::warn!(%error, "could not record the hibernation; the hold records it");
+                        (entry.restart.clone(), false)
+                    }
+                };
+            if published
+                && let Some(assist) = rimz::harness::hibernate::claim_hibernate_assist(
+                    &runtime,
+                    &entry.kind,
+                    &entry.agent_id,
+                    reclaimed_bytes,
+                )
             {
-                break (outcome, Duration::ZERO, None);
-            }
-            if let Some(assist) = rimz::harness::hibernate::claim_hibernate_assist(
-                &runtime,
-                &entry.kind,
-                &entry.agent_id,
-                reclaimed_bytes,
-            ) {
                 rimz::harness::assist_log::append(&assist);
             }
             drop(drainer_lease);
@@ -968,12 +975,21 @@ fn run_loop(
                 attach_on_start: false,
                 wake_error: None,
                 wake_retry: None,
-                restart: None,
+                restart,
                 since: Some(hibernated_at),
                 reclaimed_bytes,
             };
-            return reexec_hibernate_hold(&runtime, &hold_request, control_sock.as_mut(), false)
-                .map(|never| match never {});
+            if published {
+                let Err(error) =
+                    reexec_hibernate_hold(&runtime, &hold_request, control_sock.as_mut(), false);
+                tracing::warn!(%error, "could not enter the hold image");
+            }
+            let mut exit = state.into_exit(outcome, Duration::ZERO, None, provider_terminal);
+            exit.hold = Some(rimz::harness::launch::HibernateHoldRequest {
+                attach_on_start: true,
+                ..hold_request
+            });
+            return Ok(exit);
         }
         let provider_interrupted = interrupt_signal_flag().swap(false, Ordering::SeqCst);
         let startup = spawned_at.elapsed();
