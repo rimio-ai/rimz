@@ -148,6 +148,10 @@ impl ProbeManifest {
 }
 
 impl PluginManifest {
+    pub(super) fn emits(&self, event: &str) -> bool {
+        self.emits.iter().any(|declared| declared == event)
+    }
+
     pub(super) fn parse(path: &Path, text: &str) -> Result<Self, String> {
         let manifest: Self = toml::from_str(text).map_err(|err| format!("invalid TOML: {err}"))?;
         manifest.validate(path)?;
@@ -198,7 +202,7 @@ impl PluginManifest {
         }
         unique("process-names", &self.process_names)?;
         unique("emits", &self.emits)?;
-        if !self.emits.iter().any(|event| event == "session_start") {
+        if !self.emits("session_start") {
             return Err(
                 "emits must include `session_start` so the plugin can register a session".into(),
             );

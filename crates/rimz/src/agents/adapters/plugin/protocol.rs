@@ -2,6 +2,7 @@
 
 use serde::Deserialize;
 
+use crate::agents::definition::ToolClassification;
 use crate::agents::{AgentHookClass, AgentRateLimits, AskKind, LifecycleSignal, ToolEffect};
 use crate::transcript::AskQuestion;
 
@@ -171,7 +172,7 @@ impl Envelope {
 }
 
 impl CanonicalEvent {
-    pub(super) const fn name(&self) -> &'static str {
+    const fn name(&self) -> &'static str {
         match self {
             Self::SessionStart => "session_start",
             Self::TurnStart { .. } => "turn_start",
@@ -188,11 +189,9 @@ impl CanonicalEvent {
         }
     }
 
-    pub(super) fn normalize(&self, effect: ToolEffect) -> NormalizedCanonicalEvent {
+    pub(super) fn normalize(&self, tools: &ToolClassification) -> NormalizedCanonicalEvent {
         match self {
-            Self::SessionStart => {
-                NormalizedCanonicalEvent::lifecycle(LifecycleSignal::Registered, true)
-            }
+            Self::SessionStart => NormalizedCanonicalEvent::lifecycle(LifecycleSignal::Registered),
             Self::TurnStart { prompt } => NormalizedCanonicalEvent {
                 signal: Some(LifecycleSignal::TurnStarted { turn_id: None }),
                 prompt: prompt.clone(),
@@ -214,15 +213,21 @@ impl CanonicalEvent {
                 progress: true,
                 ..NormalizedCanonicalEvent::default()
             },
-            Self::ToolUse { .. } => NormalizedCanonicalEvent::lifecycle(
-                LifecycleSignal::ToolUsed {
+            Self::ToolUse {
+                tool_name,
+                is_error,
+            } => {
+                let effect = match (tool_name.as_deref(), *is_error) {
+                    (Some(name), false) => tools.effect(name),
+                    _ => ToolEffect::Observed,
+                };
+                NormalizedCanonicalEvent::lifecycle(LifecycleSignal::ToolUsed {
                     effect,
                     name: None,
                     native_key: None,
                     turn_id: None,
-                },
-                true,
-            ),
+                })
+            }
             Self::AwaitingInput { ask, question } => {
                 let questions = question
                     .as_deref()
@@ -245,28 +250,26 @@ impl CanonicalEvent {
                         extra_questions: 0,
                         kind: *ask,
                         ask_id: None,
-                        detail: detail.clone(),
+                        detail,
                         native_key: None,
                         granted_mode: None,
                         permission_tool: None,
                         plan_excerpt: None,
                     }),
                     questions,
-                    ask_detail: detail,
                     ..NormalizedCanonicalEvent::default()
                 }
             }
             Self::CompactionStart => {
-                NormalizedCanonicalEvent::lifecycle(LifecycleSignal::Compacting, true)
+                NormalizedCanonicalEvent::lifecycle(LifecycleSignal::Compacting)
             }
-            Self::CompactionEnd { trigger } => NormalizedCanonicalEvent::lifecycle(
-                LifecycleSignal::CompactionEnded {
+            Self::CompactionEnd { trigger } => {
+                NormalizedCanonicalEvent::lifecycle(LifecycleSignal::CompactionEnded {
                     auto: trigger.map(|trigger| matches!(trigger, CompactionTrigger::Auto)),
                     failed: false,
                     echo: false,
-                },
-                true,
-            ),
+                })
+            }
             Self::SubagentStart => NormalizedCanonicalEvent {
                 signal: Some(LifecycleSignal::SubagentStarted),
                 is_subagent: true,
@@ -300,16 +303,6 @@ impl CanonicalEvent {
             },
         }
     }
-
-    pub(super) fn tool(&self) -> Option<(&str, bool)> {
-        match self {
-            Self::ToolUse {
-                tool_name: Some(tool_name),
-                is_error,
-            } => Some((tool_name, *is_error)),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -319,7 +312,6 @@ pub(super) struct NormalizedCanonicalEvent {
     pub signal: Option<LifecycleSignal>,
     pub subagent_outcome: Option<crate::agents::SubagentOutcome>,
     pub questions: Vec<AskQuestion>,
-    pub ask_detail: Option<String>,
     pub turn_error: Option<String>,
     pub final_message: Option<String>,
     pub prompt: Option<String>,
@@ -337,7 +329,6 @@ impl Default for NormalizedCanonicalEvent {
             signal: None,
             subagent_outcome: None,
             questions: Vec::new(),
-            ask_detail: None,
             turn_error: None,
             final_message: None,
             prompt: None,
@@ -350,10 +341,10 @@ impl Default for NormalizedCanonicalEvent {
 }
 
 impl NormalizedCanonicalEvent {
-    fn lifecycle(signal: LifecycleSignal, progress: bool) -> Self {
+    fn lifecycle(signal: LifecycleSignal) -> Self {
         Self {
             signal: Some(signal),
-            progress,
+            progress: true,
             ..Self::default()
         }
     }

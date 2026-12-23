@@ -32,22 +32,20 @@ use super::context::reading::{
 };
 use super::context::{AgentCurrentUsage, AgentSessionUsage, AgentTokenUsage};
 use super::definition::{
-    AgentSpec, Brand, Capabilities, CodeModeSwitch, DecoderObservations, FastSwitch,
-    HookInstallSupport, LaunchPermissionArgs, LaunchSpec, LocalSessionDiscovery,
-    NativeLifecycleSignals, PlanLabel, PresetMatchers, PromptStyle, RealtimeCostReconciliation,
-    RemoteControlCapability, RequestStartRecord, StaticPresetMatcher, ThreadKey,
-    ToolClassification, TurnLifecycleReadiness,
+    AgentSpec, Brand, Capabilities, DecoderObservations, HookInstallSupport, LaunchPermissionArgs,
+    LaunchSpec, LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, PresetMatchers,
+    PromptStyle, RealtimeCostReconciliation, RemoteControlCapability, RequestStartRecord,
+    StaticPresetMatcher, ThreadKey, ToolClassification, TurnLifecycleReadiness,
 };
-use super::observation::{AgentUsageSummary, payload_context_pct, payload_total_tokens};
+use super::observation::{AgentUsageSummary, payload_total_tokens};
 use super::spending::{SpendCursor, SpendParse};
 use super::{
     AgentContext, AgentHookClass, AgentLifecycleObservation, ClassifiedHook, ContextObservation,
     HookOutput, HookRouting, PriceBook, Result, RootIdentity, SanitizedPrompt, SubagentIdentity,
-    resolve_root_identity, resolve_subagent_identity, sanitize_user_prompt,
+    resolve_root_identity, resolve_subagent_identity,
 };
 #[cfg(test)]
 use super::{PresetArgMatcher, PresetField};
-use crate::agents::ToolEffect;
 use crate::agents::emblems::{EMBLEM_ROWS, emblem_from};
 
 pub use check::{
@@ -164,16 +162,20 @@ impl crate::agents::capabilities::HookCapability for PluginAdapter {
         _login_env: &BTreeMap<String, String>,
     ) -> Result<HookOutput> {
         let Some(envelope) = Envelope::parse(event_name, payload) else {
-            return Ok(HookOutput::new(unknown(event_name)));
+            debug!(
+                event = event_name,
+                "unknown or invalid canonical plugin event dropped"
+            );
+            return Ok(HookOutput::new(ClassifiedHook {
+                class: AgentHookClass::Unknown,
+                ask_kind: None,
+                event_name: event_name.to_owned(),
+            }));
         };
-        if !self.emits(event_name) {
+        if !self.manifest.emits(event_name) {
             warn_undeclared_once(self.spec.kind, event_name);
         }
-        let effect = match envelope.event.tool() {
-            Some((name, false)) => self.spec.tools.effect(name),
-            _ => ToolEffect::Observed,
-        };
-        let event = envelope.event.normalize(effect);
+        let event = envelope.event.normalize(&self.spec.tools);
         let mut decoded = HookOutput::new(super::ClassifiedHook {
             class: event.class,
             ask_kind: event.ask_kind,
@@ -216,7 +218,11 @@ impl crate::agents::capabilities::HookCapability for PluginAdapter {
             )
             .with_worktree(envelope.cwd.clone()),
         );
-        decoded.set_ask(event.questions, event.ask_detail);
+        let ask_detail = event
+            .questions
+            .first()
+            .map(|question| question.question.clone());
+        decoded.set_ask(event.questions, ask_detail);
         decoded.set_turn_error(
             event.turn_error.map(|label| {
                 super::AgentTurnError::classified(Timestamp::now(), Some(label), None)
@@ -224,11 +230,13 @@ impl crate::agents::capabilities::HookCapability for PluginAdapter {
         );
         decoded.set_final_message(event.final_message);
         if event.context {
-            decoded.set_observed_context(normalize_context_observation(
-                self.spec.kind,
-                payload,
-                &envelope,
-            ));
+            decoded.set_observed_context(agent_id.and_then(|agent_id| {
+                ContextObservation::new(
+                    agent_id,
+                    normalize_context(self.spec.kind, payload, &envelope)?,
+                )
+            }));
+            return Ok(decoded);
         }
         let Some(signal) = event.signal else {
             return Ok(decoded);
@@ -246,9 +254,9 @@ impl crate::agents::capabilities::HookCapability for PluginAdapter {
         if observation.worktree_path.is_none() {
             observation.worktree_path = envelope.cwd;
         }
-        if event.prompt.is_some() {
-            observation.task = sanitize_user_prompt(event.prompt.as_deref());
-            observation.prompt = SanitizedPrompt::new(event.prompt.as_deref());
+        if let Some(prompt) = SanitizedPrompt::new(event.prompt.as_deref()) {
+            observation.task = Some((*prompt).to_owned());
+            observation.prompt = Some(prompt);
         }
         decoded.attach_lifecycle(observation);
         Ok(decoded)
@@ -296,7 +304,18 @@ impl crate::agents::capabilities::LaunchCapability for PluginAdapter {
 impl crate::agents::capabilities::ContextCapability for PluginAdapter {
     fn observe_context(&self, source: &str, payload: &Value) -> Option<ContextObservation> {
         let envelope = Envelope::parse("context", payload)?;
-        normalize_context_observation(source, payload, &envelope)
+        let RootIdentity::Root {
+            agent_id: Some(agent_id),
+        } = resolve_root_identity(
+            source,
+            "context",
+            envelope.agent_id.as_deref(),
+            envelope.session_id.as_deref(),
+        )
+        else {
+            return None;
+        };
+        ContextObservation::new(agent_id, normalize_context(source, payload, &envelope)?)
     }
 }
 
@@ -370,43 +389,34 @@ impl PluginAdapter {
     }
 }
 
-impl PluginAdapter {
-    fn emits(&self, event: &str) -> bool {
-        self.manifest.emits.iter().any(|declared| declared == event)
-    }
-}
-
 fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path) -> AgentSpec {
     let setup_doc = manifest::resolve_path(plugin_dir, &manifest.setup_doc);
     let hook_reason = leak_string(format!(
         "hook wiring is self-managed; see {}",
         setup_doc.display()
     ));
-    let has = |name: &str| manifest.emits.iter().any(|event| event == name);
-    let turn_lifecycle = derive_turn_lifecycle(manifest, plugin_dir);
-    let account_login_surface = manifest.probes.account.is_some();
     let capabilities = Capabilities {
-        turn_lifecycle,
+        turn_lifecycle: derive_turn_lifecycle(manifest, plugin_dir),
         native_signals: NativeLifecycleSignals {
-            turn_started: has("turn_start"),
-            turn_ended: has("turn_end"),
-            tool_used: has("tool_use"),
-            awaiting_input: has("awaiting_input"),
-            compaction_ended: has("compaction_end"),
+            turn_started: manifest.emits("turn_start"),
+            turn_ended: manifest.emits("turn_end"),
+            tool_used: manifest.emits("tool_use"),
+            awaiting_input: manifest.emits("awaiting_input"),
+            compaction_ended: manifest.emits("compaction_end"),
         },
-        observes_compaction: has("compaction_start") && has("compaction_end"),
-        reads_live_context: manifest.capabilities.context_usage || has("context"),
+        observes_compaction: manifest.emits("compaction_start") && manifest.emits("compaction_end"),
+        reads_live_context: manifest.capabilities.context_usage || manifest.emits("context"),
         context_reading: ContextReadingShape::Uniform(ChannelReadingShape::PluginWire),
         hook_install: HookInstallSupport::SelfManaged {
             reason: hook_reason,
         },
         authoritative_account_spend: manifest.probes.spend.is_some(),
-        realtime_cost_reconciliation: if has("context") {
+        realtime_cost_reconciliation: if manifest.emits("context") {
             RealtimeCostReconciliation::Supplement
         } else {
             RealtimeCostReconciliation::None
         },
-        account_login_surface,
+        account_login_surface: manifest.probes.account.is_some(),
         hook_context: None,
         prompt_context: false,
         native_ask_ui: manifest.capabilities.native_ask_ui,
@@ -426,21 +436,21 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
             background_sessions: false,
         },
         request_start_record: RequestStartRecord::Unrecorded,
-        allows_scenario_set_model: has("context"),
+        allows_scenario_set_model: manifest.emits("context"),
         observations: DecoderObservations {
             pre_tool_activity: true,
             current_tool: true,
             permission_tool: true,
             plan_body: true,
             plan_approval_ask: true,
-            question_ask: has("awaiting_input") && manifest.capabilities.native_ask_ui,
+            question_ask: manifest.emits("awaiting_input") && manifest.capabilities.native_ask_ui,
             queued_questions: true,
             live_permission_mode: false,
             session_end_reason: false,
             request_retry: false,
             native_child_lifecycle: manifest.capabilities.subagents
-                && has("subagent_start")
-                && has("subagent_end"),
+                && manifest.emits("subagent_start")
+                && manifest.emits("subagent_end"),
             native_child_outcome: true,
             native_child_cost: true,
             background_shells: true,
@@ -457,12 +467,9 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
                 })
             };
             LaunchSpec {
-                definitions: crate::agents::definition::DefinitionSpec::EMPTY,
                 program: Some(leak_string(launch.bin.clone())),
                 fixed_args: leak_strings(&launch.args),
                 prompt: PromptStyle::PositionalAfterDoubleDash,
-                resume: None,
-                fork: None,
                 permission: LaunchPermissionArgs {
                     ask: leak_strings(&launch.permission_args.ask),
                     auto: leak_strings(&launch.permission_args.auto),
@@ -475,14 +482,10 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
                     },
                     ..LaunchPermissionArgs::EMPTY
                 },
-                max_turn_flag: None,
                 presets: PresetMatchers {
-                    code_mode: CodeModeSwitch::Unsupported,
-                    auto_compact: None,
                     model: flag(&launch.model_flag),
                     effort: flag(&launch.effort_flag),
                     system_prompt_file: flag(&launch.system_prompt_file_flag),
-                    fast: FastSwitch::NONE,
                     ..PresetMatchers::EMPTY
                 },
                 ..LaunchSpec::EMPTY
@@ -539,10 +542,9 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
 }
 
 fn derive_turn_lifecycle(manifest: &PluginManifest, plugin_dir: &Path) -> TurnLifecycleReadiness {
-    let has = |name: &str| manifest.emits.iter().any(|event| event == name);
     let missing_turn = ["session_start", "turn_start", "turn_end"]
         .into_iter()
-        .filter(|event| !has(event))
+        .filter(|event| !manifest.emits(event))
         .collect::<Vec<_>>();
     if missing_turn.is_empty() {
         TurnLifecycleReadiness::Ready
@@ -650,9 +652,12 @@ fn normalize_plugin_percent(raw: f64) -> Option<f64> {
 }
 
 fn envelope_token_wire(payload: &Value, envelope: &Envelope) -> Option<PluginTokenWire> {
-    let used_percentage =
-        payload_context_pct(payload, envelope.context_pct.map(|pct| pct.min(100) as u8))
-            .map(f64::from);
+    let used_percentage = payload
+        .get("context_pct")
+        .or_else(|| payload.get("context_window_pct"))
+        .and_then(Value::as_u64)
+        .or(envelope.context_pct)
+        .map(|pct| f64::from(pct.min(100) as u8));
     let current_context_tokens = payload_total_tokens(payload, envelope.total_tokens);
     let current_usage = (envelope.input_tokens.is_some()
         || envelope.output_tokens.is_some()
@@ -696,15 +701,8 @@ fn normalize_context(source: &str, payload: &Value, envelope: &Envelope) -> Opti
     {
         object.insert("cost".into(), json!({ "total_cost_usd": total }));
     }
-    if !object.contains_key("rate_limits")
-        && let Some(rate_limits) = envelope.rate_limits.as_ref()
-    {
-        object.insert(
-            "rate_limits".into(),
-            serde_json::to_value(rate_limits).ok()?,
-        );
-    }
     let raw_tokens = object.remove("tokens");
+    object.remove("rate_limits");
     object.remove("permission_mode");
     object.remove("request_retry");
     let wire = match raw_tokens {
@@ -714,29 +712,11 @@ fn normalize_context(source: &str, payload: &Value, envelope: &Envelope) -> Opti
     };
     let mut context: AgentContext = serde_json::from_value(value).ok()?;
     context.tokens = wire.and_then(|wire| wire.into_token_usage(observed_at));
-    if let Some(rate_limits) = context.rate_limits.take() {
-        context.rate_limits = Some(rate_limits.stamped_at(context.observed_at));
-    }
+    context.rate_limits = envelope
+        .rate_limits
+        .as_ref()
+        .map(|rate_limits| rate_limits.clone().stamped_at(context.observed_at));
     Some(context)
-}
-
-fn normalize_context_observation(
-    source: &str,
-    payload: &Value,
-    envelope: &Envelope,
-) -> Option<ContextObservation> {
-    let agent_id = match resolve_root_identity(
-        source,
-        "context",
-        envelope.agent_id.as_deref(),
-        envelope.session_id.as_deref(),
-    ) {
-        RootIdentity::Root {
-            agent_id: Some(agent_id),
-        } => agent_id,
-        RootIdentity::Root { agent_id: None } | RootIdentity::ForeignChild => return None,
-    };
-    ContextObservation::new(agent_id, normalize_context(source, payload, envelope)?)
 }
 
 fn spending_source_for_pattern(
@@ -810,18 +790,6 @@ fn glob_component_has_magic(component: &str) -> bool {
         }
     }
     false
-}
-
-fn unknown(event_name: &str) -> ClassifiedHook {
-    debug!(
-        event = event_name,
-        "unknown or invalid canonical plugin event dropped"
-    );
-    ClassifiedHook {
-        class: AgentHookClass::Unknown,
-        ask_kind: None,
-        event_name: event_name.to_owned(),
-    }
 }
 
 fn leak_string(value: String) -> &'static str {
