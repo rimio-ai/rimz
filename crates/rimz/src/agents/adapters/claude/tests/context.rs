@@ -448,9 +448,8 @@ fn console_usage_cap_fails_across_error_sources() {
     );
     let mut actual = Vec::new();
     for error in [Some("unknown"), Some("invalid_request"), None] {
-        actual.push(super::super::statusline::classify_api_error(
-            error,
-            error.map(|_| 400),
+        actual.push(TurnErrorClass::of_provider_error(
+            super::super::statusline::api_error_verdict(error, error.map(|_| 400), Some(label)),
             Some(label),
         ));
         let tail = json!({
@@ -484,10 +483,10 @@ fn console_usage_cap_fails_across_error_sources() {
 #[test]
 fn entitlement_turn_death_is_a_typed_actionable_failure() {
     for error in ["oauth_org_not_allowed", "billing_error"] {
-        let class = super::super::statusline::classify_api_error(
-            Some(error),
-            None,
-            Some("Credit balance is too low"),
+        let label = Some("Credit balance is too low");
+        let class = TurnErrorClass::of_provider_error(
+            super::super::statusline::api_error_verdict(Some(error), None, label),
+            label,
         );
         assert_eq!(serde_json::to_value(class).unwrap(), json!("not_entitled"));
         assert_eq!(class.words(), "plan lapsed");
@@ -507,17 +506,23 @@ fn entitlement_turn_death_is_a_typed_actionable_failure() {
         assert_eq!(marker.class, class);
     }
     assert_eq!(
-        super::super::statusline::classify_api_error(
-            Some("account_on_hold"),
-            None,
+        TurnErrorClass::of_provider_error(
+            super::super::statusline::api_error_verdict(
+                Some("account_on_hold"),
+                None,
+                Some("Account on hold")
+            ),
             Some("Account on hold")
         ),
         TurnErrorClass::Failed
     );
     assert_eq!(
-        super::super::statusline::classify_api_error(
-            Some("rate_limit"),
-            None,
+        TurnErrorClass::of_provider_error(
+            super::super::statusline::api_error_verdict(
+                Some("rate_limit"),
+                None,
+                Some("Subscription access denied")
+            ),
             Some("Subscription access denied")
         ),
         TurnErrorClass::PausedRateLimit
@@ -531,7 +536,14 @@ fn server_error_turn_death_pauses_whatever_the_label_says() {
         TurnErrorClass::Failed
     );
     assert_eq!(
-        super::super::statusline::classify_api_error(Some("server_error"), None, Some("API Error")),
+        TurnErrorClass::of_provider_error(
+            super::super::statusline::api_error_verdict(
+                Some("server_error"),
+                None,
+                Some("API Error")
+            ),
+            Some("API Error")
+        ),
         TurnErrorClass::PausedOverloaded
     );
     let marker = hook_output(

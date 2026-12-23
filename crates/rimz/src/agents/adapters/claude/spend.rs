@@ -478,10 +478,14 @@ fn main_api_error_class(line: &[u8]) -> Option<TurnErrorClass> {
     let main = entry.get("type").and_then(Value::as_str) == Some("assistant")
         && entry.get("isSidechain").and_then(Value::as_bool) != Some(true);
     main.then(|| {
-        super::statusline::classify_api_error(
-            entry.get("error").and_then(Value::as_str),
-            entry.get("apiErrorStatus").and_then(Value::as_u64),
-            super::statusline::turn_error_label(&entry).as_deref(),
+        let label = super::statusline::turn_error_label(&entry);
+        TurnErrorClass::of_provider_error(
+            super::statusline::api_error_verdict(
+                entry.get("error").and_then(Value::as_str),
+                entry.get("apiErrorStatus").and_then(Value::as_u64),
+                label.as_deref(),
+            ),
+            label.as_deref(),
         )
     })
 }

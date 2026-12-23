@@ -12,6 +12,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::agents::account::WindowSpan;
 use crate::agents::context::reading::{
     CallSplit, ContextReading, Occupancy, OccupancyMeasure, positive_window,
 };
@@ -21,6 +22,7 @@ use crate::agents::context::{
     cap_turn_error_label,
 };
 use crate::agents::{
+    payload::non_empty_trimmed,
     sanitize_user_prompt,
     transcript::{TranscriptMessage, TranscriptRole},
     version::CliVersion,
@@ -29,8 +31,8 @@ use crate::agents::{
 const PERCENTAGES_MEASURE_AUTO_COMPACT_WINDOW_SINCE: CliVersion = CliVersion::new(2, 1, 336);
 
 #[cfg(test)]
-#[derive(Debug, Default, Deserialize)]
-pub(crate) struct StatuslinePayload(Map<String, Value>);
+#[derive(Deserialize)]
+pub(super) struct StatuslinePayload(Map<String, Value>);
 
 fn map_obj<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Map<String, Value>> {
     map.get(key).and_then(Value::as_object)
@@ -73,39 +75,27 @@ pub(super) fn rate_window(
     used_percentage: Option<f64>,
     resets_at: Option<Timestamp>,
 ) -> Option<RateLimitWindow> {
-    let duration_mins = match kind {
-        "five_hour" => super::account::FIVE_HOUR_MINS,
-        "seven_day" => super::account::SEVEN_DAY_MINS,
-        "spend_limit" => 0,
+    let (duration_mins, scope) = match kind {
+        "five_hour" => (Some(WindowSpan::FiveHour.minutes()), None),
+        "seven_day" => (Some(WindowSpan::SevenDay.minutes()), None),
+        "spend_limit" => (
+            None,
+            Some(RateLimitWindowScope {
+                id: "spend".to_owned(),
+                label: "$".to_owned(),
+            }),
+        ),
         _ => return None,
     };
-    let window = super::account::budget_window(
-        used_percentage,
-        resets_at,
-        duration_mins,
-        WindowSource::BestEffort,
-    )?;
-    if kind != "spend_limit" {
-        return Some(window);
-    }
     Some(RateLimitWindow {
-        scope: Some(RateLimitWindowScope {
-            id: "spend".to_owned(),
-            label: "$".to_owned(),
-        }),
-        duration_mins: None,
-        ..window
+        scope,
+        ..super::account::budget_window(
+            used_percentage,
+            resets_at,
+            duration_mins,
+            WindowSource::BestEffort,
+        )?
     })
-}
-
-/// Classify one Claude API-error turn from its structured fields and label, as
-/// [`TurnErrorClass::of_provider_error`] does with [`api_error_verdict`].
-pub(super) fn classify_api_error(
-    error: Option<&str>,
-    status: Option<u64>,
-    label: Option<&str>,
-) -> TurnErrorClass {
-    TurnErrorClass::of_provider_error(api_error_verdict(error, status, label), label)
 }
 
 /// Claude's verdict on one API-error turn from its structured fields.
@@ -133,20 +123,18 @@ pub(super) fn api_error_verdict(
     }
 }
 
-#[derive(Clone)]
 pub(super) enum RestingTurnOutcome {
     Interrupted(Timestamp),
     Died(AgentTurnError),
 }
 
-#[derive(Clone, Copy)]
 enum TranscriptScope<'a> {
     Root,
     Subagent(&'a str),
 }
 
 #[cfg(test)]
-pub(crate) fn detect_turn_error(tail: &str) -> Option<AgentTurnError> {
+pub(super) fn detect_turn_error(tail: &str) -> Option<AgentTurnError> {
     match detect_resting_turn_outcome(tail, TranscriptScope::Root) {
         Some(RestingTurnOutcome::Died(error)) => Some(error),
         Some(RestingTurnOutcome::Interrupted(_)) | None => None,
@@ -158,7 +146,7 @@ pub(crate) fn detect_turn_error(tail: &str) -> Option<AgentTurnError> {
 /// user` for both ordinary and tool-use interruptions. The entry's timestamp
 /// anchors the same self-clear guard the display projection uses for Codex.
 #[cfg(test)]
-pub(crate) fn detect_turn_interrupted(tail: &str) -> Option<Timestamp> {
+pub(super) fn detect_turn_interrupted(tail: &str) -> Option<Timestamp> {
     match detect_resting_turn_outcome(tail, TranscriptScope::Root) {
         Some(RestingTurnOutcome::Interrupted(at)) => Some(at),
         Some(RestingTurnOutcome::Died(_)) | None => None,
@@ -189,7 +177,7 @@ pub(super) fn detect_resting_turn(tail: &str) -> Option<RestingTurnOutcome> {
 pub(super) fn tool_result_recorded(tail: &str, tool_use_id: &str) -> bool {
     tail.lines()
         .rev()
-        .filter_map(conversation_entry)
+        .filter_map(|line| conversation_entry(line, &TranscriptScope::Root))
         .any(|entry| {
             entry.get("type").and_then(Value::as_str) == Some("user")
                 && has_tool_result(&entry, Some(tool_use_id))
@@ -248,23 +236,11 @@ fn conversation_records<'a>(
     scope: TranscriptScope<'a>,
 ) -> impl Iterator<Item = (Value, Timestamp)> + 'a {
     tail.lines().rev().filter_map(move |line| {
-        // A truncated leading line from the tail seek fails to parse; skip it.
-        let value = serde_json::from_str::<Value>(line.trim()).ok()?;
-        let in_scope = match scope {
-            // Subagent replay never decides the parent's turn.
-            TranscriptScope::Root => {
-                value.get("isSidechain").and_then(Value::as_bool) != Some(true)
-            }
-            TranscriptScope::Subagent(agent_id) => {
-                value.get("agentId").and_then(Value::as_str) == Some(agent_id)
-            }
-        };
-        if !in_scope
-            || !matches!(
-                value.get("type").and_then(Value::as_str),
-                Some("assistant" | "user")
-            )
-        {
+        let value = conversation_entry(line, &scope)?;
+        if !matches!(
+            value.get("type").and_then(Value::as_str),
+            Some("assistant" | "user")
+        ) {
             return None;
         }
         // A conversation entry with no clock cannot anchor the self-clear
@@ -348,9 +324,9 @@ fn first_text_label(content: &Value) -> Option<String> {
 /// prompt bounds the walk; tool results and meta entries are mid-turn plumbing
 /// and skipped. A provider API error marker is decisive but not product output,
 /// so it returns `None` instead of walking back into an earlier turn.
-pub(crate) fn last_assistant_message(tail: &str) -> Option<String> {
+pub(super) fn last_assistant_message(tail: &str) -> Option<String> {
     for line in tail.lines().rev() {
-        let Some(value) = conversation_entry(line) else {
+        let Some(value) = conversation_entry(line, &TranscriptScope::Root) else {
             continue;
         };
         let entry_type = value.get("type").and_then(Value::as_str);
@@ -375,30 +351,22 @@ pub(crate) fn last_assistant_message(tail: &str) -> Option<String> {
     None
 }
 
-pub(crate) fn parse_messages(lines: &str) -> Vec<TranscriptMessage> {
+pub(super) fn parse_messages(lines: &str) -> Vec<TranscriptMessage> {
     lines
         .lines()
         .filter_map(|line| {
-            let value = conversation_entry(line)?;
-            let role = match value.get("type").and_then(Value::as_str) {
-                Some("user") => {
-                    if value.get("isMeta").and_then(Value::as_bool) == Some(true) {
-                        return None;
-                    }
-                    TranscriptRole::User
-                }
+            let value = conversation_entry(line, &TranscriptScope::Root)?;
+            let (role, text) = match value.get("type").and_then(Value::as_str) {
+                Some("user") if value.get("isMeta").and_then(Value::as_bool) != Some(true) => (
+                    TranscriptRole::User,
+                    sanitize_user_prompt(conversation_text(&value).as_deref())?,
+                ),
                 Some("assistant")
                     if value.get("isApiErrorMessage").and_then(Value::as_bool) != Some(true) =>
                 {
-                    TranscriptRole::Assistant
+                    (TranscriptRole::Assistant, conversation_text(&value)?)
                 }
                 _ => return None,
-            };
-            let text = match role {
-                TranscriptRole::User | TranscriptRole::Steering => {
-                    sanitize_user_prompt(conversation_text(&value).as_deref())?
-                }
-                TranscriptRole::Assistant => conversation_text(&value)?,
             };
             Some(TranscriptMessage {
                 role,
@@ -409,18 +377,15 @@ pub(crate) fn parse_messages(lines: &str) -> Vec<TranscriptMessage> {
         .collect()
 }
 
-fn conversation_entry(line: &str) -> Option<Value> {
-    let line = line.trim();
-    if line.is_empty() {
-        return None;
-    }
-    let Ok(value) = serde_json::from_str::<Value>(line) else {
-        return None;
+fn conversation_entry(line: &str, scope: &TranscriptScope<'_>) -> Option<Value> {
+    let value = serde_json::from_str::<Value>(line.trim()).ok()?;
+    let in_scope = match *scope {
+        TranscriptScope::Root => value.get("isSidechain").and_then(Value::as_bool) != Some(true),
+        TranscriptScope::Subagent(agent_id) => {
+            value.get("agentId").and_then(Value::as_str) == Some(agent_id)
+        }
     };
-    if value.get("isSidechain").and_then(Value::as_bool) == Some(true) {
-        return None;
-    }
-    Some(value)
+    in_scope.then_some(value)
 }
 
 /// The error entry's text ("API Error: Overloaded"): the first text block of
@@ -431,7 +396,20 @@ pub(super) fn turn_error_label(entry: &Value) -> Option<String> {
 }
 
 fn conversation_text(entry: &Value) -> Option<String> {
-    content_text(entry.get("message")?.get("content")?)
+    match entry.get("message")?.get("content")? {
+        Value::String(text) => non_empty_trimmed(text),
+        Value::Array(blocks) => {
+            let text = blocks
+                .iter()
+                .filter_map(|block| block.get("text").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!text.is_empty()).then_some(text)
+        }
+        _ => None,
+    }
 }
 
 /// Whether a `user` transcript entry carries a `tool_result` block (matching
@@ -456,26 +434,6 @@ fn timestamp(entry: &Value) -> Option<Timestamp> {
         .get("timestamp")
         .and_then(Value::as_str)
         .and_then(|raw| raw.parse().ok())
-}
-
-fn content_text(content: &Value) -> Option<String> {
-    match content {
-        Value::String(text) => {
-            let text = text.trim();
-            (!text.is_empty()).then(|| text.to_owned())
-        }
-        Value::Array(blocks) => {
-            let text = blocks
-                .iter()
-                .filter_map(|block| block.get("text").and_then(Value::as_str))
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n");
-            (!text.is_empty()).then_some(text)
-        }
-        _ => None,
-    }
 }
 
 pub(super) fn parse_context(
@@ -598,7 +556,7 @@ fn context_from_fields(
 
 #[cfg(test)]
 impl StatuslinePayload {
-    pub(crate) fn into_context(self, source: &str, observed_at: Timestamp) -> AgentContext {
+    pub(super) fn into_context(self, source: &str, observed_at: Timestamp) -> AgentContext {
         context_from_fields(&self.0, source, observed_at)
     }
 }
