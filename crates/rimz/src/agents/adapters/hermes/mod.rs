@@ -1,5 +1,3 @@
-//! Hermes classic CLI shell-hook adapter.
-
 mod install;
 #[cfg(test)]
 mod tests;
@@ -187,8 +185,6 @@ impl HookCapability for HermesAdapter {
             "post_tool_call" => LifecycleSignal::ToolUsed {
                 effect: self.spec().tool_effect(payload),
                 name: optional_payload_string(payload, &["tool_name"]),
-                // This key never names a human-input request; only its resolve
-                // bracket may close Hermes's native prompt, not a sibling tool.
                 native_key: Some("hermes:post_tool_call".into()),
                 turn_id: None,
             },

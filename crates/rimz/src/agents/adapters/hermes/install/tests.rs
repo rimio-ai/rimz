@@ -73,7 +73,6 @@ fn missing_file_and_underwired_config_are_repaired() {
         );
     }
     config["hooks"].as_object_mut().unwrap().remove(EVENTS[0]);
-    // A block root with a flow hooks value is still a supported YAML mapping.
     fs::write(&path, format!("hooks: {}\n", config["hooks"])).unwrap();
     assert!(!installed_at(&path));
     assert_ne!(
@@ -82,8 +81,6 @@ fn missing_file_and_underwired_config_are_repaired() {
     );
     install_at(&path, None).unwrap();
     assert!(installed_at(&path));
-    // Hermes's own config writes re-emit `hooks` in their own layout; a
-    // fully wired file in any layout is left byte-identical.
     let config: Value = serde_saphyr::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     let reformatted = format!("hooks: {}\n", config["hooks"]);
     fs::write(&path, &reformatted).unwrap();
