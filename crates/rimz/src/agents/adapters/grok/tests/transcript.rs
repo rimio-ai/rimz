@@ -1,4 +1,5 @@
 use super::*;
+use crate::agents::capabilities::TranscriptCapability;
 
 fn user_line(text: &str) -> String {
     serde_json::json!({
@@ -124,7 +125,7 @@ fn last_assistant_and_parse_messages_read_rewound_transcript() {
         Some("rewound answer")
     );
     assert_eq!(
-        parse_assistant_suffix(&before),
+        super::super::GrokAdapter.stream_assistant_messages(&before),
         vec!["first answer".to_owned(), "rewound answer".to_owned()]
     );
 

@@ -30,14 +30,6 @@ pub(super) fn parse_messages(lines: &str) -> Vec<TranscriptMessage> {
         .collect()
 }
 
-pub(super) fn parse_assistant_suffix(new_lines: &str) -> Vec<String> {
-    parse_messages(new_lines)
-        .into_iter()
-        .filter(|message| message.role == TranscriptRole::Assistant)
-        .map(|message| message.text)
-        .collect()
-}
-
 /// Latest visible assistant reply from a unified transcript. Reads the bounded
 /// tail first and falls back to the full file only when the tail contains no
 /// assistant text (for example after large tool-use blocks); `/rewind` rewrites

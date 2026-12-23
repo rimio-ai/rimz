@@ -37,14 +37,7 @@ pub(super) struct UsageTotals {
     pub cache_creation_tokens: u64,
     pub reasoning_tokens: u64,
     pub total_tokens: u64,
-    pub model_calls: u64,
-    pub turn_count: u64,
     pub primary_model_id: Option<String>,
-    pub cost_usd_ticks: Option<i64>,
-    pub cost_is_partial: bool,
-    pub usage_is_incomplete: bool,
-    #[serde(rename = "modelUsage")]
-    pub model_usage: BTreeMap<String, ModelUsage>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -59,13 +52,10 @@ pub(super) struct UsageTurn {
     pub cache_creation_tokens: u64,
     pub reasoning_tokens: u64,
     pub total_tokens: u64,
-    pub model_calls: u64,
-    pub turn_count: u64,
     pub primary_model_id: Option<String>,
     pub cost_usd_ticks: Option<i64>,
     pub cost_is_partial: bool,
     pub usage_is_incomplete: bool,
-    #[serde(rename = "modelUsage")]
     pub model_usage: BTreeMap<String, ModelUsage>,
 }
 
@@ -78,7 +68,6 @@ pub(super) struct ModelUsage {
     pub cache_creation_tokens: u64,
     pub reasoning_tokens: u64,
     pub total_tokens: u64,
-    pub model_calls: u64,
     pub cost_usd_ticks: Option<i64>,
     pub cost_is_partial: bool,
 }

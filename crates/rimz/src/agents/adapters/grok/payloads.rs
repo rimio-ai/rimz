@@ -12,7 +12,6 @@ use crate::agents::hook_types::BackgroundTask;
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct HookPayload {
-    pub hook_event_name: Option<String>,
     pub session_id: Option<String>,
     pub cwd: Option<String>,
     pub workspace_root: Option<String>,
@@ -31,7 +30,6 @@ pub(super) struct HookPayload {
     pub notification_type: Option<String>,
     pub message: Option<String>,
     pub title: Option<String>,
-    pub level: Option<String>,
     pub error: Option<String>,
     pub error_details: Option<String>,
     pub reason: Option<String>,
