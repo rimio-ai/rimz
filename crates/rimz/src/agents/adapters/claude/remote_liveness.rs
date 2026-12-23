@@ -18,31 +18,14 @@ use super::spend::claude_config_dirs_from;
 
 const POINTER_FILE: &str = "bridge-pointer.json";
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct BridgePointer {
     pid: Option<u32>,
     #[serde(rename = "procStart")]
     proc_start: Option<String>,
 }
 
-/// Every config root's pointer for `project_root`, in discovery order.
-fn pointer_paths(
-    project_root: &Path,
-    login_env: &std::collections::BTreeMap<String, String>,
-) -> Vec<PathBuf> {
-    pointer_paths_under(
-        &claude_config_dirs_from(login_env),
-        project_root,
-        project_directory_names,
-    )
-}
-
-fn pointer_paths_under(
-    config_dirs: &[PathBuf],
-    project_root: &Path,
-    names: impl FnOnce(&Path) -> Vec<String>,
-) -> Vec<PathBuf> {
-    let projects = names(project_root);
+fn pointer_paths_under(config_dirs: &[PathBuf], projects: &[String]) -> Vec<PathBuf> {
     config_dirs
         .iter()
         .flat_map(|config| {
@@ -56,7 +39,7 @@ fn pointer_paths_under(
 /// Probe the host serving `project_root`. The first readable pointer decides;
 /// a pointer that names a dead process reports `Down` rather than falling
 /// through to another config root, because that pointer is the live answer.
-pub fn probe(
+pub(super) fn probe(
     project_root: &Path,
     login_env: &std::collections::BTreeMap<String, String>,
 ) -> RuntimeControlLiveness {
@@ -74,7 +57,10 @@ fn probe_with(
     mut liveness: impl FnMut(u32, Option<&str>) -> ProcessLiveness,
     host_maintenance_allowed: bool,
 ) -> RuntimeControlLiveness {
-    for path in pointer_paths(project_root, login_env) {
+    for path in pointer_paths_under(
+        &claude_config_dirs_from(login_env),
+        &project_directory_names(project_root),
+    ) {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -250,9 +236,10 @@ mod tests {
     #[test]
     fn pointer_paths_follow_override_then_flattened_bucket_order() {
         let config = PathBuf::from("/config");
-        let paths = pointer_paths_under(&[config], Path::new("/repo/main"), |_| {
-            vec!["short-name".to_owned(), "-repo-main".to_owned()]
-        });
+        let paths = pointer_paths_under(
+            &[config],
+            &["short-name".to_owned(), "-repo-main".to_owned()],
+        );
         assert_eq!(
             paths,
             [

@@ -1,8 +1,14 @@
 use super::*;
 use serde_json::json;
 
+const MOD_VERSION: &str = "1.2.0";
+
 fn at() -> Timestamp {
     Timestamp::from_second(1_794_946_800).unwrap()
+}
+
+fn observe(payload: &Value, observed_at: Timestamp) -> Option<ModReport> {
+    observe_with(payload, observed_at, |_| None, || {})
 }
 
 #[test]
@@ -347,19 +353,19 @@ const FAST_REQUEST: &str = r#"{"type":"assistant","timestamp":"2026-11-18T02:08:
 /// Scan `envelope` over the tails `reads` hands out in turn, counting the
 /// reads and pauses.
 fn scan(envelope: Value, reads: &[Option<&str>]) -> (ModReport, usize, usize) {
-    let mut report = observe(&envelope, at()).unwrap();
     let mut tails = reads.iter();
     let (mut read, mut paused) = (0, 0);
-    scan_transcript(
+    let report = observe_with(
         &envelope,
-        &mut report,
+        at(),
         |path| {
             assert_eq!(path, Path::new("/t/s.jsonl"));
             read += 1;
             tails.next().copied().flatten().map(str::to_owned)
         },
         || paused += 1,
-    );
+    )
+    .unwrap();
     (report, read, paused)
 }
 

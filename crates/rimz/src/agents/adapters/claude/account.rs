@@ -193,7 +193,7 @@ fn is_console_login(login_env: &BTreeMap<String, String>) -> bool {
         return false;
     }
     let Ok(settings) = super::install::claude_settings_path(login_env)
-        .and_then(|path| super::install::read_existing_json(&path))
+        .and_then(|path| crate::agents::settings_json::read_json_object("claude", &path))
     else {
         return false;
     };
