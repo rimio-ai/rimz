@@ -1,5 +1,3 @@
-//! Non-destructive Hermes YAML hook configuration and native consent reporting.
-
 use super::*;
 use crate::agents::provider_file;
 use crate::agents::version::{CliVersion, probe_cli_version};
@@ -154,7 +152,6 @@ fn preview_at(path: &Path, version: Option<CliVersion>) -> Result<HookInstallPre
             path: path.to_path_buf(),
             existed: original.is_some(),
             candidate: match &original {
-                // Hermes re-emits `hooks` in its own layout; equal values keep those bytes.
                 Some(text) if config.hooks == wired => text.clone(),
                 _ => config.render(original.as_deref().unwrap_or_default(), path)?,
             },
@@ -434,8 +431,6 @@ impl Config {
         if !self.hooks.is_empty() {
             let indent = " ".repeat(self.indent);
             block.push_str(&format!("{indent}hooks:\n"));
-            // JSON is a YAML flow mapping. It preserves all accepted values
-            // without enabling a second serializer or rewriting unrelated keys.
             let json =
                 serde_json::to_string_pretty(&self.hooks).map_err(|_| config_refusal(path))?;
             for line in json.lines() {

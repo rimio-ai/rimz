@@ -534,3 +534,33 @@ fn post_api_request_zero_input_split_falls_back_to_prompt_tokens() {
         None
     );
 }
+
+#[test]
+fn config_home_rejects_relative_root_and_home_ancestors_and_works_without_home() {
+    for bad in [
+        "relative/hermes",
+        "/",
+        "/fixture/home",
+        "/fixture",
+        "/fixture/home/..",
+    ] {
+        let env = BTreeMap::from([
+            ("HOME".into(), "/fixture/home".into()),
+            ("HERMES_HOME".into(), bad.into()),
+        ]);
+        assert_eq!(
+            HermesAdapter.config_home(&env),
+            Some(PathBuf::from("/fixture/home/.hermes")),
+            "{bad}"
+        );
+    }
+    let only_hermes_home = BTreeMap::from([("HERMES_HOME".into(), "/selected".into())]);
+    assert_eq!(
+        HermesAdapter.config_home(&only_hermes_home),
+        Some(PathBuf::from("/selected"))
+    );
+    for bad in ["relative/hermes", "/"] {
+        let env = BTreeMap::from([("HERMES_HOME".into(), bad.into())]);
+        assert_eq!(HermesAdapter.config_home(&env), None, "{bad}");
+    }
+}
