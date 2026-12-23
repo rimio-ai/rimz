@@ -513,8 +513,9 @@ fn workspace_cache_from_shared_entries(
 }
 
 fn publish_workspace(runtime: &RuntimePaths, scope_hash: &str, cache: &WorkspaceSpendingCache) {
-    super::write_workspace_spending_cache(&runtime.workspace_spending_path(scope_hash), cache);
-    prune_workspace_spending_siblings(runtime, scope_hash);
+    if super::write_workspace_spending_cache(&runtime.workspace_spending_path(scope_hash), cache) {
+        prune_workspace_spending_siblings(runtime, scope_hash);
+    }
 }
 
 fn prune_workspace_spending_siblings(runtime: &RuntimePaths, current_scope_hash: &str) {
