@@ -11,7 +11,7 @@ use crate::agents::payload::non_empty_trimmed;
 
 /// Fault-tolerant borrowed view of Grok's statusline JSON object. Borrowing the
 /// map lets any mistyped or `null` optional field drop alone at zero copy.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub(super) struct StatuslinePayload<'a>(&'a Map<String, Value>);
 
 fn str_field<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a str> {

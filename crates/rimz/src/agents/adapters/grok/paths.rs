@@ -20,7 +20,7 @@ fn home(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
     super::GrokAdapter.config_home(login_env)
 }
 
-pub(super) fn agent_host_root(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
+fn agent_host_root(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
     home(login_env).map(|home| home.join("agent-host"))
 }
 
@@ -112,43 +112,7 @@ pub(super) fn config_path(login_env: &BTreeMap<String, String>) -> Result<PathBu
     Ok(validated_home(login_env, "Grok config")?.join("config.toml"))
 }
 
-/// Displaced statusline record path following the real `config.toml` target:
-/// `rimz_home/grok-statusline.toml` when `config_path` resolves to
-/// `HOME/.grok/config.toml`, otherwise `rimz-statusline.toml` beside the
-/// resolved `config.toml`.
-pub(super) fn statusline_record_path(
-    config_path: &Path,
-    login_env: &BTreeMap<String, String>,
-    rimz_home: &Path,
-) -> Result<PathBuf> {
-    config_record_path(
-        config_path,
-        login_env,
-        rimz_home,
-        "grok-statusline.toml",
-        "rimz-statusline.toml",
-    )
-}
-
-/// Displaced `[mcp_servers.rimz]` record path following the real `config.toml`
-/// target: `rimz_home/grok-mcp-server.toml` when `config_path` resolves to
-/// `HOME/.grok/config.toml`, otherwise `rimz-mcp-server.toml` beside the
-/// resolved `config.toml`.
-pub(super) fn mcp_record_path(
-    config_path: &Path,
-    login_env: &BTreeMap<String, String>,
-    rimz_home: &Path,
-) -> Result<PathBuf> {
-    config_record_path(
-        config_path,
-        login_env,
-        rimz_home,
-        "grok-mcp-server.toml",
-        "rimz-mcp-server.toml",
-    )
-}
-
-fn config_record_path(
+pub(super) fn config_record_path(
     config_path: &Path,
     login_env: &BTreeMap<String, String>,
     rimz_home: &Path,
@@ -186,7 +150,7 @@ pub(super) fn canonicalize_prefix(path: &Path) -> PathBuf {
 
 /// Accept only a root session's unified transcript at
 /// `$GROK_HOME/agent-host/projects/<slug>/agent-transcripts/<id>/<id>.jsonl`.
-pub(super) fn validate_transcript(
+fn validate_transcript(
     path: &Path,
     session_id: &str,
     login_env: &BTreeMap<String, String>,
@@ -194,7 +158,7 @@ pub(super) fn validate_transcript(
     validate_transcript_under(path, session_id, &projects_root(login_env)?)
 }
 
-pub(super) fn validate_transcript_under(
+fn validate_transcript_under(
     path: &Path,
     session_id: &str,
     projects_dir: &Path,
@@ -579,15 +543,25 @@ mod tests {
             env
         };
 
+        let statusline_record_path = |config: &Path, env: &BTreeMap<String, String>| {
+            config_record_path(
+                config,
+                env,
+                &rimz_home,
+                "grok-statusline.toml",
+                "rimz-statusline.toml",
+            )
+            .unwrap()
+        };
+
         let expected_default_record = rimz_home.join("grok-statusline.toml");
         assert_eq!(
-            statusline_record_path(&default_config, &env_with(None), &rimz_home).unwrap(),
+            statusline_record_path(&default_config, &env_with(None)),
             expected_default_record,
             "default account uses rimz_home/grok-statusline.toml"
         );
         assert_eq!(
-            statusline_record_path(&default_config, &env_with(Some(&default_grok)), &rimz_home)
-                .unwrap(),
+            statusline_record_path(&default_config, &env_with(Some(&default_grok))),
             expected_default_record,
             "explicit GROK_HOME pointing at HOME/.grok uses rimz_home/grok-statusline.toml"
         );
@@ -595,9 +569,7 @@ mod tests {
             statusline_record_path(
                 &named_shared.join("config.toml"),
                 &env_with(Some(&named_shared)),
-                &rimz_home
-            )
-            .unwrap(),
+            ),
             expected_default_record,
             "symlinked config.toml into HOME/.grok shares rimz_home/grok-statusline.toml"
         );
@@ -605,25 +577,17 @@ mod tests {
             statusline_record_path(
                 &named_dangling.join("config.toml"),
                 &env_with(Some(&named_dangling)),
-                &rimz_home
-            )
-            .unwrap(),
+            ),
             expected_default_record,
             "relative symlink into HOME/.grok resolves to rimz_home/grok-statusline.toml"
         );
         assert_eq!(
-            statusline_record_path(&nested_config, &env_with(Some(&nested_grok)), &rimz_home)
-                .unwrap(),
+            statusline_record_path(&nested_config, &env_with(Some(&nested_grok))),
             nested_grok.join("rimz-statusline.toml"),
             "nested home under HOME/.grok puts rimz-statusline.toml beside its own config.toml"
         );
         assert_eq!(
-            statusline_record_path(
-                &named_own.join("config.toml"),
-                &env_with(Some(&named_own)),
-                &rimz_home
-            )
-            .unwrap(),
+            statusline_record_path(&named_own.join("config.toml"), &env_with(Some(&named_own))),
             named_own.join("rimz-statusline.toml"),
             "standalone named account puts rimz-statusline.toml beside its own config.toml"
         );
@@ -631,9 +595,7 @@ mod tests {
             statusline_record_path(
                 &named_external.join("config.toml"),
                 &env_with(Some(&named_external)),
-                &rimz_home
-            )
-            .unwrap(),
+            ),
             external_shared
                 .canonicalize()
                 .unwrap()

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -127,7 +127,15 @@ fn run_probe(
     deadline: Duration,
 ) -> Result<AccountUsageSnapshot, Error> {
     let observed_at = crate::agents::account::probe_now();
-    let mut cmd = command(binary, login_env);
+    let mut cmd = crate::child_process::command(binary);
+    for key in STRIPPED_AMBIENT_ENV {
+        cmd.env_remove(key);
+    }
+    cmd.args(ARGS)
+        .envs(login_env)
+        .env_remove(crate::mcp::launch_env::ENV_SERVE)
+        .env_remove(crate::mcp::launch_env::ENV_CWD)
+        .stdin(Stdio::null());
     let output =
         crate::proc::run_bounded_output(&mut cmd, deadline).map_err(|_| Error::SpawnFailed)?;
     if output.timed_out {
@@ -139,20 +147,6 @@ fn run_probe(
         &output.stderr,
         observed_at,
     )
-}
-
-fn command(binary: PathBuf, login_env: &BTreeMap<String, String>) -> Command {
-    let mut command = crate::child_process::command(binary);
-    for key in STRIPPED_AMBIENT_ENV {
-        command.env_remove(key);
-    }
-    command
-        .args(ARGS)
-        .envs(login_env)
-        .env_remove(crate::mcp::launch_env::ENV_SERVE)
-        .env_remove(crate::mcp::launch_env::ENV_CWD)
-        .stdin(Stdio::null());
-    command
 }
 
 fn classify_output(

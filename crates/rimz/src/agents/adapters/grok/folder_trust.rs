@@ -54,11 +54,7 @@ struct VerifiedFolderEntry {
     decided_at: Option<i64>,
 }
 
-pub(super) fn folder_trust(
-    cwd: &Path,
-    _repo_root: Option<&Path>,
-    login_env: &BTreeMap<String, String>,
-) -> FolderTrust {
+pub(super) fn folder_trust(cwd: &Path, login_env: &BTreeMap<String, String>) -> FolderTrust {
     let env_override = folder_trust_env_override(login_env);
     if env_override == Some(false) {
         return FolderTrust::Decided;
@@ -336,10 +332,7 @@ fn append_folder_entry(
         folders.set_implicit(true);
         document["folders"] = toml_edit::Item::Table(folders);
     }
-    if document["folders"].is_inline_table() {
-        let Some(inline_folders) = document["folders"].as_inline_table_mut() else {
-            return Err("invalid `folders` table".to_owned());
-        };
+    if let Some(inline_folders) = document["folders"].as_inline_table_mut() {
         let mut entry = toml_edit::InlineTable::new();
         entry.insert("trusted", toml_edit::Value::from(true));
         entry.insert("decided_at", toml_edit::Value::from(now_secs));
@@ -450,7 +443,7 @@ mod tests {
         ] {
             let mut env = env_for(&grok_home, &user_home);
             env.insert("GROK_FOLDER_TRUST".to_owned(), value.to_owned());
-            let decided = matches!(folder_trust(&project, None, &env), FolderTrust::Decided);
+            let decided = matches!(folder_trust(&project, &env), FolderTrust::Decided);
             results.push((value, decided));
             expected.push((value, disables));
         }
@@ -501,8 +494,7 @@ mod tests {
                 ] {
                     let mut env = env_for(&grok_home, &user_home);
                     env.insert("GROK_FOLDER_TRUST".to_owned(), value.to_owned());
-                    let decided =
-                        matches!(folder_trust(&project, None, &env), FolderTrust::Decided);
+                    let decided = matches!(folder_trust(&project, &env), FolderTrust::Decided);
                     results.push((config_file, config_enabled, value, decided));
                     expected.push((config_file, config_enabled, value, expect_decided));
                 }
@@ -526,7 +518,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            folder_trust(&project, None, &env_for(&grok_config, &user_home)),
+            folder_trust(&project, &env_for(&grok_config, &user_home)),
             FolderTrust::Decided
         );
 
@@ -538,7 +530,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            folder_trust(&project, None, &env_for(&grok_managed, &user_home)),
+            folder_trust(&project, &env_for(&grok_managed, &user_home)),
             FolderTrust::Decided
         );
 
@@ -549,7 +541,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            folder_trust(&project, None, &env_for(&grok_managed, &user_home)),
+            folder_trust(&project, &env_for(&grok_managed, &user_home)),
             FolderTrust::Undecided(_)
         ));
         fs::write(
@@ -563,7 +555,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            folder_trust(&project, None, &env_for(&grok_managed, &user_home)),
+            folder_trust(&project, &env_for(&grok_managed, &user_home)),
             FolderTrust::Decided
         );
 
@@ -576,7 +568,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            folder_trust(&project, None, &env_for(&grok_req, &user_home)),
+            folder_trust(&project, &env_for(&grok_req, &user_home)),
             FolderTrust::Undecided(_)
         ));
     }
@@ -590,12 +582,9 @@ mod tests {
         fs::create_dir_all(&child).unwrap();
         let env = env_for(&grok_home, &user_home);
 
-        assert_eq!(
-            folder_trust(Path::new("/"), None, &env),
-            FolderTrust::Decided
-        );
-        assert_eq!(folder_trust(&user_home, None, &env), FolderTrust::Decided);
-        let gap = expect_undecided(folder_trust(&child, None, &env));
+        assert_eq!(folder_trust(Path::new("/"), &env), FolderTrust::Decided);
+        assert_eq!(folder_trust(&user_home, &env), FolderTrust::Decided);
+        let gap = expect_undecided(folder_trust(&child, &env));
         assert_eq!(gap.key, child.canonicalize().unwrap());
     }
 
@@ -622,9 +611,8 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(folder_trust(&parent, None, &env), FolderTrust::Decided);
-        // Even if caller passes parent as a non-git hint, Grok keys non-git on exact cwd.
-        let child_gap = expect_undecided(folder_trust(&child, Some(&parent), &env));
+        assert_eq!(folder_trust(&parent, &env), FolderTrust::Decided);
+        let child_gap = expect_undecided(folder_trust(&child, &env));
         assert_eq!(child_gap.key, child_canon);
 
         // Trailing slash matches (one trailing slash only); optional decided_at tolerated.
@@ -636,7 +624,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(folder_trust(&child, None, &env), FolderTrust::Decided);
+        assert_eq!(folder_trust(&child, &env), FolderTrust::Decided);
         fs::write(
             &trust_file,
             format!(
@@ -646,7 +634,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            folder_trust(&child, None, &env),
+            folder_trust(&child, &env),
             FolderTrust::Undecided(_)
         ));
 
@@ -662,7 +650,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            folder_trust(&link, None, &env),
+            folder_trust(&link, &env),
             FolderTrust::Undecided(_)
         ));
         fs::write(
@@ -673,7 +661,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(folder_trust(&link, None, &env), FolderTrust::Decided);
+        assert_eq!(folder_trust(&link, &env), FolderTrust::Decided);
 
         // Git repo: repo root covers subdir; subdir key trusts nothing.
         let repo = init_committed_repo(&dir.path().join("repo"));
@@ -687,7 +675,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let sub_gap = expect_undecided(folder_trust(&sub, None, &env));
+        let sub_gap = expect_undecided(folder_trust(&sub, &env));
         assert_eq!(sub_gap.key, repo);
         fs::write(
             &trust_file,
@@ -697,7 +685,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(folder_trust(&sub, None, &env), FolderTrust::Decided);
+        assert_eq!(folder_trust(&sub, &env), FolderTrust::Decided);
 
         // Linked worktree: main checkout root is the key; worktree key trusts nothing.
         let wt = dir.path().join("linked-wt");
@@ -708,7 +696,7 @@ mod tests {
         let wt_canon = wt.canonicalize().unwrap();
         let wt_sub = wt_canon.join("nested");
         fs::create_dir_all(&wt_sub).unwrap();
-        assert_eq!(folder_trust(&wt_sub, None, &env), FolderTrust::Decided);
+        assert_eq!(folder_trust(&wt_sub, &env), FolderTrust::Decided);
         fs::write(
             &trust_file,
             format!(
@@ -717,7 +705,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let wt_gap = expect_undecided(folder_trust(&wt_sub, Some(&wt_canon), &env));
+        let wt_gap = expect_undecided(folder_trust(&wt_sub, &env));
         assert_eq!(wt_gap.key, repo);
 
         // Nested git checkout is its own repo; outer repo trust does not cover it.
@@ -730,7 +718,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let nested_gap = expect_undecided(folder_trust(&nested_repo, Some(&repo), &env));
+        let nested_gap = expect_undecided(folder_trust(&nested_repo, &env));
         assert_eq!(nested_gap.key, nested_repo);
     }
 
@@ -745,7 +733,7 @@ mod tests {
         let env = env_for(&grok_home, &user_home);
 
         // Missing file writes only the folder table with no trailing slash.
-        let fresh_gap = expect_undecided(folder_trust(&repo, None, &env));
+        let fresh_gap = expect_undecided(folder_trust(&repo, &env));
         let fresh_preview = fresh_gap.grant.as_ref().expect("fresh preview");
         assert_eq!(fresh_preview.original, None);
         let parsed: toml::Value = toml::from_str(&fresh_preview.candidate).unwrap();
@@ -763,7 +751,7 @@ mod tests {
         // byte-for-byte.
         let original = "# top comment\n[extra]\nkeep = 1 # inline\n\n[folders.\"/other\"]\ntrusted = true\ndecided_at = 1700000000\n# trailing comment\n";
         fs::write(&trust_file, original).unwrap();
-        let append_gap = expect_undecided(folder_trust(&repo, None, &env));
+        let append_gap = expect_undecided(folder_trust(&repo, &env));
         let append_preview = append_gap.grant.as_ref().expect("append preview");
         assert_eq!(append_preview.original.as_deref(), Some(original));
         assert!(
@@ -778,7 +766,7 @@ mod tests {
             "# header\n[extra]\nflag = true\n\n[folders.{key_lit}]\n# revoked by user\ntrusted = false # keep inline\ndecided_at = 1700000000 # old stamp\n\n[folders.\"/other\"]\ntrusted = true\n"
         );
         fs::write(&trust_file, &revoked).unwrap();
-        let flip_gap = expect_undecided(folder_trust(&repo, None, &env));
+        let flip_gap = expect_undecided(folder_trust(&repo, &env));
         let flip_preview = flip_gap.grant.as_ref().expect("flip preview");
         assert!(
             flip_preview
@@ -826,7 +814,7 @@ mod tests {
 
         // Malformed TOML names file and error.
         fs::write(&trust_file, "[folders.\"/broken\"\ntrusted = nope\n").unwrap();
-        let err = expect_undecided(folder_trust(&project, None, &env))
+        let err = expect_undecided(folder_trust(&project, &env))
             .grant
             .unwrap_err();
         assert!(
@@ -837,7 +825,7 @@ mod tests {
         // Unreadable (EISDIR works for every uid, root included).
         fs::remove_file(&trust_file).unwrap();
         fs::create_dir(&trust_file).unwrap();
-        let err = expect_undecided(folder_trust(&project, None, &env))
+        let err = expect_undecided(folder_trust(&project, &env))
             .grant
             .unwrap_err();
         assert!(
@@ -846,13 +834,12 @@ mod tests {
         );
 
         // Missing/relative GROK_HOME yields an error grant without reading process env.
-        let missing = expect_undecided(folder_trust(&project, None, &BTreeMap::new()))
+        let missing = expect_undecided(folder_trust(&project, &BTreeMap::new()))
             .grant
             .unwrap_err();
         assert!(missing.contains("GROK_HOME"), "{missing}");
         let relative = expect_undecided(folder_trust(
             &project,
-            None,
             &BTreeMap::from([("GROK_HOME".to_owned(), "relative/grok".to_owned())]),
         ))
         .grant
