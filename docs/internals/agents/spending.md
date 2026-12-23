@@ -141,7 +141,7 @@ Rows dedup against retry writes within each parsed chunk. Finalized rows stay ex
 
 ### Persisting and checkpoints
 
-Dirty cursor state persists on the first walk, after `SPENDING_PERSIST_MIN_INTERVAL` (5 minutes), or after cold-sized parse work. A scope-only answer that learns a live transcript's origin writes the cursor under the same five-minute floor (`crates/rimz/src/agents/spending/mod.rs::SpendingWalker::apply_origin_overrides`). The final cursor and aggregate are the authority, and write failures log warnings with their paths.
+Dirty cursor state persists on the first walk, after `SPENDING_PERSIST_MIN_INTERVAL` (5 minutes), or after cold-sized parse work. A scope-only answer that holds the spending lock and learns a live transcript's origin writes the cursor under the same five-minute floor (`crates/rimz/src/agents/spending/mod.rs::SpendingWalker::apply_origin_overrides`). The final cursor and aggregate are the authority, and write failures log warnings with their paths.
 
 During a publishing walk, `WALK_CHECKPOINT_INTERVAL` (1 second) checkpoints cursor progress when the persist gate is open. It publishes a current-stamped partial aggregate only when the cache changed since the previous checkpoint and the partial lowers no published figure. The figures checked are the 364-local-day dollars of the fleet total, each provider, each login, and the walk's own workspace scope in its current-version sidecar. So the dashboard total climbs during a cold start, a restart resumes from the checkpoint, and a fresh walker whose cursor trails the publication never dips it. A withheld partial leaves `provider-spending.json` and the workspace sidecar untouched, stamp included. Only the finished walk lowers a published figure.
 
