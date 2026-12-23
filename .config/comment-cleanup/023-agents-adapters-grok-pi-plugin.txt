@@ -1,3 +1,0 @@
-crates/rimz/src/agents/adapters/grok
-crates/rimz/src/agents/adapters/pi
-crates/rimz/src/agents/adapters/plugin
