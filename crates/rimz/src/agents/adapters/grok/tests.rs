@@ -54,11 +54,6 @@ fn named_login_scopes_spending_and_session_transcripts() {
         .flat_map(|source| source.complete_files())
         .collect::<Vec<_>>();
     assert_eq!(spend_files, vec![named_usage.clone()]);
-    // `transcript_files` excludes `subagents/` children.
-    assert_eq!(
-        GrokAdapter.transcript_files(&login_env),
-        vec![named_transcript.clone()]
-    );
     let canonical_named = named_transcript.canonicalize().unwrap();
     assert_eq!(
         GrokAdapter.session_transcript("shared-session", Some(&native_transcript), &login_env),

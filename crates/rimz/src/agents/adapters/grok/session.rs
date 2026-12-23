@@ -30,9 +30,7 @@ const MAX_DISCOVERED_SESSIONS: usize = 512;
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct SessionMeta {
-    pub schema_version: Option<u32>,
     pub session_id: Option<String>,
-    pub origin: Option<String>,
     pub created_at_ms: Option<i64>,
     pub updated_at_ms: Option<i64>,
     pub title: Option<String>,

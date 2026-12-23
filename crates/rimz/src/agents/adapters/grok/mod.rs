@@ -453,12 +453,6 @@ impl crate::agents::capabilities::LaunchCapability for GrokAdapter {
         ]
     }
 
-    fn history_home_entries(&self) -> &'static [&'static str] {
-        // Session history lives under `agent-host` beside live daemon sockets
-        // and SQLite state, so Grok named accounts stay standalone.
-        &[]
-    }
-
     fn named_login_unset_env_keys(&self) -> &'static [&'static str] {
         &["GROK_AUTH_PATH"]
     }
@@ -843,10 +837,6 @@ impl crate::agents::capabilities::TranscriptCapability for GrokAdapter {
         transcript::parse_messages(lines)
     }
 
-    fn stream_assistant_messages(&self, new_lines: &str) -> Vec<String> {
-        transcript::parse_assistant_suffix(new_lines)
-    }
-
     fn session_turns(
         &self,
         path: &Path,
@@ -917,21 +907,6 @@ impl crate::agents::capabilities::SpendingCapability for GrokAdapter {
         paths::sessions_root(login_env)
             .map(|root| crate::agents::spending::SpendingSource::tree(root, "*/usage.json"))
             .unwrap_or_default()
-    }
-
-    fn transcript_files(&self, login_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
-        let mut files = paths::projects_root(login_env)
-            .map(|root| {
-                crate::agents::spending::SpendingSource::tree(root, "*/agent-transcripts/*/*.jsonl")
-            })
-            .unwrap_or_default()
-            .into_iter()
-            .flat_map(|source| source.complete_files())
-            .filter(|path| paths::is_root_transcript_path(path))
-            .collect::<Vec<_>>();
-        files.sort();
-        files.dedup();
-        files
     }
 
     fn session_transcript(

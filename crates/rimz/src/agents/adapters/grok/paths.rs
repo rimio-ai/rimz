@@ -28,7 +28,7 @@ pub(super) fn sessions_root(login_env: &BTreeMap<String, String>) -> Option<Path
     agent_host_root(login_env).map(|dir| dir.join("sessions"))
 }
 
-pub(super) fn projects_root(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
+fn projects_root(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
     agent_host_root(login_env).map(|dir| dir.join("projects"))
 }
 
@@ -242,19 +242,6 @@ fn matches_root_transcript_shape(path: &Path, session_id: &str) -> bool {
     file_name.strip_suffix(".jsonl") == Some(session_id)
         && parent.file_name().and_then(|value| value.to_str()) == Some(session_id)
         && grandparent.file_name().and_then(|value| value.to_str()) == Some("agent-transcripts")
-}
-
-/// Whether `path` has the root transcript filename `<id>/<id>.jsonl` directly
-/// under `agent-transcripts/` (excluding `subagents/` children).
-pub(super) fn is_root_transcript_path(path: &Path) -> bool {
-    let Some(session_id) = path
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|value| value.to_str())
-    else {
-        return false;
-    };
-    valid_session_id(session_id) && matches_root_transcript_shape(path, session_id)
 }
 
 /// Extract `(agent_host_dir, session_id)` from a unified root transcript path
