@@ -123,15 +123,17 @@ impl AuthRecord {
             .filter(|value| !value.is_empty())
             .collect::<Vec<_>>()
             .join(" ");
-        let provider_label = self
-            .team_name
-            .as_deref()
-            .or(self.organization_name.as_deref())
-            .or(self.email.as_deref())
-            .or((!display_name.is_empty()).then_some(display_name.as_str()))
-            .or(self.principal_type.as_deref())
-            .unwrap_or(scope)
-            .trim();
+        let provider_label = [
+            self.team_name.as_deref(),
+            self.organization_name.as_deref(),
+            self.email.as_deref(),
+            Some(display_name.as_str()),
+            self.principal_type.as_deref(),
+            Some(scope),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(non_empty);
         let account_id = self.account_id();
         let is_session = self.auth_mode.is_session();
         let (plan, account_key) = if is_session {
@@ -147,7 +149,7 @@ impl AuthRecord {
             account_key,
             metered: Some(is_session),
             version: None,
-            sub_provider: (!provider_label.is_empty()).then(|| provider_label.to_owned()),
+            sub_provider: provider_label.map(ToOwned::to_owned),
             credentials_updated_at_ms: mtime_ms,
             ..Default::default()
         }
@@ -671,5 +673,70 @@ mod tests {
             probe_at(Some(&path), false, Some("1"), now),
             AccountProbe::Found(_)
         ));
+    }
+
+    #[test]
+    fn blank_label_fields_fall_through_to_next_non_empty_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let now = "2026-07-20T00:00:00Z".parse().unwrap();
+
+        std::fs::write(
+            &path,
+            r#"{
+                "cursor::session": {
+                    "key": "session-secret",
+                    "auth_mode": "oidc",
+                    "user_id": "u1",
+                    "team_name": "   ",
+                    "organization_name": "Acme Corp",
+                    "email": "dev@example.com"
+                }
+            }"#,
+        )
+        .unwrap();
+        let AccountProbe::Found(account) = probe_at(Some(&path), false, None, now) else {
+            panic!("session account expected");
+        };
+        assert_eq!(account.sub_provider.as_deref(), Some("Acme Corp"));
+
+        std::fs::write(
+            &path,
+            r#"{
+                "cursor::session": {
+                    "key": "session-secret",
+                    "auth_mode": "oidc",
+                    "user_id": "u1",
+                    "team_name": "",
+                    "organization_name": "  ",
+                    "email": "   ",
+                    "first_name": "Ada",
+                    "last_name": "Lovelace"
+                }
+            }"#,
+        )
+        .unwrap();
+        let AccountProbe::Found(account) = probe_at(Some(&path), false, None, now) else {
+            panic!("session account expected");
+        };
+        assert_eq!(account.sub_provider.as_deref(), Some("Ada Lovelace"));
+
+        std::fs::write(
+            &path,
+            r#"{
+                "cursor::session": {
+                    "key": "session-secret",
+                    "auth_mode": "oidc",
+                    "user_id": "u1",
+                    "email": "",
+                    "principal_type": "   "
+                }
+            }"#,
+        )
+        .unwrap();
+        let AccountProbe::Found(account) = probe_at(Some(&path), false, None, now) else {
+            panic!("session account expected");
+        };
+        assert_eq!(account.sub_provider.as_deref(), Some("cursor::session"));
     }
 }
