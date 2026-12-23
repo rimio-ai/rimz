@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "usable": [
     "state.turn_starts",
     "state.turn_ends",
@@ -12938,5 +12938,3570 @@
         }
       ]
     }
-  ]
+  ],
+  "grids": {
+    "features": [
+      {
+        "label": "Live status",
+        "group": "Observability",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          }
+        ]
+      },
+      {
+        "label": "Human-in-the-loop",
+        "group": "Observability",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.waiting_clears; unsupported: asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.question_waiting, asks.waiting_clears; no surface: asks.permission_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: asks.permission_waiting, asks.question_waiting; untested: asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.waiting_clears; unsupported: asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.waiting_clears; unsupported: asks.question_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          }
+        ]
+      },
+      {
+        "label": "Tool activity",
+        "group": "Observability",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted, state.editing_phase or state.tool_effect_phase or state.current_tool"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted, state.editing_phase or state.tool_effect_phase or state.current_tool"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, state.editing_phase or state.tool_effect_phase"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, state.editing_phase or state.tool_effect_phase"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, state.editing_phase or state.tool_effect_phase or state.current_tool"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted, state.editing_phase or state.tool_effect_phase or state.current_tool"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted, state.editing_phase or state.tool_effect_phase"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted, state.editing_phase or state.tool_effect_phase"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, state.editing_phase or state.tool_effect_phase"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, state.editing_phase or state.tool_effect_phase"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, state.editing_phase or state.tool_effect_phase"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted, state.editing_phase or state.tool_effect_phase"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, state.editing_phase or state.tool_effect_phase"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, state.editing_phase or state.tool_effect_phase"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, state.editing_phase or state.tool_effect_phase"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, state.editing_phase or state.tool_effect_phase or state.current_tool"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, state.editing_phase or state.tool_effect_phase or state.current_tool"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted, state.editing_phase or state.tool_effect_phase or state.current_tool"
+          }
+        ]
+      },
+      {
+        "label": "Errors and rate limits",
+        "group": "Observability",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_error_label or state.turn_limit_outcome, state.overload_pauses or account.lapsed_subscription"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_error_label or state.hookless_turn_error or state.turn_limit_outcome, state.usage_limit_pauses or state.overload_pauses"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_error_label or state.hookless_turn_error or state.turn_limit_outcome, state.usage_limit_pauses or state.overload_pauses or account.lapsed_subscription"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_error_label or state.hookless_turn_error or state.turn_limit_outcome, state.usage_limit_pauses or state.overload_pauses or account.lapsed_subscription"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_error_label or state.hookless_turn_error or state.turn_limit_outcome, state.usage_limit_pauses or state.overload_pauses or account.lapsed_subscription"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_error_label or state.turn_limit_outcome, state.usage_limit_pauses or state.overload_pauses"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_error_label or state.turn_limit_outcome, state.usage_limit_pauses or state.overload_pauses or account.lapsed_subscription"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: state.turn_error_label; untested: state.usage_limit_pauses or state.overload_pauses"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_error_label or state.hookless_turn_error or state.turn_limit_outcome, state.usage_limit_pauses or state.overload_pauses or account.lapsed_subscription"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_error_label or state.hookless_turn_error or state.turn_limit_outcome, state.usage_limit_pauses or state.overload_pauses or account.lapsed_subscription"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_error_label or state.hookless_turn_error or state.turn_limit_outcome, state.usage_limit_pauses or state.overload_pauses or account.lapsed_subscription"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: state.usage_limit_pauses; untested: state.turn_error_label or state.turn_limit_outcome"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_error_label or state.hookless_turn_error or state.turn_limit_outcome, state.usage_limit_pauses or state.overload_pauses or account.lapsed_subscription"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_error_label or state.hookless_turn_error or state.turn_limit_outcome, state.usage_limit_pauses or state.overload_pauses or account.lapsed_subscription"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_error_label or state.hookless_turn_error or state.turn_limit_outcome, state.usage_limit_pauses or state.overload_pauses or account.lapsed_subscription"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_error_label or state.hookless_turn_error or state.turn_limit_outcome, state.usage_limit_pauses or state.overload_pauses or account.lapsed_subscription"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_error_label or state.hookless_turn_error or state.turn_limit_outcome, state.usage_limit_pauses or state.overload_pauses or account.lapsed_subscription"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: state.turn_error_label or state.turn_limit_outcome; untested: state.usage_limit_pauses or state.overload_pauses"
+          }
+        ]
+      },
+      {
+        "label": "Subagents",
+        "group": "Observability",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop; untested: subagents.child_name_or_type or subagents.child_task_description"
+          }
+        ]
+      },
+      {
+        "label": "Session continuity",
+        "group": "Sessions and usage",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.resumed_session_attaches, state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card; no surface: state.resumed_session_attaches"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.resumed_session_attaches, state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.resumed_session_attaches, state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.resumed_session_attaches, state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.resumed_session_attaches, state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card; untested: state.resumed_session_attaches"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card; untested: state.resumed_session_attaches"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.resumed_session_attaches, state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.resumed_session_attaches, state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.resumed_session_attaches, state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.resumed_session_attaches, state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.resumed_session_attaches, state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.resumed_session_attaches, state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.resumed_session_attaches, state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.resumed_session_attaches, state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.resumed_session_attaches, state.follows_fresh_clear, state.follows_same_pane_fork or state.rewind_updates_card"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.resumed_session_attaches, state.follows_fresh_clear, state.follows_same_pane_fork"
+          }
+        ]
+      },
+      {
+        "label": "Transcripts",
+        "group": "Sessions and usage",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: history.replay_finds_transcript, history.replay_readable_messages"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: history.replay_finds_transcript, history.replay_readable_messages"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: history.replay_finds_transcript; untested: history.replay_readable_messages"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: history.replay_finds_transcript, history.replay_readable_messages"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: history.replay_finds_transcript, history.replay_readable_messages"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: history.replay_finds_transcript, history.replay_readable_messages"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: history.replay_finds_transcript, history.replay_readable_messages"
+          }
+        ]
+      },
+      {
+        "label": "Context window",
+        "group": "Sessions and usage",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, state.compaction_finishes"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: live_figures.context_fill, state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill; unsupported: state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill; unsupported: state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.compaction_finishes; unsupported: live_figures.context_fill"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, state.compaction_finishes"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: live_figures.context_fill, state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.compaction_finishes; unsupported: live_figures.context_fill"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, state.compaction_finishes"
+          }
+        ]
+      },
+      {
+        "label": "Tokens and cost",
+        "group": "Sessions and usage",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.live_session_cost, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.live_session_cost, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.model_spend_dollars, history.historical_input_output; unsupported: live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.live_session_cost, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.live_session_cost, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.live_session_cost, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: history.historical_input_output; untested: live_figures.live_session_cost, history.model_spend_dollars"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.live_session_cost, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.live_session_cost, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.model_spend_dollars, history.historical_input_output; unsupported: live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.live_session_cost, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.live_session_cost, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.model_spend_dollars, history.historical_input_output; unsupported: live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.model_spend_dollars, history.historical_input_output; unsupported: live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.live_session_cost, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.model_spend_dollars, history.historical_input_output; unsupported: live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.model_spend_dollars, history.historical_input_output; unsupported: live_figures.live_session_cost"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.live_session_cost, history.model_spend_dollars, history.historical_input_output"
+          }
+        ]
+      },
+      {
+        "label": "Plan and quota",
+        "group": "Sessions and usage",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: account.subscription_plan or account.billing_mode; untested: account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "not_applicable",
+            "detail": "no surface: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          }
+        ]
+      },
+      {
+        "label": "Steering",
+        "group": "Control",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "available: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "ok",
+            "detail": "available: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "ok",
+            "detail": "available: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "ok",
+            "detail": "available: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "ok",
+            "detail": "available: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: deliver.send_now, deliver.queue, deliver.interrupt"
+          },
+          {
+            "state": "ok",
+            "detail": "available: deliver.send_now, deliver.queue, deliver.interrupt"
+          }
+        ]
+      },
+      {
+        "label": "Model and reasoning effort",
+        "group": "Control",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.model_live_switches, state.reasoning_effort"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.model_live_switches, state.reasoning_effort"
+          }
+        ]
+      },
+      {
+        "label": "Launch configuration",
+        "group": "Control",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.model, launch_settings.effort, launch_settings.permission_mode, launch_settings.resume"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.model, launch_settings.effort, launch_settings.permission_mode, launch_settings.resume"
+          },
+          {
+            "state": "partial",
+            "detail": "available: launch_settings.model, launch_settings.resume; unsupported: launch_settings.effort, launch_settings.permission_mode"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.model, launch_settings.effort, launch_settings.permission_mode, launch_settings.resume"
+          },
+          {
+            "state": "partial",
+            "detail": "available: launch_settings.model, launch_settings.permission_mode, launch_settings.resume; unsupported: launch_settings.effort"
+          },
+          {
+            "state": "partial",
+            "detail": "available: launch_settings.model, launch_settings.effort, launch_settings.resume; unsupported: launch_settings.permission_mode"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.model, launch_settings.effort, launch_settings.permission_mode, launch_settings.resume"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.model, launch_settings.effort, launch_settings.permission_mode, launch_settings.resume"
+          },
+          {
+            "state": "partial",
+            "detail": "available: launch_settings.permission_mode, launch_settings.resume; unsupported: launch_settings.model, launch_settings.effort"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.model, launch_settings.effort, launch_settings.permission_mode, launch_settings.resume"
+          },
+          {
+            "state": "partial",
+            "detail": "available: launch_settings.model, launch_settings.permission_mode, launch_settings.resume; unsupported: launch_settings.effort"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.model, launch_settings.effort, launch_settings.permission_mode, launch_settings.resume"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.model, launch_settings.effort, launch_settings.permission_mode, launch_settings.resume"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.model, launch_settings.effort, launch_settings.permission_mode, launch_settings.resume"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.model, launch_settings.effort, launch_settings.permission_mode, launch_settings.resume"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.model, launch_settings.effort, launch_settings.permission_mode, launch_settings.resume"
+          },
+          {
+            "state": "partial",
+            "detail": "available: launch_settings.model, launch_settings.resume; unsupported: launch_settings.effort, launch_settings.permission_mode"
+          },
+          {
+            "state": "partial",
+            "detail": "available: launch_settings.permission_mode, launch_settings.resume; unsupported: launch_settings.model, launch_settings.effort"
+          }
+        ]
+      }
+    ],
+    "capabilities": [
+      {
+        "label": "state",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          }
+        ]
+      },
+      {
+        "label": "live",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, state.compaction_finishes, live_figures.live_session_cost"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, state.compaction_finishes, live_figures.live_session_cost"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: live_figures.context_fill, state.compaction_finishes, live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, state.compaction_finishes, live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, state.compaction_finishes, live_figures.live_session_cost"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, state.compaction_finishes, live_figures.live_session_cost"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: live_figures.context_fill, state.compaction_finishes; untested: live_figures.live_session_cost"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, state.compaction_finishes, live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, state.compaction_finishes, live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill; unsupported: state.compaction_finishes, live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, state.compaction_finishes, live_figures.live_session_cost"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, state.compaction_finishes, live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill; unsupported: state.compaction_finishes, live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.compaction_finishes; unsupported: live_figures.context_fill, live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, state.compaction_finishes, live_figures.live_session_cost"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: live_figures.context_fill, state.compaction_finishes, live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.compaction_finishes; unsupported: live_figures.context_fill, live_figures.live_session_cost"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, state.compaction_finishes, live_figures.live_session_cost"
+          }
+        ]
+      },
+      {
+        "label": "history",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: history.replay_finds_transcript, history.replay_readable_messages, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: history.replay_finds_transcript, history.replay_readable_messages, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: history.replay_finds_transcript, history.model_spend_dollars, history.historical_input_output; untested: history.replay_readable_messages"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: history.replay_finds_transcript, history.replay_readable_messages, history.historical_input_output; untested: history.model_spend_dollars"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: history.replay_finds_transcript, history.replay_readable_messages, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: history.replay_finds_transcript, history.replay_readable_messages, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: history.replay_finds_transcript, history.replay_readable_messages, history.model_spend_dollars, history.historical_input_output"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: history.replay_finds_transcript, history.replay_readable_messages, history.model_spend_dollars, history.historical_input_output"
+          }
+        ]
+      },
+      {
+        "label": "account",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: account.subscription_plan or account.billing_mode; untested: account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          },
+          {
+            "state": "not_applicable",
+            "detail": "no surface: account.subscription_plan or account.billing_mode, account.five_hour_window or account.weekly_window or account.other_duration_windows"
+          }
+        ]
+      },
+      {
+        "label": "ask",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.waiting_clears; unsupported: asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.question_waiting, asks.waiting_clears; no surface: asks.permission_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: asks.permission_waiting, asks.question_waiting; untested: asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.waiting_clears; unsupported: asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting, asks.waiting_clears; unsupported: asks.question_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting, asks.question_waiting, asks.waiting_clears"
+          }
+        ]
+      },
+      {
+        "label": "subagents",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop, subagents.child_name_or_type or subagents.child_task_description"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop; untested: subagents.child_name_or_type or subagents.child_task_description"
+          }
+        ]
+      }
+    ],
+    "wiring": [
+      {
+        "label": "turn",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts, state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts, state.turn_ends"
+          }
+        ]
+      },
+      {
+        "label": "perm",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting"
+          },
+          {
+            "state": "not_applicable",
+            "detail": "no surface: asks.permission_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting"
+          }
+        ]
+      },
+      {
+        "label": "plan",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: asks.plan_approval_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.plan_approval_waiting"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: asks.plan_approval_waiting"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: asks.plan_approval_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.plan_approval_waiting"
+          },
+          {
+            "state": "not_applicable",
+            "detail": "no surface: asks.plan_approval_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.plan_approval_waiting"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: asks.plan_approval_waiting"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: asks.plan_approval_waiting"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: asks.plan_approval_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.plan_approval_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.plan_approval_waiting"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: asks.plan_approval_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.plan_approval_waiting"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: asks.plan_approval_waiting"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: asks.plan_approval_waiting"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: asks.plan_approval_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.plan_approval_waiting"
+          }
+        ]
+      },
+      {
+        "label": "ask",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: asks.question_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.question_waiting"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.question_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.question_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.question_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.question_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.question_waiting"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: asks.question_waiting"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: asks.question_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.question_waiting"
+          }
+        ]
+      },
+      {
+        "label": "answer",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "available: answer.permission or answer.plan_approval or answer.question"
+          },
+          {
+            "state": "ok",
+            "detail": "available: answer.plan_approval or answer.question"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: answer.permission or answer.plan_approval or answer.question"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: answer.permission or answer.plan_approval or answer.question"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: answer.permission or answer.plan_approval or answer.question"
+          },
+          {
+            "state": "ok",
+            "detail": "available: answer.question"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: answer.permission or answer.plan_approval or answer.question"
+          },
+          {
+            "state": "ok",
+            "detail": "available: answer.permission"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: answer.permission or answer.plan_approval or answer.question"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: answer.permission or answer.plan_approval or answer.question"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: answer.permission or answer.plan_approval or answer.question"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: answer.permission or answer.plan_approval or answer.question"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: answer.permission or answer.plan_approval or answer.question"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: answer.permission or answer.plan_approval or answer.question"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: answer.permission or answer.plan_approval or answer.question"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: answer.permission or answer.plan_approval or answer.question"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: answer.permission or answer.plan_approval or answer.question"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: answer.permission or answer.plan_approval or answer.question"
+          }
+        ]
+      },
+      {
+        "label": "compact",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.manual_compact_starts, state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.manual_compact_starts, state.compaction_finishes"
+          }
+        ]
+      },
+      {
+        "label": "sub",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start, subagents.child_settles_on_stop"
+          }
+        ]
+      },
+      {
+        "label": "remind",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.system_text"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.system_text"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: launch_settings.system_text"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: launch_settings.system_text"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: launch_settings.system_text"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.system_text"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.system_text"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.system_text"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.system_text"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: launch_settings.system_text"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.system_text"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.system_text"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: launch_settings.system_text"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.system_text"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.system_text"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: launch_settings.system_text"
+          },
+          {
+            "state": "ok",
+            "detail": "available: launch_settings.system_text"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: launch_settings.system_text"
+          }
+        ]
+      },
+      {
+        "label": "bg",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "not_applicable",
+            "detail": "no surface: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "not_applicable",
+            "detail": "no surface: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.parent_parked_on_child, subagents.parked_parent_settles"
+          }
+        ]
+      },
+      {
+        "label": "bgsh",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "not_applicable",
+            "detail": "no surface: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.background_shells_listed, subagents.background_shell_removed"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.background_shells_listed, subagents.background_shell_removed"
+          }
+        ]
+      },
+      {
+        "label": "end",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.clean_session_exit"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.clean_session_exit"
+          },
+          {
+            "state": "not_applicable",
+            "detail": "no surface: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.clean_session_exit"
+          }
+        ]
+      },
+      {
+        "label": "usage",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, live_figures.latest_fresh_input or live_figures.session_token_totals"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, live_figures.latest_fresh_input or live_figures.session_token_totals"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: live_figures.context_fill, live_figures.latest_fresh_input or live_figures.session_token_totals"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, live_figures.latest_fresh_input or live_figures.session_token_totals"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, live_figures.latest_fresh_input or live_figures.session_token_totals"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, live_figures.latest_fresh_input"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, live_figures.latest_fresh_input"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, live_figures.session_token_totals"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, live_figures.latest_fresh_input or live_figures.session_token_totals"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, live_figures.latest_fresh_input or live_figures.session_token_totals"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, live_figures.latest_fresh_input or live_figures.session_token_totals"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, live_figures.session_token_totals"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, live_figures.latest_fresh_input or live_figures.session_token_totals"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: live_figures.context_fill, live_figures.latest_fresh_input or live_figures.session_token_totals"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.context_fill, live_figures.latest_fresh_input or live_figures.session_token_totals"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: live_figures.context_fill, live_figures.latest_fresh_input or live_figures.session_token_totals"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: live_figures.context_fill, live_figures.latest_fresh_input or live_figures.session_token_totals"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.context_fill, live_figures.latest_fresh_input or live_figures.session_token_totals"
+          }
+        ]
+      },
+      {
+        "label": "live$",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.live_session_cost"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.live_session_cost"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.live_session_cost"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.live_session_cost"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.live_session_cost"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.live_session_cost"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.live_session_cost"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: live_figures.live_session_cost"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: live_figures.live_session_cost"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: live_figures.live_session_cost"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: live_figures.live_session_cost"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: live_figures.live_session_cost"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: live_figures.live_session_cost"
+          }
+        ]
+      },
+      {
+        "label": "install",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          },
+          {
+            "state": "ok",
+            "detail": "available: integration_setup.hooks"
+          }
+        ]
+      },
+      {
+        "label": "spend",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "available: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "ok",
+            "detail": "available: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "ok",
+            "detail": "available: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "ok",
+            "detail": "available: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "ok",
+            "detail": "available: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.authoritative_account_spend"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.authoritative_account_spend"
+          }
+        ]
+      },
+      {
+        "label": "tools",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted, history.stats_tool_counts"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted, history.stats_tool_counts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, history.stats_tool_counts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, history.stats_tool_counts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, history.stats_tool_counts"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted, history.stats_tool_counts"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted, history.stats_tool_counts"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: state.tool_call_counted; untested: history.stats_tool_counts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, history.stats_tool_counts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, history.stats_tool_counts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, history.stats_tool_counts"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: state.tool_call_counted; untested: history.stats_tool_counts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, history.stats_tool_counts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, history.stats_tool_counts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, history.stats_tool_counts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, history.stats_tool_counts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted, history.stats_tool_counts"
+          },
+          {
+            "state": "partial",
+            "detail": "proven: state.tool_call_counted; untested: history.stats_tool_counts"
+          }
+        ]
+      },
+      {
+        "label": "remote",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "available: capabilities.remote_control"
+          },
+          {
+            "state": "ok",
+            "detail": "available: capabilities.remote_control"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.remote_control"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.remote_control"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.remote_control"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.remote_control"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.remote_control"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.remote_control"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.remote_control"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.remote_control"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.remote_control"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.remote_control"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.remote_control"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.remote_control"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.remote_control"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.remote_control"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.remote_control"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: capabilities.remote_control"
+          }
+        ]
+      }
+    ],
+    "lifecycle": [
+      {
+        "label": "registered",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.card_before_first_prompt"
+          },
+          {
+            "state": "not_applicable",
+            "detail": "no surface: state.card_before_first_prompt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.card_before_first_prompt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.card_before_first_prompt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.card_before_first_prompt"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.card_before_first_prompt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.card_before_first_prompt"
+          },
+          {
+            "state": "not_applicable",
+            "detail": "no surface: state.card_before_first_prompt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.card_before_first_prompt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.card_before_first_prompt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.card_before_first_prompt"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.card_before_first_prompt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.card_before_first_prompt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.card_before_first_prompt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.card_before_first_prompt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.card_before_first_prompt"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.card_before_first_prompt"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.card_before_first_prompt"
+          }
+        ]
+      },
+      {
+        "label": "turn_started",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_starts"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_starts"
+          }
+        ]
+      },
+      {
+        "label": "turn_ended",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_ends"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.turn_ends"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.turn_ends"
+          }
+        ]
+      },
+      {
+        "label": "tool_used",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.tool_call_counted"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.tool_call_counted"
+          }
+        ]
+      },
+      {
+        "label": "awaiting_input",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting or asks.question_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting or asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting or asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting or asks.question_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.question_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting or asks.question_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting or asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting or asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting or asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting or asks.question_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting or asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting or asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting or asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting or asks.question_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: asks.permission_waiting"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: asks.permission_waiting or asks.question_waiting"
+          }
+        ]
+      },
+      {
+        "label": "subagent_started",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_appears_at_start"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_appears_at_start"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_appears_at_start"
+          }
+        ]
+      },
+      {
+        "label": "subagent_stopped",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: subagents.child_settles_on_stop"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: subagents.child_settles_on_stop"
+          }
+        ]
+      },
+      {
+        "label": "compacting",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.manual_compact_starts"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.manual_compact_starts"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: state.manual_compact_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.manual_compact_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.manual_compact_starts"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.manual_compact_starts"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.manual_compact_starts"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.manual_compact_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.manual_compact_starts"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: state.manual_compact_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.manual_compact_starts"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.manual_compact_starts"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: state.manual_compact_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.manual_compact_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.manual_compact_starts"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: state.manual_compact_starts"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.manual_compact_starts"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.manual_compact_starts"
+          }
+        ]
+      },
+      {
+        "label": "compaction_ended",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.compaction_finishes"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.compaction_finishes"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.compaction_finishes"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.compaction_finishes"
+          },
+          {
+            "state": "absent",
+            "detail": "unsupported: state.compaction_finishes"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.compaction_finishes"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.compaction_finishes"
+          }
+        ]
+      },
+      {
+        "label": "ended",
+        "cells": [
+          {
+            "state": "ok",
+            "detail": "proven: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.clean_session_exit"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.clean_session_exit"
+          },
+          {
+            "state": "not_applicable",
+            "detail": "no surface: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "untested",
+            "detail": "untested: state.clean_session_exit"
+          },
+          {
+            "state": "ok",
+            "detail": "proven: state.clean_session_exit"
+          }
+        ]
+      }
+    ]
+  }
 }

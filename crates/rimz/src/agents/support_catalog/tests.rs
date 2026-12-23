@@ -5724,6 +5724,68 @@ mod reference_docs {
     }
 
     #[test]
+    fn no_surface_entries_match_reference_docs_for_grid_elements() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/externals/agent-adapter");
+        let grid_elements = crate::agents::support_report::grids::referenced_observation_ids();
+        let mut doc_no_surface: BTreeMap<&'static str, BTreeSet<&'static str>> = BTreeMap::new();
+        let obs_by_id: BTreeMap<&'static str, &'static ObservationElement> = OBSERVATION_ELEMENTS
+            .iter()
+            .map(|element| (element.id, element))
+            .collect();
+
+        for def in BUILTINS {
+            let kind = def.spec().kind;
+            let path = dir.join(format!("{kind}-reference.md"));
+            let markdown = fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+            let (_, tables) = extract_element_sources_tables(&markdown);
+            let Some(table) = tables.first() else {
+                continue;
+            };
+            for row in &table.rows {
+                let Ok(Some(id)) = parse_single_backtick_cell(&row[0]) else {
+                    continue;
+                };
+                let Some(&obs) = obs_by_id.get(id) else {
+                    continue;
+                };
+                if !grid_elements.contains(obs.id) {
+                    continue;
+                }
+                if classify_upstream_surface(&row[1]) == Ok(UpstreamSurface::NoUpstreamSurface) {
+                    doc_no_surface.entry(obs.id).or_default().insert(kind);
+                }
+            }
+        }
+
+        let mut mismatches = Vec::new();
+        for element in OBSERVATION_ELEMENTS {
+            let catalog_set: BTreeSet<&str> = element.no_surface.iter().copied().collect();
+            if !grid_elements.contains(element.id) {
+                if !catalog_set.is_empty() {
+                    mismatches.push(format!(
+                        "`{}` sets no_surface {catalog_set:?} but is not used by any grid row",
+                        element.id
+                    ));
+                }
+                continue;
+            }
+            let doc_set = doc_no_surface.get(element.id).cloned().unwrap_or_default();
+            if catalog_set != doc_set {
+                mismatches.push(format!(
+                    "`{}`: catalog no_surface {catalog_set:?} != reference docs {doc_set:?}",
+                    element.id
+                ));
+            }
+        }
+        assert!(
+            mismatches.is_empty(),
+            "catalog no_surface entries diverged from ## Element sources tables:\n{}",
+            mismatches.join("\n")
+        );
+    }
+
+    #[test]
     fn observed_elements_reads_only_tested_version() {
         let snapshot: ReportSnapshot = serde_json::from_value(serde_json::json!({
             "adapters": [

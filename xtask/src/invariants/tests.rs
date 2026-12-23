@@ -2030,6 +2030,7 @@ fn support_report_is_confined_to_reporting() {
     let root = temp_repo_root("support-report-confined");
     let needles = [
         concat!("crate::agents::support_", "levels()"),
+        concat!("crate::agents::support_", "grids()"),
         concat!("crate::agents::support_", "levels::AdapterSupport"),
         concat!("include_str!(\"support_", "report/report.json\")"),
         concat!("crate::agents::support_", "report::build()"),
@@ -2066,9 +2067,13 @@ fn support_report_is_confined_to_reporting() {
         for type_name in [
             "AdapterSupport",
             "AreaProgress",
+            "GridCell",
+            "GridCellState",
+            "GridRow",
             "MissingElement",
             "MissingOutcome",
             "ProgressByArea",
+            "SupportGrids",
             "SupportLevel",
         ] {
             std::fs::write(
@@ -2143,8 +2148,9 @@ fn support_report_is_confined_to_reporting() {
         "report;\n",
         "pub use support_",
         "levels::{\n",
-        "    AdapterSupport, SupportLevel,\n",
+        "    AdapterSupport, GridCell, GridCellState, GridRow, SupportGrids, SupportLevel,\n",
         "    support_",
+        "grids, support_",
         "levels,\n",
         "};\n",
         "pub fn preflight_hooks() {}\n",

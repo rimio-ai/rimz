@@ -192,8 +192,8 @@ pub use state::{
     single_line_description,
 };
 pub use support_levels::{
-    AdapterSupport, AreaProgress, MissingElement, MissingOutcome, ProgressByArea, SupportLevel,
-    support_levels,
+    AdapterSupport, AreaProgress, GridCell, GridCellState, GridRow, MissingElement, MissingOutcome,
+    ProgressByArea, SupportGrids, SupportLevel, support_grids, support_levels,
 };
 use tools::ToolErr;
 pub(crate) use tools::keeps_model;

@@ -56,28 +56,78 @@ Claude Code, Codex, Antigravity, and Pi history also times responses for the Mod
 
 One row per agent, in tier order. Run `rimz coverage` for the limit behind every ◐ and ✗.
 
-| Agent | State | Live | History | Account | Ask | Subagents |
-| --- | :--: | :--: | :--: | :--: | :--: | :--: |
-| Claude Code | ● | ● | ● | ● | ● | ● |
-| Codex | ● | ● | ● | ● | ● | ● |
-| Pi | ● | ● | ● | ● | ● | ◐ |
-| OpenCode | ● | ● | ● | ● | ● | ● |
-| Antigravity | ● | ◐ | ◐ | ● | ◐ | ◐ |
-| Copilot | ● | ◐ | ◐ | ◐ | ● | ◐ |
-| Droid | ● | ◐ | ◐ | ✗ | ● | ✗ |
-| Amp | ● | ✗ | ✗ | ◐ | ◐ | ✗ |
-| Kiro | ◐ | ◐ | ◐ | ✗ | ◐ | ✗ |
-| Qwen | ● | ◐ | ◐ | ◐ | ● | ● |
-| Qoder | ● | ✗ | ✗ | ✗ | ● | ◐ |
-| Kimi | ● | ◐ | ◐ | ● | ● | ◐ |
-| Grok | ● | ◐ | ● | ● | ● | ◐ |
-| Hermes | ● | ◐ | ✗ | ✗ | ◐ | ◐ |
-| OMP | ◐ | ◐ | ◐ | ◐ | ◐ | ✗ |
-| Muse | ● | ✗ | ✗ | ✗ | ◐ | ✗ |
-| MiniMax Code | ◐ | ◐ | ✗ | ✗ | ◐ | ✗ |
-| DeepSeek | ● | ◐ | ◐ | ◐ | ◐ | ● |
+<!-- BEGIN GENERATED: support-grid features -->
+### Observability
 
-<sub>● full · ◐ partial · ✗ unsupported</sub>
+| Agent | Live status | Human-in-the-loop | Tool activity | Errors and rate limits | Subagents |
+| --- | :--: | :--: | :--: | :--: | :--: |
+| Claude Code | ● | ● | ● | ● | ● |
+| Codex | ● | ● | ● | ● | ● |
+| Pi | ● | ● | ● | ● | ● |
+| OpenCode | ● | ● | ● | ? | ● |
+| Antigravity | ● | ● | ● | ◐ | ● |
+| Copilot | ? | ? | ? | ? | ? |
+| Droid | ? | ? | ? | ? | ✗ |
+| Amp | ? | ? | ? | ? | ✗ |
+| Kiro | ? | ? | ? | ? | ✗ |
+| Qwen | ? | ? | ? | ? | ? |
+| Qoder | ? | ? | ? | ? | ? |
+| Kimi | ? | ? | ? | ? | ? |
+| Grok | ● | ◐ | ● | ◐ | ● |
+| Hermes | ? | ? | ? | ? | ? |
+| OMP | ? | ? | ? | ? | ✗ |
+| Muse | ? | ? | ? | ? | ✗ |
+| MiniMax Code | ? | ? | ? | ? | ✗ |
+| DeepSeek | ● | ● | ● | ◐ | ◐ |
+
+### Sessions and usage
+
+| Agent | Session continuity | Transcripts | Context window | Tokens and cost | Plan and quota |
+| --- | :--: | :--: | :--: | :--: | :--: |
+| Claude Code | ● | ● | ● | ● | ● |
+| Codex | ● | ● | ● | ● | ● |
+| Pi | ● | ◐ | ● | ● | ● |
+| OpenCode | ◐ | ● | ● | ◐ | ● |
+| Antigravity | ◐ | ● | ● | ● | ● |
+| Copilot | ? | ? | ? | ? | ? |
+| Droid | ? | ? | ? | ? | ? |
+| Amp | ? | ? | ✗ | ? | ? |
+| Kiro | ? | ? | ? | ? | ? |
+| Qwen | ? | ? | ? | ? | ? |
+| Qoder | ? | ? | ? | ? | ? |
+| Kimi | ? | ? | ? | ? | ? |
+| Grok | ● | ● | ● | ● | ◐ |
+| Hermes | ? | ? | ? | ? | ? |
+| OMP | ? | ? | ? | ? | ? |
+| Muse | ? | ? | ✗ | ? | ? |
+| MiniMax Code | ? | ? | ? | ? | ? |
+| DeepSeek | ● | ● | ● | ● | – |
+
+### Control
+
+| Agent | Steering | Model and reasoning effort | Launch configuration |
+| --- | :--: | :--: | :--: |
+| Claude Code | ● | ● | ● |
+| Codex | ● | ● | ● |
+| Pi | ● | ● | ◐ |
+| OpenCode | ? | ● | ● |
+| Antigravity | ● | ● | ● |
+| Copilot | ? | ? | ● |
+| Droid | ? | ? | ◐ |
+| Amp | ? | ? | ◐ |
+| Kiro | ? | ? | ● |
+| Qwen | ? | ? | ◐ |
+| Qoder | ? | ? | ● |
+| Kimi | ? | ? | ◐ |
+| Grok | ● | ● | ● |
+| Hermes | ? | ? | ● |
+| OMP | ? | ? | ● |
+| Muse | ? | ? | ● |
+| MiniMax Code | ? | ? | ◐ |
+| DeepSeek | ● | ● | ◐ |
+
+<sub>● all essentials proven · ◐ some proven · ✗ unsupported · ? untested · – does not apply. Steering and Launch configuration rest on the action report, where ● or ◐ means RimZ implements the action and not that a live agent answered.</sub>
+<!-- END GENERATED: support-grid features -->
 
 A ✗ is a declared absence with a stated reason in `rimz coverage`, so a missing surface is a known gap and not a bug.
 
@@ -501,28 +551,30 @@ Profiles without an explicit or inherited `auto-compact` use their harness base'
 
 The wiring matrix is the mechanism under the six capabilities: nineteen integration concerns, each naming one thing an adapter reads from or drives in its agent. Use it to find why a capability reads partial, or when [building an adapter](../contributing/agent-adapters.md).
 
-| Agent | `turn` | `perm` | `plan` | `ask` | `answer` | `compact` | `sub` | `remind` | `bg` | `bgsh` | `end` | `idle` | `usage` | `live$` | `rich` | `install` | `spend` | `tools` | `remote` |
-| --- | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: |
-| Claude | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Codex | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ◐ | ◐ | ✓ | ✓ | ✓ | ✓ | ✓ | ◐ | ✓ |
-| Pi | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ◐ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ |
-| OpenCode | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ◐ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ |
-| Antigravity | ✓ | ✓ | ✗ | ◐ | ✓ | ✓ | ◐ | ✓ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ✓ | ✓ | ◐ | ◐ | ✗ |
-| Copilot | ✓ | ✓ | ✗ | ✓ | ✗ | ◐ | ◐ | ✗ | ✗ | ✗ | ✓ | ◐ | ✓ | ◐ | ✓ | ✓ | ◐ | ✗ | ✗ |
-| Droid | ✓ | ✓ | ◐ | ✓ | ✗ | ◐ | ✗ | ✓ | ✗ | ✗ | ✓ | ◐ | ✓ | ◐ | ◐ | ✓ | ✗ | ✗ | ✗ |
-| Amp | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ◐ | ◐ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ |
-| Kiro | ✓ | ◐ | ✗ | ◐ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ◐ | ◐ | ✗ | ◐ | ✓ | ✗ | ✗ | ✗ |
-| Qwen | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ◐ | ✗ | ✗ |
-| Qoder | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ |
-| Kimi | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ◐ | ✗ | ✗ | ✗ | ✓ | ◐ | ◐ | ✓ | ✗ | ✓ | ◐ | ✗ | ✗ |
-| Grok | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ◐ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ✓ | ◐ | ✗ |
-| Hermes | ✓ | ◐ | ✗ | ◐ | ✗ | ✗ | ◐ | ✗ | ✗ | ✗ | ◐ | ◐ | ✓ | ✗ | ◐ | ✓ | ✗ | ✗ | ✗ |
-| OMP | ✓ | ✓ | ✗ | ✓ | ✗ | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ◐ | ✓ | ◐ | ✓ | ✓ | ◐ | ✓ | ✗ |
-| Muse | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ |
-| MiniMax Code | ✓ | ✓ | ✗ | ✗ | ✗ | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ◐ | ✗ | ✗ | ◐ | ✓ | ✗ | ✓ | ✗ |
-| DeepSeek | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ | ✓ | ◐ | ✓ | ✓ | ◐ | ✓ | ◐ | ◐ | ✗ |
+<!-- BEGIN GENERATED: support-grid wiring -->
+| Agent | `turn` | `perm` | `plan` | `ask` | `answer` | `compact` | `sub` | `remind` | `bg` | `bgsh` | `end` | `usage` | `live$` | `install` | `spend` | `tools` | `remote` |
+| --- | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: |
+| Claude Code | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+| Codex | ● | ● | ● | ● | ● | ● | ● | ● | – | ✗ | ? | ● | ● | ● | ● | ● | ● |
+| Pi | ● | – | – | ● | ● | ● | ● | ● | – | – | ● | ● | ● | ● | ● | ● | ✗ |
+| OpenCode | ● | ● | ● | ● | ✗ | ● | ● | ● | ? | ✗ | ● | ● | ? | ● | ● | ● | ✗ |
+| Antigravity | ● | ● | ✗ | ● | ● | ● | ● | ● | ● | ● | – | ● | ● | ● | ✗ | ◐ | ✗ |
+| Copilot | ? | ? | ✗ | ? | ✗ | ? | ? | ✗ | ? | ✗ | ? | ? | ? | ● | ✗ | ? | ✗ |
+| Droid | ? | ? | ✗ | ? | ✗ | ? | ✗ | ● | ? | ✗ | ? | ? | ? | ● | ✗ | ? | ✗ |
+| Amp | ? | ? | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ? | ✗ | ? | ✗ | ✗ | ● | ✗ | ? | ✗ |
+| Kiro | ? | ? | ✗ | ? | ✗ | ✗ | ✗ | ✗ | ? | ✗ | ? | ? | ✗ | ● | ✗ | ? | ✗ |
+| Qwen | ? | ? | ? | ? | ✗ | ? | ? | ● | ? | ✗ | ? | ? | ? | ● | ✗ | ? | ✗ |
+| Qoder | ? | ? | ? | ? | ✗ | ? | ? | ● | ? | ✗ | ? | ✗ | ✗ | ● | ✗ | ? | ✗ |
+| Kimi | ? | ? | ? | ? | ✗ | ? | ? | ✗ | ? | ✗ | ? | ? | ? | ● | ✗ | ? | ✗ |
+| Grok | ● | ● | ? | ● | ✗ | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● | ◐ | ✗ |
+| Hermes | ? | ? | ✗ | ? | ✗ | ✗ | ? | ✗ | ? | ✗ | ? | ? | ✗ | ● | ✗ | ? | ✗ |
+| OMP | ? | ? | ✗ | ? | ✗ | ? | ✗ | ● | ? | ✗ | ? | ? | ? | ● | ✗ | ? | ✗ |
+| Muse | ? | ? | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ? | ✗ | ? | ✗ | ✗ | ● | ✗ | ? | ✗ |
+| MiniMax Code | ? | ? | ✗ | ✗ | ✗ | ? | ✗ | ● | ? | ✗ | ? | ✗ | ✗ | ● | ✗ | ? | ✗ |
+| DeepSeek | ● | ● | ● | ● | ✗ | ● | ● | ✗ | ? | ✗ | ● | ● | ● | ● | ✗ | ◐ | ✗ |
 
-<sub>✓ wired (the concern reaches a user-complete state) · ◐ partial (the adapter names the gap) · ✗ unsupported (out of reach of the agent's protocol). `rimz coverage --wiring` prints the gap behind every cell.</sub>
+<sub>● all essentials proven · ◐ some proven · ✗ unsupported · ? untested · – does not apply. `answer`, `remind`, and `install` rest on the action report (and `spend` and `remote` on typed adapter facts), where ● means RimZ implements the action or capability and not that a live agent answered.</sub>
+<!-- END GENERATED: support-grid wiring -->
 
 | Concern | What it drives |
 | --- | --- |
@@ -552,26 +604,30 @@ Identical-tool loop detection needs both the tool name and its structured argume
 
 RimZ folds eleven lifecycle signals into every agent's state. The table names the native event each agent fires for each signal, and a ◐ cell is derived: RimZ reconstructs the signal from other evidence. `rimz coverage --wiring` prints the same grid with marks only (`✓` native, `!` derived, `✗` absent).
 
-| Agent | `registered` | `turn_started` | `turn_ended` | `tool_used` | `awaiting_input` | `subagent_started` | `subagent_stopped` | `compacting` | `compaction_ended` | `ended` | `lost` |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Claude | `SessionStart` | `UserPromptSubmit` | `Stop` / `StopFailure` | `PostToolUse` | `PermissionRequest` | `SubagentStart` | `SubagentStop` | `PreCompact` | `PostCompact` | `SessionEnd` | ◐ derived |
-| Codex | `SessionStart` | `UserPromptSubmit` | `Stop` / `Interrupt` | `PostToolUse` | `PermissionRequest`, or `Stop` + rollout `Plan` | `SubagentStart` | `SubagentStop` | `PreCompact` | `PostCompact` | ◐ derived | ◐ derived |
-| Pi | `session_start` | `before_agent_start` | `agent_settled` (`agent_end` before Pi 0.80.4) | `tool_execution_end` | `tool_call`, or `ui_prompt_start` (Pi 0.84.4+) | `subagent_started` | `subagent_stopped` | `session_before_compact` | `session_compact`, or `session_compact_failed` | `session_shutdown` | ◐ derived |
-| OpenCode | `session_created` | `chat_message` | `session_idle` | `tool_after` | `permission_ask`, or `session_idle` + plan turn | `SubagentStart` | `SubagentStop` | `session_compacting` | `session_compacted` | `session_ended` | ◐ derived |
-| Antigravity | ◐ first `PreInvocation` + local discovery | `PreInvocation` | `Stop` | `PostToolUse` (file-edit tools) | ◐ statusline permission marker + transcript question | ◐ child `PreInvocation` + parent transcript | ◐ child `Stop` + parent transcript | `PreInvocation` (bare `/compact`) | `Stop` (bare `/compact`) | ◐ derived | ◐ derived |
-| Copilot | `sessionStart` | `userPromptSubmitted` | `agentStop` | `postToolUse` | `permissionRequest` | ◐ child `userPromptSubmitted` + parent transcript | ◐ child `agentStop` + parent transcript | `preCompact` | ◐ derived | `sessionEnd` | ◐ derived |
-| Droid | `SessionStart` | `UserPromptSubmit` | `Stop` | `PostToolUse` | `Notification` | ✗ | ✗ | `PreCompact` | ◐ derived | `SessionEnd` | ◐ derived |
-| Amp | `session_start` | `agent_start` | `agent_end` | `tool_result` | `permission_ask` | ✗ | ✗ | ✗ | ✗ | ◐ derived | ◐ derived |
-| Kiro | `SessionStart` | `UserPromptSubmit` | `Stop` | `PostToolUse` | ◐ pending interaction | ✗ | ✗ | ✗ | ✗ | `SessionEnd` | ◐ derived |
-| Qwen | `SessionStart` | `UserPromptSubmit` | `Stop` | `PostToolUse` | `PermissionRequest` | `SubagentStart` | `SubagentStop` | `PreCompact` | `PostCompact` | `SessionEnd` | ◐ derived |
-| Qoder | `SessionStart` | `UserPromptSubmit` | `Stop` | `PostToolUse` | `PermissionRequest` | `SubagentStart` | `SubagentStop` | `PreCompact` | `PostCompact` | `SessionEnd` | ◐ derived |
-| Kimi | `SessionStart` | `UserPromptSubmit` | `Stop` | `PostToolUse` | `PermissionRequest` | ◐ durable `subagent.spawned` records | ◐ durable subagent terminal records | `PreCompact` | `PostCompact` | `SessionEnd` | ◐ derived |
-| Grok | `SessionStart` | `UserPromptSubmit` | `Stop` / `StopFailure` / `StopCancelled` | `PostToolUse` | `Notification` | `SubagentStart` | ◐ child turn report + correlation | `PreCompact` | `PostCompact` | `SessionEnd` | ◐ derived |
-| Hermes | `on_session_start`, or `on_session_reset` | `pre_llm_call` | `on_session_end` | `post_tool_call` | ◐ `on_human_input_request` | `subagent_start` | `subagent_stop` | ✗ | ✗ | ◐ derived | ◐ derived |
-| OMP | `session_start` | `before_agent_start` | `agent_end` without `willContinue` | `tool_execution_end` | `tool_call`, or `tool_approval_requested` | ✗ | ✗ | `session_before_compact` | `session_compact`, or failed `auto_compaction_end` | `session_shutdown` | ◐ derived |
-| Muse | `SessionStart` | `UserPromptSubmit` | `Stop` / `StopFailure` / `Interrupt` (interrupted) | Model `PreToolUse` / `PostToolUse` / `PostToolUseFailure` | `PermissionRequest` | ✗ | ✗ | ✗ | ✗ | `SessionEnd` | ◐ derived |
-| MiniMax Code | `SessionStart` | `UserPromptSubmit` | `Stop` | `PostToolUse` | `PermissionRequest` | ✗ | ✗ | `PreCompact` | `PostCompact` | `SessionEnd` | ◐ derived |
-| DeepSeek | `session_start` | `turn_start` | `turn_end` | `tool_end` | `approval_request` / `user_questions_request` | `subagent_start` | `subagent_end` | `compaction_start` | `compaction_end` | `session_end` | ◐ derived |
+<!-- BEGIN GENERATED: support-grid lifecycle -->
+| Agent | `registered` | `turn_started` | `turn_ended` | `tool_used` | `awaiting_input` | `subagent_started` | `subagent_stopped` | `compacting` | `compaction_ended` | `ended` |
+| --- | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: | :--: |
+| Claude Code | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+| Codex | – | ● | ● | ● | ● | ● | ● | ● | ● | ? |
+| Pi | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+| OpenCode | ? | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+| Antigravity | – | ● | ● | ● | ● | ● | ● | ● | ● | – |
+| Copilot | ? | ? | ? | ? | ? | ? | ? | ? | ? | ? |
+| Droid | ? | ? | ? | ? | ? | ✗ | ✗ | ? | ? | ? |
+| Amp | ? | ? | ? | ? | ? | ✗ | ✗ | ✗ | ✗ | ? |
+| Kiro | ? | ? | ? | ? | ? | ✗ | ✗ | ✗ | ✗ | ? |
+| Qwen | ? | ? | ? | ? | ? | ? | ? | ? | ? | ? |
+| Qoder | ? | ? | ? | ? | ? | ? | ? | ? | ? | ? |
+| Kimi | ? | ? | ? | ? | ? | ? | ? | ? | ? | ? |
+| Grok | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+| Hermes | ? | ? | ? | ? | ? | ? | ? | ✗ | ✗ | ? |
+| OMP | ? | ? | ? | ? | ? | ✗ | ✗ | ? | ? | ? |
+| Muse | ? | ? | ? | ? | ? | ✗ | ✗ | ✗ | ✗ | ? |
+| MiniMax Code | ? | ? | ? | ? | ? | ✗ | ✗ | ? | ? | ? |
+| DeepSeek | ● | ● | ● | ● | ● | ● | ● | ● | ● | ● |
+
+<sub>● all essentials proven · ◐ some proven · ✗ unsupported · ? untested · – does not apply.</sub>
+<!-- END GENERATED: support-grid lifecycle -->
 
 `lost` means the agent's multiplexer session died under it. No agent reports that, because its hooks stop firing at the moment of death, so RimZ derives it from the `rimz exec` launch wrapper for every agent.
 

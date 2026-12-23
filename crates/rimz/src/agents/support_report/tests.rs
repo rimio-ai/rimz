@@ -6,11 +6,12 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::collector::{admit_decoded_hook, normalize_hook_turn_error, normalize_lifecycle_clocks};
+use super::grids::{GeneratedDoc, GeneratedRegion, published_doc_specs};
 use super::{
     AcceptedBaseline, ElementOutcome, REPORT_SCHEMA_VERSION, baseline_path, build_report,
     build_report_with_elements, first_diff_summary, parse_baseline, read_baseline, render_baseline,
-    render_report_json, replayed_keys, report_path, summarize_adapter_support, update_checked_in,
-    verify_drift, verify_no_losses,
+    render_report_json, replayed_keys, repo_root, report_path, summarize_adapter_support,
+    update_checked_in, verify_drift, verify_no_losses,
 };
 use crate::agents::action_report::{ActionSupport, ActionVariant, UnsupportedReason};
 use crate::agents::context::reading::{
@@ -37,13 +38,14 @@ fn checked_in_support_report_matches_replay() {
 
     let report_path = report_path();
     let baseline_path = baseline_path();
+    let docs = published_doc_specs(&repo_root(), &report.grids, &report.adapters);
 
     if std::env::var(UPDATE_ENV).as_deref() == Ok("update") {
-        update_checked_in(&rendered, &keys, &report_path, &baseline_path)
-            .expect("updating checked-in support report and baseline");
+        update_checked_in(&rendered, &keys, &docs, &report_path, &baseline_path)
+            .expect("updating checked-in support report, docs, and baseline");
     }
 
-    verify_drift(&rendered, &keys, &report_path, &baseline_path)
+    verify_drift(&rendered, &keys, &docs, &report_path, &baseline_path)
         .unwrap_or_else(|err| panic!("{err}"));
 }
 
@@ -116,7 +118,7 @@ fn update_refuses_when_baseline_is_missing_and_never_removes_existing_keys() {
     let rendered = render_report_json(&report).expect("support report serializes");
     let keys = replayed_keys(&report);
 
-    let err = update_checked_in(&rendered, &keys, &report_path, &baseline_path)
+    let err = update_checked_in(&rendered, &keys, &[], &report_path, &baseline_path)
         .expect_err("update must refuse when accepted.txt is missing");
     assert!(
         err.contains("refusing to regenerate without a readable baseline"),
@@ -129,7 +131,7 @@ fn update_refuses_when_baseline_is_missing_and_never_removes_existing_keys() {
         "# Header comment\nclaude 2.1.296 scenario extra_hand_kept\n",
     )
     .unwrap();
-    update_checked_in(&rendered, &keys, &report_path, &baseline_path)
+    update_checked_in(&rendered, &keys, &[], &report_path, &baseline_path)
         .expect("update succeeds when baseline exists");
     let merged = read_baseline(&baseline_path).expect("merged baseline parses");
     assert_eq!(merged.header_comments, vec!["# Header comment"]);
@@ -666,7 +668,7 @@ fn verify_drift_rejects_missing_report_mutated_report_and_missing_baseline_key()
         "# Header\nclaude 1.0.0 element state.turn_starts\nclaude 1.0.0 scenario turn_starts\n",
     )
     .unwrap();
-    let err = verify_drift(&rendered, &keys, &report_path, &baseline_path)
+    let err = verify_drift(&rendered, &keys, &[], &report_path, &baseline_path)
         .expect_err("missing report must fail drift check");
     assert!(
         err.contains("cannot read support report") && err.contains("cargo xtask support-report"),
@@ -678,7 +680,7 @@ fn verify_drift_rejects_missing_report_mutated_report_and_missing_baseline_key()
         REPORT_SCHEMA_VERSION + 1
     );
     fs::write(&report_path, &mutated).unwrap();
-    let err = verify_drift(&rendered, &keys, &report_path, &baseline_path)
+    let err = verify_drift(&rendered, &keys, &[], &report_path, &baseline_path)
         .expect_err("mutated report must fail drift check");
     assert!(
         err.contains("differs from replay")
@@ -693,7 +695,7 @@ fn verify_drift_rejects_missing_report_mutated_report_and_missing_baseline_key()
         "# Header\nclaude 1.0.0 scenario turn_starts\n",
     )
     .unwrap();
-    let err = verify_drift(&rendered, &keys, &report_path, &baseline_path)
+    let err = verify_drift(&rendered, &keys, &[], &report_path, &baseline_path)
         .expect_err("baseline lacking a replayed key must fail drift check");
     assert!(
         err.contains("is missing 1 replayed key(s)")
@@ -707,7 +709,40 @@ fn verify_drift_rejects_missing_report_mutated_report_and_missing_baseline_key()
         "# Header\nclaude 1.0.0 element state.turn_starts\nclaude 1.0.0 scenario turn_starts\n",
     )
     .unwrap();
-    verify_drift(&rendered, &keys, &report_path, &baseline_path).expect("clean pair passes");
+    verify_drift(&rendered, &keys, &[], &report_path, &baseline_path).expect("clean pair passes");
+
+    let doc_path = dir.path().join("README.md");
+    fs::write(
+        &doc_path,
+        "Intro prose.\n\n<!-- BEGIN GENERATED: support-grid features -->\nstale table\n<!-- END GENERATED: support-grid features -->\n\nClosing prose.\n",
+    )
+    .unwrap();
+    let docs = vec![GeneratedDoc {
+        path: doc_path.clone(),
+        regions: vec![GeneratedRegion {
+            name: "features",
+            body: "| Agent | Live status |\n| --- | :--: |\n| Claude | ● |\n".to_owned(),
+        }],
+    }];
+    let err = verify_drift(&rendered, &keys, &docs, &report_path, &baseline_path)
+        .expect_err("drifted doc region must fail drift check");
+    assert!(
+        err.contains("differs from generated support grid")
+            && err.contains("cargo xtask support-report"),
+        "unexpected doc-drift error: {err}"
+    );
+
+    update_checked_in(&rendered, &keys, &docs, &report_path, &baseline_path)
+        .expect("update rewrites drifted doc region");
+    let updated_doc = fs::read_to_string(&doc_path).unwrap();
+    assert!(updated_doc.starts_with("Intro prose.\n\n"), "{updated_doc}");
+    assert!(
+        updated_doc.ends_with("\n\nClosing prose.\n"),
+        "{updated_doc}"
+    );
+    assert!(updated_doc.contains("| Claude | ● |"), "{updated_doc}");
+    verify_drift(&rendered, &keys, &docs, &report_path, &baseline_path)
+        .expect("updated doc passes drift check");
 }
 
 #[test]
@@ -875,9 +910,9 @@ fn v2_outcomes_classify_not_applicable_unsupported_and_untested() {
         ]),
     );
 
-    let loaded = corpus_from(dir.path()).expect("v3 fixture corpus loads");
-    let report = build_report(&loaded).expect("v3 fixture corpus replays");
-    assert_eq!(report.schema_version, 3);
+    let loaded = corpus_from(dir.path()).expect("v4 fixture corpus loads");
+    let report = build_report(&loaded).expect("v4 fixture corpus replays");
+    assert_eq!(report.schema_version, 4);
 
     let grok = report
         .adapters

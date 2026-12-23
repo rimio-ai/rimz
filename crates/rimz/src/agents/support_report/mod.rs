@@ -4,6 +4,7 @@ mod capture_finalize;
 mod collector;
 #[cfg(test)]
 mod diff;
+pub(crate) mod grids;
 #[cfg(test)]
 mod history_tests;
 #[cfg(test)]
@@ -26,11 +27,12 @@ use super::support_catalog::{
     self, Area, CatalogElement, OBSERVATION_ELEMENTS, ObservationElement,
 };
 use super::support_levels::{
-    AdapterSupport, MissingElement, MissingOutcome, ProgressByArea, SupportLevel,
+    AdapterSupport, MissingElement, MissingOutcome, ProgressByArea, SupportGrids, SupportLevel,
 };
 use collector::{ReplayedSample, UnmetCheckpoint, replay_sample, replay_sample_with_prices_json};
+use grids::{AdapterGridInputs, GeneratedDoc, build_grids, splice_generated_region};
 
-const REPORT_SCHEMA_VERSION: u32 = 3;
+const REPORT_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct SupportReport {
@@ -38,6 +40,7 @@ struct SupportReport {
     usable: Vec<&'static str>,
     elements: Vec<CatalogElement>,
     adapters: Vec<AdapterReport>,
+    grids: SupportGrids,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -106,6 +109,10 @@ struct AcceptedBaseline {
     keys: BTreeSet<String>,
 }
 
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
 fn report_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agents/support_report/report.json")
 }
@@ -161,6 +168,7 @@ fn build_report_inner(
     }
 
     let mut adapters = Vec::with_capacity(BUILTINS.len());
+    let mut all_raw_actions = Vec::with_capacity(BUILTINS.len());
     for definition in BUILTINS {
         let spec = definition.spec();
         let kind = spec.kind;
@@ -239,13 +247,32 @@ fn build_report_inner(
             actions,
             versions,
         });
+        all_raw_actions.push(raw_actions);
     }
+
+    let grid_inputs: Vec<AdapterGridInputs<'_>> = BUILTINS
+        .iter()
+        .zip(&adapters)
+        .zip(&all_raw_actions)
+        .map(|((definition, adapter), raw_actions)| {
+            let newest_outcomes =
+                super::samples::newest_by_semver(&adapter.versions, |entry| &entry.version)
+                    .map(|entry| entry.elements.0.as_slice());
+            AdapterGridInputs {
+                spec: definition.spec(),
+                actions: raw_actions,
+                newest_outcomes,
+            }
+        })
+        .collect();
+    let grids = build_grids(observation_elements, &grid_inputs)?;
 
     Ok(SupportReport {
         schema_version: REPORT_SCHEMA_VERSION,
         usable: support_catalog::USABLE.to_vec(),
         elements: support_catalog::elements(),
         adapters,
+        grids,
     })
 }
 
@@ -518,9 +545,19 @@ fn render_baseline(baseline: &AcceptedBaseline) -> String {
     out
 }
 
+fn apply_generated_doc(existing: &str, doc: &GeneratedDoc) -> Result<String, String> {
+    let mut updated = existing.to_owned();
+    for region in &doc.regions {
+        updated = splice_generated_region(&updated, region.name, &region.body)
+            .map_err(|err| format!("`{}`: {err}", doc.path.display()))?;
+    }
+    Ok(updated)
+}
+
 fn verify_drift(
     rendered_json: &str,
     replayed: &BTreeSet<String>,
+    docs: &[GeneratedDoc],
     report_path: &Path,
     baseline_path: &Path,
 ) -> Result<(), String> {
@@ -551,11 +588,31 @@ fn verify_drift(
             missing_keys.join("\n  ")
         ));
     }
+    for doc in docs {
+        match fs::read_to_string(&doc.path) {
+            Ok(existing_doc) => match apply_generated_doc(&existing_doc, doc) {
+                Ok(expected_doc) => {
+                    if existing_doc != expected_doc {
+                        problems.push(format!(
+                            "`{}` differs from generated support grid:\n{}",
+                            doc.path.display(),
+                            first_diff_summary(&existing_doc, &expected_doc)
+                        ));
+                    }
+                }
+                Err(err) => problems.push(err),
+            },
+            Err(err) => problems.push(format!(
+                "cannot read generated doc `{}`: {err}",
+                doc.path.display()
+            )),
+        }
+    }
     if problems.is_empty() {
         return Ok(());
     }
     Err(format!(
-        "{}\nrun `cargo xtask support-report` to regenerate the report and append new baseline keys",
+        "{}\nrun `cargo xtask support-report` to regenerate the report, published tables, and baseline",
         problems.join("\n\n")
     ))
 }
@@ -563,11 +620,21 @@ fn verify_drift(
 fn update_checked_in(
     rendered_json: &str,
     replayed: &BTreeSet<String>,
+    docs: &[GeneratedDoc],
     report_path: &Path,
     baseline_path: &Path,
 ) -> Result<(), String> {
     let mut baseline = read_baseline(baseline_path)
         .map_err(|err| format!("refusing to regenerate without a readable baseline: {err}"))?;
+    let mut pending_docs = Vec::with_capacity(docs.len());
+    for doc in docs {
+        let existing_doc = fs::read_to_string(&doc.path)
+            .map_err(|err| format!("reading `{}`: {err}", doc.path.display()))?;
+        let updated_doc = apply_generated_doc(&existing_doc, doc)?;
+        if updated_doc != existing_doc {
+            pending_docs.push((&doc.path, updated_doc));
+        }
+    }
     if let Some(parent) = report_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|err| format!("creating `{}`: {err}", parent.display()))?;
@@ -579,6 +646,10 @@ fn update_checked_in(
         baseline.keys.extend(replayed.iter().cloned());
         fs::write(baseline_path, render_baseline(&baseline))
             .map_err(|err| format!("writing `{}`: {err}", baseline_path.display()))?;
+    }
+    for (path, updated_doc) in pending_docs {
+        fs::write(path, updated_doc)
+            .map_err(|err| format!("writing `{}`: {err}", path.display()))?;
     }
     Ok(())
 }

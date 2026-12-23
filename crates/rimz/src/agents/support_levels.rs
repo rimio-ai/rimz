@@ -72,19 +72,74 @@ pub struct AdapterSupport {
     pub progress: ProgressByArea,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GridCellState {
+    Ok,
+    Partial,
+    Absent,
+    Untested,
+    NotApplicable,
+}
+
+impl GridCellState {
+    pub const fn glyph(self) -> &'static str {
+        match self {
+            Self::Ok => "●",
+            Self::Partial => "◐",
+            Self::Absent => "✗",
+            Self::Untested => "?",
+            Self::NotApplicable => "–",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GridCell {
+    pub state: GridCellState,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GridRow {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    pub cells: Vec<GridCell>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupportGrids {
+    pub features: Vec<GridRow>,
+    pub capabilities: Vec<GridRow>,
+    pub wiring: Vec<GridRow>,
+    pub lifecycle: Vec<GridRow>,
+}
+
 #[derive(Debug, Deserialize)]
 struct EmbeddedSupportReport {
     adapters: Vec<AdapterSupport>,
+    grids: SupportGrids,
 }
 
-pub fn support_levels() -> &'static [AdapterSupport] {
-    static LEVELS: OnceLock<Vec<AdapterSupport>> = OnceLock::new();
-    LEVELS.get_or_init(|| {
+fn embedded_report() -> &'static EmbeddedSupportReport {
+    static REPORT: OnceLock<EmbeddedSupportReport> = OnceLock::new();
+    REPORT.get_or_init(|| {
         // This module's test parses the checked-in report.json into these types.
         serde_json::from_str::<EmbeddedSupportReport>(SUPPORT_REPORT_JSON)
             .unwrap_or_else(|err| panic!("parse embedded support_report/report.json: {err}"))
-            .adapters
     })
+}
+
+pub fn support_levels() -> &'static [AdapterSupport] {
+    &embedded_report().adapters
+}
+
+pub fn support_grids() -> &'static SupportGrids {
+    &embedded_report().grids
 }
 
 #[cfg(test)]
@@ -101,5 +156,38 @@ mod tests {
             actual_kinds, expected_kinds,
             "embedded support report must cover every built-in in registry order"
         );
+        let grids = support_grids();
+        for row in &grids.features {
+            assert!(
+                row.group.is_some(),
+                "feature row `{}` needs group",
+                row.label
+            );
+            assert_eq!(
+                row.cells.len(),
+                BUILTINS.len(),
+                "feature row `{}`",
+                row.label
+            );
+        }
+        for (name, rows) in [
+            ("capabilities", &grids.capabilities),
+            ("wiring", &grids.wiring),
+            ("lifecycle", &grids.lifecycle),
+        ] {
+            for row in rows {
+                assert!(
+                    row.group.is_none(),
+                    "{name} row `{}` must not carry group",
+                    row.label
+                );
+                assert_eq!(
+                    row.cells.len(),
+                    BUILTINS.len(),
+                    "{name} row `{}`",
+                    row.label
+                );
+            }
+        }
     }
 }

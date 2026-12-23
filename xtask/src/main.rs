@@ -216,7 +216,7 @@ const TASKS: &[TaskInfo] = &[
     },
     TaskInfo {
         name: "support-report",
-        summary: "Replay the adapter sample corpus into the checked-in support report and baseline.",
+        summary: "Replay the adapter sample corpus into the checked-in support report, baseline, and generated tables in README.md and docs/reference/agent-support.md.",
         runs: "run `checked_in_support_report_matches_replay` via isolated nextest with `RIMZ_SUPPORT_REPORT=update` in the task sandbox env",
     },
     TaskInfo {

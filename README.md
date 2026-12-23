@@ -354,29 +354,78 @@ The [setup guide](./docs/guide/setup.md) walks the whole first pass, agent hooks
 
 Every other agent is **experimental**: wired and tested against its documented surface, but not yet dogfooded enough by the author, so expect the occasional bug and please [report what you hit](https://github.com/rimio-ai/rimz/issues). Any of them still mostly just works: the CLI runs stock in your terminal and the official apps stay untouched.
 
-| Agent       | Status       | State | Live | History | Account | Ask | Subagents |
-|-------------|--------------|:-----:|:----:|:-------:|:-------:|:---:|:---------:|
-| Claude Code | Supported    |   ●   |  ●   |    ●    |    ●    |  ●  |     ●     |
-| Codex       | Supported    |   ●   |  ●   |    ●    |    ●    |  ●  |     ●     |
-| Pi          | Alpha        |   ●   |  ●   |    ●    |    ●    |  ●  |     ◐     |
-| OpenCode    | Alpha        |   ●   |  ●   |    ●    |    ●    |  ●  |     ●     |
-| Antigravity | Experimental |   ●   |  ◐   |    ◐    |    ●    |  ◐  |     ◐     |
-| Copilot     | Experimental |   ●   |  ◐   |    ◐    |    ◐    |  ●  |     ◐     |
-| Droid       | Experimental |   ●   |  ◐   |    ◐    |    ✗    |  ●  |     ✗     |
-| Amp         | Experimental |   ●   |  ✗   |    ✗    |    ◐    |  ◐  |     ✗     |
-| Kiro        | Experimental |   ◐   |  ◐   |    ◐    |    ✗    |  ◐  |     ✗     |
-| Qwen        | Experimental |   ●   |  ◐   |    ◐    |    ◐    |  ●  |     ●     |
-| Qoder       | Experimental |   ●   |  ✗   |    ✗    |    ✗    |  ●  |     ◐     |
-| Kimi        | Experimental |   ●   |  ◐   |    ◐    |    ●    |  ●  |     ◐     |
-| Grok        | Experimental |   ●   |  ◐   |    ●    |    ●    |  ●  |     ◐     |
-| Hermes      | Experimental |   ●   |  ◐   |    ✗    |    ✗    |  ◐  |     ◐     |
-| OMP         | Experimental |   ◐   |  ◐   |    ◐    |    ◐    |  ◐  |     ✗     |
-| Muse        | Experimental |   ●   |  ✗   |    ✗    |    ✗    |  ◐  |     ✗     |
-| MiniMax Code | Experimental |   ◐   |  ◐   |    ✗    |    ✗    |  ◐  |     ✗     |
-| DeepSeek    | Experimental |   ●   |  ◐   |    ◐    |    ◐    |  ◐  |     ●     |
+<!-- BEGIN GENERATED: support-grid features -->
+### Observability
 
+| Agent | Live status | Human-in-the-loop | Tool activity | Errors and rate limits | Subagents |
+| --- | :--: | :--: | :--: | :--: | :--: |
+| Claude Code | ● | ● | ● | ● | ● |
+| Codex | ● | ● | ● | ● | ● |
+| Pi | ● | ● | ● | ● | ● |
+| OpenCode | ● | ● | ● | ? | ● |
+| Antigravity | ● | ● | ● | ◐ | ● |
+| Copilot | ? | ? | ? | ? | ? |
+| Droid | ? | ? | ? | ? | ✗ |
+| Amp | ? | ? | ? | ? | ✗ |
+| Kiro | ? | ? | ? | ? | ✗ |
+| Qwen | ? | ? | ? | ? | ? |
+| Qoder | ? | ? | ? | ? | ? |
+| Kimi | ? | ? | ? | ? | ? |
+| Grok | ● | ◐ | ● | ◐ | ● |
+| Hermes | ? | ? | ? | ? | ? |
+| OMP | ? | ? | ? | ? | ✗ |
+| Muse | ? | ? | ? | ? | ✗ |
+| MiniMax Code | ? | ? | ? | ? | ✗ |
+| DeepSeek | ● | ● | ● | ◐ | ◐ |
 
-<sub>● full: complete and live · ◐ partial: a working version with a stated limit · ✗ unsupported</sub>
+### Sessions and usage
+
+| Agent | Session continuity | Transcripts | Context window | Tokens and cost | Plan and quota |
+| --- | :--: | :--: | :--: | :--: | :--: |
+| Claude Code | ● | ● | ● | ● | ● |
+| Codex | ● | ● | ● | ● | ● |
+| Pi | ● | ◐ | ● | ● | ● |
+| OpenCode | ◐ | ● | ● | ◐ | ● |
+| Antigravity | ◐ | ● | ● | ● | ● |
+| Copilot | ? | ? | ? | ? | ? |
+| Droid | ? | ? | ? | ? | ? |
+| Amp | ? | ? | ✗ | ? | ? |
+| Kiro | ? | ? | ? | ? | ? |
+| Qwen | ? | ? | ? | ? | ? |
+| Qoder | ? | ? | ? | ? | ? |
+| Kimi | ? | ? | ? | ? | ? |
+| Grok | ● | ● | ● | ● | ◐ |
+| Hermes | ? | ? | ? | ? | ? |
+| OMP | ? | ? | ? | ? | ? |
+| Muse | ? | ? | ✗ | ? | ? |
+| MiniMax Code | ? | ? | ? | ? | ? |
+| DeepSeek | ● | ● | ● | ● | – |
+
+### Control
+
+| Agent | Steering | Model and reasoning effort | Launch configuration |
+| --- | :--: | :--: | :--: |
+| Claude Code | ● | ● | ● |
+| Codex | ● | ● | ● |
+| Pi | ● | ● | ◐ |
+| OpenCode | ? | ● | ● |
+| Antigravity | ● | ● | ● |
+| Copilot | ? | ? | ● |
+| Droid | ? | ? | ◐ |
+| Amp | ? | ? | ◐ |
+| Kiro | ? | ? | ● |
+| Qwen | ? | ? | ◐ |
+| Qoder | ? | ? | ● |
+| Kimi | ? | ? | ◐ |
+| Grok | ● | ● | ● |
+| Hermes | ? | ? | ● |
+| OMP | ? | ? | ● |
+| Muse | ? | ? | ● |
+| MiniMax Code | ? | ? | ◐ |
+| DeepSeek | ● | ● | ◐ |
+
+<sub>● all essentials proven · ◐ some proven · ✗ unsupported · ? untested · – does not apply. Steering and Launch configuration rest on the action report, where ● or ◐ means RimZ implements the action and not that a live agent answered.</sub>
+<!-- END GENERATED: support-grid features -->
 
 A mark answers what you see and when; the mechanism behind it is in the reference.
 

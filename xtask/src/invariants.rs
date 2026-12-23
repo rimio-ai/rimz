@@ -2012,12 +2012,17 @@ fn ensure_support_report_confined_to_reporting(root: &Path, files: &[PathBuf]) -
     let agents_mod = root.join("crates/rimz/src/agents/mod.rs");
     let needles = [
         concat!("support_", "levels"),
+        concat!("support_", "grids"),
         concat!("support_", "report"),
         "AdapterSupport",
         "AreaProgress",
+        "GridCell",
+        "GridCellState",
+        "GridRow",
         "MissingElement",
         "MissingOutcome",
         "ProgressByArea",
+        "SupportGrids",
         "SupportLevel",
     ];
     let mod_support_levels = concat!("mod support_", "levels;");
