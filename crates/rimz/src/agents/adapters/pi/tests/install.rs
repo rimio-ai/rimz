@@ -34,11 +34,27 @@ fn extension_override_comes_from_login_env() {
 
 #[test]
 fn extension_path_without_home_is_a_typed_install_error() {
-    let result = pi_extension_path(&BTreeMap::new());
-    assert!(matches!(result, Err(AgentErr::Install { agent: "pi", .. })));
-    let message = result.unwrap_err().to_string();
-    assert!(message.contains("$PI_CODING_AGENT_DIR"));
-    assert!(message.contains("$HOME"));
+    for env in [
+        BTreeMap::new(),
+        BTreeMap::from([("HOME".into(), String::new())]),
+        BTreeMap::from([
+            ("HOME".into(), String::new()),
+            ("PI_CODING_AGENT_DIR".into(), String::new()),
+        ]),
+    ] {
+        assert_eq!(PiAdapter.config_home(&env), None, "{env:?}");
+        let result = pi_extension_path(&env);
+        assert!(
+            matches!(result, Err(AgentErr::Install { agent: "pi", .. })),
+            "{env:?}: {result:?}"
+        );
+        let message = result.unwrap_err().to_string();
+        assert!(
+            message.contains("$PI_CODING_AGENT_DIR"),
+            "{env:?}: {message}"
+        );
+        assert!(message.contains("$HOME"), "{env:?}: {message}");
+    }
 }
 
 #[test]

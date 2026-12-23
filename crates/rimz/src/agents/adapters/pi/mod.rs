@@ -474,6 +474,7 @@ impl crate::agents::capabilities::LaunchCapability for PiAdapter {
             .map(PathBuf::from)
             .or_else(|| {
                 env.get("HOME")
+                    .filter(|home| !home.is_empty())
                     .map(|home| Path::new(home).join(".pi/agent"))
             })
     }
