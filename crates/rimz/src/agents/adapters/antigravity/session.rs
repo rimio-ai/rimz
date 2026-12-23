@@ -708,12 +708,30 @@ pub(super) fn last_assistant_message_under(
 }
 
 pub(super) fn last_assistant_message(path: &Path) -> Option<String> {
-    let tail = read_transcript_tail(path)?;
-    let (answer, has_turn_start) = newest_assistant(&tail);
-    if has_turn_start || answer.is_some() {
-        return answer;
+    read_tail_or_full(path, false, |lines, whole_file| {
+        let (answer, has_turn_start) = newest_assistant(lines);
+        (has_turn_start || answer.is_some() || whole_file).then_some(answer)
+    })
+    .flatten()
+}
+
+fn read_tail_or_full<T>(
+    path: &Path,
+    reject_torn: bool,
+    classify: impl Fn(&str, bool) -> Option<T>,
+) -> Option<T> {
+    let tail = read_transcript_tail_with_status(path)?;
+    if reject_torn && tail.torn_suffix {
+        return None;
     }
-    newest_assistant(&fs::read_to_string(path).ok()?).0
+    if let Some(result) = classify(&tail.text, tail.whole_file) {
+        return Some(result);
+    }
+    if tail.whole_file {
+        return None;
+    }
+    let full = fs::read_to_string(path).ok()?;
+    classify(&full, true)
 }
 
 fn newest_assistant(lines: &str) -> (Option<String>, bool) {
@@ -781,19 +799,9 @@ fn read_step_rows_tail_or_full<T>(
     classify: impl Fn(&[StepRow], bool) -> Option<T>,
 ) -> Option<T> {
     let path = transcript_for_session(session_id, login_env)?;
-    let tail = read_transcript_tail_with_status(&path)?;
-    if tail.torn_suffix {
-        return None;
-    }
-    let tail_rows = parse_step_rows(&tail.text);
-    if let Some(result) = classify(&tail_rows, tail.whole_file) {
-        return Some(result);
-    }
-    if tail.whole_file {
-        return None;
-    }
-    let full = fs::read_to_string(&path).ok()?;
-    classify(&parse_step_rows(&full), true)
+    read_tail_or_full(&path, true, |lines, whole_file| {
+        classify(&parse_step_rows(lines), whole_file)
+    })
 }
 
 fn parse_step_rows(lines: &str) -> Vec<StepRow> {
@@ -916,25 +924,12 @@ fn read_prompt_tail_or_full(
     home: &Path,
     path: &Path,
     session_id: &str,
-    whole_file_miss: PromptEvidence,
     classify: impl Fn(&str, bool) -> Option<PromptEvidence>,
 ) -> PromptEvidence {
     if !valid_transcript_under(home, path, session_id) {
         return PromptEvidence::Unread;
     }
-    let Some(tail) = read_transcript_tail_with_status(path) else {
-        return PromptEvidence::Unread;
-    };
-    if let Some(evidence) = classify(&tail.text, tail.whole_file) {
-        return evidence;
-    }
-    if tail.whole_file {
-        return whole_file_miss;
-    }
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|lines| classify(&lines, true))
-        .unwrap_or(PromptEvidence::Unread)
+    read_tail_or_full(path, false, classify).unwrap_or(PromptEvidence::Unread)
 }
 
 /// The newest user row after the newest answer below `bound`, the `initialNumSteps` of an
@@ -947,13 +942,9 @@ fn prompt_opened_under(home: &Path, path: &Path, session_id: &str, bound: u64) -
     if bound == 0 {
         return PromptEvidence::Unread;
     }
-    read_prompt_tail_or_full(
-        home,
-        path,
-        session_id,
-        PromptEvidence::Unread,
-        |lines, whole| prompt_opened_in(lines, bound, whole),
-    )
+    read_prompt_tail_or_full(home, path, session_id, |lines, whole| {
+        prompt_opened_in(lines, bound, whole)
+    })
 }
 
 /// The opener's evidence when `lines` cover its interval, from the answer, checkpoint, or
@@ -1007,13 +998,9 @@ fn prompt_opened_in(lines: &str, bound: u64, from_file_start: bool) -> Option<Pr
 /// `CHECKPOINT` closing a bare `/compact`, the read reports `QueuedBehindCompact` so the hook
 /// emits a `TurnStarted` edge instead of a state snapshot.
 fn taken_in_under(home: &Path, path: &Path, session_id: &str, from_step: u64) -> PromptEvidence {
-    read_prompt_tail_or_full(
-        home,
-        path,
-        session_id,
-        PromptEvidence::NoPrompt,
-        |lines, whole| taken_in_in(lines, from_step, whole),
-    )
+    read_prompt_tail_or_full(home, path, session_id, |lines, whole| {
+        taken_in_in(lines, from_step, whole)
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
