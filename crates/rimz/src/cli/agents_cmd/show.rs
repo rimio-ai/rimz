@@ -630,8 +630,9 @@ pub(super) fn render_activity_section(
             detail.push_str(error);
         }
         if let Some(wait) = crate::cli::render::minutes_until(hibernation.next_wake_at, now) {
-            detail.push_str(", trying again in ");
-            detail.push_str(&wait);
+            detail.push_str(&format!(
+                ", next try in {wait} if its pane has focus or a message waits"
+            ));
         }
         kv.push("hibernation", render::cell(detail));
     }
