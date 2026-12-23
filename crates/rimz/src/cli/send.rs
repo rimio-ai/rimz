@@ -342,22 +342,24 @@ pub(crate) fn report_interrupt_confirmation(
     let _ = writeln!(super::render::err(), "{warning} {named}: {detail}");
 }
 
-fn report_boundary(outcomes: &[DispatchOutcome], compacted: &[String]) -> Result<()> {
+pub(crate) fn write_boundary_dispatch(
+    w: &mut impl std::io::Write,
+    outcomes: &[DispatchOutcome],
+    compacted: &[String],
+) -> Result<()> {
     for label in compacted {
-        #[expect(clippy::print_stdout, reason = "command result")]
-        {
-            println!("compacted {}", compacted_named(label, outcomes));
-        }
+        writeln!(w, "compacted {}", compacted_named(label, outcomes))?;
     }
     for outcome in outcomes {
         if let Some(line) = render_dispatch_outcome(DeliveryKind::Boundary, outcome) {
-            #[expect(clippy::print_stdout, reason = "command result")]
-            {
-                println!("{line}");
-            }
+            writeln!(w, "{line}")?;
         }
     }
     Ok(())
+}
+
+fn report_boundary(outcomes: &[DispatchOutcome], compacted: &[String]) -> Result<()> {
+    write_boundary_dispatch(&mut std::io::stdout().lock(), outcomes, compacted)
 }
 
 fn report_steer(target: &str, outcomes: &[DispatchOutcome], compacted: &[String]) -> Result<()> {

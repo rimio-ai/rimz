@@ -1412,6 +1412,7 @@ fn fanout_wake_failure_keeps_queued_outcome_records_warning_and_continues() {
         scope_channel: None,
         in_reply_to: &[],
         compact_defaults: None,
+        soft_wake: false,
     };
     let mode = steer_prepared_mode();
     let targets = [first, second];
@@ -1502,6 +1503,7 @@ fn fanout_wake_failure_keeps_queued_outcome_records_warning_and_continues() {
         scope_channel: None,
         in_reply_to: &[],
         compact_defaults: None,
+        soft_wake: false,
     };
     let sel_label = selected[0].label(&snapshot);
     let cgroup_err = DispatchErr::Deliver(deliver::DeliverErr::Send(send::SendErr::Hibernate(
@@ -1571,6 +1573,7 @@ fn single_target_non_selection_wake_failure_returns_err() {
             scope_channel: None,
             in_reply_to: &[],
             compact_defaults: None,
+            soft_wake: false,
         };
         let mut missed = Vec::new();
         let err = dispatch_targets_with_wake(
@@ -1595,6 +1598,29 @@ fn single_target_non_selection_wake_failure_returns_err() {
             missed.is_empty(),
             "single-target Err must not push to missed: {missed:?}"
         );
+
+        let soft_state = DispatchState {
+            soft_wake: true,
+            ..state
+        };
+        let mut soft_missed = Vec::new();
+        let batch = dispatch_targets_with_wake(
+            &soft_state,
+            &targets,
+            "status?",
+            &mode,
+            false,
+            &mut soft_missed,
+            |_, _, _, _| {
+                Err(DispatchErr::Deliver(deliver::DeliverErr::Send(
+                    send::SendErr::Hibernate(make_err()),
+                )))
+            },
+        )
+        .expect("soft_wake must turn a post-queue wake failure into a warning");
+        assert!(soft_missed.is_empty());
+        assert_eq!(batch.outcomes.len(), 1);
+        assert_eq!(batch.wake_warnings.len(), 1);
     }
 }
 
@@ -1621,6 +1647,7 @@ fn room_wide_hibernate_error_aborts_fanout_wake() {
         scope_channel: None,
         in_reply_to: &[],
         compact_defaults: None,
+        soft_wake: false,
     };
     let mode = steer_prepared_mode();
     let mut missed = Vec::new();

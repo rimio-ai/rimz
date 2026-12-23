@@ -721,6 +721,7 @@ fn resolve_layout_pass_stops_at_first_seat_refusal_including_unsupported_max_tur
             call: None,
             leader_default_mode: None,
             disallow_team: false,
+            cohort_probe: None,
         },
         None,
         &machine,
@@ -774,6 +775,7 @@ fn resolve_layout_pass_stops_at_first_seat_refusal_including_unsupported_max_tur
             call: None,
             leader_default_mode: None,
             disallow_team: false,
+            cohort_probe: None,
         },
         None,
         &machine,
@@ -963,6 +965,7 @@ fn resolve_seat_writes_nothing_and_starts_nothing() {
                     call: None,
                     leader_default_mode: None,
                     disallow_team: false,
+                    cohort_probe: None,
                 };
                 let team_first = resolve_layout_pass(&team_pass, None, &machine, &effective, facts)
                     .expect("team pass 1");
@@ -3079,6 +3082,7 @@ fn all_unavailable_tier_seat_carries_non_durable_walk_trace_without_recording_a_
             call: None,
             leader_default_mode: None,
             disallow_team: false,
+            cohort_probe: None,
         },
         None,
         &machine,
@@ -3386,6 +3390,7 @@ fn team_layout_cell_effort_rewrite_preserves_owning_team_lookup_scope() {
                 call: None,
                 leader_default_mode: None,
                 disallow_team: false,
+                cohort_probe: None,
             },
             None,
             &machine,
@@ -3537,6 +3542,7 @@ fn one_seat_profile_rewrite_updates_qualified_spec_and_inferred_lane_in_both_dir
                 call: None,
                 leader_default_mode: None,
                 disallow_team: false,
+                cohort_probe: None,
             },
             Some(&snapshot),
             &machine,
@@ -3679,6 +3685,7 @@ fn resolve_layout_pass_with_chain_writes_accepted_labels_and_exposes_prior_seat_
             call: None,
             leader_default_mode: None,
             disallow_team: false,
+            cohort_probe: None,
         },
         None,
         &machine,
@@ -3838,6 +3845,7 @@ fn resolve_layout_pass_with_chain_counts_earlier_accepted_seats_via_ctx_count() 
                 call: None,
                 leader_default_mode: None,
                 disallow_team: false,
+                cohort_probe: None,
             },
             None,
             &machine,
@@ -3967,6 +3975,7 @@ fn resolve_layout_pass_with_chain_enforces_limit_across_seats_and_exposes_plan_l
             call: None,
             leader_default_mode: None,
             disallow_team: false,
+            cohort_probe: None,
         };
 
         let run_with_stem = |stem: &str| {

@@ -594,6 +594,7 @@ fn team_resume_without_rows_names_a_team_launch() {
             lane,
             &[],
             &[],
+            &[],
             &crate::config::TeamsConfig::default(),
             |_| true,
             crate::store::runtime::agent_liveness,
@@ -628,6 +629,7 @@ fn team_resume_lists_other_existing_lanes() {
         },
         "forge",
         Some("typo"),
+        &[],
         &[],
         &[member.clone(), member, removed],
         &crate::config::TeamsConfig::default(),
@@ -673,6 +675,7 @@ fn team_resume_retries_only_configured_teams_in_the_typed_lane() {
             },
             "forge",
             lane,
+            &[],
             &[plain.clone(), member.clone(), reviewer.clone()],
             &[],
             &teams,
@@ -701,9 +704,11 @@ fn team_resume_still_live_names_focus_and_stop_for_the_typed_address() {
         let error = team_resume_error(
             crate::harness::resume::CohortResumeErr::MembersStillLive {
                 labels: vec!["@coder".into()],
+                checkout: None,
             },
             "forge",
             lane,
+            &[],
             &[],
             &[],
             &crate::config::TeamsConfig::default(),
@@ -728,6 +733,200 @@ fn team_resume_still_live_names_focus_and_stop_for_the_typed_address() {
 }
 
 #[test]
+fn team_resume_still_live_suggests_fill_only_when_worktree_lane_has_missing_seat() {
+    use crate::harness::plan::CohortCell;
+    use crate::harness::resume::CohortResumeErr;
+    use crate::store::runtime::AgentLiveness;
+
+    let cells = vec![
+        CohortCell {
+            kind: crate::ids::AgentKind::new_unchecked("claude"),
+            role: Some("planner".into()),
+            profile: None,
+        },
+        CohortCell {
+            kind: crate::ids::AgentKind::new_unchecked("codex"),
+            role: Some("coder".into()),
+            profile: None,
+        },
+    ];
+    let mut live_planner = test_agent("sess-planner");
+    live_planner.kind = crate::ids::AgentKind::new_unchecked("claude");
+    live_planner.team = Some("forge".into());
+    live_planner.role = Some("planner".into());
+    live_planner.worktree_path = Some("/repo-worktrees/partial".into());
+    live_planner.lane = Some(crate::ids::Lane::own(
+        crate::ids::LaneHome::Worktree,
+        "/repo-worktrees/partial",
+    ));
+
+    let partial_err = team_resume_error(
+        CohortResumeErr::MembersStillLive {
+            labels: vec!["@planner".into()],
+            checkout: Some(std::path::PathBuf::from("/repo-worktrees/partial")),
+        },
+        "forge",
+        Some("partial"),
+        &cells,
+        std::slice::from_ref(&live_planner),
+        std::slice::from_ref(&live_planner),
+        &crate::config::TeamsConfig::default(),
+        |_| true,
+        |_| AgentLiveness::Live { pid: 1 },
+    )
+    .to_string();
+    assert!(
+        partial_err
+            .contains("or start the missing seats fresh with `rimz teams launch forge -w partial`"),
+        "{partial_err}"
+    );
+
+    let mut live_coder = live_planner.clone();
+    live_coder.agent_id = "sess-coder".into();
+    live_coder.kind = crate::ids::AgentKind::new_unchecked("codex");
+    live_coder.role = Some("coder".into());
+    let full_err = team_resume_error(
+        CohortResumeErr::MembersStillLive {
+            labels: vec!["@planner".into(), "@coder".into()],
+            checkout: Some(std::path::PathBuf::from("/repo-worktrees/partial")),
+        },
+        "forge",
+        Some("partial"),
+        &cells,
+        &[live_planner.clone(), live_coder],
+        &[],
+        &crate::config::TeamsConfig::default(),
+        |_| true,
+        |_| AgentLiveness::Live { pid: 1 },
+    )
+    .to_string();
+    assert!(
+        !full_err.contains("or start the missing seats fresh"),
+        "{full_err}"
+    );
+
+    let mut trunk_planner = live_planner;
+    trunk_planner.worktree_path = Some("/repo".into());
+    trunk_planner.lane = Some(crate::ids::Lane::own(crate::ids::LaneHome::Trunk, "/repo"));
+    let trunk_err = team_resume_error(
+        CohortResumeErr::MembersStillLive {
+            labels: vec!["@planner".into()],
+            checkout: None,
+        },
+        "forge",
+        None,
+        &cells,
+        &[trunk_planner],
+        &[],
+        &crate::config::TeamsConfig::default(),
+        |_| true,
+        |_| AgentLiveness::Live { pid: 1 },
+    )
+    .to_string();
+    assert!(
+        !trunk_err.contains("or start the missing seats fresh"),
+        "{trunk_err}"
+    );
+}
+
+#[test]
+fn team_resume_still_live_names_refused_worktree_lane_across_two_lanes() {
+    use crate::harness::plan::CohortCell;
+    use crate::store::runtime::AgentLiveness;
+
+    let cells = vec![
+        CohortCell {
+            kind: crate::ids::AgentKind::new_unchecked("claude"),
+            role: Some("planner".into()),
+            profile: None,
+        },
+        CohortCell {
+            kind: crate::ids::AgentKind::new_unchecked("codex"),
+            role: Some("coder".into()),
+            profile: None,
+        },
+    ];
+    let make_seat = |id: &str, kind: &str, role: &str, worktree: &str, secs: i64| {
+        let mut agent = test_agent(id);
+        agent.kind = crate::ids::AgentKind::new_unchecked(kind);
+        agent.team = Some("forge".into());
+        agent.role = Some(role.into());
+        agent.worktree_path = Some(format!("/repo-worktrees/{worktree}"));
+        agent.lane = Some(crate::ids::Lane::own(
+            crate::ids::LaneHome::Worktree,
+            format!("/repo-worktrees/{worktree}"),
+        ));
+        agent.last_activity = jiff::Timestamp::from_second(secs).unwrap();
+        agent
+    };
+    let run_resume = |agents: &[AgentState], liveness: fn(&AgentState) -> AgentLiveness| {
+        let err = crate::harness::resume::plan_cohort_resume(
+            agents,
+            &crate::config::AccountsConfig::default(),
+            None,
+            liveness,
+            &cells,
+            Some("forge"),
+            |_| true,
+            |_| true,
+        )
+        .unwrap_err();
+        team_resume_error(
+            err,
+            "forge",
+            None,
+            &cells,
+            agents,
+            agents,
+            &crate::config::TeamsConfig::default(),
+            |_| true,
+            liveness,
+        )
+        .to_string()
+    };
+
+    let crashed_alpha = make_seat("alpha-crashed", "claude", "planner", "alpha", 100);
+    let live_beta = make_seat("beta-live", "claude", "planner", "beta", 200);
+    let crashed_err = run_resume(&[crashed_alpha, live_beta], |agent| {
+        if agent.agent_id.as_str() == "alpha-crashed" {
+            AgentLiveness::Dead
+        } else {
+            AgentLiveness::Live { pid: 1 }
+        }
+    });
+    assert!(
+        crashed_err.contains("`rimz teams launch forge -w beta`")
+            && !crashed_err.contains("-w alpha"),
+        "crashed seat in alpha must not steer fill hint away from live beta: {crashed_err}"
+    );
+
+    let older_alpha_planner = make_seat("alpha-planner", "claude", "planner", "alpha", 100);
+    let older_alpha_coder = make_seat("alpha-coder", "codex", "coder", "alpha", 100);
+    let newer_beta_planner = make_seat("beta-planner", "claude", "planner", "beta", 200);
+    let beta_partial_err = run_resume(
+        &[older_alpha_planner, older_alpha_coder, newer_beta_planner],
+        |_| AgentLiveness::Live { pid: 1 },
+    );
+    assert!(
+        beta_partial_err.contains("`rimz teams launch forge -w beta`")
+            && !beta_partial_err.contains("-w alpha"),
+        "older full alpha with newer partly live beta must name beta: {beta_partial_err}"
+    );
+
+    let older_alpha_partial = make_seat("alpha-planner", "claude", "planner", "alpha", 100);
+    let newer_beta_planner = make_seat("beta-planner", "claude", "planner", "beta", 200);
+    let newer_beta_coder = make_seat("beta-coder", "codex", "coder", "beta", 200);
+    let beta_full_err = run_resume(
+        &[older_alpha_partial, newer_beta_planner, newer_beta_coder],
+        |_| AgentLiveness::Live { pid: 1 },
+    );
+    assert!(
+        !beta_full_err.contains("or start the missing seats fresh"),
+        "older partly live alpha with newer full beta must not suggest filling alpha: {beta_full_err}"
+    );
+}
+
+#[test]
 fn team_resume_keeps_account_refusals() {
     let error = team_resume_error(
         crate::harness::resume::CohortResumeErr::Login(
@@ -737,6 +936,7 @@ fn team_resume_keeps_account_refusals() {
         ),
         "forge",
         Some("review"),
+        &[],
         &[],
         &[],
         &crate::config::TeamsConfig::default(),
@@ -762,6 +962,7 @@ fn team_resume_lists_a_board_held_trunk_cohort_as_root() {
         },
         "forge",
         Some("typo"),
+        &[],
         &[],
         &[held],
         &crate::config::TeamsConfig::default(),
@@ -824,6 +1025,7 @@ fn team_resume_does_not_suggest_covered_provisional_or_live_lanes() {
             },
             "forge",
             lane,
+            &[],
             &agents,
             &room_agents,
             &Default::default(),
@@ -855,6 +1057,7 @@ fn agents_resume_refusal_wording_stays_in_the_agents_scene() {
         (
             CohortResumeErr::MembersStillLive {
                 labels: vec!["@coder".into()],
+                checkout: None,
             },
             "cannot resume `claude` in worktree `review`; still live: @coder; close them first or drop `--continue`",
         ),
@@ -892,6 +1095,7 @@ fn foreign_namespace_cohort_resume_errors_fail_closed_without_suggesting_stop() 
         },
         "forge",
         Some("review"),
+        &[],
         &[],
         &[],
         &crate::config::TeamsConfig::default(),

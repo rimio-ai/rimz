@@ -1661,6 +1661,224 @@ fn a_team_call_opens_its_cohort_in_the_named_worktree() {
     assert_eq!(opted_run.report_to, rimz::store::run::ReportTo::Launcher);
 }
 
+#[cfg(unix)]
+#[test]
+fn mcp_team_fills_partly_live_lane_and_refuses_fully_live_lane() {
+    use rimz::agents::LaunchParams;
+
+    let room = LayoutRoom::new();
+    crate::common::write_definition(
+        &room.env,
+        "teams",
+        "forge",
+        "layout: coder/scout,reviewer\nleader: coder\nstages: [Build, Review]\nroles:\n  \
+         - {role: coder, profile: worker, owns: [Build]}\n  \
+         - {role: scout, profile: worker}\n  \
+         - {role: reviewer, profile: worker, owns: [Review]}",
+        "Work together.",
+    );
+    let wt_out = room
+        .env
+        .rimz()
+        .args(["worktree", "new", "partial"])
+        .output()
+        .unwrap();
+    assert!(wt_out.status.success(), "{wt_out:?}");
+    let worktree =
+        rimz::worktree::worktree_path(&room.env.project_root, &Default::default(), "partial")
+            .unwrap();
+    let worktree = std::fs::canonicalize(&worktree).unwrap_or(worktree);
+    crate::common::trust_claude_project(&room.env, &worktree);
+    let workspace = room.env.resolve_workspace(&room.env.project_root);
+    let lane = rimz::worktree::own_lane(&room.env.project_root, &worktree);
+
+    let seed_seat = |id: &str, name: &str, role: &str, ordinal: u32, pane: &str| {
+        seed_agent(
+            &room.store,
+            &workspace,
+            id,
+            name,
+            pane,
+            LaunchParams {
+                lane: Some(lane.clone()),
+                team: Some("forge".into()),
+                role: Some(role.into()),
+                launch_ordinal: Some(ordinal),
+                ..LaunchParams::default()
+            },
+            &worktree,
+        );
+    };
+    seed_seat("coder-live", "otter", "coder", 0, "terminal_3");
+    seed_seat("scout-live", "lynx", "scout", 1, "terminal_4");
+
+    let mut server = room.serve("parent-launch");
+    let (filled, is_error) = server.answer(
+        1,
+        "team",
+        json!({"team": "forge", "prompt": "fix the footer", "worktree": "partial", "report": true}),
+    );
+    assert!(!is_error, "{filled}");
+    assert_eq!(filled["id"], json!("team:forge#partial"), "{filled}");
+    assert_eq!(
+        filled["report"],
+        json!(
+            "no report comes: this launch joined a team that was already running and keeps its \
+             own report; `join` on the id is the way to the answer"
+        ),
+        "{filled}"
+    );
+    assert_eq!(
+        filled["warnings"],
+        json!([
+            "forge#partial was already running: started reviewer fresh and sent your brief to \
+             its live leader; stopping this id closes every seat"
+        ]),
+        "{filled}"
+    );
+    let messages = room.store.list_messages().unwrap();
+    assert!(
+        messages.iter().any(|msg| {
+            msg.launch_id.as_ref().map(|id| id.as_str()) == Some("coder-live")
+                && msg.text == "fix the footer"
+        }),
+        "{messages:?}"
+    );
+
+    let agents = room.agents();
+    let reviewer = agents
+        .iter()
+        .find(|agent| {
+            agent.team.as_deref() == Some("forge")
+                && agent.role.as_deref() == Some("reviewer")
+                && agent.lane_name().as_ref().map(|lane| lane.as_str()) == Some("partial")
+        })
+        .expect("fresh reviewer seat");
+    let mut rev_proc = room.register(reviewer, "terminal_5");
+    let (full, is_error) = server.answer(
+        2,
+        "team",
+        json!({"team": "forge", "prompt": "second brief", "worktree": "partial"}),
+    );
+    rev_proc.kill().unwrap();
+    rev_proc.wait().unwrap();
+    assert!(is_error, "fully live team must stay an error: {full}");
+    assert_eq!(
+        full["error"],
+        json!(
+            "the cohort already live in this worktree took your brief: it went to its leader, \
+             and nothing new started"
+        ),
+        "{full}"
+    );
+
+    let wt_out = room
+        .env
+        .rimz()
+        .args(["worktree", "new", "no-leader"])
+        .output()
+        .unwrap();
+    assert!(wt_out.status.success(), "{wt_out:?}");
+    let wt_no_leader =
+        rimz::worktree::worktree_path(&room.env.project_root, &Default::default(), "no-leader")
+            .unwrap();
+    let wt_no_leader = std::fs::canonicalize(&wt_no_leader).unwrap_or(wt_no_leader);
+    crate::common::trust_claude_project(&room.env, &wt_no_leader);
+    let nl_lane = rimz::worktree::own_lane(&room.env.project_root, &wt_no_leader);
+    seed_agent(
+        &room.store,
+        &workspace,
+        "scout-only",
+        "lynx-two",
+        "terminal_6",
+        LaunchParams {
+            lane: Some(nl_lane),
+            team: Some("forge".into()),
+            role: Some("scout".into()),
+            launch_ordinal: Some(1),
+            ..LaunchParams::default()
+        },
+        &wt_no_leader,
+    );
+    let (fresh_leader, is_error) = server.answer(
+        3,
+        "team",
+        json!({"team": "forge", "prompt": "take over", "worktree": "no-leader", "report": true}),
+    );
+    assert!(!is_error, "{fresh_leader}");
+    assert_eq!(
+        fresh_leader["report"],
+        json!(
+            "a TEAM_REPORT message to you each time the team's board reaches Done; keep working \
+             or end your turn"
+        ),
+        "{fresh_leader}"
+    );
+    let warnings = fresh_leader["warnings"]
+        .as_array()
+        .expect("fill warning array");
+    assert_eq!(warnings.len(), 1, "{fresh_leader}");
+    assert!(
+        !warnings[0]
+            .as_str()
+            .unwrap_or_default()
+            .contains("already running without"),
+        "{fresh_leader}"
+    );
+
+    crate::common::write_definition(
+        &room.env,
+        "teams",
+        "headless",
+        "layout: first,second\nstages: [Build, Review]\nroles:\n  \
+         - {role: first, profile: worker, owns: [Build]}\n  \
+         - {role: second, profile: worker, owns: [Review]}",
+        "Work without an explicit leader key.",
+    );
+    let headless_wt_out = room
+        .env
+        .rimz()
+        .args(["worktree", "new", "headless-wt"])
+        .output()
+        .unwrap();
+    assert!(headless_wt_out.status.success(), "{headless_wt_out:?}");
+    let headless_wt =
+        rimz::worktree::worktree_path(&room.env.project_root, &Default::default(), "headless-wt")
+            .unwrap();
+    let headless_wt = std::fs::canonicalize(&headless_wt).unwrap_or(headless_wt);
+    crate::common::trust_claude_project(&room.env, &headless_wt);
+    let headless_lane = rimz::worktree::own_lane(&room.env.project_root, &headless_wt);
+    seed_agent(
+        &room.store,
+        &workspace,
+        "second-only",
+        "fox",
+        "terminal_7",
+        LaunchParams {
+            lane: Some(headless_lane),
+            team: Some("headless".into()),
+            role: Some("second".into()),
+            launch_ordinal: Some(1),
+            ..LaunchParams::default()
+        },
+        &headless_wt,
+    );
+    let (headless_fill, is_error) = server.answer(
+        4,
+        "team",
+        json!({"team": "headless", "prompt": "take over", "worktree": "headless-wt", "report": true}),
+    );
+    assert!(!is_error, "{headless_fill}");
+    assert_eq!(
+        headless_fill["report"],
+        json!(
+            "a TEAM_REPORT message to you each time the team's board reaches Done; keep working \
+             or end your turn"
+        ),
+        "{headless_fill}"
+    );
+}
+
 /// Edge cases on `report` for MCP `agent`:
 /// 1. `report: true` on a provider that cannot report preserves the "cannot report" wording.
 /// 2. `report: true` on a `team.role` seat says no `AGENT_REPORT` comes (opening the team's run
@@ -1807,6 +2025,7 @@ fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_timeout
         "--prompt",
         "help",
     ];
+    crate::common::fail_starting_launches(&room.store);
     let helpers_before: std::collections::HashSet<_> = room
         .agents()
         .into_iter()
@@ -1997,8 +2216,10 @@ fn a_closed_worktree_refusal_hints_in_the_called_tools_terms() {
     let call = json!({"team": "solo", "prompt": "p", "worktree": "closed-team"});
     let (opened, is_error) = server.answer(4, "team", call.clone());
     assert!(!is_error, "{opened}");
+    crate::common::fail_starting_launches(&room.store);
     let (entered, is_error) = server.answer(41, "team", call.clone());
     assert!(!is_error, "{entered}");
+    crate::common::fail_starting_launches(&room.store);
     std::fs::write(worktrees.join("closed-team/unfinished.txt"), "keep\n").unwrap();
     let (refused, is_error) = server.answer(5, "team", call.clone());
     assert!(is_error, "{refused}");

@@ -2617,7 +2617,7 @@ fn single_cell_resume_matches_requested_profile() {
             |_| true,
             |_| true,
         ),
-        Err(CohortResumeErr::MembersStillLive { labels })
+        Err(CohortResumeErr::MembersStillLive { labels, .. })
             if labels == [cohort_agent_label(&agents[0])],
     ));
     let plan = cohort(&agents[..2], &[cohort_cell("codex", None)], None)
@@ -2768,6 +2768,7 @@ fn dead_placeholder_does_not_shadow_the_conversation() {
         ),
         Err(CohortResumeErr::MembersStillLive {
             labels: vec![cohort_agent_label(&agents[1])],
+            checkout: None,
         }),
     );
 }
@@ -3123,6 +3124,7 @@ fn cohort_refuses_live_and_unmatched_specs() {
             true,
             CohortResumeErr::MembersStillLive {
                 labels: vec!["claude:swift-otter (planner)".to_owned()],
+                checkout: None,
             },
         ),
         (
@@ -3543,8 +3545,25 @@ fn cohort_relaunch_presence_table() {
         "launch_019f2cecea067320b667c5946d266e64",
         "coder",
         "/code/feature",
-        1,
+        121,
     ));
+    let starting_placeholder = paneless(team_agent(
+        "codex",
+        "launch_019f2cecea067320b667c5946d266e64",
+        "coder",
+        "/code/feature",
+        119,
+    ));
+    let failed_placeholder = AgentState {
+        status: crate::agents::AgentStatus::Failed,
+        ..paneless(team_agent(
+            "codex",
+            "launch_019f2cecea067320b667c5946d266e64",
+            "coder",
+            "/code/feature",
+            10,
+        ))
+    };
     let live_placeholder = AgentState {
         runtime_owner: Some(crate::store::runtime::current_process_owner(
             crate::pane::RuntimeOwnerKind::Agent,
@@ -3629,6 +3648,24 @@ fn cohort_relaunch_presence_table() {
             CohortRelaunchState::Absent,
         ),
         (
+            "a failed starting placeholder is never held",
+            vec![failed_placeholder],
+            &one_cell,
+            Some("forge"),
+            CohortRelaunchState::Absent,
+        ),
+        (
+            "a starting placeholder under 120s counts as present",
+            vec![starting_placeholder],
+            &one_cell,
+            Some("forge"),
+            CohortRelaunchState::Present {
+                focus: None,
+                leader: None,
+                members: vec!["launch_019f2cecea067320b667c5946d266e64".into()],
+            },
+        ),
+        (
             "a live placeholder still protects the starting team",
             vec![live_placeholder],
             &one_cell,
@@ -3664,6 +3701,179 @@ fn cohort_relaunch_presence_table() {
             "{label}"
         );
     }
+}
+
+#[test]
+fn starting_seat_window_and_team_seat_holders_match_roles_and_ordinals() {
+    use crate::agents::AgentStatus;
+    let paneless = |mut agent: AgentState| {
+        agent.pane = None;
+        agent
+    };
+    let now = Timestamp::now();
+    let at_age = |secs: i64| {
+        now.checked_sub(jiff::SignedDuration::from_secs(secs))
+            .unwrap()
+    };
+
+    let mut row = paneless(team_agent(
+        "claude",
+        "launch_a",
+        "coder",
+        "/code/feature",
+        1,
+    ));
+    row.last_seen = at_age(119);
+    assert!(row.is_starting(now));
+    row.last_seen = at_age(120);
+    assert!(!row.is_starting(now));
+    row.last_seen = at_age(121);
+    assert!(!row.is_starting(now));
+
+    row.last_seen = at_age(10);
+    row.status = AgentStatus::Failed;
+    assert!(!row.is_starting(now));
+
+    row.status = AgentStatus::Running;
+    row.launch_bound = true;
+    assert!(!row.is_starting(now));
+
+    row.launch_bound = false;
+    row.ended_at = Some(at_age(5));
+    assert!(!row.is_starting(now));
+
+    let mut registered = team_agent("claude", "sess-coder", "coder", "/code/feature", 10);
+    registered.last_seen = at_age(10);
+    assert!(!registered.is_starting(now));
+
+    let cells = vec![
+        CohortCell {
+            kind: AgentKind::new_unchecked("claude"),
+            role: Some("coder".into()),
+            profile: None,
+        },
+        CohortCell {
+            kind: AgentKind::new_unchecked("claude"),
+            role: Some("scout".into()),
+            profile: None,
+        },
+        CohortCell {
+            kind: AgentKind::new_unchecked("claude"),
+            role: Some("reviewer".into()),
+            profile: None,
+        },
+    ];
+    let live_coder = team_agent("claude", "sess-coder", "coder", "/code/feature", 5);
+    let mut starting_scout = paneless(team_agent(
+        "claude",
+        "launch_scout",
+        "scout",
+        "/code/feature",
+        119,
+    ));
+    starting_scout.last_seen = at_age(119);
+    let mut expired_reviewer = paneless(team_agent(
+        "claude",
+        "launch_rev_old",
+        "reviewer",
+        "/code/feature",
+        121,
+    ));
+    expired_reviewer.last_seen = at_age(121);
+    let mut failed_reviewer = paneless(team_agent(
+        "claude",
+        "launch_rev_fail",
+        "reviewer",
+        "/code/feature",
+        5,
+    ));
+    failed_reviewer.last_seen = at_age(5);
+    failed_reviewer.status = AgentStatus::Failed;
+
+    let agents = vec![
+        live_coder,
+        starting_scout,
+        expired_reviewer,
+        failed_reviewer,
+    ];
+    fn cell_keys(cells: &[CohortCell]) -> impl Iterator<Item = (Option<&str>, Option<u32>)> {
+        cells
+            .iter()
+            .enumerate()
+            .map(|(index, cell)| (cell.role.as_deref(), u32::try_from(index).ok()))
+    }
+    assert_eq!(
+        team_seat_holders(
+            &agents,
+            Path::new("/code/feature"),
+            "forge",
+            cell_keys(&cells),
+            now,
+            &crate::store::runtime::agent_liveness,
+        ),
+        vec![
+            SeatHolder::Live(&agents[0]),
+            SeatHolder::Starting(&agents[1]),
+            SeatHolder::Missing,
+        ]
+    );
+
+    let mut bound_provisional = team_agent("codex", "launch_codex", "coder", "/code/feature", 5);
+    bound_provisional.launch_bound = true;
+    bound_provisional.last_seen = at_age(5);
+    let bound_agents = [bound_provisional];
+    assert_eq!(
+        team_seat_holders(
+            &bound_agents,
+            Path::new("/code/feature"),
+            "forge",
+            cell_keys(&cells[..1]),
+            now,
+            &crate::store::runtime::agent_liveness,
+        ),
+        vec![SeatHolder::Live(&bound_agents[0])]
+    );
+
+    let roleless_cells = vec![
+        CohortCell {
+            kind: AgentKind::new_unchecked("claude"),
+            role: None,
+            profile: None,
+        },
+        CohortCell {
+            kind: AgentKind::new_unchecked("claude"),
+            role: None,
+            profile: None,
+        },
+        CohortCell {
+            kind: AgentKind::new_unchecked("claude"),
+            role: None,
+            profile: None,
+        },
+    ];
+    let mut ord0 = agent("claude", "sess-0", "/code/feature", 5);
+    ord0.team = Some("peer".into());
+    ord0.launch_ordinal = Some(0);
+    let mut ord2 = paneless(agent("claude", "launch_ord2", "/code/feature", 30));
+    ord2.team = Some("peer".into());
+    ord2.launch_ordinal = Some(2);
+    ord2.last_seen = at_age(30);
+    let roleless_agents = [ord0, ord2];
+    assert_eq!(
+        team_seat_holders(
+            &roleless_agents,
+            Path::new("/code/feature"),
+            "peer",
+            cell_keys(&roleless_cells),
+            now,
+            &crate::store::runtime::agent_liveness,
+        ),
+        vec![
+            SeatHolder::Live(&roleless_agents[0]),
+            SeatHolder::Missing,
+            SeatHolder::Starting(&roleless_agents[1]),
+        ]
+    );
 }
 
 /// A team restored at trunk names trunk's lane, never the project directory.
@@ -4908,6 +5118,7 @@ fn cohort_resume_blocks_on_live_straggler_and_foreign_namespace_but_ignores_same
         err,
         CohortResumeErr::MembersStillLive {
             labels: vec!["claude:coder-1".to_owned()],
+            checkout: Some(PathBuf::from("/repo/feat")),
         }
     );
 
@@ -5038,4 +5249,49 @@ fn unstamped_cohort_member_under_harness_keeps_role_model_and_applies_variant() 
     assert_eq!(rec.model.as_deref(), Some("anthropic/claude-opus-4-6"));
     assert_eq!(rec.harness.as_deref(), Some("opencode-mini"));
     assert_eq!(rec.agent, None);
+}
+
+#[test]
+fn inline_layout_ignores_starting_rows_in_cohort_relaunch_inspection() {
+    let now = Timestamp::from_second(10_000).unwrap();
+    let mut starting = AgentState::stub(
+        "claude",
+        "launch_inline_1",
+        crate::agents::AgentStatus::Idle,
+    );
+    starting.launch_id = Some("launch_inline_1".into());
+    starting.launch_group = Some("grp-inline".into());
+    starting.launch_ordinal = Some(0);
+    starting.launch_bound = false;
+    starting.last_activity = now - std::time::Duration::from_secs(30);
+    starting.lane = Some(crate::ids::Lane::own(
+        crate::ids::LaneHome::Worktree,
+        "/repo/feat",
+    ));
+    starting.worktree_path = Some("/repo/feat".into());
+
+    let pair = [cohort_cell("claude", None), cohort_cell("codex", None)];
+    assert_eq!(
+        inspect_cohort_relaunch_at(
+            std::slice::from_ref(&starting),
+            Path::new("/repo/feat"),
+            &pair,
+            None,
+            Some(0),
+            now,
+        ),
+        CohortRelaunchState::Absent
+    );
+    let single = [cohort_cell("claude", None)];
+    assert_eq!(
+        inspect_cohort_relaunch_at(
+            std::slice::from_ref(&starting),
+            Path::new("/repo/feat"),
+            &single,
+            None,
+            Some(0),
+            now,
+        ),
+        CohortRelaunchState::Absent
+    );
 }

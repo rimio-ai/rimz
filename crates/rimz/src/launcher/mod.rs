@@ -10,6 +10,8 @@ pub mod context;
 mod execute;
 mod explain;
 pub use explain::{ExplainLaunch, ExplainLaunchError, ExplainLaunchRequest, explain_layout_launch};
+mod fill;
+pub use fill::{FillPromptDispatch, FillRosterSlot, OpenedFill};
 mod history;
 mod layout_launch;
 pub mod lsp_admission;
@@ -279,6 +281,7 @@ pub struct OpenedLayout {
     /// True when the caller explicitly requested `--report` (`true`) but no agent or booked fire
     /// exists to receive a report.
     pub report_without_recipient: bool,
+    pub fill: Option<OpenedFill>,
 }
 
 #[derive(Clone, Copy)]
@@ -291,6 +294,7 @@ pub enum Notice<'a> {
     LspRefused(&'a str),
     LspWait(&'a crate::lsp::admission::Wait),
     Reconcile(&'a str),
+    FillReconcile(&'a str),
     /// A backend notice from reading the room's multiplexer.
     Room(&'a str),
     Dispatch {
@@ -345,7 +349,9 @@ impl Notice<'_> {
     pub fn line(&self) -> Option<String> {
         Some(match self {
             Self::LaunchWarning(warning) => warning.to_string(),
-            Self::Warning(line) | Self::Reconcile(line) => (*line).to_owned(),
+            Self::Warning(line) | Self::Reconcile(line) | Self::FillReconcile(line) => {
+                (*line).to_owned()
+            }
             Self::Room(notice) => format!("note: {notice}"),
             Self::Trust(notice) => notice.to_string(),
             Self::LspIgnored(message) => format!("rimz: {message}"),
@@ -535,6 +541,7 @@ struct PreparedLayout {
     throttle_turn: Option<crate::harness::throttle::Turn>,
     launch_reservations: Option<crate::harness::throttle::LaunchReservationGuard>,
     reconciled_only: bool,
+    planned_fill: Option<fill::PlannedFill>,
 }
 
 /// A call that needs one agent seat launches what the command resolves to one, a `team.role` and a
@@ -784,24 +791,9 @@ fn prepare_layout_with_clock(
         throttle_turn,
         launch_reservations,
         reconciled_only,
+        planned_fill,
     ) = match resolution_ask {
         ResolutionAsk::Fresh { seat, knobs } => {
-            let pass_request = seat_resolver::LayoutPassRequest {
-                seat,
-                knobs,
-                scope: args.launch.profile_scope(),
-                prompt: args.launch.prompt.as_deref(),
-                budget: args.launch.cohort.budget,
-                lane: args.launch.qualifying_lane(lane.as_ref()),
-                enforce_name_cardinality: args.launch.name.is_some(),
-                embedded,
-                teams_scene: args.launch.teams_scene,
-                one_seat: args.launch.one_seat,
-                single_agent_only: false,
-                call: args.launch.call.as_ref(),
-                leader_default_mode: None,
-                disallow_team: false,
-            };
             let start_class = start_gate::classify_start(
                 args.starter,
                 caller.is_some(),
@@ -832,6 +824,7 @@ fn prepare_layout_with_clock(
                 args.prior_middleware_hold.clone(),
             );
             let mut initial_projection = Some(projection);
+            let mut fill_target: Option<(String, String)> = None;
             let ((pass, projection, reconciled_only), admitted) = start_gate::run_attempts(
                 start_class,
                 &gate_ctx,
@@ -839,6 +832,7 @@ fn prepare_layout_with_clock(
                 clock,
                 &mut mw_logger,
                 |attempt_now, interaction| {
+                    fill_target = None;
                     let projection = match initial_projection.take() {
                         Some(projection) => projection,
                         None => store.runtime_projection(crate::RuntimeScope::Audit)?,
@@ -864,6 +858,24 @@ fn prepare_layout_with_clock(
                         agents: &projection.agents,
                         launch: &args.launch,
                         leader_run: args.leader_run.as_ref(),
+                        now: attempt_now,
+                    };
+                    let pass_request = seat_resolver::LayoutPassRequest {
+                        seat,
+                        knobs,
+                        scope: args.launch.profile_scope(),
+                        prompt: args.launch.prompt.as_deref(),
+                        budget: args.launch.cohort.budget,
+                        lane: args.launch.qualifying_lane(lane.as_ref()),
+                        enforce_name_cardinality: args.launch.name.is_some(),
+                        embedded,
+                        teams_scene: args.launch.teams_scene,
+                        one_seat: args.launch.one_seat,
+                        single_agent_only: false,
+                        call: args.launch.call.as_ref(),
+                        leader_default_mode: None,
+                        disallow_team: false,
+                        cohort_probe: Some(&cohort_probe),
                     };
                     let ctx_input = middleware::build_launch_ctx_input(
                         &chain,
@@ -888,8 +900,7 @@ fn prepare_layout_with_clock(
                             context_override: None,
                             exclude_launch: None,
                         },
-                    )?
-                    .map(|input| input.with_cohort_probe(&cohort_probe));
+                    )?;
                     let pass_outcome = seat_resolver::resolve_layout_pass_with_chain(
                         &pass_request,
                         snapshot.as_ref(),
@@ -907,6 +918,7 @@ fn prepare_layout_with_clock(
                         .and_then(|input| input.take_launch_starts());
                     drop(ctx_input);
                     let mut pass = match pass_outcome.map_err(|err| {
+                        fill_target = err.fill_target;
                         for warning in &err.error.warnings {
                             let _ = emit_launch_warning(
                                 fresh_launch,
@@ -917,12 +929,20 @@ fn prepare_layout_with_clock(
                         }
                         start_gate::AttemptError::with_traces(err.error.source, err.traces)
                     })? {
-                        seat_resolver::LayoutPassOutcome::Ready(pass) => *pass,
+                        seat_resolver::LayoutPassOutcome::Ready(pass) => {
+                            fill_target = pass
+                                .planned_fill
+                                .as_ref()
+                                .map(|fill| (fill.team.clone(), fill.worktree_name.clone()));
+                            *pass
+                        }
                         seat_resolver::LayoutPassOutcome::Hold {
                             reason,
                             key,
                             traces,
+                            fill_target: hold_fill_target,
                         } => {
+                            fill_target = hold_fill_target;
                             return Ok(start_gate::AttemptStep::Hold {
                                 reason,
                                 key,
@@ -956,13 +976,20 @@ fn prepare_layout_with_clock(
                             .agent_cells()
                             .any(|cell| !cell.launch.labels.is_empty());
                         if !gated && !has_labels {
-                            return Ok((None, Vec::new(), Vec::new(), false, headroom_hold));
+                            return Ok((
+                                None,
+                                Vec::new(),
+                                Vec::new(),
+                                pass.probed_present,
+                                headroom_hold,
+                            ));
                         }
-                        let reconciles_only = cohort_probe.is_present(
-                            &pass.layout,
-                            pass.team_name.as_deref(),
-                            pass.qualified_spec.as_deref(),
-                        )?;
+                        let reconciles_only = pass.planned_fill.is_none()
+                            && cohort_probe.is_present(
+                                &pass.layout,
+                                pass.team_name.as_deref(),
+                                pass.qualified_spec.as_deref(),
+                            )?;
                         if reconciles_only {
                             return Ok((None, Vec::new(), Vec::new(), true, headroom_hold));
                         }
@@ -1017,7 +1044,20 @@ fn prepare_layout_with_clock(
                         Err(err) => Err(start_gate::AttemptError::with_traces(err, traces)),
                     }
                 },
-            )?;
+            )
+            .map_err(|err| match &fill_target {
+                Some((team, worktree_name))
+                    if err.chain().any(|cause| {
+                        cause.downcast_ref::<MiddlewareError>().is_some()
+                            || cause
+                                .downcast_ref::<crate::harness::throttle::ThrottleError>()
+                                .is_some()
+                    }) =>
+                {
+                    fill::attach_kept_live(err, team, worktree_name, carries_prompt(&args.launch))
+                }
+                _ => err,
+            })?;
             (
                 pass.layout,
                 pass.teams,
@@ -1032,6 +1072,7 @@ fn prepare_layout_with_clock(
                 admitted.turn,
                 admitted.reservations,
                 reconciled_only,
+                pass.planned_fill,
             )
         }
         ResolutionAsk::Replay(resolve_overrides) => {
@@ -1113,6 +1154,7 @@ fn prepare_layout_with_clock(
                 None,
                 None,
                 false,
+                None,
             )
         }
     };
@@ -1198,16 +1240,25 @@ fn prepare_layout_with_clock(
         .prompt
         .as_deref()
         .filter(|prompt| !prompt.trim().is_empty());
-    let prompt_seat_index =
-        reconcile::reconcile_inputs(&args.launch, args.leader_run.as_ref(), &layout, None)?
-            .prompt_seat_index;
-    let prompt_agent_index = prompt.and(prompt_seat_index);
-    // A team is led by its leader's seat, which a launch of another role alone leaves out; any
-    // other layout by the cell its prompt reaches.
-    let receipt_leader_index = if team_name.is_some() {
-        layout.agent_cells().position(|cell| cell.leads_team)
+    let (prompt_agent_index, receipt_leader_index) = if let Some(fill) = planned_fill.as_ref() {
+        let prompt_index = prompt.and_then(|_| {
+            fill.full_prompt_seat_index
+                .and_then(|index| fill.missing_indices.iter().position(|&seat| seat == index))
+        });
+        let leader_index = fill
+            .full_leader_index
+            .and_then(|index| fill.missing_indices.iter().position(|&seat| seat == index));
+        (prompt_index, leader_index)
     } else {
-        prompt_seat_index
+        let prompt_seat_index =
+            reconcile::reconcile_inputs(&args.launch, args.leader_run.as_ref(), &layout, None)?
+                .prompt_seat_index;
+        let receipt_leader_index = if team_name.is_some() {
+            layout.agent_cells().position(|cell| cell.leads_team)
+        } else {
+            prompt_seat_index
+        };
+        (prompt.and(prompt_seat_index), receipt_leader_index)
     };
     let mut checked_folder_trust = HashSet::new();
     let mut noticed_hook_trust = HashSet::new();
@@ -1227,12 +1278,13 @@ fn prepare_layout_with_clock(
     // cleanly and leaves no provisional rows or worktree behind. Feasibility
     // reads the ambient pane; the split target is re-derived for the resolved
     // backend below.
-    let single_cell = layout
-        .columns
-        .iter()
-        .map(|column| column.rows.len())
-        .sum::<usize>()
-        == 1;
+    let single_cell = planned_fill.is_none()
+        && layout
+            .columns
+            .iter()
+            .map(|column| column.rows.len())
+            .sum::<usize>()
+            == 1;
     let channel_launch = args.launch.cohort.channel.is_some();
     let placement = if resume_scope.is_some() {
         Placement::NewTab
@@ -1362,6 +1414,7 @@ fn prepare_layout_with_clock(
             throttle_turn,
             launch_reservations,
             reconciled_only,
+            planned_fill,
         })),
         leader_run,
     })))
@@ -1453,6 +1506,7 @@ fn settle_layout(
         throttle_turn,
         launch_reservations,
         reconciled_only,
+        planned_fill,
     } = prepared;
     let ctx = &args.context;
     let workspace = &ctx.workspace;
@@ -1533,7 +1587,9 @@ fn settle_layout(
         return Ok(SettledLayout::Handled(LaunchOutcome::Declined));
     }
 
-    let cells = cohort_cells(&layout);
+    let cells = planned_fill
+        .as_ref()
+        .map_or_else(|| cohort_cells(&layout), |fill| fill.full_cells.clone());
     let base = if team_name.is_some() || args.launch.cohort.from_trunk {
         crate::worktree::LaunchBase::Team
     } else {
@@ -1614,7 +1670,29 @@ fn settle_layout(
     let mut check_entry = cohort_target.is_none();
     let mut joining_live_cohort = false;
     let mut readd_cohort_lane: Option<crate::ids::Lane> = None;
-    if let Some((name, path)) = cohort_target {
+    let mut fill_execution: Option<fill::FillExecution> = None;
+    let mut fresh_focus = focus;
+    let mut fresh_prompt = prompt.map(str::to_owned);
+    if let Some(planned) = planned_fill {
+        let (lane, execution) = fill::settle(
+            planned,
+            cohort_target,
+            store,
+            backend,
+            &args.launch,
+            args.leader_run.as_ref(),
+            prompt,
+            focus,
+            interaction,
+        )?;
+        joining_live_cohort = true;
+        readd_cohort_lane = lane;
+        if execution.live_leader_prompt.is_some() {
+            fresh_focus = LaunchFocus::Keep;
+            fresh_prompt = None;
+        }
+        fill_execution = Some(execution);
+    } else if let Some((name, path)) = cohort_target {
         let missing_reconciled_reservation = reconciled_only
             && layout
                 .agent_cells()
@@ -1647,12 +1725,18 @@ fn settle_layout(
                     prompt_delivered: true,
                 }));
             }
+            reconcile::Reconciled::Fill => {
+                if reconciled_only {
+                    bail!("{}", fill::MEMBER_ENDED_WHILE_STARTING);
+                }
+                bail!("{}", fill::SEATS_ALREADY_STARTED);
+            }
             reconcile::Reconciled::Absent
             | reconcile::Reconciled::Closed { .. }
             | reconcile::Reconciled::ReaddSeat { .. }
                 if missing_reconciled_reservation =>
             {
-                bail!("a cohort member ended while this launch was starting; run the launch again");
+                bail!("{}", fill::MEMBER_ENDED_WHILE_STARTING);
             }
             reconcile::Reconciled::Absent => check_entry = true,
             reconcile::Reconciled::Closed { channel } => {
@@ -1752,8 +1836,8 @@ fn settle_layout(
         lane: room_lane,
         logins: preflighted_logins,
         ancestry,
-        focus,
-        prompt: prompt.map(str::to_owned),
+        focus: fresh_focus,
+        prompt: fresh_prompt,
         prompt_index: prompt_agent_index,
         leader_index: receipt_leader_index,
         placement,
@@ -1782,9 +1866,15 @@ fn settle_layout(
         throttle_turn,
         launch_reservations,
         fallback_assist: None,
-        history: if joining_live_cohort { None } else { history },
+        history: if joining_live_cohort && fill_execution.is_none() {
+            None
+        } else {
+            history
+        },
         call: args.launch.call.clone(),
         accepted_seat: None,
+        named_worktree_lane: explicit_worktree_name.is_some(),
+        fill: fill_execution,
     })))
 }
 
@@ -2316,6 +2406,7 @@ fn launch_resume_layout(
                         .worktree
                         .as_deref()
                         .filter(|lane| !lane.trim().is_empty()),
+                    &cells,
                     agents,
                     all_agents,
                     teams,
@@ -2951,7 +3042,7 @@ fn cohort_resume_error(
                 }
             }
         }
-        crate::harness::resume::CohortResumeErr::MembersStillLive { labels } => {
+        crate::harness::resume::CohortResumeErr::MembersStillLive { labels, .. } => {
             anyhow::anyhow!(
                 "cannot resume {subject}; still live: {}; close them first or drop `--continue`",
                 labels.join(", ")
@@ -2990,6 +3081,7 @@ fn team_resume_error(
     err: crate::harness::resume::CohortResumeErr,
     spec: &str,
     lane: Option<&str>,
+    cells: &[crate::harness::plan::CohortCell],
     agents: &[AgentState],
     room_agents: &[AgentState],
     teams: &crate::config::TeamsConfig,
@@ -3098,13 +3190,50 @@ fn team_resume_error(
             let launch = shell_command(["rimz", "teams", spec]);
             anyhow::anyhow!("nothing to resume for `{address}`; launch with `{launch}`")
         }
-        CohortResumeErr::MembersStillLive { labels } => {
+        CohortResumeErr::MembersStillLive { labels, checkout } => {
             let focus = shell_command(["rimz", "teams", "focus", &address]);
             let stop = shell_command(["rimz", "teams", "stop", &address]);
-            anyhow::anyhow!(
-                "cannot resume `{address}`; still live: {}; reach them with `{focus}` or stop them with `{stop}` before resuming",
-                labels.join(", ")
-            )
+            let fill_worktree = (!cells.is_empty())
+                .then(|| {
+                    let checkout = checkout.as_deref()?;
+                    let holders = crate::harness::resume::team_seat_holders(
+                        agents,
+                        checkout,
+                        spec,
+                        cells
+                            .iter()
+                            .enumerate()
+                            .map(|(index, cell)| (cell.role.as_deref(), u32::try_from(index).ok())),
+                        jiff::Timestamp::now(),
+                        &liveness,
+                    );
+                    if !holders
+                        .iter()
+                        .any(crate::harness::resume::SeatHolder::is_held)
+                        || !holders.iter().any(|holder| !holder.is_held())
+                    {
+                        return None;
+                    }
+                    checkout
+                        .file_name()
+                        .and_then(std::ffi::OsStr::to_str)
+                        .map(str::to_owned)
+                        .or_else(|| lane.map(str::to_owned))
+                })
+                .flatten();
+            match fill_worktree {
+                Some(worktree) => {
+                    let fill = shell_command(["rimz", "teams", "launch", spec, "-w", &worktree]);
+                    anyhow::anyhow!(
+                        "cannot resume `{address}`; still live: {}; reach them with `{focus}`, stop them with `{stop}` before resuming, or start the missing seats fresh with `{fill}`",
+                        labels.join(", ")
+                    )
+                }
+                None => anyhow::anyhow!(
+                    "cannot resume `{address}`; still live: {}; reach them with `{focus}` or stop them with `{stop}` before resuming",
+                    labels.join(", ")
+                ),
+            }
         }
         CohortResumeErr::MembersForeignNamespace { labels } => {
             let resume = shell_command(["rimz", "teams", "resume", &address]);

@@ -289,6 +289,7 @@ fn resolve_routed(
         &resolved,
         enforce_name_cardinality,
     )?;
+    validate_account_kinds(overrides, resolved.layout.agent_kinds())?;
     let warnings = crate::harness::plan::finalize_launch_layout(
         &mut resolved.layout,
         LaunchFinalizeOptions {
@@ -397,16 +398,18 @@ pub(super) fn validate_resolved_launch_inputs(
     if enforce_name_cardinality && resolved.layout.agent_kinds().count() != 1 {
         bail!("--name requires a layout with exactly one agent cell");
     }
-    if overrides.login.is_some() {
-        let kinds = resolved
-            .layout
-            .agent_kinds()
-            .collect::<std::collections::BTreeSet<_>>();
-        if kinds.len() > 1 {
-            return Err(multi_provider_account_error(kinds));
-        }
-    }
     launch_override_preset(overrides)
+}
+
+pub(super) fn validate_account_kinds<'a>(
+    overrides: &LaunchOverrides,
+    kinds: impl IntoIterator<Item = &'a str>,
+) -> Result<()> {
+    let kinds: std::collections::BTreeSet<_> = kinds.into_iter().collect();
+    if overrides.login.is_some() && kinds.len() > 1 {
+        return Err(multi_provider_account_error(kinds));
+    }
+    Ok(())
 }
 
 pub(super) fn multi_provider_account_error<'a>(

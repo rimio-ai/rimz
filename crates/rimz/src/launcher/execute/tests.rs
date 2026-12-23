@@ -107,6 +107,8 @@ impl Fixture {
                 fallback_assist: None,
                 history: None,
                 accepted_seat: None,
+                named_worktree_lane: false,
+                fill: None,
             },
         }
     }
@@ -1584,5 +1586,474 @@ fn open_fresh_releases_reservations_before_placement_and_retry_mints_fresh_witho
                 "failed start append must drop reservation file on unwind"
             );
         },
+    );
+}
+
+#[test]
+fn racing_team_launches_open_each_seat_once() {
+    let mut fixture = Fixture::new();
+    let store = fixture.fresh.context.store.clone();
+    fixture.fresh.lane = crate::ids::Lane::own(
+        crate::ids::LaneHome::Worktree,
+        fixture.fresh.launch.cwd.display().to_string(),
+    );
+    fixture.fresh.team = Some(("forge".into(), Default::default()));
+    fixture.fresh.named_worktree_lane = true;
+    for cell in fixture.fresh.layout.agent_cells_mut() {
+        cell.launch.role = Some("scout".into());
+    }
+    let mut late = fixture.fresh.clone();
+    late.name = Some("late".into());
+    let backend = fake_backend::Backend::default();
+
+    let first = open_fresh(fixture.fresh, None, &mut Unattended, &backend).expect("first launch");
+    assert!(matches!(first, LaunchOutcome::Opened(_)));
+    let events = store.read_events().unwrap().len();
+
+    let err = open_fresh(late, None, &mut Unattended, &backend)
+        .err()
+        .expect("a launch prepared before the first one wrote must refuse");
+    assert_eq!(
+        err.to_string(),
+        "another launch just started these seats; run the launch again"
+    );
+    assert_eq!(store.read_events().unwrap().len(), events);
+    assert_eq!(backend.tabs.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn fill_open_fresh_refuses_when_live_seat_ended_after_settle() {
+    let mut fixture = Fixture::new();
+    let store = fixture.fresh.context.store.clone();
+    let workspace_id = fixture.fresh.context.workspace.workspace_id.clone();
+    let worktree = fixture.fresh.launch.cwd.clone();
+    let lane = crate::ids::Lane::own(
+        crate::ids::LaneHome::Worktree,
+        worktree.display().to_string(),
+    );
+    let append = |signal| {
+        let observation = crate::agents::AgentLifecycleObservation {
+            agent_name: Some("lead-pet".into()),
+            pane_id: Some(crate::ids::PaneId::parse("tmux:%99").unwrap()),
+            runtime_owner: Some(crate::pane::RuntimeOwner::new(
+                crate::pane::RuntimeOwnerKind::Agent,
+                "lead-sess",
+                std::process::id(),
+                None,
+            )),
+            worktree_path: Some(worktree.display().to_string()),
+            launch: crate::agents::LaunchParams {
+                lane: Some(lane.clone()),
+                team: Some("forge".into()),
+                role: Some("lead".into()),
+                launch_ordinal: Some(0),
+                ..Default::default()
+            },
+            ..crate::agents::AgentLifecycleObservation::new(Some("lead-sess".into()), signal)
+        };
+        store
+            .append_event(&crate::store::event::EventEnvelope::agent_lifecycle(
+                workspace_id.clone(),
+                "room",
+                "claude",
+                "Hook",
+                &observation,
+            ))
+            .unwrap();
+    };
+    append(crate::agents::LifecycleSignal::Registered);
+
+    let backend = fake_backend::Backend::default();
+    let planned = fill::PlannedFill {
+        team: "forge".into(),
+        worktree_name: "topic".into(),
+        missing_indices: vec![1],
+        full_cells: vec![
+            crate::harness::plan::CohortCell {
+                kind: crate::ids::AgentKind::new_unchecked("claude"),
+                role: Some("lead".into()),
+                profile: None,
+            },
+            crate::harness::plan::CohortCell {
+                kind: crate::ids::AgentKind::new_unchecked("claude"),
+                role: Some("scout".into()),
+                profile: None,
+            },
+        ],
+        full_leader_index: Some(0),
+        full_prompt_seat_index: Some(0),
+    };
+    let settle_launch = crate::launcher::LayoutLaunch {
+        ask: crate::launcher::LayoutAsk::fresh(
+            crate::harness::seat::SeatRequest::for_profile("forge"),
+            crate::launcher::LaunchKnobs::default(),
+        ),
+        ..Default::default()
+    };
+    let (settled_lane, execution) = fill::settle(
+        planned,
+        Some(("topic".into(), worktree.clone())),
+        &store,
+        &backend,
+        &settle_launch,
+        None,
+        None,
+        crate::harness::ancestry::LaunchFocus::Keep,
+        &mut Unattended,
+    )
+    .expect("settle must succeed while lead is live");
+
+    append(crate::agents::LifecycleSignal::Ended);
+    let events_before = store.read_events().unwrap().len();
+
+    fixture.fresh.lane = settled_lane.unwrap_or(lane);
+    fixture.fresh.team = Some(("forge".into(), Default::default()));
+    fixture.fresh.named_worktree_lane = true;
+    fixture.fresh.name = Some("scout".into());
+    for cell in fixture.fresh.layout.agent_cells_mut() {
+        cell.launch.role = Some("scout".into());
+    }
+    fixture.fresh.fill = Some(execution);
+
+    let err = open_fresh(fixture.fresh, None, &mut Unattended, &backend)
+        .err()
+        .expect("live seat ending between settle and open_fresh must refuse");
+    assert_eq!(
+        err.to_string(),
+        "a cohort member ended while this launch was starting; run the launch again"
+    );
+    assert_eq!(store.read_events().unwrap().len(), events_before);
+    assert_eq!(backend.tabs.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn fill_prompt_failure_after_tab_open_before_queue_uses_fill_sentence() {
+    let mut fixture = Fixture::new();
+    let store = fixture.fresh.context.store.clone();
+    fixture.fresh.name = Some("scout".into());
+    fixture.fresh.prompt = None;
+    fixture.fresh.prompt_index = None;
+    fixture.fresh.leader_index = None;
+    fixture.fresh.fill = Some(fill::FillExecution {
+        team: "forge".into(),
+        worktree_name: "topic".into(),
+        started_label: "scout".into(),
+        full_leader_index: Some(0),
+        roster_slots: vec![
+            FillRosterSlot::Held {
+                handle: "lead".into(),
+                name: Some("lead-pet".into()),
+                kind: crate::ids::AgentKind::new_unchecked("claude"),
+                login: None,
+                model: None,
+                tier: None,
+            },
+            FillRosterSlot::Fresh(0),
+        ],
+        tab_anchor: None,
+        live_leader_prompt: Some(fill::LiveLeaderPrompt {
+            kind: crate::ids::AgentKind::new_unchecked("claude"),
+            launch_key: "lead-sess".into(),
+            leader_handle: "lead".into(),
+            prompt: "ship it".into(),
+            focus: false,
+        }),
+        expected_seats: Vec::new(),
+    });
+    let events_log = store.paths().events_log.clone();
+    let backend = fake_backend::Backend {
+        on_open: Some(Box::new(move || {
+            std::fs::remove_file(&events_log).unwrap();
+            std::fs::create_dir(&events_log).unwrap();
+        })),
+        ..Default::default()
+    };
+    let err = open_fresh(fixture.fresh, None, &mut Unattended, &backend)
+        .err()
+        .expect("corrupt projection after tab open must fail");
+    let rendered = err.to_string();
+    assert!(
+        rendered.starts_with("started scout, but the prompt did not reach @lead: ")
+            && rendered.ends_with("; run the same launch again to send it"),
+        "got: {rendered}"
+    );
+    assert!(
+        err.chain()
+            .any(|cause| cause.downcast_ref::<crate::store::StoreErr>().is_some()),
+        "fill sentence must preserve the typed underlying error"
+    );
+}
+
+#[test]
+fn fill_tab_open_failure_omits_no_prompt_sent_for_fresh_leader_prompt() {
+    let mut fresh_prompt_fixture = Fixture::new();
+    fresh_prompt_fixture.fresh.name = Some("lead".into());
+    fresh_prompt_fixture.fresh.prompt = Some("ship it".into());
+    fresh_prompt_fixture.fresh.prompt_index = Some(0);
+    fresh_prompt_fixture.fresh.leader_index = Some(0);
+    fresh_prompt_fixture.fresh.fill = Some(fill::FillExecution {
+        team: "forge".into(),
+        worktree_name: "topic".into(),
+        started_label: "lead".into(),
+        full_leader_index: Some(0),
+        roster_slots: vec![
+            FillRosterSlot::Fresh(0),
+            FillRosterSlot::Held {
+                handle: "scout".into(),
+                name: Some("scout-pet".into()),
+                kind: crate::ids::AgentKind::new_unchecked("claude"),
+                login: None,
+                model: None,
+                tier: None,
+            },
+        ],
+        tab_anchor: None,
+        live_leader_prompt: None,
+        expected_seats: Vec::new(),
+    });
+    let backend = fake_backend::Backend {
+        tab_error: Mutex::new(Some(crate::mux::MuxErr::Command {
+            program: "tmux".into(),
+            args: "split-window".into(),
+            stderr: "no space for new pane".into(),
+        })),
+        ..Default::default()
+    };
+    let fresh_err = open_fresh(fresh_prompt_fixture.fresh, None, &mut Unattended, &backend)
+        .err()
+        .expect("tab error must fail");
+    let fresh_rendered = format!("{fresh_err:#}");
+    assert!(
+        fresh_rendered.contains("forge#topic keeps its live seats")
+            && !fresh_rendered.contains("no prompt was sent"),
+        "failed tab open for fresh leader prompt must not claim no prompt was sent: {fresh_rendered}"
+    );
+
+    let mut live_prompt_fixture = Fixture::new();
+    live_prompt_fixture.fresh.name = Some("scout".into());
+    live_prompt_fixture.fresh.prompt = None;
+    live_prompt_fixture.fresh.prompt_index = None;
+    live_prompt_fixture.fresh.leader_index = None;
+    live_prompt_fixture.fresh.fill = Some(fill::FillExecution {
+        team: "forge".into(),
+        worktree_name: "topic".into(),
+        started_label: "scout".into(),
+        full_leader_index: Some(0),
+        roster_slots: vec![
+            FillRosterSlot::Held {
+                handle: "lead".into(),
+                name: Some("lead-pet".into()),
+                kind: crate::ids::AgentKind::new_unchecked("claude"),
+                login: None,
+                model: None,
+                tier: None,
+            },
+            FillRosterSlot::Fresh(0),
+        ],
+        tab_anchor: None,
+        live_leader_prompt: Some(fill::LiveLeaderPrompt {
+            kind: crate::ids::AgentKind::new_unchecked("claude"),
+            launch_key: "lead-sess".into(),
+            leader_handle: "lead".into(),
+            prompt: "ship it".into(),
+            focus: false,
+        }),
+        expected_seats: Vec::new(),
+    });
+    let backend_live = fake_backend::Backend {
+        tab_error: Mutex::new(Some(crate::mux::MuxErr::Command {
+            program: "tmux".into(),
+            args: "split-window".into(),
+            stderr: "no space for new pane".into(),
+        })),
+        ..Default::default()
+    };
+    let live_err = open_fresh(
+        live_prompt_fixture.fresh,
+        None,
+        &mut Unattended,
+        &backend_live,
+    )
+    .err()
+    .expect("tab error must fail");
+    let live_rendered = format!("{live_err:#}");
+    assert!(
+        live_rendered.contains("forge#topic keeps its live seats; no prompt was sent"),
+        "failed tab open for live leader prompt must still say no prompt was sent: {live_rendered}"
+    );
+}
+
+#[test]
+fn fill_prompt_post_queue_notice_failure_does_not_exit_error() {
+    struct FailingNotice;
+    impl Interaction for FailingNotice {
+        fn cross_repo(&mut self, _: &crate::ResolvedWorkspace) -> anyhow::Result<bool> {
+            Ok(true)
+        }
+        fn unmanaged_checkout(&mut self, _: &str, _: &Path) -> anyhow::Result<bool> {
+            Ok(true)
+        }
+        fn notice(&mut self, _: Notice<'_>) -> anyhow::Result<()> {
+            anyhow::bail!("stderr closed")
+        }
+    }
+
+    let mut fixture = Fixture::new();
+    let store = fixture.fresh.context.store.clone();
+    let workspace_id = fixture.fresh.context.workspace.workspace_id.clone();
+    let worktree = fixture.fresh.launch.cwd.clone();
+    let lane = crate::ids::Lane::own(
+        crate::ids::LaneHome::Worktree,
+        worktree.display().to_string(),
+    );
+    let append = |signal| {
+        let observation = crate::agents::AgentLifecycleObservation {
+            agent_name: Some("lead-pet".into()),
+            pane_id: Some(crate::ids::PaneId::parse("tmux:%99").unwrap()),
+            runtime_owner: Some(crate::pane::RuntimeOwner::new(
+                crate::pane::RuntimeOwnerKind::Agent,
+                "lead-sess",
+                std::process::id(),
+                None,
+            )),
+            worktree_path: Some(worktree.display().to_string()),
+            launch: crate::agents::LaunchParams {
+                lane: Some(lane.clone()),
+                team: Some("forge".into()),
+                role: Some("lead".into()),
+                ..Default::default()
+            },
+            ..crate::agents::AgentLifecycleObservation::new(Some("lead-sess".into()), signal)
+        };
+        store
+            .append_event(&crate::store::event::EventEnvelope::agent_lifecycle(
+                workspace_id.clone(),
+                "room",
+                "claude",
+                "Hook",
+                &observation,
+            ))
+            .unwrap();
+    };
+    append(crate::agents::LifecycleSignal::Registered);
+    append(crate::agents::LifecycleSignal::TurnStarted { turn_id: None });
+
+    fixture.fresh.name = Some("scout".into());
+    fixture.fresh.prompt = None;
+    fixture.fresh.prompt_index = None;
+    fixture.fresh.leader_index = None;
+    fixture.fresh.fill = Some(fill::FillExecution {
+        team: "forge".into(),
+        worktree_name: "topic".into(),
+        started_label: "scout".into(),
+        full_leader_index: Some(0),
+        roster_slots: vec![
+            FillRosterSlot::Held {
+                handle: "lead".into(),
+                name: Some("lead-pet".into()),
+                kind: crate::ids::AgentKind::new_unchecked("claude"),
+                login: None,
+                model: None,
+                tier: None,
+            },
+            FillRosterSlot::Fresh(0),
+        ],
+        tab_anchor: None,
+        live_leader_prompt: Some(fill::LiveLeaderPrompt {
+            kind: crate::ids::AgentKind::new_unchecked("claude"),
+            launch_key: "lead-sess".into(),
+            leader_handle: "lead".into(),
+            prompt: "ship it".into(),
+            focus: true,
+        }),
+        expected_seats: Vec::new(),
+    });
+    let claude_dir = fixture._dir.path().join("claude-home");
+    let frame_env = std::collections::BTreeMap::from([(
+        "CLAUDE_CONFIG_DIR".to_owned(),
+        claude_dir.display().to_string(),
+    )]);
+    crate::agents::find_definition("claude")
+        .unwrap()
+        .install_hooks(&frame_env, crate::agents::HookInstallOptions::default())
+        .unwrap();
+    let backend = fake_backend::Backend::default();
+    let outcome = crate::utils::env::with_frame(frame_env, worktree, || {
+        open_fresh(fixture.fresh, None, &mut FailingNotice, &backend)
+    })
+    .expect("post-queue notice failure must not exit error");
+    assert!(matches!(outcome, LaunchOutcome::Opened(opened) if opened.fill.is_some()));
+    assert_eq!(store.list_messages().unwrap().len(), 1);
+}
+
+#[test]
+fn failed_team_seat_open_leaves_existing_team_run_running() {
+    let mut fixture = Fixture::new();
+    let store = fixture.fresh.context.store.clone();
+    let worktree = fixture.fresh.launch.cwd.clone();
+    let lane = crate::ids::Lane::own(
+        crate::ids::LaneHome::Worktree,
+        worktree.display().to_string(),
+    );
+    fixture.fresh.lane = lane.clone();
+    fixture.fresh.team = Some((
+        "forge".into(),
+        crate::config::Team {
+            leader: Some("lead".into()),
+            ..Default::default()
+        },
+    ));
+    let mut existing_leader = AgentState::stub(
+        "claude",
+        "launch_old_lead",
+        crate::agents::AgentStatus::Idle,
+    );
+    existing_leader.launch_id = Some("launch_old_lead".into());
+    existing_leader.name = Some("lead-pet".into());
+    existing_leader.team = Some("forge".into());
+    existing_leader.role = Some("lead".into());
+    existing_leader.lane = Some(lane);
+    existing_leader.worktree_path = Some(worktree.display().to_string());
+    existing_leader.launched_by = Some(crate::agents::LaunchedBy {
+        kind: crate::ids::AgentKind::new_unchecked("claude"),
+        agent_id: "caller".into(),
+    });
+    let adapter = crate::agents::find_definition("claude").unwrap();
+    let team_run = crate::harness::run::create_peer_prompt(
+        store.paths(),
+        &existing_leader,
+        Some("caller"),
+        adapter,
+        "initial brief",
+        &worktree,
+        ReportTo::Launcher,
+    )
+    .unwrap()
+    .expect("leader creates team run");
+    assert_eq!(team_run.status, RunStatus::Pending);
+
+    fixture.fresh.name = Some("scout".into());
+    for cell in fixture.fresh.layout.agent_cells_mut() {
+        cell.launch.team = Some("forge".into());
+        cell.launch.role = Some("scout".into());
+    }
+    let backend = fake_backend::Backend {
+        tab_error: Mutex::new(Some(crate::mux::MuxErr::Command {
+            program: "fake".into(),
+            args: "new-window".into(),
+            stderr: "tab open failed".into(),
+        })),
+        ..Default::default()
+    };
+    let err = open_fresh(fixture.fresh, None, &mut Unattended, &backend)
+        .err()
+        .expect("failed tab open must error");
+    assert!(format!("{err:#}").contains("tab open failed"), "{err:#}");
+
+    let reread = crate::harness::run::load(store.paths(), &team_run.run_id).unwrap();
+    assert_eq!(
+        reread.status,
+        RunStatus::Pending,
+        "failing a fresh seat open must leave another launch's open team run non-terminal"
     );
 }

@@ -1112,6 +1112,7 @@ pub(super) struct LayoutPassRequest<'a> {
     pub(super) call: Option<&'a CallSpec>,
     pub(super) leader_default_mode: Option<PermissionMode>,
     pub(super) disallow_team: bool,
+    pub(super) cohort_probe: Option<&'a super::reconcile::CohortPresenceProbe<'a>>,
 }
 
 pub(super) struct ResolvedLayoutPass {
@@ -1127,11 +1128,14 @@ pub(super) struct ResolvedLayoutPass {
     pub(super) warnings: Vec<LaunchFinalizeWarning>,
     pub(super) traces: Vec<super::middleware::SeatTraceEntry>,
     pub(super) limits: Vec<super::start_gate::SeatLimit>,
+    pub(super) planned_fill: Option<super::fill::PlannedFill>,
+    pub(super) probed_present: bool,
 }
 
 pub(super) struct LayoutPassError {
     pub(super) error: ResolveSeatError,
     pub(super) traces: Vec<super::middleware::SeatTraceEntry>,
+    pub(super) fill_target: Option<(String, String)>,
 }
 
 impl From<ResolveSeatError> for LayoutPassError {
@@ -1139,6 +1143,7 @@ impl From<ResolveSeatError> for LayoutPassError {
         Self {
             error,
             traces: Vec::new(),
+            fill_target: None,
         }
     }
 }
@@ -1149,6 +1154,7 @@ pub(super) enum LayoutPassOutcome {
         reason: String,
         key: String,
         traces: Vec<super::middleware::SeatTraceEntry>,
+        fill_target: Option<(String, String)>,
     },
 }
 
@@ -1467,37 +1473,116 @@ pub(super) fn resolve_layout_pass_with_chain(
     } else {
         crate::harness::spec::prompt_leader(&resolved.layout).ok()
     };
+    let full_cells = super::cohort_cells(&resolved.layout);
+    let full_leader_index = if resolved.team_name.is_some() {
+        resolved
+            .layout
+            .agent_cells()
+            .position(|cell| cell.leads_team)
+    } else {
+        prompt_seat_index
+    };
+    let probe = match pass.cohort_probe {
+        Some(probe) => probe
+            .inspect(
+                &resolved.layout,
+                resolved.team_name.as_deref(),
+                qualified_spec.as_deref(),
+            )
+            .map_err(ResolveSeatError::plain)?,
+        None => None,
+    };
+    let (selected_indices, planned_fill, probed_present): (
+        Vec<usize>,
+        Option<super::fill::PlannedFill>,
+        bool,
+    ) = match (resolved.team_name.as_deref(), probe) {
+        (
+            Some(team),
+            Some((worktree_name, super::reconcile::CohortCheck::PromptSeatStarting { seat_label })),
+        ) => {
+            return Err(ResolveSeatError::plain(anyhow::anyhow!(
+                super::fill::still_starting_error(team, &worktree_name, &seat_label)
+            ))
+            .into());
+        }
+        (
+            Some(team),
+            Some((
+                worktree_name,
+                super::reconcile::CohortCheck::Fill {
+                    missing_indices, ..
+                },
+            )),
+        ) => {
+            if pass.call.is_some_and(CallSpec::asks) {
+                return Err(ResolveSeatError::plain(anyhow::anyhow!(
+                    super::fill::join_call_refusal(team, &worktree_name)
+                ))
+                .into());
+            }
+            let planned = super::fill::PlannedFill {
+                team: team.to_owned(),
+                worktree_name,
+                missing_indices: missing_indices.clone(),
+                full_cells,
+                full_leader_index,
+                full_prompt_seat_index: prompt_seat_index,
+            };
+            (missing_indices, Some(planned), false)
+        }
+        (_, Some((_, super::reconcile::CohortCheck::Present { .. }))) => {
+            ((0..slots.len()).collect(), None, true)
+        }
+        _ => ((0..slots.len()).collect(), None, false),
+    };
+    let fill_target = planned_fill
+        .as_ref()
+        .map(|fill| (fill.team.clone(), fill.worktree_name.clone()));
+    super::resolve::validate_account_kinds(
+        &inputs.overrides,
+        resolved
+            .layout
+            .agent_kinds()
+            .enumerate()
+            .filter_map(|(index, kind)| selected_indices.contains(&index).then_some(kind)),
+    )
+    .map_err(ResolveSeatError::plain)?;
+    let selected_base_requests: Vec<SeatRequest> = selected_indices
+        .iter()
+        .map(|&slot_index| base_requests[slot_index].clone())
+        .collect();
     let mut ctx_builder = if chain.is_empty() {
         None
     } else {
         ctx_input
             .map(|input| {
-                let present = input.cohort_present(
-                    &resolved.layout,
-                    resolved.team_name.as_deref(),
-                    qualified_spec.as_deref(),
-                );
                 super::middleware::SeatCtxBuilder::new(
                     input,
                     resolved.team_name.as_deref(),
-                    &base_requests,
+                    &selected_base_requests,
                 )
-                .map(|builder| builder.with_enforce_limits(!present))
+                .map(|builder| builder.with_enforce_limits(!probed_present))
             })
             .transpose()
             .map_err(ResolveSeatError::plain)?
     };
-    let mut seats = Vec::with_capacity(cohort_cells.len());
-    let mut accepted_requests = Vec::with_capacity(cohort_cells.len());
+    let mut seats = Vec::with_capacity(selected_indices.len());
+    let mut accepted_requests = Vec::with_capacity(selected_indices.len());
     let mut change_notices = Vec::new();
     let mut warnings = Vec::new();
     let mut traces = Vec::new();
     let mut launch_limits = Vec::new();
-    let total_seats = slots.len();
-    for (slot_index, (slot, base_request)) in slots.iter().zip(&base_requests).enumerate() {
+    let total_seats = selected_indices.len();
+    for (eval_index, (&slot_index, base_request)) in selected_indices
+        .iter()
+        .zip(&selected_base_requests)
+        .enumerate()
+    {
+        let slot = &slots[slot_index];
         let role = roles.get(slot_index).and_then(Option::as_deref);
         let label = super::middleware::seat_label(
-            slot_index,
+            eval_index,
             total_seats,
             role,
             base_request.profile.as_deref(),
@@ -1506,7 +1591,7 @@ pub(super) fn resolve_layout_pass_with_chain(
             .as_ref()
             .map_or(serde_json::Value::Null, |builder| {
                 builder.seat_ctx(
-                    slot_index,
+                    eval_index,
                     role,
                     non_empty_prompt.filter(|_| Some(slot_index) == prompt_seat_index),
                     None,
@@ -1571,6 +1656,7 @@ pub(super) fn resolve_layout_pass_with_chain(
                         warnings: std::mem::take(&mut warnings),
                     },
                     traces,
+                    fill_target,
                 });
             }
         };
@@ -1580,6 +1666,7 @@ pub(super) fn resolve_layout_pass_with_chain(
                     reason,
                     key,
                     traces,
+                    fill_target,
                 });
             }
             super::middleware::SeatEvalOutcome::Accepted {
@@ -1593,13 +1680,16 @@ pub(super) fn resolve_layout_pass_with_chain(
             } => {
                 seat.cell.launch.middleware = stamp;
                 seat.cell.launch.labels = labels;
+                if planned_fill.is_some() {
+                    seat.cell.launch.launch_ordinal = u32::try_from(slot_index).ok();
+                }
                 launch_limits.extend(super::start_gate::seat_limits_from_plan(
                     &label,
                     trace_index,
                     limits,
                 ));
                 if let Some(builder) = &mut ctx_builder {
-                    builder.record_plan(slot_index, plan_json, &seat.cell.launch.labels);
+                    builder.record_plan(eval_index, plan_json, &seat.cell.launch.labels);
                 }
                 if let Some(notice) = change_notice {
                     change_notices.push(notice);
@@ -1610,13 +1700,21 @@ pub(super) fn resolve_layout_pass_with_chain(
             }
         }
     }
-    if seats.len() == 1 && !whole_team && accepted_requests[0].profile != base_requests[0].profile {
+    if seats.len() == 1
+        && !whole_team
+        && planned_fill.is_none()
+        && accepted_requests[0].profile != base_requests[0].profile
+    {
         resolved.team_name.clone_from(&seats[0].team_name);
         inferred_lane.clone_from(&seats[0].inferred_lane);
         qualified_spec.clone_from(&seats[0].qualified_spec);
     }
-    for (cell, seat) in resolved.layout.agent_cells_mut().zip(&seats) {
-        *cell = seat.cell.clone();
+    if planned_fill.is_some() {
+        super::fill::trim_layout(&mut resolved.layout, &selected_indices, &seats);
+    } else {
+        for (cell, seat) in resolved.layout.agent_cells_mut().zip(&seats) {
+            *cell = seat.cell.clone();
+        }
     }
     Ok(LayoutPassOutcome::Ready(Box::new(ResolvedLayoutPass {
         layout: resolved.layout,
@@ -1631,6 +1729,8 @@ pub(super) fn resolve_layout_pass_with_chain(
         warnings,
         traces,
         limits: launch_limits,
+        planned_fill,
+        probed_present,
     })))
 }
 

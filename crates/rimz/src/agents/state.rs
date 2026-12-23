@@ -2101,8 +2101,21 @@ impl AgentState {
             .map(|launcher| (&launcher.kind, &launcher.agent_id))
     }
 
+    pub const LAUNCH_RESERVATION_OPEN: std::time::Duration = std::time::Duration::from_secs(120);
+
     pub fn stands(&self) -> bool {
         !self.agent_id.is_provisional() || self.launch_bound
+    }
+
+    pub fn is_starting(&self, now: Timestamp) -> bool {
+        if !self.agent_id.is_provisional() || self.launch_bound || self.session_over() {
+            return false;
+        }
+        let open_for =
+            jiff::SignedDuration::try_from(Self::LAUNCH_RESERVATION_OPEN).unwrap_or_default();
+        self.last_seen
+            .saturating_add(open_for)
+            .is_ok_and(|expires| now < expires)
     }
 
     pub fn session_over(&self) -> bool {

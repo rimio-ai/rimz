@@ -2480,3 +2480,39 @@ fn record_room_bin_preserves_host_pid_ns_when_unverified() {
     );
     assert_eq!(updated.rimz_build.as_deref(), Some("build-2"));
 }
+
+#[test]
+fn checked_launch_batch_sees_committed_rows_and_a_refusal_appends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceResolver::resolve(dir.path(), None).unwrap();
+    let paths = StatePaths::under(workspace.workspace_id.clone(), dir.path()).unwrap();
+    let runtime = RuntimePaths::under(workspace.workspace_id.clone(), dir.path()).unwrap();
+    let store = Store::open(paths, runtime).unwrap();
+    let scope = AgentLaunchScope {
+        session_name: "session".into(),
+        cwd: dir.path().to_owned(),
+        branch: None,
+        description: None,
+    };
+    store
+        .begin_agent_launch_batch(
+            &[launch_request("launch_a", AgentLaunchName::Mint)],
+            scope.clone(),
+        )
+        .unwrap();
+    let events = store.read_events().unwrap().len();
+
+    let err = store
+        .begin_agent_launch_batch_checked(
+            &[launch_request("launch_b", AgentLaunchName::Mint)],
+            scope,
+            |rows, _| {
+                let ids: Vec<&str> = rows.iter().map(|row| row.agent_id.as_str()).collect();
+                Err(format!("held by {}", ids.join(", ")))
+            },
+        )
+        .expect_err("a failing check refuses the batch");
+
+    assert_eq!(err.to_string(), "held by launch_a");
+    assert_eq!(store.read_events().unwrap().len(), events);
+}

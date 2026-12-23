@@ -4363,6 +4363,7 @@ fn sweep_clears_a_recorded_no_pane_blocker_once_the_pane_returns() {
 fn live_cohort_prompt_reaches_only_its_leader_from_both_scenes() {
     for scene in ["teams", "agents"] {
         let env = Env::new();
+        crate::common::git::init_repo(&env.project_root);
         env.record(&env.project_root);
         env.install_agent_hooks("claude");
         std::fs::write(
@@ -4391,8 +4392,14 @@ fn live_cohort_prompt_reaches_only_its_leader_from_both_scenes() {
             "leader: planner\nstages: [Plan, Review]\nroles:\n  - {role: planner, profile: worker, owns: [Plan]}\n  - {role: reviewer, profile: worker, owns: [Review]}",
             "Work together.",
         );
-        let worktree = env.home_root.join("project-worktrees/topic");
-        std::fs::create_dir_all(&worktree).unwrap();
+        run_success(
+            env.rimz().args(["worktree", "new", "topic"]),
+            "worktree topic",
+        );
+        let worktree =
+            rimz::worktree::worktree_path(&env.project_root, &Default::default(), "topic").unwrap();
+        let worktree = std::fs::canonicalize(&worktree).unwrap_or(worktree);
+        crate::common::trust_claude_project(&env, &worktree);
         for role in ["planner", "reviewer"] {
             append_lifecycle(
                 &env,
@@ -4522,13 +4529,540 @@ fn live_cohort_prompt_reaches_only_its_leader_from_both_scenes() {
             LifecycleSignal::Ended,
             |_| {},
         );
-        let refused = launch(Some("try again"), false, &[]);
-        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
-        let error = String::from_utf8_lossy(&refused.stderr);
-        assert!(error.contains("leader is not live"), "{error}");
-        assert!(error.contains("rimz message '@reviewer#topic'"), "{error}");
-        assert_eq!(env.store().list_messages().unwrap().len(), 2);
+        let filled = launch(Some("try again"), false, &[]);
+        assert!(filled.status.success(), "{scene}: {filled:?}");
+        let stderr = String::from_utf8_lossy(&filled.stderr);
+        assert!(
+            stderr.contains(
+                "forge#topic is already running without its planner seat; starting a fresh one"
+            ),
+            "{scene}: {stderr}"
+        );
+        assert_eq!(
+            env.store().list_messages().unwrap().len(),
+            2,
+            "{scene}: fresh leader takes prompt as first prompt instead of queueing to reviewer"
+        );
+        if scene == "agents" {
+            run_success(
+                env.rimz().args(["worktree", "new", "inline-missing"]),
+                "worktree inline-missing",
+            );
+            let inline_wt = rimz::worktree::worktree_path(
+                &env.project_root,
+                &Default::default(),
+                "inline-missing",
+            )
+            .unwrap();
+            let inline_wt = std::fs::canonicalize(&inline_wt).unwrap_or(inline_wt);
+            crate::common::trust_claude_project(&env, &inline_wt);
+            append_lifecycle(
+                &env,
+                "claude",
+                "SessionStart",
+                "inline-peer",
+                LifecycleSignal::Registered,
+                |observation| {
+                    observation.agent_name = Some("inline-peer".into());
+                    observation.launch.profile = Some("claude".into());
+                    observation.launch.launch_group = Some("grp-inline".into());
+                    observation.launch.launch_ordinal = Some(1);
+                    observation.launch.lane =
+                        Some(stamped_lane(&env, &inline_wt, "inline-missing"));
+                    observation.worktree_path = Some(inline_wt.display().to_string());
+                    observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_3"));
+                },
+            );
+            let inline_panes = env.write_pane_fixture(&[{
+                let mut pane = agent_pane(&env, "claude");
+                pane.pane_id = PaneId::from_parts(MuxName::Zellij, "terminal_3");
+                pane.session_name = workspace.session_name.clone();
+                pane.cwd = Some(inline_wt.display().to_string());
+                pane
+            }]);
+            let inline_missing = traced_rimz(&env, "live-cohort.log")
+                .env("PATH", crate::common::path_with_front(&shim))
+                .env("ZELLIJ_PANE_ID", "99")
+                .env("RIMZ_TEST_PANE_LIST", &inline_panes)
+                .env(
+                    "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                    format!("{} [Created 1s ago]\n", workspace.session_name),
+                )
+                .args([
+                    "--mux",
+                    "zellij",
+                    "agents",
+                    "claude:lead,claude",
+                    "-w",
+                    "inline-missing",
+                    "--bg",
+                    "try inline",
+                ])
+                .output()
+                .unwrap();
+            assert!(!inline_missing.status.success(), "{inline_missing:?}");
+            let inline_err = String::from_utf8_lossy(&inline_missing.stderr);
+            assert!(
+                inline_err.contains("leader is not live") && inline_err.contains("rimz message"),
+                "{inline_err}"
+            );
+        }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn provisional_bound_leader_receives_prompt_on_live_and_fill_launches() {
+    use rimz::store::event::EventEnvelope;
+    use rimz::store::writer::{AgentLaunchName, AgentLaunchRequest, AgentLaunchScope, LaunchLogin};
+
+    let env = Env::new();
+    crate::common::git::init_repo(&env.project_root);
+    env.record(&env.project_root);
+    env.install_agent_hooks("codex");
+    env.install_agent_hooks("claude");
+    crate::common::trust_codex_hooks(&env);
+    crate::common::trust_codex_project(&env, &env.project_root);
+    crate::common::trust_claude_project(&env, &env.project_root);
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "codex-lead",
+        "description: Codex leader\nharness: codex\ntools: []",
+        "Lead.",
+    );
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude\ntools: []",
+        "Work.",
+    );
+    crate::common::write_definition(
+        &env,
+        "teams",
+        "forge",
+        "leader: planner\nstages: [Plan, Review]\nroles:\n  \
+         - {role: planner, profile: codex-lead, owns: [Plan]}\n  \
+         - {role: reviewer, profile: worker, owns: [Review]}",
+        "Work together.",
+    );
+    run_success(
+        env.rimz().args(["worktree", "new", "topic"]),
+        "worktree topic",
+    );
+    let worktree =
+        rimz::worktree::worktree_path(&env.project_root, &Default::default(), "topic").unwrap();
+    let worktree = std::fs::canonicalize(&worktree).unwrap_or(worktree);
+    crate::common::trust_codex_project(&env, &worktree);
+    crate::common::trust_claude_project(&env, &worktree);
+    let workspace = env.resolve_workspace(&env.project_root);
+    let lane = rimz::worktree::own_lane(&env.project_root, &worktree);
+
+    let leader_id = AgentSessionId::from("launch_019f2cecea067320b667c5946d266e64");
+    let batch = env
+        .store()
+        .begin_agent_launch_batch(
+            &[AgentLaunchRequest {
+                login: LaunchLogin::RoomDefault,
+                kind: AgentKind::new_unchecked("codex"),
+                agent_id: leader_id.clone(),
+                name: AgentLaunchName::Explicit("otter".into()),
+                launch: LaunchParams {
+                    team: Some("forge".into()),
+                    role: Some("planner".into()),
+                    profile: Some("codex-lead".into()),
+                    lane: Some(lane.clone()),
+                    launch_ordinal: Some(0),
+                    ..Default::default()
+                },
+                run_id: None,
+                prompt: None,
+            }],
+            AgentLaunchScope {
+                session_name: workspace.session_name.clone(),
+                cwd: worktree.clone(),
+                branch: Some("topic".into()),
+                description: None,
+            },
+        )
+        .unwrap();
+    let leader_pane = PaneId::from_parts(MuxName::Zellij, "terminal_1");
+    env.store()
+        .bind_agent_launch(
+            batch.single_identity().unwrap(),
+            &workspace.session_name,
+            &worktree,
+            &leader_pane,
+            None,
+        )
+        .unwrap();
+    append_lifecycle(
+        &env,
+        "claude",
+        "SessionStart",
+        "reviewer-sess",
+        LifecycleSignal::Registered,
+        |obs| {
+            obs.agent_name = Some("lynx".into());
+            obs.launch.team = Some("forge".into());
+            obs.launch.role = Some("reviewer".into());
+            obs.launch.profile = Some("worker".into());
+            obs.launch.lane = Some(lane.clone());
+            obs.launch.launch_ordinal = Some(1);
+            obs.worktree_path = Some(worktree.display().to_string());
+            obs.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_2"));
+        },
+    );
+
+    let shim = crate::common::write_env_dump_shim(&env, "claude");
+    let codex_shim = crate::common::write_env_dump_shim(&env, "codex");
+    let path_env = format!(
+        "{}:{}:{}",
+        shim.display(),
+        codex_shim.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let panes = env.write_pane_fixture(&[
+        {
+            let mut pane = agent_pane(&env, "codex");
+            pane.pane_id = leader_pane.clone();
+            pane.session_name = workspace.session_name.clone();
+            pane.cwd = Some(worktree.display().to_string());
+            pane
+        },
+        {
+            let mut pane = agent_pane(&env, "claude");
+            pane.pane_id = PaneId::from_parts(MuxName::Zellij, "terminal_2");
+            pane.session_name = workspace.session_name.clone();
+            pane.cwd = Some(worktree.display().to_string());
+            pane
+        },
+    ]);
+
+    let run = |prompt: &str| {
+        let mut command = traced_rimz(&env, "provisional-leader.log");
+        command
+            .env("PATH", &path_env)
+            .env("ZELLIJ_PANE_ID", "99")
+            .env("RIMZ_TEST_PANE_LIST", &panes)
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .args([
+                "--mux", "zellij", "teams", "forge", "-w", "topic", "--bg", prompt,
+            ]);
+        command.output().unwrap()
+    };
+
+    let full = run("hello provisional full");
+    assert!(
+        full.status.success(),
+        "fully live provisional bound leader must accept prompt:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&full.stdout),
+        String::from_utf8_lossy(&full.stderr)
+    );
+    assert!(
+        env.store()
+            .list_messages()
+            .unwrap()
+            .iter()
+            .any(|msg| msg.agent_id == leader_id && msg.text == "hello provisional full"),
+        "expected prompt queued/delivered to provisional leader"
+    );
+
+    let end_rev = rimz::agents::AgentLifecycleObservation {
+        pane_id: Some(PaneId::from_parts(MuxName::Zellij, "terminal_2")),
+        worktree_path: Some(worktree.display().to_string()),
+        ..rimz::agents::AgentLifecycleObservation::new(
+            Some("reviewer-sess".into()),
+            LifecycleSignal::Ended,
+        )
+    };
+    env.store()
+        .append_event(&EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "claude",
+            "SessionEnd",
+            &end_rev,
+        ))
+        .unwrap();
+
+    let filled = run("hello provisional fill");
+    assert!(
+        filled.status.success(),
+        "fill with provisional bound leader must succeed and dispatch prompt:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&filled.stdout),
+        String::from_utf8_lossy(&filled.stderr)
+    );
+    assert!(
+        env.store()
+            .list_messages()
+            .unwrap()
+            .iter()
+            .any(|msg| msg.agent_id == leader_id && msg.text == "hello provisional fill"),
+        "expected fill prompt queued/delivered to provisional leader"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fill_prompt_unqueued_failure_exits_one_and_wake_failure_warns_and_exits_zero() {
+    let env = Env::new();
+    crate::common::git::init_repo(&env.project_root);
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    env.install_agent_hooks("codex");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    crate::common::trust_codex_hooks(&env);
+    crate::common::trust_codex_project(&env, &env.project_root);
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude\ntools: []",
+        "Work.",
+    );
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "codex-worker",
+        "description: Codex worker\nharness: codex\ntools: []",
+        "Work.",
+    );
+    crate::common::write_definition(
+        &env,
+        "teams",
+        "forge",
+        "leader: coder\nstages: [Build, Review]\nroles:\n  \
+         - {role: coder, profile: worker, owns: [Build]}\n  \
+         - {role: reviewer, profile: codex-worker, owns: [Review]}",
+        "Work together.",
+    );
+
+    run_success(env.rimz().args(["worktree", "new", "hib"]), "worktree hib");
+    let wt_hib =
+        rimz::worktree::worktree_path(&env.project_root, &Default::default(), "hib").unwrap();
+    let wt_hib = std::fs::canonicalize(&wt_hib).unwrap_or(wt_hib);
+    crate::common::trust_claude_project(&env, &wt_hib);
+    crate::common::trust_codex_project(&env, &wt_hib);
+    let workspace = env.resolve_workspace(&env.project_root);
+    let hib_lane = rimz::worktree::own_lane(&env.project_root, &wt_hib);
+    let hib_pane = PaneId::from_parts(MuxName::Zellij, "terminal_1");
+    append_lifecycle(
+        &env,
+        "claude",
+        "SessionStart",
+        "coder-hib",
+        LifecycleSignal::Registered,
+        |obs| {
+            obs.agent_name = Some("otter".into());
+            obs.launch.team = Some("forge".into());
+            obs.launch.role = Some("coder".into());
+            obs.launch.profile = Some("worker".into());
+            obs.launch.lane = Some(hib_lane.clone());
+            obs.launch.launch_ordinal = Some(0);
+            obs.worktree_path = Some(wt_hib.display().to_string());
+            obs.pane_id = Some(hib_pane.clone());
+            obs.runtime_owner = Some(rimz::pane::RuntimeOwner::new(
+                rimz::pane::RuntimeOwnerKind::Agent,
+                "coder-hib",
+                env.agent_owner_pid(),
+                None,
+            ));
+        },
+    );
+    let now = jiff::Timestamp::now();
+    rimz::store::hibernate::record(
+        env.store().paths(),
+        rimz::store::hibernate::Entry {
+            kind: AgentKind::new_unchecked("claude"),
+            agent_id: AgentSessionId::from("coder-hib"),
+            pane_id: hib_pane.clone(),
+            scope: std::path::PathBuf::new(),
+            provider_pid: 0,
+            frozen_at: now,
+            anon_at_freeze: 0,
+            step: 0,
+            wake_error: None,
+            reclaimed_bytes: 0,
+            stage: rimz::store::hibernate::Stage::Unloaded,
+            unloaded_at: Some(now),
+            wrapper_pid: Some(env.agent_owner_pid()),
+            wrapper_start: rimz::proc::process_start_token(env.agent_owner_pid()),
+        },
+    )
+    .unwrap();
+    rimz::store::hibernate::record(
+        env.store().paths(),
+        rimz::store::hibernate::Entry {
+            kind: AgentKind::new_unchecked("claude"),
+            agent_id: AgentSessionId::from("coder-hib-frozen"),
+            pane_id: hib_pane.clone(),
+            scope: std::path::PathBuf::from("/invalid-scope-outside-cgroup"),
+            provider_pid: 0,
+            frozen_at: now,
+            anon_at_freeze: 0,
+            step: 0,
+            wake_error: None,
+            reclaimed_bytes: 0,
+            stage: rimz::store::hibernate::Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
+        },
+    )
+    .unwrap();
+
+    let shim = crate::common::write_env_dump_shim(&env, "claude");
+    let codex_shim = crate::common::write_env_dump_shim(&env, "codex");
+    let path_env = format!(
+        "{}:{}:{}",
+        shim.display(),
+        codex_shim.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let panes = env.write_pane_fixture(&[{
+        let mut pane = agent_pane(&env, "claude");
+        pane.pane_id = hib_pane;
+        pane.session_name = workspace.session_name.clone();
+        pane.cwd = Some(wt_hib.display().to_string());
+        pane
+    }]);
+    let mut cmd = traced_rimz(&env, "fill-wake-warn.log");
+    cmd.env("PATH", &path_env)
+        .env("ZELLIJ_PANE_ID", "99")
+        .env("RIMZ_TEST_PANE_LIST", &panes)
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .args([
+            "--mux", "zellij", "teams", "forge", "-w", "hib", "--bg", "wake me",
+        ]);
+    let out = cmd.output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "queued prompt whose wake failed must exit 0 with warning:\nstdout={stdout}\nstderr={stderr}"
+    );
+    assert!(
+        stdout.contains("launched 1 of 2 forge seats in worktree #hib"),
+        "stdout={stdout}"
+    );
+    assert!(stdout.contains("queued for @coder#hib"), "stdout={stdout}");
+    assert!(
+        stderr.contains("warning:"),
+        "expected wake warning on stderr:\nstderr={stderr}"
+    );
+    assert!(
+        env.store()
+            .list_messages()
+            .unwrap()
+            .iter()
+            .any(|msg| msg.agent_id.as_str() == "coder-hib" && msg.text == "wake me"),
+        "prompt must remain queued in the store"
+    );
+
+    run_success(
+        env.rimz().args(["worktree", "new", "nohooks"]),
+        "worktree nohooks",
+    );
+    let wt_fail =
+        rimz::worktree::worktree_path(&env.project_root, &Default::default(), "nohooks").unwrap();
+    let wt_fail = std::fs::canonicalize(&wt_fail).unwrap_or(wt_fail);
+    crate::common::trust_claude_project(&env, &wt_fail);
+    crate::common::trust_codex_project(&env, &wt_fail);
+    let fail_lane = rimz::worktree::own_lane(&env.project_root, &wt_fail);
+    let fail_pane = PaneId::from_parts(MuxName::Zellij, "terminal_2");
+    append_lifecycle(
+        &env,
+        "claude",
+        "SessionStart",
+        "coder-nohooks",
+        LifecycleSignal::Registered,
+        |obs| {
+            obs.agent_name = Some("fox".into());
+            obs.launch.team = Some("forge".into());
+            obs.launch.role = Some("coder".into());
+            obs.launch.profile = Some("worker".into());
+            obs.launch.lane = Some(fail_lane.clone());
+            obs.launch.launch_ordinal = Some(0);
+            obs.worktree_path = Some(wt_fail.display().to_string());
+            obs.pane_id = Some(fail_pane.clone());
+            obs.runtime_owner = Some(rimz::pane::RuntimeOwner::new(
+                rimz::pane::RuntimeOwnerKind::Agent,
+                "coder-nohooks",
+                env.agent_owner_pid(),
+                None,
+            ));
+        },
+    );
+    append_lifecycle(
+        &env,
+        "claude",
+        "UserPromptSubmit",
+        "coder-nohooks",
+        LifecycleSignal::TurnStarted { turn_id: None },
+        |_| {},
+    );
+    let _ = std::fs::remove_file(env.home_root.join(".claude/settings.json"));
+
+    let fail_panes = env.write_pane_fixture(&[{
+        let mut pane = agent_pane(&env, "claude");
+        pane.pane_id = fail_pane;
+        pane.session_name = workspace.session_name.clone();
+        pane.cwd = Some(wt_fail.display().to_string());
+        pane
+    }]);
+    let mut fail_cmd = traced_rimz(&env, "fill-unqueued-fail.log");
+    fail_cmd
+        .env("PATH", &path_env)
+        .env("ZELLIJ_PANE_ID", "99")
+        .env("RIMZ_TEST_PANE_LIST", &fail_panes)
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .args([
+            "--mux",
+            "zellij",
+            "teams",
+            "forge",
+            "-w",
+            "nohooks",
+            "--bg",
+            "cant park",
+        ]);
+    let fail_out = fail_cmd.output().unwrap();
+    let fail_stderr = String::from_utf8_lossy(&fail_out.stderr);
+    assert_eq!(fail_out.status.code(), Some(1), "stderr={fail_stderr}");
+    assert!(
+        fail_stderr.contains("started reviewer, but the prompt did not reach @coder:")
+            && fail_stderr.contains("; run the same launch again to send it"),
+        "expected F10 unqueued dispatch failure message, got:\n{fail_stderr}"
+    );
+    assert!(
+        !env.store()
+            .list_messages()
+            .unwrap()
+            .iter()
+            .any(|msg| msg.agent_id.as_str() == "coder-nohooks"),
+        "unqueued failure must leave no message queued for coder-nohooks"
+    );
 }
 
 /// The resume's prompt records its caller as sender: `Human` from a terminal, the calling agent

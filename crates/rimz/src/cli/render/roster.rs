@@ -15,6 +15,7 @@ pub(crate) struct RosterRow {
     pub tier_note: Option<String>,
     pub tier: Option<rimz::agents::TierStamp>,
     pub leader: bool,
+    pub already_live: bool,
 }
 
 pub(crate) struct RosterSignal {
@@ -95,11 +96,18 @@ impl Roster {
                     .join("; ");
                 model.push_str(&format!(" ({}; {passes})", tier.tier));
             }
-            let model = if row.leader {
-                let pad = model_width.saturating_sub(UnicodeWidthStr::width(model.as_str()));
-                format!("{model}{}  <- leader", " ".repeat(pad))
-            } else {
-                model
+            let suffix = match (row.leader, row.already_live) {
+                (true, true) => Some("<- leader, already live"),
+                (true, false) => Some("<- leader"),
+                (false, true) => Some("already live"),
+                (false, false) => None,
+            };
+            let model = match suffix {
+                Some(suffix) => {
+                    let pad = model_width.saturating_sub(UnicodeWidthStr::width(model.as_str()));
+                    format!("{model}{}  {suffix}", " ".repeat(pad))
+                }
+                None => model,
             };
             writeln!(
                 w,
@@ -169,6 +177,7 @@ mod tests {
                 tier_note: None,
                 tier: None,
                 leader: true,
+                already_live: false,
             },
             RosterRow {
                 handle: "coder".to_owned(),
@@ -178,6 +187,7 @@ mod tests {
                 tier_note: None,
                 tier: None,
                 leader: false,
+                already_live: false,
             },
             RosterRow {
                 handle: "reviewer".to_owned(),
@@ -187,6 +197,7 @@ mod tests {
                 tier_note: None,
                 tier: None,
                 leader: false,
+                already_live: false,
             },
         ])
         .indent(2)
@@ -196,6 +207,51 @@ mod tests {
         assert_eq!(
             String::from_utf8(output.into_inner()).unwrap(),
             "  @planner    claude  Fable    <- leader\n  @coder      codex   Astra 6\n  @reviewer   claude  -\n"
+        );
+    }
+
+    #[test]
+    fn roster_marks_already_live_for_leader_and_non_leader_seats() {
+        let mut output = anstream::StripStream::new(Vec::new());
+        Roster::new(vec![
+            RosterRow {
+                handle: "coder (@otter)".to_owned(),
+                kind: "claude".to_owned(),
+                login: None,
+                model: Some("fable".to_owned()),
+                tier_note: None,
+                tier: None,
+                leader: true,
+                already_live: true,
+            },
+            RosterRow {
+                handle: "scout (@lynx)".to_owned(),
+                kind: "claude".to_owned(),
+                login: None,
+                model: Some("opus-5-5".to_owned()),
+                tier_note: None,
+                tier: None,
+                leader: false,
+                already_live: true,
+            },
+            RosterRow {
+                handle: "reviewer (@heron)".to_owned(),
+                kind: "claude".to_owned(),
+                login: None,
+                model: Some("opus-5-5".to_owned()),
+                tier_note: None,
+                tier: None,
+                leader: false,
+                already_live: false,
+            },
+        ])
+        .indent(2)
+        .render(&mut output)
+        .unwrap();
+
+        assert_eq!(
+            String::from_utf8(output.into_inner()).unwrap(),
+            "  @coder (@otter)      claude  Fable     <- leader, already live\n  @scout (@lynx)       claude  Opus 5.5  already live\n  @reviewer (@heron)   claude  Opus 5.5\n"
         );
     }
 
@@ -221,6 +277,7 @@ mod tests {
                 tier_note: None,
                 tier: Some(stamp.clone()),
                 leader: true,
+                already_live: false,
             }])
             .render(&mut output)
             .unwrap();

@@ -450,6 +450,7 @@ fn resolve_call_layout_seats(
         leader_default_mode: (block == BlockName::Agent)
             .then_some(crate::agents::PermissionMode::Auto),
         disallow_team: block == BlockName::Agent,
+        cohort_probe: None,
     };
     let chain = crate::harness::middleware::Chain::empty();
     let pass = match crate::launcher::seat_resolver::resolve_layout_pass_with_chain(

@@ -336,6 +336,23 @@ pub fn dispatch(
     store: &Store,
     request: DispatchRequest,
 ) -> Result<DispatchResult> {
+    dispatch_inner(workspace, store, request, false)
+}
+
+pub(crate) fn dispatch_with_wake_warnings(
+    workspace: &ResolvedWorkspace,
+    store: &Store,
+    request: DispatchRequest,
+) -> Result<DispatchResult> {
+    dispatch_inner(workspace, store, request, true)
+}
+
+fn dispatch_inner(
+    workspace: &ResolvedWorkspace,
+    store: &Store,
+    request: DispatchRequest,
+    soft_wake: bool,
+) -> Result<DispatchResult> {
     let resuming = request.resuming_recipient.is_some();
     let boundary = request.mode.kind() == DeliveryKind::Boundary || resuming;
     let pending = if boundary {
@@ -494,6 +511,7 @@ pub fn dispatch(
         scope_channel: request.current_channel.channel.as_ref(),
         in_reply_to: &in_reply_to,
         compact_defaults: compact_defaults.as_ref(),
+        soft_wake,
     };
     let batch = dispatch_targets(&state, &targets, &text, &mode, selecting, &mut missed)?;
     if let Some(dispatch_refusal) = batch.refusal {
@@ -1099,6 +1117,7 @@ struct DispatchState<'a> {
     scope_channel: Option<&'a LaneName>,
     in_reply_to: &'a [MessageId],
     compact_defaults: Option<&'a CompactDefaults>,
+    soft_wake: bool,
 }
 
 impl DispatchState<'_> {
@@ -1453,7 +1472,7 @@ fn dispatch_targets_with_wake(
         if let Some(pane_id) = wake_after_park
             && let Err(err) = wake(state, &pane_id, mode, &mut outcome)
         {
-            if fanout && is_per_target_err(&err) {
+            if (fanout && is_per_target_err(&err)) || state.soft_wake {
                 let reason = match &outcome {
                     DispatchOutcome::Queued { message_id, .. } => {
                         format!("queued ({}), wake failed: {err}", message_id.shown())

@@ -195,14 +195,40 @@ pub(super) fn launch_team(tools: &Tools, args: &Team) -> Result<Answer, Failure>
     require_team(&effective, &machine.agents.commands, team)?;
     let report_to = ReportTo::resolve(args.report, false, false);
     let launch = build_team_launch(team, args, report_to)?;
-    let (opened, warnings) = open(&room, machine, launch)?;
+    let (opened, mut warnings) = open(&room, machine, launch)?;
+    let id = team_id(team, &opened)?;
+    let report_text = if let Some(fill) = opened.fill.as_ref() {
+        let own_peer_run = opened.peer.as_ref().is_some_and(|run| {
+            run.team.as_ref().is_some_and(|team_run| {
+                opened
+                    .identities
+                    .iter()
+                    .any(|seat| seat.launch_id() == &team_run.launch_id)
+            })
+        });
+        let warning = if fill.live_prompt.is_some() {
+            format!(
+                "{id} was already running: started {} fresh and sent your brief to its live leader; stopping this id closes every seat",
+                fill.started_label
+            )
+        } else {
+            format!(
+                "{id} was already running: started {} fresh with your brief; stopping this id closes every seat",
+                fill.started_label
+            )
+        };
+        warnings.push(warning);
+        if own_peer_run {
+            report(TaskKind::Team, report_to, true, false)
+        } else {
+            "no report comes: this launch joined a team that was already running and keeps its own report; `join` on the id is the way to the answer"
+        }
+    } else {
+        report(TaskKind::Team, report_to, opened.peer.is_some(), false)
+    };
     Ok(Answer::data(&Start {
         warnings,
-        ..Start::running(
-            TaskKind::Team,
-            &team_id(team, &opened)?,
-            report(TaskKind::Team, report_to, opened.peer.is_some(), false),
-        )
+        ..Start::running(TaskKind::Team, &id, report_text)
     }))
 }
 

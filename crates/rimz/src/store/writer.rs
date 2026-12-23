@@ -151,7 +151,8 @@ pub const SWAP_BIND_WAIT: std::time::Duration = std::time::Duration::from_secs(3
 /// How long an unstood swap reservation counts as starting: the routine's
 /// longest wait (placement plus [`SWAP_BIND_WAIT`]) with margin. Past it the
 /// coordinator is gone, and the next swap fails the reservation.
-const SWAP_RESERVATION_OPEN: std::time::Duration = std::time::Duration::from_secs(120);
+const SWAP_RESERVATION_OPEN: std::time::Duration =
+    crate::agents::AgentState::LAUNCH_RESERVATION_OPEN;
 
 /// What [`Store::abort_agent_swap`] found under the workspace lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -740,7 +741,17 @@ impl Store {
         requests: &[AgentLaunchRequest],
         scope: AgentLaunchScope,
     ) -> Result<AgentLaunchBatch> {
-        self.reserve_agent_launch_batch(requests, scope)
+        self.reserve_agent_launch_batch(requests, scope, |_, _| Ok(()))
+    }
+
+    #[must_use = "durability barrier; check the result"]
+    pub(crate) fn begin_agent_launch_batch_checked(
+        &self,
+        requests: &[AgentLaunchRequest],
+        scope: AgentLaunchScope,
+        check: impl FnOnce(&[&AgentState], jiff::Timestamp) -> std::result::Result<(), String>,
+    ) -> Result<AgentLaunchBatch> {
+        self.reserve_agent_launch_batch(requests, scope, check)
     }
 
     /// Reserve a RimZ swap of `source`'s agent: one Starting launch event
@@ -872,9 +883,13 @@ impl Store {
         &self,
         requests: &[AgentLaunchRequest],
         scope: AgentLaunchScope,
+        check: impl FnOnce(&[&AgentState], jiff::Timestamp) -> std::result::Result<(), String>,
     ) -> Result<AgentLaunchBatch> {
         let batch = self.commit(|txn| {
             let (_cache, base_agents, _resume_outcomes) = snapshot::catch_up_rollup(txn.paths)?;
+            let launched_at = jiff::Timestamp::now();
+            let rows: Vec<&AgentState> = base_agents.iter().collect();
+            check(&rows, launched_at).map_err(StoreErr::AgentLaunchIdentity)?;
             let accounts = if requests
                 .iter()
                 .any(|request| request.login == LaunchLogin::RoomDefault)
@@ -889,7 +904,6 @@ impl Store {
                 crate::agents::RoomAccounts::default()
             };
             let identities = allocate_agent_launch_identities(requests, &base_agents, &accounts)?;
-            let launched_at = jiff::Timestamp::now();
             let events = identities
                 .iter()
                 .map(|identity| {

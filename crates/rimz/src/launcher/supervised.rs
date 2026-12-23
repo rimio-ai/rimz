@@ -438,6 +438,7 @@ pub(super) fn prepare(
             call: args.launch.call.as_ref(),
             leader_default_mode: Some(PermissionMode::Auto),
             disallow_team: true,
+            cohort_probe: None,
         };
         let origin = middleware::LaunchOriginContext::resolve(
             starter,
@@ -533,6 +534,7 @@ pub(super) fn prepare(
                         reason,
                         key,
                         traces,
+                        ..
                     } => {
                         return Ok(start_gate::AttemptStep::Hold {
                             reason,
@@ -1520,6 +1522,8 @@ pub(super) fn prepare(
             call: request.call.clone(),
             history,
             accepted_seat: Some(accepted_seat),
+            named_worktree_lane: false,
+            fill: None,
         })),
         leader_run: Some(leader),
     })))

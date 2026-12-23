@@ -18070,6 +18070,42 @@ fn live_team_readds_one_closed_seat_and_keeps_held_and_whole_team_running() {
         "re-adding a seat to a live team must keep its .rimz/team archive even at Done"
     );
 
+    let end_last_starting_launch = || {
+        let added = launch_events().pop().expect("starting launch to end");
+        let obs = AgentLifecycleObservation {
+            launch_id: Some(added.agent_id.clone()),
+            worktree_path: Some(worktree.display().to_string()),
+            ..AgentLifecycleObservation::new(Some(added.agent_id), LifecycleSignal::Ended)
+        };
+        env.store()
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                "claude",
+                "SessionEnd",
+                &obs,
+            ))
+            .unwrap();
+    };
+
+    let before_starting_refusal = launch_events().len();
+    let (starting_refused, _trace) = run_zellij(
+        &env.project_root,
+        "readd-starting-refused.log",
+        &[1, 3],
+        &["agents", "forge.coder", "-w", "topic", "too soon"],
+    );
+    assert_eq!(starting_refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&starting_refused.stderr).contains(
+            "forge#topic is still starting its coder seat; run the launch again in a moment"
+        ),
+        "stderr={}",
+        String::from_utf8_lossy(&starting_refused.stderr)
+    );
+    assert_eq!(launch_events().len(), before_starting_refusal);
+    end_last_starting_launch();
+
     // 2. Re-add closed coder with a prompt and --timeout (accepted on a fresh seat).
     let before = launch_events().len();
     let (out, trace) = run_zellij(
@@ -18110,6 +18146,7 @@ fn live_team_readds_one_closed_seat_and_keeps_held_and_whole_team_running() {
         "trace={trace}"
     );
     assert!(env.store().list_messages().unwrap().is_empty());
+    end_last_starting_launch();
 
     // 3. Bare role with `-w topic` from inside the team's lane re-adds the closed seat.
     let before = launch_events().len();
@@ -18134,6 +18171,7 @@ fn live_team_readds_one_closed_seat_and_keeps_held_and_whole_team_running() {
     assert_eq!(added.launch.team.as_deref(), Some("forge"));
     assert_eq!(added.launch.role.as_deref(), Some("coder"));
     assert_eq!(added.launch.lane.as_ref(), Some(&lane));
+    end_last_starting_launch();
 
     // 3b. A loop-driven CLI launch (`RIMZ_LOOP_FIRE` with no `RIMZ_AGENT_ID`) does not re-add an
     //     unheld role to a live team; it keeps the base missing-seat refusal.
@@ -18254,8 +18292,6 @@ fn live_team_readds_one_closed_seat_and_keeps_held_and_whole_team_running() {
     assert_eq!(messages.len(), 1, "messages={messages:?}");
     assert_eq!(messages[0].agent_id.as_str(), "coder-live");
 
-    // 5. Whole-team launches never re-add even when the leader is dead; an explicit `forge.lead`
-    //    re-add does start a fresh leader seat.
     append_member(
         "lead-sess",
         Some("lead-pet"),
@@ -18265,36 +18301,46 @@ fn live_team_readds_one_closed_seat_and_keeps_held_and_whole_team_running() {
         LifecycleSignal::Ended,
     );
     let before = launch_events().len();
-    let (whole_no_prompt, _trace) = run_zellij(
+    let (whole_fill, _trace) = run_zellij(
         &env.project_root,
-        "whole-no-prompt.log",
-        &[1, 5],
-        &["agents", "forge", "-w", "topic"],
-    );
-    let stderr = String::from_utf8_lossy(&whole_no_prompt.stderr);
-    assert!(whole_no_prompt.status.success(), "stderr={stderr}");
-    assert!(
-        stderr.contains("forge#topic is already running")
-            && !stderr.contains("starting a fresh one"),
-        "stderr={stderr}"
-    );
-    assert_eq!(launch_events().len(), before);
-
-    let (whole_prompt, _trace) = run_zellij(
-        &env.project_root,
-        "whole-prompt.log",
+        "whole-fill-prompt.log",
         &[1, 5],
         &["agents", "forge", "-w", "topic", "kick off"],
     );
-    assert_eq!(whole_prompt.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&whole_prompt.stderr);
-    assert_eq!(
-        stderr,
-        "error: forge#topic is already running, but its leader is not live; message a live \
-         member: rimz message '@live-coder#topic' 'kick off'\n"
+    let stderr = String::from_utf8_lossy(&whole_fill.stderr);
+    let stdout = String::from_utf8_lossy(&whole_fill.stdout);
+    assert!(
+        whole_fill.status.success(),
+        "stdout={stdout}\nstderr={stderr}"
     );
-    assert_eq!(launch_events().len(), before);
+    assert!(
+        stderr
+            .contains("forge#topic is already running without its lead seat; starting a fresh one"),
+        "stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("launched 1 of 2 forge seats in worktree #topic"),
+        "stdout={stdout}"
+    );
+    let launches = launch_events();
+    assert_eq!(launches.len(), before + 1, "launches={launches:?}");
+    let fresh_lead = launches.last().unwrap();
+    assert_eq!(fresh_lead.launch.role.as_deref(), Some("lead"));
+    assert_eq!(fresh_lead.launch.launch_ordinal, Some(0));
+    assert_eq!(fresh_lead.prompt.as_deref(), Some("kick off"));
+    assert_eq!(
+        env.store().list_messages().unwrap().len(),
+        1,
+        "fresh leader takes the prompt directly instead of messaging live coder"
+    );
+    assert_eq!(
+        std::fs::read_to_string(notes_dir.join("blackboard.md")).unwrap(),
+        "Stage: Done\n",
+        "whole-team fill keeps the existing board intact"
+    );
 
+    end_last_starting_launch();
+    let before = launch_events().len();
     let (readd_lead, _trace) = run_zellij(
         &env.project_root,
         "readd-lead.log",
@@ -18313,6 +18359,772 @@ fn live_team_readds_one_closed_seat_and_keeps_held_and_whole_team_running() {
     assert_eq!(
         launches.last().unwrap().launch.role.as_deref(),
         Some("lead")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn partly_live_team_fill_matrix_and_guardrails() {
+    use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope, EventKind};
+    use rimz::store::writer::{AgentLaunchName, AgentLaunchRequest, AgentLaunchScope, LaunchLogin};
+
+    let env = Env::new();
+    assert!(init_launch_repo(&env.project_root));
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n[commands]\nterm = 'sh'\n",
+    )
+    .unwrap();
+    let workspace = env.resolve_workspace(&env.project_root);
+    env.store().record_workspace(&workspace).unwrap();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude\nmodel: claude-opus-4-6\ntools: []",
+        "",
+    );
+    crate::common::write_definition(
+        &env,
+        "teams",
+        "forge",
+        "layout: coder/scout,reviewer\nleader: coder\nstages: [Build, Review]\nroles:\n  \
+         - {role: coder, profile: worker, owns: [Build]}\n  \
+         - {role: scout, profile: worker}\n  \
+         - {role: reviewer, profile: worker, owns: [Review]}",
+        "Complete the work.",
+    );
+    crate::common::write_definition(
+        &env,
+        "teams",
+        "peer",
+        "layout: coder/worker,worker\nleader: coder\nstages: [Build]\nroles:\n  \
+         - {role: coder, profile: worker, owns: [Build]}",
+        "Work together.",
+    );
+    crate::common::write_definition(
+        &env,
+        "teams",
+        "withcmd",
+        "layout: coder/scout,term\nleader: coder\nstages: [Build]\nroles:\n  \
+         - {role: coder, profile: worker, owns: [Build]}\n  \
+         - {role: scout, profile: worker}",
+        "Work together.",
+    );
+
+    let fake_tmux_dir = env.home_root.join("fake-tmux");
+    std::fs::create_dir_all(&fake_tmux_dir).unwrap();
+    let fake_tmux = fake_tmux_dir.join("tmux");
+    std::fs::write(
+        &fake_tmux,
+        r##"#!/bin/sh
+while [ "$1" = -S ] || [ "$1" = -L ] || [ "$1" = -u ]; do
+  if [ "$1" = -u ]; then shift; else shift 2; fi
+done
+printf '%s\n' "$*" >> "$RIMZ_TEST_TMUX_LOG"
+target=
+prev=
+for arg; do
+  if [ "$prev" = "-t" ]; then target=$arg; fi
+  prev=$arg
+done
+case "$1" in
+  -V) printf 'tmux 3.5\n'; exit 0 ;;
+  has-session) exit 0 ;;
+  list-sessions) printf '%s\n' "$RIMZ_TEST_TMUX_SESSION"; exit 0 ;;
+  list-panes)
+    case "$*" in
+      *"#{s/,/_/g:session_name}"*)
+        printf '%s\n' "$RIMZ_TEST_TMUX_PANES"
+        ;;
+      *"#{pane_id}"*)
+        printf '%s\n' "$RIMZ_TEST_TMUX_PANES" | awk -F, 'NF>=3 {print $3}'
+        ;;
+      *)
+        printf '%s\n' "$RIMZ_TEST_TMUX_PANES"
+        ;;
+    esac
+    exit 0
+    ;;
+  display-message)
+    win=$(printf '%s\n' "$RIMZ_TEST_TMUX_PANES" | awk -F, -v p="$target" '$3 == p {print $2; exit}')
+    [ -z "$win" ] && win="@1"
+    case "$*" in
+      *"#{session_name} #{window_id}"*) printf '%s %s\n' "$RIMZ_TEST_TMUX_SESSION" "$win" ;;
+      *"#{pane_height} #{pane_width}"*) printf '40 160\n' ;;
+      *"#{window_width}|#{status}"*) printf '160|on\n' ;;
+      *"#{pane_id}|"*) printf '%s|\n' "$target" ;;
+      *"#{window_id}"*) printf '%s\n' "$win" ;;
+      *) printf '160\n' ;;
+    esac
+    exit 0
+    ;;
+  new-window)
+    if [ -n "$RIMZ_TEST_TMUX_FAIL_NEW_WINDOW" ]; then
+      echo "fake tmux new-window failure" >&2
+      exit 1
+    fi
+    printf '@20 %%20\n'
+    exit 0
+    ;;
+  split-window) printf '%%21\n'; exit 0 ;;
+  *) exit 0 ;;
+esac
+"##,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let claude_shim = crate::common::write_env_dump_shim(&env, "claude");
+    let tmux_path = format!(
+        "{}:{}:{}",
+        fake_tmux_dir.display(),
+        claude_shim.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let make_wt = |name: &str| {
+        env.rimz()
+            .args(["worktree", "new", name])
+            .assert()
+            .success();
+        let wt =
+            rimz::worktree::worktree_path(&env.project_root, &Default::default(), name).unwrap();
+        let wt = canonical(&wt);
+        crate::common::trust_claude_project(&env, &wt);
+        wt
+    };
+
+    let seed_live = |wt: &std::path::Path,
+                     team: &str,
+                     id: &str,
+                     name: &str,
+                     role: Option<&str>,
+                     ordinal: u32,
+                     pane: &str| {
+        let lane = rimz::worktree::own_lane(&env.project_root, wt);
+        let obs = AgentLifecycleObservation {
+            agent_name: Some(name.to_owned()),
+            pane_id: Some(rimz::ids::PaneId::parse(pane).unwrap()),
+            runtime_owner: Some(rimz::pane::RuntimeOwner::new(
+                rimz::pane::RuntimeOwnerKind::Agent,
+                id,
+                env.agent_owner_pid(),
+                None,
+            )),
+            worktree_path: Some(wt.display().to_string()),
+            launch: LaunchParams {
+                lane: Some(lane),
+                team: Some(team.to_owned()),
+                role: role.map(str::to_owned),
+                profile: Some("worker".to_owned()),
+                model: Some("claude-opus-4-6".to_owned()),
+                launch_ordinal: Some(ordinal),
+                ..Default::default()
+            },
+            ..AgentLifecycleObservation::new(Some(id.into()), LifecycleSignal::Registered)
+        };
+        env.store()
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                "claude",
+                "SessionStart",
+                &obs,
+            ))
+            .unwrap();
+    };
+
+    let launch_events = || -> Vec<AgentLaunchPayload> {
+        env.store()
+            .read_events()
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match event.kind() {
+                EventKind::AgentLaunch(payload) if payload.state == AgentLaunchState::Starting => {
+                    Some(payload.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    let run_tmux = |log_name: &str,
+                    panes_lines: &str,
+                    fail_new_window: bool,
+                    extra_env: &[(&str, &str)],
+                    args: &[&str]| {
+        let log = env.home_root.join(log_name);
+        let _ = std::fs::remove_file(&log);
+        let mut cmd = env.rimz();
+        cmd.current_dir(&env.project_root)
+            .args(["--mux", "tmux"])
+            .args(args)
+            .env("PATH", &tmux_path)
+            .env("TMUX", "/tmp/fake-tmux,1,0")
+            .env("TMUX_PANE", "%1")
+            .env("RIMZ_TEST_TMUX_LOG", &log)
+            .env("RIMZ_TEST_TMUX_SESSION", &workspace.session_name)
+            .env("RIMZ_TEST_TMUX_PANES", panes_lines);
+        if fail_new_window {
+            cmd.env("RIMZ_TEST_TMUX_FAIL_NEW_WINDOW", "1");
+        }
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        let out = cmd.bounded_output().unwrap();
+        let trace = std::fs::read_to_string(&log).unwrap_or_default();
+        (out, trace)
+    };
+
+    let wt_one = make_wt("one-miss");
+    let forge_team: rimz::config::Team = toml::from_str(concat!(
+        "stages = ['Build', 'Review']\nleader = 'coder'\n",
+        "[[roles]]\nrole = 'coder'\nprofile = 'worker'\nowns = ['Build']\n",
+        "[[roles]]\nrole = 'scout'\nprofile = 'worker'\n",
+        "[[roles]]\nrole = 'reviewer'\nprofile = 'worker'\nowns = ['Review']",
+    ))
+    .unwrap();
+    let notes_one = rimz::harness::team_notes::register(
+        &env.store(),
+        &wt_one,
+        "forge",
+        &forge_team,
+        rimz::harness::team_notes::Launch::Fresh,
+    )
+    .unwrap()
+    .unwrap();
+    std::fs::write(notes_one.join("blackboard.md"), "Stage: Done\n").unwrap();
+    seed_live(
+        &wt_one,
+        "forge",
+        "coder-1",
+        "otter",
+        Some("coder"),
+        0,
+        "tmux:%3",
+    );
+    seed_live(
+        &wt_one,
+        "forge",
+        "scout-1",
+        "lynx",
+        Some("scout"),
+        1,
+        "tmux:%4",
+    );
+
+    let pane_line = |window: &str, pane: &str, cmd: &str, cwd: &std::path::Path| {
+        format!(
+            "{},{window},{pane},{cmd},{},,main,{cmd},0,,1,,,0",
+            workspace.session_name,
+            cwd.display()
+        )
+    };
+    let panes_one = [
+        pane_line("@0", "%1", "sh", &env.project_root),
+        pane_line("@1", "%3", "claude", &wt_one),
+        pane_line("@1", "%4", "claude", &wt_one),
+    ]
+    .join("\n");
+
+    let (refused_new_pane, _) = run_tmux(
+        "refuse-new-pane.log",
+        &panes_one,
+        false,
+        &[],
+        &["agents", "forge", "-w", "one-miss", "--new-pane"],
+    );
+    assert_eq!(refused_new_pane.status.code(), Some(1));
+
+    let (refused_timeout, _) = run_tmux(
+        "refuse-timeout.log",
+        &panes_one,
+        false,
+        &[],
+        &[
+            "teams",
+            "launch",
+            "forge",
+            "-w",
+            "one-miss",
+            "--timeout",
+            "1h",
+        ],
+    );
+    assert_eq!(refused_timeout.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&refused_timeout.stderr).contains(
+            "forge#one-miss is already running; a launch that joins a live team cannot carry a \
+             stay, schema, or timeout"
+        ),
+        "stderr={}",
+        String::from_utf8_lossy(&refused_timeout.stderr)
+    );
+
+    let (resume_err, _) = run_tmux(
+        "resume-hint.log",
+        &panes_one,
+        false,
+        &[],
+        &["teams", "resume", "forge#one-miss"],
+    );
+    assert_eq!(resume_err.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&resume_err.stderr).contains(
+            "or start the missing seats fresh with `rimz teams launch forge -w one-miss`"
+        ),
+        "stderr={}",
+        String::from_utf8_lossy(&resume_err.stderr)
+    );
+
+    let (fail_tab, _) = run_tmux(
+        "fail-tab.log",
+        &panes_one,
+        true,
+        &[],
+        &["teams", "launch", "forge", "-w", "one-miss", "ship it"],
+    );
+    assert_eq!(fail_tab.status.code(), Some(1));
+    let fail_stderr = String::from_utf8_lossy(&fail_tab.stderr);
+    assert!(
+        fail_stderr.contains("forge#one-miss keeps its live seats; no prompt was sent"),
+        "stderr={fail_stderr}"
+    );
+    assert!(env.store().list_messages().unwrap().is_empty());
+
+    let (fill_one, trace_one) = run_tmux(
+        "fill-one.log",
+        &panes_one,
+        false,
+        &[],
+        &["teams", "launch", "forge", "-w", "one-miss"],
+    );
+    let stdout_one = String::from_utf8_lossy(&fill_one.stdout);
+    let stderr_one = String::from_utf8_lossy(&fill_one.stderr);
+    assert!(
+        fill_one.status.success(),
+        "stdout={stdout_one}\nstderr={stderr_one}"
+    );
+    assert!(
+        stderr_one.contains(
+            "forge#one-miss is already running without its reviewer seat; starting a fresh one"
+        ),
+        "stderr={stderr_one}"
+    );
+    assert!(
+        stdout_one.contains("launched 1 of 3 forge seats in worktree #one-miss"),
+        "stdout={stdout_one}"
+    );
+    assert!(
+        stdout_one.contains("<- leader, already live"),
+        "stdout={stdout_one}"
+    );
+    assert!(stdout_one.contains("already live"), "stdout={stdout_one}");
+    assert!(
+        trace_one.contains("new-window") && trace_one.contains("-a") && trace_one.contains("-t @1"),
+        "expected new tab anchored after live leader window @1, trace:\n{trace_one}"
+    );
+    assert!(
+        trace_one.contains("select-window -t @20") || trace_one.contains("select-pane -t %20"),
+        "no-prompt live-leader fill should focus the new tab:\n{trace_one}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(notes_one.join("blackboard.md")).unwrap(),
+        "Stage: Done\n"
+    );
+    let history_json = std::fs::read_to_string(rimz::disk::paths::team_launch_history_path_under(
+        &env.rimz_home(),
+    ))
+    .unwrap_or_default();
+    assert!(
+        history_json.contains("\"forge\""),
+        "fill must record launch history: {history_json}"
+    );
+
+    let wt_two = make_wt("two-miss");
+    seed_live(
+        &wt_two,
+        "forge",
+        "coder-2",
+        "otter-two",
+        Some("coder"),
+        0,
+        "tmux:%6",
+    );
+    let turn_obs = AgentLifecycleObservation {
+        pane_id: Some(rimz::ids::PaneId::parse("tmux:%6").unwrap()),
+        worktree_path: Some(wt_two.display().to_string()),
+        ..AgentLifecycleObservation::new(
+            Some("coder-2".into()),
+            LifecycleSignal::TurnStarted { turn_id: None },
+        )
+    };
+    env.store()
+        .append_event(&EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "claude",
+            "UserPromptSubmit",
+            &turn_obs,
+        ))
+        .unwrap();
+    let panes_two = [
+        pane_line("@0", "%1", "sh", &env.project_root),
+        pane_line("@2", "%6", "claude", &wt_two),
+    ]
+    .join("\n");
+    let before_two = launch_events().len();
+    let (fill_two, trace_two) = run_tmux(
+        "fill-two.log",
+        &panes_two,
+        false,
+        &[],
+        &["teams", "forge#two-miss", "Fix the footer"],
+    );
+    let stdout_two = String::from_utf8_lossy(&fill_two.stdout);
+    let stderr_two = String::from_utf8_lossy(&fill_two.stderr);
+    assert!(
+        fill_two.status.success(),
+        "stdout={stdout_two}\nstderr={stderr_two}"
+    );
+    assert!(
+        stderr_two.contains("forge#two-miss is already running without its scout and reviewer seats; starting fresh ones"),
+        "stderr={stderr_two}"
+    );
+    assert!(
+        stdout_two.contains("launched 2 of 3 forge seats in worktree #two-miss"),
+        "stdout={stdout_two}"
+    );
+    assert!(
+        stdout_two.contains("prompt    → @coder") && stdout_two.contains("\"Fix the footer\""),
+        "stdout={stdout_two}"
+    );
+    assert!(
+        stdout_two.contains("<- leader, already live"),
+        "stdout={stdout_two}"
+    );
+    let roster_pos = stdout_two.find("@reviewer").expect("reviewer in roster");
+    let dispatch_pos = stdout_two
+        .find("for @coder#two-miss")
+        .or_else(|| stdout_two.find("to @coder#two-miss"))
+        .expect("dispatch line after roster");
+    assert!(
+        dispatch_pos > roster_pos,
+        "dispatch must follow roster:\n{stdout_two}"
+    );
+    let added_two = &launch_events()[before_two..];
+    assert_eq!(added_two.len(), 2);
+    assert!(added_two.iter().all(|p| p.prompt.is_none()));
+    assert_eq!(
+        added_two
+            .iter()
+            .map(|p| (p.launch.role.as_deref(), p.launch.launch_ordinal))
+            .collect::<Vec<_>>(),
+        vec![(Some("scout"), Some(1)), (Some("reviewer"), Some(2))]
+    );
+    assert!(
+        trace_two.contains("new-window -d")
+            && !trace_two.contains("select-pane -t %20")
+            && trace_two.contains("select-pane -t %6"),
+        "live leader + prompt must open tab unfocused then focus live leader:\n{trace_two}"
+    );
+
+    let wt_bg = make_wt("bg-fill");
+    seed_live(
+        &wt_bg,
+        "forge",
+        "coder-bg",
+        "otter-bg",
+        Some("coder"),
+        0,
+        "tmux:%7",
+    );
+    env.store()
+        .append_event(&EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "claude",
+            "UserPromptSubmit",
+            &AgentLifecycleObservation {
+                pane_id: Some(rimz::ids::PaneId::parse("tmux:%7").unwrap()),
+                worktree_path: Some(wt_bg.display().to_string()),
+                ..AgentLifecycleObservation::new(
+                    Some("coder-bg".into()),
+                    LifecycleSignal::TurnStarted { turn_id: None },
+                )
+            },
+        ))
+        .unwrap();
+    let panes_bg = [
+        pane_line("@0", "%1", "sh", &env.project_root),
+        pane_line("@3", "%7", "claude", &wt_bg),
+    ]
+    .join("\n");
+    let (fill_bg, trace_bg) = run_tmux(
+        "fill-bg.log",
+        &panes_bg,
+        false,
+        &[],
+        &[
+            "teams",
+            "launch",
+            "forge",
+            "-w",
+            "bg-fill",
+            "--bg",
+            "bg prompt",
+        ],
+    );
+    assert!(
+        fill_bg.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&fill_bg.stderr)
+    );
+    assert!(
+        trace_bg.contains("new-window -d")
+            && !trace_bg.contains("select-pane -t %7")
+            && !trace_bg.contains("select-pane -t %20"),
+        "--bg must never move focus:\n{trace_bg}"
+    );
+
+    let wt_fire = make_wt("fire-lane");
+    seed_live(
+        &wt_fire,
+        "forge",
+        "coder-fire",
+        "otter-fire",
+        Some("coder"),
+        0,
+        "tmux:%8",
+    );
+    env.store()
+        .append_event(&EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "claude",
+            "UserPromptSubmit",
+            &AgentLifecycleObservation {
+                pane_id: Some(rimz::ids::PaneId::parse("tmux:%8").unwrap()),
+                worktree_path: Some(wt_fire.display().to_string()),
+                ..AgentLifecycleObservation::new(
+                    Some("coder-fire".into()),
+                    LifecycleSignal::TurnStarted { turn_id: None },
+                )
+            },
+        ))
+        .unwrap();
+    let panes_fire = [
+        pane_line("@0", "%1", "sh", &env.project_root),
+        pane_line("@4", "%8", "claude", &wt_fire),
+    ]
+    .join("\n");
+    let before_fire = launch_events().len();
+    let fire_id = rimz::ids::FireId::new(&rimz::ids::TaskId::new()).to_string();
+    let (fire_out, _) = run_tmux(
+        "fire-fill.log",
+        &panes_fire,
+        false,
+        &[("RIMZ_LOOP_TASK", "nightly"), ("RIMZ_LOOP_FIRE", &fire_id)],
+        &[
+            "teams",
+            "launch",
+            "forge",
+            "-w",
+            "fire-lane",
+            "nightly check",
+        ],
+    );
+    assert!(
+        fire_out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&fire_out.stderr)
+    );
+    assert_eq!(
+        launch_events().len(),
+        before_fire,
+        "loop fire on partly live lane must open no seats"
+    );
+
+    let wt_start = make_wt("starting-lane");
+    let start_lane = rimz::worktree::own_lane(&env.project_root, &wt_start);
+    let mut start_req = AgentLaunchRequest {
+        login: LaunchLogin::RoomDefault,
+        kind: rimz::ids::AgentKind::new_unchecked("claude"),
+        agent_id: rimz::ids::AgentSessionId::from("launch_starting_coder"),
+        name: AgentLaunchName::Explicit("starting-otter".into()),
+        launch: LaunchParams {
+            lane: Some(start_lane),
+            team: Some("forge".into()),
+            role: Some("coder".into()),
+            launch_ordinal: Some(0),
+            ..Default::default()
+        },
+        run_id: None,
+        prompt: None,
+    };
+    start_req.launch.checkout = Some(wt_start.display().to_string());
+    let _ = env
+        .store()
+        .begin_agent_launch_batch(
+            &[start_req],
+            AgentLaunchScope {
+                session_name: workspace.session_name.clone(),
+                cwd: wt_start.clone(),
+                branch: Some("starting-lane".into()),
+                description: None,
+            },
+        )
+        .unwrap();
+    let before_start = launch_events().len();
+    let (start_whole, _) = run_tmux(
+        "starting-whole.log",
+        &panes_one,
+        false,
+        &[],
+        &["teams", "launch", "forge", "-w", "starting-lane", "hi"],
+    );
+    assert_eq!(start_whole.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&start_whole.stderr).contains(
+            "forge#starting-lane is still starting its coder seat; run the launch again in a moment"
+        ),
+        "stderr={}",
+        String::from_utf8_lossy(&start_whole.stderr)
+    );
+    let (start_one_role, _) = run_tmux(
+        "starting-role.log",
+        &panes_one,
+        false,
+        &[],
+        &["agents", "forge.coder", "-w", "starting-lane", "hi"],
+    );
+    assert_eq!(start_one_role.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&start_one_role.stderr).contains(
+            "forge#starting-lane is still starting its coder seat; run the launch again in a moment"
+        ),
+        "stderr={}",
+        String::from_utf8_lossy(&start_one_role.stderr)
+    );
+    assert_eq!(launch_events().len(), before_start);
+
+    let wt_roleless = make_wt("roleless-lane");
+    seed_live(
+        &wt_roleless,
+        "peer",
+        "peer-0",
+        "p0",
+        Some("coder"),
+        0,
+        "tmux:%9",
+    );
+    let panes_rl = [
+        pane_line("@0", "%1", "sh", &env.project_root),
+        pane_line("@5", "%9", "claude", &wt_roleless),
+    ]
+    .join("\n");
+    let before_rl = launch_events().len();
+    let (rl_one, _) = run_tmux(
+        "roleless-1.log",
+        &panes_rl,
+        false,
+        &[],
+        &["teams", "launch", "peer", "-w", "roleless-lane"],
+    );
+    let rl_stderr = String::from_utf8_lossy(&rl_one.stderr);
+    assert!(rl_one.status.success(), "stderr={rl_stderr}");
+    assert!(
+        rl_stderr.contains(
+            "peer#roleless-lane is already running without 2 of its 3 seats; starting fresh ones"
+        ),
+        "stderr={rl_stderr}"
+    );
+    let added_rl = &launch_events()[before_rl..];
+    assert_eq!(
+        added_rl
+            .iter()
+            .map(|p| p.launch.launch_ordinal)
+            .collect::<Vec<_>>(),
+        vec![Some(1), Some(2)]
+    );
+    seed_live(&wt_roleless, "peer", "peer-2", "p2", None, 2, "tmux:%10");
+    let end_ord1 = AgentLifecycleObservation {
+        launch_id: Some(added_rl[0].agent_id.clone()),
+        worktree_path: Some(wt_roleless.display().to_string()),
+        ..AgentLifecycleObservation::new(Some(added_rl[0].agent_id.clone()), LifecycleSignal::Ended)
+    };
+    env.store()
+        .append_event(&EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "claude",
+            "SessionEnd",
+            &end_ord1,
+        ))
+        .unwrap();
+    let panes_rl2 = [
+        pane_line("@0", "%1", "sh", &env.project_root),
+        pane_line("@5", "%9", "claude", &wt_roleless),
+        pane_line("@5", "%10", "claude", &wt_roleless),
+    ]
+    .join("\n");
+    let before_rl2 = launch_events().len();
+    let (rl_two, _) = run_tmux(
+        "roleless-2.log",
+        &panes_rl2,
+        false,
+        &[],
+        &["teams", "launch", "peer", "-w", "roleless-lane"],
+    );
+    assert!(
+        rl_two.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&rl_two.stderr)
+    );
+    let added_rl2 = &launch_events()[before_rl2..];
+    assert_eq!(added_rl2.len(), 1);
+    assert_eq!(
+        added_rl2[0].launch.launch_ordinal,
+        Some(1),
+        "second fill on roleless team must recover missing ordinal 1"
+    );
+
+    let wt_cmd = make_wt("cmd-lane");
+    seed_live(
+        &wt_cmd,
+        "withcmd",
+        "wc-coder",
+        "wc0",
+        Some("coder"),
+        0,
+        "tmux:%11",
+    );
+    let panes_cmd = [
+        pane_line("@0", "%1", "sh", &env.project_root),
+        pane_line("@6", "%11", "claude", &wt_cmd),
+    ]
+    .join("\n");
+    let (cmd_fill, trace_cmd) = run_tmux(
+        "cmd-fill.log",
+        &panes_cmd,
+        false,
+        &[],
+        &["teams", "launch", "withcmd", "-w", "cmd-lane"],
+    );
+    assert!(
+        cmd_fill.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&cmd_fill.stderr)
+    );
+    assert!(
+        !trace_cmd.contains("split-window"),
+        "command cell must not be opened on fill (only 1 missing agent cell -> no split):\n{trace_cmd}"
     );
 }
 
@@ -18529,6 +19341,7 @@ exit 0"#,
             &lead_ended,
         ))
         .unwrap();
+    crate::common::fail_starting_launches(&env.store());
     std::fs::write(worktree.join("wip.txt"), "dirty work in closed tree\n").unwrap();
     let closed_relaunch = env
         .rimz()
