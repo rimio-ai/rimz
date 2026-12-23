@@ -10019,6 +10019,9 @@ impl PaletteState {
                         active.text.pop();
                         active.selected = None;
                         active.scroll = 0;
+                        if active.text.is_empty() {
+                            self.open_field(active_kind);
+                        }
                     }
                     self.preview_trigger = PreviewTrigger::PickerHighlight;
                     self.clear_transient_notice(true);
@@ -10030,6 +10033,7 @@ impl PaletteState {
                     active.text.clear();
                     active.selected = None;
                     active.scroll = 0;
+                    self.open_field(active_kind);
                 }
                 self.preview_trigger = PreviewTrigger::PickerHighlight;
                 self.clear_transient_notice(true);
@@ -11423,6 +11427,16 @@ impl PaletteState {
         }
     }
 
+    fn restore_erased_command_picker(&mut self) {
+        let checked_id = self.checked_command_picker_id();
+        if let Some(field) = self.command_field.as_mut()
+            && field.text.is_empty()
+        {
+            field.selected = checked_id;
+            field.touched = false;
+        }
+    }
+
     fn open_command_field_from_list(&mut self, forward: bool, now: Option<Instant>) {
         let entries = self.entries();
         let Some(entry) = entries.get(self.selected) else {
@@ -11786,6 +11800,7 @@ impl PaletteState {
                         field.selected = None;
                         field.scroll = 0;
                     }
+                    self.restore_erased_command_picker();
                     self.clear_transient_notice(false);
                 }
                 KeyOutcome::Continue
@@ -11796,6 +11811,7 @@ impl PaletteState {
                     field.selected = None;
                     field.scroll = 0;
                 }
+                self.restore_erased_command_picker();
                 self.clear_transient_notice(false);
                 KeyOutcome::Continue
             }
