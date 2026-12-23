@@ -43,7 +43,7 @@
 //! Best-effort, never correctness: every failure maps to an omitted field or a
 //! `None` record — it never fails a hook or a turn.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -372,33 +372,24 @@ impl CodexAppServer<Transport> {
     }
 }
 
-impl CodexAppServer<WsTransport> {
-    /// Connect to the **per-user daemon specifically** and handshake — the only
-    /// app-server whose `thread/loaded/list` is authoritative for daemon-mode
-    /// sessions. No broker, and deliberately no cold-spawn fallback: a fresh
-    /// `app-server` holds no threads, so reporting its empty loaded set would mass-
-    /// reap every daemon-mode session. `None` when no daemon control socket exists
-    /// or it does not speak the current WebSocket control protocol — the liveness
-    /// caller reads that as "unknown, keep all", never as "zero loaded". Used
-    /// by the sidebar cache refresher's TTL-gated ghost reap.
-    pub(crate) fn connect_daemon(login_env: &BTreeMap<String, String>) -> Option<Self> {
-        Self::connect_daemon_at(
-            &daemon_socket(login_env)?,
-            loaded_threads_timeout(login_env),
-        )
-    }
+pub(super) fn loaded_daemon_threads(
+    login_env: &BTreeMap<String, String>,
+) -> Option<BTreeSet<String>> {
+    loaded_daemon_threads_at(
+        &daemon_socket(login_env)?,
+        loaded_threads_timeout(login_env),
+    )
+    .map(|ids| ids.into_iter().collect())
+}
 
-    /// [`Self::connect_daemon`] on one named control socket, for the
-    /// account-link gate, which asks the socket under the account home.
-    fn connect_daemon_at(socket: &Path, timeout: Duration) -> Option<Self> {
-        if !socket.exists() {
-            return None;
-        }
-        let transport = WsTransport::connect(socket, timeout).ok()?;
-        let mut client = Self::new(transport);
-        client.handshake().ok()?;
-        Some(client)
+fn loaded_daemon_threads_at(socket: &Path, timeout: Duration) -> Option<Vec<String>> {
+    if !socket.exists() {
+        return None;
     }
+    let transport = WsTransport::connect(socket, timeout).ok()?;
+    let mut client = CodexAppServer::new(transport);
+    client.handshake().ok()?;
+    client.loaded_threads().ok()
 }
 
 /// The attempts [`CodexAppServer::observe_login`] tries, in preference order, after
@@ -700,7 +691,7 @@ impl<T: JsonRpcTransport> CodexAppServer<T> {
     /// daemon pid lives. A response with any unreadable entry or malformed cursor
     /// is an error, not an empty or partial set, so a wire-shape drift degrades to
     /// keep-all rather than mass-reap. Assumes [`Self::handshake`] already ran.
-    pub(crate) fn loaded_threads(&mut self) -> Result<Vec<String>, AppServerErr> {
+    fn loaded_threads(&mut self) -> Result<Vec<String>, AppServerErr> {
         let mut loaded = Vec::new();
         let mut cursor = None;
         for _ in 0..LOADED_THREADS_MAX_PAGES {
