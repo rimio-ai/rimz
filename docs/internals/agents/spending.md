@@ -337,7 +337,7 @@ Format 1 permits effort compaction after eight days, effort and quota expiry aft
 
 At each publishing walk, migration copies retained, nonempty legacy role and effort segments from this home's `cache/providers/` whole, then removes the originals and syncs their directory. Each copy is published durably without replacing an existing target as `<stem>.<tag>.jsonl`, where the tag is the first eight bytes of SHA-256 over the canonical RimZ home path, a zero byte, and the original bytes, encoded as 16 lowercase hex characters. An existing copy only needs its unchanged legacy original removed, so retrying the same bytes does not duplicate effort. Changed legacy bytes get their own copy on the next walk. If a crash falls between publishing the copy and removing the legacy file, and an older build appends to that file before the retry, the grown copy gets a new tag and its already copied effort counts twice. Role records are unaffected because the earliest `at` wins. Expired or empty legacy files are removed without copying. Empty legacy directories are removed too. There is no legacy read fallback. A pre-upgrade writer in the same home can lose an append made between copying and removal.
 
-Readers recognize bare segment stems and stems with one valid migration tag. Unknown filenames are ignored and never removed. Decoded segments are memoized by file stamp. Deleted, expired, and different-root segments leave the memo.
+Readers recognize bare segment stems and stems with one valid migration tag. Unknown filenames are ignored and never removed. Decoded segments are memoized by file stamp in a bounded parse cache; because readers list the directory first, deleted, expired, and different-root segments are never returned.
 
 ### Closed-day spend lines
 
@@ -394,7 +394,7 @@ On the first observation in a new year, the writer carries the previous year's w
 
 ### Reading and placement
 
-Readers fold every file of the previous and current UTC years, and the record with the earliest `at` wins for each provider and native session, independently of filename order. A stat-keyed parse memo retains only those files.
+Readers fold every file of the previous and current UTC years, and the record with the earliest `at` wins for each provider and native session, independently of filename order. A bounded stat-keyed parse memo caches decoded segments.
 
 A profile string alone does not identify a team. A team seat records profile `<team>.<role>`, and a standalone profile may itself contain a dot. `crates/rimz/src/agents/spending/session_roles.rs::SessionRole::placement` serves both the spend join and the effort fold, stripping any internal leading `~` repository marker through `crates/rimz/src/config/agents.rs::public_profile_name` (while preserving `<workflow>~<name>` workflow-embedded keys) and placing a row by the first case that matches:
 
@@ -466,7 +466,7 @@ The spending walker, the checkpoint publisher, and the empty-fleet publisher sha
 - An indexed session with no spend gets a role entry only when it has a retained effort record inside the windows (`crates/rimz/src/agents/spending/session_effort.rs::fold`). Provenance alone creates none.
 - A `from_agent` record adds `from_teammates` to the receiver. When the sender resolved and is indexed, it also adds `to_teammates` to the sender, whatever the receiver's provenance.
 
-Windows use the spend fold's local-midnight starts and 7, 30, and 364-local-day membership, with no headline window. Active credit lands at the release timestamp, even across midnight, and messages at their transcript timestamp. Each retained daily segment has a process-wide stat-keyed parse memo. An unchanged segment reuses its parsed records, and a deleted, expired, or different-root segment leaves the memo.
+Windows use the spend fold's local-midnight starts and 7, 30, and 364-local-day membership, with no headline window. Active credit lands at the release timestamp, even across midnight, and messages at their transcript timestamp. Each retained daily segment uses a process-wide bounded stat-keyed parse memo. An unchanged segment reuses its parsed records, and deleted, expired, or different-root segments are never returned because loads list the directory first.
 
 Only an elected spending publisher holding the shared maintenance lock under a compatible format mark maintains the ledger, never the hook. A segment whose entire UTC day is older than `RAW_RETAIN_SECS` (8 days) is durably replaced in place with `totals` records grouped by provider, native session, and the UTC day of each event's `at`. Each tagged copy compacts under its own name, never into a sibling segment. Sender-side message credit is materialized into the sender's totals. The latest event timestamp in each group becomes its `at`, which preserves window totals to UTC-day granularity. The seven-local-day window keeps raw timestamps, because its segments are not compacted. Compacted segments are left untouched. A segment whose entire UTC day is older than 366 days is deleted with a directory sync. A maintenance error warns and does not block spend publication.
 

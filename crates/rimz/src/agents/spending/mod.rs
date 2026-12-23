@@ -9,6 +9,7 @@ mod publish;
 pub mod quota;
 mod rebuild;
 mod refresh;
+mod segments;
 pub mod service;
 pub mod session_effort;
 pub mod session_roles;

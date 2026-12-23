@@ -1,25 +1,22 @@
 //! Durable, account-shared active-time releases and conversation counts.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::Path;
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
-use crate::disk::atomic::{self, AtomicErr};
-use crate::disk::parse_cache::{ParseCache, StampedPath};
+use crate::disk::atomic::AtomicErr;
 use crate::disk::paths::{RuntimePaths, SpendingHistoryPaths};
 use crate::ids::{AgentKind, AgentSessionId};
 
-use super::{EffortWindow, RoleTallies, aggregate, session_roles};
+use super::{EffortWindow, RoleTallies, aggregate, segments, session_roles};
 
 pub(super) const RETAIN_SECS: u64 = 366 * 86_400;
 
-// Only existing daily segments from one root within the 366-day retention window survive a load.
-static SEGMENTS: Mutex<BTreeMap<PathBuf, ParseCache<Vec<SessionEffortRecord>>>> =
-    Mutex::new(BTreeMap::new());
+static SEGMENTS: segments::SegmentMemo<SessionEffortRecord> = segments::SegmentMemo::new();
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionEffortRecord {
@@ -112,88 +109,24 @@ pub fn record(paths: &RuntimePaths, record: &SessionEffortRecord) -> Result<(), 
 /// Decode intact records, ignoring unknown fields and malformed lines.
 /// Missing or unreadable segments contribute no records.
 pub fn read_segment(path: &Path) -> Vec<SessionEffortRecord> {
-    try_read_segment(path).unwrap_or_default()
-}
-
-fn try_read_segment(path: &Path) -> std::io::Result<Vec<SessionEffortRecord>> {
-    let bytes = std::fs::read(path)?;
-    Ok(bytes
-        .split(|byte| *byte == b'\n')
-        .filter_map(|line| serde_json::from_slice(line).ok())
-        .collect())
+    std::fs::read(path)
+        .map(|bytes| segments::decode(&bytes))
+        .unwrap_or_default()
 }
 
 pub(super) fn load(
     paths: &SpendingHistoryPaths,
     now_secs: u64,
 ) -> Vec<Arc<Vec<SessionEffortRecord>>> {
-    segments(paths, now_secs)
+    let Some(cutoff) = super::closed_days::utc_day(now_secs.saturating_sub(RETAIN_SECS)) else {
+        return Vec::new();
+    };
+    segments::daily(&paths.effort_dir(), now_secs)
         .unwrap_or_default()
         .into_iter()
-        .filter(|(_, end)| *end > now_secs.saturating_sub(RETAIN_SECS))
-        .map(|(path, _)| read_memo(&path))
+        .filter(|(_, date)| *date >= cutoff)
+        .map(|(path, _)| SEGMENTS.read(&path))
         .collect()
-}
-
-fn segments(
-    paths: &SpendingHistoryPaths,
-    now_secs: u64,
-) -> Result<BTreeMap<PathBuf, u64>, AtomicErr> {
-    let mut segments = BTreeMap::new();
-    let Some(now) = i64::try_from(now_secs)
-        .ok()
-        .and_then(|second| Timestamp::from_second(second).ok())
-    else {
-        return Ok(segments);
-    };
-    let today = now.to_zoned_datetime(TimeZone::UTC).date();
-    for path in super::history::segments(&paths.effort_dir())? {
-        let Some(date) = super::history::segment_date(&path) else {
-            continue;
-        };
-        if date > today {
-            continue;
-        }
-        let Ok(start) = date.at(0, 0, 0, 0).to_zoned_datetime(TimeZone::UTC) else {
-            continue;
-        };
-        let Ok(end) = u64::try_from(start.timestamp().as_second() + 86_400) else {
-            continue;
-        };
-        segments.insert(path, end);
-    }
-    SEGMENTS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .retain(|path, _| {
-            segments
-                .get(path)
-                .is_some_and(|end| *end > now_secs.saturating_sub(RETAIN_SECS))
-        });
-    Ok(segments)
-}
-
-fn read_memo(path: &Path) -> Arc<Vec<SessionEffortRecord>> {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return Arc::default();
-    };
-    let stamped = StampedPath {
-        path: path.to_path_buf(),
-        stamp: crate::disk::parse_cache::FileStamp::from_metadata(&metadata),
-    };
-    let mut memo = SEGMENTS.lock().unwrap_or_else(PoisonError::into_inner);
-    let slot = memo
-        .entry(path.to_path_buf())
-        .or_insert_with(ParseCache::new);
-    if let Some(records) = slot.get_stamped(&stamped) {
-        return records;
-    }
-    let Ok(records) = try_read_segment(path) else {
-        return Arc::default();
-    };
-    let records = Arc::new(records);
-    slot.store_stamped(&stamped, Arc::clone(&records));
-    records
 }
 
 pub(super) fn fold(
@@ -256,26 +189,23 @@ pub(super) fn fold(
 }
 
 pub(super) fn maintain(hold: &super::history::Maintenance, now_secs: u64) -> Result<(), AtomicErr> {
-    let segments = segments(&hold.paths, now_secs)?;
-    let mut removed = false;
-    for (path, end) in &segments {
-        if *end <= now_secs.saturating_sub(RETAIN_SECS) {
-            match std::fs::remove_file(path) {
-                Ok(()) => removed = true,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(source) => {
-                    return Err(AtomicErr::Io {
-                        path: path.clone(),
-                        source,
-                    });
-                }
-            }
+    let day_before = |age| super::closed_days::utc_day(now_secs.saturating_sub(age));
+    let (Some(retain_cutoff), Some(raw_cutoff)) = (
+        day_before(RETAIN_SECS),
+        day_before(aggregate::RAW_RETAIN_SECS),
+    ) else {
+        return Ok(());
+    };
+    let directory = hold.paths.effort_dir();
+    let (expired, retained): (Vec<_>, Vec<_>) = segments::daily(&directory, now_secs)?
+        .into_iter()
+        .partition(|(_, date)| *date < retain_cutoff);
+    segments::remove(&directory, expired.into_iter().map(|(path, _)| path))?;
+    for (path, date) in retained {
+        if date >= raw_cutoff {
             continue;
         }
-        if *end > now_secs.saturating_sub(aggregate::RAW_RETAIN_SECS) {
-            continue;
-        }
-        let records = read_memo(path);
+        let records = SEGMENTS.read(&path);
         if records
             .iter()
             .all(|record| matches!(record.event, SessionEffortEvent::Totals { .. }))
@@ -311,10 +241,7 @@ pub(super) fn maintain(hold: &super::history::Maintenance, now_secs: u64) -> Res
             )?;
             bytes.push(b'\n');
         }
-        super::super::provider_file::write_bytes_mode(path, &bytes, super::history::FILE_MODE)?;
-    }
-    if removed && let Some(directory) = segments.keys().next().and_then(|path| path.parent()) {
-        atomic::sync_dir(directory)?;
+        super::super::provider_file::write_bytes_mode(&path, &bytes, super::history::FILE_MODE)?;
     }
     Ok(())
 }
@@ -457,7 +384,7 @@ mod tests {
         assert_eq!(
             load(&history, now_secs).len(),
             1,
-            "deleted segments leave the memo"
+            "deleted segments are not loaded"
         );
     }
 

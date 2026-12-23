@@ -1,16 +1,16 @@
 //! Durable, account-shared session provenance for spending attribution.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::disk::atomic::{self, AtomicErr};
-use crate::disk::parse_cache::{FileStamp, ParseCache, StampedPath};
+use crate::disk::atomic::AtomicErr;
 use crate::disk::paths::{RuntimePaths, SpendingHistoryPaths};
 use crate::ids::{AgentKind, AgentSessionId};
+
+use super::segments;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -158,13 +158,7 @@ pub(super) struct RoleIndex {
     pub(super) effort: Vec<Arc<Vec<super::session_effort::SessionEffortRecord>>>,
 }
 
-#[derive(Default)]
-struct Segment {
-    records: Vec<SessionRoleRecord>,
-    unfinished_tail: bool,
-}
-
-static SEGMENTS: Mutex<BTreeMap<PathBuf, ParseCache<Segment>>> = Mutex::new(BTreeMap::new());
+static SEGMENTS: segments::SegmentMemo<SessionRoleRecord> = segments::SegmentMemo::new();
 
 #[must_use = "durability barrier; check the result"]
 pub fn record(paths: &RuntimePaths, record: &SessionRoleRecord) -> Result<(), AtomicErr> {
@@ -177,7 +171,7 @@ pub fn record(paths: &RuntimePaths, record: &SessionRoleRecord) -> Result<(), At
     if segments
         .iter()
         .filter(|(segment_year, _)| *segment_year == year)
-        .flat_map(|(_, segment)| segment.records.iter())
+        .flat_map(|(_, records)| records.iter())
         .any(matches_session)
     {
         return Ok(());
@@ -186,32 +180,22 @@ pub fn record(paths: &RuntimePaths, record: &SessionRoleRecord) -> Result<(), At
     if let Some(previous) = segments
         .iter()
         .filter(|(segment_year, _)| *segment_year == year - 1)
-        .flat_map(|(_, segment)| segment.records.iter())
+        .flat_map(|(_, records)| records.iter())
         .filter(|candidate| matches_session(candidate))
         .min_by_key(|record| record.at)
     {
         record.role = previous.role.clone();
     }
-    let mut bytes = Vec::new();
-    if read_segment(&path).unfinished_tail {
-        bytes.push(b'\n');
-    }
-    serde_json::to_writer(&mut bytes, &record)?;
-    bytes.push(b'\n');
-    super::history::append(&paths.spending_history, &path, &bytes)
+    segments::append(&paths.spending_history, &path, &record)
 }
 
 pub(super) fn load(paths: &SpendingHistoryPaths, now_secs: u64) -> RoleIndex {
-    let Some(at) = i64::try_from(now_secs)
-        .ok()
-        .and_then(|second| Timestamp::from_second(second).ok())
-    else {
+    let Some(year) = super::closed_days::utc_day(now_secs).map(jiff::civil::Date::year) else {
         return RoleIndex::default();
     };
-    let year = at.to_zoned_datetime(jiff::tz::TimeZone::UTC).year();
     let segments = read_segments(paths, year);
     let mut records = BTreeMap::<_, &SessionRoleRecord>::new();
-    for record in segments.iter().flat_map(|(_, segment)| &segment.records) {
+    for record in segments.iter().flat_map(|(_, records)| records.iter()) {
         let earliest = records
             .entry((record.kind.clone(), record.session.clone()))
             .or_insert(record);
@@ -245,81 +229,33 @@ pub(super) fn load_history(paths: &SpendingHistoryPaths, now_secs: u64) -> RoleI
     }
 }
 
-fn read_segments(paths: &SpendingHistoryPaths, year: i16) -> Vec<(i16, Arc<Segment>)> {
-    let files: BTreeMap<_, _> = super::history::segments(&paths.roles_dir())
+fn read_segments(
+    paths: &SpendingHistoryPaths,
+    year: i16,
+) -> Vec<(i16, Arc<Vec<SessionRoleRecord>>)> {
+    super::history::segments(&paths.roles_dir())
         .unwrap_or_default()
         .into_iter()
         .filter_map(|path| {
             let segment_year = super::history::segment_year(&path)?;
-            (segment_year == year || segment_year == year - 1).then_some((path, segment_year))
+            (segment_year == year || segment_year == year - 1)
+                .then(|| (segment_year, SEGMENTS.read(&path)))
         })
-        .collect();
-    SEGMENTS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .retain(|path, _| files.contains_key(path));
-    files
-        .into_iter()
-        .map(|(path, year)| (year, read_segment(&path)))
         .collect()
-}
-
-fn read_segment(path: &Path) -> Arc<Segment> {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return Arc::default();
-    };
-    let stamped = StampedPath {
-        path: path.to_path_buf(),
-        stamp: FileStamp::from_metadata(&meta),
-    };
-    let mut memos = SEGMENTS.lock().unwrap_or_else(PoisonError::into_inner);
-    let memo = memos
-        .entry(path.to_path_buf())
-        .or_insert_with(ParseCache::new);
-    if let Some(segment) = memo.get_stamped(&stamped) {
-        return segment;
-    }
-    let Ok(bytes) = std::fs::read(path) else {
-        return Arc::default();
-    };
-    let segment = Arc::new(Segment {
-        records: bytes
-            .split(|byte| *byte == b'\n')
-            .filter_map(|line| serde_json::from_slice(line).ok())
-            .collect(),
-        unfinished_tail: bytes.last().is_some_and(|byte| *byte != b'\n'),
-    });
-    memo.store_stamped(&stamped, Arc::clone(&segment));
-    segment
 }
 
 pub(super) fn prune_segments(
     hold: &super::history::Maintenance,
     now_secs: u64,
 ) -> Result<(), AtomicErr> {
-    let Some(at) = i64::try_from(now_secs)
-        .ok()
-        .and_then(|second| Timestamp::from_second(second).ok())
-    else {
+    let Some(year) = super::closed_days::utc_day(now_secs).map(jiff::civil::Date::year) else {
         return Ok(());
     };
-    let year = at.to_zoned_datetime(jiff::tz::TimeZone::UTC).year();
     let directory = hold.paths.roles_dir();
-    let mut removed = false;
-    for path in super::history::segments(&directory)? {
-        if !super::history::segment_year(&path).is_some_and(|old| old < year - 1) {
-            continue;
-        }
-        match std::fs::remove_file(&path) {
-            Ok(()) => removed = true,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(source) => return Err(AtomicErr::Io { path, source }),
-        }
-    }
-    if removed {
-        atomic::sync_dir(&directory)?;
-    }
-    Ok(())
+    let expired = super::history::segments(&directory)?
+        .into_iter()
+        .filter(|path| super::history::segment_year(path).is_some_and(|old| old < year - 1));
+    segments::remove(&directory, expired)
 }
 
 #[cfg(test)]
