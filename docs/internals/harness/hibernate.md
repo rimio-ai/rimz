@@ -16,13 +16,13 @@ A sleeping hold wakes when its entry is gone. Every wake from outside the pane i
 
 - **The v1 wire names stay.** Older holds also read a file they cannot parse as "gone", so a format change would wake every sleeping agent on the machine at once. `WireCurrentEntry` keeps the old names and the fields old readers require, new fields are optional, and an older binary that rewrites the file may drop them, so losing one must never lose an agent. Tests in `store/hibernate.rs` pin both directions against a sample from the older release.
 - **An unreadable record is not "gone".** `crates/rimz/src/cli/agents_cmd/exec/supervisor.rs::hold_loop_with` wakes on a readable record without its entry, and on an unreadable one only when it is nudged, since someone then asked for this pane.
-- **Nothing rewrites an unreadable record.** `store/hibernate.rs::update` refuses, because the write would drop every entry it could not read and wake those agents. A hold whose own entry could not be written keeps it, tries again on each poll, and does not take its absence for a wake.
+- **Nothing rewrites an unreadable record.** `crates/rimz/src/store/hibernate.rs::update` refuses, because the write would drop every entry it could not read and wake those agents. A hold whose own entry could not be written keeps it, tries again on each poll, and does not take its absence for a wake.
 - **The wake marker comes before the withdrawal.** `crates/rimz/src/harness/hibernate.rs::record_wake_pending` runs first, and a refused wake records its entry before it clears the marker, so one of the two stands for as long as the provider is down. They are two files, so a refusal can still land between a reader's two reads, and `read_rest_and_wake` reads the entry again when it finds neither. Closing a pane withdraws the entry too, so `mark_pane_closing` comes before that withdrawal and tells the hold not to start a provider.
 - **A pane is ready when its provider is.** A wake whose conversation is gone starts a fresh session, and the launch's new row stands before the provider runs. The marker therefore names the launch beside the old session (`WakePending::launch`), and only a registered session of either counts as the start (`WakePending::started`), so the pane reads as waking and nothing types into it until then. A kind that reports no start on a resume is taken as ready one delivery window after its spawn instead.
 
 `hibernate.lock` serializes a stop against a wake. A wake that cannot get it in time goes ahead without it, because a stuck holder must not keep a user out of an agent. One that comes from outside the pane (`crates/rimz/src/harness/hibernate/wake.rs::wake_workspace_unlocked`) then holds off automatic hibernation for the whole room for one threshold.
 
-An entry whose wrapper is dead describes a pane nobody holds. `reconcile_at` drops these when a live room is entered, and the wrapper of a resumed agent drops its own agent's (`wake.rs::withdraw_dead_entries_at`), since one left standing holds back every message. A room that died is rebuilt first: [rebirth](./fleet.md#rebirth) reopens each recovered sleeper as a hold, starting no provider, and its reconcile spares exactly those entries.
+An entry whose wrapper is dead describes a pane nobody holds. `crates/rimz/src/harness/hibernate/wake.rs::reconcile_at` drops these when a live room is entered, and the wrapper of a resumed agent drops its own agent's (`crates/rimz/src/harness/hibernate/wake.rs::withdraw_dead_entries_at`), since one left standing holds back every message. A room that died is rebuilt first: [rebirth](./fleet.md#rebirth) reopens each recovered sleeper as a hold, starting no provider, and its reconcile spares exactly those entries.
 
 ## The hold and the wake
 
@@ -48,7 +48,7 @@ A key in the pane, focus, a message, an answer or pane input, and a restart wake
 - **Terminal reports are not keys.** A terminal writes to the pane without anyone typing: colour scheme changes, colour and cursor replies, focus and mouse reports. If any byte woke an agent, one theme change would wake every sleeping pane. `crates/rimz/src/cli/agents_cmd/exec/hold_input.rs::HoldInputClassifier` drops them, split reads included.
 - **Focus waits for a dwell**, so passing through a tab wakes nothing. `wake_focused` needs the room's sidebar host, which sees the focus change. `rimz pane focus` and `rimz agents focus` wake the pane themselves, with no dwell.
 - **RimZ's own upkeep never wakes one.** Idle compaction, cache pings, and budget parks go through `ensure_loaded_pane` or skip the row, because a stopped provider has nothing to compact, keep warm, or interrupt.
-- **Messages wait for the provider, not for the pane.** `crates/rimz/src/message.rs::provider_start_pending` holds every delivery kind while the row projects a sleeping or waking agent. The row that the write path rereads (`crates/rimz/src/message/send.rs::row_under_lock`) has no such projection, so `message/send.rs::decide_now` reads the pane's state again. Dropping either check types into a pane with no provider.
+- **Messages wait for the provider, not for the pane.** `crates/rimz/src/message.rs::provider_start_pending` holds every delivery kind while the row projects a sleeping or waking agent. The row that the write path rereads (`crates/rimz/src/message/send.rs::row_under_lock`) has no such projection, so `crates/rimz/src/message/send.rs::decide_now` reads the pane's state again. Dropping either check types into a pane with no provider.
 
 ### After a refused wake
 
@@ -89,9 +89,9 @@ An automatic wake that works after a refusal is an assist (`crates/rimz/src/harn
 | `Owed`, `Message`, `OpenRun` | An agent that a wait, a message, or a run would wake at once. |
 | `AlreadyHibernating` | The standing entry, with its order and its refusals. |
 
-A hold that only a new wrapper or a new rest can clear is remembered (`execute.rs::classify_hold`). Without that, each pass would start a helper for every idle agent that can never hibernate. Give a new hold its class there.
+A hold that only a new wrapper or a new rest can clear is remembered (`crates/rimz/src/harness/hibernate/execute.rs::classify_hold`). Without that, each pass would start a helper for every idle agent that can never hibernate. Give a new hold its class there.
 
-**The wake grace** keeps a woken agent from going straight back to sleep: every wake, a look included, holds the agent awake for one full threshold (`hibernate.rs::wake_stamp_holds`). A shorter grace after a look would stop the provider soon after the user leaves, which drops a half-typed draft and makes every glance one more resume that can be refused.
+**The wake grace** keeps a woken agent from going straight back to sleep: every wake, a look included, holds the agent awake for one full threshold (`crates/rimz/src/harness/hibernate.rs::wake_stamp_holds`). A shorter grace after a look would stop the provider soon after the user leaves, which drops a half-typed draft and makes every glance one more resume that can be refused.
 
 ## Agents an older release froze
 
@@ -107,6 +107,7 @@ Once no supported upgrade starts from a release that froze, delete it whole, wit
 - The key that wakes an agent counts as typing in its pane, and so does the rest of a sentence, which can reach the provider without its first letters. A waiting message lands once `harness.typing_hold` ends.
 - A done card turns idle once a wake is tried, refused or not, because the wake is recorded as a resume.
 - An older wrapper drops a restart order. An agent that restarts itself under one stays asleep until its next wake, since no command is left to put the order back.
+- Going back to a release that does not know `--hibernate-hold` closes the panes of the agents asleep at that moment: it rejects the argument, so a key, a message, or a look ends the hold with no visible error. An agent awake under a newer wrapper loses its pane the same way when the older release hibernates it. The conversations and queued messages survive, and `rimz agents resume` reopens the sessions in new panes.
 
 ## Live check
 
