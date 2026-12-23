@@ -1,5 +1,3 @@
-//! Bounded subprocess probes for plugin-owned pull enrichment.
-
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -120,8 +118,6 @@ impl<'a> Probe<'a> {
                     .cost_usd
                     .filter(|cost| cost.is_finite())
                     .unwrap_or(0.0);
-                // A plugin reports its own dollars; the canonical wire carries no
-                // cache tier or priority signal, so the split stays flat.
                 let split = TokenSplit::new(
                     entry.input_tokens.unwrap_or(0),
                     entry.output_tokens.unwrap_or(0),

@@ -1,5 +1,3 @@
-//! Agent plugin manifest schema and validation.
-
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -16,8 +14,6 @@ pub(super) struct PluginManifest {
     pub kind: String,
     pub display_name: String,
     pub process_names: Vec<String>,
-    /// Canonical events the agent-side shim emits. Descriptor coverage is
-    /// derived from this list, so the published matrix cannot drift.
     #[serde(default)]
     pub emits: Vec<String>,
     #[serde(default)]
