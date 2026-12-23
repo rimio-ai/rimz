@@ -482,8 +482,6 @@ fn install_into_empty_dir_creates_documented_inline_hooks() {
     assert_eq!(report.installed_events, EXPECTED_EVENTS);
     assert!(hooks_installed_at(&path));
 
-    // Every command is identical (no `--event`; the helper reads the event
-    // from the stdin payload's `hook_event_name`).
     let text = std::fs::read_to_string(&path).unwrap();
     insta::assert_snapshot!(text, @r###"
         [[hooks.Interrupt]]
@@ -636,14 +634,11 @@ command = "echo user"
 fn uninstall_removes_legacy_block_and_rimz_commands_but_preserves_user_config() {
     let dir = tempfile::tempdir().unwrap();
 
-    // A path that was never written is a no-op, not an error.
     let missing = dir.path().join("missing-config.toml");
     let missing_report = uninstall_from(&missing).unwrap();
     assert!(!missing_report.files[0].existed);
     assert!(missing_report.removed_events.is_empty());
 
-    // The legacy `[hooks.rimz]` block is removed and its declared events
-    // reported, while user keys and a user `[hooks.*]` entry survive.
     let legacy = dir.path().join("legacy.toml");
     std::fs::write(
             &legacy,
@@ -665,8 +660,6 @@ fn uninstall_removes_legacy_block_and_rimz_commands_but_preserves_user_config() 
     assert!(hooks.contains_key("user_custom"));
     assert!(!hooks.contains_key(RIMZ_BLOCK));
 
-    // A real install plus a user Stop hook: uninstall strips every rimz command
-    // and leaves the user hook intact.
     let path = dir.path().join("config.toml");
     install_into(&path).unwrap();
     std::fs::write(
@@ -724,10 +717,6 @@ command = "rimz hooks feed --source codex --event PermissionRequest"
 
 #[test]
 fn install_reclaims_legacy_event_tables() {
-    // Version drift: an older build wrote the exec form *with* `--event`,
-    // and a duplicate stacked up. Reinstall must reclaim every old rimz
-    // table — regardless of `--event` — and leave exactly one current
-    // handler per event, with the user hook untouched.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(
@@ -770,9 +759,7 @@ command = "echo user"
             .and_then(toml::Value::as_array)
             .map_or(0, Vec::len)
     };
-    // Two stacked legacy SessionStart tables collapse to one.
     assert_eq!(group_count("SessionStart"), 1);
-    // PreToolUse keeps the user group and gains exactly one rimz group.
     assert_eq!(group_count("PreToolUse"), 2);
     assert!(hooks_installed_at(&path));
 }
@@ -788,7 +775,6 @@ fn test_trust_seam_refuses_missing_slots_and_unknown_events() {
     assert_eq!(untrusted_hook_events_at(&path), ["Interrupt"]);
 }
 
-/// Trust only the event named by Codex's state-key token.
 fn trust_event(path: &std::path::Path, token: &str) {
     let excluded = EXPECTED_EVENTS
         .iter()
@@ -927,8 +913,6 @@ fn untrusted_hooks_report_by_trust_state() {
             Case::MissingStopAndPermission => {
                 install_into(&path).unwrap();
                 for event in EXPECTED_EVENTS {
-                    // `subagent_stop` trusted while `stop` is not also proves
-                    // the token match is colon-delimited, not substring-loose.
                     if *event != "Stop" && *event != "PermissionRequest" {
                         trust_event(&path, &snake_event_token(event));
                     }

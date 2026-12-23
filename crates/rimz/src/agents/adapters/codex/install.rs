@@ -1,8 +1,3 @@
-//! Codex hook and routine-command rules installer.
-//!
-//! This module owns the non-destructive TOML merge/uninstall path, RimZ hook command detection, and
-//! Codex trust-state reporting for managed hooks.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -166,7 +161,6 @@ impl ManagedIntegration for CodexManagedIntegration {
 }
 
 pub(super) fn codex_config_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
-    // Mirror Codex's home lookup, with a config-only override for tests/tooling.
     if let Some(raw) = login_env.get("RIMZ_CODEX_CONFIG").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(raw));
     }
@@ -208,7 +202,6 @@ fn preview_install_at(path: &Path) -> Result<HookInstallPreview> {
             existed,
         }],
         planned_events: installed,
-        // Codex has no statusline; it inherits the no-op `wrapped_status_line_command`.
         status_line_change: None,
         plugin_dir: None,
     })
@@ -217,8 +210,6 @@ fn preview_install_at(path: &Path) -> Result<HookInstallPreview> {
 fn install_candidate(path: &Path) -> Result<(toml::Table, Vec<String>)> {
     let mut root = read_existing_table(path)?;
 
-    // Strip any prior RimZ-managed hooks (and the legacy block) before writing
-    // the fresh set — installer constants are the single source of truth.
     strip_rimz_hook_commands(&mut root);
     remove_rimz_block(&mut root);
 
@@ -274,14 +265,6 @@ fn managed_artifacts_at(path: &Path) -> bool {
     })
 }
 
-/// RimZ-installed hook events Codex has not trusted for their current definition. Codex records
-/// trust per hook-definition hash under `[hooks.state]` (`"<config-path>:<event_token>:<i>:<j>"`
-/// keys) and silently skips an untrusted hook, so only the user can open that channel (`/hooks`
-/// inside Codex).
-///
-/// Trust requires an exact raw group/handler slot for a current RimZ command, with a string
-/// `trusted_hash` matching the on-disk handler's normalized hash and `enabled` not false.
-/// Unsupported handler fields yield no hash and therefore no trust.
 pub(super) fn untrusted_hook_events_at(path: &Path) -> Vec<String> {
     untrusted_hook_events(path, |_| true)
 }
@@ -340,8 +323,6 @@ fn untrusted_hook_events(path: &Path, include: impl Fn(&HookEventSpec) -> bool) 
         .collect()
 }
 
-/// Codex's `[hooks.state]` event token: the hook event name in lower_snake
-/// (`PermissionRequest` → `permission_request`), as Codex writes it.
 pub(super) fn snake_event_token(event: &str) -> String {
     let mut out = String::with_capacity(event.len() + 4);
     for (i, c) in event.chars().enumerate() {
@@ -357,7 +338,6 @@ pub(super) fn snake_event_token(event: &str) -> String {
     out
 }
 
-/// Codex 0.163.0's command-handler hash, conservatively rejecting unsupported fields.
 pub(super) fn hook_hash(event: &str, group: &toml::Value, handler: &toml::Value) -> Option<String> {
     let handler = handler.as_table()?;
     if handler.get("type")?.as_str()? != "command" || handler.contains_key("additionalContextLimit")
@@ -665,8 +645,6 @@ struct HookSlot<'a> {
     handler: &'a toml::Value,
 }
 
-/// Raw zero-based positions and definitions of current RimZ handlers under
-/// `hooks.<event>`, counted over every array element as Codex keys trust state.
 fn rimz_hook_slots<'a>(root: &'a toml::Table, event: &str) -> Vec<HookSlot<'a>> {
     let Some(groups) = root
         .get(HOOKS_TABLE)
@@ -723,16 +701,10 @@ fn handler_command(handler: &toml::Value) -> Option<&str> {
         .and_then(toml::Value::as_str)
 }
 
-/// Whether a handler is the current rimz command exactly — drives "already
-/// installed correctly?" detection, so an old `--event` form reads as needing
-/// reinstall.
 fn is_current_rimz_hook_handler(handler: &toml::Value) -> bool {
     handler_command(handler).is_some_and(|command| command == RIMZ_HOOK_COMMAND)
 }
 
-/// Whether a handler is rimz-owned in any historical form (with `--event`,
-/// without `exec`). Drives strip on install/uninstall, so duplicates never
-/// accumulate across version drift.
 fn is_rimz_hook_handler(handler: &toml::Value) -> bool {
     handler_command(handler).is_some_and(|command| command.contains(RIMZ_HOOK_MARKER))
 }
