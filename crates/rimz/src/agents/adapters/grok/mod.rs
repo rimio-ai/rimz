@@ -607,9 +607,14 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
             .then(|| notification_ask(&parsed))
             .flatten();
         let mut decoded = decode_catalog_hook(GROK_HOOKS, &canonical, ask_kind);
-        let worktree_path = parsed.workspace_root.clone().or_else(|| parsed.cwd.clone());
+        let root_id = parsed.session_id.as_deref().and_then(non_empty_trimmed);
+        let worktree_path = parsed
+            .workspace_root
+            .as_deref()
+            .and_then(non_empty_trimmed)
+            .or_else(|| parsed.cwd.as_deref().and_then(non_empty_trimmed));
         decoded.set_routing(
-            HookRouting::session(parsed.session_id.clone().map(Into::into))
+            HookRouting::session(root_id.clone().map(Into::into))
                 .with_worktree(worktree_path.clone()),
         );
         decoded.set_turn_error(
@@ -627,7 +632,6 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
                 })
                 .flatten(),
         );
-        let root_id = parsed.session_id.as_deref().and_then(non_empty_trimmed);
         let child_id = parsed.subagent_id.as_deref().and_then(non_empty_trimmed);
         let inside_child = parsed.subagent_type.is_some() || child_id.is_some();
         let is_child =
@@ -703,11 +707,14 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
             .flatten();
         observation.task = is_subagent
             .then(|| {
-                parsed
-                    .description
-                    .clone()
-                    .or_else(|| parsed.subagent_type.clone())
-                    .or_else(|| parsed.agent_type.clone())
+                [
+                    parsed.description.as_deref(),
+                    parsed.subagent_type.as_deref(),
+                    parsed.agent_type.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .find_map(non_empty_trimmed)
             })
             .flatten();
         observation.transcript_path = root_id.as_deref().and_then(|session_id| {
@@ -740,7 +747,7 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
             observation.launch.model = session_dir
                 .as_deref()
                 .and_then(session::read_model)
-                .or_else(|| parsed.model_id.clone());
+                .or_else(|| parsed.model_id.as_deref().and_then(non_empty_trimmed));
             observation.launch.effort = session_dir
                 .as_deref()
                 .and_then(session::read_effort_state)

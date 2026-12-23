@@ -3904,3 +3904,107 @@ fn root_session_end_decodes_shutdown_and_child_end_is_ignored() {
     );
     assert!(child.lifecycle().is_none());
 }
+
+#[test]
+fn blank_hook_fields_fall_back_or_read_as_absent() {
+    let adapter = GrokAdapter;
+
+    let worktree_fallback = hook_output(
+        &adapter,
+        "SessionStart",
+        &json!({
+            "sessionId": "s1",
+            "workspaceRoot": "   ",
+            "cwd": "/repo",
+        }),
+    );
+    assert_eq!(worktree_fallback.worktree_path(), Some("/repo"));
+    assert_eq!(
+        worktree_fallback
+            .lifecycle()
+            .unwrap()
+            .worktree_path
+            .as_deref(),
+        Some("/repo")
+    );
+
+    let blank_worktree = hook_output(
+        &adapter,
+        "SessionStart",
+        &json!({
+            "sessionId": "s1",
+            "workspaceRoot": "",
+            "cwd": "   ",
+        }),
+    );
+    assert_eq!(blank_worktree.worktree_path(), None);
+    assert_eq!(blank_worktree.lifecycle().unwrap().worktree_path, None);
+
+    let subagent_type_fallback = hook_lifecycle(
+        &adapter,
+        "SubagentStart",
+        &json!({
+            "sessionId": "s1",
+            "subagentId": "c1",
+            "description": "   ",
+            "subagentType": "explore",
+        }),
+    );
+    assert_eq!(subagent_type_fallback.task.as_deref(), Some("explore"));
+
+    let agent_type_fallback = hook_lifecycle(
+        &adapter,
+        "SubagentStart",
+        &json!({
+            "sessionId": "s1",
+            "subagentId": "c1",
+            "description": "",
+            "subagentType": "   ",
+            "agentType": "coder",
+        }),
+    );
+    assert_eq!(agent_type_fallback.task.as_deref(), Some("coder"));
+
+    let blank_task = hook_lifecycle(
+        &adapter,
+        "SubagentStart",
+        &json!({
+            "sessionId": "s1",
+            "subagentId": "c1",
+            "description": "",
+            "subagentType": " ",
+            "agentType": "  ",
+        }),
+    );
+    assert_eq!(blank_task.task, None);
+
+    let blank_session = hook_output(
+        &adapter,
+        "UserPromptSubmit",
+        &json!({
+            "sessionId": "   ",
+            "prompt": "hello",
+        }),
+    );
+    assert_eq!(blank_session.event_agent_id(), None);
+    assert_eq!(blank_session.context_agent_id(), None);
+    assert_eq!(blank_session.lifecycle().unwrap().agent_id, None);
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut env = BTreeMap::new();
+    env.insert(
+        "GROK_HOME".to_owned(),
+        tmp.path().to_string_lossy().into_owned(),
+    );
+    let blank_model = adapter
+        .decode_hook(
+            "SessionStart",
+            &json!({
+                "sessionId": "s-blank-model",
+                "modelId": "   ",
+            }),
+            &env,
+        )
+        .unwrap();
+    assert_eq!(blank_model.lifecycle().unwrap().launch.model, None);
+}
