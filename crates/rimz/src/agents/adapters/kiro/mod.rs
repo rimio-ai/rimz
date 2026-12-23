@@ -1,15 +1,6 @@
-//! Kiro CLI v3 native-hook, local-session, transcript, and live-state adapter.
-//!
-//! Kiro CLI 2.31.0 shares one configuration, skills, session, and global-hook
-//! home. A managed hook file reports session, turn, and tool
-//! lifecycle. The stock structured session store still supplies the newborn
-//! card before the first prompt, approval waits, cancel and failure outcomes,
-//! context percentage, and history.
-
 mod install;
 mod session;
-// Capabilities this agent has no behavior for; every method keeps its
-// default from `agents::capabilities`.
+
 impl crate::agents::capabilities::AccountCapability for KiroAdapter {}
 impl crate::agents::capabilities::RuntimeControlCapability for KiroAdapter {}
 
@@ -80,7 +71,6 @@ static KIRO_DESCRIPTOR: AgentSpec = AgentSpec {
         account_login_surface: false,
         hook_context: None,
         prompt_context: false,
-        // Native prompts are visible through the session store, not RimZ asks.
         native_ask_ui: true,
         permission_before_auto_review: false,
         transcript_tail_context: true,
@@ -119,11 +109,6 @@ static KIRO_DESCRIPTOR: AgentSpec = AgentSpec {
     },
     default_context_window: None,
     default_model: None,
-    // `kiro-cli` launches the session; the v3 chat engine lives in the separate
-    // `kiro-cli-chat` binary the launcher execs into, so a live pane can read as
-    // either. `kiro-cli-term` is the figterm shell-integration daemon (it runs
-    // for every integrated shell, not just agent panes), so it is deliberately
-    // excluded to avoid false-positive presence.
     process_names: &["kiro-cli", "kiro-cli-chat"],
     extra_bin_dirs: &[],
     thread_key: ThreadKey::PerFile,
@@ -132,8 +117,6 @@ static KIRO_DESCRIPTOR: AgentSpec = AgentSpec {
         definitions: crate::agents::definition::DefinitionSpec::EMPTY,
         program: Some("kiro-cli"),
         fixed_args: &["chat", "--v3"],
-        // The v3 TUI re-parses argv and treats `--` as an unknown flag that
-        // swallows the next token, so the prompt must stay a bare positional.
         prompt: super::PromptStyle::Positional,
         resume: Some(super::SessionCommand {
             before_id: &["kiro-cli", "chat", "--v3", "--resume-id"],
@@ -196,9 +179,6 @@ const KIRO_HOOKS: &[HookEventSpec] = &[
     .session_ended(),
 ];
 
-/// Carries [`super::managed_source::RIMZ_MANAGED_MARKER`] on its first line;
-/// the v3 hook schema accepts the extra top-level key. Each command swallows a
-/// feed failure because a `Stop` hook exiting 1 continues the turn.
 const HOOK_SOURCE: &str = include_str!("hooks.json");
 
 const KIRO_MANAGED_SOURCE: ManagedSource = ManagedSource::new(
@@ -280,7 +260,6 @@ impl crate::agents::capabilities::HookCapability for KiroAdapter {
         let agent_id = optional_payload_string(payload, &["session_id"]).map(AgentSessionId::from);
         decoded.set_routing(HookRouting::session(agent_id.clone()));
         let signal = match event_name {
-            // Kiro's payload carries no start source.
             "SessionStart" => SessionSource::Startup.session_start_signal(),
             "SessionEnd" => LifecycleSignal::Ended,
             "UserPromptSubmit" => LifecycleSignal::TurnStarted { turn_id: None },
@@ -290,7 +269,6 @@ impl crate::agents::capabilities::HookCapability for KiroAdapter {
                 native_key: None,
                 turn_id: None,
             },
-            // Cancelled and failed turns settle from the session store.
             "Stop" => LifecycleSignal::TurnEnded {
                 errored: false,
                 parked_on_background: false,

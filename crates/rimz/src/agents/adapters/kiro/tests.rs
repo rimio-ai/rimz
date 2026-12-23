@@ -1393,3 +1393,87 @@ fn local_discovery_preserves_fractional_percentage_through_live_overlay() {
         Some(12.6)
     );
 }
+
+#[test]
+fn unmarked_empty_and_mixed_hook_files_are_refused_and_preserved() {
+    let cases = [
+        ("empty", r#"{"version":"v1","hooks":[]}"#),
+        (
+            "mixed",
+            r#"{"version":"v1","hooks":[{"action":{"command":"/old/rimz hooks feed --source kiro --event Stop"}},{"action":{"command":"my-hook"}}]}"#,
+        ),
+    ];
+    for (label, body) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hooks/rimz.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, body).unwrap();
+
+        assert!(!install::managed_at(&path), "{label}");
+        assert!(install::install_at(&path, None).is_err(), "{label}");
+        assert!(install::preview_at(&path, None).is_err(), "{label}");
+        let report = install::uninstall_from(&path).unwrap();
+        assert!(report.files[0].existed, "{label}");
+        assert!(report.removed_events.is_empty(), "{label}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body, "{label}");
+    }
+}
+
+#[test]
+fn stop_last_reply_reads_only_the_bounded_transcript_tail() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let kiro_home = root.path().join("kiro");
+    let workspace = Path::new("/workspace/project");
+    let id = "sess_55555555-5555-4555-8555-555555555555";
+    let session_dir = kiro_home
+        .join("sessions")
+        .join(session::workspace_bucket(workspace).unwrap())
+        .join(id);
+    std::fs::create_dir_all(&session_dir).unwrap();
+    std::fs::write(
+        session_dir.join("session.json"),
+        json!({
+            "id": id,
+            "schemaVersion": "1.0.0",
+            "dataModelVersion": 1,
+            "workspacePaths": [workspace],
+            "createdAt": "2025-01-03T00:00:00Z"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let messages_path = session_dir.join("messages.jsonl");
+    let mut body = String::from(
+        "{\"id\":\"r0\",\"timestamp\":\"2025-01-01T00:00:00Z\",\"payload\":{\"type\":\"assistant\",\"operationType\":\"Say\",\"content\":\"stale reply outside tail\"}}\n",
+    );
+    for index in 0..800 {
+        body.push_str(&format!(
+            "{{\"id\":\"pad-{index:03}\",\"timestamp\":\"2025-01-01T00:00:01Z\",\"payload\":{{\"type\":\"session_metadata\",\"key\":\"other\",\"value\":null}}}}\n"
+        ));
+    }
+    assert!(body.len() > 64 * 1024);
+    std::fs::write(&messages_path, &body).unwrap();
+
+    let env = BTreeMap::from([
+        ("HOME".to_owned(), home.to_string_lossy().into_owned()),
+        (
+            "KIRO_HOME".to_owned(),
+            kiro_home.to_string_lossy().into_owned(),
+        ),
+    ]);
+    assert_eq!(
+        session::last_reply(id, &env),
+        None,
+        "assistant Say older than the bounded tail should not be read"
+    );
+
+    body.push_str(
+        "{\"id\":\"r1\",\"timestamp\":\"2025-01-01T00:00:02Z\",\"payload\":{\"type\":\"assistant\",\"operationType\":\"Say\",\"content\":\"reply inside tail\"}}\n",
+    );
+    std::fs::write(&messages_path, &body).unwrap();
+    assert_eq!(
+        session::last_reply(id, &env).as_deref(),
+        Some("reply inside tail")
+    );
+}

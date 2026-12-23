@@ -1,8 +1,3 @@
-//! Managed global Kiro hook file, `~/.kiro/hooks/rimz.json`.
-//!
-//! RimZ requires Kiro CLI 2.31.0's shared configuration, session, and hook home.
-//! A file from the older unmarked RimZ install is reclaimed rather than refused.
-
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -110,8 +105,6 @@ pub(super) fn resolve_hooks_path(
     Ok(home.join("hooks/rimz.json"))
 }
 
-/// An unprobeable binary installs: the version gate only refuses a release
-/// known to predate the shared-home contract.
 fn refuse_old_cli(version: Option<CliVersion>) -> Result<()> {
     match version {
         Some(found) if found < MIN_SUPPORTED_CLI => Err(AgentErr::Install {
@@ -173,8 +166,6 @@ pub(super) fn managed_at(path: &Path) -> bool {
     KIRO_MANAGED_SOURCE.managed_artifacts_at(path) || legacy_owned(path).unwrap_or(false)
 }
 
-/// The pre-marker RimZ install: an unmarked file whose every hook runs the
-/// Kiro feed command.
 fn legacy_owned(path: &Path) -> Result<bool> {
     Ok(read_optional_file(AGENT, path)?.is_some_and(|text| {
         !file_is_rimz_managed(&text)
