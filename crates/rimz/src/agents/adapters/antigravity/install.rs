@@ -237,10 +237,7 @@ impl ManagedIntegration for AntigravityManagedIntegration {
         .ok()?;
         let config = hooks.parent()?;
         let app_data = super::session::login_home(login_env);
-        let gemini = login_env
-            .get("HOME")
-            .filter(|home| !home.is_empty())
-            .map(|home| Path::new(home).join(".gemini"));
+        let gemini = super::session::env_path(login_env, "HOME").map(|home| home.join(".gemini"));
         Some(super::budget::estimate(&super::budget::Roots {
             config,
             app_data: app_data.as_deref(),

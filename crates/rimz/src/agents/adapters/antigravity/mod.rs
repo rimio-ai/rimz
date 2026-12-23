@@ -880,9 +880,7 @@ impl crate::agents::capabilities::LaunchCapability for AntigravityAdapter {
     /// `~/.gemini/antigravity-cli/skills` (above this root on a duplicate name), `~/.gemini/skills`
     /// (below it, agy 1.5.14), and a plugin's `skills/`, which the scoped view leaves native.
     fn skills_home(&self, env: &BTreeMap<String, String>) -> Option<PathBuf> {
-        env.get("HOME")
-            .filter(|home| !home.is_empty())
-            .map(|home| Path::new(home).join(".gemini/config/skills"))
+        session::env_path(env, "HOME").map(|home| home.join(".gemini/config/skills"))
     }
 
     fn manual_skill(&self) -> ManualSkill {

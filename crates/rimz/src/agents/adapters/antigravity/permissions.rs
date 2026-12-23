@@ -292,22 +292,16 @@ fn broad_parent_anchors(
     login_env: &BTreeMap<String, String>,
     skill_chain: Option<&crate::agents::skills::SkillChain>,
 ) -> ProtectedAnchors {
-    let env_path = |key: &str| {
-        login_env
-            .get(key)
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    };
-    let home = env_path("HOME");
+    let home = super::session::env_path(login_env, "HOME");
     let dot_agents = home.as_ref().map(|home| home.join(".agents"));
-    let rimz_env = env_path("RIMZ_HOME");
+    let rimz_env = super::session::env_path(login_env, "RIMZ_HOME");
     let login_rimz_home = (rimz_env.is_some() || home.is_some()).then(|| {
         crate::disk::paths::rimz_home_from(rimz_env.as_deref(), home.as_deref(), Path::new(""))
     });
     let process_rimz_home = crate::disk::paths::rimz_home();
     let chain_agents_home =
         skill_chain.and_then(|chain| chain.library.parent().map(Path::to_path_buf));
-    let env_agents_home = env_path("RIMZ_AGENTS_HOME");
+    let env_agents_home = super::session::env_path(login_env, "RIMZ_AGENTS_HOME");
 
     let login_accounts = login_rimz_home.as_ref().map(|home| home.join("accounts"));
     let process_accounts = process_rimz_home.join("accounts");
