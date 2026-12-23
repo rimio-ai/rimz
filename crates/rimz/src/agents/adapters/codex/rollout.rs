@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::agents::transcript_fs::deserialize_optional_object_lossy;
-use crate::agents::{TranscriptMessage, TranscriptRole};
+use crate::agents::{TranscriptMessage, TranscriptRole, non_empty_trimmed};
 
 const MAX_ROLLOUT_HEADER_BYTES: u64 = 1024 * 1024;
 
@@ -65,19 +65,20 @@ pub(super) fn read_rollout_header(path: &Path) -> Option<CodexRolloutHeader> {
             .thread_source
             .as_deref()
             .is_some_and(|source| source.trim().eq_ignore_ascii_case("subagent"));
+    let trimmed = |value: &Option<Cow<'_, str>>| value.as_deref().and_then(non_empty_trimmed);
     Some(CodexRolloutHeader {
-        session_id: owned_non_empty(payload.id.as_deref()),
-        cwd: owned_non_empty(payload.cwd.as_deref()).map(PathBuf::from),
+        session_id: trimmed(&payload.id),
+        cwd: trimmed(&payload.cwd).map(PathBuf::from),
         timestamp: codex_timestamp(record.timestamp.as_ref()),
-        forked_from_id: owned_non_empty(payload.forked_from_id.as_deref()),
+        forked_from_id: trimmed(&payload.forked_from_id),
         is_non_root,
-        agent_nickname: owned_non_empty(payload.agent_nickname.as_deref())
-            .or_else(|| spawn.and_then(|spawn| owned_non_empty(spawn.agent_nickname.as_deref()))),
-        agent_path: owned_non_empty(payload.agent_path.as_deref())
-            .or_else(|| spawn.and_then(|spawn| owned_non_empty(spawn.agent_path.as_deref())))
+        agent_nickname: trimmed(&payload.agent_nickname)
+            .or_else(|| spawn.and_then(|spawn| trimmed(&spawn.agent_nickname))),
+        agent_path: trimmed(&payload.agent_path)
+            .or_else(|| spawn.and_then(|spawn| trimmed(&spawn.agent_path)))
             .and_then(|path| normalize_agent_path(&path)),
-        agent_role: owned_non_empty(payload.agent_role.as_deref())
-            .or_else(|| spawn.and_then(|spawn| owned_non_empty(spawn.agent_role.as_deref()))),
+        agent_role: trimmed(&payload.agent_role)
+            .or_else(|| spawn.and_then(|spawn| trimmed(&spawn.agent_role))),
     })
 }
 
@@ -92,12 +93,7 @@ pub(super) fn parse_messages(lines: &str) -> Vec<TranscriptMessage> {
                 RolloutKind::AgentMessage => TranscriptRole::Assistant,
                 _ => return None,
             };
-            let text = record
-                .message
-                .as_deref()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())?
-                .to_owned();
+            let text = record.message.as_deref().and_then(non_empty_trimmed)?;
             Some(TranscriptMessage {
                 role,
                 at: record.event_timestamp(),
@@ -305,29 +301,34 @@ pub(crate) fn decode_line(line: &[u8]) -> Option<RolloutRecord<'_>> {
                 payload
                     .name
                     .as_deref()
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .map(|name| Cow::Owned(name.to_owned()))
+                    .and_then(non_empty_trimmed)
+                    .map(Cow::Owned)
             };
-            let name = match payload.payload_type.as_deref() {
-                Some("function_call" | "custom_tool_call") => named(),
-                Some("local_shell_call") => named().or(Some(Cow::Borrowed("local_shell"))),
-                Some("web_search_call") => Some(Cow::Borrowed("web_search")),
-                _ => None,
-            };
-            let model_item = match payload.payload_type.as_deref() {
-                Some(
-                    "reasoning" | "function_call" | "custom_tool_call" | "local_shell_call"
-                    | "web_search_call",
-                ) => true,
-                Some("message") => payload.role.as_deref() == Some("assistant"),
-                _ => false,
-            };
-            match (harness_effort(&envelope, &payload), name) {
-                (Some(effort), _) => RolloutKind::ConfigurationUpdate { effort },
-                (None, Some(name)) => RolloutKind::ToolCall(name),
-                (None, None) if model_item => RolloutKind::ModelItem,
-                (None, None) => RolloutKind::InputItem,
+            match payload.payload_type.as_deref() {
+                Some("configuration_update") => {
+                    parse_raw::<RolloutMetadata>(envelope.metadata.raw())
+                        .filter(|meta| meta.harness_authored_configuration)
+                        .and_then(|_| {
+                            parse_raw::<ConfigurationReasoningPayload<'_>>(payload.reasoning.raw())
+                        })
+                        .and_then(|reasoning| reasoning.effort)
+                        .filter(|effort| !effort.trim().is_empty())
+                        .map_or(RolloutKind::InputItem, |effort| {
+                            RolloutKind::ConfigurationUpdate { effort }
+                        })
+                }
+                Some("function_call" | "custom_tool_call") => {
+                    named().map_or(RolloutKind::ModelItem, RolloutKind::ToolCall)
+                }
+                Some("local_shell_call") => {
+                    RolloutKind::ToolCall(named().unwrap_or(Cow::Borrowed("local_shell")))
+                }
+                Some("web_search_call") => RolloutKind::ToolCall(Cow::Borrowed("web_search")),
+                Some("reasoning") => RolloutKind::ModelItem,
+                Some("message") if payload.role.as_deref() == Some("assistant") => {
+                    RolloutKind::ModelItem
+                }
+                _ => RolloutKind::InputItem,
             }
         }
         _ => RolloutKind::Other,
@@ -338,20 +339,6 @@ pub(crate) fn decode_line(line: &[u8]) -> Option<RolloutRecord<'_>> {
         error: schema_error(envelope.error.raw()),
         message: None,
     })
-}
-
-fn harness_effort<'a>(
-    envelope: &RolloutEnvelope<'a>,
-    payload: &ResponseItemPayload<'a>,
-) -> Option<Cow<'a, str>> {
-    if payload.payload_type.as_deref() != Some("configuration_update")
-        || !parse_raw::<RolloutMetadata>(envelope.metadata.raw())?.harness_authored_configuration
-    {
-        return None;
-    }
-    parse_raw::<ConfigurationReasoningPayload<'_>>(payload.reasoning.raw())?
-        .effort
-        .filter(|effort| !effort.trim().is_empty())
 }
 
 fn decode_event<'a>(
@@ -903,17 +890,18 @@ impl<'de> Deserialize<'de> for CodexRawUsage {
     }
 }
 
+fn codex_epoch_millis(raw: u64) -> u64 {
+    if raw > 10_000_000_000 {
+        raw
+    } else {
+        raw * 1_000
+    }
+}
+
 pub(crate) fn normalize_timestamp(timestamp: Option<&CodexTimestamp<'_>>) -> Option<String> {
     match timestamp? {
         CodexTimestamp::String(raw) => non_empty(Some(raw)).map(ToOwned::to_owned),
-        CodexTimestamp::Number(raw) => {
-            let millis = if *raw > 10_000_000_000 {
-                *raw
-            } else {
-                raw.checked_mul(1_000)?
-            };
-            Some(millis_to_rfc3339(millis))
-        }
+        CodexTimestamp::Number(raw) => Some(millis_to_rfc3339(codex_epoch_millis(*raw))),
     }
 }
 
@@ -930,12 +918,7 @@ fn codex_timestamp(timestamp: Option<&CodexTimestamp<'_>>) -> Option<Timestamp> 
     match timestamp? {
         CodexTimestamp::String(raw) => raw.trim().parse().ok(),
         CodexTimestamp::Number(raw) => {
-            let (seconds, nanos) = if *raw > 10_000_000_000 {
-                (raw / 1_000, (raw % 1_000) * 1_000_000)
-            } else {
-                (*raw, 0)
-            };
-            Timestamp::new(i64::try_from(seconds).ok()?, nanos as i32).ok()
+            Timestamp::from_millisecond(i64::try_from(codex_epoch_millis(*raw)).ok()?).ok()
         }
     }
 }
@@ -983,10 +966,6 @@ where
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
-}
-
-fn owned_non_empty(value: Option<&str>) -> Option<String> {
-    non_empty(value).map(ToOwned::to_owned)
 }
 
 fn normalize_agent_path(path: &str) -> Option<String> {

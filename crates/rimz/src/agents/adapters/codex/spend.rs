@@ -52,35 +52,16 @@ use parse::{CodexSpendState, parse_codex_session};
 const INCLUDED_ALLOWANCE_FAST_MULTIPLIER: f64 = 2.5;
 const PURCHASED_CREDITS_FAST_MULTIPLIER: f64 = 2.0;
 
-#[derive(Clone, Copy, Debug)]
-enum CodexPricingBasis {
-    List,
-    IncludedAllowance,
-    PurchasedCredits,
-}
-
-impl CodexPricingBasis {
-    fn from_snapshot(snapshot: Option<&super::rollout::CodexRateLimits<'_>>) -> Self {
-        let Some(snapshot) = snapshot.filter(|snapshot| snapshot.is_plan()) else {
-            return Self::List;
-        };
-        if snapshot.has_credits() && snapshot.allowance_exhausted() {
-            return Self::PurchasedCredits;
-        }
-        Self::IncludedAllowance
-    }
-
-    fn rates(self) -> PricingRates {
-        match self {
-            Self::List => PricingRates::List,
-            Self::IncludedAllowance => PricingRates::Base {
-                fast_multiplier: INCLUDED_ALLOWANCE_FAST_MULTIPLIER,
-            },
-            Self::PurchasedCredits => PricingRates::Base {
-                fast_multiplier: PURCHASED_CREDITS_FAST_MULTIPLIER,
-            },
-        }
-    }
+fn pricing_rates(snapshot: Option<&super::rollout::CodexRateLimits<'_>>) -> PricingRates {
+    let Some(snapshot) = snapshot.filter(|snapshot| snapshot.is_plan()) else {
+        return PricingRates::List;
+    };
+    let fast_multiplier = if snapshot.has_credits() && snapshot.allowance_exhausted() {
+        PURCHASED_CREDITS_FAST_MULTIPLIER
+    } else {
+        INCLUDED_ALLOWANCE_FAST_MULTIPLIER
+    };
+    PricingRates::Base { fast_multiplier }
 }
 
 /// Whether the legacy whole-home walk may enter or count `path`, relative to
@@ -155,18 +136,14 @@ pub(crate) fn parse_codex_spend(
             .cached(event.cache_write_input_tokens, event.cached_input_tokens)
             .fast(event.fast);
         let cost = match prices.price(model) {
-            Some(price) => {
-                price.cost_of_with_rates(codex_billed_split(price, split), event.basis.rates())
-            }
+            Some(price) => price.cost_of_with_rates(codex_billed_split(price, split), event.rates),
             None => {
                 record_unknown_model(&mut unknown_models, model, ts_secs);
                 0.0
             }
         };
         out.push(CachedEntry {
-            dedup_key: Some(
-                codex_event_dedup_key(&event.timestamp, model, &event).into_boxed_str(),
-            ),
+            dedup_key: Some(codex_event_dedup_key(&event).into_boxed_str()),
             model: Some(model.into()),
             tool_calls: event.tool_calls.into(),
             timing: event.timing,
@@ -243,11 +220,13 @@ pub(super) fn codex_billed_split(price: Pricing, split: TokenSplit) -> TokenSpli
     }
 }
 
-fn codex_event_dedup_key(timestamp: &str, model: &str, event: &parse::CodexTokenEvent) -> String {
+fn codex_event_dedup_key(event: &parse::CodexTokenEvent) -> String {
     format!(
-        "codex:{}:{timestamp}:{}:{model}:{}:{}:{}:{}:{}",
-        timestamp.len(),
-        model.len(),
+        "codex:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        event.timestamp.len(),
+        event.timestamp,
+        event.model.len(),
+        event.model,
         event.input_tokens,
         event.cached_input_tokens,
         event.output_tokens,
