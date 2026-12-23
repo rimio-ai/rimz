@@ -10,14 +10,7 @@ use std::path::Path;
 
 const MAX_ANCESTOR_DEPTH: usize = 32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum HookProcessDisposition {
-    StockTui,
-    InternalWorker { owner_pid: u32 },
-    Standalone { owner_pid: u32 },
-}
-
-pub(super) fn hook_process_disposition(pid: u32) -> HookProcessDisposition {
+pub(super) fn hook_process_disposition(pid: u32) -> Option<u32> {
     hook_process_disposition_with(pid, &crate::proc::argv, &|pid| {
         crate::proc::comm_and_ppid(pid).map(|(_, ppid)| ppid)
     })
@@ -27,38 +20,38 @@ fn hook_process_disposition_with(
     pid: u32,
     argv: &dyn Fn(u32) -> Option<Vec<OsString>>,
     parent: &dyn Fn(u32) -> Option<u32>,
-) -> HookProcessDisposition {
+) -> Option<u32> {
     let Some(args) = argv(pid) else {
-        return HookProcessDisposition::Standalone { owner_pid: pid };
+        return Some(pid);
     };
     if !is_droid_argv(&args) {
-        return HookProcessDisposition::Standalone { owner_pid: pid };
+        return Some(pid);
     }
     if !is_exec(&args) {
-        return HookProcessDisposition::StockTui;
+        return None;
     }
     if !is_stream_jsonrpc_worker(&args) {
-        return HookProcessDisposition::Standalone { owner_pid: pid };
+        return Some(pid);
     }
 
     let mut seen = HashSet::from([pid]);
     let mut current = pid;
     for _ in 0..MAX_ANCESTOR_DEPTH {
         let Some(ppid) = parent(current).filter(|ppid| *ppid > 1) else {
-            return HookProcessDisposition::Standalone { owner_pid: pid };
+            return Some(pid);
         };
         if !seen.insert(ppid) {
-            return HookProcessDisposition::Standalone { owner_pid: pid };
+            return Some(pid);
         }
         let Some(parent_args) = argv(ppid) else {
-            return HookProcessDisposition::Standalone { owner_pid: pid };
+            return Some(pid);
         };
         if is_droid_argv(&parent_args) && !is_exec(&parent_args) {
-            return HookProcessDisposition::InternalWorker { owner_pid: ppid };
+            return Some(ppid);
         }
         current = ppid;
     }
-    HookProcessDisposition::Standalone { owner_pid: pid }
+    Some(pid)
 }
 
 fn is_droid_argv(args: &[OsString]) -> bool {
@@ -73,8 +66,7 @@ fn is_exec(args: &[OsString]) -> bool {
 }
 
 fn is_stream_jsonrpc_worker(args: &[OsString]) -> bool {
-    is_exec(args)
-        && has_option(args, "--input-format", "stream-jsonrpc")
+    has_option(args, "--input-format", "stream-jsonrpc")
         && has_option(args, "--output-format", "stream-jsonrpc")
 }
 
@@ -88,7 +80,7 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    fn classify(table: &[(u32, u32, &[&str])], pid: u32) -> HookProcessDisposition {
+    fn classify(table: &[(u32, u32, &[&str])], pid: u32) -> Option<u32> {
         let table = table
             .iter()
             .map(|(pid, ppid, args)| {
@@ -118,11 +110,7 @@ mod tests {
             &["droid", "fix", "the", "parser"][..],
             &["/opt/droid-aarch64-apple-darwin", "--use-spec"][..],
         ] {
-            assert_eq!(
-                classify(&[(10, 1, args)], 10),
-                HookProcessDisposition::StockTui,
-                "{args:?}"
-            );
+            assert_eq!(classify(&[(10, 1, args)], 10), None, "{args:?}");
         }
     }
 
@@ -141,10 +129,7 @@ mod tests {
             (20, 10, &["node", "wrapper.js"][..]),
             (10, 1, &["droid", "--resume", "session-1"][..]),
         ];
-        assert_eq!(
-            classify(&table, 30),
-            HookProcessDisposition::InternalWorker { owner_pid: 10 }
-        );
+        assert_eq!(classify(&table, 30), Some(10));
     }
 
     #[test]
@@ -161,11 +146,7 @@ mod tests {
             ][..],
             &["sh", "-c", "droid exec --input-format stream-jsonrpc"][..],
         ] {
-            assert_eq!(
-                classify(&[(30, 1, args)], 30),
-                HookProcessDisposition::Standalone { owner_pid: 30 },
-                "{args:?}"
-            );
+            assert_eq!(classify(&[(30, 1, args)], 30), Some(30), "{args:?}");
         }
     }
 
@@ -179,13 +160,10 @@ mod tests {
             "--output-format",
             "stream-jsonrpc",
         ];
-        assert_eq!(
-            classify(&[(30, 20, worker.as_slice())], 30),
-            HookProcessDisposition::Standalone { owner_pid: 30 }
-        );
+        assert_eq!(classify(&[(30, 20, worker.as_slice())], 30), Some(30));
         assert_eq!(
             classify(&[(30, 20, worker.as_slice()), (20, 30, &["sh"][..])], 30),
-            HookProcessDisposition::Standalone { owner_pid: 30 }
+            Some(30)
         );
 
         let mut deep = vec![(100, 99, worker.as_slice())];
@@ -193,9 +171,6 @@ mod tests {
             deep.push((pid, pid - 1, &["sh"][..]));
         }
         deep.push((66, 1, &["droid"][..]));
-        assert_eq!(
-            classify(&deep, 100),
-            HookProcessDisposition::Standalone { owner_pid: 100 }
-        );
+        assert_eq!(classify(&deep, 100), Some(100));
     }
 }

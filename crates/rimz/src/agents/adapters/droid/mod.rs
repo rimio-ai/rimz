@@ -281,11 +281,10 @@ impl crate::agents::capabilities::HookCapability for DroidAdapter {
             return super::HookIngressDecision::Accept(super::HookIngressOwner::agent(None));
         };
         match process::hook_process_disposition(pid) {
-            process::HookProcessDisposition::StockTui => {
+            None => {
                 super::HookIngressDecision::Ignore(super::HookIngressIgnoreReason::DroidStockTui)
             }
-            process::HookProcessDisposition::InternalWorker { owner_pid }
-            | process::HookProcessDisposition::Standalone { owner_pid } => {
+            Some(owner_pid) => {
                 super::HookIngressDecision::Accept(super::HookIngressOwner::agent(Some(owner_pid)))
             }
         }
