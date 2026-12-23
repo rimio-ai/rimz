@@ -1,5 +1,3 @@
-//! OMP's RimZ-authored hook envelopes.
-
 use serde::Deserialize;
 use serde_json::Value;
 
