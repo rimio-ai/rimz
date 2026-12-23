@@ -2132,14 +2132,8 @@ fn finish_hold_wake(
     cause: rimz::harness::hibernate::WakeCause,
     input_bytes: Option<usize>,
 ) -> HoldExit {
-    use rimz::harness::hibernate::WakeCause;
-
     let entry = build_hold_log_entry(last_entry, pane, kind, agent_id);
     rimz::harness::hibernate::record_hold_wake(paths, runtime, &entry, cause, input_bytes);
-    if matches!(cause, WakeCause::Key | WakeCause::Restart) {
-        rimz::harness::hibernate::clear_pane_closing(paths, pane);
-        let _ = rimz::store::hibernate::withdraw(paths, kind, agent_id);
-    }
     HoldExit::Resume
 }
 
@@ -2184,7 +2178,7 @@ pub(super) fn hold_loop_with(
             pane,
             kind,
             agent_id,
-            last_entry.as_ref(),
+            unrecorded.as_ref().or(last_entry.as_ref()),
             WakeCause::Restart,
             None,
         ));
@@ -2274,7 +2268,7 @@ pub(super) fn hold_loop_with(
                     pane,
                     kind,
                     agent_id,
-                    last_entry.as_ref(),
+                    unrecorded.as_ref().or(last_entry.as_ref()),
                     WakeCause::Key,
                     Some(input_bytes),
                 ));
@@ -2290,7 +2284,7 @@ pub(super) fn hold_loop_with(
                 pane,
                 kind,
                 agent_id,
-                last_entry.as_ref(),
+                unrecorded.as_ref().or(last_entry.as_ref()),
                 WakeCause::Key,
                 Some(input_bytes),
             ));
@@ -2342,7 +2336,7 @@ pub(super) fn hold_loop_with(
                 pane,
                 kind,
                 agent_id,
-                last_entry.as_ref(),
+                unrecorded.as_ref().or(last_entry.as_ref()),
                 WakeCause::MissingRecord,
                 None,
             ));
@@ -2362,7 +2356,7 @@ pub(super) fn hold_loop_with(
                     pane,
                     kind,
                     agent_id,
-                    last_entry.as_ref(),
+                    unrecorded.as_ref().or(last_entry.as_ref()),
                     WakeCause::Restart,
                     None,
                 ));
@@ -2393,7 +2387,7 @@ pub(super) fn hold_loop_with(
             pane,
             kind,
             agent_id,
-            last_entry.as_ref(),
+            unrecorded.as_ref().or(last_entry.as_ref()),
             WakeCause::MissingRecord,
             None,
         ));
