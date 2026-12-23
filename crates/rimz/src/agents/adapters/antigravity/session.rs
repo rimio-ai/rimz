@@ -163,15 +163,10 @@ struct ToolQuestion {
     question: String,
 }
 
-#[derive(Clone)]
 struct FoldedSession {
     first_event_at: Option<Timestamp>,
     last_activity: Option<Timestamp>,
-    status: AgentStatus,
-    phase: TurnPhase,
-    latest_prompt: Option<String>,
-    native_prompt_detail: Option<String>,
-    waiting_since: Option<Timestamp>,
+    state: LocalSessionState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,7 +228,6 @@ struct DiscoveredConversation {
     session_id: String,
     transcript_path: PathBuf,
     created_at: Timestamp,
-    first_event_at: Option<Timestamp>,
     last_activity: Timestamp,
     projection: LocalSessionProjection,
 }
@@ -645,16 +639,8 @@ fn discover_conversation(
         session_id: session_id.to_owned(),
         transcript_path: path.to_path_buf(),
         created_at,
-        first_event_at: Some(created_at),
         last_activity,
-        projection: LocalSessionProjection::Lifecycle(Box::new(LocalSessionState {
-            status: folded.status,
-            phase: folded.phase,
-            latest_prompt: folded.latest_prompt,
-            native_prompt_detail: folded.native_prompt_detail,
-            waiting_since: folded.waiting_since,
-            usage: None,
-        })),
+        projection: LocalSessionProjection::Lifecycle(Box::new(folded.state)),
     })
 }
 
@@ -672,7 +658,7 @@ fn materialize(
         created_at: conversation.created_at,
         fresh_binding_at: (current_session_id == Some(conversation.session_id.as_str()))
             .then_some(conversation.created_at),
-        first_event_at: conversation.first_event_at,
+        first_event_at: Some(conversation.created_at),
         last_activity: conversation.last_activity,
         projection: conversation.projection.clone(),
     }
@@ -923,7 +909,7 @@ pub(super) fn read_prompt_under(
 pub(super) fn latest_prompt_under(home: &Path, path: &Path, session_id: &str) -> Option<String> {
     valid_transcript_under(home, path, session_id).then_some(())?;
     let lines = read_transcript_tail(path)?;
-    fold(&lines).latest_prompt
+    fold(&lines).state.latest_prompt
 }
 
 fn read_prompt_tail_or_full(
@@ -1358,14 +1344,7 @@ pub(super) fn fixture_observation() -> LocalSessionObservation {
         fresh_binding_at: Some(created_at),
         first_event_at: Some(created_at),
         last_activity: folded.last_activity.unwrap(),
-        projection: LocalSessionProjection::Lifecycle(Box::new(LocalSessionState {
-            status: folded.status,
-            phase: folded.phase,
-            latest_prompt: folded.latest_prompt,
-            native_prompt_detail: folded.native_prompt_detail,
-            waiting_since: folded.waiting_since,
-            usage: None,
-        })),
+        projection: LocalSessionProjection::Lifecycle(Box::new(folded.state)),
     }
 }
 
@@ -1575,11 +1554,14 @@ fn fold(lines: &str) -> FoldedSession {
     let mut folded = FoldedSession {
         first_event_at: None,
         last_activity: None,
-        status: AgentStatus::Idle,
-        phase: TurnPhase::Idle,
-        latest_prompt: None,
-        native_prompt_detail: None,
-        waiting_since: None,
+        state: LocalSessionState {
+            status: AgentStatus::Idle,
+            phase: TurnPhase::Idle,
+            latest_prompt: None,
+            native_prompt_detail: None,
+            waiting_since: None,
+            usage: None,
+        },
     };
     let mut background_tasks = RunningTasks::default();
     for record in parse_records(lines) {
@@ -1610,29 +1592,34 @@ fn fold(lines: &str) -> FoldedSession {
         };
         folded.first_event_at.get_or_insert(at);
         folded.last_activity = Some(at);
-        folded.native_prompt_detail = None;
-        folded.waiting_since = None;
+        folded.state.native_prompt_detail = None;
+        folded.state.waiting_since = None;
         if record.status == "ERROR" {
-            (folded.status, folded.phase) = (AgentStatus::Failed, TurnPhase::Idle);
+            (folded.state.status, folded.state.phase) = (AgentStatus::Failed, TurnPhase::Idle);
             continue;
         }
         match role {
             TranscriptRole::Steering => continue,
             TranscriptRole::User => {
-                (folded.status, folded.phase) = (AgentStatus::Running, TurnPhase::Reasoning);
-                folded.latest_prompt = user_prompt;
+                (folded.state.status, folded.state.phase) =
+                    (AgentStatus::Running, TurnPhase::Reasoning);
+                folded.state.latest_prompt = user_prompt;
             }
             TranscriptRole::Assistant => {
                 if let Some(question) = native_question(&record) {
-                    (folded.status, folded.phase) = (AgentStatus::Waiting, TurnPhase::Idle);
-                    folded.native_prompt_detail = Some(question);
-                    folded.waiting_since = Some(at);
+                    (folded.state.status, folded.state.phase) =
+                        (AgentStatus::Waiting, TurnPhase::Idle);
+                    folded.state.native_prompt_detail = Some(question);
+                    folded.state.waiting_since = Some(at);
                 } else if !record.tool_calls.is_empty() {
-                    (folded.status, folded.phase) = (AgentStatus::Running, TurnPhase::Reasoning);
+                    (folded.state.status, folded.state.phase) =
+                        (AgentStatus::Running, TurnPhase::Reasoning);
                 } else if !background_tasks.is_empty() {
-                    (folded.status, folded.phase) = (AgentStatus::Running, TurnPhase::Parked);
+                    (folded.state.status, folded.state.phase) =
+                        (AgentStatus::Running, TurnPhase::Parked);
                 } else {
-                    (folded.status, folded.phase) = (AgentStatus::Success, TurnPhase::Idle);
+                    (folded.state.status, folded.state.phase) =
+                        (AgentStatus::Success, TurnPhase::Idle);
                 }
             }
         }
