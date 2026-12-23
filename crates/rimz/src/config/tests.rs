@@ -4413,6 +4413,12 @@ fn hibernate_after_defaults_to_6h_and_retires_deep_and_unload_after() {
                 )
             });
         assert!(warning.to_string().contains("is retired"), "{warning}");
+        assert!(
+            warning
+                .to_string()
+                .contains("`after = \"off\"` keeps idle agents from being stopped"),
+            "{warning}"
+        );
     }
 }
 

@@ -551,7 +551,8 @@ fn retired_key_fix(key: &str, in_named_file: bool) -> Option<String> {
         "agents.hibernate.deep_after" | "agents.hibernate.unload_after"
     ) {
         return Some(
-            "hibernation uses the single `agents.hibernate.after` timer; set `after` under `[agents.hibernate]`"
+            "hibernation uses the single `agents.hibernate.after` timer; set `after` under `[agents.hibernate]`, \
+             where `after = \"off\"` keeps idle agents from being stopped"
                 .to_owned(),
         );
     }
