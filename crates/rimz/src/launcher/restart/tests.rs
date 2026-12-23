@@ -64,3 +64,87 @@ fn restarting_peer_fails_only_its_open_turn() {
     runs.sort_by_key(|run| run.team.is_some());
     assert_eq!(runs, vec![failed, team]);
 }
+
+#[test]
+fn an_older_wrapper_that_drops_the_order_is_given_it_again_and_woken() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let workspace = crate::WorkspaceResolver::resolve_under(dir.path(), None, dir.path()).unwrap();
+    let store = crate::Store::open(
+        crate::StatePaths::under(workspace.workspace_id.clone(), &dir.path().join("state"))
+            .unwrap(),
+        crate::RuntimePaths::under(workspace.workspace_id.clone(), &dir.path().join("runtime"))
+            .unwrap(),
+    )
+    .unwrap();
+    let agent = crate::testkit::agent_state("claude", "session", jiff::Timestamp::now());
+    let pane: PaneId = "tmux:%3".parse().unwrap();
+    let socket = store.runtime_paths().wrapper_control_socket_path(&pane);
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let _wrapper = std::os::unix::net::UnixDatagram::bind(&socket).unwrap();
+    crate::store::hibernate::record(
+        store.paths(),
+        Entry {
+            kind: agent.kind.clone(),
+            agent_id: agent.agent_id.clone(),
+            pane_id: pane.clone(),
+            since: jiff::Timestamp::now(),
+            wake_error: None,
+            wake_retry: None,
+            restart: None,
+            reclaimed_bytes: 0,
+            stage: Stage::Hibernating,
+            wrapper_pid: Some(std::process::id()),
+            wrapper_start: crate::proc::process_start_token(std::process::id()),
+        },
+    )
+    .unwrap();
+    let (posture, _) = swap::restart_posture(
+        &agent,
+        &[],
+        dir.path(),
+        &crate::config::MachineConfig::default(),
+    )
+    .unwrap();
+    let request =
+        swap::fresh_launch_request(&agent, swap::restart_cell(&agent, &posture), None).unwrap();
+    let order = RestartOrder {
+        ordered_at: jiff::Timestamp::now(),
+        tried: false,
+        account: None,
+        continue_session: true,
+        no_continue: false,
+        run: None,
+        abandons_run: None,
+        unbriefed: false,
+    };
+    let restart = Restart {
+        workspace: &workspace,
+        store: &store,
+        agent: &agent,
+        agents: &[],
+        pane: &pane,
+        cwd: dir.path(),
+        posture: &posture,
+        request: &request,
+        focus: LaunchFocus::Keep,
+    };
+    let (outcome, carried) = std::thread::scope(|scope| {
+        let provider = scope.spawn(|| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < deadline {
+                if let Some(pending) = read_wake_pending(store.runtime_paths(), &pane) {
+                    crate::harness::hibernate::clear_wake_pending(store.runtime_paths(), &pane);
+                    return pending.restart;
+                }
+                std::thread::sleep(AWAIT_POLL);
+            }
+            None
+        });
+        (restart.wait(&order, &pane, 0), provider.join().unwrap())
+    });
+    assert!(
+        matches!(outcome, Ok(RestartOutcome::Started)),
+        "{outcome:?}"
+    );
+    assert_eq!(carried, Some(order));
+}
