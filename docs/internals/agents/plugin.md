@@ -1,152 +1,46 @@
 # Agent plugin internals
 
-A process plugin is a third-party agent that joins RimZ through a bundle directory instead of compiled Rust. [`agents/adapters/plugin/`](../../../crates/rimz/src/agents/adapters/plugin/mod.rs) turns each bundle into an `AgentDefinition` from three inputs: a static manifest that becomes the `AgentSpec`, canonical JSON envelopes that the agent's own shim pushes through `rimz hooks feed`, and optional short-lived probe executables that RimZ runs for spend, account, and version.
+> Read [agent-plugins.md](../../reference/agent-plugins.md) first for the public bundle, manifest, canonical envelope, probe, and coverage contract. Read [adapter.md](./adapter.md) for the registry, capability traits, and support grids, and [model.md](./model.md) for the agent state machine.
 
-The public contract is [agent-plugins.md](../../reference/agent-plugins.md): the bundle layout, every manifest field, the envelope fields, the probe request and response shapes and their limits, and coverage and doctor reporting. Read it first. This page covers how the code handles those inputs and what a change must keep true. The registry and the capability traits the adapter implements are in [adapter.md](./adapter.md).
+[`crates/rimz/src/agents/adapters/plugin/mod.rs`](../../../crates/rimz/src/agents/adapters/plugin/mod.rs) turns each machine-tier `agents.d/<kind>/agent.toml` bundle into an `AgentDefinition` (`AgentSpec` + `PluginAdapter`).
 
-A plugin registers a kind. [Markdown definitions](../../reference/definitions.md) are a separate surface: they configure profiles and teams that use a kind, and they never register one.
-
-## Module map
-
-| File | Owns |
-| --- | --- |
-| [`mod.rs`](../../../crates/rimz/src/agents/adapters/plugin/mod.rs) | `PluginAdapter`, its capability impls, and spec derivation (`build_descriptor`, `derive_turn_lifecycle`) |
-| [`manifest.rs`](../../../crates/rimz/src/agents/adapters/plugin/manifest.rs) | `PluginManifest` schema, `validate`, `valid_kind`, bundle-relative path resolution |
-| [`load.rs`](../../../crates/rimz/src/agents/adapters/plugin/load.rs) | `plugins_root`, the directory scan, `LoadedPlugins`, the process cache `loaded()`, doctor diagnostics |
-| [`protocol.rs`](../../../crates/rimz/src/agents/adapters/plugin/protocol.rs) | protocol-1 `Envelope`, `CANONICAL_EVENTS`, `CanonicalEvent::normalize` |
-| [`probes.rs`](../../../crates/rimz/src/agents/adapters/plugin/probes.rs) | the bounded subprocess runner and the spend, account, and version mappings |
-| [`check.rs`](../../../crates/rimz/src/agents/adapters/plugin/check.rs) | `check_from_root`: the authoring report behind `rimz agents check` |
-
-Code outside `agents` reaches this module only through the provider-neutral façade [`agents/plugins.rs`](../../../crates/rimz/src/agents/plugins.rs). Inside `agents`, the registry reads `loaded()` ([adapter.md](./adapter.md#the-registry)).
-
-`probes.rs` counts as a spend parser for `cargo xtask invariants`. Like every adapter's `spend.rs`, it stays read-only: it may not import store-write, run-wake, or broker modules (`ensure_spend_parser_boundaries` in [`xtask/src/invariants.rs`](../../../xtask/src/invariants.rs)).
+Code outside `agents` reaches this module only through `crates/rimz/src/agents/plugins.rs`; inside `agents`, `crates/rimz/src/agents/registry.rs` is the sole reader of `crates/rimz/src/agents/adapters/plugin/load.rs::loaded`. `crates/rimz/src/agents/adapters/plugin/probes.rs` counts as a spend parser for `xtask/src/invariants.rs::ensure_spend_parser_boundaries`, so it stays read-only and may not import store-write, run-wake, or broker modules.
 
 ## Loading and the registry
 
-`load_from_root` builds every plugin in one pass over `agents.d/*/agent.toml` under the RimZ home (`plugins_root`):
+`crates/rimz/src/agents/adapters/plugin/load.rs::load_from_root` sorts discovered `agents.d/*/agent.toml` paths so display and process-name precedence stay deterministic, validates each manifest through `crates/rimz/src/agents/adapters/plugin/manifest.rs::PluginManifest::parse` (which ties `kind` to the bundle directory name, so no separate duplicate-kind pass is needed), builds the adapter, and runs `AgentDefinition::validate` as a backstop. A `PluginLoadError`'s `kind_hint` is the bundle's directory name, so a manifest that does not parse can still be matched to a kind.
 
-1. Collect. List each subdirectory's `agent.toml` and sort the paths, so display order is deterministic. A missing `agents.d` yields no plugins.
-2. Validate. Parse the TOML and run `PluginManifest::validate`. An unreadable manifest is rejected at this step too. The rules include protocol 1, the kind grammar (`valid_kind`), the reserved kind `fallback` (a `harness.prompt_cache_ttl` key), no collision with a `registry::BUILTINS` kind, a kind equal to the directory name, unique canonical `emits` that include `session_start`, editing tools that are a subset of mutating tools, a `{session_id}` placeholder in `resume`, a non-empty argv for each declared probe, and an existing `setup-doc` file. The reference's [manifest tables](../../reference/agent-plugins.md#manifest) state each rule as an author meets it.
-3. Deduplicate. Reject a kind that an earlier path in sort order already took. Step 2 ties each kind to its directory name, so this check is a backstop that cannot fire today.
-4. Build. `build_adapter` builds and leaks the adapter and its spec, then `AgentDefinition::validate` runs. It repeats checks that step 2 already made, so it is a backstop too.
+`crates/rimz/src/agents/adapters/plugin/load.rs::loaded` (`loaded_for_root`) caches each plugin root once per process and warns on each rejected manifest. Because the registry reads `loaded()`, every caller of `crates/rimz/src/agents/registry.rs::all_definitions` sees each valid plugin. `crates/rimz/src/agents/registry.rs::find_definition` matches built-in kinds and aliases first, and the manifest check compares a plugin's kind with built-in kinds but not with their aliases, so a plugin named after a built-in alias (such as `agy`) is listed but resolves to the built-in. Code that scans `BUILTINS` directly never sees plugins ([adapter.md](./adapter.md#the-registry)). Long-lived processes keep the set loaded on first read until restart (the hook drainer's apply worker refreshes when it restarts on idle close, `APPLY_RUN_CAP`, error, or drainer exit; short-lived `rimz hooks feed` sees changes immediately), while `rimz agents register --check` (`crates/rimz/src/cli/agents_cmd/register.rs`) and `rimz agents check` (`crates/rimz/src/agents/adapters/plugin/check.rs::check_from_root`) call `load_from_root` directly so authoring commands read fresh bundles.
 
-The result is `LoadedPlugins`: the valid `definitions`, one `PluginLoadError` per rejected manifest, one `PluginDiagnostic` per manifest either way, and the module-private `plugin_adapters` behind `definitions`, which `check_from_root` reads to reach a bundle's manifest and probes. A load error's `kind_hint` is the bundle's directory name. The hook feed and `rimz agents check` use it to match a broken bundle to a kind.
+Because `AgentDefinition` and `AgentSpec` store `&'static` references like built-in adapters, `crates/rimz/src/agents/adapters/plugin/mod.rs::build_adapter` intentionally leaks the manifest, bundle path, spec, and derived strings and slices once per load (including a manifest `AgentDefinition::validate` later rejects). The leak is bounded by machine configuration; supporting live manifest reload would require moving registry APIs to owned `Arc` values.
 
-`crates/rimz/src/agents/adapters/plugin/load.rs::loaded` caches each plugin root once per process in a `LazyLock<Mutex<HashMap<PathBuf, &'static LoadedPlugins>>>` (`loaded_for_root`) and logs one warning per rejected manifest. Because the registry reads `loaded()` ([adapter.md](./adapter.md#the-registry)), a valid plugin reaches every consumer that resolves agents through the registry with no plugin-specific branch. `rimz agents register --check` calls `load_from_root` directly and `rimz agents check` runs `check_from_root` (which calls `load_from_root`), so both get a fresh load.
+Test and `testkit` builds chain a thread-local overlay (`crates/rimz/src/agents/registry.rs::overlay_test_plugins`) into `all_definitions`, `find_definition`, and `spec_by_kind` after `BUILTINS` and ahead of `loaded()`, letting tests exercise registry readers without touching `agents.d`.
 
-Test and `testkit` builds chain a thread-local overlay into `registry::all_definitions`, `registry::find_definition`, and `registry::spec_by_kind`: after `BUILTINS`, lookups and iterations see the overlay before `loaded()`. `registry::overlay_test_plugins` loads manifests from a temporary root through `load_from_root` and serves their definitions on the calling thread until the returned guard drops, so a unit test pins kind-keyed and iterating readers with a plugin without touching `agents.d`. Two helpers exist only in the crate's own unit tests, not in a `testkit` build: `TestPluginOverlay::root` returns the temporary root path, and `registry::overlay_standard_test_plugins` loads the shared full (`testbot`) and minimal (`minimalbot`) manifests.
-
-The once-per-process load means a long-lived process keeps the plugin set it saw at its first registry read. A bundle that is added, fixed, or broken later reaches that process only after it restarts. Short-lived commands, such as each `rimz hooks feed`, see the change at once, and the drainer's apply worker sees it after restarting on idle close, `APPLY_RUN_CAP`, an error, or drainer exit ([the hook path](./adapter.md#the-hook-path)).
-
-A plugin's spec must outlive the process like a built-in's `static` spec, because `AgentDefinition` and `AgentSpec` hold `&'static` references. `build_adapter` therefore leaks the manifest, the bundle path, the spec, and every derived string and slice. The leak happens once per load, including for a manifest that step 4 rejects, so its size is bounded by machine configuration. Live manifest reload would need the registry to move to owned shared values, as the comment on `build_adapter` says.
+A broken bundle must not block room entry or break the agent's hooks, so `crates/rimz/src/room/judgment.rs::judge_with_config_root` only warns, and `crates/rimz/src/cli/hooks.rs::run_feed_inner` exits 0 without reading stdin when the source resolves to no agent and a load error's `kind_hint` names it. A broken bundle named after a built-in kind or alias resolves to the built-in, which reads stdin as usual.
 
 ## The derived spec
 
-`build_descriptor` fills the `AgentSpec` from the manifest, and a plugin cannot set what the manifest has no field for. The values it fixes for every plugin:
+`crates/rimz/src/agents/adapters/plugin/mod.rs::build_descriptor` and `derive_turn_lifecycle` compute `AgentSpec` and its typed `Capabilities` directly from the manifest's `emits`, capability flags, and probes so runtime policy follows the bundle:
 
-| Spec field | Plugin value |
-| --- | --- |
-| `bin_names` | the kind alone |
-| `aliases`, `expected_windows`, `tools.blocking` | empty |
-| `plan_label` | `TitleCaseOnly` |
-| `plan_capacities` | none |
-| `tool_rules`, `host_skills` | `Unsupported` |
-| `capabilities.turn_lifecycle` | `Ready` when `emits` includes `session_start`, `turn_start`, and `turn_end`; otherwise `Unavailable { reason }` naming the missing events and `<dir>/agent.toml` |
-| `capabilities.native_signals` | each of `turn_started`, `turn_ended`, `tool_used`, `awaiting_input`, and `compaction_ended` is true when its canonical event (`turn_start`, `turn_end`, `tool_use`, `awaiting_input`, `compaction_end`) is in `emits` |
-| `capabilities.observes_compaction` | true when `emits` includes both `compaction_start` and `compaction_end` |
-| `capabilities.reads_live_context` | true when `[capabilities].context-usage` is true or `emits` includes `context` |
-| `capabilities.context_reading` | `ContextReadingShape::Uniform(ChannelReadingShape::PluginWire)` (see the `plugin` row in [adapter.md](./adapter.md#context-reading-decision-table)) |
-| `capabilities.hook_install` | `HookInstallSupport::SelfManaged { reason }` naming the bundle's resolved `setup-doc` path |
-| `capabilities.authoritative_account_spend` | true when `[probes].spend` is declared |
-| `capabilities.realtime_cost_reconciliation` | `RealtimeCostReconciliation::Supplement` when `emits` includes `context`, otherwise `None` |
-| `capabilities.account_login_surface` | true when `[probes].account` is declared. Without it the support report still leaves the plan value pending, not unsupported, because a `context` event can carry `account` (`crates/rimz/src/agents/definition.rs::AgentSpec::may_supply`) |
-| `capabilities.native_ask_ui`, `registers_lazily`, `reports_start_on_resume` | from `[capabilities]` |
-| `capabilities.direct_account_usage` | true when an account probe is declared |
-| `capabilities.local_session_discovery` | `Unsupported` |
-| `capabilities.transcript_tail_context`, `context_lags_compaction`, `lifecycle_reports_fill`, `daemon_hooked_sessions`, `transcript_origin_override`, `prompt_context`, `hook_context`, `remote_control`, `permission_before_auto_review`, `request_start_record` | off |
-| `capabilities.allows_scenario_set_model` | true when `emits` includes `context` |
-| `capabilities.observations` | `crates/rimz/src/agents/definition.rs::DecoderObservations`: `question_ask` is `emits.contains("awaiting_input") && native-ask-ui`, `native_child_lifecycle` is `subagents && emits.contains("subagent_start") && emits.contains("subagent_end")`, `live_permission_mode`/`session_end_reason`/`request_retry` are `false` (absent from protocol 1), and every other field defaults `true` |
-| `capabilities.same_pane_session` | `KeepPrimary` |
-| `launch` | `LaunchSpec::EMPTY` without a `[launch]` table. The two `launch.*` rows below hold only with one |
-| `launch.prompt` | positional after `--` |
-| `launch.resume`, `fork`, `max_turn_flag`, `presets.auto_compact`, `presets.fast` | none. Resume argv comes from `resume_command` instead |
-| `actions.deliver` | `None` |
-| `actions.compact` | `Some(CompactRecipe)` when `[launch].compact-command` is set (manifest `token`, `CompactGuidance::Bare`, `CompactContinuation::SeparatePrompt`, `CompactMidTurn::InterruptThenCommand`); `None` otherwise |
-| `default_model`, `default_context_window` | none |
-| `thread_key` | `[transcripts].thread-key`, default `PerFile` |
-
-The installation, runtime-control, session, and transcript capability traits are empty impls, and `skills_home` returns `None`. `launch_command` and `resume_command` resolve `argv[0]` with `probes::resolve_executable`, the same rule as probes: a path that contains a separator joins the bundle directory.
-
-### Coverage reporting
-
-Plugins are not graded against the built-in sample corpus, so `rimz coverage` appends every valid plugin after the built-ins in every grid with `?` (`GridCellState::Untested`, detail `untested: plugin adapter`). `emits`, `[capabilities]`, and `[probes]` instead drive the typed `Capabilities` fields on `AgentSpec` (`turn_lifecycle`, `native_signals`, `observes_compaction`, `reads_live_context`, `authoritative_account_spend`, `realtime_cost_reconciliation`, `account_login_surface`, `direct_account_usage`, and `observations`).
-
-[adapter.md#support-grids](./adapter.md#support-grids) defines the grids and how built-in cells are derived.
-
-`emits` constrains those derived capabilities, never ingest: a valid canonical event missing from `emits` still decodes.
+- Plugins are never graded against the built-in sample corpus, so `rimz coverage` (`crates/rimz/src/cli/coverage.rs::collect_report`, `crates/rimz/src/cli/coverage.rs::build_matrix`) appends every valid plugin after the built-ins in every grid with `?` (`GridCellState::Untested`, JSON detail `untested: plugin adapter`; [adapter.md](./adapter.md#support-grids)).
+- `crates/rimz/src/agents/definition.rs::AgentSpec::may_supply` still leaves `ProviderPanelValue::Plan` possible even when no account probe is declared, because a `context` event can carry `account`.
+- `build_descriptor` turns off the `live_permission_mode`, `session_end_reason`, and `request_retry` observations because protocol 1 carries none of them.
+- A canonical event missing from `emits` still decodes, with one warning per `(kind, event)` per process (`crates/rimz/src/agents/adapters/plugin/mod.rs::warn_undeclared_once`). `emits` still decides behaviour: `build_descriptor` derives the event-backed `Capabilities` facts from it, some together with a `[capabilities]` flag, so a shim that sends `turn_start` but leaves it out of `emits` loses message delivery, supervised runs, and smart compaction.
+- `AccountCapability::has_quota_surface` keeps its `false` default because the plugin account wire carries no `sub_provider`.
 
 ## Hook ingest
 
-The shim runs `rimz hooks feed --source <kind> --event <event>` with one envelope on stdin. The feed treats a plugin like any adapter ([adapter.md#the-feed](./adapter.md#the-feed)): it reads and parses the payload, appends a raw frame to the room's ingress log, and prints the reply. A plugin inherits the silent `payload_hook_reply`, so hook stdout stays empty. The envelope is decoded later through `PluginAdapter::decode_hook`, which `process_frame` in [`hook_drain/apply.rs`](../../../crates/rimz/src/hook_drain/apply.rs) calls in the drainer's `rimz hooks apply` worker. One exception: a feed under scoped isolation that cannot reach the host drainer calls `process_frame` inline and appends no frame.
+Protocol 1 delivers events only through `rimz hooks feed --source <kind> [--event <event>]`. The envelope (`crates/rimz/src/agents/adapters/plugin/protocol.rs::Envelope`) carries nothing specific to process execution, so the vocabulary does not depend on that path. Plugins inherit the default empty `payload_hook_reply`, keeping hook stdout silent so the user answers prompts in the agent's own UI.
 
-`decode_hook` runs these steps:
+`crates/rimz/src/agents/adapters/plugin/mod.rs::PluginAdapter::decode_hook` parses envelopes through `crates/rimz/src/agents/adapters/plugin/protocol.rs::Envelope::parse` (logging failures at debug level and returning `AgentHookClass::Unknown` with no observation), enforces shared root and subagent identity rules (`resolve_root_identity`, `resolve_subagent_identity`, stopping with class and ask kind alone when identity fails so a child event never touches its parent), and projects the top-level token fields through the same `PluginTokenWire::reading` on lifecycle and `context` events (on `context`, a nested `tokens` object replaces them; lifecycle events ignore it, [adapter.md](./adapter.md#context-reading-decision-table)). `crates/rimz/src/agents/adapters/plugin/mod.rs::normalize_context` drops `permission_mode` and `request_retry` before parsing: protocol 1 defines neither, and a malformed one would fail the whole `AgentContext` parse and lose the model and tokens with it. It parses `tokens` through `PluginTokenWire`, so a plugin cannot set that object's internal reading fields.
 
-1. Parse. `Envelope::parse` deserializes the payload once. It fails on a shape serde rejects (including a known event with malformed typed fields), a `protocol` other than 1, a `hook_event_name` that differs from the feed's event name, or a `subagent_end` whose explicit `errored` contradicts its `outcome`. A failure logs at debug level and returns class `Unknown` with no observation.
-2. Check `emits`. An event name absent from `emits` logs `warn_undeclared_once`, once per kind and event per process. A name outside `CANONICAL_EVENTS` parses as `CanonicalEvent::Unknown` and can never be in `emits`, so it takes this warning before it returns class `Unknown` with no signal.
-3. Classify tools. A `tool_use` counts as mutating when `is_error` is false and `tool_name` is in the spec's mutating tools, and as editing when the name is also in the editing tools.
-4. Normalize. `CanonicalEvent::normalize` maps the event to its class, ask kind, `LifecycleSignal`, ask questions and detail, turn error, final message, and the progress and session-ended flags.
-5. Resolve identity. Events follow the shared subagent and root rules ([model.md](./model.md#subagents)), so a non-empty `agent_id` on a root event must equal `session_id`. An event that fails them stops here with its class and ask kind alone: no route, progress, context, or lifecycle observation.
-6. Route. The route key is `agent_id`, falling back to `session_id`. The session is `session_id`, and `cwd` is the worktree.
-7. Attach context. A `context` event attaches a `ContextObservation`. `normalize_context` strips `permission_mode` and `request_retry` keys before deserializing, stamps `source` and `observed_at`, and folds top-level `model`, `total_cost_usd`, `rate_limits`, and token fields into the `AgentContext` shape where the record's own fields are absent. The observation needs a root identity, so a context envelope without a `session_id` attaches none. A `context` event carries no lifecycle signal and stops here.
-8. Observe. The `AgentLifecycleObservation` carries model, effort, usage (`context_pct` capped at 100), the transcript path, and the `turn_start` prompt as both task and prompt.
-
-`native-ask-ui` decides what an `awaiting_input` does. The event always decodes as `AwaitingUser`, but `process_frame` records it only when the spec declares `native_ask_ui`. With the flag off, the raw frame still reaches the ingress log like any other (except on the inline path above), but its apply records nothing: no waiting state, no transcript ask, and no usage from that envelope. No native prompt exists for a waiting row to route the user to. Every built-in declares the flag, so this branch runs only for a plugin. [adapter.md#two-channels](./adapter.md#two-channels) describes the ask channel the flag gates, and `capabilities.observations.question_ask` stays `false` in the same case.
-
-`rimz hooks feed` is the only delivery path that protocol 1 has. The envelope carries nothing specific to process execution, so the vocabulary does not depend on it.
+A valid `awaiting_input` decodes, whatever `native-ask-ui` says, as `AgentHookClass::AwaitingUser`, while `crates/rimz/src/hook_drain/apply.rs::process_frame` drops it without recording waiting state, transcript asks, or usage whenever `capabilities.native_ask_ui` is `false` (no native prompt exists to route the user to; the raw frame still reaches the ingress log except on [the inline path](./adapter.md#the-feed)). Every built-in adapter sets `native_ask_ui: true`, so this gate runs only for plugins. Accepted gap: `crates/rimz/src/agents/adapters/plugin/check.rs::replay` stops at `decode_hook` and steps `crates/rimz/src/agents/lifecycle.rs::step` directly without `process_frame`, so `rimz agents check --replay` still reports `waiting` when `native-ask-ui` is `false`.
 
 ## Probes
 
-Probes are pull-only enrichment. Every probe goes through `run_json_diagnostic` in `probes.rs`, which enforces the limits that the reference's [probe contracts](../../reference/agent-plugins.md#probe-contracts) publish: `PROBE_TIMEOUT` (3 s), `MAX_STDOUT` (1 MiB), and `MAX_STDERR` (16 KiB). These properties of the runner are invisible from the contract:
+All three probes (`spend`, `account`, `version`) run through `crates/rimz/src/agents/adapters/plugin/probes.rs::Probe::run_json_diagnostic`, whose runner mechanics add caveats beyond [probe contracts](../../reference/agent-plugins.md#probe-contracts):
 
-- It is synchronous, and the 3-second deadline bounds only the wait for exit. The runner writes the spend request, starts the deadline, polls `try_wait` every 10 ms (`POLL_INTERVAL`), and kills the child at the deadline. After the exit it joins the two pipe readers with no bound. A probe that never reads a request larger than the pipe buffer, or that leaves a descendant holding a pipe open, can therefore hold the calling thread past 3 seconds.
-- Each pipe reader stops after its cap plus one byte and closes its end. A probe that keeps writing past a cap then gets `SIGPIPE` or `EPIPE` on its next write, and it usually reports as a nonzero exit.
-- The child gets the active hook frame's environment, else the RimZ process environment (`child_process::command`). Every `PluginAdapter` method that takes a login environment ignores it, so the probes and the transcript globs read the same files whatever login a session runs under.
-- A failure logs a warning and yields the method's empty result, never an error. The causes are a spawn error, a failed request write, a timeout, a failed wait, a nonzero exit, oversized stdout, and, for spend and account, invalid JSON. The version probe's stdout is plain text, and stdout that is not UTF-8 yields `None` with no warning.
-
-| Probe | Adapter method | Maps to | Empty result |
-| --- | --- | --- | --- |
-| spend | `SpendingCapability::parse_spend` | a `CachedEntry` per entry with an RFC 3339 timestamp, `cost_usd` taken verbatim (non-finite becomes 0), with the `PriceBook` ignored. `SpendCursor.state` round-trips the plugin's opaque cursor, and `SpendCursor.offset` is the file length at parse time. `origin` passes through, and the update is `SpendUpdate::Extend` | no entries, with `read_error` set (`Other` for a failed run, `InvalidData` for invalid JSON), so the spending refresh counts the file as unread. With no spend probe declared, `SpendParse::default()` |
-| account | `AccountCapability::probe_account`, `probe_account_usage` | `AgentAccount` with plan and account id. Usage adds `rate_limit_windows` and keys the account by `account_id`. `logged_out`, or a response with no plan, account id, or windows, is `LoggedOut` or `NoCredentials` | `Unavailable` and `Failed`. With no account probe declared, `LoggedOut` and `Unsupported` |
-| version | `LaunchCapability::probe_version` | the first non-empty stdout line | `None` |
-
-Spend discovery needs both halves. `spending_sources` returns sources only when the manifest has `[transcripts]` and a spend probe, while `transcript_files` lists the glob matches from `[transcripts]` alone. A glob that starts with `~/` expands from the process `HOME`, an absolute glob stands as written, and a relative glob resolves from the bundle directory.
-
-Declaring an account probe sets `direct_account_usage` without running the probe. The probe runs only when a consumer asks for the account. The account wire does not supply `sub_provider`, so `AccountCapability::has_quota_surface` keeps its `false` default.
-
-## Invalid manifests at each entry point
-
-A broken bundle warns at room entry and is absent from the agent registry:
-
-| Entry point | Behaviour |
-| --- | --- |
-| Managed room entry | [`room/judgment.rs`](../../../crates/rimz/src/room/judgment.rs) records one warning per rejected manifest, which names `rimz agents register --check`, and the room opens. Launching the rejected kind refuses it as unknown |
-| Registry reads through `all_definitions()` | see valid plugins only. `loaded()` warned once per rejected manifest |
-| `rimz hooks feed --source <kind>` | when the kind is not a definition and a load error's `kind_hint` matches, the feed warns and exits 0 with empty stdout, before it reads stdin |
-| `rimz doctor` | one row per `PluginDiagnostic`: validity, error, setup doc, and each probe's presence and executable bit |
-
-## Authoring commands
-
-`rimz agents register <kind>` ([`cli/agents_cmd/register.rs`](../../../crates/rimz/src/cli/agents_cmd/register.rs)) checks the kind grammar. It rejects the reserved `fallback`, a kind that `all_definitions()` already knows (a built-in or a loaded plugin), and a kind whose directory exists. It then creates the bundle directory with a `probes/` subdirectory, writes `agent.toml`, `README.md`, `shim.sh`, `probes/spend`, and `probes/account` (each file atomically), and marks the shim and both probes executable. A failed write removes the directory. `register --check` runs a fresh `load_from_root` over the whole `agents.d` and exits nonzero listing every error.
-
-`rimz agents check <kind>` calls `check_from_root`. It refuses a built-in kind, loads fresh, and fails with the manifest error when that kind was rejected. The report checks every declared probe for presence and the executable bit. It runs the account and version probes for real, and the spend probe only with `--spend-file`.
-
-`--replay <jsonl>` replays envelopes without opening a store. It parses each line with `Envelope::parse_diagnostic`, which returns the reason that `parse` hides, decodes it through `decode_hook`, and steps a per-agent in-memory state with `agents::step`. A line counts as rejected when it is not JSON, has no string `hook_event_name`, fails to parse, yields no observation, or has no agent identity. An event missing from `emits` is a warning, and an unknown event is a row with no state change. Any rejection or failed probe fails the command.
-
-The replay stops at the decode, so it does not apply the `native_ask_ui` gate that `process_frame` applies. With the flag off, a replayed `awaiting_input` still shows the agent waiting, while the live feed records nothing.
-
-## See also
-
-- [agent-plugins.md](../../reference/agent-plugins.md): the bundle, manifest, envelope, and probe contracts.
-- [adapter.md](./adapter.md): the registry, the spec, the hook path, and support grids.
-- [instances.md](./instances.md): how a registered session binds to its pane.
-- [providers.md](./providers.md): the account and spend consumers that the probes feed.
+- The deadline (`PROBE_TIMEOUT`) bounds only the wait for child exit. The request is written before it starts, and the pipe readers are joined without a bound after exit, so a probe that never reads an oversized request, or that leaves a descendant holding stdout or stderr open, can block the calling thread past it. A reader closes its end once it passes its cap, so a probe that keeps writing gets `SIGPIPE` or `EPIPE` and usually reports a nonzero exit, not an oversized output.
+- The child spawns via `crates/rimz/src/child_process.rs::command` (inheriting the active hook frame's environment, else process environment), and every `PluginAdapter` method ignores `login_env`, so probes and transcript globs read the same files across logins.
+- A failed run or an unparseable JSON response warns and returns the method's empty or error variant. Two parse failures are silent: `Probe::spend` skips an entry with an unparseable timestamp, and `Probe::version` returns `None` when the output is blank or not entirely UTF-8.
+- `crates/rimz/src/agents/adapters/plugin/probes.rs::Probe::spend` takes `cost_usd` as given (mapping non-finite values to `0.0`) and never consults `PriceBook`. It leaves `TokenSplit` flat because `ProbeSpendEntry` has no field for cache tier or priority.

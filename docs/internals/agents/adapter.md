@@ -2,7 +2,7 @@
 
 Eighteen built-in coding agents report to RimZ through one seam. Code outside `crates/rimz/src/agents/` resolves an [`AgentDefinition`](../../../crates/rimz/src/agents/definition.rs) and calls its methods, and it never names a provider module or a concrete adapter type. This page owns that seam: what an adapter is, the contracts it implements, the provider-neutral model catalog, the path a native hook event takes from the agent's process to the durable store, where context readings come from, and how the support report derives each adapter's published grids.
 
-Read [model.md](./model.md) first. It defines the [`AgentLifecycleObservation`](../../../crates/rimz/src/agents/observation.rs) an adapter produces and the rollup that consumes it, and this page covers the producing side. What each native event means for one agent is on that agent's page ([adapter_claude.md](./adapter_claude.md), [adapter_codex.md](./adapter_codex.md), and sixteen siblings). Accounts and spend are in [providers.md](./providers.md), and the third-party process-plugin wire is in [plugin.md](./plugin.md).
+Read [model.md](./model.md) first. It defines the [`AgentLifecycleObservation`](../../../crates/rimz/src/agents/observation.rs) an adapter produces and the rollup that consumes it, and this page covers the producing side. What each native event means for one agent is on that agent's page ([adapter_claude.md](./adapter_claude.md), [adapter_codex.md](./adapter_codex.md), and sixteen siblings). Accounts and spend are in [providers.md](./providers.md); third-party process-plugin internals are in [plugin.md](./plugin.md) and their manifest and wire contract is in [agent-plugins.md](../../reference/agent-plugins.md).
 
 ## The one rule
 
@@ -423,7 +423,7 @@ Adding a [`LifecycleSignal`](../../../crates/rimz/src/agents/lifecycle.rs) varia
 - [instances.md](./instances.md): how a session binds to its pane, including lazy registration.
 - [providers.md](./providers.md): the account and balance half of an integration.
 - [spending.md](./spending.md): the spend parser's consumer and the price book.
-- [plugin.md](./plugin.md): the third-party process-plugin manifest, wire, and probes.
+- [plugin.md](./plugin.md): how process plugins load, derive their spec, and run probes; the manifest and wire contract is in [agent-plugins.md](../../reference/agent-plugins.md).
 - [agent-adapters.md](../../contributing/agent-adapters.md): the step-by-step integration playbook and deliverables checklist.
 - [agent-support.md](../../reference/agent-support.md): the published feature, wiring, and lifecycle grids.
 - [adapter_claude.md](./adapter_claude.md) and its seventeen siblings: per-kind native mappings.
