@@ -85,11 +85,14 @@ pub(crate) fn refresh_spending_cache(
                 has_healed_unknown(entry, prices, now_secs)
                     || !pricing_checks.is_current(adapter, &entry.cursor)
             });
+            let override_origin = || {
+                origin_overrides
+                    .get(file)
+                    .and_then(|origin| normalized_absolute_path(origin))
+            };
             match refresh_decision(entry, stat, heals, now_secs) {
                 RefreshDecision::Parse { resume } => {
-                    let parse_origin = origin_overrides
-                        .get(file)
-                        .and_then(|origin| normalized_absolute_path(origin))
+                    let parse_origin = override_origin()
                         .or_else(|| entry.and_then(|entry| entry.origin_path.clone()));
                     stats.parse_jobs = stats.parse_jobs.saturating_add(1);
                     stats.parse_bytes = stats.parse_bytes.saturating_add(
@@ -110,9 +113,7 @@ pub(crate) fn refresh_spending_cache(
                     continue;
                 }
                 RefreshDecision::Unchanged => {
-                    if let Some(origin) = origin_overrides
-                        .get(file)
-                        .and_then(|origin| normalized_absolute_path(origin))
+                    if let Some(origin) = override_origin()
                         && let Some(entry) = cache.files.get_mut(key.as_ref())
                         && stamp_file_origin(entry, &origin)
                     {
@@ -519,27 +520,17 @@ pub(crate) fn has_healed_unknown(
 
 pub(crate) fn dedup_chunk(entries: &mut Vec<CachedEntry>) {
     let mut deduped = Vec::with_capacity(entries.len());
-    let mut by_exact_key = FastHashMap::<(Box<str>, Option<Box<str>>), usize>::default();
-    let mut by_provider_key = FastHashMap::<Box<str>, usize>::default();
+    let mut by_key = FastHashMap::<(Option<Box<str>>, Option<Box<str>>), usize>::default();
     for entry in entries.drain(..) {
-        let Some(msg_id) = entry.message_id.clone() else {
-            if let Some(key) = entry.dedup_key.clone() {
-                if let Some(index) = by_provider_key.get(&key) {
-                    let existing = &mut deduped[*index];
-                    if super::aggregate::should_replace_duplicate(&entry, existing) {
-                        *existing = entry;
-                    }
-                } else {
-                    by_provider_key.insert(key, deduped.len());
-                    deduped.push(entry);
-                }
+        let key = match (&entry.message_id, &entry.dedup_key) {
+            (Some(message_id), _) => (Some(message_id.clone()), entry.request_id.clone()),
+            (None, Some(dedup_key)) => (None, Some(dedup_key.clone())),
+            (None, None) => {
+                deduped.push(entry);
                 continue;
             }
-            deduped.push(entry);
-            continue;
         };
-        let exact_key = (msg_id, entry.request_id.clone());
-        match by_exact_key.entry(exact_key) {
+        match by_key.entry(key) {
             std::collections::hash_map::Entry::Occupied(slot) => {
                 let existing = &mut deduped[*slot.get()];
                 if super::aggregate::should_replace_duplicate(&entry, existing) {
