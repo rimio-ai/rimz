@@ -140,7 +140,17 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
         .context("resolving the agent launch workspace")?;
     let mut invocation = ExecInvocationContext::new(&workspace, cwd);
     #[cfg(unix)]
-    let woken_hold = woken_hold_request(envelope.request(), &invocation);
+    let mut woken_hold = woken_hold_request(envelope.request(), &invocation);
+    #[cfg(unix)]
+    if let Some(pane) = rimz::mux::ambient_pane_id()
+        && let Ok(store) = invocation.store()
+        && let (_, standing) =
+            rimz::harness::hibernate::requested_wake(store.runtime_paths(), &pane)
+        && carries_an_older_order(envelope.request(), standing.as_ref())
+        && let Some(hold) = woken_hold.take()
+    {
+        return rest_in_hold(hold, args.control_sock_fd, true, globals);
+    }
     let mut run_context = None;
     let mut provisional_identity = None;
     let mut attached_swap = None;
@@ -3615,6 +3625,18 @@ fn resume_failed(agent: Option<&rimz::agents::AgentState>, now: jiff::Timestamp)
                     <= rimz::harness::run::CARD_EVIDENCE_WINDOW
         })
     })
+}
+
+#[cfg(unix)]
+fn carries_an_older_order(
+    request: &rimz::harness::launch::ExecRequest,
+    standing: Option<&rimz::agents::state::RestartOrder>,
+) -> bool {
+    let Some(wake) = &request.hibernate_wake else {
+        return false;
+    };
+    let carried = wake.restart.as_ref().map(|order| order.ordered_at);
+    standing.is_some_and(|order| !order.tried && Some(order.ordered_at) != carried)
 }
 
 #[cfg(unix)]
