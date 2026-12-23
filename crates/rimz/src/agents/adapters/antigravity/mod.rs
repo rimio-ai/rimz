@@ -1177,54 +1177,55 @@ fn status_verdict(error: &str) -> Option<TurnErrorClass> {
     .then_some(TurnErrorClass::PausedOverloaded)
 }
 
-fn decode_lifecycle_fields(
-    event_name: &str,
-    payload: &Value,
-    prompt_reader: impl FnOnce(&Path, &str, PromptRead) -> PromptEvidence,
-) -> DecodedLifecycleFields {
-    let mut prompt_read = None;
-    let mut background_shells = None;
-    let mut turn_error = None;
-    let mut subagent_outcome = None;
-    let mut opens_native_subagent = false;
-    let (common, signal) = match event_name {
+#[derive(Default)]
+struct EventFacts {
+    common: payloads::CommonPayload,
+    signal: Option<LifecycleSignal>,
+    prompt_read: Option<PromptRead>,
+    background_shells: Option<BackgroundShellReport>,
+    turn_error: Option<AgentTurnError>,
+    subagent_outcome: Option<crate::agents::SubagentOutcome>,
+    opens_native_subagent: bool,
+}
+
+fn decode_event_facts(event_name: &str, payload: &Value) -> Option<EventFacts> {
+    match event_name {
         "PreInvocation" => {
-            let Some(invocation) = payloads::parse::<payloads::InvocationPayload>(payload) else {
-                return DecodedLifecycleFields::default();
+            let invocation = payloads::parse::<payloads::InvocationPayload>(payload)?;
+            let mut facts = EventFacts {
+                opens_native_subagent: invocation.opens_native_subagent(),
+                common: invocation.common,
+                ..EventFacts::default()
             };
-            opens_native_subagent = invocation.opens_native_subagent();
-            let signal = match invocation.invocation_num {
-                Some(0) => {
-                    if let Some(bound) = invocation.initial_num_steps {
-                        prompt_read = Some(PromptRead::OpenedBelow(bound));
-                        Some(LifecycleSignal::TurnStarted { turn_id: None })
-                    } else if invocation.common.runs_compact_command() {
-                        Some(LifecycleSignal::Compacting)
-                    } else {
-                        prompt_read = Some(PromptRead::Newest);
-                        Some(LifecycleSignal::TurnStarted { turn_id: None })
-                    }
+            if invocation.invocation_num == Some(0) {
+                if let Some(bound) = invocation.initial_num_steps {
+                    facts.prompt_read = Some(PromptRead::OpenedBelow(bound));
+                    facts.signal = Some(LifecycleSignal::TurnStarted { turn_id: None });
+                } else if facts.common.runs_compact_command() {
+                    facts.signal = Some(LifecycleSignal::Compacting);
+                } else {
+                    facts.prompt_read = Some(PromptRead::Newest);
+                    facts.signal = Some(LifecycleSignal::TurnStarted { turn_id: None });
                 }
-                _ => None,
-            };
-            (invocation.common, signal)
+            }
+            Some(facts)
         }
         // A user row between the invocation's first step and its answer was taken in while it
         // ran: a mid-turn steer (state snapshot), an in-turn compaction close, or a prompt queued
         // behind a bare `/compact` (`TurnStarted` edge). Later invocations begin past it, so each
         // prompt is reported once.
         "PostInvocation" => {
-            let Some(invocation) = payloads::parse::<payloads::InvocationPayload>(payload) else {
-                return DecodedLifecycleFields::default();
-            };
-            prompt_read = invocation.initial_num_steps.map(PromptRead::TakenInFrom);
-            let signal = prompt_read.map(|_| LifecycleSignal::TurnStarted { turn_id: None });
-            (invocation.common, signal)
+            let invocation = payloads::parse::<payloads::InvocationPayload>(payload)?;
+            let prompt_read = invocation.initial_num_steps.map(PromptRead::TakenInFrom);
+            Some(EventFacts {
+                common: invocation.common,
+                signal: prompt_read.map(|_| LifecycleSignal::TurnStarted { turn_id: None }),
+                prompt_read,
+                ..EventFacts::default()
+            })
         }
         "PostToolUse:edit" | "PostToolUse:mutating" | "PostToolUse:observed" => {
-            let Some(tool) = payloads::parse::<payloads::PostToolPayload>(payload) else {
-                return DecodedLifecycleFields::default();
-            };
+            let tool = payloads::parse::<payloads::PostToolPayload>(payload)?;
             let failed = tool.failed();
             let effect = match event_name {
                 "PostToolUse:edit" if !failed => ToolEffect::Editing,
@@ -1237,29 +1238,30 @@ fn decode_lifecycle_fields(
                 .as_deref()
                 .zip(tool.step_idx)
                 .map(|(id, step)| session::permission_ask_key(id, step));
-            background_shells = conversation_id
+            let background_shells = conversation_id
                 .as_deref()
                 .and_then(|id| tool.finished_task_id(id))
                 .map(|id| BackgroundShellReport::Finished { ids: vec![id] });
-            (
-                tool.common,
-                Some(LifecycleSignal::ToolUsed {
+            Some(EventFacts {
+                common: tool.common,
+                signal: Some(LifecycleSignal::ToolUsed {
                     effect,
                     name,
                     native_key,
                     turn_id: None,
                 }),
-            )
+                background_shells,
+                ..EventFacts::default()
+            })
         }
         "Stop" => {
-            let Some(stop) = payloads::parse::<payloads::StopPayload>(payload) else {
-                return DecodedLifecycleFields::default();
-            };
+            let stop = payloads::parse::<payloads::StopPayload>(payload)?;
             let failed = stop.failed();
+            let mut facts = EventFacts::default();
             // A bare `/compact` closes only on `TERMINAL_CUSTOM_HOOK`, whether or not it carries
             // `fullyIdle`. Every other `Stop` follows the turn rule, even while `lastUserInput`
             // still names `/compact` on a post-compaction continuation.
-            let signal = if stop.closes_compaction() {
+            facts.signal = if stop.closes_compaction() {
                 Some(LifecycleSignal::CompactionEnded {
                     auto: Some(false),
                     failed,
@@ -1267,15 +1269,15 @@ fn decode_lifecycle_fields(
                 })
             } else {
                 if stop.fully_idle == Some(true) {
-                    background_shells =
+                    facts.background_shells =
                         Some(BackgroundShellReport::Snapshot { shells: Vec::new() });
                 }
                 if failed {
                     let quota = stop.quota_stop();
-                    turn_error = stop
+                    facts.turn_error = stop
                         .error_message()
                         .and_then(|message| antigravity_turn_error(message, quota.as_ref()));
-                    subagent_outcome = Some(crate::agents::SubagentOutcome::Failed);
+                    facts.subagent_outcome = Some(crate::agents::SubagentOutcome::Failed);
                     Some(LifecycleSignal::TurnEnded {
                         errored: true,
                         parked_on_background: false,
@@ -1283,7 +1285,7 @@ fn decode_lifecycle_fields(
                     })
                 } else {
                     if stop.fully_idle == Some(true) {
-                        subagent_outcome = if stop.user_canceled() {
+                        facts.subagent_outcome = if stop.user_canceled() {
                             Some(crate::agents::SubagentOutcome::Cancelled)
                         } else if stop.succeeded() {
                             Some(crate::agents::SubagentOutcome::Succeeded)
@@ -1299,61 +1301,50 @@ fn decode_lifecycle_fields(
                         })
                 }
             };
-            (stop.common, signal)
+            facts.common = stop.common;
+            Some(facts)
         }
-        _ => {
-            let Some(common) = payloads::parse::<payloads::CommonPayload>(payload) else {
-                return DecodedLifecycleFields::default();
-            };
-            (common, None)
-        }
-    };
-    let mut fields = observation_with_prompt_reader(
-        common,
-        signal,
-        prompt_read,
-        background_shells,
-        turn_error,
-        prompt_reader,
-    );
-    if let Some(lifecycle) = fields.lifecycle.as_mut() {
-        lifecycle.subagent_outcome = subagent_outcome;
+        _ => Some(EventFacts {
+            common: payloads::parse::<payloads::CommonPayload>(payload)?,
+            ..EventFacts::default()
+        }),
     }
-    fields.opens_native_subagent = opens_native_subagent;
-    fields
 }
 
-fn observation_with_prompt_reader(
-    common: payloads::CommonPayload,
-    signal: Option<LifecycleSignal>,
-    prompt_read: Option<PromptRead>,
-    background_shells: Option<BackgroundShellReport>,
-    turn_error: Option<AgentTurnError>,
+fn decode_lifecycle_fields(
+    event_name: &str,
+    payload: &Value,
     prompt_reader: impl FnOnce(&Path, &str, PromptRead) -> PromptEvidence,
 ) -> DecodedLifecycleFields {
-    let Some(agent_id) = common.conversation_id().and_then(non_empty_trimmed) else {
+    let Some(facts) = decode_event_facts(event_name, payload) else {
         return DecodedLifecycleFields::default();
     };
-    let runs_compact = common.runs_compact_command();
-    let worktree_path = common
+    let mut fields = DecodedLifecycleFields {
+        opens_native_subagent: facts.opens_native_subagent,
+        ..DecodedLifecycleFields::default()
+    };
+    let Some(agent_id) = facts.common.conversation_id().and_then(non_empty_trimmed) else {
+        return fields;
+    };
+    let runs_compact = facts.common.runs_compact_command();
+    fields.worktree_path = facts
+        .common
         .workspace_paths
         .into_iter()
         .find(|path| !path.trim().is_empty());
-    let Some(signal) = signal else {
-        return DecodedLifecycleFields {
-            agent_id: Some(agent_id),
-            worktree_path,
-            ..DecodedLifecycleFields::default()
-        };
+    let Some(signal) = facts.signal else {
+        fields.agent_id = Some(agent_id);
+        return fields;
     };
-    let transcript_path = common
+    let transcript_path = facts
+        .common
         .transcript_path
         .filter(|path| !path.trim().is_empty());
-    let evidence = match (prompt_read, transcript_path.as_deref()) {
+    let evidence = match (facts.prompt_read, transcript_path.as_deref()) {
         (Some(read), Some(path)) => prompt_reader(Path::new(path), agent_id.as_str(), read),
         _ => PromptEvidence::Unread,
     };
-    let mut snapshot = matches!(prompt_read, Some(PromptRead::TakenInFrom(_)));
+    let mut snapshot = matches!(facts.prompt_read, Some(PromptRead::TakenInFrom(_)));
     let (signal, prompt) = match evidence {
         PromptEvidence::Prompt(prompt) => (signal, Some(prompt)),
         // Prompts queued behind a standalone bare `/compact` run on an invocation whose opener
@@ -1380,44 +1371,39 @@ fn observation_with_prompt_reader(
             )
         }
         PromptEvidence::Unread if !snapshot => {
-            let signal = if matches!(prompt_read, Some(PromptRead::OpenedBelow(_))) && runs_compact
-            {
-                LifecycleSignal::Compacting
-            } else {
-                signal
-            };
+            let signal =
+                if matches!(facts.prompt_read, Some(PromptRead::OpenedBelow(_))) && runs_compact {
+                    LifecycleSignal::Compacting
+                } else {
+                    signal
+                };
             (signal, None)
         }
         // A steer report with no steer, and an opener no prompt opened (a continuation),
         // report nothing.
         PromptEvidence::Unread | PromptEvidence::NoPrompt => {
-            return DecodedLifecycleFields {
-                agent_id: Some(agent_id),
-                worktree_path,
-                ..DecodedLifecycleFields::default()
-            };
+            fields.agent_id = Some(agent_id);
+            return fields;
         }
     };
     let mut observation = AgentLifecycleObservation::new(Some(agent_id.as_str().into()), signal);
-    observation.worktree_path = worktree_path.clone();
+    observation.worktree_path = fields.worktree_path.clone();
     observation.prompt = SanitizedPrompt::new(prompt.as_deref());
     observation.transcript_path = transcript_path;
     observation.state_snapshot = snapshot.then_some(true);
-    observation.background_shells = background_shells;
-    if let Some(model) = common.model_name.as_deref().map(str::trim)
+    observation.background_shells = facts.background_shells;
+    observation.subagent_outcome = facts.subagent_outcome;
+    if let Some(model) = facts.common.model_name.as_deref().map(str::trim)
         && !model.is_empty()
     {
         let (base, effort) = split_model_effort(model);
         observation.launch.model = Some(base.to_owned());
         observation.launch.effort = effort.map(ToOwned::to_owned);
     }
-    DecodedLifecycleFields {
-        agent_id: Some(agent_id),
-        worktree_path,
-        lifecycle: Some(observation),
-        turn_error,
-        opens_native_subagent: false,
-    }
+    fields.agent_id = Some(agent_id);
+    fields.lifecycle = Some(observation);
+    fields.turn_error = facts.turn_error;
+    fields
 }
 
 /// The catalog event whose `PostToolUse` matcher names `tool`. Each matcher is an anchored

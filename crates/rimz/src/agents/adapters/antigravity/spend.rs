@@ -246,6 +246,15 @@ struct ParsedTranscript {
     observed_model: Option<String>,
 }
 
+impl ParsedTranscript {
+    fn without_model(spend: SpendParse) -> Self {
+        Self {
+            spend,
+            observed_model: None,
+        }
+    }
+}
+
 pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBook) -> SpendParse {
     parse_pass(path, resume, prices).spend
 }
@@ -257,27 +266,16 @@ fn parse_pass(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBook) -> 
     let read_from = carried_start.unwrap_or(from);
     let (bytes, next) = match try_read_transcript_lines(path, read_from) {
         Ok(Some(read)) => read,
-        Ok(None) => {
-            return ParsedTranscript {
-                spend: SpendParse::stalled(resume),
-                observed_model: None,
-            };
-        }
+        Ok(None) => return ParsedTranscript::without_model(SpendParse::stalled(resume)),
         Err(error) => {
-            return ParsedTranscript {
-                spend: SpendParse {
-                    read_error: Some(error.kind()),
-                    ..SpendParse::stalled(resume)
-                },
-                observed_model: None,
-            };
+            return ParsedTranscript::without_model(SpendParse {
+                read_error: Some(error.kind()),
+                ..SpendParse::stalled(resume)
+            });
         }
     };
     if next <= from {
-        return ParsedTranscript {
-            spend: SpendParse::stalled(resume),
-            observed_model: None,
-        };
+        return ParsedTranscript::without_model(SpendParse::stalled(resume));
     }
     // Every transcript has the same file name; the conversation is its directory.
     let Some(conversation) = path
@@ -287,13 +285,10 @@ fn parse_pass(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBook) -> 
         .and_then(|name| name.to_str())
         .filter(|id| super::session::valid_conversation_id(id))
     else {
-        return ParsedTranscript {
-            spend: SpendParse {
-                cursor: SpendCursor::new(next),
-                ..SpendParse::default()
-            },
-            observed_model: None,
-        };
+        return ParsedTranscript::without_model(SpendParse {
+            cursor: SpendCursor::new(next),
+            ..SpendParse::default()
+        });
     };
     let mut unknown_models = BTreeMap::new();
     let mut entries = Vec::new();
