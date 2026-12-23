@@ -58,6 +58,7 @@ for arg in "$@"; do
 done
 printf 'start\n' >> "@DIR@/$session.starts"
 if [ -f "@DIR@/$session.refuse" ]; then cat "@DIR@/$session.refuse" >&2; exit 1; fi
+while [ -f "@DIR@/$session.hold" ]; do sleep 0.1; done
 project="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf '%s' "$PWD" | LC_ALL=C tr -c 'A-Za-z0-9' '-')"
 mkdir -p "$project"
 transcript="$project/$session.jsonl"
@@ -111,6 +112,14 @@ while IFS= read -r typed; do printf '%s
 
     pub(super) fn accept(&self, session: &str) {
         std::fs::remove_file(self.dir.join(format!("{session}.refuse"))).unwrap();
+    }
+
+    pub(super) fn hold_start(&self, session: &str) {
+        std::fs::write(self.dir.join(format!("{session}.hold")), "").unwrap();
+    }
+
+    pub(super) fn release_start(&self, session: &str) {
+        std::fs::remove_file(self.dir.join(format!("{session}.hold"))).unwrap();
     }
 
     pub(super) fn starts(&self, session: &str) -> usize {

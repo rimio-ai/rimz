@@ -1100,7 +1100,12 @@ pub fn stamp_wake_resumed(
         wrapper_pid: Some(pid),
         wrapper_start: crate::proc::process_start_token(pid),
         automatic: false,
-        restart: None,
+        restart: existing.and_then(|prev| prev.restart).map(|order| {
+            crate::agents::state::RestartOrder {
+                tried: true,
+                ..order
+            }
+        }),
     };
     let path = wake_pending_path(runtime, pane);
     if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &pending) {
@@ -1207,6 +1212,18 @@ pub fn wake_proved(
     } else {
         running > super::run::CARD_EVIDENCE_WINDOW
     }
+}
+
+const RAN_WITHOUT_REPORT: std::time::Duration = std::time::Duration::from_secs(10);
+
+pub(crate) fn ran_without_report(
+    kind: &AgentKind,
+    since: jiff::Timestamp,
+    now: jiff::Timestamp,
+) -> bool {
+    let reports_start = crate::agents::spec_by_kind(kind.as_str())
+        .is_some_and(|spec| spec.capabilities.reports_start_on_resume);
+    !reports_start && now.duration_since(since).unsigned_abs() >= RAN_WITHOUT_REPORT
 }
 
 pub(crate) fn read_rest_and_wake(
@@ -1520,6 +1537,8 @@ pub enum HibernateErr {
         "the agent already has a restart starting; wait until it registers or fails, then retry"
     )]
     RestartPending,
+    #[error(transparent)]
+    Run(#[from] crate::store::run::RunStoreErr),
     #[error("reading hibernation batch request {path}: {source}")]
     RequestRead {
         path: PathBuf,

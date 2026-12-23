@@ -7,7 +7,7 @@ use crate::agents::AgentState;
 use crate::agents::state::RestartOrder;
 use crate::harness::ancestry::LaunchFocus;
 use crate::harness::hibernate::{
-    WakeCause, hold_request, order_restart, read_rest_and_wake, wake_pane,
+    WakeCause, hold_request, order_restart, ran_without_report, read_rest_and_wake, wake_pane,
 };
 use crate::harness::launch::{ExecAction, hibernate_hold_argv};
 use crate::harness::resume::ResumePosture;
@@ -19,7 +19,6 @@ use crate::{ResolvedWorkspace, Store};
 use super::swap;
 
 const OLD_HOLD_WAKES_WITHIN: Duration = Duration::from_secs(3);
-const RAN_WITHOUT_REPORT: Duration = Duration::from_secs(10);
 const AWAIT_POLL: Duration = Duration::from_millis(50);
 
 pub struct Restart<'a> {
@@ -47,18 +46,8 @@ impl Restart<'_> {
         order: &RestartOrder,
         report: &mut dyn FnMut(String),
     ) -> Result<RestartOutcome> {
-        let paths = self.store.paths();
         self.refuse_open_swap()?;
-        if let Some(run) = &order.run {
-            crate::harness::run::hand_over(paths, run, Some(self.pane.clone()))?;
-        }
-        let ordered = self.order(order, report);
-        if ordered.is_err()
-            && let Some(run) = &order.run
-        {
-            let _ = crate::harness::run::hand_over(paths, run, None);
-        }
-        let (pane, epoch) = ordered?;
+        let (pane, epoch) = self.order(order, report)?;
         self.wait(order, &pane, epoch)
     }
 
@@ -114,6 +103,11 @@ impl Restart<'_> {
         order: &RestartOrder,
         report: &mut dyn FnMut(String),
     ) -> Result<(PaneId, u32)> {
+        let run = order
+            .run
+            .as_ref()
+            .map(|run| crate::harness::run::load(self.store.paths(), run))
+            .transpose()?;
         let batch = swap::reserve_swap(
             self.store,
             self.agent,
@@ -165,7 +159,7 @@ impl Restart<'_> {
             self.agents,
             self.cwd,
             self.focus,
-            None,
+            run.as_ref(),
             "restart",
         )? {
             report(warning);
@@ -193,12 +187,8 @@ impl Restart<'_> {
     fn wait(&self, order: &RestartOrder, pane: &PaneId, epoch: u32) -> Result<RestartOutcome> {
         let runtime = self.store.runtime_paths();
         let kind = &self.agent.kind;
-        let reports_start = crate::agents::spec_by_kind(kind.as_str())
-            .is_some_and(|spec| spec.capabilities.reports_start_on_resume);
-        let ran_long_enough = |since: jiff::Timestamp| {
-            !reports_start
-                && jiff::Timestamp::now().duration_since(since).unsigned_abs() >= RAN_WITHOUT_REPORT
-        };
+        let ran_long_enough =
+            |since: jiff::Timestamp| ran_without_report(kind, since, jiff::Timestamp::now());
         let started = Instant::now();
         let mut resting: Option<Instant> = None;
         let mut waking: Option<Instant> = None;
