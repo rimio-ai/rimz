@@ -221,6 +221,15 @@ fn a_replacement_that_comes_too_late_neither_attaches_nor_takes_the_run() {
         room.workspace.project_root.clone(),
     );
     rimz::harness::run::create(paths, &run).unwrap();
+    let sleeping = record_hibernating_entry(
+        paths,
+        room.store.runtime_paths(),
+        &rimz::ids::PaneId::parse("tmux:%1").unwrap(),
+        &mut room.hold(None),
+    );
+    assert_eq!(sleeping, None);
+    let asleep = rimz::store::hibernate::read(paths);
+    assert_eq!(asleep.len(), 1);
     let mut hold = room.hold(identity.launch.epoch);
     hold.restart = Some(rimz::agents::state::RestartOrder {
         run: Some(run.run_id.clone()),
@@ -239,7 +248,11 @@ fn a_replacement_that_comes_too_late_neither_attaches_nor_takes_the_run() {
         refused.contains("was cancelled or failed before its replacement bound"),
         "{refused}"
     );
-    assert_eq!(rimz::store::hibernate::read(paths), []);
+    assert_eq!(
+        rimz::store::hibernate::read(paths),
+        asleep,
+        "the agent asleep in the old pane is left to sleep"
+    );
     let pane = rimz::ids::PaneId::parse("tmux:%2").unwrap();
     let (_, order) = rimz::harness::hibernate::requested_wake(room.store.runtime_paths(), &pane);
     assert_eq!(order, None);
@@ -267,6 +280,23 @@ fn a_replacement_keeps_its_restart_when_the_replaced_hold_rests_after_it() {
 
     let (_, order) = rimz::harness::hibernate::requested_wake(runtime, &pane);
     assert_eq!(order, Some(restart_order(1, false)));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replacement_that_attached_keeps_the_replaced_hold_from_waking() {
+    let room = RestingRoom::new();
+    let (paths, runtime) = (room.store.paths(), room.store.runtime_paths());
+    let old = rimz::ids::PaneId::parse("tmux:%1").unwrap();
+    record_hibernating_entry(paths, runtime, &old, &mut room.hold(None));
+    let mut hold = room.hold(None);
+    hold.restart = Some(restart_order(1, false));
+    let new = rimz::ids::PaneId::parse("tmux:%2").unwrap();
+    attach_and_record_hibernating(paths, runtime, &new, &mut hold).unwrap();
+    assert_eq!(rimz::store::hibernate::read(paths), []);
+    assert!(rimz::harness::hibernate::is_pane_marked_closing(
+        paths, &old
+    ));
 }
 
 #[cfg(unix)]

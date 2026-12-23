@@ -320,9 +320,9 @@ fn an_order_a_wake_dropped_is_given_once_more_and_then_given_up() {
             .unwrap();
     };
     let drop_the_order = || {
+        room.wake(None, Some(Duration::ZERO));
         crate::store::hibernate::withdraw(store.paths(), &room.agent.kind, &room.agent.agent_id)
             .unwrap();
-        room.wake(None, Some(Duration::ZERO));
     };
     rest(Some(order.clone()));
     let (outcome, stopped_again) = std::thread::scope(|scope| {
@@ -345,4 +345,36 @@ fn an_order_a_wake_dropped_is_given_once_more_and_then_given_up() {
     });
     assert_eq!(stopped_again, Some(Stage::Stopping));
     assert!(matches!(outcome, Ok(None)), "{outcome:?}");
+}
+
+#[test]
+fn an_older_hold_that_fails_to_wake_is_tried_again_and_then_given_up() {
+    let room = Room::new("claude");
+    let _wrapper = room.wrapper();
+    let (store, pane) = (&room.store, &room.pane);
+    let order = order(None);
+    let rest = |restart| {
+        crate::store::hibernate::record(store.paths(), room.entry(Stage::Hibernating, restart))
+            .unwrap();
+    };
+    rest(Some(order.clone()));
+    let (outcome, tries) = std::thread::scope(|scope| {
+        let hold = scope.spawn(|| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut tries = 0;
+            while tries < 2 && Instant::now() < deadline {
+                if crate::store::hibernate::read(store.paths()).is_empty() {
+                    crate::harness::hibernate::clear_wake_pending(store.runtime_paths(), pane);
+                    std::thread::sleep(AWAIT_POLL * 4);
+                    rest(None);
+                    tries += 1;
+                }
+                std::thread::sleep(AWAIT_POLL);
+            }
+            tries
+        });
+        (room.restart().wait(&order, pane), hold.join().unwrap())
+    });
+    assert!(matches!(outcome, Ok(None)), "{outcome:?}");
+    assert_eq!(tries, 2);
 }

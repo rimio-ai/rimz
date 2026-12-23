@@ -3367,6 +3367,12 @@ fn attach_and_record_hibernating(
             }),
         ) {
             Ok(()) => {
+                rimz::harness::hibernate::take_over_rest(
+                    paths,
+                    &request.kind,
+                    &request.agent_id,
+                    own_pane,
+                );
                 if let Some(run) = request
                     .restart
                     .as_ref()
