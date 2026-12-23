@@ -16,7 +16,6 @@ use crate::agents::account::{
     ProviderCapacity, RedemptionCode, ResetCreditAction, ResetCreditOffer, ResetCreditResult,
     file_mtime_ms,
 };
-use crate::agents::context::WindowSource;
 use crate::agents::credits::{
     AccountUsageFault, OAuthHttpErr, oauth_http_get, oauth_http_post_json, trusted_usage_url,
     url_host,
@@ -577,8 +576,6 @@ impl UsageWire {
                 duration_mins: window
                     .limit_window_seconds
                     .and_then(|seconds| u32::try_from(seconds / 60).ok()),
-                scope: None,
-                source: WindowSource::Authoritative,
             });
         let credits = self.credits.map(|credits| UsageCredits {
             has_credits: credits.has_credits,
