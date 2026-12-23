@@ -81,7 +81,7 @@ A test that returns early because the host lacks a capability records the skip t
 ### Durations
 
 - Locally, `--no-capture` prints each test's duration ([the test runner](#the-test-runner)).
-- CI's `gate` profile prints only failures and retries. Like `live` and `journey`, it writes a JUnit report (`[profile.gate.junit]` in `.config/nextest.toml`), so a gate test's CI duration is in the run's JUnit artifact: `gate/junit.xml`, which on GitHub holds the integration binary alone, with every other binary in `gate-units/junit.xml`, one artifact per slice (`gh run download <id> -R rimio-ai/rimz -p 'nextest-junit-gate-*'`).
+- CI's `gate` profile prints only failures and retries. Like every profile, it writes a JUnit report (`[profile.default.junit]` in `.config/nextest.toml`), so a gate test's CI duration is in the run's JUnit artifact: `gate/junit.xml`, which on GitHub holds the integration binary alone, with every other binary in `gate-units/junit.xml`, one artifact per slice (`gh run download <id> -R rimio-ai/rimz -p 'nextest-junit-gate-*'`).
 
 ## Tests outside the change
 
