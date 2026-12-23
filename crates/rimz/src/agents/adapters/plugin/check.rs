@@ -216,7 +216,7 @@ fn replay(adapter: &PluginAdapter, path: &Path) -> Result<ReplayCheckReport, Str
                 continue;
             }
         };
-        let warning = (!adapter.emits(event_name))
+        let warning = (!adapter.manifest.emits(event_name))
             .then(|| format!("event `{event_name}` is absent from manifest emits"));
         let decoded = adapter
             .decode_hook(event_name, &payload, &BTreeMap::new())

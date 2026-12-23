@@ -1335,15 +1335,6 @@ fn normalize_correlated_subagent_signal(observation: &mut AgentLifecycleObservat
     };
 }
 
-pub(in crate::agents) fn payload_context_pct(payload: &Value, fallback: Option<u8>) -> Option<u8> {
-    payload
-        .get("context_pct")
-        .or_else(|| payload.get("context_window_pct"))
-        .and_then(Value::as_u64)
-        .map(|pct| pct.min(100) as u8)
-        .or(fallback)
-}
-
 pub(in crate::agents) fn payload_total_tokens(
     payload: &Value,
     fallback: Option<u64>,
