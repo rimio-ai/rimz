@@ -1349,6 +1349,9 @@ pub fn cached_usage_read_at(runtime: &RuntimePaths, key: &LoginKey) -> Option<Ti
                         .filter(|(usage_key, _)| usage_key.login == *key)
                         .map(|(_, entry)| entry),
                 )
+                .filter(|entry| {
+                    entry.ok && floor_ms.is_none_or(|floor| entry.observed_at_ms >= floor)
+                })
                 .filter_map(|entry| i64::try_from(entry.observed_at_ms).ok())
                 .filter_map(|ms| Timestamp::from_millisecond(ms).ok())
                 .max()

@@ -842,6 +842,7 @@ fn usage_reading_age_uses_cache_readers_and_credits_fallback() {
             key.clone(),
             crate::agents::credits::ProviderCreditsEntry {
                 observed_at_ms: stamp.as_millisecond() as u64,
+                ok: true,
                 ..Default::default()
             },
         )]),
@@ -872,6 +873,58 @@ fn usage_reading_age_uses_cache_readers_and_credits_fallback() {
     write_cache(&runtime, &cache);
     assert_eq!(cached_usage_read_at(&runtime, &key), Some(stamp));
     assert_eq!(cached_usage_read_at(&runtime, &login_key("claude")), None);
+}
+
+#[test]
+fn usage_reading_age_takes_only_a_successful_credits_read_since_the_identity_floor() {
+    let (_dir, runtime) = runtime();
+    let key = login_key("codex");
+    let floor_ms = 2_000_000_000_000;
+    let accounts = AccountsCache {
+        logins: BTreeMap::from([(
+            key.clone(),
+            ProviderRecord {
+                stamps: AccountStamps {
+                    floor_at_ms: Some(floor_ms),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )]),
+    };
+    let path = runtime.shared_accounts_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_vec(&accounts).unwrap()).unwrap();
+    let read_at = |ok, observed_at_ms| {
+        let credits = crate::agents::credits::CreditsCache {
+            logins: BTreeMap::from([(
+                key.clone(),
+                crate::agents::credits::ProviderCreditsEntry {
+                    observed_at_ms,
+                    ok,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+        crate::disk::atomic::write_temp_then_rename_cache(&runtime.shared_credits_path(), &credits)
+            .unwrap();
+        cached_usage_read_at(&runtime, &key).map(|at| at.as_millisecond() as u64)
+    };
+    assert_eq!(
+        [
+            ("claimed", read_at(false, 0)),
+            ("failed", read_at(false, floor_ms + 1)),
+            ("before the floor", read_at(true, floor_ms - 1)),
+            ("at the floor", read_at(true, floor_ms)),
+        ],
+        [
+            ("claimed", None),
+            ("failed", None),
+            ("before the floor", None),
+            ("at the floor", Some(floor_ms)),
+        ]
+    );
 }
 
 #[test]
